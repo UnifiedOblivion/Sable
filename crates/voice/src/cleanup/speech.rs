@@ -1397,9 +1397,9 @@ fn given_up(
     ((weight >= 2 || cut_off && same_speaker) && goes_on >= shared + 2).then_some(from)
 }
 
-/// Whether a line is German, Portuguese or Dutch. "Um" and "er" carry
-/// meaning there and are never sounds to drop. One word that English never
-/// uses settles it, or two that an English line could hold one of.
+/// Whether a line is German, Portuguese, Dutch or Nordic. "Um" and "er"
+/// carry meaning there and are never sounds to drop. One word that English
+/// never uses settles it, or two that an English line could hold one of.
 pub(super) fn foreign(raw: &str) -> bool {
     let mut maybe = 0;
     raw.split_whitespace().any(|w| {
@@ -1416,7 +1416,7 @@ pub(super) fn foreign(raw: &str) -> bool {
             _ => {}
         }
         maybe >= 2
-    })
+    }) || super::tongue::has_um(raw)
 }
 
 fn line(raw: &str, rules: Rules) -> String {

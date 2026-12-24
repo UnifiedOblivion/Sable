@@ -393,10 +393,37 @@ fn once(all: &mut Vec<Seen>) {
 }
 
 impl Hands {
+    /// Reads, and once more with more time when it ran out in a window that
+    /// is alive: a big window of WPF makes each control when it is asked for
+    /// it, and is slow without hanging. Such a window gets the time at once
+    /// from then on. Only for what changes nothing: nothing is worked twice.
+    fn patient<T>(&self, ward: &Ward, read: impl Fn() -> Told<T>) -> Done<T> {
+        let wait = |ms| unsafe { self.limits.SetTransactionTimeout(ms) }.map_err(fault);
+        let late = |told: &Told<T>| {
+            told.as_ref()
+                .is_err_and(|e| e.code().0 as u32 == UIA_E_TIMEOUT)
+        };
+        let known = self.slow.get() == Some(ward.app);
+        if known {
+            wait(SLOW)?;
+        }
+        let mut told = read();
+        if !known && late(&told) && answers(ward.window()) {
+            self.slow.set(Some(ward.app));
+            wait(SLOW)?;
+            told = read();
+        }
+        wait(REPLY)?;
+        told.map_err(fault)
+    }
     pub(super) fn root(&self, ward: &Ward, terms: &Terms) -> Done<IUIAutomationElement> {
-        let root = unsafe { self.uia.ElementFromHandle(ward.window()) }.map_err(fault)?;
-        // Chrome says that a window is private only here, not in its title.
-        let name = unsafe { root.CurrentName() }.map_err(fault)?.to_string();
+        let (root, name) = self.patient(ward, || unsafe {
+            let root = self.uia.ElementFromHandle(ward.window())?;
+            // Chrome says that a window is private only here, not in its
+            // title.
+            let name = root.CurrentName()?.to_string();
+            Ok((root, name))
+        })?;
         if sealed(&ward.exe, &name, false, &terms.excluded) {
             return Err(Why::Sealed);
         }
@@ -461,22 +488,76 @@ impl Hands {
         self.woken.push(ward.app);
         Ok(())
     }
-    fn all(
+    /// What fits the condition in a page of Chromium, in its order. It comes
+    /// as one tree, a third sooner than by [`Self::each`]: that finds first
+    /// and fetches then, so that what changes in between comes back empty,
+    /// and in a page that changes all the time Windows kept some 10 KB of
+    /// every call for good.
+    fn tree(
         &self,
         root: &IUIAutomationElement,
         condition: &IUIAutomationCondition,
-    ) -> Done<Vec<Seen>> {
-        let found =
-            match unsafe { root.FindAllBuildCache(TreeScope_Descendants, condition, &self.ask) } {
+    ) -> Told<Vec<IUIAutomationElement>> {
+        unsafe {
+            let ask = self.ask.Clone()?;
+            ask.SetTreeScope(TreeScope_Subtree)?;
+            ask.SetTreeFilter(condition)?;
+            let inside = |el: &IUIAutomationElement| {
+                // No children is no array at all.
+                let all = el.GetCachedChildren().ok();
+                let n = all.as_ref().and_then(|a| a.Length().ok()).unwrap_or(0);
+                let one = move |i| all.as_ref().and_then(|a| a.GetElement(i).ok());
+                (0..n).rev().filter_map(one)
+            };
+            let mut left: Vec<_> = inside(&root.BuildUpdatedCache(&ask)?).collect();
+            let mut all = Vec::new();
+            while let Some(el) = left.pop() {
+                left.extend(inside(&el));
+                all.push(el);
+            }
+            Ok(all)
+        }
+    }
+    /// The same in any other window. While the list of a picker of the older
+    /// kind hangs open, its window goes round in a circle: Windows cannot
+    /// make a tree of it, and takes seconds to say so.
+    fn each(
+        &self,
+        root: &IUIAutomationElement,
+        condition: &IUIAutomationCondition,
+    ) -> Told<Vec<IUIAutomationElement>> {
+        unsafe {
+            let found = match root.FindAllBuildCache(TreeScope_Descendants, condition, &self.ask) {
                 Ok(found) => found,
                 // Nothing found is no array at all.
                 Err(e) if e.code().is_ok() => return Ok(Vec::new()),
-                Err(e) => return Err(fault(e)),
+                Err(e) => return Err(e),
             };
-        let n = unsafe { found.Length() }.map_err(fault)?;
+            Ok((0..found.Length()?)
+                .filter_map(|i| found.GetElement(i).ok())
+                .collect())
+        }
+    }
+    fn all(
+        &self,
+        ward: &Ward,
+        root: &IUIAutomationElement,
+        condition: &IUIAutomationCondition,
+    ) -> Done<Vec<Seen>> {
+        let page = self.woken.contains(&ward.app);
+        let found = self.patient(ward, || {
+            if page {
+                match self.tree(root, condition) {
+                    // A program with a page may have such a picker too.
+                    Err(e) if e.code() == E_FAIL => {}
+                    found => return found,
+                }
+            }
+            self.each(root, condition)
+        })?;
         let mut bars = Bars::default();
-        let mut all: Vec<Seen> = (0..n)
-            .filter_map(|i| unsafe { found.GetElement(i) }.ok())
+        let mut all: Vec<Seen> = found
+            .into_iter()
             .filter(|el| !bars.part(el))
             .filter_map(seen)
             .filter(|s| s.enabled && !s.password && words::named(&s.name))
@@ -486,7 +567,7 @@ impl Hands {
     }
     /// Every usable control of the window, in the order of the window.
     pub(super) fn read(&self, ward: &Ward, root: &IUIAutomationElement) -> Done<Vec<Seen>> {
-        self.all(root, &self.usable(ward.hidden).map_err(fault)?)
+        self.all(ward, root, &self.usable(ward.hidden).map_err(fault)?)
     }
 
     pub(super) fn look(&mut self, app: App, word: Option<&str>, terms: &Terms) -> Done<View> {
@@ -582,11 +663,7 @@ impl Hands {
         }
         let root = self.root(&ward, terms)?;
         self.wake(&ward, &root, terms)?;
-        let place = ways::Place {
-            app: ward.exe.clone(),
-            language: self.languages[0].clone(),
-            class: ward.class.clone(),
-        };
+        let place = ways::Place::new(&ward.exe, &self.languages[0], &ward.class);
         let wish = ways::wish(what);
         let wanted = words::names(what, Some(&self.languages));
         let right = |s: &Seen| kinds.is_empty() || kinds.contains(&s.kind);
@@ -602,7 +679,7 @@ impl Hands {
                     self.uia.CreateAndCondition(&self.usable(ward.hidden)?, &id)
                 })
                 .map_err(fault)?;
-            let mut there = self.all(&root, &id)?;
+            let mut there = self.all(&ward, &root, &id)?;
             there.retain(|s| {
                 s.kind == way.kind
                     && right(s)
@@ -619,7 +696,7 @@ impl Hands {
             }
             let condition = self.called(&wanted, whole, ward.hidden).map_err(fault)?;
             let Some(condition) = condition else { continue };
-            let mut there = self.all(&root, &condition)?;
+            let mut there = self.all(&ward, &root, &condition)?;
             there.retain(right);
             match there.len() {
                 0 => {}

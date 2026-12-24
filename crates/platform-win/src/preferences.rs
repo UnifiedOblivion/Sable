@@ -601,7 +601,9 @@ choices!(WebAccess: Automatic, WhenAsked, Off);
 // Asked once, at the first request that needs it.
 choices!(Consent: Unasked, Allowed, Refused);
 choices!(LocalSttEngine: Whisper, WindowsOffline, LocalServer);
-choices!(LocalWhisperModel: BaseEn, TinyEn, SmallEn, LargeV3Turbo);
+// The models that run on this PC. Parakeet is not a Whisper, but it comes from
+// the same download, is chosen from the same list and is used the same way.
+choices!(LocalWhisperModel: BaseEn, TinyEn, SmallEn, LargeV3Turbo, ParakeetV3);
 choices!(LocalLlmMode: Off, LocalServer);
 choices!(ScreenContextMode: AppAndTerms, FullSnippet, Off);
 
@@ -1903,6 +1905,11 @@ pub struct Preferences {
     pub screen_context_auto_style: bool,
     #[serde(default)]
     pub screen_context_excluded_apps: Vec<String>,
+    /// Send up to 40 names of apps, playlists and dictionary words with each
+    /// take, to a cloud model that takes them.
+    pub voice_send_names: bool,
+    /// Live words from the voice key itself, where there is no Deepgram key.
+    pub voice_live_router: bool,
     /// Global keyboard shortcuts (9 actions, canonical strings).
     pub hotkeys: HotkeyPrefs,
 }
@@ -2272,6 +2279,9 @@ impl Default for Preferences {
             screen_context_ocr_fallback: true,
             screen_context_auto_style: true,
             screen_context_excluded_apps: Vec::new(),
+            // Both wait for a paid test, and then for the owner.
+            voice_send_names: false,
+            voice_live_router: false,
             hotkeys: HotkeyPrefs::default(),
         }
     }
@@ -3249,6 +3259,8 @@ mod tests {
             screen_context_ocr_fallback: false,
             screen_context_auto_style: false,
             screen_context_excluded_apps: vec!["notes".into()],
+            voice_send_names: true,
+            voice_live_router: true,
             hotkeys: HotkeyPrefs {
                 dictate: "Alt+D".into(),
                 ask: "RightCtrl".into(),

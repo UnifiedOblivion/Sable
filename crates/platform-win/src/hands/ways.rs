@@ -15,7 +15,23 @@ pub struct Place {
     pub app: String,
     /// The language Windows speaks.
     pub language: String,
-    pub class: String,
+    class: String,
+}
+impl Place {
+    /// WPF, MFC and Windows Forms add a mark of this start of the app to the
+    /// class. With it no way would ever be found again.
+    pub fn new(app: &str, language: &str, class: &str) -> Self {
+        let end = ["[", ":", ".app."]
+            .iter()
+            .filter_map(|mark| class.find(mark))
+            .min()
+            .unwrap_or(class.len());
+        Self {
+            app: app.into(),
+            language: language.into(),
+            class: class[..end].into(),
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Way {
@@ -137,11 +153,7 @@ mod tests {
     use super::*;
 
     fn place() -> Place {
-        Place {
-            app: "music".into(),
-            language: "de".into(),
-            class: "WinUIDesktopWin32WindowClass".into(),
-        }
+        Place::new("music", "de", "WinUIDesktopWin32WindowClass")
     }
     fn file(name: &str) -> PathBuf {
         std::env::temp_dir().join(format!("sable-ways-{}-{name}.json", std::process::id()))
@@ -183,6 +195,29 @@ mod tests {
             ..place()
         };
         assert!(ways.get(&other, wish("play")).is_none());
+    }
+    #[test]
+    fn a_way_holds_when_the_app_starts_again() {
+        let at = |class| Place::new("music", "en", class);
+        // Each pair as two starts of one app gave it.
+        for (first, again) in [
+            (
+                "HwndWrapper[Music.exe;;c42816b4-3023-4e4b-8a60-aac88fa28e06]",
+                "HwndWrapper[Music.exe;;0b1f7c11-90de-4a55-b0a7-51f0a1c5b7f3]",
+            ),
+            (
+                "WindowsForms10.Window.8.app.0.3cb410e_r8_ad1",
+                "WindowsForms10.Window.8.app.0.8607bf_r8_ad1",
+            ),
+            ("Afx:00400000:b:00010003", "Afx:7ff60000:b:00010005"),
+        ] {
+            let mut ways = Ways::default();
+            ways.learn(at(first), 1, wish("play"), "play", Kind::Button);
+            assert!(ways.get(&at(again), wish("play")).is_some(), "{first}");
+            assert!(ways.get(&at("Other"), wish("play")).is_none());
+        }
+        // Two kinds of window of one app stay two.
+        assert_ne!(at("Qt663QWindowIcon"), at("Qt663QWindowToolSaveBits"));
     }
     #[test]
     fn two_failures_end_a_way_and_a_success_between_saves_it() {

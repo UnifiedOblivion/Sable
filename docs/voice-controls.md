@@ -40,11 +40,19 @@ A rule acts only when its pattern is clear. If a phrase could be read two ways, 
 
 In Cloud mode, **Default** can also send takes of eight words or more to the cleanup model (**Voice & Assistant → Writing → Polish with the cleanup model**). The model gets the text after the local rules have run. Shorter takes skip this step.
 
-Sable checks each answer against what you said. It rejects an answer that drops a condition or a point, changes a number, reverses a negation, answers your question or follows an instruction in the text. If only some sentences fail, Sable keeps your wording for those and uses the polished version of the rest. If the model is offline or takes too long, Sable writes the local text. The time limit is 3.5 to 15 seconds for **Default** and 6 to 25 seconds for the other styles, depending on length. Local models get three times as long.
+Sable checks each answer against what you said. It rejects an answer that drops a condition or a point, changes a number or a name, reverses a negation, answers your question or follows an instruction in the text. It can tell a filler and a correction from the rest in English, German, Spanish, French, Italian, Portuguese, Dutch, Polish, Swedish, Danish and Norwegian. In other languages it accepts little more than punctuation. If only some sentences fail, Sable keeps your wording for those and uses the polished version of the rest. If the model is offline or takes too long, Sable writes the local text. The time limit is 3.5 to 15 seconds for **Default** and 6 to 25 seconds for the other styles, depending on length. Local models get three times as long.
 
 Personal spellings and snippets are applied on your PC afterward and never go to the cleanup model. Cloud transcription can still send audio to your provider.
 
 In **Edit**, say “polish this” to give selected text the same care. The answer has to pass the same checks before Sable offers it.
+
+## Choose how Sable hears and speaks
+
+- **Transcription on this PC.** In Local mode, download a model in **Speech model library**. **Parakeet** is the recommended one: it knows 25 languages and answers sooner than Whisper on the same PC. Whisper Base takes your dictionary as a hint, and Parakeet doesn't. In a loud room, try both. A model is loaded for one recording and its memory is given back afterwards.
+- **Names for transcription.** Off until you turn it on. Sable then sends up to 40 names with each cloud recording, so they are spelled right: words from your dictionary and open apps, and for Ask also your other apps and playlists. A person's name goes along only if you put it in the dictionary. Contacts, window titles and names with a longer number stay on this PC. Models that take no names get none.
+- **Live words over OpenRouter.** Off until you turn it on. Words appear while you speak without a Deepgram key. ElevenLabs Scribe v3 Live hears the recording as well as your transcription model and costs $0.22 per hour of recording on top (Dec 2026). The finished text still comes from your transcription model. If the live connection ends, Sable goes on with short pieces as before.
+- **Spoken replies.** A cloud voice starts as soon as enough of the reply has arrived. If it breaks off, the Windows voice says the rest.
+- **Speaking rate.** Voices that have a rate of their own get it from Sable. For the others your PC makes the voice faster or slower and keeps its pitch.
 
 ## Read the status lights
 

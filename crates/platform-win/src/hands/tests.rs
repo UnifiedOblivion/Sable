@@ -599,11 +599,7 @@ fn a_way_that_worked_is_taken_again() {
         work(view.id, 1, Work::Switch(true), false, &free()).unwrap();
         let known = ask(move |hands| {
             let ward = ward(app, &[])?;
-            let place = ways::Place {
-                app: ward.exe,
-                language: hands.languages[0].clone(),
-                class: ward.class,
-            };
+            let place = ways::Place::new(&ward.exe, &hands.languages[0], &ward.class);
             Ok(hands
                 .ways
                 .get(&place, ways::wish("shuffle"))

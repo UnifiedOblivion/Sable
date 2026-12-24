@@ -53,7 +53,12 @@ pub fn here() -> bool {
 /// Runs a test on a desktop of its own. `name` is its full path, as
 /// `cargo test` prints it. Every program it starts ends with it.
 pub fn run(name: &str, test: impl FnOnce()) {
-    if std::env::var(HERE).is_ok() {
+    // Another test sets it for a moment while it starts its own program.
+    let started = {
+        let _one = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::var(HERE).is_ok()
+    };
+    if started {
         assert!(here(), "not on the desktop made for this test");
         // As the shell is, so that places are in real pixels.
         let _ = crate::dpi_aware();

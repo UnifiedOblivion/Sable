@@ -290,6 +290,21 @@ fn a_window_of_wpf_is_worked() {
 }
 #[test]
 #[ignore = "needs the test programs of SABLE_LAB"]
+fn a_slow_window_is_not_called_hanging() {
+    stage::run("hands::apps::a_slow_window_is_not_called_hanging", || {
+        let b = Bench::new(script("hands/slowwpf.ps1"));
+        let known = || ask(|hands| Ok(hands.slow.get())).unwrap();
+        assert_eq!(known(), None);
+        assert_eq!(b.look().items.len(), 12);
+        // It took longer than a hanging one may, and is known from now on.
+        assert_eq!(known(), Some(b.of));
+        assert_eq!(b.look().items.len(), 12);
+        drop(b);
+        tidy_up();
+    });
+}
+#[test]
+#[ignore = "needs the test programs of SABLE_LAB"]
 fn a_window_of_winforms_is_worked() {
     stage::run("hands::apps::a_window_of_winforms_is_worked", || {
         let mut b = Bench::new(script("apps/formswin.ps1"));

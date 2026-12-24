@@ -17,7 +17,7 @@ use std::{
     ffi::OsString,
     fs,
     io::{Read, Write},
-    os::windows::{fs::MetadataExt, process::CommandExt},
+    os::windows::{fs::MetadataExt, io::AsRawHandle, process::CommandExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
@@ -26,7 +26,9 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use windows::Win32::Security::Cryptography::*;
+use windows::Win32::{
+    Foundation::HANDLE, Security::Cryptography::*, System::Threading::WaitForSingleObject,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Asset {
@@ -71,6 +73,13 @@ fn catalog(asset: Asset) -> Entry {
             574041195,
             "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
         ),
+        // The smaller of two: as few words wrong as the one of 669 MB on 68
+        // clips, and a third quicker.
+        Asset::Model(Model::ParakeetV3) => (
+            "ggml-parakeet-tdt-0.6b-v3-q4_0.bin",
+            355615679,
+            "aa7fe2f5fb47d863ca23e8b1d490632d63a2599f515268b6d6bd656158dad45e",
+        ),
     };
     Entry {
         asset,
@@ -110,8 +119,21 @@ fn path(dir: &str, name: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| "Unsafe Sable model path".into())
 }
 
+const PARAKEET: &str = "parakeet-cli.exe";
+
 fn runtime() -> Option<PathBuf> {
-    for exe in ["whisper-cli.exe", "main.exe"] {
+    program(&["whisper-cli.exe", "main.exe"])
+}
+/// The program that runs a model. Both come in the one archive.
+fn worker(model: Model) -> Option<PathBuf> {
+    if model == Model::ParakeetV3 {
+        program(&[PARAKEET])
+    } else {
+        runtime()
+    }
+}
+fn program(names: &[&str]) -> Option<PathBuf> {
+    for exe in names {
         if let Ok(p) = path("bin", exe) {
             if p.is_file() {
                 return Some(p);
@@ -119,7 +141,7 @@ fn runtime() -> Option<PathBuf> {
         }
     }
     let dirs = std::env::var_os("PATH")?;
-    for exe in ["whisper-cli.exe", "main.exe"] {
+    for exe in names {
         for dir in std::env::split_paths(&dirs) {
             let p = dir.join(exe);
             // Check allowed() (no I/O) and non-following symlink_metadata()
@@ -148,6 +170,7 @@ pub fn library() -> Vec<Entry> {
         Asset::Model(Model::TinyEn),
         Asset::Model(Model::BaseEn),
         Asset::Model(Model::SmallEn),
+        Asset::Model(Model::ParakeetV3),
         Asset::Model(Model::LargeV3Turbo),
     ]
     .into_iter()
@@ -155,11 +178,18 @@ pub fn library() -> Vec<Entry> {
         let mut entry = catalog(asset);
         entry.installed = match asset {
             Asset::Runtime => runtime().is_some(),
+            // Somebody with Whisper from before has the archive without this
+            // program in it. The download brings what is missing.
+            Asset::Model(m @ Model::ParakeetV3) => ready(m),
             Asset::Model(m) => model_path(m).is_some(),
         };
         entry
     })
     .collect()
+}
+
+fn ready(model: Model) -> bool {
+    model_path(model).is_some() && worker(model).is_some()
 }
 
 pub fn delete_model(model: Model) -> Result<(), String> {
@@ -237,6 +267,16 @@ pub fn install(
     if crate::simulated() {
         return Err("Disabled in fixtures".into());
     }
+    if asset == Asset::Model(Model::ParakeetV3) {
+        if worker(Model::ParakeetV3).is_none() {
+            // By name: a closure here would be a new type in each round, without end.
+            fn unseen(_: u64, _: u64) {}
+            install(Asset::Runtime, cancel, unseen)?;
+        }
+        if ready(Model::ParakeetV3) {
+            return Ok(());
+        }
+    }
     let entry = catalog(asset);
     let (dir, url) = match asset {
         Asset::Runtime => (
@@ -244,10 +284,15 @@ pub fn install(
             "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip"
                 .into(),
         ),
-        Asset::Model(_) => (
+        Asset::Model(model) => (
             "whisper",
             format!(
-                "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/{}",
+                "https://huggingface.co/{}/resolve/main/{}",
+                if model == Model::ParakeetV3 {
+                    "ggml-org/parakeet-GGUF"
+                } else {
+                    "ggerganov/whisper.cpp"
+                },
                 entry.name
             ),
         ),
@@ -292,9 +337,39 @@ pub fn install(
 }
 
 // The pinned x64 archive uses regular ZIP central-directory entries. Ignore
-// every directory and tool except the CLI and its sibling DLLs. Never use an
-// archive path as a destination. Publish the executable last.
+// every directory and tool except the two CLIs and their sibling DLLs. Never
+// use an archive path as a destination. Publish the executables last.
 fn install_runtime(zip: &[u8], cancel: &AtomicBool) -> Result<(), String> {
+    let mut entries = Vec::new();
+    unpack(zip, |name, program, bytes| {
+        let dest = path("bin", name)?;
+        let (mut file, tmp) = pending("bin", name)?;
+        file.write_all(&bytes)
+            .and_then(|_| file.sync_all())
+            .map_err(|e| e.to_string())?;
+        drop(file);
+        entries.push((program, tmp, dest));
+        Ok(())
+    })?;
+    entries.sort_by_key(|e| e.0);
+    if entries.iter().filter(|e| e.0).count() != 2 {
+        return Err("Whisper CLI missing".into());
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err("Download cancelled".into());
+    }
+    for (_, tmp, dest) in entries {
+        fs::rename(&tmp.0, dest).map_err(|e| e.to_string())?
+    }
+    Ok(())
+}
+
+/// Hands over each file that is wanted: its name, whether it is one of the
+/// two programs, and what is in it.
+fn unpack(
+    zip: &[u8],
+    mut take: impl FnMut(&str, bool, Vec<u8>) -> Result<(), String>,
+) -> Result<(), String> {
     let invalid = "Invalid Whisper release archive";
     let word = |i: usize| -> Result<usize, String> {
         Ok(u16::from_le_bytes(zip.get(i..i + 2).ok_or(invalid)?.try_into().unwrap()) as usize)
@@ -307,7 +382,6 @@ fn install_runtime(zip: &[u8], cancel: &AtomicBool) -> Result<(), String> {
         .rposition(|b| b == b"PK\x05\x06")
         .ok_or(invalid)?;
     let mut i = long(end + 16)?;
-    let mut entries = Vec::new();
     for _ in 0..word(end + 10)? {
         if long(i)? != 0x02014b50 {
             return Err(invalid.into());
@@ -316,8 +390,8 @@ fn install_runtime(zip: &[u8], cancel: &AtomicBool) -> Result<(), String> {
         let full = std::str::from_utf8(zip.get(i + 46..i + 46 + n).ok_or(invalid)?)
             .map_err(|_| invalid)?;
         let name = full.rsplit(['/', '\\']).next().ok_or(invalid)?;
-        if name == "whisper-cli.exe" || name.ends_with(".dll") {
-            let dest = path("bin", name)?;
+        let program = matches!(name, "whisper-cli.exe" | PARAKEET);
+        if program || name.ends_with(".dll") {
             let pos = long(i + 42)?;
             let offset = pos + 30 + word(pos + 26)? + word(pos + 28)?;
             let data = zip.get(offset..offset + long(i + 20)?).ok_or(invalid)?;
@@ -330,42 +404,35 @@ fn install_runtime(zip: &[u8], cancel: &AtomicBool) -> Result<(), String> {
                 8 => storage::inflate_entry(data, size).map_err(|e| e.to_string())?,
                 _ => return Err(invalid.into()),
             };
-            let (mut file, tmp) = pending("bin", name)?;
-            file.write_all(&bytes)
-                .and_then(|_| file.sync_all())
-                .map_err(|e| e.to_string())?;
-            drop(file);
-            entries.push((name == "whisper-cli.exe", tmp, dest));
+            take(name, program, bytes)?;
         }
         i += 46 + n + word(i + 30)? + word(i + 32)?;
-    }
-    entries.sort_by_key(|e| e.0);
-    if !entries.last().is_some_and(|e| e.0) {
-        return Err("Whisper CLI missing".into());
-    }
-    if cancel.load(Ordering::Acquire) {
-        return Err("Download cancelled".into());
-    }
-    for (_, tmp, dest) in entries {
-        fs::rename(&tmp.0, dest).map_err(|e| e.to_string())?
     }
     Ok(())
 }
 
-fn args(model: &Path, prompt: &str) -> Vec<OsString> {
+/// Parakeet takes no word list, and stops at a word it does not know.
+fn args(exe: &Path, model: &Path, prompt: &str) -> Vec<OsString> {
     let mut args = vec![
         "-m".into(),
         model.into(),
-        "--no-timestamps".into(),
         "--no-prints".into(),
         "-f".into(),
         "-".into(),
     ];
+    if exe.ends_with(PARAKEET) {
+        return args;
+    }
+    // Whisper takes "-" for where the text goes as well, and then writes only
+    // what it is told to write. Without this it says nothing at all.
+    args.extend(["--no-timestamps".into(), "-otxt".into()]);
     if !prompt.is_empty() {
         args.extend([OsString::from("--prompt"), prompt.into()])
     }
     args
 }
+/// One take through a program of its own. It ends with the take, and all of
+/// its memory with it.
 fn whisper(
     exe: &Path,
     model: &Path,
@@ -373,11 +440,13 @@ fn whisper(
     wav: &[u8],
     stop: &AtomicBool,
 ) -> Result<String, String> {
-    if crate::simulated() || stop.load(Ordering::Acquire) {
+    // A test may start one it brought itself, and nothing of the owner's.
+    let brought = cfg!(test) && !exe.starts_with(storage::data_dir().unwrap_or_default());
+    if crate::simulated() && !brought || stop.load(Ordering::Acquire) {
         return Err("Cancelled".into());
     }
     let mut child = Command::new(exe)
-        .args(args(model, prompt))
+        .args(args(exe, model, prompt))
         .creation_flags(0x08000000)
         .current_dir(exe.parent().unwrap())
         .stdin(Stdio::piped())
@@ -408,7 +477,11 @@ fn whisper(
                     let _ = child.wait();
                     return Err(e.to_string());
                 }
-                Ok(None) => std::thread::sleep(Duration::from_millis(25)),
+                // Awake the moment it ends, and now and then for a stop.
+                // SAFETY: `child` owns the handle and outlives the wait.
+                Ok(None) => unsafe {
+                    WaitForSingleObject(HANDLE(child.as_raw_handle()), 25);
+                },
             }
         }
         writer.join().unwrap().map_err(|e| e.to_string())?;
@@ -420,7 +493,7 @@ fn whisper(
 pub fn effective(p: &Preferences) -> Engine {
     if p.voice_mode == VoiceMode::Local
         && p.local_stt_engine == Engine::Whisper
-        && (model_path(p.local_whisper_model).is_none() || runtime().is_none())
+        && !ready(p.local_whisper_model)
     {
         Engine::WindowsOffline
     } else {
@@ -436,6 +509,7 @@ pub fn label_and_fallback(p: &Preferences) -> (&'static str, bool) {
         return ("Cloud", false);
     }
     match effective(p) {
+        Engine::Whisper if p.local_whisper_model == Model::ParakeetV3 => ("Parakeet", false),
         Engine::Whisper => ("Whisper", false),
         Engine::WindowsOffline => ("SAPI", p.local_stt_engine == Engine::Whisper),
         Engine::LocalServer => ("Local Server", false),
@@ -487,8 +561,8 @@ impl Transport for Local {
                 sapi::transcribe(r.wav, &self.stop).map_err(VoiceError::Local)
             }
             Engine::Whisper => {
-                let exe =
-                    runtime().ok_or_else(|| VoiceError::Local("Missing Whisper worker".into()))?;
+                let exe = worker(p.local_whisper_model)
+                    .ok_or_else(|| VoiceError::Local("Missing Whisper worker".into()))?;
                 let model = model_path(p.local_whisper_model)
                     .ok_or_else(|| VoiceError::Local("Missing Whisper model".into()))?;
                 whisper(&exe, &model, &prompt, r.wav, &self.stop).map_err(VoiceError::Local)
@@ -564,9 +638,77 @@ mod tests {
     }
     #[test]
     fn worker_uses_stdin_and_one_prompt_argument() {
-        let args = args(Path::new("base.bin"), "OpenRouter, useEffect");
-        assert!(args.contains(&"--no-timestamps".into()));
-        assert_eq!(args[args.len() - 2], "--prompt");
-        assert_eq!(args.last().unwrap(), "OpenRouter, useEffect");
+        let exe = Path::new(r"C:\bin\whisper-cli.exe");
+        let line = args(exe, Path::new("base.bin"), "OpenRouter, useEffect");
+        assert!(line.contains(&"--no-timestamps".into()) && line.contains(&"-otxt".into()));
+        assert_eq!(line[line.len() - 2], "--prompt");
+        assert_eq!(line.last().unwrap(), "OpenRouter, useEffect");
+        // Parakeet ends with an error at an argument it does not know.
+        let exe = Path::new(r"C:\bin").join(PARAKEET);
+        let line = args(&exe, Path::new("p.bin"), "OpenRouter");
+        assert_eq!(line, ["-m", "p.bin", "--no-prints", "-f", "-"]);
+    }
+
+    /// Goes through Sable's own code with the files in the folder named by
+    /// `SABLE_SPEECH`: `archive.zip`, `take.wav` and the two models, all made
+    /// or fetched for a test. Prints what was heard and how long it took.
+    #[test]
+    #[ignore]
+    fn both_programs_of_the_archive_hear_a_take() {
+        let dir = PathBuf::from(std::env::var_os("SABLE_SPEECH").expect("a folder"));
+        let zip = fs::read(dir.join("archive.zip")).unwrap();
+        assert_eq!(zip.len() as u64, catalog(Asset::Runtime).bytes);
+        let _ = fs::create_dir(dir.join("bin"));
+        let mut programs = 0;
+        unpack(&zip, |name, program, bytes| {
+            programs += usize::from(program);
+            fs::write(dir.join("bin").join(name), bytes).map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert_eq!(programs, 2);
+        let wav = fs::read(dir.join("take.wav")).unwrap();
+        let stop = AtomicBool::new(false);
+        for (exe, model, hint) in [
+            ("whisper-cli.exe", Model::BaseEn, "Discord, Obsidian"),
+            (PARAKEET, Model::ParakeetV3, ""),
+        ] {
+            let exe = dir.join("bin").join(exe);
+            let model = dir.join(catalog(Asset::Model(model)).name);
+            for _ in 0..5 {
+                let start = Instant::now();
+                let text = whisper(&exe, &model, hint, &wav, &stop).unwrap();
+                println!("{} ms: {text}", start.elapsed().as_millis());
+                assert!(!text.is_empty());
+            }
+            // A stop ends the program with the take still in it.
+            let late = std::thread::scope(|s| {
+                let run = s.spawn(|| whisper(&exe, &model, "", &wav, &stop));
+                std::thread::sleep(Duration::from_millis(100));
+                stop.store(true, Ordering::Release);
+                let start = Instant::now();
+                assert!(run.join().unwrap().is_err());
+                start.elapsed()
+            });
+            println!("a stop took {} ms", late.as_millis());
+            assert!(late < Duration::from_millis(100));
+            stop.store(false, Ordering::Release);
+        }
+    }
+
+    #[test]
+    fn the_archive_gives_both_programs_or_nothing_is_published() {
+        // One stored file, no parakeet-cli.exe: an archive of another kind.
+        let mut zip = Vec::new();
+        let name = b"Release/readme.txt";
+        zip.extend(b"PK\x01\x02");
+        zip.resize(46, 0);
+        zip[28] = name.len() as u8;
+        zip.extend(name);
+        let end = zip.len();
+        zip.extend(b"PK\x05\x06");
+        zip.resize(end + 22, 0);
+        zip[end + 10] = 1;
+        let refused = install_runtime(&zip, &AtomicBool::new(false));
+        assert_eq!(refused.unwrap_err(), "Whisper CLI missing");
     }
 }

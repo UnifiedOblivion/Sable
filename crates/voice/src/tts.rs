@@ -3,33 +3,23 @@
 //!
 //! Synthesis and playback run on a short-lived worker thread that releases
 //! WinRT, COM, and WASAPI completely as soon as speech ends or is cancelled.
+//! A cloud voice is played while it arrives, by one more thread that ends
+//! with its request.
 
-use crate::bands::{Analyzer, LiveSpectrum};
+mod arriving;
+mod output;
+mod pace;
+
+use crate::bands::LiveSpectrum;
+use arriving::{Broken, Decoder, Line, Play, Speaker};
+use output::Output;
 use platform_win::preferences::{Preferences, SpeechProvider};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use windows::core::{GUID, HSTRING};
+use windows::core::HSTRING;
 use windows::Media::SpeechSynthesis::SpeechSynthesizer;
 use windows::Storage::Streams::DataReader;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
-use windows::Win32::Media::Audio::{
-    eConsole, eRender, IAudioClient, IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator,
-    AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, WAVEFORMATEX,
-    WAVEFORMATEXTENSIBLE,
-};
-use windows::Win32::Media::KernelStreaming::{KSDATAFORMAT_SUBTYPE_PCM, WAVE_FORMAT_EXTENSIBLE};
-use windows::Win32::Media::Multimedia::WAVE_FORMAT_IEEE_FLOAT;
-use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_ALL,
-    COINIT_MULTITHREADED,
-};
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
-
-const WAVE_FORMAT_PCM_TAG: u16 = 1;
-/// Standard `KSDATAFORMAT_SUBTYPE_IEEE_FLOAT` (`{00000003-0000-0010-8000-00aa00389b71}`).
-const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID =
-    GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 
 /// Decoded mono PCM produced by Windows SpeechSynthesizer.
 #[derive(Debug, Clone)]
@@ -37,17 +27,6 @@ pub struct SynthesizedPcm {
     pub sample_rate: u32,
     pub samples: Vec<f32>,
     pub wav_bytes: usize,
-}
-
-struct OwnedHandle(HANDLE);
-impl Drop for OwnedHandle {
-    fn drop(&mut self) {
-        if !self.0.is_invalid() {
-            unsafe {
-                let _ = CloseHandle(self.0);
-            }
-        }
-    }
 }
 
 /// Synthesize `text` to mono `f32` PCM via Windows `SpeechSynthesizer`.
@@ -211,60 +190,6 @@ pub fn parse_wav_mono_f32(wav: &[u8]) -> Result<(u32, Vec<f32>), String> {
     Ok((sample_rate, mono))
 }
 
-#[derive(Clone, Copy)]
-enum RenderSampleKind {
-    F32,
-    I16,
-}
-
-fn inspect_render_format(
-    fmt: *const WAVEFORMATEX,
-) -> Result<(u32, usize, RenderSampleKind), String> {
-    let wf = unsafe { &*fmt };
-    let rate = wf.nSamplesPerSec;
-    let channels = wf.nChannels as usize;
-    let bits = wf.wBitsPerSample;
-    let tag = wf.wFormatTag;
-    if rate == 0 || channels == 0 {
-        return Err("Invalid output wave format".into());
-    }
-    let kind = if tag as u32 == WAVE_FORMAT_IEEE_FLOAT && bits == 32 {
-        RenderSampleKind::F32
-    } else if tag == WAVE_FORMAT_PCM_TAG && bits == 16 {
-        RenderSampleKind::I16
-    } else if tag as u32 == WAVE_FORMAT_EXTENSIBLE && wf.cbSize >= 22 {
-        let ext = unsafe { &*(fmt as *const WAVEFORMATEXTENSIBLE) };
-        let sub = unsafe { std::ptr::addr_of!(ext.SubFormat).read_unaligned() };
-        if sub == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT && bits == 32 {
-            RenderSampleKind::F32
-        } else if sub == KSDATAFORMAT_SUBTYPE_PCM && bits == 16 {
-            RenderSampleKind::I16
-        } else {
-            return Err(format!("Unsupported output format ({bits}-bit)"));
-        }
-    } else {
-        return Err(format!("Unsupported output wave tag {tag} ({bits}-bit)"));
-    };
-    Ok((rate, channels, kind))
-}
-
-fn resample_mono(input: &[f32], from: u32, to: u32) -> Vec<f32> {
-    if from == to || input.is_empty() {
-        return input.to_vec();
-    }
-    let ratio = from as f64 / to as f64;
-    let out_len = (input.len() as f64 / ratio).floor() as usize;
-    let mut out = Vec::with_capacity(out_len);
-    for i in 0..out_len {
-        let pos = i as f64 * ratio;
-        let idx = (pos as usize).min(input.len() - 1);
-        let next = (idx + 1).min(input.len() - 1);
-        let frac = (pos - idx as f64) as f32;
-        out.push(input[idx] + (input[next] - input[idx]) * frac);
-    }
-    out
-}
-
 /// Synthesize and play `text` via WASAPI render while feeding live 28-band FFT
 /// and RMS into `spectrum`. When `audible` is false (proof mode), exercises the
 /// real SpeechSynthesizer, FFT feed, and WASAPI render open/write/stop/release
@@ -283,55 +208,19 @@ pub fn speak_with_spectrum(
         return Ok(pcm);
     }
     // Feed spectrum and exercise WASAPI render cleanly.
-    let _ = play_pcm_wasapi(&pcm, Some(spectrum), cancel, audible);
+    let _ = play_pcm_wasapi(pcm.clone(), Some(spectrum), cancel, audible);
     spectrum.clear();
     Ok(pcm)
 }
 
 fn decode_speech(mime: &str, data: &[u8]) -> Result<SynthesizedPcm, String> {
-    if data.starts_with(b"RIFF") {
-        let (sample_rate, samples) = parse_wav_mono_f32(data)?;
-        return Ok(SynthesizedPcm {
-            sample_rate,
-            samples,
-            wav_bytes: data.len(),
-        });
-    }
-    let mime = mime.to_ascii_lowercase();
-    if !(mime.starts_with("audio/pcm")
-        || mime.starts_with("audio/l16")
-        || mime.starts_with("application/octet-stream")
-        || mime.starts_with("audio/x-pcm"))
-        || data.len() < 2
-    {
-        return Err("Voice needs 16-bit PCM audio".into());
-    }
-    let field = |name: &str| {
-        mime.split(';')
-            .find_map(|p| p.trim().strip_prefix(name)?.parse::<u32>().ok())
-    };
-    let sample_rate = field("rate=").unwrap_or(24000);
-    let channels = field("channels=").unwrap_or(1) as usize;
-    if !(8000..=96000).contains(&sample_rate)
-        || !(1..=2).contains(&channels)
-        || !data.len().is_multiple_of(2 * channels)
-    {
+    let (mut decoder, mut samples) = (Decoder::new(), Vec::new());
+    decoder.push(mime, data, &mut samples)?;
+    if decoder.cut() || (2..4).contains(&data.len()) && data.len() % 2 == 1 {
         return Err("Unexpected speech format".into());
     }
-    let samples = data
-        .chunks_exact(2 * channels)
-        .map(|frame| {
-            frame
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|v| i16::from_le_bytes(*v) as f32 / 32768.)
-                .sum::<f32>()
-                / channels as f32
-        })
-        .collect();
     Ok(SynthesizedPcm {
-        sample_rate,
+        sample_rate: decoder.finish(mime, &mut samples)?,
         samples,
         wav_bytes: data.len(),
     })
@@ -360,21 +249,195 @@ fn synthesize_with_key(
     if p.speech_provider == SpeechProvider::Windows {
         return windows_speech(text, p);
     }
-    let speed = p.speech_speed as f64 / 100.;
-    let (body, id) = if p.speech_provider == SpeechProvider::ElevenLabs {
-        (
-            serde_json::json!({"text":text,"model_id":p.eleven_model,"voice_settings":{"speed":speed}}),
-            Some(p.eleven_voice.as_str()),
-        )
-    } else {
-        let mut req = serde_json::json!({"model":p.router_speech_model,"input":text,"voice":p.router_voice,"response_format":"pcm"});
-        if p.speech_speed != 100 {
-            req["speed"] = speed.into();
+    let (mut kind, mut data) = (String::new(), Vec::new());
+    speech_request(text, p, key)?.send(&mut |mime, part| {
+        if cancel.load(Ordering::Acquire) {
+            return Err("Cancelled".into());
         }
-        (req, None)
+        if kind.is_empty() {
+            kind = mime.into();
+        }
+        if data.len() + part.len() > MOST_SPEECH {
+            return Err("Speech response too large".into());
+        }
+        data.extend_from_slice(part);
+        Ok(())
+    })?;
+    decode_speech(&kind, &data)
+}
+
+/// The largest spoken reply that is taken: eight minutes at 24 kHz.
+const MOST_SPEECH: usize = 24 * 1024 * 1024;
+
+/// Voices that say in OpenRouter's list, or in ElevenLabs' own
+/// documentation, that they take a speed, on 2026-12-23. All of them reach
+/// from 0.7 to 1.2. A voice that lists none may refuse the request for it or
+/// ignore it, so for every other one the speed is made here.
+const TAKES_SPEED: &[&str] = &[
+    "speechify/simba-3.5",
+    "qwen/qwen-audio-3.1-tts-next",
+    "qwen/qwen-audio-3.1-tts-plus",
+    "qwen/qwen-audio-3.1-tts-flash",
+    "elevenlabs/eleven-v3",
+    "elevenlabs/eleven-flash-v2.5",
+    "elevenlabs/eleven-turbo-v2.5",
+    "elevenlabs/eleven-multilingual-v2",
+    "eleven_v3",
+    "eleven_flash_v2_5",
+    "eleven_turbo_v2_5",
+    "eleven_multilingual_v2",
+];
+
+/// The model a cloud provider speaks with, and whether it makes the speed.
+fn cloud_voice(p: &Preferences) -> (&str, bool) {
+    let model = if p.speech_provider == SpeechProvider::ElevenLabs {
+        p.eleven_model.as_str()
+    } else {
+        p.router_speech_model.as_str()
     };
-    let (mime, data) = crate::http::speech(body, id, key, cancel)?;
-    decode_speech(&mime, &data)
+    (model, TAKES_SPEED.contains(&model))
+}
+
+/// How fast the provider speaks, 1 being its own speed.
+fn speed_there(p: &Preferences) -> f64 {
+    if cloud_voice(p).1 {
+        f64::from(p.speech_speed) / 100.
+    } else {
+        1.
+    }
+}
+
+fn speech_request(
+    text: &str,
+    p: &Preferences,
+    key: Option<&str>,
+) -> Result<crate::http::SpeechRequest, String> {
+    let (body, voice) = speech_body(text, p);
+    crate::http::speech(body, voice, key)
+}
+
+/// What is asked of a cloud voice, and the ElevenLabs voice it goes to.
+fn speech_body<'a>(text: &str, p: &'a Preferences) -> (serde_json::Value, Option<&'a str>) {
+    let (model, _) = cloud_voice(p);
+    let speed = Some(speed_there(p)).filter(|s| *s != 1.);
+    if p.speech_provider == SpeechProvider::ElevenLabs {
+        let mut body = serde_json::json!({"text":text,"model_id":model});
+        if let Some(speed) = speed {
+            body["voice_settings"] = serde_json::json!({"speed":speed});
+        }
+        (body, Some(p.eleven_voice.as_str()))
+    } else {
+        let mut body = serde_json::json!({"model":model,"input":text,"voice":p.router_voice,"response_format":"pcm"});
+        if let Some(speed) = speed {
+            body["speed"] = speed.into();
+        }
+        (body, None)
+    }
+}
+
+/// About how many seconds a voice takes for a text. Letters of a script that
+/// writes whole syllables count for three.
+fn about(text: &str) -> f64 {
+    let letters: usize = text
+        .chars()
+        .map(|c| if c >= '\u{2e80}' { 3 } else { 1 })
+        .sum();
+    letters as f64 / 15.
+}
+
+/// What a voice that broke off after `heard` seconds had not said yet, from
+/// the start of the sentence it was in. It counts with a slow voice: a
+/// sentence said twice is better than one left out.
+fn unsaid(text: &str, heard: f64) -> &str {
+    let mut said = (heard / about(text).max(0.1) * 0.8).min(1.) * text.len() as f64;
+    let mut start = 0;
+    let mut ended = false;
+    for (i, c) in text.char_indices() {
+        if ended && !c.is_whitespace() {
+            start = i;
+            ended = false;
+        }
+        said -= c.len_utf8() as f64;
+        if said < 0. {
+            break;
+        }
+        let stop = matches!(c, '.' | '!' | '?');
+        ended = matches!(c, '\n' | '。' | '！' | '？')
+            || stop
+                && text[i + c.len_utf8()..]
+                    .chars()
+                    .next()
+                    .is_none_or(char::is_whitespace)
+            || ended && c.is_whitespace();
+    }
+    &text[start..]
+}
+
+/// Plays a cloud voice while it arrives.
+fn speak_arriving(
+    request: crate::http::SpeechRequest,
+    text: &str,
+    p: &Preferences,
+    spectrum: &LiveSpectrum,
+    cancel: &Arc<AtomicBool>,
+    out: &mut dyn Speaker,
+) -> Result<(), Broken> {
+    let line = Arc::new(Line::default());
+    let (into, stop) = (line.clone(), cancel.clone());
+    crate::pipeline::spawn_worker("sable-speech", move || {
+        let end = receive(request, &into, &stop);
+        into.end(end);
+    });
+    Play {
+        spectrum: Some(spectrum),
+        cancel,
+        // What the provider cannot do is done here.
+        percent: if cloud_voice(p).1 {
+            100
+        } else {
+            p.speech_speed
+        },
+        gain: voice_gain(p.speech_volume),
+        about: about(text) / speed_there(p),
+        soft: true,
+    }
+    .run(&line, out)
+}
+
+/// Puts what a host sends into the line. It ends with the reply, or with the
+/// next piece after nobody listens any more.
+fn receive(
+    request: crate::http::SpeechRequest,
+    line: &Line,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    let mut decoder = Decoder::new();
+    let (mut kind, mut sound, mut size) = (String::new(), Vec::new(), 0);
+    request.send(&mut |mime, part| {
+        if cancel.load(Ordering::Acquire) || line.left() {
+            return Err("Cancelled".into());
+        }
+        size += part.len();
+        if size > MOST_SPEECH {
+            return Err("Speech response too large".into());
+        }
+        if kind.is_empty() {
+            kind = mime.into();
+        }
+        decoder.push(mime, part, &mut sound)?;
+        if let Some(rate) = decoder.rate() {
+            line.add(rate, &sound);
+            sound.clear();
+        }
+        Ok(())
+    })?;
+    let rate = decoder.finish(&kind, &mut sound)?;
+    line.add(rate, &sound);
+    Ok(())
+}
+
+fn voice_gain(volume: u8) -> f32 {
+    (volume as f32 / 100.).powf(1.45)
 }
 
 pub fn speak_configured(
@@ -387,18 +450,31 @@ pub fn speak_configured(
     if cancel.load(Ordering::Acquire) || (audible && p.speech_volume == 0) {
         return Ok(());
     }
-    let mut pcm = if audible {
-        synthesize_configured(text, p, cancel)?
-    } else {
-        windows_speech(text, p)?
-    };
+    let mut text = text;
+    if audible && p.speech_provider != SpeechProvider::Windows {
+        let request = speech_request(text, p, None)?;
+        // Opened first: nothing is asked and paid for where nothing can play.
+        let played = {
+            let mut out = Output::open(true)?;
+            speak_arriving(request, text, p, spectrum, cancel, &mut out)
+        };
+        spectrum.clear();
+        match played {
+            Ok(()) => return Ok(()),
+            Err(broken) if broken.heard == 0. => return Err(broken.why),
+            // Half of it is said. The voice on this PC says the rest.
+            Err(broken) => text = unsaid(text, broken.heard * speed_there(p)),
+        }
+    }
+    let mut pcm = windows_speech(text, p)?;
     if cancel.load(Ordering::Acquire) {
         return Ok(());
     }
+    let gain = voice_gain(p.speech_volume);
     for s in &mut pcm.samples {
-        *s *= (p.speech_volume as f32 / 100.).powf(1.45);
+        *s *= gain;
     }
-    let result = play_pcm_wasapi(&pcm, Some(spectrum), cancel, audible);
+    let result = play_pcm_wasapi(pcm, Some(spectrum), cancel, audible);
     spectrum.clear();
     result
 }
@@ -588,7 +664,7 @@ pub fn play_recording(
     volume: u8,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(), String> {
-    let gain = (volume as f32 / 100.).powf(1.45) / 32768.;
+    let gain = voice_gain(volume) / 32768.;
     let mut samples: Vec<f32> = samples.iter().map(|s| *s as f32 * gain).collect();
     // The same rest after the last sample that a sound gets.
     samples.extend(std::iter::repeat_n(0., rate as usize / 5));
@@ -597,7 +673,7 @@ pub fn play_recording(
         wav_bytes: samples.len() * 2,
         samples,
     };
-    play_pcm_wasapi(&pcm, None, cancel, true)
+    play_pcm_wasapi(pcm, None, cancel, true)
 }
 pub fn cue(cue: Cue, volume: u8, palette: CuePalette) {
     if volume == 0 || crate::simulated() {
@@ -613,7 +689,7 @@ pub fn cue(cue: Cue, volume: u8, palette: CuePalette) {
             let rest = pcm.sample_rate as usize / 5;
             pcm.samples.extend(std::iter::repeat_n(0., rest));
             pcm.wav_bytes = pcm.samples.len() * 2;
-            let _ = play_pcm_wasapi(&pcm, None, &Arc::new(AtomicBool::new(false)), true);
+            let _ = play_pcm_wasapi(pcm, None, &Arc::new(AtomicBool::new(false)), true);
         });
 }
 
@@ -775,197 +851,79 @@ fn every_cue_has_a_recording_in_every_palette() {
     }
 }
 
+/// Plays a sound that is there as a whole, as it is.
 fn play_pcm_wasapi(
-    pcm: &SynthesizedPcm,
+    mut pcm: SynthesizedPcm,
     spectrum: Option<&Arc<LiveSpectrum>>,
     cancel: &Arc<AtomicBool>,
     audible: bool,
 ) -> Result<(), String> {
-    let com_ok = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
-    let res = play_pcm_inner(pcm, spectrum, cancel, audible);
-    if com_ok {
-        unsafe { CoUninitialize() };
+    let mut out = Output::open(audible)?;
+    if !audible {
+        // Enough to go through every step of a sound in a proof, in silence.
+        pcm.samples
+            .truncate((pcm.sample_rate as usize / 16).max(1024));
     }
-    res
-}
-
-fn play_pcm_inner(
-    pcm: &SynthesizedPcm,
-    spectrum: Option<&Arc<LiveSpectrum>>,
-    cancel: &Arc<AtomicBool>,
-    audible: bool,
-) -> Result<(), String> {
-    let ev = OwnedHandle(
-        unsafe { CreateEventW(None, false, false, None) }
-            .map_err(|e| format!("CreateEventW failed: {e}"))?,
-    );
-
-    let (client, render, rate, channels, kind, buf_frames) = unsafe {
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
-                .map_err(|e| format!("Render enumerator failed: {e}"))?;
-        let device = enumerator
-            .GetDefaultAudioEndpoint(eRender, eConsole)
-            .map_err(|_| "No default audio output device".to_string())?;
-        let client: IAudioClient = device
-            .Activate(CLSCTX_ALL, None)
-            .map_err(|e| format!("Render activate failed: {e}"))?;
-        let mix_fmt = client
-            .GetMixFormat()
-            .map_err(|e| format!("Render GetMixFormat failed: {e}"))?;
-        let parsed = inspect_render_format(mix_fmt);
-        let init = if parsed.is_ok() {
-            client
-                .Initialize(
-                    AUDCLNT_SHAREMODE_SHARED,
-                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                    500_000,
-                    0,
-                    mix_fmt,
-                    None,
-                )
-                .map_err(|e| format!("Render Initialize failed: {e}"))
-        } else {
-            Ok(())
-        };
-        CoTaskMemFree(Some(mix_fmt.cast()));
-        let (rate, channels, kind) = parsed?;
-        init?;
-        client
-            .SetEventHandle(ev.0)
-            .map_err(|e| format!("Render SetEventHandle failed: {e}"))?;
-        let buf_frames = client
-            .GetBufferSize()
-            .map_err(|e| format!("GetBufferSize failed: {e}"))? as usize;
-        let render: IAudioRenderClient = client
-            .GetService()
-            .map_err(|e| format!("GetService(IAudioRenderClient) failed: {e}"))?;
-        (client, render, rate, channels, kind, buf_frames)
-    };
-
-    let resampled = resample_mono(&pcm.samples, pcm.sample_rate, rate);
-    // In non-audible proof mode, exercise ~60 ms of render lifecycle so proofs run fast and silently.
-    let total = if audible {
-        resampled.len()
-    } else {
-        resampled.len().min((rate as usize / 16).max(1024))
-    };
-    let mut analyzer = spectrum.map(|_| Analyzer::new(rate));
-    let mut cursor = 0usize;
-
-    let write_chunk = |render: &IAudioRenderClient,
-                       slice: &[f32],
-                       channels: usize,
-                       kind: RenderSampleKind,
-                       audible: bool|
-     -> Result<(), String> {
-        let n = slice.len() as u32;
-        if n == 0 {
-            return Ok(());
-        }
-        unsafe {
-            let ptr = render
-                .GetBuffer(n)
-                .map_err(|e| format!("Render GetBuffer failed: {e}"))?;
-            match kind {
-                RenderSampleKind::F32 => {
-                    let dst =
-                        std::slice::from_raw_parts_mut(ptr as *mut f32, slice.len() * channels);
-                    if audible {
-                        for (i, &s) in slice.iter().enumerate() {
-                            for c in 0..channels {
-                                dst[i * channels + c] = s;
-                            }
-                        }
-                    } else {
-                        dst.fill(0.0);
-                    }
-                }
-                RenderSampleKind::I16 => {
-                    let dst =
-                        std::slice::from_raw_parts_mut(ptr as *mut i16, slice.len() * channels);
-                    if audible {
-                        for (i, &s) in slice.iter().enumerate() {
-                            let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
-                            for c in 0..channels {
-                                dst[i * channels + c] = v;
-                            }
-                        }
-                    } else {
-                        dst.fill(0);
-                    }
-                }
-            }
-            render
-                .ReleaseBuffer(n, 0)
-                .map_err(|e| format!("Render ReleaseBuffer failed: {e}"))?;
-        }
-        Ok(())
-    };
-
-    // Pre-fill initial buffer before Start.
-    let initial = buf_frames.min(total);
-    if initial > 0 {
-        let slice = &resampled[..initial];
-        if let (Some(analyzer), Some(spec)) = (analyzer.as_mut(), spectrum) {
-            analyzer.push(slice, spec);
-        }
-        write_chunk(&render, slice, channels, kind, audible)?;
-        cursor += initial;
+    Play {
+        spectrum: spectrum.map(|s| &**s),
+        cancel,
+        percent: 100,
+        gain: 1.,
+        about: 0.,
+        soft: false,
     }
-
-    unsafe {
-        client
-            .Start()
-            .map_err(|e| format!("Render Start failed: {e}"))?;
-    }
-
-    while cursor < total && !cancel.load(Ordering::Acquire) {
-        let wait = unsafe { WaitForSingleObject(ev.0, 100) };
-        if cancel.load(Ordering::Acquire) {
-            break;
-        }
-        if wait != WAIT_OBJECT_0 {
-            continue;
-        }
-        let padding = unsafe { client.GetCurrentPadding().unwrap_or(0) as usize };
-        let avail = buf_frames.saturating_sub(padding);
-        let to_write = avail.min(total - cursor);
-        if to_write > 0 {
-            let slice = &resampled[cursor..cursor + to_write];
-            if let (Some(analyzer), Some(spec)) = (analyzer.as_mut(), spectrum) {
-                analyzer.push(slice, spec);
-            }
-            write_chunk(&render, slice, channels, kind, audible)?;
-            cursor += to_write;
-        }
-    }
-
-    // Drain queued frames while audible (interruptible by cancel).
-    if audible && !cancel.load(Ordering::Acquire) {
-        for _ in 0..40 {
-            if cancel.load(Ordering::Acquire) {
-                break;
-            }
-            let padding = unsafe { client.GetCurrentPadding().unwrap_or(0) };
-            if padding == 0 {
-                break;
-            }
-            let _ = unsafe { WaitForSingleObject(ev.0, 30) };
-        }
-    }
-
-    unsafe {
-        let _ = client.Stop();
-    }
-    drop(render);
-    drop(client);
-    Ok(())
+    .run(&Line::whole(pcm.sample_rate, pcm.samples), &mut out)
+    .map_err(|broken| broken.why)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_speed_goes_only_to_a_voice_that_lists_one() {
+        let mut p = Preferences {
+            speech_provider: SpeechProvider::OpenRouter,
+            speech_speed: 115,
+            ..Default::default()
+        };
+        // The default voice lists none, so nothing is said about it.
+        assert_eq!(p.router_speech_model, "elevenlabs/eleven-v4-turbo");
+        assert!(speech_body("Hi", &p).0.get("speed").is_none());
+        assert_eq!((speed_there(&p), cloud_voice(&p).1), (1., false));
+        p.router_speech_model = "speechify/simba-3.5".into();
+        assert_eq!(speech_body("Hi", &p).0["speed"], 1.15);
+        p.speech_speed = 100;
+        assert!(speech_body("Hi", &p).0.get("speed").is_none());
+        p.speech_provider = SpeechProvider::ElevenLabs;
+        p.speech_speed = 90;
+        let (body, voice) = speech_body("Hi", &p);
+        assert_eq!(p.eleven_model, "eleven_flash_v2_5");
+        assert_eq!(body["voice_settings"]["speed"], 0.9);
+        assert_eq!(voice, Some(p.eleven_voice.as_str()));
+        p.eleven_model = "eleven_v4_turbo".into();
+        assert!(speech_body("Hi", &p).0.get("voice_settings").is_none());
+    }
+
+    #[test]
+    fn a_voice_that_broke_off_is_followed_from_the_start_of_its_sentence() {
+        let text = "The shop opens at 9.30 today. It closes at six. Bring the red folder, please.";
+        assert_eq!(unsaid(text, 0.), text);
+        // In the middle of the second one, and just after it.
+        let at = |words: &str| (text.find(words).unwrap() as f64) / 15. / 0.8;
+        assert!(unsaid(text, at("closes")).starts_with("It closes"));
+        assert!(unsaid(text, at("red")).starts_with("Bring"));
+        assert!(unsaid(text, 0.5).starts_with("The shop"));
+        // Never past the last sentence, and never into a letter.
+        assert!(unsaid(text, 900.).starts_with("Bring"));
+        let other = "Größe ist wichtig.\nÜbermorgen kommt Zoë. 明日は雨です。傘を持ってください。";
+        for tenth in 0..200 {
+            let rest = unsaid(other, f64::from(tenth) / 10.);
+            assert!(!rest.is_empty() && other.ends_with(rest));
+        }
+        assert!(unsaid(other, 900.).starts_with('傘'));
+        assert_eq!(unsaid("", 1.), "");
+    }
 
     #[test]
     fn parses_standard_wav_into_mono_f32() {
@@ -985,7 +943,7 @@ mod tests {
     fn default_output_accepts_a_silent_sound() {
         let pcm = tone(Cue::Listen, 60, CuePalette::Soft);
         let silent = play_pcm_wasapi(
-            &pcm,
+            pcm,
             Some(&Arc::new(LiveSpectrum::new())),
             &Arc::new(AtomicBool::new(false)),
             false,

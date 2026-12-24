@@ -2546,7 +2546,7 @@ pub fn host() -> AnyResult<()> {
                                 }
                                 VoiceInstall { asset } => voice::local::install(asset, &stop, |received, total| {
                                     report(json!({"asset":asset,"received":received,"total":total}));
-                                }).map(|_| "Whisper download verified".to_owned()),
+                                }).map(|_| "Download verified".to_owned()),
                                 VoiceDelete { model } => voice::local::delete_model(model)
                                     .map(|_| "Model removed".to_owned()),
                                 VoiceCatalog { kind } => {

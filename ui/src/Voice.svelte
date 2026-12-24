@@ -68,22 +68,48 @@
 
   const sttModels: [id: string, name: string, note: string][] = [
     ['microsoft/mai-transcribe-2.5', 'MAI-Transcribe 2.5', 'Default · $0.10/hr in Dec 2026'],
-    ['cohere/transcribe-2', 'Cohere Transcribe 2', '$0.09/hr in Dec 2026'],
-    ['elevenlabs/scribe-v2', 'ElevenLabs Scribe v2', 'From $0.22/hr in Dec 2026'],
-    ['mistralai/voxtral-small-transcribe-3-0', 'Voxtral Small Transcribe 3', 'Alternative for English'],
+    ['elevenlabs/scribe-v3', 'ElevenLabs Scribe v3', '$0.20/hr in Dec 2026, $0.25 with names'],
+    ['mistralai/voxtral-small-transcribe-3-1', 'Voxtral Small Transcribe 3.1', 'Close to the best in 25 languages · $0.24/hr in Dec 2026'],
+    ['cohere/transcribe-2', 'Cohere Transcribe 2', 'Good with code, takes no names · $0.09/hr in Dec 2026'],
   ]
+  const deepseek = 'deepseek/deepseek-v4.1-flash-1214'
+  // Ask, pictures and cleanup each want something else of a model, so each has a list of its own.
   const askModels: [id: string, name: string, note: string][] = [
-    ['deepseek/deepseek-v4.1-flash-1214', 'DeepSeek V4.1 Flash · 1214', 'Default · Fast responses'],
-    ['openai/gpt-6.2-sol', 'GPT-6.2 Sol', 'Short rewrites and image questions'],
-    ['google/gemini-4-hydrogen', 'Gemini 4 Hydrogen', 'Multimodal reasoning'],
-    ['google/gemini-4-neon', 'Gemini 4 Neon', 'Complex questions'],
+    [deepseek, 'DeepSeek V4.1 Flash · 1214', 'Default · Fast responses'],
+    ['anthropic/claude-haiku-5.5', 'Claude Haiku 5.5', 'Says more often when it does not know'],
+    ['google/gemini-helium', 'Gemini Helium', 'Knows more, starts later and costs more'],
+    ['openai/gpt-6.2-sol', 'GPT-6.2 Sol', 'Complex questions'],
+  ]
+  const visionModels: [id: string, name: string, note: string][] = [
+    [deepseek, 'DeepSeek V4.1 Flash · 1214', 'Default'],
+    ['openai/gpt-6.1-terra', 'GPT-6.1 Terra', 'Documents and tables'],
+    ['openai/gpt-6.2-sol', 'GPT-6.2 Sol', 'Most exact with documents, starts later'],
+    ['google/gemini-helium', 'Gemini Helium', ''],
+  ]
+  const cleanupModels: [id: string, name: string, note: string][] = [
+    ['', 'Same as Ask', ''],
+    ['google/gemma-4-31b-it', 'Gemma 4 31B', 'Best in a test of real dictations'],
+    ['anthropic/claude-haiku-5.5', 'Claude Haiku 5.5', ''],
   ]
   // The research model runs the searches, weighs the sources and writes the report.
   const researchModels: [id: string, name: string, note: string][] = [
     ['google/gemini-4-hydrogen', 'Gemini 4 Hydrogen', 'Default'],
+    ['google/gemini-helium', 'Gemini Helium', ''],
+    ['google/gemini-4-neon', 'Gemini 4 Neon', 'Best, and the most expensive'],
     ['openai/gpt-6.2-sol', 'GPT-6.2 Sol', ''],
-    ['anthropic/claude-sonnet-5.5', 'Claude Sonnet 5.5', ''],
-    ['deepseek/deepseek-v4.1-flash-1214', 'DeepSeek V4.1 Flash · 1214', 'Lowest cost'],
+    [deepseek, 'DeepSeek V4.1 Flash · 1214', 'Lowest cost'],
+  ]
+  // No longer offered. Whoever chose one keeps it, and sees it by its name.
+  const former: Record<string, string> = {
+    'elevenlabs/scribe-v2': 'ElevenLabs Scribe v2',
+    'mistralai/voxtral-small-transcribe-3-0': 'Voxtral Small Transcribe 3',
+    'anthropic/claude-sonnet-5.5': 'Claude Sonnet 5.5',
+  }
+  const names: Record<string, string> = {...former,
+    ...Object.fromEntries([...sttModels, ...askModels, ...visionModels, ...cleanupModels, ...researchModels].map(([id, name]) => [id, name]))}
+  // Models for Ollama that answer well on an ordinary PC.
+  const pcModels: [id: string, note: string][] = [
+    ['qwen3.5:4b', 'Default'], ['qwen3.5:9b', 'Better, for a PC with 16 GB of memory'], ['gemma4:e4b', 'Quickest'],
   ]
 
   const opened = $state<Record<string, boolean>>({})
@@ -123,11 +149,18 @@
     }
   }
 
-  const models: Record<WhisperModel,string> = {TinyEn:'Tiny.en',BaseEn:'Base.en',SmallEn:'Small.en',LargeV3Turbo:'Large-v3-Turbo'}
+  const models: Record<WhisperModel,string> = {TinyEn:'Whisper Tiny.en',BaseEn:'Whisper Base.en',SmallEn:'Whisper Small.en',LargeV3Turbo:'Whisper Large-v3-Turbo',ParakeetV3:'Parakeet v3'}
+  const about: Partial<Record<WhisperModel,string>> = {
+    BaseEn:'Small. English, and it takes your word list.',
+    ParakeetV3:'Recommended. 25 languages, and no word list. By NVIDIA, licensed CC BY 4.0.',
+    LargeV3Turbo:'Most languages, and it takes your word list. Slow without a graphics card.'}
+  // Tiny and Small are behind Parakeet at everything. They stay for whoever has them.
+  const library = $derived(voice.library.filter(e => e.asset === 'Runtime' || e.installed ||
+    e.asset.Model === prefs.local_whisper_model || !['TinyEn','SmallEn'].includes(e.asset.Model)))
   const whisper = $derived(prefs.local_stt_engine === 'Whisper')
   const available = $derived(whisperAvailable(voice, prefs.local_whisper_model))
   const engine = $derived(prefs.local_stt_engine === 'LocalServer' ? prefs.local_stt_model :
-    whisper && available ? 'Whisper ' + models[prefs.local_whisper_model] : 'Windows Offline')
+    whisper && available ? models[prefs.local_whisper_model] : 'Windows Offline')
   const busy = $derived(!!job && !job.done)
   const context = $derived(prefs.screen_context_mode !== 'Off')
   let app = $state('')
@@ -161,6 +194,14 @@
       <input aria-label={title + ' model'} value={model} maxlength="96" spellcheck="false" onchange={e=>serverChange(stt,'model',e.currentTarget)}/>
       <button class="add" disabled={off || busy} onclick={()=>startJob('voice_probe',{url,stt})}>{busy && job?.stt===stt ? 'Detecting…' : 'Test & Detect Models'}</button>
     </div>
+    {#if !stt}
+      <div class="fields wrap">
+        <small>Good on a PC</small>
+        {#each pcModels as [id,note]}
+          <button class="add" title={note} aria-pressed={id===model} onclick={()=>onchange({local_llm_model:id})}>{id}</button>
+        {/each}
+      </div>
+    {/if}
     {#if job?.stt === stt && job.url === url && job.done}
       <div class="fields wrap" class:err={job.error} role="status">
         <small>{job.message}</small>
@@ -188,14 +229,14 @@
       onchange={v=>onchange({voice_mode:v as Prefs['voice_mode']})}/>
   </div>
   <div class="row">
-    <span class="engine-name"><Optic name="wave" size={23}/>{local ? engine : sttModels.find(m=>m[0]===prefs.voice_stt_model)?.[1] ?? prefs.voice_stt_model}</span>
+    <span class="engine-name"><Optic name="wave" size={23}/>{local ? engine : names[prefs.voice_stt_model] ?? prefs.voice_stt_model}</span>
     <small class="assistant">
       {#if local && prefs.local_llm_mode === 'Off'}
         Local rules only <b>Ask off</b>
       {:else if local}
         Cleanup &amp; Ask <b>{prefs.local_llm_model}</b>
       {:else if voice.has_key}
-        Ask <b>{askModels.find(m => m[0] === prefs.voice_ask_model)?.[1] ?? prefs.voice_ask_model}</b>
+        Ask <b>{names[prefs.voice_ask_model] ?? prefs.voice_ask_model}</b>
       {:else}
         OpenRouter key required
       {/if}
@@ -204,7 +245,7 @@
   {#if local}
     <div class="row"><div>Local speech engine<small>Uses Sable’s microphone input.</small></div>
       <Segmented label="Local speech engine" value={prefs.local_stt_engine}
-        options={[{value:'Whisper',label:'Whisper'},{value:'WindowsOffline',label:'Windows Offline'},{value:'LocalServer',label:'Local Server'}]}
+        options={[{value:'Whisper',label:'Whisper & Parakeet'},{value:'WindowsOffline',label:'Windows Offline'},{value:'LocalServer',label:'Local Server'}]}
         onchange={v=>onchange({local_stt_engine:v as Prefs['local_stt_engine']})}/>
     </div>
     {#if prefs.local_stt_engine==='LocalServer'}{@render server(true)}{/if}
@@ -213,17 +254,18 @@
 
 {#if local}
   {#if whisper}
-    <h2>Whisper model library<span>Downloads for 16 kHz mono audio</span></h2>
+    <h2>Speech model library<span>Downloads for 16 kHz mono audio</span></h2>
     <section id="s-whisper" class:found={found==='whisper'}>
-      {#each voice.library as entry (entry.name)}
+      {#each library as entry (entry.name)}
         {@const asset = entry.asset}
         {@const model = asset === 'Runtime' ? undefined : asset.Model}
         {@const selected = model === prefs.local_whisper_model}
         {@const downloading = busy && JSON.stringify(job?.asset)===JSON.stringify(asset)}
         <div class="row model-row">
           <div>
-            <strong>{model ? models[model] : 'Whisper runtime'}</strong>
+            <strong>{model ? models[model] : 'Speech runtime'}</strong>
             <small>{entry.name}<span>{Math.ceil(entry.bytes/1048576)} MiB</span></small>
+            {#if model && about[model]}<small>{about[model]}</small>{/if}
           </div>
           <div class="fields">
             {#if downloading}
@@ -306,16 +348,26 @@
 {#if !local}
 <h2>OpenRouter models<span>Search the catalog or enter a new ID.</span></h2>
 <section id="s-voice_models" class:found={found === 'voice_models'}>
-  <ModelPicker label="Transcription" kind="transcription" value={prefs.voice_stt_model} presets={sttModels}
+  <ModelPicker label="Transcription" kind="transcription" value={prefs.voice_stt_model} presets={sttModels} {names}
     {job} {off} {startJob} onpick={id=>onchange({voice_stt_model:id})}/>
-  <ModelPicker label="Ask" kind="text" value={prefs.voice_ask_model} presets={askModels}
+  <ModelPicker label="Ask" kind="text" value={prefs.voice_ask_model} presets={askModels} {names}
     {job} {off} {startJob} onpick={id=>onchange({voice_ask_model:id})}/>
-  <ModelPicker label="Research" kind="text" value={prefs.voice_research_model} presets={researchModels}
+  <ModelPicker label="Research" kind="text" value={prefs.voice_research_model} presets={researchModels} {names}
     {job} {off} {startJob} onpick={id=>onchange({voice_research_model:id})}/>
-  <ModelPicker label="Ask about image" kind="vision" value={prefs.voice_vision_model} presets={askModels}
+  <ModelPicker label="Ask about image" kind="vision" value={prefs.voice_vision_model} presets={visionModels} {names}
     {job} {off} {startJob} onpick={id=>onchange({voice_vision_model:id})}/>
-  <ModelPicker label="Cleanup & Edit" kind="text" value={prefs.voice_cleanup_model} presets={[['','Same as Ask',''],...askModels]}
+  <ModelPicker label="Cleanup & Edit" kind="text" value={prefs.voice_cleanup_model} presets={cleanupModels} {names}
     {job} {off} {startJob} onpick={id=>onchange({voice_cleanup_model:id})}/>
+</section>
+<section>
+  <div class="row" id="s-voice_send_names" class:found={found==='voice_send_names'}>
+    <div>Names for transcription<small>Send up to 40 names with each recording, so they are spelled right: words from your dictionary, apps on this PC and playlists. They go to OpenRouter and the host of the model. A person's name goes along only if it is in your dictionary. Contacts, window titles and names with a longer number stay on this PC.</small></div>
+    <Switch label="Send names with a recording" checked={prefs.voice_send_names} onchange={v=>onchange({voice_send_names:v})}/>
+  </div>
+  <div class="row" id="s-voice_live_router" class:found={found==='voice_live_router'}>
+    <div>Live words over OpenRouter<small>Show words while you speak without a Deepgram key, by ElevenLabs Scribe v3 Live. It hears the recording as well as the model above and costs $0.22/hr in Dec 2026 on top. OpenRouter holds 50 cents of your balance until you stop. A Deepgram key goes first.</small></div>
+    <Switch label="Live words over OpenRouter" checked={prefs.voice_live_router} onchange={v=>onchange({voice_live_router:v})}/>
+  </div>
 </section>
 <h2>Deepgram live preview key<span>Optional key stored in Windows Credential Manager.</span></h2>
 <section id="s-voice_deepgram" class:found={found === 'voice_deepgram'}>
