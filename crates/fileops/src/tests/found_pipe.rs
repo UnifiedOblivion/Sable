@@ -1,0 +1,326 @@
+//! The findings of the reviews that need a window and a worker. Where the
+//! worker has to go away at one certain moment, a pretended one is at the
+//! other end of the pipe: it reads and says what the test wants.
+use super::{
+    worker::{report, rules, worker, Window},
+    world::{files, plain_rules, replace, seen, shown, two_drives, World},
+};
+use crate::{
+    job::*,
+    lab::*,
+    pipe::{self, Pipe, Server},
+    plan::*,
+    sys::*,
+    talk::*,
+    work,
+};
+use std::{
+    fs, io,
+    sync::{
+        atomic::{AtomicU32, Ordering::*},
+        Arc,
+    },
+    time::Duration,
+};
+
+const QUIET: Duration = Duration::from_millis(400);
+/// A worker that does nothing by itself.
+struct Pretended(Server);
+impl Pretended {
+    fn new(room: &Room) -> Self {
+        let _ = fs::create_dir(room.at("home"));
+        Self(Server::new(&pipe::name(&room.at("home"))).unwrap())
+    }
+    /// The next window, if one comes soon.
+    fn come(&mut self) -> Option<Arc<Pipe>> {
+        self.0
+            .accept(QUIET.as_millis() as u32)
+            .ok()
+            .flatten()
+            .map(Arc::new)
+    }
+}
+fn hears(pipe: &Pipe) -> (u128, Say) {
+    let (n, say) = unframe::<Say>(|into| pipe.read(into)).unwrap();
+    (n, say.unwrap())
+}
+/// Everything that comes until it is quiet.
+fn all_of(pipe: &Arc<Pipe>) -> Vec<(u128, Say)> {
+    let (to, from) = std::sync::mpsc::channel();
+    let reads = pipe.clone();
+    let t = std::thread::spawn(move || {
+        while let Ok((n, Some(say))) = unframe::<Say>(|into| reads.read(into)) {
+            let _ = to.send((n, say));
+        }
+    });
+    let mut out = vec![];
+    while let Ok(it) = from.recv_timeout(QUIET) {
+        out.push(it)
+    }
+    pipe.close();
+    t.join().unwrap();
+    out
+}
+fn say(pipe: &Pipe, number: u128, hear: &Hear) {
+    pipe.write(&frame(number, hear)).unwrap()
+}
+fn ask(room: &Room, n: u32) -> Ask {
+    Ask::Recycle(vec![room.at(&format!("a/{n}"))])
+}
+
+/// W4: "copy this, then delete it" is never sent the other way round.
+#[test]
+fn w4_requests_come_again_in_their_order() {
+    let room = Room::new("w4");
+    let mut worker = Pretended::new(&room);
+    let window = Window::of(&room);
+    let asked: Vec<_> = (0..12).map(|n| window.client.ask(ask(&room, n))).collect();
+    let pipe = worker.come().unwrap();
+    let first: Vec<_> = (0..12).map(|_| hears(&pipe).0).collect();
+    assert_eq!(first, asked);
+    pipe.close();
+    drop(pipe);
+    let again: Vec<_> = all_of(&worker.come().unwrap())
+        .iter()
+        .map(|s| s.0)
+        .collect();
+    assert_eq!(again, asked);
+}
+/// W5: a list that could not be written does not come back over a newer one.
+#[test]
+fn w5_an_old_list_does_not_come_back() {
+    let room = Room::new("w5");
+    let mut worker = Pretended::new(&room);
+    let window = Window::of(&room);
+    let one = |n: u8| vec![drive(n, Fs::Ntfs).id];
+    let old = window.client.never(Some(vec![]));
+    let pipe = worker.come().unwrap();
+    assert_eq!(hears(&pipe).0, old);
+    // As the worker of before said it.
+    say(&pipe, old, &Hear::Halted(Trouble::Full));
+    let new = window.client.never(Some(one(2)));
+    assert_eq!(hears(&pipe).0, new);
+    pipe.close();
+    drop(pipe);
+    let again = all_of(&worker.come().unwrap());
+    assert_eq!(again, [(new, Say::Never(Some(one(2))))]);
+}
+/// W5: and the worker says so with a last word.
+#[test]
+fn w5_a_list_that_cannot_be_written() {
+    let room = Room::new("w5r");
+    files(&room, &[("a/1", "one")]);
+    drop(World::new(&room, plain_rules(&room)).unwrap());
+    let calls = {
+        let w = World::new(&room, plain_rules(&room)).unwrap();
+        w.lab.count()
+    };
+    let bad = Rules {
+        always: vec![
+            (Call::Write, "home".into(), 112),
+            (Call::Reserve, "home".into(), 112),
+        ],
+        from: calls,
+        ..rules()
+    };
+    let (_, w) = worker(&room, bad, 300);
+    let window = Window::of(&room);
+    let all = vec![drive(2, Fs::Ntfs).id];
+    let hear = window.next(window.client.never(Some(all.clone())));
+    assert!(
+        matches!(&hear, Hear::Refused(why) if why[0].1 == Trouble::Full),
+        "{hear:?}"
+    );
+    // What the user has said holds in this worker all the same.
+    let Hear::Never(now) = window.next(window.client.never(None)) else {
+        panic!()
+    };
+    assert_eq!(now, all);
+    drop(window);
+    w.join().unwrap().unwrap();
+}
+/// W7: the worker goes just after it was told to end a job. The next one does
+/// not begin that job again.
+#[test]
+fn w7_a_cancelled_request_stays_cancelled() {
+    let room = Room::new("w7");
+    files(&room, &[("a/1", "one"), ("b/", "")]);
+    let mut worker = Pretended::new(&room);
+    let window = Window::of(&room);
+    let n = window
+        .client
+        .ask(Ask::Copy(vec![room.at("a/1")], room.at("b"), false));
+    let pipe = worker.come().unwrap();
+    assert!(matches!(hears(&pipe), (_, Say::Ask(_))));
+    window.client.cancel(n);
+    assert_eq!(hears(&pipe), (n, Say::Cancel));
+    pipe.close();
+    drop(pipe);
+    let again = worker.come().map(|p| all_of(&p)).unwrap_or_default();
+    assert!(again.iter().all(|s| s.1 == Say::Cancel), "{again:?}");
+    // A real one knows nothing of that number, and says so.
+    drop(worker);
+    let (_, w) = self::worker(&room, rules(), 300);
+    window.client.cancel(n);
+    assert_eq!(window.next(n), Hear::Dropped);
+    assert!(!room.at("b/1").exists());
+    drop(window);
+    w.join().unwrap().unwrap();
+}
+/// W10: a job that waits for its drive is on record. Nobody has to be asked
+/// again for it, and "no worker" is not true.
+#[test]
+fn w10_a_job_that_waits_for_its_drive() {
+    let room = Room::new("w10");
+    let mut worker = Pretended::new(&room);
+    let window = Window::of(&room);
+    let n = window.client.ask(ask(&room, 1));
+    let pipe = worker.come().unwrap();
+    assert_eq!(hears(&pipe).0, n);
+    say(&pipe, n, &Hear::Begun(1, Kind::Recycle, vec![]));
+    say(&pipe, n, &Hear::Halted(Trouble::Gone));
+    assert!(matches!(window.next(n), Hear::Begun(..)));
+    assert_eq!(window.next(n), Hear::Halted(Trouble::Gone));
+    pipe.close();
+    drop(pipe);
+    assert!(worker.come().is_none(), "nothing is asked, so nobody comes");
+    // The drive is back.
+    window.client.resume();
+    let pipe = worker.come().unwrap();
+    let said: Vec<_> = all_of(&pipe).into_iter().map(|s| s.1).collect();
+    assert!(said.contains(&Say::Resume), "{said:?}");
+}
+/// W14 and S11: a job whose drive never comes back holds nobody up, and can be
+/// closed.
+#[test]
+fn w14_a_lost_drive_holds_nobody_up() {
+    let room = Room::new("w14");
+    files(&room, &[("a/1", "one"), ("a/2", "two"), ("b/", "")]);
+    let world = World::new(&room, two_drives(&room)).unwrap();
+    let from = vec![room.at("a/1"), room.at("a/2")];
+    let draft = world.engine.plan(9, &Ask::Move(from, room.at("b")));
+    let (id, _) = world.engine.begin(draft).unwrap();
+    drop(world);
+    let gone = || Rules {
+        always: vec![(Call::Folder, r"\b".into(), 1167)],
+        ..two_drives(&room)
+    };
+    // Also after a restart, where such jobs come first.
+    for name in ["3", "1"] {
+        let (_, w) = worker(&room, gone(), 300);
+        let window = Window::of(&room);
+        let old = room.at(if name == "3" { "a/1" } else { "a/3" });
+        let new = crate::names::Name::text(name).unwrap();
+        let n = window.client.ask(Ask::Rename(vec![(old, new)]));
+        let r = report(
+            window
+                .within(Duration::from_secs(4), n)
+                .expect("it is not queued"),
+        );
+        assert_eq!(r.done, 1);
+        drop(window);
+        w.join().unwrap().unwrap();
+    }
+    // The user gives it up.
+    let (_, w) = worker(&room, gone(), 300);
+    let window = Window::of(&room);
+    window.client.cancel(9);
+    let r = report(
+        window
+            .within(Duration::from_secs(4), 9)
+            .expect("it can be closed"),
+    );
+    assert_eq!(r.id, id);
+    assert!(r.rest.iter().all(|e| e.1.end == End::Cancelled), "{r:?}");
+    drop(window);
+    w.join().unwrap().unwrap();
+    assert!(!crate::journal::has_open_jobs(&room.at("home")));
+    assert_eq!(shown(&seen(&room)), ["a/", "a/1=one", "a/2=two", "b/"]);
+}
+/// W17: a report may be longer than any one message.
+#[test]
+fn w17_a_report_of_any_length() {
+    let path = std::path::PathBuf::from(format!(r"C:\{}", "a folder\\".repeat(20)));
+    let one = |n: u32| Question {
+        id: n,
+        from: path.join(n.to_string()),
+        to: Some(path.join(n.to_string())),
+        clash: Clash::Taken(1, 2, false, true),
+        answers: vec![Answer::Both, Answer::Replace, Answer::Skip],
+    };
+    let hear = Hear::Asked(1, (0..190_000).map(one).collect(), false);
+    let all = frame(7, &hear);
+    assert!(all.len() > 64 << 20, "{}", all.len());
+    let mut at = 0;
+    let got = unframe::<Hear>(|into| {
+        into.copy_from_slice(&all[at..at + into.len()]);
+        at += into.len();
+        Ok(())
+    });
+    let (n, got) = got.unwrap();
+    assert!(n == 7 && got == Some(hear) && at == all.len());
+}
+/// W18: an error while nobody comes is no reason to leave the jobs alone.
+#[test]
+fn w18_an_error_in_accept_does_not_end_the_worker() {
+    let room = Room::new("w18");
+    files(&room, &[("a/1", "one"), ("b/", "")]);
+    let slow = Rules {
+        hook: Some(Box::new(|_, _, _| {
+            std::thread::sleep(Duration::from_millis(20))
+        })),
+        ..rules()
+    };
+    fs::create_dir(room.at("home")).unwrap();
+    let lab = Lab::new(room.path(), slow);
+    let (home, fails) = (room.at("home"), AtomicU32::new(0));
+    let w = std::thread::spawn(move || {
+        work::run_with(lab, &home, QUIET, |server, ms| {
+            // The first window comes. After that it fails a few times.
+            match fails.fetch_add(1, SeqCst) {
+                0 => server.accept(5000),
+                1..=5 => Err(io::Error::from_raw_os_error(1450)),
+                _ => server.accept(ms),
+            }
+        })
+    });
+    let window = Window::of(&room);
+    let n = window
+        .client
+        .ask(Ask::Move(vec![room.at("a/1")], room.at("b")));
+    assert_eq!(report(window.end(n, replace)).done, 1);
+    drop(window);
+    assert_eq!(w.join().unwrap().unwrap(), work::Left::Idle);
+}
+/// S20: the drive goes while the answer is taken in. Not the journal.
+#[test]
+fn s20_an_answer_while_the_drive_is_gone() {
+    let room = Room::new("s20a");
+    files(&room, &[("a/1", "one"), ("b/", "")]);
+    // Somebody takes the name while the file is copied.
+    let at = room.at("b/1");
+    let taken = Rules {
+        hook: Some(Box::new(move |_, call, _| {
+            if call == Call::Copy {
+                fs::write(&at, "somebody's").unwrap()
+            }
+        })),
+        ..two_drives(&room)
+    };
+    let (lab, w) = worker(&room, taken, 300);
+    let window = Window::of(&room);
+    let n = window
+        .client
+        .ask(Ask::Copy(vec![room.at("a/1")], room.at("b"), false));
+    assert!(matches!(window.next(n), Hear::Begun(..)));
+    let Hear::Asked(round, q, true) = window.next(n) else {
+        panic!()
+    };
+    lab.pull_out(drive(2, Fs::Ntfs).id);
+    window
+        .client
+        .answer(n, round, vec![(q[0].id, Answer::Both)]);
+    assert_eq!(window.next(n), Hear::Halted(Trouble::Gone));
+    drop(window);
+    let _ = w.join().unwrap();
+}
