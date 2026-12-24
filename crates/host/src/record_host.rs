@@ -336,6 +336,7 @@ impl App {
                     parent: None,
                     pinned: false,
                     source_key: None,
+                    carry: None,
                 };
                 if sess.writer.commit(&artifact).is_ok() {
                     let id = artifact.id;

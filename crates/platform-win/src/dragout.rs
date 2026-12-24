@@ -30,6 +30,15 @@ pub enum Outcome {
 }
 /// What is carried: where it lies, and whether it is a folder.
 pub type Carried = (PathBuf, bool);
+/// What is done with files where no key says otherwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wants {
+    Copy,
+    /// What files dragged out of their folder do: they are moved on the same
+    /// drive, and copied to another.
+    Usual,
+    Move,
+}
 /// What the shell calls a file or a folder, from the desktop on.
 struct Named(*mut ITEMIDLIST);
 impl Named {
@@ -133,24 +142,26 @@ unsafe fn bitmap(img: &Image) -> Option<HBITMAP> {
 }
 /// Drag `files` from `hwnd` until they are let go or the drag is given up.
 /// `card` is the picture that follows the pointer, and where in it the
-/// pointer holds. With `copies` they are copied unless Shift is held.
-/// Without it they do what files dragged out of their folder do: they are
-/// moved on the same drive. Nothing of the shell's own redraws until this
-/// returns.
+/// pointer holds. Nothing of the shell's own redraws until this returns.
 pub fn drag(
     hwnd: HWND,
     files: &[Carried],
     card: Option<(&Image, (i32, i32))>,
-    copies: bool,
+    wants: Wants,
 ) -> Outcome {
     let Ok(object) = object(files) else {
         return Outcome::Failed;
     };
     unsafe {
-        // A move is allowed too, as some targets take nothing else.
-        if copies {
+        // All else is allowed too, as some targets take nothing else.
+        let wanted = match wants {
+            Wants::Copy => Some(DROPEFFECT_COPY),
+            Wants::Move => Some(DROPEFFECT_MOVE),
+            Wants::Usual => None,
+        };
+        if let Some(wanted) = wanted {
             let preferred = RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect"));
-            add(&object, preferred, &DROPEFFECT_COPY.0.to_le_bytes())
+            add(&object, preferred, &wanted.0.to_le_bytes())
         }
         if let Some((img, grip)) = card {
             let helper: Result<IDragSourceHelper> =

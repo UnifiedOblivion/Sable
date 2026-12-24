@@ -316,6 +316,7 @@ pub fn save_shot_with_meta(
         parent,
         pinned: false,
         source_key: None,
+        carry: None,
     };
     if !kept || writer.commit(&artifact).is_err() {
         // Nothing half made is left behind.
@@ -1348,7 +1349,7 @@ impl App {
         drop_target::set_outbound(true);
         let card = card.as_ref().map(|(image, grip)| (&**image, *grip));
         let carried = [(file, false)];
-        let outcome = dragout::drag(hwnd, &carried, card, true);
+        let outcome = dragout::drag(hwnd, &carried, card, dragout::Wants::Copy);
         drop_target::set_outbound(false);
         // A file moved away is no longer the Shelf's to show.
         if outcome == dragout::Outcome::Moved && !carried[0].0.exists() {

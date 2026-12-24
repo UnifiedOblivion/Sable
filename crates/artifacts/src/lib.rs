@@ -69,7 +69,21 @@ pub struct Artifact {
     /// `screencut:<id>` or `vellum:<id>`). Omitted for native records.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_key: Option<Box<str>>,
+    /// Files that lie on the Shelf as one, for this record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carry: Option<Carry>,
 }
+/// Files that are carried together. The record names the first of them, and
+/// [`CARRIED`] in its folder all: a list as long as that has no place in the
+/// index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Carry {
+    pub files: u32,
+    /// They were cut, so whoever takes them is to move them.
+    #[serde(default)]
+    pub cut: bool,
+}
+pub const CARRIED: &str = "files.bin";
 /// A record before it has an id.
 #[derive(Clone, Debug, Default)]
 pub struct Draft {
@@ -231,6 +245,7 @@ impl Writer {
             parent: draft.parent,
             pinned: false,
             source_key: draft.source_key.map(Into::into),
+            carry: None,
         };
         self.commit(&a)?;
         Ok(a)
@@ -253,6 +268,7 @@ impl Writer {
             parent,
             pinned: false,
             source_key: None,
+            carry: None,
         };
         self.commit(&a)?;
         Ok(a)
@@ -275,6 +291,7 @@ impl Writer {
             parent: None,
             pinned: false,
             source_key: None,
+            carry: None,
         };
         self.commit(&a)?;
         Ok(a)
@@ -310,6 +327,7 @@ impl Writer {
             parent,
             pinned: false,
             source_key: None,
+            carry: None,
         };
         self.commit(&a)?;
         Ok(a)
@@ -883,6 +901,7 @@ mod tests {
             parent: None,
             pinned: false,
             source_key: None,
+            carry: None,
         };
         assert_eq!(
             serde_json::to_string(&Line::Add { a }).unwrap(),

@@ -125,7 +125,7 @@ pub fn list_of(paths: &[PathBuf]) -> Vec<u8> {
     bytes
 }
 /// The files in such a list. What is no full path is left out.
-fn files_in(bytes: &[u8]) -> Vec<PathBuf> {
+pub fn files_in(bytes: &[u8]) -> Vec<PathBuf> {
     let at = |i: usize| {
         let four = bytes.get(i..i + 4)?;
         Some(u32::from_le_bytes(four.try_into().ok()?))

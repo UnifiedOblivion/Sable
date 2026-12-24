@@ -695,7 +695,7 @@ impl App {
             let middle = (image.width as i32 / 2, image.height as i32 / 2);
             (&**image, middle)
         });
-        platform_win::dragout::drag(hwnd, carried, card, false);
+        platform_win::dragout::drag(hwnd, carried, card, platform_win::dragout::Wants::Usual);
         // The drag ran a loop of its own. Catch up with what it missed.
         self.mark_docks();
         self.mark_notches();

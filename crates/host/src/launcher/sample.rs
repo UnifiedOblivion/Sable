@@ -139,6 +139,7 @@ pub(super) fn shelf() -> impl Iterator<Item = artifacts::Artifact> {
         parent: None,
         pinned: false,
         source_key: None,
+        carry: None,
     })
 }
 /// Put the sample Shelf in it, each capture with its picture.
