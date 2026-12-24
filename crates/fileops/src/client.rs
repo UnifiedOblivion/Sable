@@ -5,7 +5,7 @@
 //! function, on a thread of this client.
 use crate::{job::*, pipe::*, plan::*, sys::VolumeId, talk::*};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::VecDeque,
     io,
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
@@ -20,14 +20,60 @@ const BREAKS: u32 = 3;
 type Heard = Box<dyn Fn(u128, Hear) + Send + Sync>;
 type Start = Box<dyn Fn() -> io::Result<()> + Send + Sync>;
 
+/// Something that was sent and has no last word yet.
+struct Sent {
+    number: u128,
+    say: Say,
+    /// The user has ended it since. No worker may begin with it after that.
+    cancelled: bool,
+    /// It is on record and waits for its drive or for the journal. Nobody has
+    /// to be asked for it before the user says so.
+    waits: bool,
+}
 #[derive(Default)]
 struct State {
     queue: VecDeque<(u128, Say)>,
-    /// What was asked and has no last word yet. When a worker goes away, the
-    /// next one is asked again, with the same numbers.
-    open: BTreeMap<u128, Say>,
+    /// In the order they were asked. When a worker goes away, the next one is
+    /// asked again, in the same order and with the same numbers.
+    open: Vec<Sent>,
     pipe: Option<Arc<Pipe>>,
     closed: bool,
+}
+impl State {
+    /// Whether a worker is needed at all.
+    fn nothing_to_say(&self) -> bool {
+        self.queue.is_empty() && self.open.iter().all(|s| s.waits)
+    }
+    /// Take out the lists of drives that a newer one has replaced. The last
+    /// one the user has made is the one that holds.
+    fn replaced(&mut self) -> Vec<u128> {
+        let lists = self.open.iter();
+        let mut old: Vec<u128> = lists
+            .filter(|s| matches!(s.say, Say::Never(Some(_))))
+            .map(|s| s.number)
+            .collect();
+        old.pop();
+        self.open.retain(|s| !old.contains(&s.number));
+        old
+    }
+    /// What the next worker is asked first. An answer was meant for the one
+    /// who asked, and that one is gone.
+    fn again(&mut self) {
+        let mut queue = std::mem::take(&mut self.queue);
+        queue.retain(|(n, say)| match say {
+            Say::Answer(..) => false,
+            // It says so itself, or it was to be asked by the last one.
+            say => {
+                let mut sent = self.open.iter().filter(|s| s.number == *n);
+                !sent.any(|s| s.cancelled || has_an_answer(say))
+            }
+        });
+        let first = self.open.iter().map(|s| {
+            let say = if s.cancelled { &Say::Cancel } else { &s.say };
+            (s.number, say.clone())
+        });
+        self.queue = first.chain(queue).collect()
+    }
 }
 struct Inner {
     name: String,
@@ -91,7 +137,13 @@ impl Client {
     }
     /// End a job, or close its question. Files that are done stay done.
     pub fn cancel(&self, number: u128) {
-        self.put(number, Say::Cancel)
+        let mut state = self.0.state.lock().unwrap();
+        let sent = state.open.iter_mut().find(|s| s.number == number);
+        if let Some(sent) = sent {
+            (sent.cancelled, sent.waits) = (true, false)
+        }
+        state.queue.push_back((number, Say::Cancel));
+        self.0.news.notify_all()
     }
     /// Comes back as `Past`: what can be taken back, the newest first.
     pub fn past(&self) -> u128 {
@@ -162,7 +214,7 @@ impl Inner {
         loop {
             // Nothing to say: no worker is needed.
             let mut state = self.state.lock().unwrap();
-            while state.queue.is_empty() && state.open.is_empty() && !state.closed {
+            while state.nothing_to_say() && !state.closed {
                 state = self.news.wait(state).unwrap()
             }
             if state.closed {
@@ -181,19 +233,18 @@ impl Inner {
                     continue;
                 }
             };
-            {
+            let replaced = {
                 let mut state = self.state.lock().unwrap();
                 state.pipe = Some(pipe.clone());
-                // Again, in the order they were asked. An answer was meant for
-                // the one who asked, and that one is gone.
-                let again: Vec<_> = state.open.iter().map(|(n, s)| (*n, s.clone())).collect();
-                again
-                    .into_iter()
-                    .rev()
-                    .for_each(|it| state.queue.push_front(it));
+                let replaced = state.replaced();
+                state.again();
                 if state.closed {
                     pipe.close()
                 }
+                replaced
+            };
+            for n in replaced {
+                (self.heard)(n, Hear::Dropped)
             }
             let reader = {
                 let (me, pipe) = (self.clone(), pipe.clone());
@@ -224,8 +275,14 @@ impl Inner {
                     None => state = self.news.wait(state).unwrap(),
                 }
             };
-            if has_an_answer(&say) {
-                state.open.insert(number, say.clone());
+            if has_an_answer(&say) && !state.open.iter().any(|s| s.number == number) {
+                let say = say.clone();
+                state.open.push(Sent {
+                    number,
+                    say,
+                    cancelled: false,
+                    waits: false,
+                })
             }
             drop(state);
             if pipe.write(&frame(number, &say)).is_err() {
@@ -238,15 +295,23 @@ impl Inner {
             }
         }
     }
-    /// The thread that reads. True when something came to its end.
+    /// The thread that reads. True when something came to its end, or as far as
+    /// it can come now.
     fn listen(&self, pipe: &Pipe) -> bool {
         let mut good = false;
         while let Ok((number, hear)) = unframe::<Hear>(|into| pipe.read(into)) {
             // Something of a newer worker that this window cannot know.
             let Some(hear) = hear else { continue };
-            if is_the_last_word(&hear) {
-                good = true;
-                self.state.lock().unwrap().open.remove(&number);
+            {
+                let mut state = self.state.lock().unwrap();
+                let waits = matches!(hear, Hear::Halted(_));
+                good |= waits;
+                if is_the_last_word(&hear) {
+                    good = true;
+                    state.open.retain(|s| s.number != number)
+                } else if let Some(s) = state.open.iter_mut().find(|s| s.number == number) {
+                    s.waits = waits
+                }
             }
             (self.heard)(number, hear)
         }
@@ -276,20 +341,22 @@ impl Inner {
             std::thread::sleep(Duration::from_millis(20))
         }
     }
-    /// There is no worker. Whoever asked is told, and can ask again.
+    /// There is no worker. Whoever asked is told, and can ask again. A job that
+    /// only waits is on record, and nobody has asked for it just now.
     fn nobody(&self, e: &io::Error) {
         let mut state = self.state.lock().unwrap();
-        let mut all: Vec<u128> = std::mem::take(&mut state.open).into_keys().collect();
-        all.extend(
-            state
-                .queue
-                .drain(..)
-                .filter(|(_, s)| has_an_answer(s))
-                .map(|q| q.0),
-        );
+        let (waits, open): (Vec<_>, Vec<_>) = std::mem::take(&mut state.open)
+            .into_iter()
+            .partition(|s| s.waits);
+        let mut all: Vec<u128> = open.iter().map(|s| s.number).collect();
+        for (n, say) in state.queue.drain(..) {
+            let known = all.contains(&n) || waits.iter().any(|s| s.number == n);
+            if has_an_answer(&say) && !known {
+                all.push(n)
+            }
+        }
+        state.open = waits;
         drop(state);
-        all.sort();
-        all.dedup();
         let code = e.raw_os_error().unwrap_or(0) as u32;
         all.into_iter()
             .for_each(|n| (self.heard)(n, Hear::NoWorker(code)))
