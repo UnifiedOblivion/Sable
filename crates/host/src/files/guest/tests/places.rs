@@ -32,6 +32,25 @@ impl Lock {
         let none = None::<*const SECURITY_ATTRIBUTES>;
         Self(unsafe { CreateSemaphoreW(none, all, all, name) }.unwrap())
     }
+    /// The lock with nobody in it. One that has lost a place already says
+    /// nothing about a guest, and no guest is started beside it. It is let go
+    /// between two looks, for it is made anew only once nobody has it.
+    fn whole() -> Self {
+        let from = Instant::now();
+        loop {
+            let lock = Self::open();
+            let free = lock.free();
+            if free == ALL {
+                return lock;
+            }
+            drop(lock);
+            assert!(
+                from.elapsed() < Duration::from_secs(60),
+                "only {free} places were free before any guest was there"
+            );
+            std::thread::sleep(Duration::from_millis(20))
+        }
+    }
     fn free(&self) -> u32 {
         let mut to = [0; 2];
         let told = unsafe { NtQuerySemaphore(self.0, 0, &mut to, 8, std::ptr::null_mut()) };
@@ -107,7 +126,7 @@ fn a_hundred_guests_leave_every_place_free() {
     };
     for n in 0..20 {
         // Not longer than for one round, or what is lost holds up everybody.
-        let lock = Lock::open();
+        let lock = Lock::whole();
         round(n);
         // Somebody else may be reading just now.
         let until = Instant::now() + Duration::from_secs(2);
