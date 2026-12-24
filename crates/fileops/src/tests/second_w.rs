@@ -1,4 +1,6 @@
-//! Second review, part W. Each of these states what the rules promise.
+//! The findings of the second review, part W: what Windows does. `rw` is the
+//! number of its experiment, `w` that of the finding. The checks it took out
+//! are in `alone`.
 use super::{found::*, world::*};
 use crate::{guard::*, job::*, lab::*, names::*, plan::*, real::Real, run::*, sys::*};
 use std::{
@@ -9,7 +11,6 @@ use std::{
         atomic::{AtomicUsize, Ordering::SeqCst},
         Arc,
     },
-    time::Instant,
 };
 use windows::Win32::{
     Foundation::{CloseHandle, HANDLE},
@@ -78,7 +79,6 @@ fn rw1_a_mapped_file_is_moved_to_another_drive() {
             has(&room, "LATER"),
             shown(&seen(&room))
         );
-        println!("{line}");
         // Held like that it is busy: it stays, and nothing of it is written.
         if !has(&room, "LATER") && !room.at("a/1").exists() {
             bad.push(line)
@@ -98,8 +98,10 @@ fn rw2_a_mapped_file_is_copied() {
     });
     view.store(mapped(&room.at("a/1")), SeqCst);
     let r = w.job(&copy(&room, &["a/1"], "b"), replace).unwrap();
-    println!("{r:?} {:?}", shown(&seen(&room)));
     unmap(view.load(SeqCst));
+    assert_eq!(read(&room, "a/1").as_deref(), Some("LATER"));
+    let later = read(&room, "b/1").as_deref() == Some("LATER");
+    assert!(later || r.ends[0].notes == [Note::InUse], "{r:?}");
 }
 /// The same for a file that goes for good, and for one that is set aside.
 #[test]
@@ -112,17 +114,14 @@ fn rw3_a_mapped_old_file_without_a_bin() {
     });
     view.store(mapped(&room.at("b/1")), SeqCst);
     let r = w.job(&copy(&room, &["a/1"], "b"), replace);
-    println!("{r:?} {:?}", shown(&seen(&room)));
-    assert!(has(&room, "LATER"));
-    let open = |w: &World| w.engine.open_jobs().len();
-    println!("open while it is mapped: {}", open(&w));
+    assert!(has(&room, "LATER"), "{r:?}");
     drop(w);
     unmap(view.load(SeqCst));
     // The next start of the worker, when the other program has gone.
     let w = World::new(&room, no_bin(&room)).unwrap();
     let r = w.repair(replace);
-    println!("{r:?} {:?}, open {}", shown(&seen(&room)), open(&w));
-    assert!(has(&room, "LATER"));
+    assert!(has(&room, "LATER"), "{r:?}");
+    assert!(w.engine.open_jobs().is_empty());
 }
 
 /// Safety 4: "dates arrive with it". After a move there is no other place to
@@ -147,7 +146,7 @@ fn rw4_a_move_keeps_the_day_a_file_was_made() {
         sys.dress(&f, dress).unwrap();
     }
     let r = w.job(&moved(&room, &["a/1", "a/d"], "b"), replace).unwrap();
-    println!("{r:?}");
+    assert!(r.all_done(), "{r:?}");
     let made = |p: &str| fs::metadata(room.at(p)).unwrap().creation_time();
     let all = ["b/1", "b/d/2", "b/d"].map(|p| (p, made(p) == old));
     assert_eq!(all, ["b/1", "b/d/2", "b/d"].map(|p| (p, true)));
@@ -207,8 +206,6 @@ fn rw7_undo_of_a_copy_with_a_stream_of_the_users() {
         let r = w.job(&copy(&room, &["a/1"], "b"), replace).unwrap();
         let time = fs::metadata(room.at("b/1")).unwrap().last_write_time();
         fs::write(room.at("b/1:side"), "by the user").unwrap();
-        let after = fs::metadata(room.at("b/1")).unwrap().last_write_time();
-        println!("a stream moves the time: {}", time != after);
         if keep {
             // As programs that tag files do, and `Set-Content -Stream` tools.
             let sys = Real::new(Guard::only(room.path()).unwrap());
@@ -225,51 +222,8 @@ fn rw7_undo_of_a_copy_with_a_stream_of_the_users() {
             .unwrap();
         }
         let r = w.turn(r.id, Kind::Undo);
-        println!("{n} {r:?} {:?}", shown(&tree(room.path())));
         assert!(has(&room, "by the user"), "{n} {r:?}");
     }
-}
-
-/// What the flush of a folder costs when there is something to flush, beside a
-/// flush of a file and a flush with nothing to do. The simulated disk says
-/// that it makes every sent file and every name of the drive last.
-#[test]
-fn rw8_what_a_folder_flush_does() {
-    let room = Room::new("rw8");
-    let sys = Real::new(Guard::only(room.path()).unwrap());
-    let home = sys.folder(room.path(), Will::Change).unwrap();
-    let us = |t: Instant| t.elapsed().as_micros();
-    let median = |mut v: Vec<u128>| {
-        v.sort();
-        v[v.len() / 2]
-    };
-    let (mut a, mut b, mut c, mut d) = (vec![], vec![], vec![], vec![]);
-    let other = sys.open(&home, &name("other"), How::New).unwrap();
-    sys.write(&other, 0, b"x").unwrap();
-    sys.flush(&other, Flush::Disk).unwrap();
-    for n in 0..60 {
-        let f = sys.open(&home, &name(&format!("f{n}")), How::New).unwrap();
-        sys.write(&f, 0, &vec![n as u8; 9000]).unwrap();
-        sys.flush(&f, Flush::Later).unwrap();
-        let t = Instant::now();
-        sys.flush_folder(&home).unwrap();
-        a.push(us(t));
-        let t = Instant::now();
-        sys.flush_folder(&home).unwrap();
-        b.push(us(t));
-        sys.rename(&f, &home, &name(&format!("g{n}"))).unwrap();
-        let t = Instant::now();
-        sys.flush_folder(&home).unwrap();
-        c.push(us(t));
-        sys.rename(&f, &home, &name(&format!("h{n}"))).unwrap();
-        let t = Instant::now();
-        sys.flush(&other, Flush::Disk).unwrap();
-        d.push(us(t));
-    }
-    println!(
-        "folder after a sent file {} us, folder with nothing to do {} us, folder after a rename {} us, another file after a rename {} us",
-        median(a), median(b), median(c), median(d)
-    );
 }
 
 /// A folder that tells `readme` and `README` apart, or false where this
@@ -281,9 +235,7 @@ fn cased(room: &Room, folder: &str) -> bool {
     let at = sys.open(&above, &name(folder), How::Dress).unwrap();
     let info = FILE_CASE_SENSITIVE_INFO { Flags: 1 };
     let (class, from) = (FileCaseSensitiveInfo, (&raw const info).cast());
-    let r = unsafe { SetFileInformationByHandle(at.raw(), class, from, 4) };
-    println!("{folder}: {r:?}");
-    r.is_ok()
+    unsafe { SetFileInformationByHandle(at.raw(), class, from, 4) }.is_ok()
 }
 /// Files that differ in letters only, through each kind of job.
 #[test]
@@ -308,39 +260,31 @@ fn rw9_letters_apart() {
                 2 => Ask::Rename(vec![(at("a/f"), name("F")), (at("a/F"), name("f"))]),
                 _ => Ask::Rename(vec![(at("a/f"), name("F"))]),
             };
-            let r = w.job(&ask, replace);
-            let all: Vec<_> = ["a", "b"]
-                .iter()
-                .flat_map(|d| {
-                    fs::read_dir(at(d)).unwrap().flatten().map(move |e| {
-                        format!(
-                            "{d}/{}={}",
-                            e.file_name().display(),
-                            fs::read_to_string(e.path()).unwrap_or_default()
-                        )
+            let files = || {
+                let all = ["a", "b"].iter().flat_map(|d| {
+                    let list = fs::read_dir(at(d)).unwrap().flatten();
+                    let files = list.filter(|e| e.path().is_file());
+                    files.map(move |e| {
+                        let holds = fs::read_to_string(e.path()).unwrap();
+                        format!("{d}/{}={holds}", e.file_name().display())
                     })
-                })
-                .collect();
-            println!(
-                "{what} {kind}: {all:?} not {:?} {:?} asked {:?}",
-                r.as_ref().map(|r| r.not.clone()),
-                r.as_ref().map(|r| r.ends.clone()),
-                r.as_ref().map(|r| r.asked.len())
-            );
-            let undone = r.ok().map(|r| w.turn(r.id, Kind::Undo).map(|u| u.ends));
-            let all: Vec<_> = ["a", "b"]
-                .iter()
-                .flat_map(|d| {
-                    fs::read_dir(at(d)).unwrap().flatten().map(move |e| {
-                        format!(
-                            "{d}/{}={}",
-                            e.file_name().display(),
-                            fs::read_to_string(e.path()).unwrap_or_default()
-                        )
-                    })
-                })
-                .collect();
-            println!("   undone {undone:?} {all:?}");
+                });
+                all.collect::<Vec<_>>()
+            };
+            let first = files();
+            let r = w.job(&ask, replace).unwrap();
+            let now = files();
+            // Each of them is there, under some name. Without a bin those that
+            // were in the way may be gone: the user has said yes to that.
+            let in_the_way: &[&str] = if kind == 3 { &["2"] } else { &["3", "4"] };
+            for holds in ["1", "2", "3", "4"] {
+                let there = now.iter().any(|f| f.ends_with(holds)) || has(&room, holds);
+                let gone = what == "nobin" && in_the_way.contains(&holds);
+                assert!(there || gone, "{what} {kind} {now:?}");
+            }
+            if w.turn(r.id, Kind::Undo).is_ok_and(|u| u.all_done()) {
+                assert_eq!(files(), first, "{what} {kind}")
+            }
         }
     }
 }
@@ -365,7 +309,6 @@ fn rw10_a_mapped_old_file_after_a_while() {
         unmap(view.load(SeqCst));
         let w = World::new(&room, no_bin(&room)).unwrap();
         w.repair(replace).unwrap();
-        println!("flushed by the program {flush}: {:?}", shown(&seen(&room)));
         assert!(has(&room, "LATER"), "flushed {flush}");
     }
 }
@@ -421,9 +364,8 @@ fn rw12_undo_of_a_copy_that_was_edited_through_a_map() {
         std::thread::sleep(std::time::Duration::from_secs(3));
         assert_eq!(read(&room, edited).as_deref(), Some("LATER"));
         let r = w.turn(r.id, Kind::Undo);
-        println!("{edited}: {r:?} {:?}", shown(&tree(room.path())));
         if !has(&room, keeps) {
-            lost.push((edited, keeps))
+            lost.push((edited, keeps, format!("{r:?}")))
         }
     }
     assert!(lost.is_empty(), "{lost:?}");
@@ -574,6 +516,7 @@ fn rw14_device_names_through_windows() {
     assert!(!verbatim(&room.at("NUL")).unwrap().exists());
 }
 /// A path longer than 260 to another PC, which only Windows' engine writes to.
+/// It does not do that (W9), and that is said.
 #[test]
 fn rw15_a_long_path_to_a_server() {
     let deep = format!("a/{0}/{0}/{0}", "d".repeat(90));
@@ -592,8 +535,9 @@ fn rw15_a_long_path_to_a_server() {
         ..Rules::default()
     };
     let w = World::new(&room, rules).unwrap();
-    let r = w.job(&copy(&room, &[&file], "b"), replace);
-    println!("{r:?} {}", room.at("b/f.txt").exists());
+    let r = w.job(&copy(&room, &[&file], "b"), replace).unwrap();
+    assert_eq!(r.all_done(), room.at("b/f.txt").exists(), "{r:?}");
+    assert!(verbatim(&room.at(&file)).unwrap().exists());
 }
 /// Linux below Windows (`\\wsl.localhost`) and Samba tell `f` and `F` apart
 /// and do not say so. Two files that were chosen are two files.
@@ -624,7 +568,6 @@ fn rw16_letters_apart_on_a_server_that_does_not_say_so() {
             _ => Ask::Delete(both_of),
         };
         let r = w.job(&ask, both).unwrap();
-        println!("{kind}: {:?} {:?} {:?}", r.not, r.ends, shown(&seen(&room)));
         if r.not.iter().any(|n| n.1.end == End::Nothing) {
             bad.push(kind)
         }
@@ -646,38 +589,6 @@ fn rs3_for_good_only_what_was_asked_about() {
     fs::write(room.at("a/1"), "written since").unwrap();
     let r = w.begin(draft, replace);
     assert!(has(&room, "written since"), "{r:?}");
-}
-/// Two old files that fit in the bin alone and not together.
-#[test]
-fn rs6_a_replace_that_does_not_fit_in_the_bin() {
-    let all = [
-        ("a/1", "x"),
-        ("a/2", "y"),
-        ("b/1", "older"),
-        ("b/2", "older"),
-    ];
-    let (room, w) = world("rs6", &all, |_| Rules {
-        bin: BinIs::Pretend(7),
-        ..Rules::default()
-    });
-    let q = w
-        .engine
-        .plan(1, &copy(&room, &["a/1", "a/2"], "b"))
-        .questions;
-    let undo = |q: &Question| matches!(q.clash, Clash::Taken(_, _, _, true));
-    assert!(q.len() == 2 && !q.iter().any(undo), "{q:?}");
-}
-/// Another file has the name by the time it is to be renamed.
-#[test]
-fn rs12_a_rename_of_another_file() {
-    let (room, w) = world("rs12", &[("a/1", "one"), ("a/9", "another")], plain_rules);
-    let draft = w
-        .engine
-        .plan(1, &Ask::Rename(vec![(room.at("a/1"), name("2"))]));
-    fs::remove_file(room.at("a/1")).unwrap();
-    fs::rename(room.at("a/9"), room.at("a/1")).unwrap();
-    let r = w.begin(draft, replace);
-    assert!(room.at("a/1").exists() && !room.at("a/2").exists(), "{r:?}");
 }
 /// The old file is written to just as it is set aside, where it is held, and
 /// after that.

@@ -1,4 +1,6 @@
-//! Second review, part S. Each of these fails at 100a95d, but where it says so.
+//! The findings of the second review, part S: stops, the journal, the worker.
+//! `e` is the number of its experiment, `s` that of the finding. The checks it
+//! took out are in `alone`.
 use super::{
     found::{begin, copy, moved, read, world},
     worker::{rules, worker, Window},
@@ -10,7 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct Stop;
+/// The user has ended it.
+pub struct Stop;
 impl Watch for Stop {
     fn stop(&self) -> bool {
         true
@@ -76,7 +79,7 @@ fn done_without_its_name(ask: fn(&Room) -> Ask) {
         return;
     };
     assert!(
-        ends[0].end != End::Done || read(&room, "b/1").as_deref() != None,
+        ends[0].end != End::Done || read(&room, "b/1").is_some(),
         "said {ends:?}; there is {there:?}; undo: {undo:?}"
     );
 }
@@ -163,26 +166,32 @@ fn e4_a_question_that_nobody_hears() {
     let (lab, w) = worker(&room, rules(), 1500);
     quiet(&lab);
     let window = Window::of(&room);
-    // Another window comes and wants something with the same file.
+    // Another window comes, and wants something with another file.
     let n = window.client.ask(copy(&room, &["a/2"], "b"));
-    assert!(window.within(Duration::from_secs(3), n).is_some());
-    let n = window.client.ask(copy(&room, &["a/1"], "b"));
     let mut heard = vec![];
-    let until = Instant::now() + Duration::from_secs(3);
-    while Instant::now() < until && heard.is_empty() {
-        if let Some(h) = window.any(Duration::from_millis(200)) {
-            if matches!(h.1, Hear::Asked(..)) {
-                heard.push(h)
-            }
+    while let Some(h) = window.any(Duration::from_secs(3)) {
+        let over = h.0 == n && matches!(h.1, Hear::Ended(_));
+        heard.push(h);
+        if over {
+            break;
         }
     }
-    let stuck = window.within(Duration::from_millis(500), n).is_none();
+    let about: Vec<_> = heard.iter().filter(|h| h.0 == 9).map(|h| &h.1).collect();
+    let [Hear::Begun(..), Hear::Asked(round, q, true)] = about[..] else {
+        panic!("job 9 waits and nobody is asked: {heard:?}")
+    };
+    assert_eq!(heard.last().unwrap().0, n);
+    // Whoever wants the same file stands behind it, until it is answered.
+    let n = window.client.ask(copy(&room, &["a/1"], "b"));
+    assert_eq!(window.within(Duration::from_millis(300), n), None);
+    window
+        .client
+        .answer(9, *round, vec![(q[0].id, Answer::Both)]);
+    assert!(matches!(window.end(n, |_| Answer::Skip), Hear::Ended(_)));
     drop(window);
     w.join().unwrap().unwrap();
-    assert!(
-        heard.iter().any(|h| h.0 == 9),
-        "job 9 waits and nobody is asked; the other one is stuck: {stuck}"
-    );
+    let b = shown(&tree(&room.at("b")));
+    assert_eq!(b, ["1=somebody's", "1 (2)=one", "2=two"]);
 }
 /// The same for the last word, about a job that did not go well.
 #[test]
@@ -214,22 +223,26 @@ fn e5_an_end_that_nobody_hears() {
     );
 }
 
-/// Two jobs of before use the same files. The first asks, and then no job of
-/// any window begins.
+/// Two jobs of before are about one folder. The first asks, and then no job of
+/// any window begins. The second one is about a file that came later, for what
+/// a job needs is not given to another one any more (B34).
 #[test]
 fn e6_one_question_holds_up_everybody() {
     let room = Room::new("e2s-6");
     files(
         &room,
-        &[("a/1", "one"), ("b/", ""), ("c/3", "three"), ("d/", "")],
+        &[("a/x/1", "one"), ("b/", ""), ("c/3", "three"), ("d/", "")],
     );
     let world = World::new(&room, plain_rules(&room)).unwrap();
-    for n in [8, 9] {
-        let draft = world.engine.plan(n, &copy(&room, &["a/1"], "b"));
-        world.engine.begin(draft).unwrap();
-    }
+    let begin = |n, ask: Ask| {
+        let draft = world.engine.plan(n, &ask);
+        assert_eq!(world.engine.begin(draft).unwrap().1, []);
+    };
+    begin(8, copy(&room, &["a/x"], "b"));
+    files(&room, &[("a/x/2", "two")]);
+    begin(9, Ask::Rename(vec![(room.at("a/x/2"), name("3"))]));
     drop(world);
-    files(&room, &[("b/1", "somebody's")]);
+    files(&room, &[("b/x", "somebody's")]);
     let (lab, w) = worker(&room, rules(), 700);
     quiet(&lab);
     let window = Window::of(&room);
@@ -264,50 +277,9 @@ fn e7_deleted_and_still_there() {
     assert_ne!(r[0].ends[0].end, End::Done, "{:?}", r[0].ends);
 }
 
-/// The old file is back from the bin by the user's hand, the bin takes it no
-/// more, and the user says skip.
-#[test]
-fn e8_skip_is_not_taken() {
-    let all = [("a/1", "new"), ("b/1", "old")];
-    let (room, w) = world("e2s-8", &all, two_drives);
-    drop(w.job(&copy(&room, &["a/1"], "b"), replace));
-    let to = room.at(r"b\1");
-    let log = w.lab.log();
-    let named = |l: &&Line| {
-        l.call == Call::Rename && l.to.as_ref().is_some_and(|t| crate::names::plain(t) == to)
-    };
-    let n = log.iter().find(named).unwrap().n;
-    drop((w, room));
-    let (room, w) = world("e2s-8", &all, |r| Rules {
-        stop: Some(crate::lab::Stop::Before(n)),
-        ..two_drives(r)
-    });
-    drop(w.job(&copy(&room, &["a/1"], "b"), replace));
-    let lies = w.lab.in_bin().into_values().next().unwrap();
-    drop(w);
-    fs::rename(lies, room.at("b/1")).unwrap();
-    let w = World::new(
-        &room,
-        Rules {
-            always: vec![(Call::Shell, String::new(), 5)],
-            ..two_drives(&room)
-        },
-    )
-    .unwrap();
-    let id = w.engine.open_jobs()[0];
-    let Outcome::Waiting(q) = w.engine.run(id, &Unwatched, true) else {
-        panic!()
-    };
-    assert!(q[0].answers.contains(&Answer::Skip), "{q:?}");
-    w.engine.answer(id, &[(q[0].id, Answer::Skip)]).unwrap();
-    let r = w.engine.run(id, &Unwatched, false);
-    assert!(matches!(r, Outcome::Settled(_)), "asked again: {r:?}");
-}
-
-/// No bin. The drive goes when all is in place, and the user ends the job.
-/// The drive comes back with the folder of ours, and nobody looks after it.
-#[test]
-fn e9_an_old_file_set_aside_for_ever() {
+/// No bin. The drive goes when all is in place, and the user ends the job. An
+/// old file is still set aside over there. What was said to that, twice.
+pub fn left_aside() -> (Room, World, [Outcome; 2]) {
     let all = [("a/1", "new"), ("b/1", "old")];
     let (room, w) = world("e2s-9", &all, two_drives_no_bin);
     let id = begin(&w, &copy(&room, &["a/1"], "b"), replace);
@@ -337,6 +309,12 @@ fn e9_an_old_file_set_aside_for_ever() {
     let id = begin(&w, &copy(&room, &["a/1"], "b"), replace);
     let first = w.engine.run(id, &Unwatched, false);
     let second = w.engine.run(id, &Stop, true);
+    (room, w, [first, second])
+}
+/// The drive comes back with the folder of ours, and nobody looks after it.
+#[test]
+fn e9_an_old_file_set_aside_for_ever() {
+    let (room, w, said) = left_aside();
     w.lab.put_back();
     drop(w);
     let w = World::new(&room, two_drives_no_bin(&room)).unwrap();
@@ -344,7 +322,7 @@ fn e9_an_old_file_set_aside_for_ever() {
     let there = shown(&seen(&room));
     assert!(
         !there.iter().any(|t| t.contains(".sable-")),
-        "{first:?}, {second:?}, {there:?}"
+        "{said:?}, {there:?}"
     );
 }
 
@@ -750,31 +728,6 @@ fn s2_not_refused_when_nobody_knows() {
 // These are green at 100a95d. Each turns red when one check is taken out that
 // the ordinary tests did not notice.
 
-/// `whole_already`: the temporary file is still the one on record.
-#[test]
-fn g1_somebody_writes_into_our_file_while_we_ask() {
-    let (room, w) = world("e2s-g1", &[("a/1", "one"), ("b/", "")], two_drives);
-    let id = begin(&w, &copy(&room, &["a/1"], "b"), replace);
-    files(&room, &[("b/1", "somebody's")]);
-    let Outcome::Waiting(q) = w.engine.run(id, &Unwatched, false) else {
-        panic!()
-    };
-    let temp = temporary(id, 0).to_string();
-    fs::write(room.at("b").join(temp), "xxx and more").unwrap();
-    w.engine.answer(id, &[(q[0].id, Answer::Both)]).unwrap();
-    w.engine.run(id, &Unwatched, false);
-    assert_eq!(read(&room, "b/1 (2)").as_deref(), Some("one"));
-}
-/// `turn`: the file that is moved is the one that was chosen.
-#[test]
-fn g3_another_file_has_the_name_by_then() {
-    let (room, w) = world("e2s-g3", &[("a/1", "one"), ("b/", "")], plain_rules);
-    let id = begin(&w, &moved(&room, &["a/1"], "b"), replace);
-    fs::rename(room.at("a/1"), room.at("a/mine")).unwrap();
-    files(&room, &[("a/1", "another file")]);
-    w.engine.run(id, &Unwatched, false);
-    assert_eq!(read(&room, "a/1").as_deref(), Some("another file"));
-}
 /// S16. The user ends a move to a stick. Its temporary file is taken away, and
 /// then the worker goes. The old file over there has the size and the time of
 /// the new one, and is still the old one.
@@ -816,31 +769,4 @@ fn s16_an_old_file_that_looks_like_the_new_one() {
         seen += 1
     }
     assert!(seen > 0)
-}
-/// `give_up`: an old file that is set aside over there is looked after.
-#[test]
-fn g9_an_old_file_set_aside_on_a_drive_that_is_gone() {
-    let all = [("a/1", "new"), ("b/1", "old")];
-    let (room, w) = world("e2s-g9", &all, two_drives_no_bin);
-    let id = begin(&w, &copy(&room, &["a/1"], "b"), replace);
-    w.engine.run(id, &Unwatched, false);
-    let to = room.at(r"b\1");
-    let log = w.lab.log();
-    let named = |l: &&Line| {
-        l.call == Call::Rename && l.to.as_ref().is_some_and(|t| crate::names::plain(t) == to)
-    };
-    let n = log.iter().find(named).unwrap().n;
-    drop((w, room));
-    let (room, w) = world("e2s-g9", &all, |r| Rules {
-        pull: Some((n, drive(2, Fs::Ntfs).id)),
-        ..two_drives_no_bin(r)
-    });
-    let id = begin(&w, &copy(&room, &["a/1"], "b"), replace);
-    w.engine.run(id, &Unwatched, false);
-    w.engine.run(id, &Stop, true);
-    w.lab.put_back();
-    drop(w);
-    let w = World::new(&room, two_drives_no_bin(&room)).unwrap();
-    w.repair(replace).unwrap();
-    assert!(read(&room, "b/1").is_some(), "{:?}", shown(&seen(&room)));
 }

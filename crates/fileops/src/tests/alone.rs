@@ -4,11 +4,12 @@ use super::{
     found::*,
     order::{self, repair_in_order},
     power::spoiled,
+    second_s::Stop as Ends,
     steps::{steps, writes},
     stops::calls,
     world::*,
 };
-use crate::{job::*, lab::*, plan::*, sys::*};
+use crate::{job::*, lab::*, plan::*, run::*, sys::*};
 use std::{
     fs,
     path::Path,
@@ -24,6 +25,7 @@ pub fn alone(step: Step) -> Option<Scenario> {
         Step::Record(15) => changed_before_it_was_read,
         Step::Record(21) => a_temporary_file_that_stays,
         Step::Record(22) => in_use_and_cut,
+        Step::Record(24) => put_back_by_hand,
         Step::FlushBack => an_old_file_under_another_name,
         Step::FlushJournal | Step::FlushSwap => a_list_and_a_power_cut,
         Step::FlushAgain => a_stick_after_a_cut,
@@ -33,6 +35,11 @@ pub fn alone(step: Step) -> Option<Scenario> {
         Step::ProofAgain => a_byte_that_turned,
         Step::ProofOfAside => an_old_file_that_only_looks_the_same,
         Step::FlushCut => refused_and_a_power_cut,
+        Step::RoomInBin => two_that_do_not_fit,
+        Step::SameFile => another_file_has_the_name,
+        Step::SameTemp => somebody_writes_into_ours,
+        Step::SameOld => another_file_than_was_shown,
+        Step::StaysWithOld => a_drive_that_goes_in_between,
         _ => return None,
     })
 }
@@ -414,6 +421,154 @@ fn a_byte_that_turned(without: Option<Step>) -> Result<(), String> {
         if !stopped {
             break;
         }
+    }
+    Ok(())
+}
+/// Two old files that fit into the bin alone and not together. That one of
+/// them will be gone for good, the user hears before they say yes.
+fn two_that_do_not_fit(without: Option<Step>) -> Result<(), String> {
+    let all = [
+        ("a/1", "x"),
+        ("a/2", "y"),
+        ("b/1", "older"),
+        ("b/2", "older"),
+    ];
+    let (room, w) = world("rs6", &all, |_| Rules {
+        bin: BinIs::Pretend(7),
+        without,
+        ..Rules::default()
+    });
+    let ask = copy(&room, &["a/1", "a/2"], "b");
+    let q = w.engine.plan(1, &ask).questions;
+    let undo = |q: &Question| matches!(q.clash, Clash::Taken(_, _, _, true));
+    is(q.len() == 2 && !q.iter().any(undo), || format!("{q:?}"))
+}
+/// Another file has the name by the time it is to be renamed, or moved.
+fn another_file_has_the_name(without: Option<Step>) -> Result<(), String> {
+    for moves in [false, true] {
+        let all = [("a/1", "one"), ("a/9", "another"), ("b/", "")];
+        let (room, w) = world("rs12", &all, |_| Rules {
+            without,
+            ..Rules::default()
+        });
+        let ask = if moves {
+            moved(&room, &["a/1"], "b")
+        } else {
+            Ask::Rename(vec![(room.at("a/1"), name("2"))])
+        };
+        let draft = w.engine.plan(1, &ask);
+        fs::rename(room.at("a/1"), room.at("a/mine")).unwrap();
+        fs::rename(room.at("a/9"), room.at("a/1")).unwrap();
+        let r = w.begin(draft, replace);
+        is(read(&room, "a/1").as_deref() == Some("another"), || {
+            format!("{r:?}, there is {:?}", shown(&seen(&room)))
+        })?
+    }
+    Ok(())
+}
+/// The user is asked about a name, and somebody writes into our temporary file
+/// or puts another file at that name, before they answer.
+fn while_the_user_thinks(
+    without: Option<Step>,
+    deed: fn(&Room, JobId),
+    answer: Answer,
+    want: &[&str],
+) -> Result<(), String> {
+    let (room, w) = world("thinks", &[("a/1", "one"), ("b/", "")], |r| Rules {
+        without,
+        ..two_drives(r)
+    });
+    let id = begin(&w, &copy(&room, &["a/1"], "b"), replace);
+    files(&room, &[("b/1", "somebody's")]);
+    let Outcome::Waiting(q) = w.engine.run(id, &Unwatched, false) else {
+        return Err("nothing is asked".into());
+    };
+    deed(&room, id);
+    w.engine.answer(id, &[(q[0].id, answer)]).unwrap();
+    let r = w.engine.run(id, &Unwatched, false);
+    let now = shown(&tree(&room.at("b")));
+    is(want.iter().all(|w| now.iter().any(|n| n == w)), || {
+        format!("{r:?}, there is {now:?}")
+    })
+}
+fn somebody_writes_into_ours(without: Option<Step>) -> Result<(), String> {
+    let deed = |room: &Room, id| {
+        let temp = room.at("b").join(temporary(id, 0).to_string());
+        fs::write(temp, "one and more").unwrap()
+    };
+    while_the_user_thinks(without, deed, Answer::Both, &["1 (2)=one"])
+}
+fn another_file_than_was_shown(without: Option<Step>) -> Result<(), String> {
+    let deed = |room: &Room, _| {
+        fs::rename(room.at("b/1"), room.at("b/theirs")).unwrap();
+        files(room, &[("b/1", "never shown to the user")])
+    };
+    let want = ["1=never shown to the user", "theirs=somebody's"];
+    while_the_user_thinks(without, deed, Answer::Replace, &want)
+}
+const OLD_AND_NEW: [(&str, &str); 2] = [("a/1", "new"), ("b/1", "old")];
+/// The call that gives a new file the name of an old one, which has made way.
+fn takes_its_place(rules: fn(&Room) -> Rules) -> u64 {
+    let (room, w) = world("in-place", &OLD_AND_NEW, rules);
+    let _ = w.job(&copy(&room, &["a/1"], "b"), replace);
+    let to = room.at(r"b\1");
+    let named = |l: &&Line| {
+        let to_it = |t: &std::path::PathBuf| crate::names::plain(t) == to;
+        l.call == Call::Rename && l.to.as_ref().is_some_and(to_it)
+    };
+    let n = w.lab.log().iter().find(named).unwrap().n;
+    n
+}
+/// A process ends in between. The user has put the old file back from the bin
+/// by hand, and the bin takes nothing any more. They leave it out.
+fn put_back_by_hand(without: Option<Step>) -> Result<(), String> {
+    let n = takes_its_place(two_drives);
+    let (room, w) = world("by-hand", &OLD_AND_NEW, |r| Rules {
+        stop: Some(Stop::Before(n)),
+        ..two_drives(r)
+    });
+    let _ = w.job(&copy(&room, &["a/1"], "b"), replace);
+    let lies = w.lab.in_bin().into_values().next().unwrap();
+    drop(w);
+    fs::rename(lies, room.at("b/1")).unwrap();
+    let rules = Rules {
+        always: vec![(Call::Shell, String::new(), 5)],
+        without,
+        ..two_drives(&room)
+    };
+    let w = World::new(&room, rules).unwrap();
+    let id = w.engine.open_jobs()[0];
+    let Outcome::Waiting(q) = w.engine.run(id, &Unwatched, true) else {
+        return Err("nothing is asked".into());
+    };
+    is(q[0].answers.contains(&Answer::Skip), || format!("{q:?}"))?;
+    w.engine.answer(id, &[(q[0].id, Answer::Skip)]).unwrap();
+    let r = w.engine.run(id, &Unwatched, false);
+    let over = matches!(r, Outcome::Settled(_));
+    is(over && read(&room, "b/1").as_deref() == Some("old"), || {
+        format!("asked again: {r:?}")
+    })
+}
+/// The drive goes when an old file has made way and the new one has no name
+/// yet. The user ends the job, and then the drive is back.
+fn a_drive_that_goes_in_between(without: Option<Step>) -> Result<(), String> {
+    for rules in [two_drives, two_drives_no_bin] {
+        let n = takes_its_place(rules);
+        let (room, w) = world("between", &OLD_AND_NEW, |r| Rules {
+            pull: Some((n, drive(2, Fs::Ntfs).id)),
+            without,
+            ..rules(r)
+        });
+        let id = begin(&w, &copy(&room, &["a/1"], "b"), replace);
+        w.engine.run(id, &Unwatched, false);
+        let said = w.engine.run(id, &Ends, true);
+        w.lab.put_back();
+        drop(w);
+        let w = World::new(&room, rules(&room)).unwrap();
+        w.repair(replace).map_err(|t| format!("{t:?}"))?;
+        is(read(&room, "b/1").is_some(), || {
+            format!("{said:?}, there is {:?}", shown(&seen(&room)))
+        })?
     }
     Ok(())
 }

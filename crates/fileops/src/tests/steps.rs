@@ -38,10 +38,15 @@ pub fn steps() -> Vec<Step> {
         ProofOfFolder,
         ProofAgain,
         ProofOfAside,
+        RoomInBin,
+        SameFile,
+        SameTemp,
+        SameOld,
+        StaysWithOld,
     ];
-    // Those of the first record, a plan, and of the two that are not about a
-    // job have tests of their own: without them nothing goes at all.
-    all.extend((2..=23).filter(|n| ![18, 20].contains(n)).map(Record));
+    // Those of the first record, a plan, of the two that are not about a job,
+    // and of a report that was seen have tests of their own.
+    all.extend((2..=24).filter(|n| ![18, 20].contains(n)).map(Record));
     all
 }
 /// Red in none of the ways below, and why that is so.
