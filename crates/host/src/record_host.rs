@@ -96,7 +96,7 @@ impl App {
             self.cancel_voice();
         }
         let Some(writer) = self.bar.shelf.writer() else {
-            self.notice("The Shelf is unavailable");
+            self.notice("Couldn’t open the Shelf. Restart Sable and try again.");
             return Ok(());
         };
         let (artifact_id, dir) = writer.reserve()?;
@@ -177,8 +177,12 @@ impl App {
         };
         if !self.recorder.send_cmd(&cmd) {
             self.abort_recording();
-            self.notice("Recording could not start");
+            self.notice("Couldn’t start recording. Try again.");
             return Ok(());
+        }
+        // A line round what is recorded, open until the first frame is in.
+        if self.bar.writable {
+            capture::rim::show(&self.renderer, area)
         }
 
         self.aim_notch();
@@ -208,12 +212,12 @@ impl App {
             .or(screens.first())
             .map(|m| m.rect)
         else {
-            self.notice("No display to record");
+            self.notice("No display found. Connect one and try again.");
             return Ok(());
         };
         if let Err(e) = self.start_recording(area, true) {
             eprintln!("Record screen: {e}");
-            self.notice("Recording unavailable");
+            self.notice("Couldn’t start recording. Try again.");
         }
         Ok(())
     }
@@ -227,6 +231,7 @@ impl App {
             return;
         }
         sess.stopping = true;
+        capture::rim::hide();
         let _ = self.recorder.send_cmd(&RecordCmd::Stop { save });
         if let Some((surface, island)) = self.screens[self.notch_at].notch.as_mut() {
             if island.recording {
@@ -246,6 +251,7 @@ impl App {
     }
 
     fn clear_recording_notch(&mut self) {
+        capture::rim::hide();
         for screen in &mut self.screens {
             if let Some((surface, island)) = &mut screen.notch {
                 if island.recording {
@@ -279,6 +285,7 @@ impl App {
                         session.started = true;
                         session.started_at = now();
                         self.voice_start = session.started_at;
+                        capture::rim::live(&self.renderer)
                     }
                     Ok(RecordEvent::Saved {
                         path, w, h, dur_ms, ..
@@ -341,7 +348,7 @@ impl App {
                 } else {
                     let _ = std::fs::remove_dir_all(&sess.dir);
                     self.recorder.last_error = Some("Could not index recording".into());
-                    self.notice("Recording could not be saved");
+                    self.notice("Couldn’t save the recording. Check your free disk space.");
                 }
             }
             Outcome::Cancelled => {

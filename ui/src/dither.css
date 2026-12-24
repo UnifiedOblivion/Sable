@@ -48,7 +48,6 @@
 .window.dither .filter {background:none;border-color:var(--border-control)}
 .window.dither nav button {font-weight:450;letter-spacing:-.004em}
 .window.dither nav button.current {font-weight:520}
-.window.dither nav h2 {font-weight:480}
 .window.dither nav .plate {overflow:hidden;box-shadow:inset 0 0 0 1px var(--border)}
 .window.dither nav .plate::after {content:"";position:absolute;inset:1px;pointer-events:none;border-radius:inherit;
   background:var(--live);mask:linear-gradient(100deg,transparent 52%,#000),var(--tile);mask-composite:intersect;opacity:calc(.62 * var(--dither-strength))}
@@ -86,7 +85,7 @@
 .window.dither .card {background:var(--panel)}
 .window.dither .card .caption {font-weight:530}
 .window.dither .card[aria-pressed=true] {border-color:var(--live-2);box-shadow:none}
-.window.dither .card .model:not(.swatch) {background:var(--instrument)}
+.window.dither .card .model:not(.swatch,.voice) {background:var(--instrument)}
 .window.dither .add {background:none}
 .window.dither .add:hover:not(:disabled) {background-color:var(--rail-row-hover)}
 .window.dither select {background:none}

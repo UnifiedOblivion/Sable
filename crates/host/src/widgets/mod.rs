@@ -22,11 +22,15 @@ pub mod focus;
 #[cfg(test)]
 mod heap;
 mod kit;
-mod media;
+pub mod media;
 mod notes;
+pub mod pictures;
 pub mod place;
 #[cfg(test)]
 mod review;
+#[cfg(test)]
+pub use review::pixels;
+pub mod sample;
 mod storage;
 mod system;
 #[cfg(test)]

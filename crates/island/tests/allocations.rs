@@ -126,9 +126,11 @@ fn waiting_emphasis_stays_on_the_leading_edge() {
         };
         let quiet = render(AgentAttentionStyle::Quiet);
         let soft = render(AgentAttentionStyle::SoftTint);
+        // Between the edge of the card and the mark of what the session runs
+        // in, and the part of the card that holds most of the words.
         let pixel = |x: usize| (74 * scale * 500 * scale + x) * 4;
-        let leading = pixel(26 * scale)..pixel(42 * scale);
-        let body = pixel(200 * scale)..pixel(455 * scale);
+        let leading = pixel(42 * scale)..pixel(48 * scale);
+        let body = pixel(240 * scale)..pixel(455 * scale);
         assert_ne!(soft[leading.clone()], quiet[leading.clone()]);
         assert_eq!(soft[body.clone()], quiet[body]);
         let bright = |pixels: &[u8]| {
@@ -331,8 +333,10 @@ fn warm_live_voice_frames_do_not_allocate() {
             ..Default::default()
         };
         strip.update(1., true);
-        assert_eq!(strip.control(350., 88.), None);
-        assert_eq!(strip.control(430., 88.), Some(Control::VoiceStyle));
+        // The words are read, and the line under them is pressed.
+        assert_eq!(strip.control(430., 70.), None);
+        let style = |y: &f32| strip.control(430., *y) == Some(Control::VoiceStyle);
+        assert!((0..266).map(|y| y as f32).filter(style).count() >= 24);
         for (idx, voice) in VoiceVisual::ALL.iter().enumerate() {
             strip.style_open = idx % 2 == 1;
             strip.update(1., true);

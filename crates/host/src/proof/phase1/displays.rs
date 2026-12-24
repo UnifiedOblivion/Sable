@@ -423,15 +423,8 @@ pub(super) fn items_showcase(app: &mut App, out: &Path, bg: &Image) -> AnyResult
         app.screens[n].island().playing,
     );
     // Four apps, then the shortcuts this PC can show, then the widgets.
-    let mut pins = storage::Pins(
-        saved
-            .0
-            .iter()
-            .filter(|p| p.kind.launches())
-            .take(4)
-            .cloned()
-            .collect(),
-    );
+    let apps = saved.0.iter().filter(|p| p.kind.launches()).take(4);
+    let mut pins = storage::Pins::from(apps.cloned().collect::<Vec<_>>());
     let divider = pins.new_spacer(SpacerStyle::Divider);
     pins.insert(usize::MAX, divider);
     for id in [

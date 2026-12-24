@@ -1,24 +1,29 @@
 //! Screen capture for the shell: a freeze-frame of every monitor at once,
 //! the overlay that selects from it, text recognition, and pinned captures.
 //!
-//! Nothing here is resident. The GPU device, the Direct2D factories and the
-//! recognition engine are made for one capture and released when it ends;
-//! a pin keeps only its pixels. No timer runs at rest (a pin borrows one
-//! while it eases and gives it back) and there is no standing thread.
-//! The overlay and the pins are ordinary windows on the thread that opens
-//! them, so that thread's message loop drives them, and what they decide
-//! comes back as `Event`s.
+//! Nothing here is resident. The GPU device and the recognition engine are
+//! made for one capture and released when it ends, or when the picture it
+//! took has landed; a pin keeps only its pixels. No timer runs at rest (a
+//! pin borrows one while it eases and gives it back) and there is no
+//! standing thread. The overlay and the pins are ordinary windows on the
+//! thread that opens them, so that thread's message loop drives them, and
+//! what they decide comes back as `Event`s.
 
 mod circle;
+pub mod flight;
 pub mod frame;
 pub mod gfx;
 pub mod ocr;
 pub mod overlay;
 pub mod pin;
 pub mod record;
+#[cfg(test)]
+mod review;
+pub mod rim;
 pub mod wgc;
 
 pub use frame::{Frame, Monitor, Rect, Win};
+pub use gfx::{wear, Dress};
 pub use overlay::{Act, Intent};
 pub use platform_win::icons::Image;
 use std::cell::{Cell, RefCell};

@@ -383,7 +383,7 @@ impl Part for Storage {
             return v.empty(
                 Glyph::Drive,
                 "No drives to show",
-                "Sable shows the fixed drives of this PC",
+                "Local drives on this PC show here",
             );
         }
         match v.at.face {

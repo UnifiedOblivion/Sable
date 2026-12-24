@@ -158,7 +158,12 @@ fn selected_text_is_local_spelling_context() {
 /// layers. A palette check alone misses glare composited underneath the type.
 #[test]
 fn glass_search_contrast() {
-    check_search_ink(Preferences::default());
+    for interface_style in [InterfaceStyle::Sable, InterfaceStyle::Dither] {
+        check_search_ink(Preferences {
+            interface_style,
+            ..Default::default()
+        });
+    }
 }
 
 #[test]
@@ -175,7 +180,7 @@ fn focus_search_contrast() {
 
 #[cfg(test)]
 fn check_search_ink(prefs: Preferences) {
-    let (renderer, _) = render::headless(1480, 360).unwrap();
+    let (renderer, _) = render::headless(1480, 480).unwrap();
     let mut failures = vec![];
     let mut search = Launcher::new(false);
     search.prefs = prefs;
@@ -198,6 +203,7 @@ fn check_search_ink(prefs: Preferences) {
             (0.62, 0.3, 0x87799f, false),
             (0.9, 0.1, 0x87799f, false),
             (0.3, 0.82, 0x87799f, false),
+            (0.62, 0.3, worst, false),
             (1., 0., worst, true),
         ] {
             search.prefs.increase_contrast = firm;
@@ -213,25 +219,28 @@ fn check_search_ink(prefs: Preferences) {
                 search.prefs.accent.ramp().live,
             );
             let previous = menu::SKIN.replace(palette.lifted());
-            let panel = renderer.snapshot(740., 180., 2., |c| search.draw(c, palette));
+            let panel = renderer.snapshot(740., 240., 2., |c| search.draw(c, palette));
             menu::SKIN.set(previous);
             let panel = panel.unwrap();
             // The desktop as the compositor leaves it under this glass.
-            let backdrop = platform_win::accent::toned(backdrop, palette.tone);
+            let backdrop = palette.seen(backdrop);
             let still = renderer
-                .snapshot(740., 180., 2., |c| {
-                    c.fill(0., 0., 740., 180., 0., backdrop, 1.);
-                    c.image(&panel, 0., 0., 740., 180.)
+                .snapshot(740., 240., 2., |c| {
+                    c.fill(0., 0., 740., 240., 0., backdrop, 1.);
+                    c.image(&panel, 0., 0., 740., 240.)
                 })
                 .unwrap();
             // Sample inside each run, avoiding the caret and the rounded edges.
             // Ignore outliers at both ends to exclude isolated subpixel fringes.
             for (label, x, y, w, h) in [
                 ("query", 80, 41, 63, 20),
-                ("heading", 46, 93, 110, 14),
-                ("match", 92, 119, 48, 14),
-                ("description", 92, 137, 98, 14),
-                ("actions", 422, 112, 40, 16),
+                ("best match", 108, 108, 58, 20),
+                ("description", 106, 133, 96, 14),
+                ("heading", 46, 174, 96, 14),
+                ("name", 106, 206, 64, 14),
+                ("match", 176, 206, 44, 14),
+                ("menu title", 421, 105, 38, 14),
+                ("actions", 450, 137, 114, 16),
             ] {
                 let mut values = Vec::new();
                 for row in 2 * y..2 * (y + h) {
@@ -624,9 +633,9 @@ fn instruments_review(app: &App, dir: &Path) -> AnyResult<()> {
                 desk.update(1., true);
                 if i == 1 || i == 3 {
                     let target = if i == 1 {
-                        dock::Utility::Weather
+                        WidgetKind::Weather
                     } else {
-                        dock::Utility::Clock
+                        WidgetKind::Clock
                     };
                     desk.pointer(desk.utility_anchor(target), dock::FLOOR - 26.);
                     desk.update(1., true);
@@ -870,8 +879,9 @@ fn reader_review(app: &App, dir: &Path) -> AnyResult<()> {
                 );
                 let y = i as f32 * 227. + 14.;
                 let x = (570. - card.layout.w) / 2.;
-                card.draw_base(c, p, x, y);
-                card.draw_over(c, p, x, y, None);
+                let pose = window_preview::Pose::rest(&card, x, y, card.layout.w / 2.);
+                card.draw_base(c, p, pose);
+                card.draw_over(c, p, pose, None);
             }
         })?;
         fs::write(
@@ -1488,7 +1498,7 @@ fn notch_review(app: &App, dir: &Path) -> AnyResult<()> {
             desk.weather = Some((WeatherSky::PartlyCloudy, "44°F".into()));
             desk.update(1., true);
             let x = if i == 3 {
-                desk.utility_anchor(dock::Utility::Clock)
+                desk.utility_anchor(WidgetKind::Clock)
             } else {
                 dock::WIDTH / 2. - 60.
             };

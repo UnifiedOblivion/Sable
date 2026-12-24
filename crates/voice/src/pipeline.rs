@@ -91,11 +91,14 @@ pub struct PipelineConfig {
     pub cleanup_style: CleanupStyle,
     /// Whether to stream interim/final preview text into the Active Notch card.
     pub live_preview: bool,
+    /// What was typed instead of said. Nothing is then transcribed.
+    pub typed: Option<String>,
 }
 
 impl Default for PipelineConfig {
     fn default() -> Self {
         Self {
+            typed: None,
             previous: None,
             previous_id: None,
             known_apps: Default::default(),
@@ -519,7 +522,11 @@ impl Engine {
             return;
         };
         let capture = session.stop();
-        let transport: Arc<dyn Transport> = if p.voice_mode == VoiceMode::Local {
+        let transport = self.transport(p, &config);
+        self.launch(capture, mode, config, writer, transport);
+    }
+    fn transport(&self, p: &Preferences, config: &PipelineConfig) -> Arc<dyn Transport> {
+        if p.voice_mode == VoiceMode::Local {
             Arc::new(Local {
                 prefs: p.clone(),
                 screen: config.screen.clone(),
@@ -527,8 +534,30 @@ impl Engine {
             })
         } else {
             Arc::new(WinHttpTransport)
+        }
+    }
+    /// Ask what was typed. It goes the way of a spoken question from where
+    /// that has been written down, and nothing is recorded.
+    pub fn ask_typed(
+        &mut self,
+        words: String,
+        mut config: PipelineConfig,
+        writer: Option<Writer>,
+        p: &Preferences,
+    ) {
+        self.cancel();
+        self.cancel = Arc::new(AtomicBool::new(false));
+        config.typed = Some(words);
+        let transport = self.transport(p, &config);
+        let silence = CaptureResult {
+            samples: Vec::new(),
+            wav: Vec::new(),
+            duration_ms: 0,
+            peak: 0.,
+            open_ms: 0.,
         };
-        self.launch(capture, mode, config, writer, transport);
+        let mode = Mode::Ask { web_search: false };
+        self.launch(silence, mode, config, writer, transport)
     }
 
     /// Stop recording and process it with an injected `Transport`.
@@ -1024,7 +1053,7 @@ fn run_pipeline(
         return;
     }
 
-    if capture.wav.len() <= 44 || capture.samples.is_empty() {
+    if config.typed.is_none() && (capture.wav.len() <= 44 || capture.samples.is_empty()) {
         emit(tx, wake, VoiceEvent::Notice("No audio captured".into()));
         emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
         emit(tx, wake, VoiceEvent::Done);
@@ -1049,13 +1078,18 @@ fn run_pipeline(
         return;
     }
     emit(tx, wake, VoiceEvent::Phase(Phase::Thinking));
-    emit(
-        tx,
-        wake,
-        VoiceEvent::Transcribing(Some(config.preferences.voice_mode)),
-    );
-    let stt_res = transcribe_take(&capture, transport.as_ref(), &config.stt_model, &cancel);
-    emit(tx, wake, VoiceEvent::Transcribing(None));
+    let stt_res = if let Some(words) = &config.typed {
+        Ok(words.clone())
+    } else {
+        emit(
+            tx,
+            wake,
+            VoiceEvent::Transcribing(Some(config.preferences.voice_mode)),
+        );
+        let heard = transcribe_take(&capture, transport.as_ref(), &config.stt_model, &cancel);
+        emit(tx, wake, VoiceEvent::Transcribing(None));
+        heard
+    };
     if cancel.load(Ordering::Acquire) {
         emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
         emit(tx, wake, VoiceEvent::Done);
@@ -2792,6 +2826,44 @@ mod tests {
             .is_empty());
         assert!(root.starts_with(std::env::temp_dir()));
         std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn a_typed_question_is_answered_and_nothing_is_transcribed() {
+        let log = Arc::new(Mutex::new(vec![]));
+        let transport = Arc::new(ScriptedTransport {
+            transcript: "This was never said".into(),
+            answer: "Lunar gravity".into(),
+            log: log.clone(),
+        });
+        let cfg = PipelineConfig {
+            speak_replies: false,
+            typed: Some("Explain tides".into()),
+            ..Default::default()
+        };
+        let mut silence = synthetic_capture(1000., 1);
+        silence.samples.clear();
+        silence.wav.clear();
+        let (tx, rx) = mpsc::channel();
+        let wake: WakeFn = Arc::new(|| {});
+        run_pipeline(
+            silence,
+            Mode::Ask { web_search: false },
+            cfg,
+            None,
+            transport,
+            Arc::new(LiveSpectrum::new()),
+            Arc::new(AtomicBool::new(false)),
+            &tx,
+            &wake,
+        );
+        assert_eq!(*log.lock().unwrap(), ["ask_start", "ask_end"]);
+        let events: Vec<_> = rx.try_iter().collect();
+        assert!(!events
+            .iter()
+            .any(|e| matches!(e, VoiceEvent::Transcribing(_))));
+        assert!(events.iter().any(
+            |e| matches!(e, VoiceEvent::Answered { question, .. } if question == "Explain tides")
+        ));
     }
     #[test]
     fn searching_phase_is_strictly_bounded_to_web_request() {

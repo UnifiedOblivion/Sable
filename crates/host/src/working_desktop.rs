@@ -409,12 +409,12 @@ fn bench_working_desktop() {
     measure(&mut app, "Five agents at work, two displays", 24.);
     assert_eq!(app.agents.rows.len(), 5, "the observer reads the sample");
     assert!(app.side_notch.pulsing() && app.screens.iter().all(|s| s.dock_lights.is_some()));
-    app.seen_changed(seen::Change::Saving(true).code());
+    app.seen_changed(seen::Change::Saving(true));
     measure(&mut app, "The same, with energy saver on", 8.);
-    app.seen_changed(seen::Change::Saving(false).code());
-    app.seen_changed(seen::Change::Locked(true).code());
+    app.seen_changed(seen::Change::Saving(false));
+    app.seen_changed(seen::Change::Locked(true));
     measure(&mut app, "The same, with the PC locked", 8.);
-    app.seen_changed(seen::Change::Locked(false).code());
+    app.seen_changed(seen::Change::Locked(false));
     run(&mut app, Some(&records), 0.5, timer.0);
 
     // What the pieces cost on the main thread, one at a time.
@@ -428,14 +428,14 @@ fn bench_working_desktop() {
         println!("  one {name}: {ms:.3} ms")
     };
     // What every report of the mouse costs, wherever on the desktop it is.
-    app.seen_changed(seen::Change::Locked(true).code());
+    app.seen_changed(seen::Change::Locked(true));
     part("pass of the loop with nothing due", &mut || {
         let t = now();
         app.due(t).unwrap();
         let cockpit = app.step(t, t).unwrap();
         std::hint::black_box((app.next_frame(t, t), app.patience(t, 60., cockpit)));
     });
-    app.seen_changed(seen::Change::Locked(false).code());
+    app.seen_changed(seen::Change::Locked(false));
     let moment = platform_win::agents::seconds();
     let seen = &mut app.agents.records;
     part("look at the hook records", &mut || {
@@ -502,6 +502,228 @@ fn bench_playing_music() {
     }
 }
 
+/// Six instruments on both Docks, with a track that plays and nothing else
+/// at work: the load is read again, and the track goes on bar by bar.
+#[test]
+#[ignore = "runs the shell's loop for most of a minute"]
+fn bench_dock_instruments() {
+    use platform_win::preferences::WidgetKind::*;
+    let _ole = Ole::start();
+    let (mut app, timer) = desk(Preferences {
+        dock_widgets: vec![Weather, Clock, Timer, Media, System, Battery],
+        show_weather: true,
+        show_clock: true,
+        ..style()
+    });
+    let hz = rate();
+    app.weather.reading = Some(weather::WeatherReading::sample());
+    app.media.player = island::Player {
+        title: "Sample".into(),
+        artist: "Sample".into(),
+        duration: 240.,
+        rate: 1.,
+        at: Some(std::time::Instant::now()),
+        ..Default::default()
+    };
+    app.instruments.reset();
+    run(&mut app, None, 2., timer.0);
+    let a = read(&threads());
+    let passes = run(&mut app, None, 30., timer.0);
+    let b = read(&a.threads.keys().copied().collect::<Vec<_>>());
+    report("Six instruments on two Docks", &a, &b, hz, passes)
+}
+
+/// What one opening, one wave and one drag cost, each as whole as the user
+/// sees it: every frame at 144 Hz with its glass and its present. The steps
+/// are counted and not waited for, so a busy PC draws the same frames.
+#[test]
+#[ignore = "runs every movement of the shell"]
+fn bench_moves() {
+    let _ole = Ole::start();
+    let (mut app, _timer) = desk(style());
+    let hz = rate();
+    let player = island::Player {
+        title: "Sample".into(),
+        artist: "Sample".into(),
+        duration: 240.,
+        ..Default::default()
+    };
+    give(
+        &mut app,
+        &[session("a", Status::Working), session("b", Status::Waiting)],
+    );
+    app.island_mut().set_player(player);
+    // From here on the clock stands still and only `tick` moves the shell.
+    app.bar.writable = false;
+    const STEP: f32 = 1. / 144.;
+    let notch = |state: State| {
+        move |app: &mut App, n: usize| {
+            if n == 0 {
+                app.island_mut().state = state;
+                app.screens[0].notch_surface_mut().dirty = true
+            }
+            app.tick(STEP).unwrap();
+            // The bars of the music and an agent's lights never end.
+            n < 100
+        }
+    };
+    let dock = |at: fn(usize) -> Option<f32>| {
+        move |app: &mut App, n: usize| {
+            let dock = app.dock_mut();
+            let (from, to) = (dock.center(0), dock.center(11));
+            dock.hover = at(n).map(|k| from + (to - from) * k);
+            app.screens[0].dock_surface_mut().dirty = true;
+            app.tick(STEP).unwrap();
+            n < 143
+        }
+    };
+    let drag = |app: &mut App, n: usize| {
+        let dock = app.dock_mut();
+        let (from, to) = (dock.center(2), dock.center(9));
+        match n {
+            0 => dock.start(from, dock::FLOOR - 20.),
+            143 => dock.cancel(),
+            _ => {
+                let k = n as f32 / 143.;
+                dock.pointer(from + (to - from) * k, dock::FLOOR - 60. * k)
+            }
+        }
+        app.screens[0].dock_surface_mut().dirty = true;
+        app.tick(STEP).unwrap();
+        n < 143
+    };
+    let side = |open: bool| {
+        move |app: &mut App, n: usize| {
+            app.side_notch.open = open;
+            let t = app.side_painted + f64::from(STEP);
+            app.paint_side(t).unwrap();
+            n < 100
+        }
+    };
+    let search = |app: &mut App, n: usize| {
+        if n == 0 {
+            app.open(true).unwrap()
+        }
+        app.tick(STEP).unwrap();
+        n < 60
+    };
+    let typed = |app: &mut App, n: usize| {
+        if n.is_multiple_of(12) {
+            app.bar.set(&"display"[..=n / 12]);
+            app.search.dirty = true
+        }
+        app.tick(STEP).unwrap();
+        n < 83
+    };
+    let shut = |app: &mut App, n: usize| {
+        if n == 0 {
+            app.bar.set("");
+            app.close(false, false).unwrap()
+        }
+        app.tick(STEP).unwrap();
+        app.closing
+    };
+    type Move<'a> = &'a dyn Fn(&mut App, usize) -> bool;
+    let moves: [(&str, Move); 10] = [
+        ("Notch opens", &notch(State::Expanded)),
+        ("Notch shuts", &notch(State::Rest)),
+        (
+            "Dock, a wave from end to end",
+            &dock(|n| Some(n as f32 / 143.)),
+        ),
+        ("Dock settles", &dock(|_| None)),
+        ("Dock, a drag over seven places", &drag),
+        ("Side Notch opens", &side(true)),
+        ("Side Notch shuts", &side(false)),
+        ("Search opens", &search),
+        ("Search, seven letters", &typed),
+        ("Search shuts", &shut),
+    ];
+    let mut costs = vec![vec![]; moves.len()];
+    for round in 0..6 {
+        for (cost, (_, step)) in costs.iter_mut().zip(&moves) {
+            let me = unsafe { GetCurrentThread() };
+            let all = || {
+                let mut n = 0;
+                unsafe { QueryProcessCycleTime(GetCurrentProcess(), &mut n) };
+                n
+            };
+            let (from, main) = (all(), cycles(me));
+            let mut n = 0;
+            while step(&mut app, n) {
+                n += 1
+            }
+            let ms = |cycles: u64| cycles as f64 / hz * 1e3;
+            // The first round fills what the others find ready.
+            if round > 0 {
+                cost.push((ms(all() - from), ms(cycles(me) - main), n + 1))
+            }
+        }
+    }
+    for (mut cost, (name, _)) in costs.into_iter().zip(moves) {
+        cost.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (all, main, frames) = cost[cost.len() / 2];
+        println!(
+            "{name:32} {all:7.1} ms in all, {main:7.1} on the main thread, {frames:3} frames, {:.2} ms each",
+            all / frames as f64
+        )
+    }
+}
+
+/// What Search costs in the shell's own loop, where a frame comes when the
+/// loop says so: opened, typed in and shut, and then left open with nobody
+/// touching it, so that the caret breathes and nothing else moves.
+#[test]
+#[ignore = "runs the shell's loop for a quarter of a minute"]
+fn bench_open_search() {
+    let _ole = Ole::start();
+    let (mut app, timer) = desk(style());
+    let hz = rate();
+    let mut costs = [(0, 0); 3];
+    for round in 0..6 {
+        for (k, cost) in costs.iter_mut().enumerate() {
+            let all = || {
+                let mut n = 0;
+                unsafe { QueryProcessCycleTime(GetCurrentProcess(), &mut n) };
+                n
+            };
+            let (from, mut passes) = (all(), 0);
+            match k {
+                0 => {
+                    app.open(true).unwrap();
+                    passes += run(&mut app, None, 0.45, timer.0)
+                }
+                1 => {
+                    for n in 0..7 {
+                        app.bar.set(&"display"[..=n]);
+                        app.search.dirty = true;
+                        passes += run(&mut app, None, 0.08, timer.0)
+                    }
+                }
+                _ => {
+                    app.close(false, false).unwrap();
+                    passes += run(&mut app, None, 0.3, timer.0)
+                }
+            }
+            // The first round fills what the others find ready.
+            if round > 0 {
+                *cost = (cost.0 + all() - from, cost.1 + passes)
+            }
+        }
+    }
+    let names = ["opens", "takes seven letters", "shuts"];
+    for (name, (spent, passes)) in names.into_iter().zip(costs) {
+        let ms = spent as f64 / hz * 1e3 / 5.;
+        println!("Search {name}: {ms:.0} ms, {} passes", passes / 5)
+    }
+    app.open(true).unwrap();
+    run(&mut app, None, 1.5, timer.0);
+    let a = read(&threads());
+    let passes = run(&mut app, None, 6., timer.0);
+    let b = read(&a.threads.keys().copied().collect::<Vec<_>>());
+    report("Search open, nobody types", &a, &b, hz, passes)
+}
+
 /// Private bytes, and those the process heap has handed out, in MiB.
 fn held() -> (f64, f64) {
     use windows::Win32::System::Memory::{GetProcessHeap, HeapSummary, HEAP_SUMMARY};
@@ -533,13 +755,22 @@ fn bench_memory() {
         last.0, last.1
     );
     let mut stage = |name: &str| {
-        let now = held();
+        let (now, stats) = (held(), Stats::read().unwrap());
         println!(
             "{name:34} {:+6.1} private {:+6.1} in the heap, {:.1} and {:.1} MiB in all",
             now.0 - last.0,
             now.1 - last.1,
             now.0,
             now.1
+        );
+        println!(
+            "{:34} {:.1} MiB in use, {} handles, {} GDI and {} USER objects, {} threads",
+            "",
+            stats.ws_mib,
+            stats.handles,
+            stats.gdi,
+            stats.user,
+            threads().len()
         );
         last = now
     };
@@ -595,9 +826,9 @@ fn bench_memory() {
     app.open(true).unwrap();
     settle(&mut app, 0.6);
     stage("Search opened");
-    app.finish_close();
+    app.close(false, false).unwrap();
+    settle(&mut app, 0.8);
     app.trim_at = None;
-    settle(&mut app, 0.5);
     stage("Search closed");
     let start = now();
     app.trim_idle();
@@ -693,17 +924,39 @@ fn lights_nobody_can_see_hold_still(app: &mut App, timer: HANDLE) {
     let steps = passes(app, 5..=12);
     assert!((5..=12).contains(&steps), "fifteen a second: {steps}");
 
+    // Motion that news began runs to its end where it can be seen, and a
+    // frame that is owed is drawn. No frame moves a spring on by more than
+    // 18 ms, so on a busy PC both can take longer than the time given above.
+    // Only once nothing but lights is left is there a picture to hold.
+    let settle = |app: &mut App| {
+        for _ in 0..200 {
+            let s = &app.screens[0];
+            let (notch, dock) = (s.island(), s.dock());
+            let owed = s.notch_surface().dirty || s.dock_surface().dirty || app.side.dirty;
+            let lights = notch.ambient || notch.ambient_ear_only;
+            if !owed && lights && dock.ambient_badge_only && !app.side.motion {
+                return;
+            }
+            run(app, 0.05);
+        }
+        panic!("what the news began never came to an end")
+    };
+
     use seen::Change::*;
     for (hide, show) in [
         (Locked(true), Locked(false)),
         (Dark(true), Dark(false)),
         (Saving(true), Saving(false)),
     ] {
-        app.seen_changed(hide.code());
+        settle(app);
+        app.seen_changed(hide);
         let held = pictures(app);
         let woke = passes(app, 0..=2);
         assert!(woke <= 2, "{hide:?}: {woke} passes with nothing to do");
-        assert!(pictures(app) == held, "{hide:?}: the picture moved");
+        let after = pictures(app);
+        for (i, name) in ["Notch", "Dock", "Side Notch"].iter().enumerate() {
+            assert!(after[i] == held[i], "{hide:?}: the {name}'s picture moved")
+        }
 
         give(app, &[session("a", Status::Waiting)]);
         run(app, 0.4);
@@ -712,7 +965,7 @@ fn lights_nobody_can_see_hold_still(app: &mut App, timer: HANDLE) {
             assert!(news[i] != held[i], "{hide:?}: the {name} kept its news")
         }
 
-        app.seen_changed(show.code());
+        app.seen_changed(show);
         give(app, &[session("a", Status::Working)]);
         run(app, 0.8);
         let on = pictures(app);
@@ -721,6 +974,149 @@ fn lights_nobody_can_see_hold_still(app: &mut App, timer: HANDLE) {
         for (i, name) in ["Notch", "Dock", "Side Notch"].iter().enumerate() {
             assert!(on[i] != later[i], "{show:?}: the {name} stays still")
         }
+    }
+}
+
+/// An agent at work keeps its lights, also on a display that a full-screen
+/// app covered for a while or that was away.
+#[test]
+fn lights_go_on_where_the_shell_comes_back() {
+    let _ole = Ole::start();
+    let (mut app, timer) = desk(Preferences {
+        material: Material::Graphite,
+        side_notch: false,
+        ..style()
+    });
+    let run = |app: &mut App, seconds| run(app, None, seconds, timer.0);
+    let moves = |app: &mut App, s: usize, when: &str| {
+        let shot = |app: &App| {
+            let of = |s: &Surface| s.cache.as_ref().unwrap().pixels().to_vec();
+            let s = &app.screens[s];
+            [of(s.notch_surface()), of(s.dock_surface())]
+        };
+        // What the return itself set in motion comes to its end first.
+        run(app, 1.2);
+        let held = shot(app);
+        let mut seen = [false; 2];
+        for _ in 0..60 {
+            run(app, 0.05);
+            let now = shot(app);
+            (0..2).for_each(|i| seen[i] |= now[i] != held[i]);
+            if seen == [true; 2] {
+                return;
+            }
+        }
+        panic!("{when}: the lights of Notch and Dock move: {seen:?}")
+    };
+    let cover = |app: &mut App, covers: Vec<bool>| {
+        app.covers = Some(covers);
+        app.check_covers().unwrap()
+    };
+    give(&mut app, &[session("a", Status::Working)]);
+    cover(&mut app, vec![false, false]);
+    moves(&mut app, 0, "at work");
+    cover(&mut app, vec![true, false]);
+    run(&mut app, 1.);
+    assert!(!app.screens[0].notch_surface().shown);
+    cover(&mut app, vec![false, false]);
+    moves(&mut app, 0, "after full screen");
+
+    let all = app.displays.clone().unwrap();
+    app.displays.as_mut().unwrap().truncate(1);
+    app.covers = Some(vec![false]);
+    app.layout().unwrap();
+    run(&mut app, 0.5);
+    app.displays = Some(all);
+    app.covers = Some(vec![false, false]);
+    app.layout().unwrap();
+    moves(&mut app, 1, "after it was plugged in again")
+}
+/// A slide that cannot end does not keep the loop awake: on a display that
+/// was unplugged meanwhile, or on a locked PC. It ends once it can.
+#[test]
+fn a_slide_nobody_can_see_wakes_nothing() {
+    let _ole = Ole::start();
+    let (mut app, timer) = desk(Preferences {
+        material: Material::Graphite,
+        side_notch: false,
+        ..style()
+    });
+    app.covers = Some(vec![false, false]);
+    run(&mut app, None, 1.5, timer.0);
+    let due = |app: &mut App| {
+        run(app, None, 0.3, timer.0);
+        let t = now();
+        app.next_frame(t, t)
+    };
+    app.displays.as_mut().unwrap().truncate(1);
+    app.covers = Some(vec![false]);
+    app.layout().unwrap();
+    assert!(due(&mut app).is_none());
+    app.screens[1].edges.moving = true;
+    assert!(due(&mut app).is_none() && !app.moving());
+
+    app.seen_changed(seen::Change::Locked(true));
+    app.screens[0].edges.moving = true;
+    let t = now();
+    assert!(app.next_frame(t, t).is_none() && !app.moving());
+    app.seen_changed(seen::Change::Locked(false));
+    assert!(app.next_frame(t, t).is_some() && app.moving());
+    assert!(due(&mut app).is_none() && !app.screens[0].edges.moving)
+}
+/// The Music card above the Dock says what plays now, and its window is as
+/// tall as that needs.
+#[test]
+fn the_music_card_follows_what_plays() {
+    use platform_win::preferences::WidgetKind;
+    let _ole = Ole::start();
+    let (mut app, timer) = desk(Preferences {
+        material: Material::Graphite,
+        side_notch: false,
+        dock_widgets: vec![WidgetKind::Media],
+        ..style()
+    });
+    run(&mut app, None, 0.5, timer.0);
+    let id = dock::instrument_id(WidgetKind::Media);
+    let song = |rate: f32| island::Player {
+        title: "Song".into(),
+        artist: "Band".into(),
+        duration: 200.,
+        position: 20.,
+        rate,
+        buttons: [true; 3],
+        ..Default::default()
+    };
+    let none = island::Player::default;
+    let look = |app: &App| {
+        let b = app.menu.bounds;
+        let card = app.card.as_ref().unwrap().height();
+        let pixels = app.menu.cache.as_ref().unwrap().pixels().to_vec();
+        (card, b.bottom - b.top, pixels)
+    };
+    for (from, to, what) in [
+        (song(0.), song(1.), "paused, then playing"),
+        (none(), song(1.), "nothing, then playing"),
+        (song(1.), none(), "playing, then nothing"),
+    ] {
+        app.hide_card();
+        run(&mut app, None, 0.5, timer.0);
+        app.media.tell(from);
+        app.media_ready();
+        app.show_card(0, &id).unwrap();
+        run(&mut app, None, 0.6, timer.0);
+        app.media.tell(to);
+        app.media_ready();
+        run(&mut app, None, 0.6, timer.0);
+        let followed = look(&app);
+        app.show_card(0, &id).unwrap();
+        run(&mut app, None, 0.3, timer.0);
+        let anew = look(&app);
+        assert_eq!((followed.0, followed.1), (anew.0, anew.1), "{what}");
+        // While it plays the time runs on between the two.
+        assert!(
+            what != "playing, then nothing" || followed.2 == anew.2,
+            "{what}"
+        )
     }
 }
 

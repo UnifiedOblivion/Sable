@@ -345,6 +345,10 @@ struct Stand {
     hold: Spring,
 }
 impl Stand {
+    /// Whether its lights run where someone can see them.
+    fn lit(&self) -> bool {
+        self.widget.lit() && (self.here || !self.hidden)
+    }
     /// A window for it, not yet on any display.
     fn new(id: u32, widget: Widget) -> Result<Self> {
         Ok(Self {
@@ -458,8 +462,14 @@ pub struct Desk {
     focus_due: Option<f64>,
     /// When and on which widget the last click was.
     click: Option<(u32, f64)>,
+    /// The kinds with news since the Dock's instruments last asked.
+    told: Vec<WidgetKind>,
 }
 impl Desk {
+    /// The kinds with news since this was last asked, for the Dock.
+    pub fn told(&mut self) -> Vec<WidgetKind> {
+        std::mem::take(&mut self.told)
+    }
     pub fn owns(&self, hwnd: HWND) -> bool {
         self.index(hwnd).is_some()
     }
@@ -468,14 +478,17 @@ impl Desk {
     }
     /// What this kind of widget shows has changed.
     pub fn stale(&mut self, kind: WidgetKind) {
+        if !self.told.contains(&kind) {
+            self.told.push(kind)
+        }
         for s in self.stands.iter_mut().filter(|s| s.widget.kind == kind) {
             s.stale = true
         }
     }
     /// The clock was set, or the PC woke.
     pub fn clock_changed(&mut self) {
-        for s in &mut self.stands {
-            s.stale = true
+        for kind in WidgetKind::ALL {
+            self.stale(*kind)
         }
         self.focus_due = Some(0.)
     }
@@ -504,7 +517,7 @@ impl Desk {
                 if s.moving || s.dirty {
                     at = at.min(s.painted + FRAME)
                 }
-                if s.widget.lit() {
+                if s.lit() {
                     at = at.min(s.stepped + 1. / steps)
                 }
                 at
@@ -533,7 +546,8 @@ fn physical(at: Box4, work: RECT, scale: f32) -> RECT {
         bottom: top + place(at.3 + 2. * PAD),
     }
 }
-fn room(work: RECT, scale: f32) -> (f32, f32) {
+/// The room on a display, in its own units.
+pub fn room(work: RECT, scale: f32) -> (f32, f32) {
     (
         (work.right - work.left) as f32 / scale,
         (work.bottom - work.top) as f32 / scale,
@@ -733,8 +747,9 @@ impl App {
                 .screen
                 .is_some_and(|at| self.screens[at].connected && !self.screens[at].fullscreen);
             let s = &mut self.desk.stands[i];
-            // What was put off is looked at again now.
-            s.stale |= std::mem::take(&mut s.hidden);
+            // What was put off is looked at again now, and so is one whose
+            // lights run: they may have nothing else to say for minutes.
+            s.stale |= std::mem::take(&mut s.hidden) || s.widget.lit();
             if s.shown != show {
                 s.shown = show;
                 s.dirty = true;
@@ -818,12 +833,13 @@ impl App {
                 // Whatever it was to show, it shows when it is seen.
                 return Ok(());
             }
+            self.desk.stands[i].hidden = false;
             self.feed_widget(i, t)
         }
         let steps = self.bar.prefs.light_steps();
         let s = &mut self.desk.stands[i];
         let mut patch = false;
-        if s.widget.lit() && t - s.stepped >= 1. / steps - 0.001 {
+        if s.lit() && t - s.stepped >= 1. / steps - 0.001 {
             s.widget.light((t - s.stepped).min(0.1) as f32);
             s.stepped = t;
             patch = !s.dirty && !s.moving && s.cache.as_ref().is_some_and(Cache::has_overlay);
@@ -1298,7 +1314,7 @@ impl App {
     /// Stand a new widget on the desktop, where there is room for it.
     pub fn add_widget(&mut self, kind: WidgetKind, near: Option<usize>) -> Result<()> {
         if self.bar.prefs.desk_widgets.len() >= DESK_WIDGETS {
-            self.notice("The desktop holds sixteen widgets");
+            self.notice("Only 16 widgets fit. Remove one to add another.");
             return Ok(());
         }
         let at = near
@@ -1376,14 +1392,17 @@ impl App {
         }
         let at = self.desk.stands.iter().find(|s| s.id == id);
         let screen = at.and_then(|s| s.screen);
-        let kind = at.map(|s| s.widget.kind);
         let prefs = &mut self.bar.prefs;
         let own = prefs.desk_widgets.iter_mut().find(|w| w.id == id);
         match (ask, own) {
             (Do::Face(face), Some(w)) => w.face = Some(face),
             (Do::Size(size), Some(w)) => w.size = size,
             (Do::Add(kind), _) => return self.add_widget(kind, screen),
-            (Do::Settings, _) => return self.show_settings_tab(settings_page(kind)),
+            (Do::Settings, _) => {
+                // The page opens with this one chosen on its map.
+                let page = webview_settings::WIDGETS_PAGE;
+                return self.show_settings_item(Some(page), Some(id.into()));
+            }
             (Do::Lock, _) => prefs.desk_widgets_locked = !prefs.desk_widgets_locked,
             (Do::Hide, _) => prefs.desk_widgets_hidden = !prefs.desk_widgets_hidden,
             (Do::Remove, Some(_)) => prefs.desk_widgets.retain(|w| w.id != id),
@@ -1395,17 +1414,6 @@ impl App {
 /// The pages of Settings the widgets open.
 const AGENTS_PAGE: usize = 7;
 const NOTES_PAGE: usize = 10;
-/// Where a kind of widget has its settings. The Settings page for widgets
-/// takes the place of these when it is in the tree: this is the only thing
-/// that has to change.
-fn settings_page(kind: Option<WidgetKind>) -> Option<usize> {
-    Some(match kind {
-        Some(WidgetKind::Agents) => AGENTS_PAGE,
-        Some(WidgetKind::Notes | WidgetKind::Calendar | WidgetKind::Timer) => NOTES_PAGE,
-        Some(WidgetKind::Clock | WidgetKind::Weather) => webview_settings::DOCK_PAGE,
-        _ => 0,
-    })
-}
 /// `going` is whether a focus session is under way.
 fn rows(w: &DeskWidget, locked: bool, going: bool) -> Vec<Item> {
     use menu::Action::{Sub, Widget};
@@ -1512,7 +1520,7 @@ fn add_rows(all: Option<(bool, bool)>) -> Vec<Item> {
 }
 
 /// The sheet of a widget, from its left upper corner.
-fn draw_sheet(c: &Canvas, widget: &Widget, skin: Palette) {
+pub fn draw_sheet(c: &Canvas, widget: &Widget, skin: Palette) {
     let at = widget.at;
     crate::cards::sheet(c, at.w, at.h, at.r, skin, SHADOW)
 }
@@ -1541,6 +1549,38 @@ fn controls(c: &Canvas, at: Plan, p: Palette, t: f32) {
 mod tests {
     use super::*;
     use crate::widgets::tests;
+    /// A slow pass has the loop look at everything again. That alone does
+    /// not lower the widgets raised over the desktop. Explorer starting
+    /// again does, also when a menu threw the message away.
+    #[test]
+    fn only_a_restart_of_explorer_lowers_raised_widgets() {
+        let _com = events::Apartment::enter();
+        let mut app = App::new(false).unwrap();
+        // Everything in the queue, as a menu's own loop takes it.
+        let take = || unsafe {
+            let (mut m, mut all) = (MSG::default(), vec![]);
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                all.push(m.message)
+            }
+            all
+        };
+        let created = native::TASKBAR_CREATED;
+        app.desk.raised = true;
+        take();
+        native::say_again();
+        assert!(take().contains(&created));
+        events::hand_over(&mut app, &[created]);
+        assert!(app.desk.raised);
+        unsafe {
+            let id = RegisterWindowMessageW(windows::core::w!("TaskbarCreated"));
+            SendMessageW(app.search.hwnd(), id, None, None);
+        }
+        take();
+        native::say_again();
+        assert!(take().contains(&created));
+        events::hand_over(&mut app, &[created]);
+        assert!(!app.desk.raised);
+    }
     #[test]
     fn a_window_is_as_large_as_its_sheet_and_its_shadow() {
         let work = RECT {

@@ -962,9 +962,9 @@ impl App {
                             format!("Adjusted {label} volume.")
                         }
                     } else if applied > 0 {
-                        format!("Adjusted {label} volume, though another audio session changed.")
+                        format!("Adjusted {label} volume, though another app’s audio changed.")
                     } else {
-                        "The audio session changed. Try again.".into()
+                        "The app’s audio changed. Try again.".into()
                     }
                 }
             }
@@ -1037,11 +1037,12 @@ impl App {
         self.undo_setting = (!undo).then_some((prior, patch.clone()));
         if !storage::data_dir()
             .and_then(|dir| storage::read(&dir.join("state.json")).ok())
-            .and_then(|bytes| serde_json::from_slice::<Preferences>(&bytes).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|saved| Preferences::read(&saved).ok())
             .and_then(|saved| serde_json::to_value(saved).ok())
             .is_some_and(|v| check(&v, &patch))
         {
-            return "Applied for this session. Couldn’t verify the saved setting.".into();
+            return "Applied for now. Couldn’t verify the saved setting.".into();
         }
         summary
     }
@@ -1223,8 +1224,7 @@ fn media_files(cmd: Command) -> Option<String> {
             seen += 1;
             if started.elapsed() > Duration::from_secs(14) {
                 return Some(
-                    "The library took too long to search. Look in a smaller folder yourself."
-                        .into(),
+                    "The library took too long to search. Try searching a smaller folder.".into(),
                 );
             }
             if seen > 25000 || matches.len() >= 500 {
@@ -1273,10 +1273,15 @@ fn media_files(cmd: Command) -> Option<String> {
         ));
     };
     let (target, report) = if pictures {
+        let photos = if matches.len() == 1 {
+            "photo"
+        } else {
+            "photos"
+        };
         (
             first.clone(),
             format!(
-                "{} matching photos. Showing {} in its folder.",
+                "{} matching {photos}. Showing {} in its folder.",
                 matches.len(),
                 first.file_name()?.to_string_lossy()
             ),

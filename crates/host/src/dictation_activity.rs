@@ -15,6 +15,8 @@ pub struct Activity {
     days: Days,
     path: Option<PathBuf>,
     unsaved: bool,
+    /// What is in the file is no count. It is left as it is.
+    damaged: bool,
 }
 
 fn date(t: SYSTEMTIME) -> String {
@@ -36,21 +38,40 @@ fn valid_day(key: &str) -> bool {
 }
 
 impl Activity {
-    pub fn open(path: PathBuf) -> Self {
-        let days = match storage::read(&path) {
+    #[cfg(test)]
+    fn open(path: PathBuf) -> Self {
+        let mut activity = Self::default();
+        activity.reopen(path);
+        activity
+    }
+    /// Whether the file is still to be read.
+    pub fn unread(&self) -> bool {
+        self.path.is_none() && !self.damaged
+    }
+    /// Read a file that is still to be read. What was counted meanwhile is
+    /// added to it.
+    pub fn reopen(&mut self, path: PathBuf) {
+        let days = match storage::read_once(&path) {
             Ok(bytes) => match serde_json::from_slice::<Days>(&bytes) {
                 Ok(days) if days.iter().all(|(day, count)| *count > 0 && valid_day(day)) => days,
                 // Keep an unreadable file intact. Never reset someone's totals
                 // because of a partial read or an unsupported format.
-                _ => return Self::default(),
+                _ => {
+                    self.damaged = true;
+                    return;
+                }
             },
             Err(e) if e.kind() == io::ErrorKind::NotFound => Days::new(),
-            Err(_) => return Self::default(),
+            Err(_) => return,
         };
-        Self {
-            days,
-            path: Some(path),
-            unsaved: false,
+        self.path = Some(path);
+        let meanwhile = std::mem::replace(&mut self.days, days);
+        for (day, words) in &meanwhile {
+            let count = self.days.entry(day.clone()).or_default();
+            *count = count.saturating_add(*words)
+        }
+        if !meanwhile.is_empty() {
+            self.save()
         }
     }
 
@@ -64,8 +85,11 @@ impl Activity {
         }
         let count = self.days.entry(date(when)).or_default();
         *count = count.saturating_add(words);
-        // Save the full set only once per completed take. A transient failure
-        // leaves counts visible and the next save retries all of them.
+        self.save()
+    }
+    /// Save the full set only once per completed take. A transient failure
+    /// leaves counts visible and the next save retries all of them.
+    fn save(&mut self) {
         if let Some(path) = &self.path {
             self.unsaved = storage::save(path, &serde_json::to_vec(&self.days).unwrap()).is_err();
         }

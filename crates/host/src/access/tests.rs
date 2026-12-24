@@ -226,6 +226,7 @@ fn the_dock_lists_what_can_be_clicked() {
     let around = Around {
         clock: "9:41, Wednesday 23 December".into(),
         weather: "Partly cloudy, 72°".into(),
+        said: vec![(WidgetKind::Timer, "Draft the plan, 9:32".into())],
         front: Some("Files".into()),
         keys: [
             "Alt+Space".into(),
@@ -280,6 +281,46 @@ fn the_dock_lists_what_can_be_clicked() {
             d.hover = None
         }
     }
+    // An app that flashes for its user says so, until it is the one in use.
+    let mut asking = tiles();
+    for tile in &mut asking {
+        tile.asks = tile.windows > 0
+    }
+    let mut d = dock_with(&Preferences::default());
+    d.set_apps(asking);
+    d.update(1., true);
+    let tree = dock_list(&d, frame(dock::WIDTH, dock::HEIGHT), &around);
+    named(&tree, "Editor, 1 window open, needs you");
+    named(&tree, "Files, 3 windows open, in front");
+    // The other instruments are read by what they say, in their order.
+    let d = dock_with(&Preferences {
+        show_clock: true,
+        show_weather: true,
+        dock_widgets: vec![
+            WidgetKind::Timer,
+            WidgetKind::Weather,
+            WidgetKind::Battery,
+            WidgetKind::Clock,
+        ],
+        ..Default::default()
+    });
+    let tree = dock_list(&d, frame(dock::WIDTH, dock::HEIGHT), &around);
+    sound(&tree);
+    let read: Vec<_> = tree
+        .items
+        .iter()
+        .filter(|e| matches!(e.what, Some(What::Instrument(_))))
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(
+        read,
+        [
+            "Focus timer, Draft the plan, 9:32",
+            "Weather, Partly cloudy, 72°",
+            "Battery",
+            "9:41, Wednesday 23 December",
+        ]
+    )
 }
 
 /// The Notch's window, with room for its tallest view.
@@ -380,6 +421,9 @@ fn every_tab_of_the_notch_lists_what_can_be_clicked() {
             .map(|e| e.place)
             .collect();
         assert_eq!(chosen, [Some((tab as i32 + 1, 5))]);
+        // The way to the settings and the way out come last.
+        let names: Vec<_> = tree.items.iter().map(|e| e.name.as_str()).collect();
+        assert!(names.ends_with(&["Settings", "Close"]), "{names:?}");
     }
     let home = notch(&settled(hub(0)));
     assert_eq!(named(&home, "Night Light").on, Some(true));
@@ -396,6 +440,24 @@ fn every_tab_of_the_notch_lists_what_can_be_clicked() {
     assert_eq!(count(&agents, Part::ListItem), 2);
     let tray = notch(&settled(hub(4)));
     assert_eq!(named(&tray, "Sync").help, "Ready");
+}
+/// Each widget in the Hub is one button that says what it shows.
+#[test]
+fn the_widgets_of_the_hub_are_read() {
+    let mut n = hub(0);
+    n.widgets = [("Weather", "72°, clear"), ("Focus", "")]
+        .map(|(name, words)| island::HubWidget {
+            name,
+            words: words.into(),
+            draw: std::sync::Arc::new(|_, _, _, _| {}),
+        })
+        .into();
+    let tree = notch(&settled(n));
+    let weather = named(&tree, "Weather");
+    assert_eq!(weather.part, Part::Button);
+    assert_eq!(weather.what, Some(What::Notch(Control::Widget(0))));
+    assert_eq!(weather.value.as_deref(), Some("72°, clear"));
+    assert_eq!(named(&tree, "Focus").value, None);
 }
 #[test]
 fn the_player_reads_its_place_and_can_be_set() {
@@ -499,6 +561,29 @@ fn the_resting_notch_reads_its_line() {
     let line = named(&tree, "Notch, 9:41, 72°");
     assert_eq!(line.open, Some(false));
     assert_eq!(line.what, Some(What::Notch(Control::Expand)));
+}
+/// What is under way is read with the line, also where only a sign shows it.
+#[test]
+fn the_resting_notch_reads_what_is_under_way() {
+    let mut n = Island {
+        rest_width: 132.,
+        recording: true,
+        ..Default::default()
+    };
+    n.readout.countdown = Some(island::Countdown {
+        id: 7,
+        seconds: 90,
+        total: 300,
+    });
+    n.errand = Some(island::Errand::Update(62));
+    let tree = notch(&settled(n));
+    let stop = named(&tree, "Stop timer");
+    assert_eq!(stop.what, Some(What::Notch(Control::StopTimer(7))));
+    let open = |e: &&Element| e.what == Some(What::Notch(Control::Expand));
+    let line = &tree.items.iter().find(open).unwrap().name;
+    for said in ["Recording the screen", "left", "Update 62% downloaded"] {
+        assert!(line.contains(said), "{line}")
+    }
 }
 
 fn found(layout: SearchLayout) -> Launcher {
@@ -699,6 +784,9 @@ fn a_capture_lists_its_tools_where_they_are() {
     let tree = capture_list(Some(&bar), Some(act), window);
     sound(&tree);
     assert_eq!(count(&tree, Part::Button), bar.buttons.len());
+    // How large it is, and the keys that change that, before the tools.
+    assert_eq!(tree.items[1].name, "Region, 1920 by 1080");
+    assert!(tree.items[1].help.contains("Shift and arrows"));
     assert_eq!(
         tree.focused().map(|e| e.what),
         Some(Some(What::Capture(act)))
@@ -914,8 +1002,7 @@ fn every_side_view_lists_what_can_be_clicked() {
         tone: side::Tone::Working,
         title: "Write the notes".into(),
         detail: "sable".into(),
-        brand: None,
-        target: side::Target::Agent(0),
+        ..Default::default()
     }];
     let check = |n: &side::Side| {
         let f = frame(n.area().0, n.area().1);
@@ -938,6 +1025,62 @@ fn every_side_view_lists_what_can_be_clicked() {
         assert_eq!((tab.part, tab.place), (Part::Tab, Some((i as i32 + 1, 4))));
         assert_eq!(named(&tree, "Keep open").on, Some(false));
     }
+}
+#[test]
+fn the_side_notch_is_answered_written_in_and_timed_from_its_list() {
+    let mut s = shell(Some(false));
+    s.app.side_notch.items = vec![side::Item {
+        tone: side::Tone::Waiting,
+        title: "Review".into(),
+        wants: "May I run the tests?".into(),
+        asks: true,
+        ..Default::default()
+    }];
+    let list = |app: &App| {
+        let n = &app.side_notch;
+        side_list(n, frame(n.area().0, n.area().1))
+    };
+    s.app.open_side();
+    s.app.side_press(side::Hit::View(SideView::Live)).unwrap();
+    s.settle();
+    let tree = list(&s.app);
+    for (name, yes) in [("Deny, Review", false), ("Approve, Review", true)] {
+        let what = What::Side(side::Hit::Decide(0, yes));
+        assert_eq!(named(&tree, name).what, Some(what));
+    }
+    // The keyboard goes to the field, and letters are typed there.
+    s.app.side_press(side::Hit::View(SideView::Ask)).unwrap();
+    s.settle();
+    s.app.side_press(side::Hit::Write).unwrap();
+    assert!(s.app.side_typing());
+    for unit in "Which one 🙂".encode_utf16() {
+        s.app.side_char(unit)
+    }
+    s.press(VK_BACK);
+    s.press(VK_HOME);
+    s.press(VK_DELETE);
+    s.settle();
+    let tree = list(&s.app);
+    let field = tree.items.iter().find(|e| e.part == Part::Edit).unwrap();
+    assert_eq!(field.value.as_deref(), Some("hich one "));
+    named(&tree, "Ask");
+    // A question that is not taken stays where it was typed.
+    s.press(VK_RETURN);
+    assert_eq!(s.app.side_notch.typed(), "hich one ");
+    s.app.side_write("What is left?");
+    assert_eq!(s.app.side_notch.typed(), "What is left?");
+    // Esc leaves the field, and the words wait there.
+    s.press(VK_ESCAPE);
+    assert!(!s.app.side_typing());
+    assert_eq!(s.app.side_notch.typed(), "What is left?");
+
+    s.app.open_side();
+    s.app.side_press(side::Hit::View(SideView::Tools)).unwrap();
+    s.settle();
+    named(&list(&s.app), "Start a timer, 5 minutes");
+    s.app.side_notch.clock = Some((1, 90_000, 60_000));
+    s.app.side_notch.now_ms = 30_000;
+    named(&list(&s.app), "Stop the timer, 1:00");
 }
 
 // ---- What the ring and a contrast theme are drawn with ----

@@ -305,6 +305,8 @@ pub struct Store {
     path: Option<PathBuf>,
     book: Book,
     draft: Option<String>,
+    /// The file is there and has not been read: see `App::open_stores`.
+    pub held: bool,
 }
 impl Store {
     pub fn open(live: bool) -> Self {
@@ -314,15 +316,21 @@ impl Store {
             .unwrap_or_default()
     }
     fn load(path: PathBuf) -> Option<Self> {
-        let book = match storage::read(&path) {
+        let book = match storage::read_once(&path) {
             Ok(bytes) => serde_json::from_slice::<Book>(&protect(&bytes, false)?).ok()?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Book::default(),
-            Err(_) => return None,
+            Err(_) => {
+                return Some(Self {
+                    held: true,
+                    ..Self::default()
+                })
+            }
         };
         Some(Self {
             path: Some(path),
             book,
             draft: None,
+            held: false,
         })
     }
     fn commit(&mut self, next: Book) -> Result<(), &'static str> {
@@ -346,6 +354,20 @@ impl Store {
     }
 }
 impl App {
+    /// Look again at a file that was held.
+    pub fn reopen_memory(&mut self) {
+        if !self.memory.held {
+            return;
+        }
+        let next = Store::open(true);
+        if !next.held {
+            let draft = self.memory.draft.take();
+            self.memory = Store { draft, ..next };
+            if self.ui.visible() && self.ui.tab == PAGE {
+                self.send_memory(Ok(""))
+            }
+        }
+    }
     fn send_memory(&mut self, result: Result<&str, &str>) {
         let (message, error) = match result {
             Ok(s) => (s, ""),
@@ -380,7 +402,7 @@ impl App {
     }
     pub fn remember_draft(&mut self, text: String) {
         if text.chars().count() > 320 {
-            self.notice("Memory is limited to 320 characters");
+            self.notice("Too long for Memory. Keep it to 320 characters.");
             return;
         }
         self.memory.draft = Some(text);
@@ -390,7 +412,7 @@ impl App {
         }
         if self.show_settings_tab(Some(PAGE)).is_err() || !self.ui.visible() {
             self.memory.forget_draft();
-            self.notice("Couldn’t open Memory")
+            self.notice("Couldn’t open Memory. Open it from Settings.")
         }
     }
     pub fn preference_heard(&mut self, p: Preference) -> Option<&'static str> {
@@ -465,6 +487,20 @@ mod tests {
             ["Private fixture"]
         );
         assert!(reopened.context().select("code", true).is_empty());
+        // Held by another program it is not empty and not damaged. Nothing
+        // is saved until it has been read.
+        use std::os::windows::fs::OpenOptionsExt;
+        let alone = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&path)
+            .unwrap();
+        let mut held = Store::load(path.clone()).unwrap();
+        assert!(held.held && held.context().0.is_empty());
+        drop(alone);
+        assert_eq!(held.commit(Book::default()), Err(BLOCKED));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert!(!Store::load(path.clone()).unwrap().held);
         let mut next = reopened.book.clone();
         next.edit(Edit::Pause { value: true }).unwrap();
         reopened.commit(next).unwrap();

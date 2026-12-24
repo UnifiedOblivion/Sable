@@ -6,22 +6,25 @@
 use super::*;
 use std::{
     path::{Path, PathBuf},
+    sync::Mutex,
     time::{Duration, Instant},
 };
 use windows::{
     core::{HSTRING, PCWSTR, PWSTR},
     Win32::{
-        System::Com::*,
+        System::{Com::*, SystemInformation::GetSystemWindowsDirectoryW},
         UI::Shell::{Common::ITEMIDLIST, *},
     },
 };
 
+mod arrival;
 mod explorer;
 mod rules;
+mod source;
 mod stand;
 mod veil;
 mod watch;
-pub use watch::{held, let_go_all, Watch};
+pub use watch::{held, let_go_all, recover, Watch};
 
 /// File managers that select a file when they are started with its path. Any
 /// other is given the folder: one that cannot do this might open the file,
@@ -39,6 +42,10 @@ const WIN_E: &str = "{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
 pub struct FileManager {
     /// What Windows calls it.
     pub name: String,
+    /// Whether it can be told when its window has opened. Where it cannot,
+    /// no window of Explorer's is hidden or closed for it.
+    pub follows: bool,
+    /// Empty where Windows alone can start it.
     exe: PathBuf,
     /// Its command line after the program, with Windows' own placeholder.
     folder: String,
@@ -106,11 +113,6 @@ impl FileManager {
         Self::from(&ask_windows)
     }
     fn from(ask: Ask) -> Option<Self> {
-        // A handler that is not a command line is Explorer's own, or code
-        // that only Windows can call. Neither can be started from here.
-        if ask("Directory", "open", ASSOCSTR_DELEGATEEXECUTE).is_some() {
-            return None;
-        }
         let command = ask("Directory", "open", ASSOCSTR_COMMAND)?;
         let (exe, folder) = split(&command)?;
         if named(&exe, "explorer.exe") {
@@ -125,25 +127,50 @@ impl FileManager {
             .unwrap_or_default();
         let name = ask("Directory", "open", ASSOCSTR_FRIENDLYAPPNAME)
             .or_else(|| Some(exe.file_stem()?.to_string_lossy().into_owned()))?;
+        // A handler that is not a command line is code that only Windows can
+        // call. It is named here, and cannot be started.
+        let handler = ask("Directory", "open", ASSOCSTR_DELEGATEEXECUTE).is_some();
+        // `cmd /c` and its like open the window through someone else.
+        let own = exe.is_absolute() && !is_windows_own(&exe);
         Some(Self {
             name,
+            follows: own && !handler && !given_up(&exe),
             folder: folder.to_string(),
-            exe,
+            exe: if handler { PathBuf::new() } else { exe },
             home,
         })
     }
-    fn start(&self, args: &str) -> bool {
-        self.exe.is_file() && launch(self.exe.as_os_str(), args)
+    /// Remember whether a window came when one was asked for. One that stays
+    /// out twice in a row opens its folders in some way that cannot be told.
+    fn came(&self, came: bool) {
+        // A program that was tried out by hand has a window. It is only slow.
+        if selects(&self.exe) {
+            return;
+        }
+        let mut lost = LOST.lock().unwrap_or_else(|e| e.into_inner());
+        let known = lost.iter().position(|(exe, _)| *exe == self.exe);
+        match (known, came) {
+            (Some(i), true) => drop(lost.swap_remove(i)),
+            (Some(i), false) => lost[i].1 += 1,
+            (None, true) => {}
+            (None, false) => lost.push((self.exe.clone(), 1)),
+        }
     }
-    fn open(&self, folder: &Path) -> bool {
-        self.start(&fill(&self.folder, &folder.to_string_lossy()))
+    fn start(&self, args: &str) -> Option<Process> {
+        self.exe
+            .is_file()
+            .then(|| launch(self.exe.as_os_str(), args))?
     }
-    fn open_home(&self) -> bool {
+    fn open(&self, folder: &Path) -> Option<Process> {
+        let path = folder.to_string_lossy();
+        whole(&path).then(|| self.start(&fill(&self.folder, &path)))?
+    }
+    fn open_home(&self) -> Option<Process> {
         self.start(&self.home)
     }
     /// Show a file in its folder: selected where the program is known to do
     /// that. A folder is shown in the one that holds it.
-    fn show(&self, path: &Path) -> bool {
+    fn show(&self, path: &Path) -> Option<Process> {
         if selects(&self.exe) && path.is_file() {
             return self.open(path);
         }
@@ -162,8 +189,35 @@ impl FileManager {
     /// through a small helper that lies beside them.
     fn owns(&self, program: &Path) -> bool {
         let folder = |p: &Path| p.parent().map(|p| p.as_os_str().to_ascii_lowercase());
-        folder(&self.exe).is_some_and(|own| Some(own) == folder(program))
+        same_file(&self.exe, program)
+            || !is_windows_own(&self.exe)
+                && folder(&self.exe).is_some_and(|own| Some(own) == folder(program))
     }
+}
+/// How often in a row each program was asked for a window that never came.
+static LOST: Mutex<Vec<(PathBuf, u8)>> = Mutex::new(Vec::new());
+fn given_up(exe: &Path) -> bool {
+    let lost = LOST.lock().unwrap_or_else(|e| e.into_inner());
+    lost.iter()
+        .any(|(known, times)| known == exe && *times >= 2)
+}
+fn same_file(a: &Path, b: &Path) -> bool {
+    a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
+}
+/// The folder Windows is in.
+fn windows_folder() -> PathBuf {
+    let mut path = [0u16; 260];
+    let len = unsafe { GetSystemWindowsDirectoryW(Some(&mut path)) } as usize;
+    String::from_utf16_lossy(&path[..len.min(path.len())]).into()
+}
+fn is_windows_own(program: &Path) -> bool {
+    let lower = |p: &Path| PathBuf::from(p.as_os_str().to_ascii_lowercase());
+    lower(program).starts_with(lower(&windows_folder()))
+}
+/// Whether a path is only a path in a command line. No file can have a `"` in
+/// its name, but not everything the shell calls a path is a file.
+fn whole(path: &str) -> bool {
+    !path.contains('"')
 }
 /// A command line with the path in the place Windows would put it, or at the
 /// end where the line has no place for one.
@@ -174,19 +228,21 @@ fn fill(args: &str, path: &str) -> String {
         None => format!("{args} \"{path}\"").trim_start().to_string(),
     }
 }
-fn launch(program: &std::ffi::OsStr, args: &str) -> bool {
+/// Start a program. Windows does not always say which process it became.
+fn launch(program: &std::ffi::OsStr, args: &str) -> Option<Process> {
     let (program, args) = (HSTRING::from(program), HSTRING::from(args));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         // The thread that asks may end at once, and a failure is answered
         // by the caller, not with a box from Windows.
-        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        fMask: SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOCLOSEPROCESS,
         lpFile: PCWSTR(program.as_ptr()),
         lpParameters: PCWSTR(args.as_ptr()),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    unsafe { ShellExecuteExW(&mut info).is_ok() }
+    unsafe { ShellExecuteExW(&mut info) }.ok()?;
+    Some(Process(info.hProcess))
 }
 /// A window by its number, which unlike its handle can go between threads.
 fn handle(raw: isize) -> HWND {
@@ -219,12 +275,12 @@ fn wait(milliseconds: u32) {
 pub fn reveal(path: &Path) -> bool {
     let path = path.to_path_buf();
     path.is_absolute()
+        && whole(&path.to_string_lossy())
         && apart(move || {
             let shown = FileManager::current().is_some_and(|m| {
-                rules::GUARD.remember(rules::Place::Folder(
-                    path.parent().unwrap_or(&path).to_path_buf(),
-                ));
-                m.show(&path)
+                let folder = path.parent().unwrap_or(&path);
+                rules::GUARD.remember(&rules::Place::Folder(folder.to_path_buf()));
+                m.show(&path).is_some()
             });
             if !shown {
                 let args = format!(r#"/select,"{}""#, path.display());
@@ -237,6 +293,18 @@ pub fn reveal(path: &Path) -> bool {
 mod tests {
     use super::*;
     const EXE: &str = r"C:\Program Files\Rival\rival.exe";
+    impl FileManager {
+        /// One that opens a folder it is started with.
+        pub fn sample(exe: &str) -> Self {
+            Self {
+                name: "x".into(),
+                follows: true,
+                exe: exe.into(),
+                folder: r#""%1""#.into(),
+                home: String::new(),
+            }
+        }
+    }
     /// Windows' own handler for a folder.
     const EXECUTE_FOLDER: &str = "{11dbb47c-a525-400b-9e80-a54615a090c0}";
     /// Windows' answers from a list, for a PC that is not this one.
@@ -316,10 +384,8 @@ mod tests {
     #[test]
     fn a_running_copy_says_which_folder_it_was_started_with() {
         let m = |folder: &str| FileManager {
-            name: "x".into(),
-            exe: EXE.into(),
             folder: folder.into(),
-            home: String::new(),
+            ..FileManager::sample(EXE)
         };
         let line = |args: &str| format!("\"{EXE}\" {args}");
         let dir = PathBuf::from(r"C:\a b");
@@ -341,16 +407,66 @@ mod tests {
     }
     #[test]
     fn a_helper_beside_the_program_counts_as_the_program() {
-        let m = FileManager {
-            name: "x".into(),
-            exe: r"C:\Rival\helper.exe".into(),
-            folder: r#""%1""#.into(),
-            home: String::new(),
-        };
+        let m = FileManager::sample(r"C:\Rival\helper.exe");
         assert!(m.owns(Path::new(r"c:\rival\Rival.exe")));
         assert!(!m.owns(Path::new(r"C:\Windows\explorer.exe")));
         assert!(!selects(&m.exe));
         assert!(selects(Path::new(r"D:\Tools\FPilot.exe")));
+        // Every program of Windows' own lies beside `cmd.exe`.
+        let cmd = windows_folder().join(r"System32\cmd.exe");
+        let m = FileManager::sample(&cmd.to_string_lossy());
+        assert!(m.owns(&cmd));
+        assert!(!m.owns(&cmd.with_file_name("notepad.exe")));
+    }
+    /// Such a program is named, so that Settings can say so, and no window is
+    /// ever hidden for it.
+    #[test]
+    fn a_program_whose_window_cannot_be_told_is_not_followed() {
+        let at = |command: &str, more: &[(&str, &str, ASSOCSTR, &str)]| {
+            let mut list = vec![("Directory", "open", ASSOCSTR_COMMAND, command)];
+            list.extend_from_slice(more);
+            let found = FileManager::from(&answers(&list))?;
+            Some((found.name, found.follows, found.exe))
+        };
+        let rival = format!(r#""{EXE}" "%1""#);
+        assert_eq!(at(&rival, &[]), Some(("rival".into(), true, EXE.into())));
+        let cmd = windows_folder().join(r"System32\cmd.exe");
+        let through = format!(r#""{}" /c start "" "%1""#, cmd.display());
+        assert_eq!(at(&through, &[]), Some(("cmd".into(), false, cmd)));
+        // Started by its bare name it could be any program.
+        let bare = at(r#"rival.exe "%1""#, &[]).unwrap();
+        assert!(!bare.1);
+        // Only Windows can call a handler: it is named and never started.
+        let handler = ("Directory", "open", ASSOCSTR_DELEGATEEXECUTE, "{1}");
+        assert_eq!(
+            at(&rival, &[handler]),
+            Some(("rival".into(), false, PathBuf::new()))
+        );
+    }
+    #[test]
+    fn a_program_that_never_shows_a_window_is_given_up() {
+        let m = FileManager::sample(r"C:\Rival\never.exe");
+        let given_up = || given_up(&m.exe);
+        m.came(false);
+        assert!(!given_up());
+        // It came after all: the count begins again.
+        m.came(true);
+        m.came(false);
+        assert!(!given_up());
+        m.came(false);
+        assert!(given_up());
+        // One that was tried out by hand is only slow.
+        let known = FileManager::sample(r"C:\Tools\fpilot.exe");
+        (0..5).for_each(|_| known.came(false));
+        assert!(!super::given_up(&known.exe));
+    }
+    /// A `"` would end the path early and make the rest of it switches.
+    #[test]
+    fn a_path_with_a_quote_in_it_is_refused() {
+        let exe = std::env::current_exe().unwrap();
+        let m = FileManager::sample(&exe.to_string_lossy());
+        assert!(m.open(Path::new(r#"C:\a" /x "b"#)).is_none());
+        assert!(!reveal(Path::new(r#"C:\a" /x "b"#)));
     }
     #[test]
     fn a_message_that_was_seen_before_still_ends_the_wait() {

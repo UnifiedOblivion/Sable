@@ -4,12 +4,16 @@ mod board;
 mod clocks;
 mod effects;
 mod field;
+mod fit;
 mod gauges;
 mod grains;
+mod ground;
 mod halftone;
 mod lozenge;
 mod matrix;
+mod page;
 mod print;
+mod reach;
 mod shadow;
 mod signals;
 mod skies;
@@ -26,6 +30,7 @@ pub use matrix::Scatter;
 pub use signals::{Signal, SignalStyle};
 pub use skies::STILL;
 pub use sphere::{Sphere, SphereState};
+pub use theme::reading;
 pub use views::view_change_seconds;
 pub mod icons;
 pub use icons::{clip_width, Brand, Glyph, Manner, Mark, Moving, World, REST_BANDS};
@@ -55,6 +60,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 pub mod avatar;
 pub use platform_win::preferences::*;
+pub use platform_win::widgets::WidgetKind;
 /// Short, tabular minutes and seconds without allocating a String while drawing.
 pub struct Timecode([u8; 12], usize);
 impl Timecode {
@@ -135,14 +141,17 @@ pub struct Palette {
     pub widget_accent: u32,
     /// Dot intensity after interface style and contrast have been applied.
     pub dither: f32,
+    /// How the compositor dims the desktop under a dark glass where it is
+    /// bright: cap and fall. See `Material::dim`. Left alone on any other.
+    pub dim: [f32; 2],
     /// What the compositor does to the brightness of the desktop under a
-    /// glass before the tint: amplitude, exponent, offset. See
-    /// `Material::tone`. Left alone on a solid.
+    /// pale glass before the tint: amplitude, exponent, offset. See
+    /// `Material::tone`. Left alone on any other.
     pub tone: [f32; 3],
     /// How far the body of a glass deepens below its upper edge: fully on
-    /// Dark Liquid Glass, less on Liquid Glass, and nought on any other
-    /// sheet. Over a pale desktop either would be one flat grey without it.
-    /// It only darkens, so ink gains by it.
+    /// Dark Liquid Glass, by a breath on Liquid Glass, whose middle stays
+    /// clear, and nought on any other sheet. It only darkens, so ink gains
+    /// by it.
     pub smoke: f32,
 }
 /// What a glass has behind it.
@@ -165,6 +174,7 @@ impl Behind {
     }
 }
 const UNTONED: [f32; 3] = [1., 1., 0.];
+const UNDIMMED: [f32; 2] = [1., 0.];
 impl Palette {
     pub const fn solid(raised: u32, base: u32) -> Self {
         Self {
@@ -188,9 +198,15 @@ impl Palette {
             widget_icons: FocusIcons::Color,
             widget_accent: VIOLET,
             dither: 0.,
+            dim: UNDIMMED,
             tone: UNTONED,
             smoke: 0.,
         }
+    }
+    /// A colour of the desktop as the compositor leaves it under this sheet,
+    /// before the tint goes over it.
+    pub fn seen(&self, desktop: u32) -> u32 {
+        accent::toned(accent::dimmed(desktop, self.dim), self.tone)
     }
     /// The palette of a surface's look. `backed` says the compositor is
     /// blurring the desktop behind the window. Without it a glass thickens,
@@ -243,6 +259,11 @@ impl Palette {
                 Behind::Plain => look.plain_alpha(),
                 Behind::Nothing => alpha.max(0.9),
             },
+            dim: if spec.glass && behind == Behind::Toned {
+                look.dim()
+            } else {
+                UNDIMMED
+            },
             tone: if spec.glass && behind == Behind::Toned {
                 look.tone()
             } else {
@@ -268,30 +289,23 @@ impl Palette {
             // The clearest setting keeps half of it.
             smoke: match look.material {
                 Material::DarkLiquidGlass => (alpha / 0.3).clamp(0.5, 1.),
-                Material::LiquidGlass => 0.3,
+                Material::LiquidGlass => 0.1,
                 _ => 0.,
             },
         };
         // A Focus tone recolours the tint. The glass still keeps the
-        // promise its material makes in its own colour.
+        // promise its material makes in its own colour. Every glass makes
+        // it where the compositor has its say.
         if spec.glass && palette.reads(look.material.spec().top) {
             palette.carry(spec.top, behind)
-        } else if spec.glass && behind == Behind::Toned {
-            // The clear glass has too thin a tint to carry ink over a white
-            // desktop, so there the desktop itself is dimmed instead,
-            // with a little room for the light on the sheet. Its exponent is
-            // left alone: each channel is toned on its own, and lifting the
-            // middle of them turns a blue desktop green.
-            palette.carry(spec.top, behind);
-            palette.tone[0] *= 0.95
         }
         palette
     }
     /// The ink clears 4.5:1 where a tint of `colour` covers the desktop
     /// that is hardest on it, as the compositor leaves that desktop.
     fn reads(&self, colour: u32) -> bool {
-        use platform_win::accent::{contrast, over, toned};
-        let worst = toned(if self.light { 0x000000 } else { 0xffffff }, self.tone);
+        use platform_win::accent::{contrast, over};
+        let worst = self.seen(if self.light { 0x000000 } else { 0xffffff });
         contrast(self.ink(), over(colour, worst, self.alpha as f64)) >= 4.5
     }
     /// Make a tint of `colour` readable. Where the compositor tones the
@@ -300,11 +314,12 @@ impl Palette {
     fn carry(&mut self, colour: u32, behind: Behind) {
         while !self.reads(colour) {
             let [amplitude, _, offset] = &mut self.tone;
+            let [cap, _] = &mut self.dim;
             if behind == Behind::Toned && self.light && *offset < 1. {
                 *offset = (*offset + 0.01).min(1.);
                 *amplitude = amplitude.min(1. - *offset)
-            } else if behind == Behind::Toned && !self.light && *amplitude > 0. {
-                *amplitude = (*amplitude - 0.01).max(0.)
+            } else if behind == Behind::Toned && !self.light && *cap > 0. {
+                *cap = (*cap - 0.01).max(0.)
             } else if self.alpha < 0.94 {
                 self.alpha += 0.01
             } else {
@@ -554,8 +569,11 @@ fn matched_text_stays_legible_on_light_and_dark_sheets() {
                     if light { 0xf5f5fc } else { 0x111118 },
                     1.,
                 );
+                // The matched letters are seen in the colour they are given,
+                // so on a pale sheet that is one with ink in it.
+                let mark = mix(if light { INK } else { WHITE }, VIOLET, 0.39);
                 c.inked(light, || {
-                    c.label("Display", 8., 18., 102., 17., 1, WHITE, "display", VIOLET)
+                    c.label("Display", 8., 18., 102., 17., 1, WHITE, "display", mark)
                 });
             })
             .unwrap();
@@ -699,7 +717,7 @@ fn lens_depth_is_limited_to_glass_without_increased_contrast() {
 }
 #[test]
 fn focus_preserves_original_finishes_and_glass_legibility() {
-    use platform_win::accent::{contrast, over, toned};
+    use platform_win::accent::{contrast, over};
     for &material in Material::ALL {
         let look = Look {
             material,
@@ -733,10 +751,7 @@ fn focus_preserves_original_finishes_and_glass_legibility() {
                 assert_eq!(palette(&prefs), expected);
                 prefs.interface_style = InterfaceStyle::Focus;
                 let p = palette(&prefs);
-                if matches!(
-                    material,
-                    Material::LightLiquidGlass | Material::DarkLiquidGlass
-                ) {
+                if material.is_glass() {
                     let backdrop = if p.light { 0 } else { 0xffffff };
                     for tint in [0, VIOLET, 0xffffff] {
                         let accented = Look {
@@ -747,8 +762,12 @@ fn focus_preserves_original_finishes_and_glass_legibility() {
                         // The accent narrows what shows through and leaves
                         // the tint as thin as the sliders set it.
                         assert_eq!(tinted.alpha, look.tint_alpha());
-                        for tinted in [tinted, Palette::untoned(accented, &prefs, tint)] {
-                            let seen = toned(backdrop, tinted.tone);
+                        // The clear glass makes its promise where the
+                        // compositor dims the desktop for it.
+                        let alone = (material != Material::LiquidGlass)
+                            .then(|| Palette::untoned(accented, &prefs, tint));
+                        for tinted in std::iter::once(tinted).chain(alone) {
+                            let seen = tinted.seen(backdrop);
                             let paint = over(tinted.raised, seen, tinted.alpha as f64);
                             assert!(
                                 contrast(tinted.ink(), paint) >= 4.5,
@@ -1183,8 +1202,25 @@ impl Renderer {
                 res,
                 pale: Default::default(),
                 theme: self.theme.clone(),
+                bare: Default::default(),
+                broken: Default::default(),
             })
         }
+    }
+    /// What every shape is made with, for a device of the caller's own.
+    pub fn factory(&self) -> Result<ID2D1Factory1> {
+        self.factory.cast()
+    }
+    /// Draw on a target of the caller's own, over what is on it already. The
+    /// target comes from `factory`, and its DPI must be the one `scale`
+    /// stands for. The caller begins the frame and ends it.
+    pub fn canvas<'a>(
+        &'a self,
+        rt: &'a ID2D1RenderTarget,
+        scale: f32,
+        res: &'a RefCell<Resources>,
+    ) -> Result<Canvas<'a>> {
+        self.prepare_canvas(rt, scale, res, true)
     }
     fn paint(
         &self,
@@ -1200,9 +1236,11 @@ impl Renderer {
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             rt.Clear(Some(&color(0, 0.)));
             c.transform(0., 0., 1.);
+            c.begin();
             draw(&c);
-            rt.EndDraw(None, None)
+            rt.EndDraw(None, None)?
         }
+        c.outcome()
     }
 }
 pub struct Canvas<'a> {
@@ -1216,6 +1254,10 @@ pub struct Canvas<'a> {
     pale: std::cell::Cell<bool>,
     /// The contrast theme it is drawn in. None while drawing a picture.
     theme: std::cell::Cell<Option<ContrastTheme>>,
+    /// Nothing is drawn yet on a surface that can keep its sheet, and what
+    /// went wrong in the middle of the frame. See `ground`.
+    bare: std::cell::Cell<bool>,
+    broken: std::cell::Cell<windows::core::HRESULT>,
 }
 /// Device resources that outlive one frame on a render target. Creating a
 /// gradient costs about fifteen solid fills on the CPU surface, so each
@@ -1236,6 +1278,8 @@ pub struct Resources {
     prints: halftone::Prints,
     /// What a change between two views is drawn through. See `views`.
     veils: views::Veils,
+    /// The sheet the rest stands on, while it stays the same. See `ground`.
+    ground: ground::Ground,
 }
 impl Resources {
     pub(crate) fn trim(&mut self) {
@@ -1243,6 +1287,7 @@ impl Resources {
         self.labels.clear();
         self.prints.clear();
         self.veils = Default::default();
+        self.ground.drop_picture()
     }
 }
 pub(crate) struct CachedBitmap {
@@ -1495,7 +1540,9 @@ impl Canvas<'_> {
         stroke: f32,
     ) {
         if let Some(b) = self.linear_brush(from, to, stops, alpha) {
-            self.paint_shape(s, &b, stroke)
+            self.within_shape(reach::fall(from, to, stops), s, || {
+                self.paint_shape(s, &b, stroke)
+            })
         }
     }
     pub fn lit_radial(
@@ -1506,9 +1553,7 @@ impl Canvas<'_> {
         stops: &[(f32, u32, f32)],
         alpha: f32,
     ) {
-        if let Some(b) = self.radial_brush(center, radius, stops, alpha) {
-            self.paint_shape(s, &b, 0.)
-        }
+        self.lit_radial_edge(s, center, radius, stops, alpha, 0.)
     }
     /// The same light along an outline: a glint that stays at one corner.
     pub fn lit_radial_edge(
@@ -1521,7 +1566,9 @@ impl Canvas<'_> {
         stroke: f32,
     ) {
         if let Some(b) = self.radial_brush(center, radius, stops, alpha) {
-            self.paint_shape(s, &b, stroke)
+            self.within_shape(reach::pool(center, radius, stops), s, || {
+                self.paint_shape(s, &b, stroke)
+            })
         }
     }
     /// Many round dots in one fill, for the halftone grid.
@@ -1635,19 +1682,16 @@ impl Canvas<'_> {
         weight: u8,
         n: u32,
         query: &str,
-        hue: u32,
+        mark: u32,
     ) {
         if query.is_empty() {
             return self.aligned(t, x, y, w, size, weight, n, 0);
         }
         unsafe {
             let h = size * 1.8;
-            // Drawing effects bypass the normal ink brush. Resolve the
-            // surface and fade first, then introduce a little accent.
-            let colour = match self.theme.get() {
-                Some(t) => t.highlight,
-                None => mix(self.tone(n), hue, 0.39),
-            };
+            // Drawing effects bypass the normal ink brush, so the matched
+            // letters are given in the colour they are to be seen in.
+            let colour = self.theme.get().map_or(mark, |t| t.highlight);
             let opacity = self.brush.GetOpacity();
             let (w_bits, size_bits, opacity_bits) =
                 (w.to_bits(), size.to_bits(), opacity.to_bits());

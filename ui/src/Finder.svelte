@@ -91,7 +91,7 @@
       </div>
       {#if finds.length}<div class="keys" aria-hidden="true"><kbd>↑</kbd><kbd>↓</kbd>Move<kbd>↵</kbd>Open{#if chosenQuick}<kbd>Tab</kbd>Change it here{/if}<kbd>Esc</kbd>Clear</div>{/if}
     </div>
-    <p class="heard" role="status">{finds.length ? finds.length + (finds.length === 1 ? ' setting' : ' settings') + (chosenQuick ? '. Press Tab to change the chosen one here.' : '') : 'No setting matches'}</p>
+    <p class="heard" role="status">{finds.length ? finds.length + (finds.length === 1 ? ' setting' : ' settings') + (chosenQuick ? '. Press Tab to change the selected setting here.' : '') : 'No setting matches'}</p>
   {/if}
 </div>
 

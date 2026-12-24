@@ -676,8 +676,9 @@ pub(super) fn showcase(app: &mut App, out: &Path, bg: &Image, index: usize) -> A
                 c.text(label, x, y, 420., 12., 0, LIGHT)
             }
             for (card, x, y) in [(&single, sx, sy), (&many, mx, my)] {
-                card.draw_base(c, skin, x, y);
-                card.draw_over(c, skin, x, y, Some(&mock_window))
+                let pose = window_preview::Pose::rest(card, x, y, card.layout.w / 2.);
+                card.draw_base(c, skin, pose);
+                card.draw_over(c, skin, pose, Some(&mock_window))
             }
         })?;
     let dock = app.screens[k].dock_mut();

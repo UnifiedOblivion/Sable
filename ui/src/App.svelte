@@ -27,6 +27,7 @@
   import Search from './pages/Search.svelte'
   import General from './pages/General.svelte'
   import Widgets from './pages/Widgets.svelte'
+  import { describe } from './drawn.svelte'
   import Voice from './Voice.svelte'
   import Agents from './Agents.svelte'
   import Connectors from './Connectors.svelte'
@@ -68,12 +69,14 @@
   let surface = $state('all')
   let trial = $state<number | null>(null)
   let editingFocus = $state(false)
+  // The widget on the desktop whose menu opened this window.
+  let asked = $state(0)
   let scrolled = $state(false)
   let folded = $state(false), drawer = $state(false)
   // Ctrl is down: the sidebar shows the number of each page.
   let numbered = $state(false)
   // The page's own size, after Settings text size has scaled it.
-  let room = $state(1040), tall = $state(820)
+  let room = $state(1040), tall = $state(820), view = $state(720)
   let lightSystem = $state(false), stillSystem = $state(false)
   let plate = $state<Span>([0, 0])
 
@@ -104,6 +107,7 @@
   const low = $derived(tall < 600)
   const still = $derived(calm || !prefs?.fades)
   const opaque = $derived(!!prefs?.reduce_transparency || !!(prefs?.follow_windows_transparency && snapshot?.system_opaque))
+  const look = $derived(prefs && snapshot ? describe(prefs, snapshot.weather, opaque) : '')
   const firm = $derived(opaque || !!prefs?.increase_contrast)
   const light = $derived(prefs?.settings_theme === 'Light' || (prefs?.settings_theme === 'System' && lightSystem))
   const iconStyle = $derived(focus ? prefs?.focus_icons : !prefs?.settings_icons ? 'Outline' : prefs.tint_settings_icons ? 'Accent' : 'Color')
@@ -138,7 +142,7 @@
 
   provideSignals({ get prefs() { return prefs! }, get calm() { return still }, get frames() { return frames } })
   provideSettings({
-    get prefs() { return prefs! }, get snapshot() { return snapshot! }, get found() { return found }, get still() { return still }, get light() { return light },
+    get prefs() { return prefs! }, get snapshot() { return snapshot! }, get found() { return found }, get still() { return still }, get light() { return light }, get opaque() { return opaque }, get look() { return look },
     get icons() { return icons }, get time() { return time }, get shortDate() { return shortDate },
     change, jump, say, show(on, state) { surface = on; scene = state },
   })
@@ -196,7 +200,7 @@
   function opening(to: number, part: string) {
     if (to === SIDE) return prefs?.side_notch_view ?? 'Live'
     if (to === 1 && part === 'Clock & weather' && prefs?.dock_widget_hover) return prefs?.show_weather ? 'Weather' : prefs?.show_clock ? 'Clock' : 'Rest'
-    return ({ '1Motion': 'Hover', '1Previews': 'Hover', '2Hub': 'Hub', '2Voice': 'Listening', '3Results': 'Searching', '3Preview': 'Searching', '3Files': 'Files' } as Record<string, string>)[to + part]
+    return ({ '1Motion': 'Hover', '1Previews': prefs?.window_previews ? 'Preview' : 'Hover', '2Hub': 'Hub', '2Voice': 'Listening', '3Results': 'Searching', '3Preview': 'Preview', '3Files': 'Files' } as Record<string, string>)[to + part]
       ?? ({ 4: 'Listening', 6: 'Expanded', 7: 'Agents', 8: 'Lookup' } as Record<number, string>)[to] ?? 'Rest'
   }
   function navigate(to: number, destination = chapterFor(to), history = false) {
@@ -227,9 +231,10 @@
     tick().then(() => {
       if (article) arrive(article, direction, !!turned)
       if (inside && document.activeElement === document.body) main?.focus({ preventScroll: true })
-      if (!rail?.contains(document.activeElement)) say([PAGES[to].title, destination].filter(Boolean).join(', '))
+      if (!rail?.contains(document.activeElement)) say(where())
     })
   }
+  const where = () => [PAGES[page].title, chapter].filter(Boolean).join(', ')
   function revisit(forward: boolean) {
     const target = (forward ? nextPages : previousPages).pop()
     if (!target || !main) return
@@ -243,13 +248,14 @@
     const has = (...keys: (keyof Prefs)[]) => keys.some(k => patch[k] !== undefined)
     const on = (where: string, state: string) => { surface = where; scene = state }
     const previews = Object.keys(patch).some(k => k.startsWith('preview_') && k !== 'preview_layout')
-    if (page === 1 && (has('window_previews') || previews)) on('dock', 'Hover')
+    if (page === 1 && (has('window_previews') || previews)) on('dock', patch.window_previews ?? prefs?.window_previews ? 'Preview' : 'Hover')
     if (has('hover_curve', 'dock_tracking_ms', 'hover_reach', 'hover_lift', 'hover_ms', 'magnification')) on('dock', 'Hover')
     if (has('bounce_count', 'launch_bounce')) on('dock', 'Launch')
-    if (page === 3 && previews) on('search', 'Searching')
-    if (has('launcher_density', 'search_layout', 'search_category', 'search_filters', 'search_type_labels')) on('search', 'Rest')
+    if (page === 3 && previews) on('search', 'Preview')
+    if (has('search_category', 'search_filters', 'search_compact', 'show_suggested', 'show_recent')) on('search', 'Rest')
+    if (has('launcher_density', 'search_layout', 'search_type_labels')) on('search', 'Searching')
     if (has('search_file_details')) on('search', 'Files')
-    if (has('notch_order', 'notch_sky', 'notch_temp', 'notch_clock', 'notch_date', 'notch_timer', 'notch_width', 'notch_visibility', 'now_playing_side_ears', 'notch_trigger', 'hover_open_delay')) on('notch', 'Rest')
+    if (has('notch_order', 'notch_sky', 'notch_temp', 'notch_clock', 'notch_date', 'notch_timer', 'notch_width', 'notch_visibility', 'now_playing_side_ears', 'notch_trigger', 'hover_open_delay', 'notch_style', 'notch_shoulder')) on('notch', 'Rest')
     if (has('dock_widget_style', 'show_clock', 'show_weather')) on('dock', 'Rest')
     if (patch.dock_widget_hover && prefs) on('dock', prefs.show_clock ? 'Clock' : prefs.show_weather ? 'Weather' : 'Rest')
     if (has('visualizer') || (has('companion') && page === 0)) on('notch', 'Listening')
@@ -416,6 +422,22 @@
     async go(to: number, id = '') { navigate(to, chapterFor(to, id)); await tick() },
     jump, settle() { found = '' }, timer() { notebook?.selectTimer() },
   }
+  /** The page and the chapter a request leads to: from the Dock's own menu, the Side Notch, a spoken
+   *  command, or anything else in the shell that opens Settings on a page. */
+  function goal({ tab = 0, item, section = tab === 2 && item != null ? 'side_notch' : '' }: Incoming) {
+    const to = placeOf(tab, section)
+    return [to, chapterFor(to, section)] as const
+  }
+  /** Begin on the page the window was opened for. No other page has been built yet, so there is
+   *  none to leave: nothing travels, and there is no way back. */
+  function begin(data: Incoming) {
+    [page, chapter] = goal(data)
+    from = plated = page
+    surface = PAGES[page].surface
+    scene = opening(page, chapter)
+  }
+  /** A page asked for while the window is still being built. */
+  let early: Incoming | undefined
   async function receive(data: Incoming) {
     if (data.signal_frames) frames = data.signal_frames
     if (data.window) maximized = !!data.window.maximized
@@ -441,21 +463,26 @@
     }
     if (data.state) {
       const first = !snapshot
+      if (first) Object.assign(data, early)
       // Keep what was set here in the last moment: this state may have left before it arrived.
       if (snapshot) for (const [key, at] of touched) {
         if (Date.now() - at < 600) (data.state.preferences as Record<string, unknown>)[key] = (snapshot.preferences as Record<string, unknown>)[key]
         else touched.delete(key)
       }
       snapshot = data.state
+      if (first && data.tab !== undefined) begin(data)
       saved()
       await tick()
-      if (first) send('ready')
+      if (first) {
+        send('ready')
+        if (data.tab !== undefined) { send('page', { tab: page }); say(where()) }
+      }
     }
     if (data.exercise) await (await import('./proof')).exercise(bench)
     if (data.tab === undefined) return
-    // The Dock's own menu, the Side Notch and spoken commands open Settings on a page.
-    const section = data.section ?? (data.tab === 2 && data.item != null ? 'side_notch' : ''), to = placeOf(data.tab, section)
-    navigate(to, chapterFor(to, section))
+    const [to, part] = goal(data)
+    navigate(to, part)
+    if (to === WIDGETS) asked = data.item || 0
     if (data.item != null) {
       await tick()
       if (to === 11) reader?.openTurn(data.item)
@@ -479,7 +506,10 @@
     const queued = boot?.take() ?? []
     delete bootHost.__sableBoot
     let chain = Promise.resolve()
-    const enqueue = (data: Incoming) => { chain = chain.then(() => receive(data)) }
+    const enqueue = (data: Incoming) => {
+      if (!snapshot && !data.state && data.tab !== undefined && !data.capture) early = data
+      else chain = chain.then(() => receive(data))
+    }
     const onMessage = (e: MessageEvent<Incoming>) => enqueue(e.data)
     web.addEventListener('message', onMessage)
     for (const data of queued) enqueue(data)
@@ -569,11 +599,11 @@
   {/if}
   {#if narrow && drawer}<button class="scrim" tabindex="-1" aria-label="Collapse sidebar" onclick={() => drawer = false}></button>{/if}
 
-  <main tabindex="-1" bind:this={main} aria-label={PAGES[page].title} onscroll={() => scrolled = (main?.scrollTop ?? 0) > 40}>
-    <div class="column" bind:this={column} class:beside={wide && showPreview && !!shown}>
+  <main tabindex="-1" bind:this={main} aria-label={PAGES[page].title} bind:clientHeight={view} onscroll={() => scrolled = (main?.scrollTop ?? 0) > 40}>
+    <div class="column" bind:this={column} class:beside={wide && showPreview && !!shown} class:broad={wide && page === WIDGETS}>
       {#if showPreview && shown}
-        <Stage overview={page === 0} tone={beside ? tone : trying?.tone ?? tone} trying={!!trying} versus={beside} agentPage={page === 7} connectorPage={page === 8} snapshot={beside && effective ? effective : shown} {icons} {wallpaper} {time} {shortDate} {light}
-          bind:scene bind:surface scrolled={!wide && scrolled && prefs.preview_layout === 'Automatic'} compact={!wide && prefs.preview_layout === 'Automatic' && (page === 4 || low)} side={wide} calm={still}
+        <Stage overview={page === 0} tone={beside ? tone : trying?.tone ?? tone} trying={!!trying} versus={beside} agentPage={page === 7} connectorPage={page === 8} snapshot={beside && effective ? effective : shown} {icons} {wallpaper} {time} {light}
+          bind:scene bind:surface scrolled={!wide && scrolled && prefs.preview_layout === 'Automatic'} compact={!wide && prefs.preview_layout === 'Automatic' && (page === 4 || low)} side={wide} room={view} calm={still}
           onscene={play} onvoice={page === 4 ? change : undefined}/>
       {:else}<div class="stage absent"></div>{/if}
       {#key page}
@@ -587,7 +617,7 @@
           {:else if page === SIDE}
             <Side/>
           {:else if page === WIDGETS}
-            <Widgets/>
+            <Widgets {wallpaper} {tone} {tall} item={asked}/>
           {:else if page === 3}
             <Search {chapter} {capture} {startCapture} {cancelCapture} {resetKeys} {resetKey}/>
           {:else if page === 9}

@@ -12,7 +12,9 @@
 //! and frees it.
 
 use super::frame::{monitor_at, monitors, Rect};
+use super::gfx::worn;
 use super::{emit, Event, Image};
+use render::World;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::time::Instant;
@@ -24,10 +26,9 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 pub const CLASS: windows::core::PCWSTR = w!("Sable.Capture.Pin");
-/// Room around the picture for its shadow, corner radius, and the limits of
-/// the wheel, at 100% scaling.
+/// Room around the picture for its shadow at 100% scaling, and the limit of
+/// the wheel.
 const MARGIN: f32 = 18.0;
-const RADIUS: f32 = 9.0;
 const MAX_ZOOM: f32 = 4.0;
 /// The timer a pin borrows while it eases, and the message that says the
 /// pointer has left it.
@@ -198,6 +199,14 @@ pub fn open(img: Image, at: Option<Rect>, source: Option<u64>, visible: bool) ->
     }
 }
 
+/// Draw every pin again, once, for a style that has changed.
+pub fn restyle() {
+    PINS.with(|p| {
+        if let Ok(mut pins) = p.try_borrow_mut() {
+            pins.iter_mut().for_each(|p| p.render(None))
+        }
+    })
+}
 /// Closes a pin: the window goes and its pixels are freed.
 pub fn close(pin: isize) -> bool {
     let hwnd = handle(pin);
@@ -302,7 +311,7 @@ impl Pin {
             if !bits.is_null() {
                 let frame = std::slice::from_raw_parts_mut(bits as *mut u8, (dw * dh * 4) as usize);
                 let lift = self.lift * self.lift * (3.0 - 2.0 * self.lift);
-                decorate_lifted(frame, dw, dh, m, RADIUS * self.s, self.s, lift);
+                decorate_lifted(frame, dw, dh, m, radius() * self.s, self.s, lift);
             }
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
@@ -431,10 +440,24 @@ fn header(w: i32, h: i32) -> BITMAPINFO {
     }
 }
 
+/// The corners of a pin at 100% scaling: the user's own, on glass. A page
+/// and a quiet sheet are squarer.
+fn radius() -> f32 {
+    let own = render::corners().radius(30.0);
+    match worn().world() {
+        World::Gel => own,
+        World::Cells => own.min(3.0),
+        World::Line => own.min(6.0),
+    }
+}
+/// The order in which the cells of a printed shade light up.
+const ORDER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+
 /// Turns a frame that holds the picture at (`m`, `m`) into the pin's card:
-/// rounded corners, a soft shadow under it, a light hairline inside the
-/// edge and a dark keyline outside, so the edge holds over a white page and
-/// a black terminal alike. Premultiplied BGRA, top-down.
+/// its style's corners, a shade under it, a light hairline inside the edge
+/// and a dark keyline outside, so the edge holds over a white page and a
+/// black terminal alike. The shade is soft, or in Dither set in cells.
+/// Premultiplied BGRA, top-down.
 pub fn decorate(frame: &mut [u8], w: i32, h: i32, m: i32, radius: f32, s: f32) {
     decorate_lifted(frame, w, h, m, radius, s, 0.0)
 }
@@ -463,11 +486,40 @@ pub fn decorate_lifted(frame: &mut [u8], w: i32, h: i32, m: i32, radius: f32, s:
         let qy = (y - cy).abs() - ((b - t) / 2.0 + grow - rad);
         qx.max(qy).min(0.0) + (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() - rad
     };
+    let look = worn();
+    let (world, plain) = (look.world(), look.skin.contrast);
     let (spread, drop, band) = (
-        m as f32 * 0.8,
+        m as f32 * if world == World::Line { 0.55 } else { 0.8 },
         (4.0 + 1.5 * lift) * s,
         radius.ceil() as i32 + 2,
     );
+    let light = match world {
+        _ if plain => 1.0,
+        World::Gel => 0.20 + 0.34 * lift,
+        World::Cells => 0.26 + 0.40 * lift,
+        World::Line => 0.12 + 0.24 * lift,
+    };
+    let fall = |x: f32, y: f32| {
+        let fall = (1.0 - sd(x, y, 0.0, drop).max(0.0) / spread).clamp(0.0, 1.0);
+        fall * fall
+    };
+    let cell = (2.0 * s).round().max(1.0) as i32;
+    let shade = |x: i32, y: i32| match world {
+        _ if plain => 0.0,
+        World::Gel => fall(x as f32 + 0.5, y as f32 + 0.5) * (0.42 + 0.14 * lift),
+        World::Line => fall(x as f32 + 0.5, y as f32 + 0.5) * (0.30 + 0.10 * lift),
+        World::Cells => {
+            // The grid stands still. More of it lights as the pin rises.
+            let (i, j) = (x / cell, y / cell);
+            let mid = |v: i32| (v as f32 + 0.5) * cell as f32;
+            let turn = (ORDER[j as usize % 4][i as usize % 4] as f32 + 0.5) / 16.0;
+            if fall(mid(i), mid(j)) * (0.8 + 0.2 * lift) > turn {
+                0.4
+            } else {
+                0.0
+            }
+        }
+    };
     for y in 0..h {
         let row = &mut frame[(y * w * 4) as usize..((y + 1) * w * 4) as usize];
         let deep_y = y >= m + band && y < h - m - band;
@@ -486,9 +538,25 @@ pub fn decorate_lifted(frame: &mut [u8], w: i32, h: i32, m: i32, radius: f32, s:
             let d = sd(fx, fy, 0.0, 0.0);
             let cover = (0.5 - d).clamp(0.0, 1.0);
             // A light rim just inside the edge, over the picture.
-            let rim = (1.0 - (d + 1.0).abs()).clamp(0.0, 1.0) * (0.20 + 0.34 * lift);
+            // On glass it comes from above.
+            let above = match world {
+                World::Gel if !plain => 1.3 - 0.6 * (fy - t) / (b - t),
+                _ => 1.0,
+            };
+            let rim = (1.0 - (d + 1.0).abs()).clamp(0.0, 1.0) * (light * above).min(1.0);
             let mut c = [p[0] as f32, p[1] as f32, p[2] as f32].map(|v| v + (255.0 - v) * rim);
-            if gripped {
+            if gripped && world == World::Cells {
+                // Five cells of the grid stand for the bracket.
+                let step = |far: f32| (far / (5.0 * s) - 1.0, (far / (5.0 * s)).fract());
+                let ((i, u), (j, v)) = (step(r - fx), step(b - fy));
+                let (i, j) = (i.floor(), j.floor());
+                let own = i >= 0.0 && j >= 0.0 && i.min(j) == 0.0 && i.max(j) < 3.0;
+                if own && fx > r - reach && fy > b - reach {
+                    let lit = u.max(v) < 0.6;
+                    let (to, a) = if lit { (255.0, 0.95) } else { (0.0, 0.45) };
+                    c = c.map(|v| v + (to - v) * a * lift)
+                }
+            } else if gripped {
                 // The bracket follows the edge round the corner and fades
                 // out along each arm.
                 let off = (d + inset).abs();
@@ -500,9 +568,8 @@ pub fn decorate_lifted(frame: &mut [u8], w: i32, h: i32, m: i32, radius: f32, s:
                 c = c.map(|v| v + (255.0 - v) * line * fade);
             }
             // Outside: a dark keyline hugging the edge, then the shadow.
-            let key = (1.0 - (d - 0.5).abs()).clamp(0.0, 1.0) * 0.55;
-            let fall = (1.0 - sd(fx, fy, 0.0, drop).max(0.0) / spread).clamp(0.0, 1.0);
-            let under = key.max(fall * fall * (0.42 + 0.14 * lift));
+            let key = (1.0 - (d - 0.5).abs()).clamp(0.0, 1.0) * if plain { 1.0 } else { 0.55 };
+            let under = key.max(shade(x, y));
             c = c.map(|v| v * cover);
             let a = cover + under * (1.0 - cover);
             p[0] = c[0].round() as u8;
@@ -537,7 +604,7 @@ pub fn card_lifted(img: &Image, s: f32, lift: f32) -> Option<Image> {
         w as i32,
         h as i32,
         m as i32,
-        RADIUS * s,
+        radius() * s,
         s,
         lift,
     );

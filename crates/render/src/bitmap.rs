@@ -17,11 +17,12 @@ struct OverlayFrame {
     pixels: Box<[u8]>,
 }
 pub struct Cache {
+    // It goes first: Windows keeps a bitmap that a context still holds.
     dc: MemoryDc,
-    _bitmap: Bitmap,
     size: SIZE,
     target: ID2D1RenderTarget,
-    source: IWICBitmap,
+    /// The picture itself, which the target draws into and `pixels` reads.
+    _page: IWICBitmap,
     pixels: *mut u8,
     scale: f32,
     resources: std::cell::RefCell<Resources>,
@@ -91,22 +92,12 @@ impl Renderer {
         scale: f32,
         draw: impl FnOnce(&Canvas),
     ) -> Result<()> {
-        let w = bounds.right - bounds.left;
-        let h = bounds.bottom - bounds.top;
         let c = self.ensure_surface(cache, bounds, scale)?;
         *c.overlay.borrow_mut() = None;
+        unsafe { GdiFlush().ok()? };
         // WIC exposes ID2D1DeviceContext but cubic interpolation there
         // runs in software. Use the linear sampler for the live surfaces.
-        self.paint(&c.target, scale, &c.resources, false, draw)?;
-        // The selected top-down DIB stays alive for the entire cache lifetime.
-        unsafe {
-            GdiFlush().ok()?;
-            c.source.CopyPixels(
-                std::ptr::null(),
-                w as u32 * 4,
-                std::slice::from_raw_parts_mut(c.pixels, (w * h * 4) as usize),
-            )
-        }
+        self.paint(&c.target, scale, &c.resources, false, draw)
     }
     /// Render a full frame in two ordered passes (`base` then `overlay`) and
     /// cache the rendered base pixels inside `patch` (logical DIPs `(x, y, w, h)`)
@@ -136,11 +127,13 @@ impl Renderer {
         let c = self.ensure_surface(cache, bounds, scale)?;
         let canvas = self.prepare_canvas(&c.target, scale, &c.resources, false)?;
         unsafe {
+            GdiFlush().ok()?;
             c.target.BeginDraw();
             c.target
                 .SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             c.target.Clear(Some(&color(0, 0.)));
             canvas.transform(0., 0., 1.);
+            canvas.begin();
             base(&canvas);
             let snap = (|| -> Result<Overlay> {
                 c.target.Flush(None, None)?;
@@ -207,21 +200,17 @@ impl Renderer {
             canvas.brush.SetOpacity(1.);
             canvas.pale.set(false);
             canvas.transform(0., 0., 1.);
+            canvas.bare.set(false);
             overlay(&canvas);
             c.target.EndDraw(None, None)?;
-            *c.overlay.borrow_mut() = snap;
-            GdiFlush().ok()?;
-            c.source.CopyPixels(
-                std::ptr::null(),
-                w as u32 * 4,
-                std::slice::from_raw_parts_mut(c.pixels, (w * h * 4) as usize),
-            )
+            *c.overlay.borrow_mut() = snap
         }
+        canvas.outcome()
     }
     /// Repaint only the cached overlay region previously captured by
     /// [`Self::frame_with_overlay`]. Restores the base snapshot inside the
     /// dirty rectangle with `D2D1_PRIMITIVE_BLEND_COPY`, draws `overlay` over
-    /// it, and copies only that device-pixel rectangle into the surface DIB.
+    /// it, and touches nothing outside that rectangle.
     /// Returns `Ok(None)` if no compatible overlay snapshot is cached.
     pub fn patch_overlay(
         &self,
@@ -250,6 +239,7 @@ impl Renderer {
         };
         let canvas = self.prepare_canvas(&c.target, scale, &c.resources, false)?;
         unsafe {
+            GdiFlush().ok()?;
             c.target.BeginDraw();
             c.target
                 .SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
@@ -267,19 +257,7 @@ impl Renderer {
             dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
             overlay(&canvas);
             c.target.PopAxisAlignedClip();
-            c.target.EndDraw(None, None)?;
-            let wic_rect = WICRect {
-                X: rect.left,
-                Y: rect.top,
-                Width: rect.right - rect.left,
-                Height: rect.bottom - rect.top,
-            };
-            let stride = w as u32 * 4;
-            let offset = (rect.top as usize * w as usize + rect.left as usize) * 4;
-            let total = (w * h * 4) as usize;
-            let dst = std::slice::from_raw_parts_mut(c.pixels.add(offset), total - offset);
-            GdiFlush().ok()?;
-            c.source.CopyPixels(&wic_rect, stride, dst)?;
+            c.target.EndDraw(None, None)?
         }
         Ok(Some(rect))
     }
@@ -319,8 +297,8 @@ impl Renderer {
             .iter()
             .find(|f| f.key.downcast_ref::<K>() == Some(&key))
         {
-            // Only the DIB is submitted. The next WIC draw restores the
-            // entire patch from the stationary base before drawing into it.
+            // The next draw restores the entire patch from the stationary
+            // base before drawing into it.
             unsafe {
                 GdiFlush().ok()?;
                 // frame_with_overlay clipped rect to this DIB, whose size
@@ -388,27 +366,25 @@ impl Renderer {
                 None,
                 0,
             )?);
-            let source = self.wic.CreateBitmap(
-                size.cx as u32,
-                size.cy as u32,
-                &GUID_WICPixelFormat32bppPBGRA,
-                WICBitmapCacheOnLoad,
-            )?;
+            let (handle, extent) = (bitmap.0, (size.cx as u32, size.cy as u32));
+            let page = page::page(bitmap, raw.cast(), extent);
             let target = self
                 .factory
-                .CreateWicBitmapRenderTarget(&source, &props(scale))?;
-            if SelectObject(dc.0, bitmap.0.into()).is_invalid() {
+                .CreateWicBitmapRenderTarget(&page, &props(scale))?;
+            if SelectObject(dc.0, handle.into()).is_invalid() {
                 return Err(windows::core::Error::from_thread());
             }
             Ok(Cache {
                 dc,
-                _bitmap: bitmap,
-                source,
                 target,
+                _page: page,
                 scale,
                 pixels: raw.cast(),
                 size,
-                resources: Default::default(),
+                resources: std::cell::RefCell::new(Resources {
+                    ground: ground::Ground::under(raw.cast(), (size.cx * size.cy * 4) as usize),
+                    ..Default::default()
+                }),
                 overlay: Default::default(),
                 submitted: Default::default(),
             })
@@ -802,14 +778,20 @@ impl Cache {
         self.resources.borrow_mut().trim();
         *self.overlay.borrow_mut() = None;
     }
+    /// Whether this surface keeps its sheet. See `ground`.
+    #[cfg(test)]
+    pub(crate) fn has_ground(&self) -> bool {
+        self.resources.borrow().ground.kept()
+    }
     /// Whether this surface currently holds a cached overlay base snapshot.
     pub fn has_overlay(&self) -> bool {
         self.overlay.borrow().is_some()
     }
-    /// Drop any cached overlay snapshot and force the next submit to update
-    /// the full layered window.
+    /// Drop any cached overlay snapshot and the kept sheet, and force the
+    /// next submit to update the full layered window.
     pub fn clear_overlay(&self) {
         *self.overlay.borrow_mut() = None;
+        self.resources.borrow_mut().ground.drop_picture();
         self.submitted.set(None);
     }
     /// The most recently rendered premultiplied BGRA pixels, row-major top-down.
@@ -897,6 +879,48 @@ impl Cache {
         }
         self.submit(hwnd, r, alpha)
     }
+}
+
+/// Direct2D draws into the very memory Windows takes: what is drawn is there
+/// when the frame ends, what the shell writes there is drawn over, and all of
+/// it goes with the surface.
+#[test]
+fn a_surface_keeps_one_picture() {
+    let (r, bounds) = headless(203, 61).unwrap();
+    let mut cache = None;
+    r.frame(&mut cache, bounds, 1., |c| {
+        c.fill(0., 0., 203., 61., 0., 0xffffff, 1.)
+    })
+    .unwrap();
+    let c = cache.as_ref().unwrap();
+    let handle = unsafe { GetCurrentObject(c.dc.0, OBJ_BITMAP) };
+    let mut dib = DIBSECTION::default();
+    let size = size_of::<DIBSECTION>() as i32;
+    unsafe { GetObjectW(handle, size, Some((&raw mut dib).cast())) };
+    assert_eq!(dib.dsBm.bmBits.cast(), c.pixels);
+    assert!(c.pixels().iter().all(|v| *v == 255));
+
+    // A row of the shell's own stays where the next patch does not reach.
+    let patch = (20., 20., 40., 20.);
+    r.frame_with_overlay(&mut cache, bounds, 1., patch, |_| {}, |_| {})
+        .unwrap();
+    let c = cache.as_ref().unwrap();
+    unsafe { c.pixels.write_bytes(7, 203 * 4) };
+    r.patch_overlay(&mut cache, bounds, 1., |c| {
+        c.fill(0., 0., 203., 61., 0., 0xffffff, 1.)
+    })
+    .unwrap();
+    let pixels = cache.as_ref().unwrap().pixels();
+    for (i, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
+        let (x, y) = (i % 203, i / 203);
+        let inside = (20..60).contains(&x) && (20..40).contains(&y);
+        let want = if inside { 255 } else { u8::from(y == 0) * 7 };
+        assert_eq!(*p, [want; 4], "{x} {y}")
+    }
+
+    drop(cache);
+    let gone = unsafe { GetObjectW(handle, size, Some((&raw mut dib).cast())) } == 0;
+    assert!(gone, "the picture goes with its surface")
 }
 
 #[test]

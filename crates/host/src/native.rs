@@ -75,6 +75,7 @@ pub enum Region {
     Notch {
         size: (f32, f32),
         float: f32,
+        shoulders: NotchShoulder,
         chips: Option<island::VoiceTargets>,
     },
     /// The Dock panel, plus a separate hit area over each raised tile.
@@ -110,6 +111,17 @@ thread_local! {
     /// A display change is waiting to be laid out. Every window hears of
     /// one change. Only the first asks for the layout.
     static REFLOWING: Cell<bool> = const { Cell::new(false) };
+    /// Explorer has made its taskbar anew, and the shell has not put its
+    /// own part back. Every window hears of that too.
+    static RESTARTED: Cell<bool> = const { Cell::new(false) };
+    /// What Windows has told of the display, the lock and energy saver, and
+    /// the loop has not taken yet.
+    static TOLD: std::cell::RefCell<Vec<seen::Change>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// The changes behind `SEEN_CHANGED`, oldest first. They wait here and not in
+/// the message, which a menu's own loop may throw away.
+pub fn told() -> Vec<seen::Change> {
+    TOLD.take()
 }
 pub fn update_dock_hit(win: HWND, bounds: RECT, scale: f32, d: &Dock) {
     let l = d.layout();
@@ -138,6 +150,7 @@ pub fn notch_region(island: &Island) -> Region {
     Region::Notch {
         size: island.surface_size(),
         float: island.float.x,
+        shoulders: island.shoulders,
         chips: island.voice_targets(),
     }
 }
@@ -160,8 +173,15 @@ pub fn update_hit(win: HWND, bounds: RECT, scale: f32, region: Region) {
         let hold = &mut holds[at];
         hold.bounds = bounds;
         hold.scale = scale;
-        if let Region::Notch { size, float, .. } = region {
+        if let Region::Notch {
+            size,
+            float,
+            shoulders,
+            ..
+        } = region
+        {
             let shape = hold.island.get_or_insert_with(Default::default);
+            shape.shoulders = shoulders;
             shape.size.0 = Spring::new(size.0);
             shape.size.1 = Spring::new(size.1);
             shape.float = Spring::new(float)
@@ -177,6 +197,13 @@ pub fn reflowed() {
 pub fn reflow_owed() -> bool {
     REFLOWING.get()
 }
+/// Whether Explorer has made its taskbar anew since this was last asked.
+/// Putting the shell's part back is no fresh look: it lowers the widgets
+/// raised over the desktop. So it is done once for each time that happened,
+/// and not because `say_again` asks.
+pub fn explorer_restarted() -> bool {
+    RESTARTED.take()
+}
 /// Say again what the loop may have missed. Windows runs a loop of its own
 /// for the tray's menu, a file being dragged out and a question with two
 /// buttons, and throws away every message to this thread that comes
@@ -186,6 +213,7 @@ pub fn say_again() {
     for msg in [
         CLOCK_CHANGED,
         TASKBAR_CREATED,
+        SEEN_CHANGED,
         COVER_CHANGED,
         super::agents::CHANGED,
         super::media::READY,
@@ -294,12 +322,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             if msg == WM_WTSSESSION_CHANGE || w.0 as u32 == PBT_POWERSETTINGCHANGE =>
         {
             if let Some(change) = seen::Change::read(msg, w, l) {
-                let _ = PostThreadMessageW(
-                    GetCurrentThreadId(),
-                    SEEN_CHANGED,
-                    WPARAM(change.code()),
-                    LPARAM(0),
-                );
+                TOLD.with_borrow_mut(|told| told.push(change));
+                let _ =
+                    PostThreadMessageW(GetCurrentThreadId(), SEEN_CHANGED, WPARAM(0), LPARAM(0));
             }
         }
         // A suspended process can miss the minute boundary. Invalidate
@@ -337,8 +362,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_ERASEBKGND => return LRESULT(1),
         // Signing out ends the process with no other word. Windows keeps
         // how its taskbar stands, and would start the next session with it.
-        WM_ENDSESSION if w.0 != 0 => windows_taskbar::give_back(),
+        WM_ENDSESSION if w.0 != 0 => {
+            windows_taskbar::session_ends();
+            // Every window hears this, so none of them waits.
+            platform_win::storage::read_again(std::time::Duration::ZERO);
+        }
         m if m == taskbar_created() && m != 0 => {
+            RESTARTED.set(true);
             let _ = PostThreadMessageW(GetCurrentThreadId(), TASKBAR_CREATED, WPARAM(0), LPARAM(0));
         }
         _ => {}
@@ -438,7 +468,9 @@ pub fn next_minute() -> f64 {
     60. - t.wSecond as f64 - t.wMilliseconds as f64 / 1000.
 }
 pub fn short_date() -> String {
-    let t = unsafe { GetLocalTime() };
+    date_text(&unsafe { GetLocalTime() })
+}
+pub fn date_text(t: &SYSTEMTIME) -> String {
     let name = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][t.wDayOfWeek as usize];
     format!("{name} {}", t.wDay)
 }
@@ -537,7 +569,7 @@ fn the_loop_hears_whether_the_desktop_is_seen() {
             let mut m = MSG::default();
             while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
                 if m.message == SEEN_CHANGED {
-                    heard.extend(seen::Change::from_code(m.wParam.0))
+                    heard.extend(told())
                 }
             }
         }
@@ -620,7 +652,7 @@ pub struct Tray {
     data: NOTIFYICONDATAW,
     _icon: Icon,
     /// Explorer has taken it.
-    shown: bool,
+    pub shown: bool,
 }
 impl Tray {
     pub fn new(hwnd: HWND, name: &str) -> Result<Self> {

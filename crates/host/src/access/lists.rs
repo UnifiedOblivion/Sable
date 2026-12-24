@@ -236,6 +236,8 @@ pub struct Around {
     /// The time and the date in words.
     pub clock: String,
     pub weather: String,
+    /// What the other instruments on the Dock say.
+    pub said: Vec<(WidgetKind, String)>,
     /// The app in front, by its id.
     pub front: Option<String>,
     /// The shortcuts of the Dock's tools, by their place in `dock::NAMES`.
@@ -315,12 +317,18 @@ fn tile_name(d: &Dock, tile: &dock::Tile, front: bool) -> String {
         Some(Status::Error) => "agent failed",
         None => "",
     };
-    let front = if front { "in front" } else { "" };
+    let front = if front {
+        "in front"
+    } else if tile.asks {
+        "needs you"
+    } else {
+        ""
+    };
     joined([tile.name.as_str(), windows.as_str(), front, badge])
 }
-/// The clock and the weather. The Dock's hit test finds them by the distance
-/// along it alone.
-fn instruments(d: &Dock) -> Vec<Spot<dock::Utility>> {
+/// The clock, the weather and the others beside them. The Dock's hit test
+/// finds them by the distance along it alone.
+fn instruments(d: &Dock) -> Vec<Spot<WidgetKind>> {
     let top = d.layout().top;
     let mut found = spots((dock::WIDTH, 1.), (4., 2.), |x, _| d.utility_at(x));
     for s in &mut found {
@@ -329,13 +337,17 @@ fn instruments(d: &Dock) -> Vec<Spot<dock::Utility>> {
     }
     found
 }
-fn add_instruments(list: &mut List, found: &[Spot<dock::Utility>], around: &Around) {
+fn add_instruments(list: &mut List, found: &[Spot<WidgetKind>], around: &Around) {
     for s in found {
         let name = match s.what {
-            dock::Utility::Clock => around.clock.clone(),
-            dock::Utility::Weather => joined(["Weather", around.weather.as_str()]),
+            WidgetKind::Clock => around.clock.clone(),
+            WidgetKind::Weather => joined(["Weather", around.weather.as_str()]),
+            kind => {
+                let said = around.said.iter().find(|(k, _)| *k == kind);
+                joined([kind.label(), said.map_or("", |(_, words)| words)])
+            }
         };
-        let group = list.group(Part::Group, "Instruments");
+        let group = list.group(Part::Group, "Widgets");
         list.spot(group, Part::Button, What::Instrument(s.what), name, s);
     }
 }
@@ -348,14 +360,13 @@ pub fn side_list(n: &side::Side, frame: Frame) -> Tree {
     let mut words = false;
     for s in spots(n.area(), (6., 6.), |x, y| n.hit(x, y)) {
         let what = What::Side(s.what);
-        let row = matches!(s.what, Hit::Row(_) | Hit::Act | Hit::Foot);
+        let row = matches!(s.what, Hit::Row(_) | Hit::Act | Hit::Write | Hit::Foot);
         if row && !std::mem::replace(&mut words, true) {
             // What the view says stands between its tabs and its rows.
             let at = (x, y, w, 38.);
             list.text(0, "heading", n.page_heading(), at);
-            if n.listed() == 0 {
-                let (_, title, line, _, _) = n.empty();
-                list.text(0, "empty", &joined([title, line]), at)
+            if let Some(blank) = n.blank() {
+                list.text(0, "empty", &joined([blank.title, blank.line]), at)
             }
         }
         match s.what {
@@ -387,12 +398,39 @@ pub fn side_list(n: &side::Side, frame: Frame) -> Tree {
                     e.help = joined([e.help.as_str(), "Press to stop"])
                 }
             }
+            Hit::Decide(i, yes) => {
+                let title = n.items.get(i).map_or("", |i| &i.title);
+                let rows = list.group(Part::List, VIEWS[n.view as usize]);
+                let word = if yes { "Approve" } else { "Deny" };
+                let name = joined([word, title]);
+                list.spot(rows, Part::Button, what, name, &s);
+            }
             Hit::Act => {
-                let name = n.empty().4.into();
+                // In the field of Ask it is the voice.
+                let act = n.blank().and_then(|b| b.act);
+                let name = act.map_or("Ask by voice", |a| a.1).into();
+                list.spot(0, Part::Button, what, name, &s);
+            }
+            Hit::Write => {
+                let e = list.spot(0, Part::Edit, what, n.write_hint().into(), &s);
+                e.value = Some(n.typed().into())
+            }
+            Hit::Send => {
+                let ask = n.view == SideView::Ask;
+                let name = if ask { "Ask" } else { "Save note" };
+                list.spot(0, Part::Button, what, name.into(), &s);
+            }
+            Hit::Start(minutes) => {
+                let name = format!("Start a timer, {minutes} minutes");
+                list.spot(0, Part::Button, what, name, &s);
+            }
+            Hit::Halt => {
+                let left = n.clock_left().unwrap_or_default();
+                let name = joined(["Stop the timer", left.as_str()]);
                 list.spot(0, Part::Button, what, name, &s);
             }
             Hit::Foot => {
-                let name = n.footer().0.into();
+                let name = n.footer().into();
                 list.spot(0, Part::Button, what, name, &s);
             }
             Hit::Previous => {
@@ -418,9 +456,13 @@ fn side_summary(n: &side::Side) -> String {
         (side::Tone::Failed, "failed"),
         (side::Tone::Working, "working"),
         (side::Tone::Done, "done"),
-        (side::Tone::Timer, "on a timer"),
+        (side::Tone::Timer, "timers running"),
     ] {
         let n = count(tone);
+        let word = match (tone, n) {
+            (side::Tone::Timer, 1) => "timer running",
+            _ => word,
+        };
         if n > 0 {
             line = joined([line.as_str(), format!("{n} {word}").as_str()])
         }
@@ -444,7 +486,7 @@ fn add_rows(
         let row = &m.rows[s.what];
         let e = list.spot(0, Part::MenuItem, what(s.what), name, &s);
         e.keys = keys;
-        e.on = row.checked().then_some(true);
+        e.on = row.mark();
         e.open = row.opens().then_some(false);
         e.place = Some((s.what as i32 + 1, m.rows.len() as i32));
     }
@@ -489,6 +531,8 @@ pub fn preview_list(card: &window_preview::Card, frame: Frame) -> Tree {
         let e = list.spot(0, Part::ListItem, what, title.clone(), &s);
         if facts.minimized {
             e.help = "Minimized".into()
+        } else if card.tiles[i].front {
+            e.help = "In front".into()
         }
         e.chosen = Some(card.hover == Some(s.what));
         e.place = Some((i as i32 + 1, card.tiles.len() as i32));
@@ -512,7 +556,7 @@ pub fn capture_list(
     // desktop's.
     list.shift = (-window.left as f32, -window.top as f32);
     let Some(bar) = bar else {
-        let help = "Drag to choose a region, or press Tab for a window and Enter to take it";
+        let help = "Drag to choose a region, or press Tab for a window and Enter to capture it";
         let size = (
             (window.right - window.left) as f32,
             (window.bottom - window.top) as f32,
@@ -521,6 +565,11 @@ pub fn capture_list(
         list.text(0, "help", help, at);
         return list.finish();
     };
+    let r = &bar.region;
+    let at = (r.l as f32, r.t as f32, r.w() as f32, r.h() as f32);
+    let size = format!("Region, {} by {}", r.w(), r.h());
+    let e = list.add(0, Part::Text, "region", size, at);
+    e.help = "Shift and arrows resize it. Alt and arrows move it.".into();
     let tools = list.group(Part::Toolbar, "Capture tools");
     for (act, r) in bar.buttons.iter().filter(|b| b.1.w() > 0) {
         let at = (r.l as f32, r.t as f32, r.w() as f32, r.h() as f32);
@@ -619,6 +668,11 @@ impl App {
                 native::date(p.measurement_system).as_str(),
             ]),
             weather: weather.unwrap_or_default(),
+            said: p
+                .dock_instruments()
+                .filter(|k| !matches!(k, WidgetKind::Clock | WidgetKind::Weather))
+                .map(|k| (k, self.instrument_words(k)))
+                .collect(),
             front: app.map(|a| a.id.clone()),
             keys: [
                 self.voice_keys[0].clone(),

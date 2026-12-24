@@ -117,6 +117,60 @@ impl DockClock {
         elapsed.min(self.period as f32)
     }
 }
+/// The frames of a surface that belongs to no one display. Handing glass its
+/// place wakes the loop, and a surface that drew on every wake would draw
+/// several times for each frame a display shows.
+#[derive(Default)]
+pub(super) struct Pace {
+    next: f64,
+    /// Time that has gone by since the last frame.
+    owed: f32,
+}
+impl Pace {
+    pub fn wait(&self, now: f64) -> f64 {
+        self.next - now
+    }
+    /// The step of the frame that is due, or nothing before it is. `now` is
+    /// none where frames are counted and not timed: each of those is due.
+    pub fn frame(&mut self, now: Option<f64>, dt: f32) -> Option<f32> {
+        let Some(now) = now else {
+            return Some(dt);
+        };
+        self.owed += dt;
+        if now + 0.0001 < self.next {
+            return None;
+        }
+        let every = native::frame_interval(false);
+        self.next = if self.next + every < now {
+            now + every
+        } else {
+            self.next + every
+        };
+        Some(std::mem::take(&mut self.owed).min(0.018))
+    }
+}
+/// However often the loop wakes, a surface draws once for each frame, and
+/// its motion takes as long as it would have.
+#[test]
+fn a_wake_between_frames_draws_nothing_and_loses_no_time() {
+    let every = native::frame_interval(false);
+    for wake in [0.0004, 0.0017, every, 0.012] {
+        let mut pace = Pace::default();
+        let (mut t, mut frames, mut played) = (10., 0, 0.);
+        while t < 20. {
+            t += wake;
+            if let Some(dt) = pace.frame(Some(t), wake as f32) {
+                assert!(pace.wait(t) > 0.);
+                frames += 1;
+                played += f64::from(dt)
+            }
+        }
+        let most = 10. / wake.max(every);
+        assert!((f64::from(frames) - most).abs() < 2., "{wake}: {frames}");
+        assert!((played - 10.).abs() < 0.02, "{wake}: {played}");
+    }
+    assert_eq!(Pace::default().frame(None, 0.25), Some(0.25))
+}
 /// Stepped lights are drawn about this many times a second.
 const STEPPED: f64 = 30.;
 /// The Notch never drew faster than this, and still does not.
@@ -284,6 +338,7 @@ impl App {
         if unsafe { GetCursorPos(&mut pt) }.is_err() {
             return Ok(());
         }
+        let waits = self.awaits_apps();
         for s in 0..self.screens.len() {
             let screen = &mut self.screens[s];
             if !screen.connected {
@@ -353,7 +408,8 @@ impl App {
                 }
             }
             let dock = e.keyed
-                || !screen.fullscreen
+                || !waits
+                    && !screen.fullscreen
                     && (held
                         || e.at_bottom
                         || match p.dock_visibility {
@@ -365,8 +421,10 @@ impl App {
                 || match p.notch_visibility {
                     NotchVisibility::Always => true,
                     NotchVisibility::Edge => e.at_top,
+                    // Music plays for hours, and is no reason to stay.
                     NotchVisibility::Activity => resting.is_some_and(|n| {
-                        n.1.readout.countdown.is_some() || n.1.agent_ear().is_some()
+                        let first = n.1.activities().0;
+                        first.is_some_and(|a| a != island::Activity::Music)
                     }),
                 };
             let seconds = p.edge_ms as f32 / 1000.;
@@ -521,11 +579,12 @@ fn activity_visibility_reveals_notch_for_working_and_completed_agents() {
     let _com = Com;
     let mut app = App::new(false).unwrap();
     app.bar.writable = true;
-    app.reduce = true;
     app.bar.prefs.notch_visibility = NotchVisibility::Activity;
     app.bar.prefs.monitor_agents = true;
     app.bar.prefs.agent_ear_priority = AgentEarPriority::AttentionFirst;
     app.apply_preferences();
+    // Whatever this PC says about animations, it is there or gone at once.
+    app.reduce = true;
     let s = app.notch_at;
     app.island_mut().state = State::Rest;
     app.island_mut().agents.now = 500;

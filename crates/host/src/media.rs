@@ -55,6 +55,13 @@ impl Monitor {
             let _ = tx.send(Request::Seek(fraction));
         }
     }
+    /// What Windows would have said of the player, for `media_ready`.
+    #[cfg(test)]
+    pub fn tell(&mut self, player: Player) {
+        let (tx, rx) = mpsc::channel();
+        tx.send(player).unwrap();
+        self.updates = Some(rx)
+    }
 }
 impl App {
     pub fn media(&mut self, i: usize) {
@@ -108,6 +115,21 @@ impl App {
         }
         if was != self.playing() && self.bar.pins.position(dock::MEDIA).is_some() {
             self.sync_icons(false);
+        }
+        self.renew_media_card(shown)
+    }
+    /// The Music card above a Dock follows what plays. Another track, or
+    /// none, can take another height, so the card is then placed anew.
+    fn renew_media_card(&mut self, anew: bool) {
+        let kind = self.card.as_ref().map(|c| c.widget.kind);
+        if kind != Some(WidgetKind::Media) {
+            return;
+        }
+        let Some((s, id)) = self.items.shown.clone().filter(|_| anew) else {
+            return self.renew_card();
+        };
+        if s < self.screens.len() {
+            let _ = self.show_card(s, &id);
         }
     }
 }

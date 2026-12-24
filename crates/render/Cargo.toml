@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 windows.workspace = true
+windows-core = "0.62"
 windows-numerics = "0.3"
 platform-win = {path="../platform-win"}
 png = "0.18"

@@ -248,6 +248,11 @@ enum Message {
     Captured {
         tab: usize,
     },
+    /// The Widgets page wants pictures of widgets. The window draws them
+    /// itself and never asks the shell.
+    WidgetPictures {
+        ask: Box<widgets::pictures::Ask>,
+    },
     Closed,
 }
 
@@ -286,11 +291,14 @@ pub(super) fn material_samples(prefs: &Preferences) -> Vec<Value> {
         .collect()
 }
 
-fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
+pub(super) fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
     let mut v = serde_json::to_value(old).ok()?;
     let mut check_hotkeys = false;
     for (key, value) in patch.as_object()? {
-        if matches!(key.as_str(), "excluded_dirs" | "connectors") || v.get(key).is_none() {
+        if matches!(key.as_str(), "excluded_dirs" | "connectors")
+            || v.get(key).is_none()
+            || !preferences::reads_all(key, value)
+        {
             return None;
         }
         if key == "hotkeys" {
@@ -298,7 +306,7 @@ fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
         }
         v[key] = value.clone();
     }
-    let mut p: Preferences = serde_json::from_value(v).ok()?;
+    let mut p = Preferences::read(&v).ok()?;
     // The four shortcuts alone, as an older caller sends them: they are
     // the favourites from here on.
     if patch.get("hub_shortcuts").is_some() && patch.get("hub_items").is_none() {
@@ -416,7 +424,7 @@ struct SettingsCache {
     library: Option<Vec<voice::local::Entry>>,
     start_at_sign_in: Option<bool>,
     /// The program Windows opens folders with, unless that is Explorer.
-    file_manager: Option<Option<String>>,
+    file_manager: Option<Option<folders::FileManager>>,
     imports: Option<(
         artifacts::import::SourceProbe,
         artifacts::import::SourceProbe,
@@ -460,8 +468,9 @@ pub struct Settings {
     pub assets: bool,
     /// Initial state and assets were proactively pushed while WebView2 started.
     prepushed: bool,
-    /// The page to turn to once Settings has loaded.
-    pub goto: Option<(usize, Option<u64>)>,
+    /// The page a new window opens on, with what it is to show there. It
+    /// goes with the first state, so no other page is built before it.
+    goto: Option<(usize, Option<u64>)>,
     /// Short non-secret status message after a Settings > Voice key action.
     pub voice_notice: Option<(bool, String)>,
     /// Short non-secret status message after a read-only standalone history import.
@@ -737,9 +746,6 @@ impl App {
                 eprintln!("Opening Settings: {e}");
                 return Ok(());
             }
-            if let Some(tab) = tab {
-                self.ui.tab = tab;
-            }
         }
         // Run inventory and status probes while the newly spawned WebView2
         // child starts up in parallel instead of delaying its launch.
@@ -752,20 +758,23 @@ impl App {
         self.ui.dirty = true;
         self.read_settings();
         if opening {
-            self.assets_sent.clear();
-            self.ui.assets = true;
-            self.read_hardware();
-            self.paint_settings()?;
-            if let Some(tab) = tab {
-                self.ui.send(json!({"tab":tab,"item":item}));
-            }
-            self.ui.prepushed = true;
-        } else {
-            self.ui.send(json!({"focus":true}));
-            if let Some(tab) = tab {
-                self.ui.send(json!({"tab":tab,"item":item}))
-            }
+            return self.fill_settings(tab, item);
         }
+        self.ui.send(json!({"focus":true}));
+        if let Some(tab) = tab {
+            self.ui.send(json!({"tab":tab,"item":item}))
+        }
+        Ok(())
+    }
+    /// What a new window starts from, with the page it was opened for.
+    fn fill_settings(&mut self, tab: Option<usize>, item: Option<u64>) -> Result<()> {
+        self.ui.tab = tab.unwrap_or(0);
+        self.ui.goto = tab.map(|tab| (tab, item));
+        self.assets_sent.clear();
+        self.ui.assets = true;
+        self.read_hardware();
+        self.paint_settings()?;
+        self.ui.prepushed = true;
         Ok(())
     }
     /// The connected displays as the page draws them: each with its name,
@@ -787,7 +796,13 @@ impl App {
             .map(|&s| {
                 let screen = &self.screens[s];
                 let r = screen.rect;
+                // The room widgets stand in, in the display's own units, and
+                // where it begins there.
+                let (wide, high) = widgets::desk::room(screen.work, screen.scale);
+                let from = |work: i32, edge: i32| (work - edge) as f32 / screen.scale;
                 json!({"name":screen.name,"key":screen.key,"primary":screen.primary,
+                    "room":[wide,high],"at":[from(screen.work.left, r.left),from(screen.work.top, r.top)],
+                    "size":[from(r.right, r.left),from(r.bottom, r.top)],
                     "active":s == self.active,
                     "x":(r.left - left) as f32 / w,"y":(r.top - top) as f32 / h,
                     "w":(r.right - r.left) as f32 / w,"h":(r.bottom - r.top) as f32 / h,
@@ -831,7 +846,7 @@ impl App {
         }
         if self.ui.cache.file_manager.is_none() {
             let asked = b.writable.then(folders::FileManager::current).flatten();
-            self.ui.cache.file_manager = Some(asked.map(|m| m.name));
+            self.ui.cache.file_manager = Some(asked);
         }
         if b.writable && self.ui.tab == VOICE_PAGE && self.ui.cache.imports.is_none() {
             let store_ref = b.shelf.store.as_ref();
@@ -862,7 +877,12 @@ impl App {
             self.send_assets();
         }
         self.refresh_settings_cache();
-        self.ui.send(self.settings_state());
+        let mut message = self.settings_state();
+        if let Some((tab, item)) = self.ui.goto.take() {
+            message["tab"] = json!(tab);
+            message["item"] = json!(item)
+        }
+        self.ui.send(message);
         Ok(())
     }
     /// Everything the Settings page shows, as one message.
@@ -1016,7 +1036,7 @@ impl App {
             "dock_motion_defaults":Preferences::dock_motion_defaults(),
             "update":self.updates.state(),
             "start_at_sign_in":start_at_sign_in,
-            "file_manager":cache.file_manager.as_ref().and_then(Option::as_ref),
+            "file_manager":cache.file_manager.iter().flatten().next().map(|m| json!({"name":m.name,"follows":m.follows})),
             "materials":materials,"ramp":b.prefs.accent.ramp(),
             "hardware":self.hardware_json(),
             "voice":{
@@ -1088,6 +1108,12 @@ impl App {
         let Some(p) = patched(old, patch) else {
             return Ok(());
         };
+        self.change_preferences(p)
+    }
+    /// Go by these preferences from now on, and save them.
+    pub(crate) fn change_preferences(&mut self, p: Preferences) -> Result<()> {
+        self.ui.dirty = true;
+        let old = &self.bar.prefs;
         if old.search_scope != p.search_scope
             || old.search_roots != p.search_roots
             || old.max_depth != p.max_depth
@@ -1326,18 +1352,12 @@ impl App {
                         if self.ui.dirty || self.ui.assets {
                             self.paint_settings()?;
                         }
-                        if let Some((tab, item)) = self.ui.goto.take() {
-                            self.ui.send(json!({"tab":tab,"item":item}))
-                        }
                     } else {
                         self.assets_sent.clear();
                         self.ui.assets = true;
                         self.ui.invalidate_all();
                         self.read_hardware();
                         self.paint_settings()?;
-                        if let Some((tab, item)) = self.ui.goto.take() {
-                            self.ui.send(json!({"tab":tab,"item":item}))
-                        }
                     }
                 }
                 VoiceTryPhrase { text, id, style } => {
@@ -1522,9 +1542,11 @@ impl App {
                     self.cancel_hotkey_capture();
                 }
                 Page { tab } => {
-                    self.ui.tab = tab;
+                    // The page a window opens on was read for it just now.
+                    let turned = std::mem::replace(&mut self.ui.tab, tab) != tab;
                     self.ui.turns.clear();
                     match tab {
+                        _ if !turned => {}
                         3 => self.ui.cache.search_env = None,
                         VOICE_PAGE => {
                             self.ui.cache.imports = None;
@@ -1546,9 +1568,9 @@ impl App {
                     if tab != AGENTS_PAGE {
                         self.agents.draft = None
                     }
-                    if tab == cockpit::HARDWARE_PAGE {
+                    if turned && tab == cockpit::HARDWARE_PAGE {
                         self.read_hardware()
-                    } else if matches!(tab, 3 | VOICE_PAGE | 8 | 9) {
+                    } else if turned && matches!(tab, 3 | VOICE_PAGE | 8 | 9) {
                         self.ui.dirty = true;
                     }
                 }
@@ -1672,6 +1694,7 @@ const TO_PAGE: [&str; 14] = [
 pub const AGENTS_PAGE: usize = 7;
 /// The Side Notch's own page.
 pub const SIDE_PAGE: usize = 14;
+pub const WIDGETS_PAGE: usize = 15;
 /// Settings pages in stable capture order.
 pub const PAGES: [&str; 16] = [
     "appearance",
@@ -2020,12 +2043,12 @@ pub fn host() -> AnyResult<()> {
             let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
         }
     });
-    // Encode the embedded document and compute the status-light preview strip
+    // Unpack the embedded document and compute the status-light preview strip
     // off-thread while WebView2 starts its browser broker and renderer.
     let prep = std::thread::spawn(|| {
-        let html = HSTRING::from(include_str!("../../../ui/dist/index.html"));
+        let html = page::html().map(HSTRING::from)?;
         let frames = HSTRING::from(json!({"signal_frames":render::Signal::previews()}).to_string());
-        (html, frames)
+        windows::core::Result::Ok((html, frames))
     });
     unsafe {
         let options: ICoreWebView2EnvironmentOptions =
@@ -2142,6 +2165,9 @@ pub fn host() -> AnyResult<()> {
         )?);
         let hwnd = window.0;
         icons.install(hwnd);
+        if proof.is_none() {
+            platform_win::rounded(hwnd)
+        }
 
         let env = loop {
             match env_rx.try_recv() {
@@ -2236,7 +2262,7 @@ pub fn host() -> AnyResult<()> {
         )?;
         let (html, mut signal_frames) = prep
             .join()
-            .map_err(|_| "Settings document preparation failed")?;
+            .map_err(|_| "Settings document preparation failed")??;
         let document = crate::embedded::Document::new(html);
         core.add_WebMessageReceived(
             &wv::WebMessageReceivedEventHandler::create(Box::new(move |from, args| {
@@ -2264,6 +2290,8 @@ pub fn host() -> AnyResult<()> {
             std::sync::Arc<std::sync::atomic::AtomicBool>,
             std::thread::JoinHandle<()>,
         )> = None;
+        // Where the pictures of widgets are drawn, while the page wants any.
+        let mut easel: Option<mpsc::Sender<widgets::pictures::Ask>> = None;
         let mut hydrated = false;
         let mut pre_hydrate: Vec<HSTRING> = Vec::new();
         let mut capturing = false;
@@ -2726,6 +2754,30 @@ pub fn host() -> AnyResult<()> {
                         }
                         emit(event)
                     }
+                    WidgetPictures { ask } => {
+                        let ask = match easel.take() {
+                            Some(open) => match open.send(*ask) {
+                                Ok(()) => {
+                                    easel = Some(open);
+                                    continue;
+                                }
+                                // It has ended for want of work.
+                                Err(back) => back.0,
+                            },
+                            None => *ask,
+                        };
+                        let queue = jobs.clone();
+                        let open = widgets::pictures::open(move |picture| {
+                            let _ = queue.send(HostCommand::Worker {
+                                connector_job: false,
+                                voice_job_done: false,
+                                payload: HSTRING::from(picture.to_string()),
+                            });
+                            let _ = PostThreadMessageW(tid, HOST_WAKE, WPARAM(0), LPARAM(0));
+                        });
+                        let _ = open.send(ask);
+                        easel = Some(open)
+                    }
                     event if event.forwards() => emit(event),
                     _ => {}
                 }
@@ -2760,6 +2812,83 @@ pub fn host() -> AnyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A Settings window with nothing on screen: what it is sent, and a way
+    /// to speak for its page.
+    fn window(app: &mut App) -> (mpsc::Receiver<Vec<u8>>, mpsc::Sender<Message>) {
+        let (outbox, sent) = mpsc::channel();
+        let (says, inbox) = mpsc::channel();
+        let child = Command::new("cmd")
+            .args(["/c", "exit"])
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn()
+            .unwrap();
+        app.ui.session = Some(Session {
+            child,
+            outbox,
+            inbox,
+        });
+        (sent, says)
+    }
+    fn sent(window: &mpsc::Receiver<Vec<u8>>) -> Vec<Value> {
+        let read = |line: Vec<u8>| serde_json::from_slice(&line).unwrap();
+        window.try_iter().map(read).collect()
+    }
+    /// The page that was asked for comes with the first state, and only
+    /// with that one: nothing is built before it, and no later state turns
+    /// the page back.
+    #[test]
+    fn settings_open_on_the_page_that_was_asked_for() {
+        let _com = events::Apartment::enter();
+        let mut app = App::new(false).unwrap();
+        let (window, _says) = window(&mut app);
+        for (tab, item) in [
+            (Some(DOCK_PAGE), None),
+            (Some(answers::PAGE), Some(7)),
+            (Some(10), Some(0)),
+            (None, None),
+        ] {
+            app.fill_settings(tab, item).unwrap();
+            app.paint_settings().unwrap();
+            let sent = sent(&window);
+            let states: Vec<_> = sent.iter().filter(|m| m.get("state").is_some()).collect();
+            assert_eq!(states.len(), 2);
+            assert_eq!(states[0].get("tab"), tab.map(|tab| json!(tab)).as_ref());
+            assert_eq!(states[0]["item"], json!(item));
+            assert_eq!(
+                sent.iter().filter(|m| m.get("tab").is_some()).count(),
+                tab.iter().count()
+            );
+            assert_eq!(app.ui.tab, tab.unwrap_or(0))
+        }
+        // Asked again while it is open, or while it is still starting: the
+        // window comes forward and turns to the page.
+        app.show_settings_item(Some(answers::PAGE), Some(3))
+            .unwrap();
+        app.show_settings().unwrap();
+        assert_eq!(
+            sent(&window),
+            [
+                json!({"focus":true}),
+                json!({"tab":answers::PAGE,"item":3}),
+                json!({"focus":true})
+            ]
+        )
+    }
+    /// What a page shows is read again when it is turned to, and not when
+    /// the window has just opened on it.
+    #[test]
+    fn the_page_settings_open_on_is_read_once() {
+        let _com = events::Apartment::enter();
+        let mut app = App::new(false).unwrap();
+        let (_window, says) = window(&mut app);
+        app.fill_settings(Some(VOICE_PAGE), None).unwrap();
+        for (tab, again) in [(VOICE_PAGE, false), (DOCK_PAGE, false), (VOICE_PAGE, true)] {
+            says.send(Message::Page { tab }).unwrap();
+            app.settings_messages().unwrap();
+            let kept = app.ui.cache.credentials.is_some() && app.ui.cache.library.is_some();
+            assert_eq!((app.ui.dirty, kept), (again, !again), "{tab}")
+        }
+    }
     #[test]
     fn bridge_patch() {
         let m = Message::Patch {
@@ -3362,6 +3491,7 @@ mod tests {
         }
         assert_eq!(PAGES.len(), 16);
         assert_eq!(PAGES[SIDE_PAGE], "side");
+        assert_eq!(PAGES[WIDGETS_PAGE], "widgets");
         assert_eq!(PAGES[15], "widgets");
         assert_eq!(PAGES[dictations::PAGE], "dictations");
         // The history's requests reach the shell, and nothing else of that shape does.

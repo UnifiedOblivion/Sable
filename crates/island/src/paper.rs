@@ -34,6 +34,16 @@ pub fn reading(mut skin: Palette, ink: u32) -> Palette {
     skin.alpha = thick;
     skin
 }
+/// The ink an open sheet has to be thick enough for. Its small words are set
+/// in the palette's second ink, which lets a clear dark glass stay clear. On
+/// a pale one the coloured words need more than that to keep their colour.
+fn small(skin: Palette) -> u32 {
+    if skin.light {
+        DIM
+    } else {
+        skin.secondary_ink()
+    }
+}
 /// `colour` as a word on `ground`: itself where it reads, else carried
 /// toward the ink until it does.
 pub fn word(colour: u32, ground: u32, pale: bool) -> u32 {
@@ -50,10 +60,11 @@ pub fn word(colour: u32, ground: u32, pale: bool) -> u32 {
         true => mix(colour, 0, t),
         false => mix(colour, WHITE, t),
     };
+    // Carried so far that it has no hue left, it is the ink itself.
     (0..=8)
         .map(|n| step(n as f32 * 0.09))
         .find(|&c| contrast(c, ground) >= 4.5)
-        .unwrap_or(step(0.72))
+        .unwrap_or(WHITE)
 }
 impl Island {
     /// The sheet for what the Notch holds at this height: thin glass around
@@ -63,7 +74,7 @@ impl Island {
         if skin.glass {
             let rest = self.rest_size().1;
             let open = ((h - rest) / 26.).clamp(0., 1.);
-            sheet.alpha = mix_f(sheet.alpha, reading(skin, DIM).alpha, open)
+            sheet.alpha = mix_f(sheet.alpha, reading(skin, small(skin)).alpha, open)
         }
         self.ground.set(ground(sheet));
         sheet
@@ -89,11 +100,12 @@ mod tests {
                     ..Default::default()
                 };
                 let skin = Palette::of(look, behind);
-                let sheet = reading(skin, DIM);
+                let quiet = skin.secondary_ink();
+                let sheet = reading(skin, small(skin));
                 assert!(sheet.alpha >= skin.alpha, "{material:?}");
                 let (under, pale) = (ground(sheet), sheet.light);
                 let seen = |ink| if pale { flip(ink) } else { ink };
-                for ink in [WHITE, LIGHT, DIM] {
+                for ink in [WHITE, LIGHT, quiet] {
                     let ratio = contrast(seen(ink), under);
                     assert!(ratio >= 4.5, "{material:?} {ink:06x} {ratio:.2}");
                 }

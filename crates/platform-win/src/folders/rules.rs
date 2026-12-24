@@ -1,5 +1,8 @@
 //! What becomes of a File Explorer window that has just been made, apart
 //! from Windows, so every way it can go is tested without one.
+//!
+//! Where it is not clear who asked for a window or a tab, or whether the file
+//! manager has shown it, the window stays with Explorer.
 use super::*;
 use std::sync::Mutex;
 
@@ -47,22 +50,45 @@ pub fn place(name: &str, attributes: u32, path: Option<&str>) -> Option<Place> {
         .map(|p| Place::Folder(p.into()))
 }
 
-/// The places given to the file manager in the last few seconds. One that
-/// comes back so soon was sent back by the file manager itself, or asked for
-/// again by someone who wants Explorer.
-pub struct Guard(Mutex<Vec<(Place, Instant)>>);
+/// The places given to the file manager in the last minute. One that comes
+/// straight back was sent back by the file manager itself, or asked for again
+/// by someone who wants Explorer. So was one that keeps coming back.
+pub struct Guard(Mutex<Vec<Given>>);
+struct Given {
+    place: Place,
+    /// When it was last given away, came back or was opened.
+    at: Instant,
+    /// Each time it came back.
+    returns: Vec<Instant>,
+}
 pub static GUARD: Guard = Guard(Mutex::new(Vec::new()));
 const AGAIN: Duration = Duration::from_secs(4);
+const MINUTE: Duration = Duration::from_secs(60);
+/// A slow file manager sends a folder back later than `AGAIN`. It gets it
+/// once more, and not a third time.
+const RETURNS: usize = 2;
 impl Guard {
-    pub fn remember(&self, place: Place) {
+    /// The place is with the file manager now.
+    pub fn remember(&self, place: &Place) {
         self.remember_at(place, Instant::now())
     }
-    fn remember_at(&self, place: Place, now: Instant) {
-        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        all.retain(|(_, at)| now.duration_since(*at) < AGAIN);
-        all.push((place, now))
+    fn remember_at(&self, place: &Place, now: Instant) {
+        self.given(place, now, |given, _| given.at = now)
     }
-    fn holds(&self, place: &Place, now: Instant) -> bool {
+    /// Whether a place may go to the file manager. It looks and remembers in
+    /// one step, so that two windows for one folder never both pass.
+    fn admits(&self, place: &Place, now: Instant) -> bool {
+        self.given(place, now, |given, new| {
+            let soon = !new && now.duration_since(given.at) < AGAIN;
+            given.at = now;
+            if new {
+                return true;
+            }
+            given.returns.push(now);
+            !soon && given.returns.len() < RETURNS
+        })
+    }
+    fn given<T>(&self, place: &Place, now: Instant, then: impl FnOnce(&mut Given, bool) -> T) -> T {
         let same = |a: &Place| match (a, place) {
             (Place::Folder(a), Place::Folder(b)) => a
                 .to_string_lossy()
@@ -70,19 +96,84 @@ impl Guard {
                 .eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches('\\')),
             (a, b) => a == b,
         };
-        let all = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        all.iter()
-            .any(|(p, at)| same(p) && now.duration_since(*at) < AGAIN)
+        let recent = |at: &Instant| now.duration_since(*at) < MINUTE;
+        let mut all = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        all.retain(|given| recent(&given.at));
+        let known = all.iter().position(|given| same(&given.place));
+        let i = known.unwrap_or_else(|| {
+            all.push(Given {
+                place: place.clone(),
+                at: now,
+                returns: vec![],
+            });
+            all.len() - 1
+        });
+        all[i].returns.retain(recent);
+        then(&mut all[i], known.is_none())
     }
+}
+
+/// What the user's hands were doing when Explorer made a window or a tab.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Hands {
+    /// Held now. It keeps a folder with Explorer.
+    pub shift: bool,
+    /// Held now, or pressed a moment ago.
+    pub ctrl: bool,
+    pub button: bool,
+    /// The window under the pointer.
+    pub over: isize,
+    /// Since the last key, click or movement.
+    pub idle: Duration,
+}
+/// How long an answer to a key or a click may take to appear.
+const ANSWER: Duration = Duration::from_millis(1500);
+impl Hands {
+    /// Whether a new window is the user's own doing: a tab dragged out, or a
+    /// folder opened in a new window from `from`, the Explorer window they
+    /// were working in. A click in any other program is that program's
+    /// request, and is what the watch is for.
+    pub fn made_window(&self, window: isize, from: Option<isize>) -> bool {
+        self.shift
+            || from.is_some_and(|from| {
+                self.idle < ANSWER && (self.ctrl || self.over == from || self.over == window)
+            })
+    }
+    /// Whether a tab in an open window is the user's own doing. `front` says
+    /// how long the window had been in front, and whether a click on it is
+    /// what brought it there.
+    pub fn made_tab(&self, window: isize, front: Front) -> bool {
+        let here = self.button && self.over == window || front.clicked;
+        // Nobody makes a tab by hand in a minimized window, though Windows
+        // may still call it the one in front.
+        let working = !front.minimized && front.lasted.is_some_and(|t| t >= SENT);
+        self.shift || self.ctrl || here || working
+    }
+}
+/// A window that has only just come to the front came for the tab.
+const SENT: Duration = Duration::from_millis(400);
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Front {
+    /// Nothing where the window is not the one in front.
+    pub lasted: Option<Duration>,
+    pub clicked: bool,
+    pub minimized: bool,
 }
 
 /// One Explorer window and the file manager, as the rules see them.
 pub trait Desk {
     fn now(&self) -> Instant;
-    /// Let a moment pass. False when the watch has ended or the window has
-    /// been given back meanwhile.
+    /// Let a moment pass. False when `holds` is.
     fn rest(&mut self) -> bool;
+    /// False once the watch has ended.
+    fn holds(&self) -> bool;
     fn look(&mut self) -> Look;
+    /// Only a tab, in a window that stays.
+    fn tab(&self) -> bool;
+    /// The user can see it, and so may be using it.
+    fn in_sight(&self) -> bool;
+    /// Something is being typed in it, such as a new name for a file.
+    fn typing(&self) -> bool;
     fn start(&mut self, place: &Place, chosen: Option<&Path>) -> bool;
     /// The file manager has a window for it.
     fn arrived(&mut self) -> bool;
@@ -98,6 +189,8 @@ pub enum End {
     Unreadable,
     NotStarted,
     NoWindow,
+    /// It was somewhere else, or in use, when it was to be closed.
+    Changed,
     NotClosed,
     Stopped,
 }
@@ -105,51 +198,25 @@ pub enum End {
 /// longer than these together.
 const READ: Duration = Duration::from_millis(3000);
 const CHOOSE: Duration = Duration::from_millis(1500);
-const ARRIVE: Duration = Duration::from_millis(4000);
+pub const ARRIVE: Duration = Duration::from_millis(4000);
+const CHECK: Duration = Duration::from_millis(300);
 const LEAVE: Duration = Duration::from_millis(1500);
 /// The longest a window can be on its way.
 pub const LONGEST: Duration = Duration::from_millis(10500);
+/// A window may pass through Home on its way to a folder. It has to be there,
+/// complete, for this long.
+const SETTLED: Duration = Duration::from_millis(150);
 
-/// Give one Explorer window to the file manager. The window is closed only
-/// once the file manager has shown its own.
+/// Give one Explorer window, or one tab of it, to the file manager. It is
+/// closed only once the file manager has shown its own.
 pub fn hand_over(desk: &mut impl Desk, guard: &Guard) -> End {
-    let from = desk.now();
-    let (place, mut chosen, mut full) = loop {
-        match desk.look() {
-            Look::At {
-                place,
-                chosen,
-                full,
-            } => break (place, chosen, full),
-            Look::Other => return End::NotAFolder,
-            Look::Soon if desk.now() - from > READ => return End::Unreadable,
-            Look::Soon => {}
-        }
-        if !desk.rest() {
-            return End::Stopped;
-        }
+    let (place, chosen) = match read(desk) {
+        Ok(found) => found,
+        Err(end) => return end,
     };
-    if guard.holds(&place, desk.now()) {
+    if !guard.admits(&place, desk.now()) {
         return End::Again;
     }
-    // Explorer selects a file only after its list has loaded.
-    let from = desk.now();
-    while place != Place::Home && chosen.is_none() && !full && desk.now() - from < CHOOSE {
-        if !desk.rest() {
-            return End::Stopped;
-        }
-        match desk.look() {
-            Look::At {
-                place: now,
-                chosen: file,
-                full: done,
-            } if now == place => (chosen, full) = (file, done),
-            // It went somewhere else while it was read.
-            Look::At { .. } | Look::Other => return End::Unreadable,
-            Look::Soon => {}
-        }
-    }
-    guard.remember_at(place.clone(), desk.now());
     if !desk.start(&place, chosen.as_deref()) {
         return End::NotStarted;
     }
@@ -157,6 +224,27 @@ pub fn hand_over(desk: &mut impl Desk, guard: &Guard) -> End {
     while !desk.arrived() {
         if desk.now() - from > ARRIVE {
             return End::NoWindow;
+        }
+        if !desk.rest() {
+            return End::Stopped;
+        }
+    }
+    // The file manager may only now send it back.
+    guard.remember_at(&place, desk.now());
+    // Meanwhile it can have gone somewhere else, or be in use.
+    let from = desk.now();
+    loop {
+        if !desk.holds() {
+            return End::Stopped;
+        }
+        match desk.look() {
+            Look::At {
+                place: now,
+                chosen: file,
+                ..
+            } if now == place && (!desk.in_sight() || file == chosen && !desk.typing()) => break,
+            Look::Soon if desk.now() - from < CHECK => {}
+            _ => return End::Changed,
         }
         if !desk.rest() {
             return End::Stopped;
@@ -174,12 +262,55 @@ pub fn hand_over(desk: &mut impl Desk, guard: &Guard) -> End {
     }
     End::Handed
 }
-
-/// Whether a tab that appeared in an open Explorer window was sent there by
-/// another program. A tab made while its window has been in front for a
-/// while was made by the person using that window.
-pub fn sent(front_for: Option<Duration>) -> bool {
-    front_for.is_none_or(|t| t < Duration::from_millis(400))
+/// Where it is and what is selected there, once that can be relied on.
+fn read(desk: &mut impl Desk) -> std::result::Result<(Place, Option<PathBuf>), End> {
+    let start = desk.now();
+    let mut at: Option<(Place, Instant)> = None;
+    let mut complete = None;
+    loop {
+        let look = desk.look();
+        let now = desk.now();
+        match look {
+            Look::Soon => complete = None,
+            Look::Other => return Err(End::NotAFolder),
+            Look::At {
+                place,
+                chosen,
+                full,
+            } => {
+                // A new tab made by hand opens at Home.
+                if place == Place::Home && desk.tab() {
+                    return Err(End::NotAFolder);
+                }
+                let since = match &at {
+                    Some((known, since)) if *known == place => *since,
+                    None | Some((Place::Home, _)) => {
+                        complete = None;
+                        now
+                    }
+                    // It went somewhere else while it was read.
+                    Some(_) => return Err(End::Unreadable),
+                };
+                at = Some((place.clone(), since));
+                complete = full.then(|| complete.unwrap_or(now));
+                let ready = match place {
+                    Place::Home => complete.is_some_and(|c| now - c >= SETTLED),
+                    // Explorer selects a file only after its list has loaded.
+                    Place::Folder(_) => chosen.is_some() || full || now - since >= CHOOSE,
+                };
+                if ready {
+                    return Ok((place, chosen));
+                }
+            }
+        }
+        let folder = matches!(at, Some((Place::Folder(_), _)));
+        if now - start > if folder { READ + CHOOSE } else { READ } {
+            return Err(End::Unreadable);
+        }
+        if !desk.rest() {
+            return Err(End::Stopped);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -190,6 +321,13 @@ mod tests {
         Look::At {
             place: Place::Folder(DIR.into()),
             chosen: chosen.map(PathBuf::from),
+            full,
+        }
+    }
+    fn home(full: bool) -> Look {
+        Look::At {
+            place: Place::Home,
+            chosen: None,
             full,
         }
     }
@@ -206,6 +344,11 @@ mod tests {
         started: Option<(Place, Option<PathBuf>)>,
         waited: usize,
         closed: bool,
+        tab: bool,
+        in_sight: bool,
+        typing: bool,
+        /// What it shows once the file manager has been started.
+        then: Option<Look>,
     }
     impl Fake {
         fn new(looks: &[Look]) -> Self {
@@ -220,6 +363,10 @@ mod tests {
                 started: None,
                 waited: 0,
                 closed: false,
+                tab: false,
+                in_sight: false,
+                typing: false,
+                then: None,
             }
         }
     }
@@ -230,10 +377,25 @@ mod tests {
         fn rest(&mut self) -> bool {
             self.time += Duration::from_millis(10);
             self.step += 1;
+            self.holds()
+        }
+        fn holds(&self) -> bool {
             self.stop_at.is_none_or(|at| self.step < at)
         }
         fn look(&mut self) -> Look {
+            if let (Some(_), Some(then)) = (&self.started, &self.then) {
+                return then.clone();
+            }
             self.looks[self.step.min(self.looks.len() - 1)].clone()
+        }
+        fn tab(&self) -> bool {
+            self.tab
+        }
+        fn in_sight(&self) -> bool {
+            self.in_sight
+        }
+        fn typing(&self) -> bool {
+            self.typing
         }
         fn start(&mut self, place: &Place, chosen: Option<&Path>) -> bool {
             self.started = Some((place.clone(), chosen.map(Path::to_path_buf)));
@@ -279,16 +441,24 @@ mod tests {
         assert_eq!(w.started.unwrap().1, None);
         assert!(w.time - start < CHOOSE + Duration::from_millis(100));
     }
+    /// Home at first sight is not believed: a window can pass through it.
     #[test]
-    fn home_waits_for_no_selection() {
-        let mut w = Fake::new(&[Look::At {
-            place: Place::Home,
-            chosen: None,
-            full: false,
-        }]);
+    fn home_has_to_be_complete_and_stay() {
+        let mut w = Fake::new(&[home(false), home(true)]);
+        let start = w.time;
         assert_eq!(run(&mut w), End::Handed);
         assert_eq!(w.started, Some((Place::Home, None)));
-        assert!(w.step < 5);
+        assert!(w.time - start >= SETTLED);
+        // On its way to a folder, for a moment even complete.
+        let mut looks = vec![home(true); 10];
+        looks.extend([home(false), at(None, true)]);
+        let mut w = Fake::new(&looks);
+        assert_eq!(run(&mut w), End::Handed);
+        assert_eq!(w.started, Some((Place::Folder(DIR.into()), None)));
+        // Never complete: something else is still to come.
+        let mut w = Fake::new(&[home(false)]);
+        assert_eq!(run(&mut w), End::Unreadable);
+        assert_eq!(w.started, None);
     }
     /// Each way it can fail leaves the window open, and in good time.
     #[test]
@@ -297,7 +467,7 @@ mod tests {
         let cases: [(End, &[Look], Change); 7] = [
             (End::NotAFolder, &[Look::Soon, Look::Other], |_| {}),
             (End::Unreadable, &[Look::Soon], |_| {}),
-            (End::Unreadable, &[at(None, false), Look::Other], |_| {}),
+            (End::NotAFolder, &[at(None, false), Look::Other], |_| {}),
             (End::NotStarted, &[at(None, true)], |w| w.starts = false),
             (End::NoWindow, &[at(None, true)], |w| w.arrives_after = None),
             (End::Stopped, &[at(None, false)], |w| w.stop_at = Some(4)),
@@ -315,18 +485,57 @@ mod tests {
         let mut w = Fake::new(&[at(None, true)]);
         w.closes = false;
         assert_eq!(run(&mut w), End::NotClosed);
-        assert!(READ + CHOOSE + ARRIVE + LEAVE < LONGEST);
+        assert!(READ + CHOOSE + ARRIVE + CHECK + LEAVE < LONGEST);
+    }
+    /// It is looked at once more just before it is closed.
+    #[test]
+    fn a_window_that_was_used_meanwhile_is_not_closed() {
+        let elsewhere = Look::At {
+            place: Place::Folder(r"C:\Work".into()),
+            chosen: None,
+            full: true,
+        };
+        let file = Some(r"C:\Work\Plans\one.txt");
+        type Change = fn(&mut Fake);
+        let cases: [(Look, Change); 5] = [
+            (elsewhere, |_| {}),
+            (Look::Other, |_| {}),
+            // It cannot be read any more.
+            (Look::Soon, |_| {}),
+            // In plain sight, someone has selected or is renaming a file.
+            (at(file, true), |w| w.in_sight = true),
+            (at(None, true), |w| (w.in_sight, w.typing) = (true, true)),
+        ];
+        for (then, change) in cases {
+            let mut w = Fake::new(&[at(None, true)]);
+            w.then = Some(then.clone());
+            change(&mut w);
+            assert_eq!(run(&mut w), End::Changed, "{then:?}");
+            assert!(w.started.is_some() && !w.closed);
+        }
+        // Nobody can have used one that is hidden. What Explorer selected
+        // late does not hold it back.
+        let mut w = Fake::new(&[at(None, true)]);
+        w.then = Some(at(file, true));
+        assert_eq!(run(&mut w), End::Handed);
+        // Given back while the file manager was on its way.
+        let mut w = Fake::new(&[at(None, true)]);
+        (w.arrives_after, w.stop_at) = (Some(0), Some(0));
+        assert_eq!(run(&mut w), End::Stopped);
+        assert!(!w.closed);
     }
     #[test]
     fn a_folder_that_comes_straight_back_stays_with_explorer() {
         let guard = guard();
         let mut first = Fake::new(&[at(None, true)]);
+        // It took its time: the seconds count from when it was there.
+        first.arrives_after = Some(350);
         assert_eq!(hand_over(&mut first, &guard), End::Handed);
         let mut second = Fake::new(&[at(None, true)]);
         second.time = first.time + Duration::from_secs(1);
         assert_eq!(hand_over(&mut second, &guard), End::Again);
         assert_eq!(second.started, None);
-        // Another folder is not held back, nor is this one some time later.
+        // Another folder is not held back.
         let mut other = Fake::new(&[Look::At {
             place: Place::Folder(r"C:\Work".into()),
             chosen: None,
@@ -334,17 +543,53 @@ mod tests {
         }]);
         other.time = second.time;
         assert_eq!(hand_over(&mut other, &guard), End::Handed);
+        // Nor is this one when it has been quiet for a while.
         let mut later = Fake::new(&[at(None, true)]);
-        later.time = first.time + AGAIN;
+        later.time = second.time + MINUTE;
         assert_eq!(hand_over(&mut later, &guard), End::Handed);
+    }
+    /// A slow file manager that hands every folder back to Explorer gets it
+    /// twice, and then Explorer keeps it.
+    #[test]
+    fn a_folder_that_keeps_coming_back_stays_with_explorer() {
+        let (guard, start, place) = (guard(), Instant::now(), Place::Folder(DIR.into()));
+        let at = |s| start + Duration::from_secs(s);
+        assert!(guard.admits(&place, at(0)));
+        assert!(guard.admits(&place, at(6)));
+        for s in [12, 18, 24, 70, 100] {
+            assert!(!guard.admits(&place, at(s)), "{s}");
+        }
+        assert!(guard.admits(&place, at(161)));
+        // Coming back renews the time, so that it is never let through
+        // while it keeps coming.
+        for s in [164, 167, 170] {
+            assert!(!guard.admits(&place, at(s)), "{s}");
+        }
+    }
+    /// Two windows for one folder at the same moment: one goes over.
+    #[test]
+    fn two_windows_for_one_folder_do_not_both_pass() {
+        let (guard, now) = (std::sync::Arc::new(guard()), Instant::now());
+        let go = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let all: Vec<_> = (0..8)
+            .map(|_| {
+                let (guard, go) = (guard.clone(), go.clone());
+                std::thread::spawn(move || {
+                    go.wait();
+                    guard.admits(&Place::Folder(DIR.into()), now)
+                })
+            })
+            .collect();
+        let passed = all.into_iter().map(|t| t.join().unwrap());
+        assert_eq!(passed.filter(|&went| went).count(), 1);
     }
     #[test]
     fn the_guard_knows_a_folder_however_it_is_written() {
         let (guard, now) = (guard(), Instant::now());
-        guard.remember_at(Place::Folder(r"C:\Work\".into()), now);
-        assert!(guard.holds(&Place::Folder(r"c:\work".into()), now));
-        assert!(!guard.holds(&Place::Home, now));
-        assert!(!guard.holds(&Place::Folder(r"C:\Work\a".into()), now));
+        guard.remember_at(&Place::Folder(r"C:\Work\".into()), now);
+        assert!(!guard.admits(&Place::Folder(r"c:\work".into()), now));
+        assert!(guard.admits(&Place::Home, now));
+        assert!(guard.admits(&Place::Folder(r"C:\Work\a".into()), now));
     }
     #[test]
     fn only_folders_on_disk_and_home_are_ordinary() {
@@ -391,10 +636,91 @@ mod tests {
             assert_eq!(place(name, attributes, path), None, "{name}");
         }
     }
+    const HERE: isize = 7;
+    const ELSEWHERE: isize = 9;
     #[test]
-    fn a_tab_opened_by_hand_is_told_from_one_sent_by_a_program() {
-        assert!(sent(None));
-        assert!(sent(Some(Duration::from_millis(30))));
-        assert!(!sent(Some(Duration::from_secs(5))));
+    fn a_tab_the_user_makes_is_left_alone() {
+        let ms = |t| Some(Duration::from_millis(t));
+        let front = |lasted| Front {
+            lasted,
+            ..Default::default()
+        };
+        let rest = Hands {
+            over: ELSEWHERE,
+            idle: Duration::from_secs(9),
+            ..Default::default()
+        };
+        // Sent by a program: the window was behind, or came forward for it.
+        assert!(!rest.made_tab(HERE, front(None)));
+        assert!(!rest.made_tab(HERE, front(ms(30))));
+        let minimized = Front {
+            minimized: true,
+            ..front(ms(5000))
+        };
+        assert!(!rest.made_tab(HERE, minimized));
+        // Made in the window someone is working in, also when Sable found it
+        // in front at its start.
+        assert!(rest.made_tab(HERE, front(ms(5000))));
+        assert!(rest.made_tab(HERE, front(Some(Duration::MAX))));
+        // "+" or a middle click in a window that was behind brings it to
+        // the front as well. The click may be over when the tab is made.
+        let click = Hands {
+            button: true,
+            over: HERE,
+            ..rest
+        };
+        assert!(click.made_tab(HERE, front(ms(30))));
+        let clicked = Front {
+            clicked: true,
+            ..front(ms(90))
+        };
+        assert!(rest.made_tab(HERE, clicked));
+        // A click in another program is not one in this window.
+        let other = Hands {
+            over: ELSEWHERE,
+            ..click
+        };
+        assert!(!other.made_tab(HERE, front(ms(30))));
+        for key in [
+            Hands { ctrl: true, ..rest },
+            Hands {
+                shift: true,
+                ..rest
+            },
+        ] {
+            assert!(key.made_tab(HERE, front(None)));
+        }
+    }
+    #[test]
+    fn a_window_the_user_makes_in_explorer_is_left_alone() {
+        let now = Hands {
+            over: ELSEWHERE,
+            idle: Duration::from_millis(200),
+            ..Default::default()
+        };
+        let (new, old) = (HERE, 8);
+        // A tab dragged out lies under the pointer.
+        let over = |over| Hands { over, ..now };
+        assert!(over(new).made_window(new, Some(old)));
+        // "Open in new window" was chosen in the old one, or Ctrl+N.
+        assert!(over(old).made_window(new, Some(old)));
+        assert!(Hands { ctrl: true, ..now }.made_window(new, Some(old)));
+        // Clicked in another program, or in nothing at all lately.
+        assert!(!over(new).made_window(new, None));
+        assert!(!now.made_window(new, Some(old)));
+        let idle = Hands {
+            idle: Duration::from_secs(5),
+            ..over(old)
+        };
+        assert!(!idle.made_window(new, Some(old)));
+        // Shift keeps any folder with Explorer.
+        assert!(Hands { shift: true, ..now }.made_window(new, None));
+    }
+    #[test]
+    fn a_new_tab_at_home_is_the_users() {
+        let mut w = Fake::new(&[home(true)]);
+        (w.tab, w.in_sight) = (true, true);
+        assert_eq!(run(&mut w), End::NotAFolder);
+        assert_eq!(w.started, None);
     }
 }

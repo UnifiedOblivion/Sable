@@ -2,19 +2,23 @@
   let uid = 0
 </script>
 <script lang="ts">
+  import type { Behind } from './shell'
   /** One material painted inside one outline, as `Canvas::material` and `material_edge` paint it
-   *  on the desktop: an even tint (over a live, saturated blur when the material is a glass), the
-   *  sheet's thickness as a polished upper edge and a shaded foot, one light from the upper left
-   *  that catches the near corner and returns at the far lower one, a fine rim, and for a pale
-   *  glass the dark keyline that keeps its edge on any wallpaper. */
-  let { d, w, h, look, cast = true, box, lift = 0 }: {
+   *  on the desktop: an even tint (over a live, saturated blur when the material is a glass, dimmed
+   *  where it is bright as the compositor dims it), the sheet's thickness as a polished upper edge
+   *  and a shaded foot, one light from the upper left that catches the near corner and returns at
+   *  the far lower one, a fine rim, and for a pale glass the dark keyline that keeps its edge on
+   *  any wallpaper. */
+  let { d, w, h, look, cast = true, box, lift = 0, lean = 0 }: {
     d: string; w: number; h: number
-    look: { style: string; light: boolean; glass: boolean; contrast?: boolean }
+    look: { style: string; light: boolean; glass: boolean; contrast?: boolean; back: Behind }
     cast?: boolean
     /** Left, top, width and height of the outline, when it does not fill the drawing. */
     box?: [number, number, number, number]
     /** How far above the outline the polished edge sits: a docked Notch keeps it off screen. */
     lift?: number
+    /** How far along the upper edge the light stands, nought to one: a pointer draws it there. */
+    lean?: number
   } = $props()
   const id = 'sheet' + uid++
   // The fill is cut to the outline with a mask. A clip-path would only cut a live blur to the
@@ -27,6 +31,9 @@
   // Each glint is held to its corner and sized by the sheet's height: a wide panel is not
   // outlined end to end, and a long dock keeps a short one.
   const near = $derived(Math.min(150, Math.max(14, bh * .6)))
+  // Where the light meets the sheet and where it leaves, and how much further it runs along the
+  // straight than round a corner: `lights` and `spread` in the renderer.
+  const enters = $derived(bx + bw * lean), leaves = $derived(bx + bw * (1 - lean)), long = $derived(1 + 7.6 * lean * (1 - lean))
   // The thickness of the sheet is measured in pixels, so a tall panel and a low dock show the
   // same depth of glass.
   const lit = $derived.by(() => {
@@ -34,32 +41,67 @@
     const bevel = Math.min(18, tall * .5), reach = Math.min(40, tall * .6), foot = by + bh
     const n = (v: number) => v.toFixed(2)
     return [
-      `--glare:${n(bw * .78)}px ${n(tall * 1.25)}px at ${n(bx + bw * .22)}px ${n(top - tall * .35)}px`,
+      `--glare:${n(bw * .78)}px ${n(tall * 1.25)}px at ${n(bx + bw * (.22 + .56 * lean))}px ${n(top - tall * .35)}px`,
       `--b0:${n(top)}px`, `--b1:${n(top + bevel * .22)}px`, `--b2:${n(top + bevel)}px`,
       `--f0:${n(foot - reach)}px`, `--f1:${n(foot)}px`, `--shade:${look.light ? .04 : .11}`,
-      // The furthest a lens band may reach into the sheet, at the shoulder and at the far corner.
-      `--bt:${n(tall * .22)}px`, `--bf:${n(bh * .22)}px`, `--squeeze:${look.light ? .13 : .2}`,
+      // The furthest a lens band may reach into the sheet, and its light all the way round.
+      `--bt:${n(bh * .22)}px`, `--round:${look.light ? .7 : .5}`,
     ].join(';')
   })
-  // The lens edge, as `Canvas::lens_shoulder` paints it: a band of gathered light that follows the
-  // outline round the upper corners. One slanted ramp spends it a bevel's depth below the top at
-  // the near side, and has it under half by the far end of the top edge. It is measured from the
-  // lifted top, so a docked Notch keeps it off screen with the polished edge.
-  const FAR = .42
-  const ramp = $derived.by(() => {
-    const top = by - lift, depth = Math.max(1, Math.min(18, (bh + lift) * .5)), wide = Math.max(1, bw)
-    const k = 1 / (FAR * FAR / (wide * wide) + 1 / (depth * depth))
-    return { x1: bx, y1: top, x2: bx + FAR * k / wide, y2: top + k / depth }
+  // The sheet's wall, where the desktop shows brighter and richer toward the rim: a soft line
+  // along the inside of the outline. A docked Notch has none at the edge of the screen.
+  const wall = $derived.by(() => {
+    const deep = Math.min(6.6, bh * .22), clear = Math.min(1, lift / 18)
+    return `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 ${w} ${h}'><clipPath id='c'><path d='${d}'/></clipPath><filter id='b' x='-20%' y='-20%' width='140%' height='140%'><feGaussianBlur stdDeviation='${deep * .3}'/></filter><linearGradient id='g' gradientUnits='userSpaceOnUse' x1='0' x2='0' y1='${by + deep * .6}' y2='${by + deep * 2}'><stop stop-opacity='${1 - clear}'/><stop offset='1'/></linearGradient><g clip-path='url(#c)'><path d='${d}' fill='none' stroke='url(#g)' stroke-width='${deep * 1.3}' filter='url(#b)'/></g></svg>`)}")`
   })
-  // A band's fall from the rim inwards: how much of its width each stroke covers, and its share
-  // of the light. `LENS_FALLOFF` in the renderer.
-  const FALL = [[1, .13], [.72, .2], [.46, .29], [.22, .38]]
+  const LUMA = '.2126 .7152 .0722 0 0 .2126 .7152 .0722 0 0 .2126 .7152 .0722 0 0 0 0 0 1 0'
+  // The lens edge, as `Canvas::thickness` paints it: a band of gathered light that follows the
+  // outline round the upper corners. An ellipse of light rests on the upper edge, gone a bevel's
+  // depth below it. It is measured from the lifted top, so a docked Notch keeps it off screen with
+  // the polished edge.
+  const depth = $derived(Math.max(1, Math.min(18, (bh + lift) * .5)))
+  // A band's fall from the rim inwards: how much of its width each stroke covers, its share of the
+  // light that is there all the way round, and of the light at the two shoulders. `LENS_FALLOFF`
+  // in the renderer.
+  const FALL = [[1, .06, .2], [.72, .13, 0], [.5, .2, .34], [.32, .26, 0], [.16, .35, .46]]
+  const SHOULDERS = FALL.filter(([, , share]) => share)
 </script>
+
+<!-- What Windows does to the desktop behind the sheet, in the same steps: the light of each place,
+     what a place that bright may keep, and the product. A pale sheet lifts what is dark instead. -->
+{#snippet back(name: string, light: number)}
+  {@const [cap, fall] = look.back.dim}
+  {@const [amplitude, exponent, offset] = look.back.tone}
+  <filter id={name} x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
+    {#if fall}
+      <feComponentTransfer>
+        <feFuncR type="gamma" exponent="2.2"/><feFuncG type="gamma" exponent="2.2"/><feFuncB type="gamma" exponent="2.2"/>
+      </feComponentTransfer>
+      <feColorMatrix values={LUMA}/>
+      <feComponentTransfer result="keep">
+        <feFuncR type="gamma" amplitude={Math.min(1, cap * light)} exponent={-fall}/>
+        <feFuncG type="gamma" amplitude={Math.min(1, cap * light)} exponent={-fall}/>
+        <feFuncB type="gamma" amplitude={Math.min(1, cap * light)} exponent={-fall}/>
+      </feComponentTransfer>
+      <feBlend mode="multiply" in="SourceGraphic" in2="keep"/>
+    {:else}
+      <feComponentTransfer>
+        <feFuncR type="gamma" amplitude={Math.min(1 - offset, amplitude * light)} {exponent} {offset}/>
+        <feFuncG type="gamma" amplitude={Math.min(1 - offset, amplitude * light)} {exponent} {offset}/>
+        <feFuncB type="gamma" amplitude={Math.min(1 - offset, amplitude * light)} {exponent} {offset}/>
+      </feComponentTransfer>
+    {/if}
+  </filter>
+{/snippet}
 
 <div class="sheet" class:glass={look.glass} class:lensed={look.glass && !look.contrast} style="{look.style};{lit};width:{w}px;height:{h}px">
   <!-- A pale sheet's keyline lies under the fill, which covers the half inside the outline. -->
   {#if look.light && !look.contrast}<svg viewBox="0 0 {w} {h}" aria-hidden="true"><path {d} class="key"/></svg>{/if}
-  <div class="fill" style:mask-image={mask}></div>
+  {#if look.glass}
+    <svg aria-hidden="true"><defs>{@render back(id + 'b', 1)}{#if !look.contrast}{@render back(id + 'w', 1.9)}{/if}</defs></svg>
+  {/if}
+  <div class="fill" style:mask-image={mask} style:--back={look.glass ? `url(#${id}b)` : null}></div>
+  {#if look.glass && !look.contrast}<div class="wall" style:mask-image={wall} style:--back="url(#{id}w)"></div>{/if}
   <!-- Paint after the backdrop so it cannot sample its own shadow. -->
   {#if cast}
     <svg class="cast" class:pale={look.light} viewBox="0 0 {w} {h}" aria-hidden="true" style:clip-path={outside}>
@@ -73,12 +115,12 @@
         <stop offset=".55" stop-color="#fff" style="stop-opacity:calc((var(--rim-top) + var(--rim-foot)) / 2.4)"/>
         <stop offset="1" stop-color="#fff" style="stop-opacity:var(--rim-foot)"/>
       </linearGradient>
-      <radialGradient id="{id}g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({bx} {by}) scale({near * 1.7} {near})">
+      <radialGradient id="{id}g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({enters} {by}) scale({near * long * 1.7} {near})">
         <stop stop-color="#fff" stop-opacity=".86"/>
         <stop offset=".45" stop-color="#fff" stop-opacity=".4"/>
         <stop offset="1" stop-color="#fff" stop-opacity="0"/>
       </radialGradient>
-      <radialGradient id="{id}f" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({bx + bw} {by + bh}) scale({near * 1.36} {near * .8})">
+      <radialGradient id="{id}f" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({leaves} {by + bh}) scale({near * long * 1.36} {near * .8})">
         <stop stop-color="#fff" stop-opacity=".86"/>
         <stop offset=".45" stop-color="#fff" stop-opacity=".4"/>
         <stop offset="1" stop-color="#fff" stop-opacity="0"/>
@@ -87,23 +129,24 @@
         <!-- Strokes inside this clip show their inner half only, so a band follows the outline
              round a corner without lighting the desktop beside it. -->
         <clipPath id="{id}c"><path {d}/></clipPath>
-        <linearGradient id="{id}s" gradientUnits="userSpaceOnUse" {...ramp}>
+        <radialGradient id="{id}s" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({enters} {by - lift}) scale({Math.max(1, bw) * (2.1 - .4 * long)} {depth})">
           <stop stop-color="#fff"/>
-          <stop offset=".28" stop-color="#fff" stop-opacity=".56"/>
-          <stop offset=".62" stop-color="#fff" stop-opacity=".2"/>
+          <stop offset=".28" stop-color="#fff" stop-opacity=".6"/>
+          <stop offset=".62" stop-color="#fff" stop-opacity=".22"/>
           <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="{id}q" gradientUnits="userSpaceOnUse" x1={bx} y1={by - lift} x2={bx + bw * .36} y2={by + bh}>
+          <stop stop-color="#fff"/>
+          <stop offset=".4" stop-color="#fff" stop-opacity=".42"/>
+          <stop offset=".7" stop-color="#fff" stop-opacity=".34"/>
+          <stop offset="1" stop-color="#fff" stop-opacity=".8"/>
         </linearGradient>
-        <linearGradient id="{id}q" gradientUnits="userSpaceOnUse" {...ramp}>
-          <stop/>
-          <stop offset=".5" stop-opacity=".45"/>
-          <stop offset="1" stop-opacity="0"/>
-        </linearGradient>
-        <radialGradient id="{id}h" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({bx} {by}) scale({near * .8} {near * .46})">
+        <radialGradient id="{id}h" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({enters} {by}) scale({near * long * .8} {near * .46})">
           <stop stop-color="#fff" stop-opacity=".9"/>
           <stop offset=".5" stop-color="#fff" stop-opacity=".3"/>
           <stop offset="1" stop-color="#fff" stop-opacity="0"/>
         </radialGradient>
-        <radialGradient id="{id}k" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({bx + bw} {by + bh}) scale({near * .62} {near * .36})">
+        <radialGradient id="{id}k" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate({leaves} {by + bh}) scale({near * long * .62} {near * .36})">
           <stop stop-color="#fff" stop-opacity=".9"/>
           <stop offset=".5" stop-color="#fff" stop-opacity=".3"/>
           <stop offset="1" stop-color="#fff" stop-opacity="0"/>
@@ -114,14 +157,16 @@
       <path {d} class="key firm" class:pale={look.light}/>
     {:else}
       {#if look.glass}
-        <!-- The lens edge. A dark line where the desktop is squeezed against the rim, the band
-             of light at the near shoulder, and its fainter return at the far lower corner. -->
+        <!-- The lens edge. Light that rises toward the rim all the way round, the band of it at the
+             near shoulder, and its fainter return at the far lower corner. -->
         <g class="lens" clip-path="url(#{id}c)">
-          <path {d} class="squeeze" stroke="url(#{id}q)"/>
           {#each FALL as [reach, share]}
+            <path {d} class="round" stroke="url(#{id}q)" style="--reach:{reach};--share:{share}"/>
+          {/each}
+          {#each SHOULDERS as [reach, , share]}
             <path {d} class="shoulder" stroke="url(#{id}s)" style="--reach:{reach};--share:{share}"/>
           {/each}
-          {#each FALL as [reach, share]}
+          {#each SHOULDERS as [reach, , share]}
             <path {d} class="return" stroke="url(#{id}f)" style="--reach:{reach};--share:{share}"/>
           {/each}
         </g>
@@ -149,11 +194,10 @@
   .sheet.lensed {--lens:var(--glass-lens, 0)}
   :global(.window.desktop-focus) .sheet.lensed {--lens:calc(var(--glass-lens, 0) * .6)}
   .lens path,.core {fill:none;stroke-linejoin:round;stroke-linecap:round}
-  .squeeze {stroke-width:calc(2px * (1 + .8 * var(--lens)));opacity:calc(var(--lens) * var(--near) * var(--squeeze))}
-  .shoulder {stroke-width:calc(min(3px + 7px * var(--lens), var(--bt)) * 2 * var(--reach));
-    opacity:calc(var(--edge) * 1.3 * var(--lens) * var(--share))}
-  .return {stroke-width:calc(min(3px + 7px * var(--lens), var(--bf)) * 1.6 * var(--reach));
-    opacity:calc(var(--near) * var(--lens) * .2 * var(--share))}
+  .round,.shoulder,.return {stroke-width:calc(min(3px + 7px * var(--lens), var(--bt)) * 2 * var(--reach))}
+  .round {opacity:calc(var(--lens) * var(--near) * var(--round) * var(--share))}
+  .shoulder {opacity:calc(var(--edge) * 1.45 * var(--lens) * var(--share))}
+  .return {opacity:calc(var(--near) * var(--lens) * .26 * var(--share))}
   .core {stroke-width:calc(1px + 1.2px * var(--lens));opacity:calc(var(--near) * var(--lens) * var(--hot))}
   svg {position:absolute;inset:0;width:100%;height:100%;overflow:visible}
   .cast {--depth:calc(.7 + .3 * var(--cast, 1));--strength:.5;
@@ -166,8 +210,11 @@
   /* One even tint. Light arrives from the upper left as a single broad wash. The polished upper
      edge and the shaded foot sit inside the outline, and the middle stays clear for the desktop
      behind it. */
-  .glass .fill {backdrop-filter:blur(var(--blur)) saturate(var(--sat, 1.4));
-    background:radial-gradient(var(--glare),rgb(255 255 255 / calc(var(--spec) * .46)),rgb(255 255 255 / calc(var(--spec) * .12)) 55%,transparent),
+  .wall {position:absolute;inset:0;mask-size:100% 100%;mask-repeat:no-repeat;opacity:min(.92, calc(var(--lens) * 1.7));
+    backdrop-filter:blur(calc(var(--blur) * .5)) saturate(calc(var(--sat, 1.4) * 1.4)) var(--back)}
+  .glass .fill {backdrop-filter:blur(var(--blur)) saturate(var(--sat, 1.4)) var(--back);
+    background:linear-gradient(rgb(255 255 255 / var(--body, 0)) 0 0),
+      radial-gradient(var(--glare),rgb(255 255 255 / calc(var(--spec) * .46)),rgb(255 255 255 / calc(var(--spec) * .12)) 55%,transparent),
       linear-gradient(transparent var(--f0),rgb(0 0 0 / var(--shade)) var(--f1)),
       linear-gradient(rgb(255 255 255 / var(--bevel)) var(--b0),rgb(255 255 255 / calc(var(--bevel) * .4)) var(--b1),transparent var(--b2)),
       linear-gradient(color-mix(in srgb,var(--top) calc(var(--alpha) * 100%),transparent),color-mix(in srgb,var(--bottom) calc(var(--alpha) * 100%),transparent))}

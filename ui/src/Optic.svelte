@@ -1,27 +1,21 @@
 <script lang="ts" module>
   // Static artwork only. No settings, file names or bridge values enter the markup.
-  // Same staggered points and ray lengths as Canvas::weather_mark.
-  const grain = (cx:number,bottom:number,rows:number[],ink:string) => `<g fill="${ink}" opacity="var(--grain,0)">${rows.map((count,row) =>
-    Array.from({length:count},(_,col)=>`<circle cx="${cx+(2*col+1-count)*3.75}" cy="${bottom-7*row}" r="${2.65-.45*row}"/>`).join('')
-  ).join('')}</g>`
-  const sun = `<g data-part="sun">${Array.from({length:12}, (_, i) =>
+  // Same ray lengths as Canvas::weather_mark.
+  const sun = `<g>${Array.from({length:12}, (_, i) =>
     `<rect x="${i%2?47.2:46.6}" y="${i%2?8.77:2.5}" width="${i%2?5.6:6.8}" height="${i%2?10.23:16.5}" rx="3.4" transform="rotate(${30*i} 50 50)" fill="url(#cut-sunlit)" stroke="#ffdd7b" stroke-width=".85"/>`).join('')}</g>
     <circle cx="50" cy="50" r="25.5" fill="url(#cut-solar)" stroke="url(#cut-sunlit)" stroke-width="2.8"/>
     <path d="M30 46C33 30 51 24 64 36C47 33 44 47 30 46Z" fill="url(#cut-shade)"/>
     <ellipse cx="42" cy="36" rx="8" ry="4" fill="url(#cut-spot)" opacity=".82"/>
-    <circle cx="50" cy="50" r="23" fill="none" stroke="#fff4bd" stroke-width="1.2" opacity=".7"/>
-    ${grain(50,67,[4,5,6,5],'#913600')}`
-  const cloud = `<g data-part="vapor">
+    <circle cx="50" cy="50" r="23" fill="none" stroke="#fff4bd" stroke-width="1.2" opacity=".7"/>`
+  const cloud = `<g>
     <path d="M24 64C0 64 -1 32 22 29C28 -1 68 -1 76 28C102 29 103 63 78 64Z" fill="url(#cut-vapor)" stroke="url(#cut-rim)" stroke-width="3.5"/>
     <path d="M10 48C8 39 17 32 26 33C31 7 58 5 70 26C45 15 44 46 10 48Z" fill="url(#cut-shade)"/>
     <path d="M27 29C32 8 55 7 65 18" fill="none" stroke="white" stroke-width="3" opacity=".88"/>
-    <path d="M16 57C31 65 71 63 85 57" fill="none" stroke="url(#cut-pearl)" stroke-width="2" opacity=".84"/>
-    ${grain(50,55,[9,10,9,6],'#1c3064')}</g>`
+    <path d="M16 57C31 65 71 63 85 57" fill="none" stroke="url(#cut-pearl)" stroke-width="2" opacity=".84"/></g>`
   const low = `<g transform="translate(3 -1) scale(.94)">${cloud}</g>`
   const star = '<path d="M0 -14L4 -4 12 0 4 4 0 14 -4 4 -12 0 -4 -4Z" fill="url(#cut-pearl)" stroke="#c2ecff" stroke-width="1.6"/>'
-  const moon = `<g data-part="moon"><path d="M52 8C16 10 0 51 25 78C45 99 82 92 93 58C53 75 31 35 52 8Z" fill="url(#cut-ice)" stroke="url(#cut-rim)" stroke-width="3"/>
-    <path d="M40 16C22 23 13 47 25 65C21 42 35 42 40 16Z" fill="url(#cut-shade)"/>
-    ${grain(44,80,[3,4,5,4],'#202456')}</g>
+  const moon = `<g><path d="M52 8C16 10 0 51 25 78C45 99 82 92 93 58C53 75 31 35 52 8Z" fill="url(#cut-ice)" stroke="url(#cut-rim)" stroke-width="3"/>
+    <path d="M40 16C22 23 13 47 25 65C21 42 35 42 40 16Z" fill="url(#cut-shade)"/></g>
     <g transform="translate(69 25)">${star}</g><g transform="translate(85 42) scale(.52)">${star}</g>`
   const artwork: Record<string, string> = {
     GitHub: `<use href="#agent-frame"/><g transform="translate(18 18) scale(2.6666666666666665)">
@@ -143,7 +137,7 @@
   ClearNight: moon,
   PartlyCloudy: `<g transform="translate(33 2) scale(.64)">${sun}</g><g transform="translate(1 33) scale(.89)">${cloud}</g>`,
   PartlyCloudyNight: `<g transform="translate(30 -1) scale(.69)">${moon}</g><g transform="translate(1 33) scale(.89)">${cloud}</g>`,
-  Cloudy: `<g transform="translate(27 8) scale(.71)" style="--grain:0">${cloud}</g><g transform="translate(0 26) scale(.92)">${cloud}</g>`,
+  Cloudy: `<g transform="translate(27 8) scale(.71)">${cloud}</g><g transform="translate(0 26) scale(.92)">${cloud}</g>`,
   Rain: low + [27,50,73].map((x,i) => `<g transform="translate(${x} ${79+i%2*6})"><path d="M4 -10C6 1 6 10 -1 10C-12 9 -3 -2 4 -10Z" fill="url(#cut-water)" stroke="#b7eaff" stroke-width="1.6"/></g>`).join(''),
   Storm: low + '<path d="M51 43H70L54 64H68L35 96 45 71H32Z" fill="url(#cut-solar)" stroke="#ffefc5" stroke-width="2"/>',
   Snow: low + [32,68].map(x => `<g transform="translate(${x} 79)">${[0,60,120].map(angle => `<rect x="-3" y="-13" width="6" height="26" rx="3" fill="url(#cut-ice)" stroke="#cfeeff" transform="rotate(${angle})"/>`).join('')}</g>`).join(''),
@@ -301,8 +295,7 @@
   import Icon from './Icon.svelte'
   import ToolTile from './ToolTile.svelte'
   import { SMALL, isSign, signOf, stands } from './marks'
-  /** `paper` says whether it stands on a pale surface. Left out, the window's own light decides. */
-  let { name, size = 24, active = false, dither = 0, paper }: { name: string; size?: number; active?: boolean; dither?:number; paper?:boolean } = $props()
+  let { name, size = 24, active = false }: { name: string; size?: number; active?: boolean } = $props()
   const ratio = $derived(devicePixelRatio.current ?? 1), px = $derived(size * ratio)
   const small = $derived(px < SMALL)
   const tool = $derived(name.startsWith('suite') ? name : tools[name])
@@ -322,22 +315,22 @@
 {:else if name === 'wave' || (name in stands && !(name === 'record' && size >= SMALL))}
   <Icon name={name === 'wave' ? 'waveMark' : name} {size} live={active && name === 'ears'}/>
 {:else if small && name === 'AgentWorking'}
-  <svg class="sign" class:active class:day={paper} class:night={paper === false} width={size} height={size} viewBox="0 0 {whole} {whole}" aria-hidden="true">
+  <svg class="sign" class:active width={size} height={size} viewBox="0 0 {whole} {whole}" aria-hidden="true">
     <circle class="track" cx={whole / 2} cy={whole / 2} r={ring} stroke-width={line}/>
     <path class="head" d={arc} stroke-width={line + .5}/>
   </svg>
 {:else if sign}
-  <svg class="sign cut {name}" class:active class:day={paper} class:night={paper === false} width={size} height={size} aria-hidden="true"
+  <svg class="sign cut {name}" class:active width={size} height={size} aria-hidden="true"
     viewBox="{-sign.shift} {-sign.shift} {sign.box} {sign.box}">
     {#if name === 'AgentWaiting'}<circle data-part="heat" cx="50%" cy="50%" r="77%" fill="url(#cut-heat_cut)"/>{/if}
-    {#each sign.layers as layer, i}
-      <g data-layer={i} style:--night={layer.night} style:--day={layer.day}>
+    {#each sign.layers as layer}
+      <g style:--night={layer.night} style:--day={layer.day}>
         {#each layer.parts as part}<path class={part.kind} d={part.d} stroke-width={part.kind === 'f' ? undefined : sign.pen}/>{/each}
       </g>
     {/each}
   </svg>
 {:else}
-  <svg class="cut {name}" class:active class:paper style:--grain={dither * .86} aria-hidden="true" width={size} height={name === 'badge' ? size * 14 / 44 : size}
+  <svg class="cut {name}" class:active aria-hidden="true" width={size} height={name === 'badge' ? size * 14 / 44 : size}
     viewBox={name === 'badge' ? '0 0 44 14' : '0 0 100 100'} stroke-linecap="round" stroke-linejoin="round">
     {#if brands.has(name)}
       <rect class="fall" y={edge} width="100" height="100" rx="26"/>
@@ -363,24 +356,11 @@
   /* Signs and skies in flat colour, for a dark sheet and for a pale one. */
   .sign {display:block;flex:none;overflow:visible;fill:none;stroke-linecap:round;stroke-linejoin:round}
   .sign g {color:light-dark(var(--day),var(--night))}
-  .sign.day g {color:var(--day)}
-  .sign.night g {color:var(--night)}
   .sign .l {stroke:currentColor}
   .sign .f {fill:currentColor}
   .track {stroke:light-dark(var(--cut-light),var(--cut-deep));opacity:.8}
   .head {stroke:light-dark(var(--cut-deep),var(--cut-light));transform-origin:center}
-  .day .track,.night .head {stroke:var(--cut-light)}
-  .night .track,.day .head {stroke:var(--cut-deep)}
   .active .head {animation:orbit 2.9s linear infinite}
-  .sign [data-layer] {transform-origin:center;transition:transform var(--tempo) var(--ease-out)}
-  .active.ClearDay [data-layer="1"] {transform:rotate(15deg)}
-  .active.ClearNight [data-layer="0"] {transform:rotate(-7deg)}
-  .active:is(.PartlyCloudy,.PartlyCloudyNight,.Cloudy) [data-layer="1"],.active.Fog [data-layer="0"] {animation:adrift 2.1s ease-in-out infinite alternate}
-  .active:is(.Rain,.Snow) [data-layer="0"] {animation:falling 1.3s ease-in-out infinite alternate}
-  .active.Storm [data-layer="1"] {animation:flash .7s ease-in-out infinite alternate}
-  @keyframes adrift {from {transform:translateX(-3%)} to {transform:translateX(3%)}}
-  @keyframes falling {from {transform:translateY(-3%)} to {transform:translateY(5%)}}
-  @keyframes flash {to {opacity:.6}}
 
   .active :global([data-part=rotor]) {transform-origin:50px 50px;animation:orbit 2.9s linear infinite}
   :global([data-attention=Quiet]) .cut :global([data-part=heat]) {display:none}
@@ -388,11 +368,6 @@
   .active :global([data-part=heat]) {animation:beacon 3.6s ease-in-out infinite}
   @keyframes orbit {to {transform:rotate(360deg)}}
   @keyframes beacon {50% {opacity:.33}}
-  .cut.paper {filter:drop-shadow(0 .6px .55px #1d21478a)}
-  .active :global([data-part=sun]) {transform-origin:50px 50px;transform:rotate(15deg)}
-  .active :global([data-part=moon]) {transform-origin:50px 50px;transform:rotate(-7deg)}
-  .active :global([data-part=vapor]) {animation:vapor 2.1s ease-in-out infinite alternate}
-  @keyframes vapor {from {transform:translateX(-3px)} to {transform:translateX(3px)}}
   .cut { display:block; flex:none; overflow:visible }
   .cut :global([data-part]) {transition:transform var(--tempo) cubic-bezier(.21,.94,.25,1.12), opacity var(--tempo)}
   .cut :global([data-part=iris]) { transform-origin:50px 13.6px }

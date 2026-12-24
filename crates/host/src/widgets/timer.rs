@@ -5,8 +5,8 @@ use super::*;
 
 const TICKS: usize = 1;
 const POINTS: usize = 2;
-/// Seconds a finished ring takes to close into a check.
-const CLOSE: f32 = 0.4;
+/// Seconds a session that ends takes to leave, and its check to come.
+const CLOSE: f32 = 0.5;
 
 #[derive(Clone, PartialEq)]
 struct Facts {
@@ -41,6 +41,8 @@ impl Facts {
 pub struct Timer {
     facts: Option<Facts>,
     figure: Reading,
+    /// How the session stood when it ended, and how far its end has come.
+    from: Stage,
     close: Spring,
     /// How far the ring of a success has travelled.
     ripple: f32,
@@ -50,6 +52,7 @@ impl Default for Timer {
         Self {
             facts: None,
             figure: Reading::default(),
+            from: Stage::Running,
             close: Spring::default(),
             ripple: 1.,
         }
@@ -97,7 +100,14 @@ impl Timer {
             _ => 1. - now.left as f32 / now.total.max(1) as f32,
         }
     }
+    /// What is left to see of a session that has ended, and how much of its
+    /// check. The one is gone before the other comes.
+    fn turn(&self) -> (f32, f32) {
+        let x = 2. * self.close.x;
+        ((1. - x).clamp(0., 1.), (x - 1.).clamp(0., 1.))
+    }
     fn ring(&self, v: &View, f: &Facts) {
+        let (show, done) = self.turn();
         let (at, r) = RING;
         v.c.ring_gauge(
             RingGauge {
@@ -106,13 +116,12 @@ impl Timer {
                 r,
                 width: BAND,
                 value: Self::value(&f.now),
-                done: self.close.x,
+                done,
             },
             v.phase.filter(|_| f.now.stage == Stage::Running),
             v.hue,
             v.p,
         );
-        let show = 1. - 2. * self.close.x;
         if show > 0. {
             v.c.fade(show, || {
                 let height = v.fit(&self.figure.text, 84., 21.);
@@ -177,20 +186,23 @@ impl Timer {
                     v.chip(Action::Length(minutes), &label, None, minutes == f.chosen)
                 }
             }
-            Stage::Running | Stage::Paused => {
-                if f.now.stage == Stage::Running {
-                    v.round(Action::Pause, Glyph::Pause, true)
-                } else {
-                    v.round(Action::Resume, Glyph::Play, true)
-                }
-                v.chip(Action::AddFive, "+5", None, false);
-                v.round(Action::Finish, Glyph::Check, false);
-                v.round(Action::Discard, Glyph::Trash, false)
-            }
+            Stage::Running | Stage::Paused => Self::going(v, f.now.stage),
             // The ring closes into a check of its own. Elsewhere one takes
             // the place of the first button.
             Stage::Done => {
-                let at = v.at;
+                let (at, (show, done)) = (v.at, self.turn());
+                if show > 0. {
+                    // They answer no more, so they are not among the places
+                    // of the widget.
+                    let mut spots = Vec::new();
+                    Self::places(&at, self.from, f.chosen, &mut spots);
+                    let v = View {
+                        spots: &spots,
+                        pressed: None,
+                        ..*v
+                    };
+                    return v.c.fade(show, || Self::going(&v, self.from));
+                }
                 let (x, y) = match (at.face, at.small()) {
                     (TICKS, true) => (at.right() - 36., 112.),
                     (TICKS, false) => (at.right() - 36., 40.),
@@ -198,13 +210,102 @@ impl Timer {
                     (POINTS, false) => (BESIDE, 110.),
                     _ => return,
                 };
-                v.c.fade(self.close.x, || {
+                v.c.fade(done, || {
                     v.c.disc(x + 18., y + 18., 18., 18., v.hue, 1.);
                     let ink = calendar::on_accent(v.hue);
                     v.c.inked(false, || v.c.glyph(Glyph::Check, x + 9., y + 9., 18., ink))
                 })
             }
         }
+    }
+    /// The buttons of a session under way.
+    fn going(v: &View, stage: Stage) {
+        if stage == Stage::Paused {
+            v.round(Action::Resume, Glyph::Play, true)
+        } else {
+            v.round(Action::Pause, Glyph::Pause, true)
+        }
+        v.chip(Action::AddFive, "+5", None, false);
+        v.round(Action::Finish, Glyph::Check, false);
+        v.round(Action::Discard, Glyph::Trash, false)
+    }
+    /// Where the buttons are at a stage.
+    fn places(at: &Plan, stage: Stage, chosen: u16, out: &mut Vec<Spot>) {
+        let mut put = |action, x: f32, y: f32, w: f32, h: f32| {
+            out.push(Spot {
+                action,
+                at: (x, y, w, h),
+            })
+        };
+        let first = match stage {
+            Stage::Idle => Some(Action::Start),
+            Stage::Running => Some(Action::Pause),
+            Stage::Paused => Some(Action::Resume),
+            Stage::Done => None,
+        };
+        let going = matches!(stage, Stage::Running | Stage::Paused);
+        if at.small() && stage == Stage::Idle {
+            // There is no room for the four lengths, so the figure turns
+            // through them.
+            let (x, y, w, h) = Self::figure_box(at);
+            put(Action::Length(following(chosen)), x, y, w, h)
+        }
+        match (at.size, at.face, first) {
+            (_, _, None) => {}
+            (WidgetSize::Small, TICKS, Some(first)) => {
+                put(first, M, 112., 36., 36.);
+                if going {
+                    put(Action::AddFive, 60., 114., 44., BUTTON);
+                    put(Action::Finish, 112., 112., 36., 36.)
+                }
+            }
+            (WidgetSize::Small, POINTS, Some(first)) => {
+                put(first, at.right() - 36., 114., 36., 36.)
+            }
+            (WidgetSize::Small, _, Some(first)) => put(first, 64., 86., 36., 36.),
+            (_, TICKS, Some(first)) => {
+                if going {
+                    let x = at.right() - 4. * BUTTON - 24.;
+                    put(first, x, 42., BUTTON, BUTTON);
+                    put(Action::AddFive, x + 36., 42., 44., BUTTON);
+                    put(Action::Finish, x + 84., 42., BUTTON, BUTTON);
+                    put(Action::Discard, x + 120., 42., BUTTON, BUTTON)
+                } else {
+                    put(first, at.right() - 96., 42., 96., BUTTON);
+                    let step = (at.room() + 8.) / 4.;
+                    for (i, n) in LENGTHS.into_iter().enumerate() {
+                        put(Action::Length(n), M + step * i as f32, 122., step - 8., 28.)
+                    }
+                }
+            }
+            (_, _, Some(first)) => {
+                if going {
+                    put(first, BESIDE, 110., 36., 36.);
+                    put(Action::AddFive, BESIDE + 44., 112., 44., BUTTON);
+                    put(Action::Finish, BESIDE + 96., 112., BUTTON, BUTTON);
+                    put(Action::Discard, BESIDE + 132., 112., BUTTON, BUTTON)
+                } else {
+                    let w = at.right() - BESIDE;
+                    let step = (w + 5.) / 4.;
+                    for (i, n) in LENGTHS.into_iter().enumerate() {
+                        put(
+                            Action::Length(n),
+                            BESIDE + step * i as f32,
+                            68.,
+                            step - 5.,
+                            28.,
+                        )
+                    }
+                    put(first, BESIDE, 112., w, BUTTON)
+                }
+            }
+        }
+    }
+    /// What a small one says of a session that is done.
+    fn logged(&self, v: &View, f: &Facts, y: f32) {
+        v.c.fade(self.turn().1, || {
+            v.text(&f.says, M, y, 92., (LABEL, 1), WHITE)
+        })
     }
     fn small(&self, v: &View, f: &Facts) {
         let at = v.at;
@@ -219,16 +320,21 @@ impl Timer {
                 self.figure.draw(v, M, 38., height);
                 self.ticks(v, f, (M, 86., at.room(), 12.));
                 if f.now.stage == Stage::Done {
-                    v.text(&f.says, M, 130., 92., (LABEL, 1), WHITE)
+                    self.logged(v, f, 130.)
                 }
             }
             POINTS => {
                 self.points(v, f, (M, M, at.room(), 88.));
                 if f.now.stage == Stage::Done {
-                    return v.text(&f.says, M, 132., 92., (LABEL, 1), WHITE);
+                    self.logged(v, f, 132.)
                 }
-                let height = v.fit(&self.figure.text, 90., 21.);
-                self.figure.draw(v, M, 122., height);
+                let show = self.turn().0;
+                if show > 0. {
+                    let height = v.fit(&self.figure.text, 90., 21.);
+                    v.c.fade(show, || {
+                        self.figure.draw(v, M, 122., height);
+                    })
+                }
             }
             _ => self.ring(v, f),
         }
@@ -371,7 +477,8 @@ impl Part for Timer {
         }
         let was = self.facts.as_ref().map(|f| f.now.stage);
         let done = facts.now.stage == Stage::Done;
-        if done && was.is_some_and(|w| w != Stage::Done) {
+        if let Some(was) = was.filter(|w| done && *w != Stage::Done) {
+            self.from = was;
             self.ripple = 0.;
             self.close = Spring::default()
         } else if !done {
@@ -410,79 +517,13 @@ impl Part for Timer {
         (done && self.close.fade(true, CLOSE, CLOSE, dt, still)) | (self.ripple < 1.)
     }
     fn spots(&self, at: &Plan, out: &mut Vec<Spot>) {
-        let Some(f) = &self.facts else {
-            return;
-        };
-        let mut put = |action, x: f32, y: f32, w: f32, h: f32| {
+        if let Some(f) = &self.facts {
+            Self::places(at, f.now.stage, f.chosen, out);
             out.push(Spot {
-                action,
-                at: (x, y, w, h),
+                action: Action::Open,
+                at: (0., 0., at.w, at.h),
             })
-        };
-        let first = match f.now.stage {
-            Stage::Idle => Some(Action::Start),
-            Stage::Running => Some(Action::Pause),
-            Stage::Paused => Some(Action::Resume),
-            Stage::Done => None,
-        };
-        let going = matches!(f.now.stage, Stage::Running | Stage::Paused);
-        if at.small() && f.now.stage == Stage::Idle {
-            // There is no room for the four lengths, so the figure turns
-            // through them.
-            let (x, y, w, h) = Self::figure_box(at);
-            put(Action::Length(following(f.chosen)), x, y, w, h)
         }
-        match (at.size, at.face, first) {
-            (_, _, None) => {}
-            (WidgetSize::Small, TICKS, Some(first)) => {
-                put(first, M, 112., 36., 36.);
-                if going {
-                    put(Action::AddFive, 60., 114., 44., BUTTON);
-                    put(Action::Finish, 112., 112., 36., 36.)
-                }
-            }
-            (WidgetSize::Small, POINTS, Some(first)) => {
-                put(first, at.right() - 36., 114., 36., 36.)
-            }
-            (WidgetSize::Small, _, Some(first)) => put(first, 64., 86., 36., 36.),
-            (_, TICKS, Some(first)) => {
-                if going {
-                    let x = at.right() - 4. * BUTTON - 24.;
-                    put(first, x, 42., BUTTON, BUTTON);
-                    put(Action::AddFive, x + 36., 42., 44., BUTTON);
-                    put(Action::Finish, x + 84., 42., BUTTON, BUTTON);
-                    put(Action::Discard, x + 120., 42., BUTTON, BUTTON)
-                } else {
-                    put(first, at.right() - 96., 42., 96., BUTTON);
-                    let step = (at.room() + 8.) / 4.;
-                    for (i, n) in LENGTHS.into_iter().enumerate() {
-                        put(Action::Length(n), M + step * i as f32, 122., step - 8., 28.)
-                    }
-                }
-            }
-            (_, _, Some(first)) => {
-                if going {
-                    put(first, BESIDE, 110., 36., 36.);
-                    put(Action::AddFive, BESIDE + 44., 112., 44., BUTTON);
-                    put(Action::Finish, BESIDE + 96., 112., BUTTON, BUTTON);
-                    put(Action::Discard, BESIDE + 132., 112., BUTTON, BUTTON)
-                } else {
-                    let w = at.right() - BESIDE;
-                    let step = (w + 5.) / 4.;
-                    for (i, n) in LENGTHS.into_iter().enumerate() {
-                        put(
-                            Action::Length(n),
-                            BESIDE + step * i as f32,
-                            68.,
-                            step - 5.,
-                            28.,
-                        )
-                    }
-                    put(first, BESIDE, 112., w, BUTTON)
-                }
-            }
-        }
-        put(Action::Open, 0., 0., at.w, at.h)
     }
     fn lights(&self) -> (bool, bool) {
         let running = self
@@ -560,6 +601,17 @@ mod tests {
         assert_eq!(round, [25, 45, 60, 15]);
         // A length from elsewhere joins them.
         assert_eq!((following(20), following(240)), (25, 15))
+    }
+    #[test]
+    fn a_session_is_gone_before_its_check_comes() {
+        let mut timer = Timer::default();
+        assert_eq!(timer.turn(), (1., 0.));
+        for step in 0..=100 {
+            timer.close.x = step as f32 / 100.;
+            let (left, check) = timer.turn();
+            assert!(left == 0. || check == 0., "{step}: {left} {check}")
+        }
+        assert_eq!(timer.turn(), (0., 1.))
     }
     #[test]
     fn countdowns_read_the_second_they_are_in() {

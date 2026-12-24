@@ -114,6 +114,10 @@ fn strip_app_target(raw: &str) -> Option<(String, bool, bool)> {
             " on my system",
             " right now",
             " now",
+            " for me",
+            " please",
+            " thanks",
+            " thank you",
             " application",
             " program",
             " process",
@@ -253,16 +257,26 @@ pub fn parse(s: &str) -> Option<Command> {
     {
         return None;
     }
-    for _ in 0..4 {
+    for _ in 0..6 {
         let lower = s.to_ascii_lowercase();
         let Some(prefix) = [
             "hey sable",
+            "hey",
+            "okay",
+            "ok",
             "sable",
             "please",
             "can you",
             "could you",
             "would you",
+            "will you",
+            "i want you to",
+            "i need you to",
+            "i'd like you to",
+            "i’d like you to",
+            "i would like you to",
             "go ahead and",
+            "just",
         ]
         .iter()
         .find(|p| {
@@ -564,6 +578,23 @@ fn command_boundaries() {
         parse("Can you quit Discord entirely on my PC?"),
         Some(Quit("Discord".into()))
     );
+    // The words people put around it do not become part of the name.
+    for said in [
+        "Can you quit out of Discord for me?",
+        "Okay, I want you to quit out of Discord for me, please.",
+        "Hey Sable, could you just quit Discord right now for me? ",
+        "I'd like you to completely quit Discord, thank you.",
+        "Will you close out of the Discord app for me",
+    ] {
+        assert_eq!(parse(said), Some(Quit("Discord".into())), "{said}");
+    }
+    assert_eq!(parse("Open Discord for me"), Some(Open("Discord".into())));
+    // A note keeps every word of its own.
+    assert_eq!(
+        parse("Take a note: get this for me, thanks"),
+        Some(Note("get this for me, thanks".into()))
+    );
+    assert_eq!(parse("Okay, don't quit Discord for me"), None);
     assert_eq!(
         parse("Close Chrome completely"),
         Some(Quit("Chrome".into()))

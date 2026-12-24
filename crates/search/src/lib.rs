@@ -1,5 +1,6 @@
 mod catalog;
 mod corpus;
+pub mod date;
 mod eval;
 use arc_swap::ArcSwap;
 use arrayvec::{ArrayString, ArrayVec};
@@ -248,6 +249,33 @@ fn words_match(key: &str, starts: u64, words: &[Key]) -> bool {
 fn subseq(a: &str, b: &str) -> bool {
     let mut it = a.bytes();
     b.bytes().all(|c| it.any(|v| v == c))
+}
+/// Whether the query is the name cut short, as `vscode` and `ntpd` are. Its
+/// letters begin with a word, stay in order, and go on in another word only
+/// at the start of it. In Screenshot borders the letters of `shore` stand in
+/// order too, but nobody who types them means that.
+fn shortens(key: &str, starts: u64, q: &str) -> bool {
+    let starts = u128::from(starts) | 1;
+    // Where the letter before this one can stand, for every way to read it.
+    let mut at = 0u128;
+    for (n, letter) in q.bytes().enumerate() {
+        let (mut next, mut before, mut word) = (0, n == 0, false);
+        for (i, b) in key.bytes().take(128).enumerate() {
+            let start = starts & (1 << i) != 0;
+            word &= !start;
+            if b == letter && (word || start && before) {
+                next |= 1 << i
+            }
+            let here = at & (1 << i) != 0;
+            word |= here;
+            before |= here
+        }
+        if next == 0 {
+            return false;
+        }
+        at = next
+    }
+    true
 }
 impl Search {
     pub fn new(data: CatalogSnapshot) -> Self {
@@ -665,6 +693,17 @@ impl Search {
                 890
             } else if words.len() > 1 && words_match(k, e.words, &words) {
                 760
+            } else if e.kind.artifact() {
+                // A name may be shortened. A dictation or a note is a whole
+                // sentence, and nearly any letters stand in one in order. The
+                // words have to be in it. Where they start is not known in a
+                // language that puts no spaces, nor far into a long text. One
+                // plain letter is no word to look for.
+                let inside = |w: &Key| w.len() > 1 && k.contains(w.as_str());
+                if words.len() < 2 || !words.iter().all(inside) {
+                    continue;
+                }
+                610
             } else if hits.is_full() && hits[7].score >= 620 + 80 + 35 + 50 {
                 // Even the maximum personalization boost cannot displace the last result.
                 continue;
@@ -681,7 +720,7 @@ impl Search {
                             .fuzzy_match(Utf32Str::new(k, &mut self.hay), needle)
                             .is_some()
                 };
-                if !matched {
+                if !matched || !shortens(k, e.words, &q) {
                     continue;
                 }
                 620
@@ -884,10 +923,11 @@ mod tests {
             ),
             (Kind::Transcript, "Standup with the team", 9),
             (Kind::Note, "Blender shortcuts", 8),
+            (Kind::Note, "会議は明日の午後", 10),
             // Not an artifact kind: left out.
             (Kind::File, "report.pdf", 7),
         ]);
-        assert_eq!(s.snapshot.rows.len(), fixed + 5);
+        assert_eq!(s.snapshot.rows.len(), fixed + 6);
         // Every row's id is still its place, so a hit resolves in one step.
         assert!(s
             .snapshot
@@ -912,6 +952,24 @@ mod tests {
         assert_eq!(top(&s, 1).0, Kind::Settings);
         assert_eq!(top(&s, 2), (Kind::Capture, "1700000000003".into()));
         assert_eq!(top(&s, 3), (Kind::Capture, "1700000000002".into()));
+        // Letters that only happen to stand in a sentence find nothing: here
+        // the i, the d and the f of three words.
+        s.query("idf");
+        assert!(s
+            .hits
+            .iter()
+            .all(|h| !s.entry(h.id).unwrap().kind.artifact()));
+        s.query("due friday");
+        assert_eq!(top(&s, 0), (Kind::Capture, "1700000000001".into()));
+        // Both words are in it, and no space says where the second starts.
+        s.query("会議 明日");
+        assert_eq!(top(&s, 0), (Kind::Note, "10".into()));
+        // Two letters are no words.
+        s.query("e m");
+        assert!(s
+            .hits
+            .iter()
+            .all(|h| s.entry(h.id).unwrap().target.as_ref() != "9"));
         s.query("4821");
         assert_eq!(top(&s, 0), (Kind::Capture, "1700000000001".into()));
         // Opening one is not remembered against its row number.
@@ -996,6 +1054,48 @@ mod tests {
             s.entry(s.enter().unwrap()).unwrap().title.as_ref(),
             "Display"
         );
+    }
+    /// A name cut short is found. Letters that only happen to stand in a name
+    /// are not: they put a setting above the files that begin with the word.
+    #[test]
+    fn scattered_letters_are_no_match() {
+        let names = [
+            "Screenshot borders",
+            "Visual Studio Code",
+            "Notepad",
+            "foobar2000",
+            "Bluetooth settings",
+            "Élan vital",
+        ];
+        let rows = names
+            .iter()
+            .enumerate()
+            .map(|(i, name)| Entry::new(i as u32, name, Kind::Settings, "", name, ""))
+            .collect();
+        let mut s = Search::new(CatalogSnapshot::live(rows));
+        let mut top = |q: &str| {
+            s.query(q);
+            s.enter().map(|id| s.entry(id).unwrap().title.to_string())
+        };
+        for (q, name) in [
+            ("vscode", 1),
+            ("vstudio", 1),
+            ("ntpd", 2),
+            ("fb2000", 3),
+            ("btset", 4),
+            ("scrbord", 0),
+            ("elvit", 5),
+        ] {
+            assert_eq!(top(q).as_deref(), Some(names[name]), "{q}")
+        }
+        for q in ["shore", "sudoe", "tooting", "eebor"] {
+            assert_eq!(top(q), None, "{q}")
+        }
+        // The file it was typed for leads.
+        s.query("shore");
+        s.add_file(s.generation, "shoreline.pdf", "c:/shoreline.pdf", "");
+        let first = s.enter().and_then(|id| s.entry(id)).unwrap();
+        assert_eq!(first.title.as_ref(), "shoreline.pdf");
     }
     /// Exact, then prefix, then the start of a word, then anywhere. Use
     /// lifts a name past the next tier only when it has been learned.

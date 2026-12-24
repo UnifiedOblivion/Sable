@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use std::{
     fs,
     io::{self, Write},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
     process::Command,
     sync::mpsc,
@@ -13,7 +14,7 @@ use std::{
 use windows::{
     core::{w, HSTRING, PCWSTR},
     Win32::{
-        Foundation::{CloseHandle, LPARAM, WAIT_OBJECT_0, WPARAM},
+        Foundation::{HANDLE, LPARAM, WAIT_OBJECT_0, WPARAM},
         Networking::WinHttp::*,
         Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE},
         Storage::FileSystem::MoveFileW,
@@ -341,25 +342,24 @@ fn install(release: &Release, data: &[u8]) -> Outcome<()> {
     result
 }
 /// Wait before registering shortcuts, so the old shell can release them.
-/// Whether this is the first start of an update.
-pub fn wait_for_previous() -> bool {
-    let Some(pid) = std::env::var(PARENT)
-        .ok()
-        .and_then(|s| s.parse::<u32>().ok())
-    else {
-        return false;
-    };
+/// Returns the one this start of an update replaces, if it has not ended.
+pub fn wait_for_previous() -> Option<OwnedHandle> {
+    let pid = std::env::var(PARENT).ok()?.parse().ok()?;
     std::env::remove_var(PARENT);
-    unsafe {
-        if let Ok(parent) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-            let done = WaitForSingleObject(parent, 15000) == WAIT_OBJECT_0;
-            let _ = CloseHandle(parent);
-            if !done {
-                eprintln!("Previous Sable session is still closing");
-            }
-        }
+    previous(pid, 15000)
+}
+fn previous(pid: u32, wait: u32) -> Option<OwnedHandle> {
+    let parent = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid).ok()? };
+    let parent = unsafe { OwnedHandle::from_raw_handle(parent.0) };
+    let alive = runs(&parent, wait);
+    if alive {
+        eprintln!("Previous Sable session is still closing");
     }
-    true
+    alive.then_some(parent)
+}
+/// Whether a process still runs after this many milliseconds.
+pub fn runs(process: &OwnedHandle, wait: u32) -> bool {
+    unsafe { WaitForSingleObject(HANDLE(process.as_raw_handle()), wait) != WAIT_OBJECT_0 }
 }
 
 enum Event {
@@ -403,6 +403,11 @@ impl Updates {
             self.checked = None;
         }
         self.error = self.manual.then_some(message);
+    }
+    /// How far an update on its way in has come, in hundredths.
+    pub fn coming(&self) -> Option<u8> {
+        let fetching = self.rx.is_some() && self.release.is_some();
+        fetching.then(|| self.progress.min(100) as u8)
     }
     fn start(&mut self, fetch: bool, manual: bool) {
         if self.rx.is_some()
@@ -515,6 +520,7 @@ impl App {
             }
             _ => return,
         }
+        self.sync_errand();
         self.ui.dirty = true;
     }
     pub fn update_ready(&mut self) {
@@ -556,12 +562,23 @@ impl App {
             self.ui.dirty = true;
             break;
         }
+        self.sync_errand()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// An old copy that has ended is no reason to go on beside anyone.
+    #[test]
+    fn only_a_previous_copy_that_runs_is_reported() {
+        let old = previous(std::process::id(), 20).unwrap();
+        assert!(runs(&old, 0));
+        let mut ended = Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+        ended.wait().unwrap();
+        // Its number is taken for as long as this handle to it is open.
+        assert!(previous(ended.id(), 20).is_none());
+    }
     /// Real Windows process handoff in a disposable folder. Only copies
     /// of this test program run, never the user's shell or a network asset.
     #[test]

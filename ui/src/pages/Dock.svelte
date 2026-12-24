@@ -11,8 +11,8 @@
   import Range from '../Range.svelte'
   import Choice from '../Choice.svelte'
   import WaveEditor from '../WaveEditor.svelte'
-  import { ms, options, px, settings, type Patch } from '../settings'
-  import { dockTools, send, tiles, type Pin, type Prefs } from '../shell'
+  import { WIDGETS, ms, options, px, settings, type Patch } from '../settings'
+  import { WIDGET_NAMES, dockTools, send, tiles, type Pin, type Prefs } from '../shell'
   let { chapter }: { chapter: string } = $props()
   const s = settings()
   const prefs = $derived(s.prefs), snapshot = $derived(s.snapshot)
@@ -208,6 +208,7 @@
       hint={prefs.dock_widget_style === 'Dial' ? 'A live clock face beside the time.' : prefs.dock_widget_style === 'Compact' ? 'A single line leaves more room for apps.' : prefs.dock_widget_style === 'Separate' ? 'Give the clock and weather their own backgrounds.' : 'Set the clock and weather directly on the Dock.'}/>
     {#if prefs.dock_widget_style !== 'Compact'}<Toggle field="dock_details" label="Date and conditions" hint="Show the day below the time and conditions below the temperature."/>
     {:else}<Row id="dock_details" label="Date and conditions" hint="Choose another layout to show a second line."/>{/if}
+    <Row label="Widgets in the Dock" hint={prefs.dock_widgets.map(k => WIDGET_NAMES[k]).join(', ') || 'None yet'}><button class="add" onclick={() => s.jump(WIDGETS, 'dock_widgets')}>Choose and arrange…</button></Row>
     <Choice field="clock_position" label="Clock & weather position" items={[['Left', 'Left'], ['Right', 'Right']]}/>
     <Choice field="dock_widget_hover" label="On hover" items={[['Off', 'Off'], ['Highlight', 'Highlight'], ['Detail', 'Details']]}
       hint={prefs.dock_widget_hover === 'Detail' ? 'See the month over the clock and local conditions over the weather.' : 'Click the clock or weather for details.'}/>
@@ -232,7 +233,7 @@
       </form>
     </Row>
     <Choice field="measurement_system" label="Regional units" items={[['Us', 'US'], ['Metric', 'Metric']]}
-      hint={prefs.measurement_system === 'Us' ? 'US defaults to °F, mph, miles and a 12-hour clock.' : 'Metric defaults to °C, km/h, kilometres and a 24-hour clock.'}/>
+      hint={prefs.measurement_system === 'Us' ? 'US defaults to °F, mph, miles and a 12-hour clock.' : 'Metric defaults to °C, km/h, kilometers and a 24-hour clock.'}/>
     <Choice field="temperature_unit" label="Temperature unit" items={[['Fahrenheit', '°F'], ['Celsius', '°C']]}/>
   </section>
 {:else}

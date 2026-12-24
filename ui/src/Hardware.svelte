@@ -64,7 +64,7 @@
   const micMuted = $derived(seen('mic_muted', hw.mic_muted ?? false))
 </script>
 
-{#if off}<p class="note"><Icon name="eye" size={15}/>Read-only session: devices are listed, and changes are switched off.</p>{/if}
+{#if off}<p class="note"><Icon name="eye" size={15}/>Read-only preview: devices are listed, and changes are switched off.</p>{/if}
 
 <h2>Sound</h2>
 <section id="s-output" class:found={found === 'output'}>

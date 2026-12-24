@@ -137,9 +137,13 @@ fn weigh(half: usize, margin: usize, r: f32, parts: &Parts) -> Vec<u8> {
 }
 impl Canvas<'_> {
     fn shadow_tile(&self, r: f32, d: f32, pale: bool) -> Option<(ID2D1Bitmap, u32, u32)> {
-        // Half a pixel of radius and of depth is below what a blur shows.
+        // Half a pixel of depth is below what a blur shows. Of a corner's
+        // radius it hides more, the deeper it is: a corner two pixels
+        // rounder is a third of a pixel further in. A sheet that changes
+        // shape passes a few of these and not one for every frame.
         let step = |v: f32| (v / self.px * 2.).round().max(0.) as u32;
-        let key = (step(r), step(d).max(2), pale);
+        let grid = (step(d) / 9).max(1);
+        let key = ((step(r) + grid / 2) / grid * grid, step(d).max(2), pale);
         let mut res = self.res.borrow_mut();
         if let Some(at) = res.shadows.iter().position(|t| t.key == key) {
             let tile = &res.shadows[at];

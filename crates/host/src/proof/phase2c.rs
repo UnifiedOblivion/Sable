@@ -723,7 +723,7 @@ pub(super) fn stills_2c(app: &mut App, out: &Path, clip_id: u64) -> AnyResult<()
             );
             c.local(670., 96., 1.05, || saved_glance.draw(c, pitch));
 
-            heading(c, "Saved MP4 thumbnail on the File Shelf", 48., 186., 1184.);
+            heading(c, "Saved MP4 thumbnail on the Shelf", 48., 186., 1184.);
             c.local(380., 216., 1.04, || shelf_notch.draw(c, pitch));
 
             heading(

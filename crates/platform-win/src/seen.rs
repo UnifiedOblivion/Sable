@@ -61,26 +61,6 @@ impl Change {
             _ => None,
         }
     }
-    /// The change as one number, for a message to the loop.
-    pub fn code(self) -> usize {
-        let (kind, on) = match self {
-            Self::Dark(on) => (0, on),
-            Self::Locked(on) => (1, on),
-            Self::Away(on) => (2, on),
-            Self::Saving(on) => (3, on),
-        };
-        kind << 1 | on as usize
-    }
-    pub fn from_code(code: usize) -> Option<Self> {
-        let on = code & 1 == 1;
-        Some(match code >> 1 {
-            0 => Self::Dark(on),
-            1 => Self::Locked(on),
-            2 => Self::Away(on),
-            3 => Self::Saving(on),
-            _ => return None,
-        })
-    }
 }
 
 /// What is known so far. All false is an ordinary desktop.
@@ -222,13 +202,5 @@ mod tests {
         );
         // Signing in says nothing about who can see the desktop.
         assert_eq!(Change::session(5), None);
-        for change in [
-            Change::Dark(true),
-            Change::Away(false),
-            Change::Saving(true),
-        ] {
-            assert_eq!(Change::from_code(change.code()), Some(change));
-        }
-        assert_eq!(Change::from_code(99), None);
     }
 }

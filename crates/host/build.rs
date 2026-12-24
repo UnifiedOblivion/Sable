@@ -1,4 +1,35 @@
-use std::{env, fs, path::PathBuf, process::Command};
+use std::{env, ffi::c_void, fs, path::PathBuf, process::Command, ptr};
+
+#[link(name = "cabinet", kind = "raw-dylib")]
+extern "system" {
+    fn CreateCompressor(way: u32, allocator: *const c_void, state: *mut *mut c_void) -> i32;
+    fn Compress(
+        state: *mut c_void,
+        from: *const u8,
+        size: usize,
+        to: *mut u8,
+        room: usize,
+        packed: *mut usize,
+    ) -> i32;
+    fn CloseCompressor(state: *mut c_void) -> i32;
+}
+/// Pack the page Settings and the editor show, for `page.rs` to unpack.
+fn pack_page(to: PathBuf) {
+    const PAGE: &str = "../../ui/dist/index.html";
+    const MSZIP: u32 = 2;
+    println!("cargo:rerun-if-changed={PAGE}");
+    let page = fs::read(PAGE).unwrap_or_else(|e| panic!("{PAGE}: {e}. Build the UI first."));
+    let mut out = vec![0; page.len() * 2 + 1024];
+    let (mut state, mut size) = (ptr::null_mut(), 0);
+    unsafe {
+        assert_ne!(CreateCompressor(MSZIP, ptr::null(), &mut state), 0);
+        let (from, room) = (page.as_ptr(), out.len());
+        let done = Compress(state, from, page.len(), out.as_mut_ptr(), room, &mut size);
+        assert_ne!(done, 0, "the page was not packed");
+        CloseCompressor(state);
+    }
+    fs::write(to, &out[..size]).unwrap()
+}
 
 fn sdk_compiler() -> Option<PathBuf> {
     let kits = PathBuf::from(env::var_os("ProgramFiles(x86)")?).join("Windows Kits/10/bin");
@@ -19,7 +50,9 @@ fn main() {
     println!("cargo:rerun-if-changed=../../assets/sable.ico");
     println!("cargo:rerun-if-changed=sable.rc");
     println!("cargo:rustc-check-cfg=cfg(sable_rc)");
-    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("sable.res");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    pack_page(out.join("page.bin"));
+    let output = out.join("sable.res");
     let rc = sdk_compiler().unwrap_or_else(|| "rc.exe".into());
     let status = Command::new(rc)
         .current_dir("../..")

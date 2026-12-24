@@ -119,22 +119,25 @@ impl Card {
     }
 }
 /// The sheet a widget lies on, with the light that falls on its upper edge.
+/// It is drawn before anything else of its surface.
 pub fn sheet(c: &Canvas, w: f32, h: f32, r: f32, skin: Palette, depth: f32) {
-    if skin.glass || skin.focus {
-        c.sheet(0., 0., w, h, r, skin, depth)
-    } else {
-        c.panel(0., 0., w, h, r, skin)
-    }
-    let _ink = c.pale_scope(skin.light);
-    c.radial(
-        0.,
-        0.,
-        w,
-        h,
-        r,
-        (w / 2., 0.),
-        (w * 0.7, 120.),
-        &[(0., WHITE, 0.05), (1., WHITE, 0.)],
-        if skin.focus { 0.25 } else { 1. },
-    )
+    c.ground((w, h, r, skin, depth), |c, (w, h, r, skin, depth)| {
+        if skin.glass || skin.focus {
+            c.sheet(0., 0., w, h, r, skin, depth)
+        } else {
+            c.panel(0., 0., w, h, r, skin)
+        }
+        let _ink = c.pale_scope(skin.light);
+        c.radial(
+            0.,
+            0.,
+            w,
+            h,
+            r,
+            (w / 2., 0.),
+            (w * 0.7, 120.),
+            &[(0., WHITE, 0.05), (1., WHITE, 0.)],
+            if skin.focus { 0.25 } else { 1. },
+        )
+    })
 }

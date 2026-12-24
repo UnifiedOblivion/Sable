@@ -3,12 +3,9 @@
 //! What a reading looks like is in `widgets::weather_face`.
 use super::*;
 use serde_json::Value;
-use std::{
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-    thread::JoinHandle,
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
 };
 use windows::{
     core::{w, HSTRING, PCWSTR},
@@ -333,7 +330,7 @@ fn fetch(location: &str, cancel: &AtomicBool) -> Option<WeatherReading> {
 
 struct Pending {
     cancel: Arc<AtomicBool>,
-    job: JoinHandle<Option<WeatherReading>>,
+    job: live::Worker<Option<WeatherReading>>,
 }
 #[derive(Default)]
 pub struct Weather {
@@ -406,17 +403,32 @@ impl Weather {
         let cancel = Arc::new(AtomicBool::new(false));
         let token = Arc::clone(&cancel);
         let location = self.location.clone();
-        let id = unsafe { GetCurrentThreadId() };
         self.last = Some(t);
-        if let Ok(job) = std::thread::Builder::new().spawn(move || {
-            let result = fetch(&location, &token);
-            unsafe {
-                let _ = PostThreadMessageW(id, native::WEATHER_READY, WPARAM(0), LPARAM(0));
-            }
-            result
-        }) {
+        if let Ok(job) =
+            live::Worker::start(native::WEATHER_READY, move || fetch(&location, &token))
+        {
             self.pending = Some(Pending { cancel, job })
         }
+    }
+}
+/// What the resting Notch says of the day, as Settings has it.
+pub fn readout(
+    p: &Preferences,
+    reading: Option<&WeatherReading>,
+    time: String,
+    date: String,
+) -> island::Readout {
+    island::Readout {
+        time: if p.notch_clock { time } else { String::new() },
+        date: if p.notch_date { date } else { String::new() },
+        sky: reading.filter(|_| p.notch_sky).map(|r| r.sky),
+        temp: reading
+            .filter(|_| p.notch_temp)
+            .map(|r| format_temp(r.c, p.temperature_unit))
+            .unwrap_or_default(),
+        order: NotchPart::order(&p.notch_order),
+        countdown: None,
+        matrix: p.matrix_numerals(),
     }
 }
 impl App {
@@ -441,30 +453,13 @@ impl App {
         self.update_weather();
     }
     pub fn rest_readout(&self) -> island::Readout {
-        let p = &self.bar.prefs;
+        let date = if self.bar.writable {
+            native::short_date()
+        } else {
+            "Mon 14".into()
+        };
         let reading = self.weather.reading.as_ref();
-        island::Readout {
-            time: if p.notch_clock {
-                self.clock.clone()
-            } else {
-                String::new()
-            },
-            date: if !p.notch_date {
-                String::new()
-            } else if self.bar.writable {
-                native::short_date()
-            } else {
-                "Mon 14".into()
-            },
-            sky: reading.filter(|_| p.notch_sky).map(|r| r.sky),
-            temp: reading
-                .filter(|_| p.notch_temp)
-                .map(|r| format_temp(r.c, p.temperature_unit))
-                .unwrap_or_default(),
-            order: NotchPart::order(&p.notch_order),
-            countdown: None,
-            matrix: p.matrix_numerals(),
-        }
+        readout(&self.bar.prefs, reading, self.clock.clone(), date)
     }
     fn update_weather(&mut self) {
         let pill = self
@@ -493,7 +488,10 @@ impl App {
         // the card itself.
         if let Some((s, id)) = self.items.shown.clone() {
             if self.card.is_some()
-                && matches!(id.as_str(), dock::UTILITY | items::CLOCK)
+                && matches!(
+                    dock::instrument_of(&id),
+                    Some(WidgetKind::Weather | WidgetKind::Clock)
+                )
                 && s < self.screens.len()
             {
                 let _ = self.show_card(s, &id);
@@ -516,7 +514,7 @@ impl App {
         let Some(pending) = self.weather.pending.take() else {
             return;
         };
-        let reading = pending.job.join().ok().flatten();
+        let reading = pending.job.join().flatten();
         if !pending.cancel.load(Ordering::Acquire) {
             self.weather.take(reading, now())
         }
@@ -528,6 +526,21 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The last request was taken without its message. That comes while the
+    /// next one waits for the network, and the shell does not wait with it.
+    #[test]
+    fn a_late_message_waits_for_no_request() {
+        let _com = events::Apartment::enter();
+        let mut app = App::new(false).unwrap();
+        let job = items::spawn(WM_NULL, || {
+            std::thread::sleep(Duration::from_secs(2));
+            None
+        });
+        let cancel = Default::default();
+        app.weather.pending = Some(Pending { cancel, job });
+        let took = events::hand_over(&mut app, &[native::WEATHER_READY]);
+        assert!(took < 1. && app.weather.fetching(), "{took}");
+    }
     #[test]
     fn conditions_hours_and_units() {
         use WeatherSky::*;

@@ -26,19 +26,14 @@ const PAGES: [&str; 5] = [
     "ms-settings:powersleep",
 ];
 
-fn worker<T: Send + 'static>(
-    msg: u32,
-    f: impl FnOnce() -> T + Send + 'static,
-) -> std::thread::JoinHandle<T> {
-    let id = unsafe { GetCurrentThreadId() };
-    std::thread::spawn(move || unsafe {
+fn worker<T: Send + 'static>(msg: u32, f: impl FnOnce() -> T + Send + 'static) -> live::Worker<T> {
+    items::spawn(msg, move || unsafe {
         // Device and display calls block. Keep them off the render thread.
         let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
         let result = f();
         if initialized {
             CoUninitialize()
         }
-        let _ = PostThreadMessageW(id, msg, WPARAM(0), LPARAM(0));
         result
     })
 }
@@ -129,11 +124,11 @@ impl App {
         let delay = prefs.preview_delay_ms as f64 / 1000.;
         let mut pt = POINT::default();
         // The Dock under the pointer, on whichever display that is.
-        let on_dock = unsafe { GetCursorPos(&mut pt).is_ok().then(|| WindowFromPoint(pt)) }
-            .and_then(|h| match self.role(h) {
-                Some(Role::Dock(s)) => Some(s),
-                _ => None,
-            });
+        let under = unsafe { GetCursorPos(&mut pt).is_ok().then(|| WindowFromPoint(pt)) };
+        let on_dock = under.and_then(|h| match self.role(h) {
+            Some(Role::Dock(s)) => Some(s),
+            _ => None,
+        });
         let quiet = self.popup.is_none()
             && self
                 .screens
@@ -170,6 +165,12 @@ impl App {
             self.close_preview(true)
         }
         if self.previews.open() {
+            // The card moves and its tiles close up under a pointer that
+            // rests. What it is on is asked again, not only when it moves.
+            if keyed.is_none() {
+                let on = under.is_some_and(|h| self.previews.owns(h));
+                self.previews.hover(on.then_some((pt.x, pt.y)));
+            }
             let instant = self.reduce || !self.bar.prefs.fades;
             self.previews
                 .paint(&self.renderer, self.palettes[MENU], dt, instant)?;
@@ -204,6 +205,7 @@ impl App {
             return Ok(());
         };
         let (b, s) = (surface.bounds, surface.scale);
+        self.previews.front = self.items.front();
         let opened = self.previews.show(
             key,
             t.name.clone(),
@@ -324,7 +326,7 @@ impl App {
     }
     pub fn finish_hardware(&mut self) {
         if let Some(task) = self.hw_read.take() {
-            if let Ok(hw) = task.join() {
+            if let Some(hw) = task.join() {
                 if hw != self.hw {
                     self.hw = hw;
                     self.ui.assets = true;

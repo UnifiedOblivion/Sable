@@ -115,7 +115,7 @@
       </li>
     {/each}
   </ul>
-  <p>Every color you can pick here stays readable. A dark material uses a paler step of it for text, and Light Liquid Glass uses the deepest.</p>
+  <p>Every color you pick stays readable. Dark materials use a lighter shade for text, and Light Liquid Glass uses the deepest.</p>
 </div>
 
 <style>

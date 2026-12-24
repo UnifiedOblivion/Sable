@@ -10,6 +10,7 @@ mod cockpit;
 mod desktop;
 mod dictation_activity;
 mod dictations;
+mod dock_sample;
 mod drop_target;
 mod edges;
 mod editor_host;
@@ -25,6 +26,7 @@ mod files_work;
 mod fullscreen;
 mod glass;
 mod installed;
+mod instruments;
 mod items;
 mod launcher;
 mod live;
@@ -32,11 +34,19 @@ mod media;
 mod memory;
 mod menu;
 mod native;
+mod notch;
 mod notebook;
 mod notification_area;
+mod page;
+#[cfg(test)]
+mod pixels;
 mod popup;
 mod proof;
 mod record_host;
+#[cfg(test)]
+mod scenes;
+#[cfg(test)]
+mod settings_held;
 mod shelf;
 mod side;
 mod time_query;
@@ -56,6 +66,7 @@ use island::{Island, State};
 use launcher::Launcher;
 use platform_win::*;
 use render::*;
+use std::rc::Rc;
 use std::time::Duration;
 use windows::{
     core::Result,
@@ -92,6 +103,8 @@ pub struct Surface {
     pub dirty: bool,
     /// The window is on screen.
     pub shown: bool,
+    /// For one that keeps no display's clock.
+    pace: edges::Pace,
 }
 impl Surface {
     fn new(focusable: bool) -> Result<Self> {
@@ -103,7 +116,12 @@ impl Surface {
             motion: false,
             dirty: false,
             shown: false,
+            pace: Default::default(),
         })
+    }
+    /// Something on it is still to be drawn.
+    fn owes(&self) -> bool {
+        self.motion || self.dirty
     }
     pub fn hwnd(&self) -> HWND {
         self.win.0
@@ -275,10 +293,14 @@ struct App {
     memory: memory::Store,
     undo_setting: Option<(serde_json::Value, serde_json::Value)>,
 
-    settings: Option<std::thread::JoinHandle<(settings::States, settings::Network)>>,
-    control: Option<std::thread::JoinHandle<bool>>,
-    scan: Option<std::thread::JoinHandle<discovery::Inventory>>,
+    settings: Option<live::Worker<(settings::States, settings::Network)>>,
+    control: Option<live::Worker<bool>>,
+    scan: Option<live::Worker<discovery::Inventory>>,
     rescan: bool,
+    /// When the Docks come in at the latest, with their apps or without. The
+    /// first look at the installed apps sets it, and its end moves it to the
+    /// past.
+    apps_by: Option<f64>,
     trim_at: Option<f64>,
 
     /// Every display the shell has seen, connected or not.
@@ -291,6 +313,9 @@ struct App {
     /// they are opened from. Search also carries the tray icon and the
     /// shell hook: it is never unplugged.
     search: Surface,
+    /// The caret in Search owes a step, and when it owes the next.
+    caret: bool,
+    caret_at: f64,
     menu: Surface,
     /// The Side Notch: its window, what it shows, the hover that opens it,
     /// the wait that closes it, when it last painted, and its timers' mark.
@@ -383,6 +408,10 @@ struct App {
     exiting_card: Option<menu::Card>,
     /// The widgets on the desktop, and the focus session they share.
     desk: widgets::desk::Desk,
+    /// When the Dock's instruments are read again.
+    instruments: instruments::Instruments,
+    /// The widgets in an open Hub, and what the Notch says of the battery.
+    extras: notch::Extras,
     /// What each kind of window is drawn with: Notch, Dock, Search, Popups.
     palettes: [Palette; 4],
     /// What the compositor does to the desktop behind each kind of window,
@@ -396,7 +425,8 @@ struct App {
     /// The compositor shows the desktop but will not tone it. The tint
     /// then keeps the floor that carries the ink on its own.
     glass_untoned: bool,
-    renderer: Renderer,
+    /// The capture tools draw with it too, while they are up.
+    renderer: Rc<Renderer>,
     bar: Launcher,
     previews: window_preview::Previews,
     /// What the Dock's shortcuts and widgets show, and the work behind it.
@@ -404,8 +434,8 @@ struct App {
 
     /// What the Hardware page last read from this PC, and the work in hand.
     hw: hardware::Hardware,
-    hw_read: Option<std::thread::JoinHandle<hardware::Hardware>>,
-    hw_act: Option<std::thread::JoinHandle<bool>>,
+    hw_read: Option<live::Worker<hardware::Hardware>>,
+    hw_act: Option<live::Worker<bool>>,
     hw_next: Option<hardware::Action>,
     hw_at: f64,
     mic: Option<settings::VoiceMeter>,
@@ -425,7 +455,51 @@ struct App {
     updates: updates::Updates,
     windows_taskbar: windows_taskbar::Hidden,
     handover: file_manager::Handover,
+    /// The steps of the start that waited for the user's settings, as they
+    /// were taken: see `BEGIN`. None as long as those are not known.
+    begun: Vec<&'static str>,
+    /// When files that are held are asked for again.
+    unread_at: Option<f64>,
+    /// Whether the user has heard that the settings are held, and that
+    /// other files are.
+    told: (bool, bool),
+    /// What was damaged, and where it was put, for a message with room for
+    /// it.
+    lost: Vec<(&'static str, std::path::PathBuf)>,
 }
+/// Seconds between two looks at files that are held.
+const AGAIN: f64 = 3.;
+/// How long Sable waits for a held file as it closes.
+const LAST: Duration = Duration::from_secs(1);
+type Step = (&'static str, bool, fn(&mut App));
+/// What the start does once the user's settings are known, in order. The
+/// usual start and one that had to wait for them take the same steps. Those
+/// marked reach outside the data folder, and a test only names them.
+const BEGIN: [Step; 6] = [
+    ("shortcuts", true, |app| {
+        if app.bar.prefs.hotkeys != HotkeyPrefs::default() {
+            app.rebind_hotkeys();
+        } else {
+            app.sync_chord_hook();
+        }
+    }),
+    ("files", true, |app| {
+        app.bar.files = Some(live::FileWorker::new(app.bar.prefs.clone()))
+    }),
+    ("stores", false, App::open_stores),
+    ("dictations", false, |app| {
+        if let Some(dir) = storage::data_dir() {
+            app.open_dictations(&dir.join("dictations"))
+        }
+    }),
+    ("agents", true, |app| {
+        if let Err(err) = platform_win::agents::hooks::upgrade_opencode() {
+            app.agents.notice = Some((false, format!("OpenCode plugin upgrade failed. {err}")));
+        }
+        app.monitor_agents()
+    }),
+    ("updates", true, App::automatic_updates),
+];
 impl App {
     fn new(live: bool) -> Result<Self> {
         let mut app = Self::create(live)?;
@@ -435,6 +509,7 @@ impl App {
     // Keep the desktop hidden until the shell knows which displays, style
     // and accessibility settings to use. Proofs start with the sample layout.
     fn create(live: bool) -> Result<Self> {
+        live::keep_components();
         Ok(Self {
             access: Default::default(),
             agents: Default::default(),
@@ -453,12 +528,15 @@ impl App {
             control: None,
             scan: None,
             rescan: false,
+            apps_by: None,
             trim_at: None,
 
             screens: vec![],
             dock_at: 0,
             notch_at: 0,
             search: Surface::new(true)?,
+            caret: false,
+            caret_at: 0.,
             menu: Surface::new(true)?,
             side: Surface::new(false)?,
             side_notch: Default::default(),
@@ -519,12 +597,14 @@ impl App {
             card: None,
             exiting_card: None,
             desk: Default::default(),
+            instruments: Default::default(),
+            extras: Default::default(),
             palettes: [POPUP; 4],
             backdrops: Default::default(),
             glass_untoned: false,
             glass: None,
             glass_failed: false,
-            renderer: Renderer::new()?,
+            renderer: Rc::new(Renderer::new()?),
             bar: Launcher::new(live),
             previews: Default::default(),
             items: Default::default(),
@@ -550,6 +630,10 @@ impl App {
             updates: Default::default(),
             windows_taskbar: Default::default(),
             handover: Default::default(),
+            begun: vec![],
+            unread_at: None,
+            told: Default::default(),
+            lost: vec![],
         })
     }
     fn first_layout(&mut self, state: Option<&[u8]>) -> Result<()> {
@@ -558,6 +642,132 @@ impl App {
             self.bar.prefs = Preferences::restore(bytes);
         }
         self.layout()
+    }
+    /// The user's settings, or nothing for a new profile. Nothing as well
+    /// while another program holds them. They may have turned off what is on
+    /// by default, so none of that starts before they are read: see
+    /// `ask_again`.
+    fn settings_at_start(&mut self) -> Option<Vec<u8>> {
+        let state = storage::read_state();
+        if state.is_none() && storage::held() {
+            self.bar.prefs = Preferences::cautious()
+        }
+        state
+    }
+    /// The rest of the start, with the first layout in place. Settings that
+    /// are held are asked for again, and it goes on from there.
+    fn start(&mut self, read: bool) {
+        if read || !storage::held() {
+            self.begin()
+        }
+        self.check_state()
+    }
+    fn begin(&mut self) {
+        for (name, outside, step) in BEGIN {
+            self.begun.push(name);
+            if !(outside && cfg!(test)) {
+                step(self)
+            }
+        }
+    }
+    /// Read what Sable keeps in files of its own, as far as it is still to
+    /// be read. Until then nothing is written to such a file.
+    fn open_stores(&mut self) {
+        self.notebook.reopen();
+        self.reopen_memory();
+        let Some(dir) = storage::data_dir().filter(|_| !self.begun.is_empty()) else {
+            return;
+        };
+        if self.activity.unread() {
+            self.activity.reopen(dir.join("dictation-counts.json"))
+        }
+        if self.desk.focus.unread() {
+            let now = artifacts::now_ms();
+            self.desk.focus.reopen(&dir, &mut self.notebook, now)
+        }
+        // The Shelf's store lives beside the settings, never elsewhere.
+        if self.bar.shelf.store.is_none() {
+            self.shelf_open(&dir.join("artifacts"))
+        }
+        self.ui.dirty = true
+    }
+    /// Whether one of those is still to be read. Before the settings are
+    /// known only the notes and the memory are open at all.
+    fn unread_stores(&self) -> bool {
+        let rest =
+            self.activity.unread() || self.desk.focus.unread() || self.bar.shelf.store.is_none();
+        self.notebook.held || self.memory.held || (rest && !self.begun.is_empty())
+    }
+    /// Say what became of files in trouble, once each, and see that those
+    /// which are held are asked for again. Looked at after the start, after
+    /// a save that failed and each minute.
+    fn check_state(&mut self) {
+        let (settings, stores) = (storage::held(), self.unread_stores());
+        // One that is free again in a moment is no news.
+        let again = self.unread_at.is_some();
+        let at = self.unread_at.unwrap_or_else(|| now() + AGAIN);
+        self.unread_at = (settings || stores).then_some(at);
+        self.told = (self.told.0 && settings, self.told.1 && stores);
+        if let Some(news) = storage::news() {
+            match news {
+                storage::News::Restored => self.notice("Settings restored from backup"),
+                storage::News::Lost(file) => {
+                    self.lost.push(("Your settings", file));
+                    self.notice(
+                        "Couldn’t read your settings. Using defaults. Your old file is kept.",
+                    )
+                }
+            }
+        } else if settings && !self.told.0 {
+            self.told.0 = true;
+            // Before they are known, a change is not kept for later.
+            self.notice(if self.begun.is_empty() {
+                "Couldn’t read your settings. Retrying. Changes made now won’t be kept."
+            } else {
+                "Couldn’t save your settings. Trying again in a moment."
+            })
+        } else if self.bar.shelf.notice_until.is_some() {
+            // One at a time. The rest is said on the next look.
+        } else if let Some(file) = self.notebook.aside.take() {
+            self.lost.push(("Your notes", file));
+            self.notice("Couldn’t read your notes. Starting fresh. Your old file is kept.")
+        } else if stores && again && !self.told.1 {
+            self.told.1 = true;
+            self.notice("Couldn’t read some files. Trying again in a moment.")
+        }
+    }
+    /// Ask once more for files that are held.
+    fn ask_again(&mut self, t: f64) -> Result<()> {
+        self.unread_at = Some(t + AGAIN);
+        let free = storage::read_again(Duration::ZERO);
+        let mut shown = Ok(());
+        // The copy can stand in for settings before they may be saved again.
+        let late = self.begun.is_empty().then(storage::read_state);
+        if let Some(state) = late.filter(|state| free || state.is_some()) {
+            // From here on it is as if they had been there from the start.
+            // The pins first: a change of preferences saves them all.
+            let state = state.unwrap_or_default();
+            self.bar.adopt(&state);
+            // A picture Windows refuses just now is drawn again by the loop,
+            // and keeps nothing below from its start.
+            shown = self.change_preferences(Preferences::restore(&state));
+            self.begin();
+            self.sync_windows_taskbar();
+            // Search has no row yet for an app only these settings name.
+            self.scan();
+            self.notice("Your settings are back")
+        } else {
+            self.open_stores()
+        }
+        self.check_state();
+        shown
+    }
+    /// What is left to do once the loop has ended.
+    fn end(&mut self) {
+        folders::let_go_all();
+        self.restore_windows_taskbar();
+        // Nobody saves what is owed after this.
+        storage::read_again(LAST);
     }
 
     // ---- The surfaces, by display ----
@@ -659,14 +869,20 @@ impl App {
             }
         }
     }
+    /// Whether a Dock or a Notch is on its way in or out where that can be
+    /// seen. A slide has no end on a display that is gone, nor on a locked
+    /// PC, where the pointer cannot be read. It ends when they are back.
+    fn sliding(&self) -> bool {
+        !self.seen.hidden() && self.screens.iter().any(|s| s.connected && s.edges.moving)
+    }
     /// Whether anything is in motion and wants another frame.
     pub fn moving(&self) -> bool {
         self.search.motion
             || self.menu.motion
             || self.side.motion
+            || self.sliding()
             || self.screens.iter().any(|s| {
-                s.edges.moving
-                    || s.dock.as_ref().is_some_and(|d| d.0.motion)
+                s.dock.as_ref().is_some_and(|d| d.0.motion)
                     || s.notch.as_ref().is_some_and(|n| n.0.motion)
             })
     }
@@ -690,7 +906,9 @@ impl App {
     /// agent's badge, they step with the Notch's, at the rate the motion
     /// setting names. A drawn emblem turns smoothly and keeps every frame.
     fn dock_stride(&self, s: &Screen, surface: &Surface) -> f64 {
-        if surface.dirty || s.edges.dock_moved || s.dock_lights.is_none() {
+        // The light of an app that is starting steps with them.
+        let launch = s.dock.as_ref().is_some_and(|(_, d)| d.launch_light_only);
+        if surface.dirty || s.edges.dock_moved || s.dock_lights.is_none() && !launch {
             1.
         } else {
             s.dock_clock.stride_at(self.bar.prefs.light_steps())
@@ -717,14 +935,26 @@ impl App {
             .reduce(f64::min)
     }
 
+    /// Whether the caret in Search breathes. See `Launcher::caret_wait`.
+    fn breathes(&self) -> bool {
+        self.visible
+            && !self.reduce
+            && !self.seen.hidden()
+            && self.bar.argument.is_none()
+            && !self.bar.select_all
+    }
     // A skipped Dock paint remains dirty until its own display deadline.
     // Other surfaces can wake earlier without forcing a redundant Dock frame.
     fn next_frame(&self, start: f64, now: f64) -> Option<f64> {
-        let other = self.search.motion
-            || self.menu.motion
-            || self.side.motion
-            || self.screens.iter().any(|s| s.edges.moving);
-        let mut delay = other.then(|| native::frame_interval(self.reduce) - (now - start));
+        let mut delay = self
+            .sliding()
+            .then(|| native::frame_interval(self.reduce) - (now - start));
+        let paced = [&self.search, &self.menu, &self.side];
+        let paced = paced.into_iter().filter(|s| s.owes());
+        let caret = self.breathes().then_some(self.caret_at - now);
+        for due in paced.map(|s| s.pace.wait(now)).chain(caret) {
+            delay = Some(delay.map_or(due, |d| d.min(due)))
+        }
         for s in &self.screens {
             // The Notch waits for its own display's frame, and longer when
             // only its stepped lights move.
@@ -801,6 +1031,7 @@ impl App {
             self.backdrops[i] = glass::Backdrop {
                 saturation: look.saturation(),
                 blur: look.extra_blur(),
+                dim: self.palettes[i].dim,
                 tone: self.palettes[i].tone,
                 lens: self.palettes[i].lens(),
             };
@@ -814,6 +1045,13 @@ impl App {
         }
         menu::SKIN.set(self.palettes[MENU]);
         self.desk.changed();
+        self.instruments.reset();
+        menu::HOW.set(Manner::new(&self.palettes[MENU], prefs, self.reduce));
+        let mut look = prefs.look(SURFACES[MENU]);
+        if opaque && look.material.is_glass() {
+            look.material = Material::Graphite;
+        }
+        capture::wear(self.capture_dress(look));
         self.bar.hue = hues[SEARCH];
         let (controls, drawer) = (self.bar.controls(), self.bar.placed(|c| c.drawer));
         let short_date = if self.bar.writable {
@@ -874,7 +1112,7 @@ impl App {
         }
         island.prefer_shortcuts = prefs.hub_prefer_shortcuts;
         island.beside = prefs.hub_player_beside;
-        *island.hub_frame.get_mut() = None;
+        island.wear(prefs);
         island.rest_width = prefs.notch_width as f32;
         island.style = prefs.notch_style;
         island.tint = prefs.hover_tint.strength();
@@ -967,7 +1205,8 @@ impl App {
             DOCK => self.glass_dock(self.dock_at),
             SEARCH => {
                 let chrome = (self.search.hwnd(), self.search.bounds, self.search.scale);
-                self.set_glass(SEARCH, chrome, Some(self.bar.outline()), self.bar.reveal.x)
+                let light = self.bar.light_through(self.closing);
+                self.set_glass(SEARCH, chrome, Some(self.bar.outline()), light)
             }
             _ => {
                 let chrome = (self.menu.hwnd(), self.menu.bounds, self.menu.scale);
@@ -994,7 +1233,14 @@ impl App {
         let chrome = (surface.hwnd(), surface.bounds, surface.scale);
         let outline =
             (self.palettes[DOCK].glass && self.screens[s].dock_visible()).then(|| dock.outline());
-        self.set_glass(DOCK, chrome, outline, self.screens[s].edges.bottom.x)
+        let alpha = self.screens[s].edges.bottom.x;
+        let tip = dock.tip_outline().map(|(o, shown)| (o, shown * alpha));
+        self.set_glass(DOCK, chrome, outline, alpha);
+        if let Some(glass) = &mut self.glass {
+            // A label without its glass still reads: it is drawn all the same.
+            let place = (chrome.0, chrome.2);
+            let _ = glass.label(&self.renderer, place, tip, self.backdrops[DOCK]);
+        }
     }
     fn glass_notch(&mut self, s: usize) {
         let Some((surface, island)) = &self.screens[s].notch else {
@@ -1178,6 +1424,7 @@ impl App {
             // A display's first Dock starts in the saved style, settled,
             // with the pins every other Dock shows.
             let mut dock = Dock::default();
+            self.instruments.reset();
             dock.prefs = prefs.clone();
             dock.accent = style.hues[DOCK];
             dock.short_date.clone_from(&style.short_date);
@@ -1196,7 +1443,10 @@ impl App {
             if self.drops {
                 self.screens[s].drop = Some(drop_target::register(surface.hwnd()))
             }
-            self.screens[s].dock = Some((surface, dock))
+            self.screens[s].dock = Some((surface, dock));
+            if self.awaits_apps() {
+                self.screens[s].edges.bottom = Spring::new(0.)
+            }
         }
         if self.screens[s].notch_wanted && self.screens[s].notch.is_none() {
             let mut island = Island::default();
@@ -1241,6 +1491,9 @@ impl App {
                 dock.cancel();
                 hidden.push(surface.hwnd())
             }
+            // One that comes back is drawn again: that is what starts its
+            // lights, which stood still with it.
+            surface.dirty |= dock_on && !surface.shown;
             surface.show(dock_on);
             if !dock_on {
                 screen.edges.dock_moved = false;
@@ -1257,6 +1510,7 @@ impl App {
                 island.pressed = None;
                 hidden.push(surface.hwnd())
             }
+            surface.dirty |= notch_on && !surface.shown;
             surface.show(notch_on);
             if !notch_on {
                 surface.motion = false;
@@ -1317,7 +1571,7 @@ impl App {
         }
     }
     fn place_search(&mut self, m: Monitor) {
-        let (w, h) = (self.bar.width() + 40., 524.);
+        let (w, h) = (self.bar.room() + 40., 524.);
         let m = Self::fitted(m, w, h);
         self.search.scale = m.scale;
         self.search.bounds = m.rect(w, h, 0.34)
@@ -1501,7 +1755,7 @@ impl App {
                 access::draw_ring(c, palette, hue, ring, None)
             }
         };
-        let lights = if let Some(patch) = dock.badge_patch() {
+        let lights = if let Some(patch) = dock.badge_patch(scale) {
             self.renderer.frame_with_overlay(
                 &mut surface.cache,
                 b,
@@ -1596,16 +1850,84 @@ impl App {
             _ => {
                 let (b, scale, h) = (self.search.bounds, self.search.scale, self.search.hwnd());
                 let palette = self.palettes[SEARCH];
-                self.renderer.frame(&mut self.search.cache, b, scale, |c| {
-                    self.bar.draw(c, palette)
-                })?;
+                // While the caret breathes, the rest is kept under it.
+                let breath = self
+                    .bar
+                    .caret_box(&self.renderer)
+                    .filter(|_| self.bar.blink >= 0.5);
+                match breath {
+                    Some(patch) => self.renderer.frame_with_overlay(
+                        &mut self.search.cache,
+                        b,
+                        scale,
+                        patch,
+                        |c| self.bar.draw_still(c, palette),
+                        |c| self.bar.draw_breath(c, palette),
+                    )?,
+                    None => self.renderer.frame(&mut self.search.cache, b, scale, |c| {
+                        self.bar.draw(c, palette)
+                    })?,
+                }
                 let height = self.bar.height();
                 native::update_hit(h, b, scale, native::Region::Search { height });
-                let alpha = (255. * self.bar.reveal.x).round() as u8;
+                let alpha = (255. * self.bar.light_through(self.closing)).round() as u8;
                 self.search.cache.as_ref().unwrap().submit(h, b, alpha)?;
                 self.sync_glass(SEARCH);
                 Ok(())
             }
+        }
+    }
+    /// The next frame of Search, on its way in or out or with news to show.
+    fn paint_search(&mut self, dt: f32) -> Result<()> {
+        self.search.dirty = false;
+        if self.closing {
+            if !self.bar.reveal.fade(
+                false,
+                0.18,
+                0.14,
+                dt * self.bar.prefs.animation_speed.factor(),
+                self.reduce || !self.bar.prefs.fades,
+            ) {
+                self.finish_close()
+            } else {
+                self.rest(SEARCH)?;
+                self.search.motion = true
+            }
+        } else if self.visible {
+            // A capture selected with the preview pane open wants its
+            // picture. It is asked for once.
+            self.shelf_preview();
+            let room = self.bar.room();
+            let moving = self.bar.update(dt, self.reduce);
+            if room != self.bar.room() {
+                // The preview pane has closed: the window keeps no more
+                // room than the panel needs.
+                self.place_search(self.search_home())
+            }
+            self.rest(SEARCH)?;
+            self.search.motion = moving
+        }
+        Ok(())
+    }
+    /// The next step of the caret, over Search as it was last drawn.
+    fn paint_caret(&mut self) -> Result<()> {
+        if self.bar.selection().is_some() {
+            // What is selected has no caret, so nothing moves.
+            return Ok(());
+        }
+        let (b, scale, palette) = (self.search.bounds, self.search.scale, self.palettes[SEARCH]);
+        let drawn = self
+            .renderer
+            .patch_overlay(&mut self.search.cache, b, scale, |c| {
+                self.bar.draw_breath(c, palette)
+            })?;
+        match (drawn, &self.search.cache) {
+            (Some(patch), Some(cache)) => {
+                let alpha = (255. * self.bar.light_through(self.closing)).round() as u8;
+                cache.submit_dirty(self.search.hwnd(), b, alpha, Some(patch))
+            }
+            // Nothing is kept to draw over: it is drawn whole.
+            _ => self.rest(SEARCH),
         }
     }
     fn open(&mut self, proof: bool) -> Result<()> {
@@ -1710,6 +2032,7 @@ impl App {
         self.bar.hover = Hover::default();
         self.bar.pressed = None;
         self.bar.exiting = None;
+        launcher::keys::release();
         self.bar.reveal = Spring::default();
     }
     /// Put every Notch back as it starts. The next layout styles it again.
@@ -1931,7 +2254,7 @@ impl App {
                             && surface.cache.is_some()
                         {
                             painted = true;
-                        } else if dock.badge_patch().is_some() {
+                        } else if dock.badge_patch(surface.scale).is_some() {
                             let (b, scale, h) = (surface.bounds, surface.scale, surface.hwnd());
                             let alpha = (255. * screen.edges.bottom.x).round() as u8;
                             if let Some(dirty) = self.renderer.patch_cycle(
@@ -1966,36 +2289,20 @@ impl App {
                 }
             }
         }
-        if self.search.motion || self.search.dirty {
-            self.search.dirty = false;
-            if self.closing {
-                if !self.bar.reveal.fade(
-                    false,
-                    0.18,
-                    0.14,
-                    dt * self.bar.prefs.animation_speed.factor(),
-                    self.reduce || !self.bar.prefs.fades,
-                ) {
-                    self.finish_close()
-                } else {
-                    self.rest(SEARCH)?;
-                    self.search.motion = true
-                }
-            } else if self.visible {
-                // A capture selected with the preview pane open wants its
-                // picture. It is asked for once.
-                self.shelf_preview();
-                let moving = self.bar.update(dt, self.reduce);
-                self.rest(SEARCH)?;
-                self.search.motion = moving
+        let caret = std::mem::take(&mut self.caret);
+        if self.search.owes() {
+            if let Some(dt) = self.search.pace.frame(clock, dt) {
+                self.paint_search(dt)?
             }
+        } else if caret && self.visible {
+            self.paint_caret()?
         }
-        if self.menu.motion || self.menu.dirty {
-            self.paint_popup(dt)?
-        } else {
+        if !self.menu.owes() {
             self.paint_scene()?
+        } else if let Some(dt) = self.menu.pace.frame(clock, dt) {
+            self.paint_popup(dt)?
         }
-        if self.side.motion || self.side.dirty {
+        if self.side.owes() && self.side.pace.frame(clock, dt).is_some() {
             self.paint_side(now())?
         }
         Ok(())
@@ -2055,6 +2362,69 @@ fn main() -> AnyResult<()> {
     unsafe { windows::Win32::System::Ole::OleUninitialize() }
     result
 }
+/// Take the name of the one Sable that writes this data folder. One that was
+/// just told to close is given the time to: so many tenths of a second.
+/// Nothing when another has it, and this start is one too many. After an
+/// update there must be a Sable, so that one goes on beside the `old` copy
+/// for as long as it does not end, and beside no other.
+fn take_name(
+    dir: &std::path::Path,
+    tries: u32,
+    old: impl Fn() -> bool,
+) -> Option<Option<std::os::windows::io::OwnedHandle>> {
+    for _ in 0..tries {
+        if let Some((name, true)) = storage::claim(dir) {
+            return Some(Some(name));
+        }
+        // A claim that failed is let go before the wait. Two starts that kept
+        // theirs would each take the other for a Sable that runs.
+        std::thread::sleep(Duration::from_millis(100))
+    }
+    // Asked first: an old copy that ends just now leaves the name free.
+    let beside = old();
+    match storage::claim(dir) {
+        Some((name, free)) if free || beside => Some(Some(name)),
+        None if beside => Some(None),
+        _ => None,
+    }
+}
+#[test]
+fn of_two_starts_beside_a_closing_sable_one_runs() {
+    let dir = std::env::temp_dir().join(platform_win::agents::unique().unwrap());
+    let closing = storage::claim(&dir).unwrap();
+    assert!(closing.1);
+    // Two starts wait for it to end, and one of them gets the name: soon
+    // after, not once the other has given up.
+    let ran = std::thread::scope(|threads| {
+        // Not in step: each sleeps while the other looks.
+        let starts = [0, 50].map(|late| {
+            let dir = &dir;
+            threads.spawn(move || {
+                std::thread::sleep(Duration::from_millis(late));
+                let name = take_name(dir, 20, || false);
+                name.map(|name| (name, std::time::Instant::now()))
+            })
+        });
+        std::thread::sleep(Duration::from_millis(250));
+        let closed = std::time::Instant::now();
+        drop(closing);
+        let ran = starts.map(|start| start.join().unwrap());
+        for (_, at) in ran.iter().flatten() {
+            assert!(at.duration_since(closed) < Duration::from_millis(1200))
+        }
+        ran
+    });
+    assert_eq!(ran.iter().flatten().count(), 1);
+    // An update goes on without the name while the old copy runs, and holds
+    // on to it: the next start finds it taken. With the old copy gone,
+    // whoever has the name is the Sable there must be.
+    let update = take_name(&dir, 1, || true);
+    assert!(update.is_some());
+    drop(ran);
+    assert!(take_name(&dir, 1, || false).is_none());
+    drop(update);
+    assert!(take_name(&dir, 1, || false).is_some());
+}
 fn run() -> AnyResult<()> {
     match std::env::args_os()
         .nth(1)
@@ -2108,13 +2478,17 @@ fn run() -> AnyResult<()> {
             if installed::starts_at_sign_in() {
                 let _ = installed::start_at_sign_in(false);
             }
+            let state = storage::read_state().unwrap_or_default();
+            let prefs = Preferences::restore(&state);
+            windows_taskbar::give_back_for(prefs.windows_taskbar_slid);
             return Ok(());
         }
         _ => {}
     }
-    let updated = updates::wait_for_previous();
+    let old = updates::wait_for_previous();
     installed::refresh_version();
-    // Held until the shell has closed.
+    // Held until the shell has closed, also by one that goes on beside an
+    // older copy: the next to start must find the profile taken.
     let mut _only = None;
     if std::env::args_os().nth(1).is_none() {
         if let Err(err) = storage::check_profile() {
@@ -2130,20 +2504,12 @@ fn run() -> AnyResult<()> {
             return Err(err.into());
         }
         if let Some(dir) = storage::data_dir() {
-            // One that was just told to close is given the time to.
-            for _ in 0..50 {
-                _only = storage::claim(&dir);
-                if _only.is_some() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(100))
-            }
-            // After an update there must be a Sable, even beside an old one
-            // that does not end.
-            if _only.is_none() && !updated {
+            let old = || old.as_ref().is_some_and(|old| updates::runs(old, 0));
+            let Some(name) = take_name(&dir, 50, old) else {
                 eprintln!("Sable is already running with this profile.");
                 return Ok(());
-            }
+            };
+            _only = name
         }
     }
     let keys = if std::env::args_os().nth(1).is_none() {
@@ -2213,29 +2579,13 @@ fn run() -> AnyResult<()> {
             app.watch(None);
             app.scan();
             app.read_settings();
-            app.first_layout(storage::read_state().as_deref())?;
-            if app.bar.prefs.hotkeys != HotkeyPrefs::default() {
-                app.rebind_hotkeys();
-            } else {
-                app.sync_chord_hook();
-            }
-            app.bar.files = Some(live::FileWorker::new(app.bar.prefs.clone()));
-            // The Shelf's store lives beside the settings, never elsewhere.
-            if let Some(dir) = storage::data_dir() {
-                app.activity = dictation_activity::Activity::open(dir.join("dictation-counts.json"));
-                app.desk.focus = widgets::focus::Focus::open(&dir);
-                app.shelf_open(&dir.join("artifacts"));
-                app.open_dictations(&dir.join("dictations"))
-            }
+            let state = app.settings_at_start();
+            app.first_layout(state.as_deref())?;
+            app.start(state.is_some());
             app.take_drops();
-            if let Err(err) = platform_win::agents::hooks::upgrade_opencode() {
-                app.agents.notice = Some((false, format!("OpenCode plugin upgrade failed. {err}")));
-            }
-            app.monitor_agents();
-            app.automatic_updates();
             windows_taskbar::restore_on_panic();
             let ran = app.events();
-            app.restore_windows_taskbar();
+            app.end();
             ran
         }
         _ => {

@@ -24,6 +24,11 @@ pub struct Notebook {
     pub revision: u64,
     /// A timer reached zero on the last tick, and its sound is still owed.
     pub rang: bool,
+    /// The file is there and has not been read. Nothing is written until it
+    /// is: see `App::open_stores`.
+    pub held: bool,
+    /// Where a damaged file was put, and the user has not been told.
+    pub aside: Option<PathBuf>,
 }
 impl Notebook {
     pub fn open(live: bool) -> Self {
@@ -34,13 +39,24 @@ impl Notebook {
         else {
             return Self::default();
         };
-        let entries = match storage::read(&path) {
+        let held = Self {
+            held: true,
+            ..Self::default()
+        };
+        let mut aside = None;
+        let entries = match storage::read_once(&path) {
             Ok(bytes) => match serde_json::from_slice(&bytes) {
                 Ok(v) => v,
-                Err(_) => return Self::default(),
+                Err(_) => match storage::set_aside(&path, Duration::ZERO) {
+                    Ok(to) => {
+                        aside = Some(to);
+                        vec![]
+                    }
+                    Err(_) => return held,
+                },
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
-            Err(_) => return Self::default(),
+            Err(_) => return held,
         };
         Self {
             next_deadline: Self::deadline(&entries),
@@ -50,6 +66,19 @@ impl Notebook {
             path: Some(path),
             entries,
             rang: false,
+            held: false,
+            aside,
+        }
+    }
+    /// Look again at a file that was held.
+    pub fn reopen(&mut self) {
+        if !self.held {
+            return;
+        }
+        let revision = self.revision.wrapping_add(1);
+        let next = Self::open(true);
+        if !next.held {
+            *self = Self { revision, ..next }
         }
     }
     fn compute_timer_mark(entries: &[Entry]) -> u64 {
@@ -603,8 +632,11 @@ fn resting_notch_switches_to_timer_and_back() {
     let first = app.notebook.timer().unwrap().id;
     assert!(app.sync_countdown() <= 1.);
     app.island_mut().update(1., true);
-    let stop = app.island().control(288., 16.).unwrap();
-    assert_eq!(stop, island::Control::StopTimer(first));
+    // The gauge of the timer stops it. The rest of the line opens the Notch.
+    let stop = island::Control::StopTimer(first);
+    let stops = |x: &i32| app.island().control(*x as f32, 16.) == Some(stop);
+    assert!((0..500).filter(stops).count() >= 24);
+    assert!(!stops(&250));
     app.bar.prefs.notch_timer = false;
     app.sync_countdown();
     assert!(app.island().readout.countdown.is_none() && app.notebook.timer().is_some());
@@ -614,13 +646,15 @@ fn resting_notch_switches_to_timer_and_back() {
     assert!(app.notebook.timer().is_none());
     assert!(app.island().readout == before);
     let s = app.dock_at;
-    app.hover_item(s, Some(items::CLOCK.into())).unwrap();
+    app.hover_item(s, Some(dock::instrument_id(WidgetKind::Clock)))
+        .unwrap();
     assert!(app.items.detail_at.is_some() && app.card.is_none());
     app.hover_item(s, None).unwrap();
     app.show_due_detail(f64::INFINITY).unwrap();
     assert!(app.card.is_none());
     app.bar.prefs.dock_widget_hover = DockWidgetHover::Highlight;
-    app.hover_item(s, Some(items::CLOCK.into())).unwrap();
+    app.hover_item(s, Some(dock::instrument_id(WidgetKind::Clock)))
+        .unwrap();
     assert!(app.items.detail_at.is_none());
     std::fs::remove_file(path).unwrap()
 }

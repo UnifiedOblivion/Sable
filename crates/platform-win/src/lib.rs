@@ -180,6 +180,20 @@ pub fn frameless(hwnd: HWND) {
         );
     }
 }
+/// Give a window that draws its own frame the round corners and the shadow of
+/// any other window. Windows leaves them out where nothing of its own frame
+/// is seen. A maximized window has square corners all the same.
+pub fn rounded(hwnd: HWND) {
+    let round = DWMWCP_ROUND.0;
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            (&raw const round).cast(),
+            4,
+        );
+    }
+}
 pub fn backdrop(hwnd: HWND, acrylic: bool, mica: bool) -> bool {
     unsafe {
         let set =

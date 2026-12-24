@@ -3,6 +3,7 @@
    *  spring, so the overshoot drawn is the overshoot seen. Drag across to change the pace and up
    *  to add bounce. A small Notch plays each change once. The sliders below hold the same values,
    *  so the drawing stays out of the tab order. */
+  import { sway } from './motion'
   import { settings } from './settings'
   import { motionRate } from './shell'
   const s = settings()
@@ -12,13 +13,21 @@
   const plotted = $derived(Math.max(200, w - 214))
   const bounce = $derived(prefs.balanced_motion ? 0 : prefs.notch_elasticity)
   const pace = $derived((motionRate[prefs.animation_speed] ?? 1) * prefs.notch_response / 100)
-  /** render::Spring::sway from rest, `t` seconds in. */
-  function sway(t: number, rate: number, zeta: number) {
-    const wd = rate * Math.sqrt(1 - zeta * zeta), e = Math.exp(-zeta * rate * t)
-    return 1 - e * (Math.cos(wd * t) + zeta * rate / wd * Math.sin(wd * t))
-  }
-  const width = (t: number) => sway(t * pace, 19, .94 - .0031 * bounce)
-  const height = (t: number) => sway(t * pace, 16.5, .97 - .002 * bounce)
+  /** How far the width and the height have come, step by step. The height is held softly to begin
+   *  with, so it follows. `Island::grow`. */
+  const STEP = .004
+  const run = $derived.by(() => {
+    const [across, down] = prefs.balanced_motion ? [.999, .999] : [.94 - .0031 * bounce, .97 - .002 * bounce], dt = STEP * pace
+    const w = [0], h = [0]
+    for (let i = 1, vw = 0, vh = 0; i <= SPAN * 2 / STEP; i++) {
+      const q = Math.min(1, i * dt / .15), hold = .5 + .5 * q * q * (3 - 2 * q)
+      ;[w[i], vw] = sway(w[i - 1], vw, 1, 20, across, dt)
+      ;[h[i], vh] = sway(h[i - 1], vh, 1, 18.5 * hold, down, dt)
+    }
+    return { w, h }
+  })
+  const at = (list: number[], t: number) => list[Math.min(list.length - 1, Math.round(t / STEP))]
+  const width = (t: number) => at(run.w, t), height = (t: number) => at(run.h, t)
   // Overshoot is small, so the part past the resting line is drawn four times as tall.
   const y = (v: number) => FLOOR - (v > 1 ? 1 + (v - 1) * 4 : v) * (FLOOR - TOP)
   const line = (f: (t: number) => number) => Array.from({ length: 121 }, (_, i) => (i ? 'L' : 'M') + (18 + i / 120 * plotted).toFixed(1) + ' ' + y(f(i / 120 * SPAN)).toFixed(1)).join('')
@@ -34,7 +43,7 @@
     const tick = (now: number) => {
       const t = (now - began) / 1000, hold = SPAN + .35
       const back = Math.max(0, t - hold)
-      open = back ? 1 - width(back) : width(t); tall = back ? 1 - height(back) : height(t)
+      open = back ? 1 - height(back) : width(t); tall = back ? 1 - width(back) : height(t)
       if (t < hold + SPAN) frame = requestAnimationFrame(tick); else open = tall = 0
     }
     frame = requestAnimationFrame(tick)

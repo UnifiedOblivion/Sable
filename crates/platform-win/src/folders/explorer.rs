@@ -71,6 +71,7 @@ impl Reader {
             self.list = Some(unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)? });
         }
         let list = self.list.as_ref().unwrap();
+        let mut others = vec![];
         for i in (0..unsafe { list.Count()? }).rev() {
             let Ok(entry) = (unsafe { list.Item(&VARIANT::from(i)) }) else {
                 continue;
@@ -93,8 +94,11 @@ impl Reader {
             {
                 return Ok(Some((browser, shell)));
             }
+            others.push((browser, shell))
         }
-        Ok(None)
+        // A window with one tab has one entry, whatever that says of itself.
+        let one = others.len() == 1 && source::tabs(self.window, source::TAB).len() == 1;
+        Ok(others.pop().filter(|_| one))
     }
 }
 fn place_of(view: &IFolderView2) -> Result<Option<Place>> {

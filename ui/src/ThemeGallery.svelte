@@ -177,7 +177,7 @@
   {/if}
   <Notice text={notice} tone={failed ? 'bad' : 'good'} inset/>
 </section>
-{#if prefs.surface_overrides}<p class="aside">Applying a theme pauses the per-surface looks. Your own finishes stay saved.</p>{/if}
+{#if prefs.surface_overrides}<p class="aside">Applying a theme pauses the individual looks. Your own finishes stay saved.</p>{/if}
 
 <style>
   .sift {margin:0 0 12px}

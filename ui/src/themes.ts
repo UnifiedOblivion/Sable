@@ -44,7 +44,7 @@ export const THEMES: Theme[] = [
     interface_style: 'Sable', material: 'DarkLiquidGlass', signal_color: 'Spectrum', corner_style: 'Capsule', accent_tint: .22, ...glass(.8, .24, .86, .7, .72, 1, .78) }, true),
   make(14, 'Lattice', { violet: '#a8e34b', light: '#e9ffc0', cold: '#fbfff0', deep: '#3f6a12', hot: '#ffe27a' }, 'Hollow cells that fill with light', {
     interface_style: 'Dither', print_pattern: 'Cells', dither_strength: .95, signal_color: 'Accent', corner_style: 'Subtle', material: 'PitchObsidian', accent_tint: .06, ...glass(.62, .3, .5, .36, .5, .5, .1) }, true),
-  make(15, 'Cipher', { violet: '#ff5d6c', light: '#ffd0cd', cold: '#ffece8', deep: '#8f1c30', hot: '#ff9a7a' }, 'A dark room written in small signs', {
+  make(15, 'Cipher', { violet: '#ff5d6c', light: '#ffd0cd', cold: '#ffece8', deep: '#8f1c30', hot: '#ff9a7a' }, 'Crimson characters on soft black', {
     interface_style: 'Dither', print_pattern: 'Glyphs', dither_strength: .95, signal_color: 'Accent', corner_style: 'Rounded', material: 'PureObsidian', accent_tint: .12, ...glass(.62, .3, .6, .38, .55, .5, .1) }, true),
   make(18, 'Newsprint', { violet: '#3b5bdb', light: '#c9d4ff', cold: '#ffffff', deep: '#22389a', hot: '#ff6a4d' }, 'Two inks on warm paper', {
     interface_style: 'Dither', settings_theme: 'Light', print_pattern: 'Dots', dither_strength: .8, signal_color: 'Accent', corner_style: 'Rounded', material: 'LightLiquidGlass', accent_tint: .12, ...glass(.3, .7, .5, .34, .4, .4, .1) }, true),

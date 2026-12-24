@@ -196,6 +196,10 @@ struct Listed {
 impl Listed {
     /// The place has to be known from the first moment: a waiting program
     /// looks once, when an entry arrives, and not again when it moves.
+    ///
+    /// Entries are not written down for the next start, to be taken out if
+    /// Sable is ended from outside in between: that gap is a few microseconds
+    /// wide, and the entry goes with Explorer.
     fn new(folder: List, window: HWND, heard: &Heard) -> Result<Self> {
         unsafe {
             let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
@@ -260,16 +264,6 @@ fn pump() {
     unsafe {
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
             DispatchMessageW(&msg);
-        }
-    }
-}
-/// Open the folder of a window that has just opened again, with this file
-/// selected, and close the first window once the second is there.
-pub fn show_again(manager: &FileManager, window: HWND, file: &Path) {
-    let before = watch::windows_of(manager);
-    if manager.show(file) && watch::arrives(manager, &before) {
-        unsafe {
-            let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
         }
     }
 }

@@ -75,7 +75,7 @@ pub struct Level {
 pub enum What {
     /// A Dock tile, by its index.
     Tile(usize),
-    Instrument(dock::Utility),
+    Instrument(WidgetKind),
     Notch(island::Control),
     Side(side::Hit),
     Search(launcher::Hit),

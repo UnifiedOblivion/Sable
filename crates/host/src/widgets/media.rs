@@ -39,7 +39,7 @@ fn time(seconds: f32) -> String {
 }
 /// The bars of a track: quiet at both ends, with a rise and fall that comes
 /// from its name. Windows gives no picture of the sound itself.
-fn wave(title: &str, artist: &str) -> Vec<f32> {
+pub fn wave(title: &str, artist: &str) -> Vec<f32> {
     let mut seed = title
         .bytes()
         .chain(artist.bytes())

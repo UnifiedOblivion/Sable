@@ -5,7 +5,7 @@
 //!     cargo run -p platform-win --example folder_watch -- <seconds> <log> [off]
 //!
 //! Each line of the log is `unix ms, what, window, ms it could be seen,
-//! title`. With `off` nothing is caught, for a reading of what Windows does
+//! title`, or how long a window that could not be seen was in front. With `off` nothing is caught, for a reading of what Windows does
 //! by itself. While it runs, a folder opened in File Explorer goes to the
 //! file manager.
 use platform_win::folders::{self, FileManager, Watch};
@@ -74,7 +74,21 @@ fn observe(manager: Option<FileManager>) -> String {
     let mut say = |what: &str, h: isize, ms: f64, title: &str| {
         let _ = writeln!(log, "{}\t{what}\t{h:x}\t{ms:.0}\t{title}", unix_ms());
     };
+    let mut keys: Option<(isize, Instant)> = None;
     while !DONE.load(Relaxed) {
+        // What is typed goes to the window in front. That must not be one
+        // that nobody can see.
+        let front = unsafe { GetForegroundWindow() };
+        let blind = text(front, true) == "CabinetWClass" && !in_sight(front);
+        let front = front.0 as isize;
+        if let Some((h, since)) = keys.filter(|(h, _)| !blind || *h != front) {
+            let ms = since.elapsed().as_secs_f64() * 1000.;
+            say("explorer had the keyboard unseen", h, ms, "");
+            keys = None
+        }
+        if blind && keys.is_none() {
+            keys = Some((front, Instant::now()))
+        }
         let now = all_windows();
         for &h in &now {
             let at = HWND(h as _);

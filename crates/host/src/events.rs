@@ -28,6 +28,44 @@ impl Trouble {
         (self.0 <= 30).then(|| (self.0 as f64 * 0.1).min(1.))
     }
 }
+/// One of the Hub's favourites as a Notch draws it. `state` says how a
+/// control stands, and `pin` gives the name and the icon of a Dock item.
+pub fn hub_tile(
+    item: &HubItem,
+    state: impl Fn(ControlId) -> Option<String>,
+    pin: impl Fn(&str) -> (Option<String>, island::HubIcon),
+) -> island::HubTile {
+    use island::{HubIcon, HubTile};
+    match item {
+        HubItem::Action(action) => HubTile::tool(*action),
+        HubItem::Pin(id) => {
+            let (name, icon) = pin(id);
+            HubTile {
+                label: name.unwrap_or_else(|| "Unavailable".into()),
+                icon,
+                on: None,
+            }
+        }
+        HubItem::Control(id) => HubTile {
+            label: id.label().into(),
+            icon: HubIcon::Glyph(menu::control_glyph(*id)),
+            on: match state(*id).as_deref() {
+                Some("On") => Some(true),
+                Some("Off") => Some(false),
+                _ => None,
+            },
+        },
+        HubItem::Timer(minutes) => HubTile {
+            label: if minutes % 60 == 0 {
+                format!("{} h timer", minutes / 60)
+            } else {
+                format!("{minutes} min")
+            },
+            icon: HubIcon::Glyph(Glyph::Timer),
+            on: None,
+        },
+    }
+}
 impl App {
     fn hold_answer(&mut self) {
         if self.reply_until.is_some() {
@@ -86,6 +124,7 @@ impl App {
             if self.island().tab == 4 {
                 self.refresh_tray();
             }
+            self.open_hub_widgets();
             // A Shelf that has just come into view wants its pictures.
             self.shelf_thumbs()
         } else if !self.bar.shelf.cells.is_empty() {
@@ -276,6 +315,8 @@ impl App {
                 item.kind = ItemKind::Folder
             }
             if !self.bar.pins.insert(at, item) {
+                // It is on the Dock already, and shows where.
+                self.dock_mut().nod(&app.id);
                 continue;
             }
             if !self.bar.inventory.apps.iter().any(|a| a.id == app.id) {
@@ -536,7 +577,7 @@ impl App {
                     self.bar.remember();
                     self.close(true, false)?;
                     if seq == 0 {
-                        self.notice("Copy some text first");
+                        self.notice("Nothing copied yet. Copy some text first.");
                     } else {
                         self.toggle_voice_click(voice::pipeline::Mode::EditClipboard(seq));
                     }
@@ -663,7 +704,7 @@ impl App {
     fn preview(&mut self) -> Result<()> {
         self.bar.expand();
         self.bar.dismiss_menu();
-        self.bar.preview = !self.bar.preview;
+        self.bar.toggle_preview();
         self.place_search(self.search_home());
         self.rest(SEARCH)?;
 
@@ -742,7 +783,7 @@ impl App {
         // screen reader reads whichever it is.
         self.access.in_results = match key {
             VK_UP | VK_DOWN => true,
-            VK_LEFT | VK_RIGHT => self.bar.cards(),
+            VK_LEFT | VK_RIGHT => self.bar.sideways(),
             VK_CONTROL | VK_SHIFT | VK_MENU | VK_RETURN => self.access.in_results,
             _ => false,
         };
@@ -776,9 +817,10 @@ impl App {
                 self.bar.select_all = true;
                 self.bar.reset_blink()
             }
-            // The Shelf's cards stand side by side.
-            VK_LEFT | VK_RIGHT if self.bar.cards() && self.bar.menu.is_none() => {
-                self.bar.step(if key == VK_LEFT { -1 } else { 1 })
+            // The Shelf's cards stand side by side, and so do the tiles and
+            // controls of the empty state.
+            VK_LEFT | VK_RIGHT if self.bar.sideways() && self.bar.menu.is_none() => {
+                self.bar.go(if key == VK_LEFT { -1 } else { 1 }, 0)
             }
             VK_LEFT | VK_RIGHT | VK_HOME | VK_END if self.bar.argument.is_none() => {
                 let b = &mut self.bar;
@@ -841,15 +883,8 @@ impl App {
                 let dir = if key == VK_UP { -1 } else { 1 };
                 if let Some(m) = &mut self.bar.menu {
                     m.navigate(dir)
-                } else if self.bar.cards() {
-                    self.bar.step(dir * self.bar.columns() as isize)
-                } else if self.bar.argument.is_none()
-                    && self.bar.answer.is_none()
-                    && !self.bar.search.hits.is_empty()
-                {
-                    let i = (self.bar.search.index() as isize + dir)
-                        .rem_euclid(self.bar.search.hits.len() as isize);
-                    self.bar.select(i as usize);
+                } else if self.bar.argument.is_none() && self.bar.answer.is_none() {
+                    self.bar.go(0, dir)
                 }
             }
             VK_RETURN => {
@@ -920,7 +955,7 @@ impl App {
             }
             Hit::Button(a) => return self.invoke(a),
             Hit::Tab => return self.tab(),
-            Hit::Actions => self.bar.show_menu(None),
+            Hit::Actions => self.bar.show_actions(),
             Hit::Divider => (),
             Hit::Preview => return self.preview(),
             Hit::Enter | Hit::Answer | Hit::PreviewToggle => return self.invoke(self.bar.action()),
@@ -944,7 +979,9 @@ impl App {
                 let address = self.island().sources.get(i).map(|s| s.1.clone());
                 if let Some(url) = address.filter(|url| answers::safe_address(url)) {
                     if !launch(&url, "") {
-                        self.notice("Couldn’t open your browser")
+                        self.notice(
+                            "Couldn’t open your browser. Choose a default one in Windows Settings.",
+                        )
                     }
                 }
             }
@@ -1003,7 +1040,7 @@ impl App {
                     self.ui.dirty = true;
                     self.sync_countdown();
                 } else if self.notebook.timer().is_some_and(|n| n.id == id) {
-                    self.notice("Couldn’t stop the timer")
+                    self.notice("Couldn’t stop the timer. Try again.")
                 }
             }
             Control::Tab(i) => {
@@ -1014,7 +1051,13 @@ impl App {
                 if i == 4 {
                     self.refresh_tray();
                 }
+                self.open_hub_widgets()
             }
+            Control::Settings => {
+                self.island_state(State::Rest);
+                return self.show_settings();
+            }
+            Control::Widget(i) => return self.hub_widget(i),
             Control::TrayItem(i, menu) => self.tray_action(Some((i, menu))),
             Control::HiddenIcons => {
                 self.island_mut().tray.power = false;
@@ -1031,7 +1074,6 @@ impl App {
             Control::Decision(at, yes) => self.agent_action(at, Some(yes)),
             Control::WriteDecision(approve) => self.decide_write(approve),
             Control::FocusAgent(at) => self.agent_action(at, None),
-            Control::Shelf => self.island_mut().tab = 1,
             Control::Item(i) => return self.shelf_menu(self.notch_at, i),
             Control::History(back) => {
                 if back {
@@ -1086,12 +1128,12 @@ impl App {
                 // shares itself between the player and the favourites.
                 panel.alternate_hub =
                     (panel.prefer_shortcuts || panel.beside) && !panel.player.title.is_empty();
+                self.open_hub_widgets()
             }
             Control::SwitchHub => {
                 let panel = self.island_mut();
                 panel.alternate_hub = !panel.alternate_hub;
                 panel.hover.target = None;
-                *panel.hub_frame.get_mut() = None;
             }
             Control::HubShortcut(i) => {
                 let action = match self.bar.prefs.hub_items.get(i).cloned() {
@@ -1229,63 +1271,34 @@ impl App {
     /// The Hub's favourites as each Notch draws them: a name, a picture
     /// and, for a switch, whether it is on.
     pub fn hub_tiles(&self) -> Vec<island::HubTile> {
-        use island::{HubIcon, HubTile};
+        use island::HubIcon;
         let images = self.bar.icons.as_ref().map(|c| &c.images);
-        self.bar
-            .prefs
-            .hub_items
-            .iter()
-            .map(|item| match item {
-                HubItem::Action(action) => HubTile::tool(*action),
-                HubItem::Pin(id) => {
-                    let kind = self.bar.pins.0.iter().find(|p| p.id == *id).map(|p| p.kind);
-                    let name = match kind {
-                        Some(ItemKind::App | ItemKind::Folder) => self
-                            .bar
-                            .inventory
-                            .apps
-                            .iter()
-                            .find(|a| a.id == *id)
-                            .map(|a| a.name.clone()),
-                        Some(_) => shortcuts::find(id).map(|s| s.name.to_owned()),
-                        None => None,
-                    };
-                    HubTile {
-                        label: name.unwrap_or_else(|| "Unavailable".into()),
-                        icon: images.and_then(|i| i.get(id.as_str()).cloned()).map_or(
-                            HubIcon::Glyph(if kind == Some(ItemKind::Folder) {
-                                Glyph::Folder
-                            } else {
-                                Glyph::External
-                            }),
-                            HubIcon::Image,
-                        ),
-                        on: None,
-                    }
-                }
-                HubItem::Control(id) => {
-                    let state = self.bar.network.available(&self.bar.states, *id);
-                    HubTile {
-                        label: id.label().into(),
-                        icon: HubIcon::Glyph(menu::control_glyph(*id)),
-                        on: match state.as_deref() {
-                            Some("On") => Some(true),
-                            Some("Off") => Some(false),
-                            _ => None,
-                        },
-                    }
-                }
-                HubItem::Timer(minutes) => HubTile {
-                    label: if minutes % 60 == 0 {
-                        format!("{} h timer", minutes / 60)
-                    } else {
-                        format!("{minutes} min")
-                    },
-                    icon: HubIcon::Glyph(Glyph::Timer),
-                    on: None,
-                },
-            })
-            .collect()
+        let state = |id| self.bar.network.available(&self.bar.states, id);
+        let pin = |id: &str| {
+            let kind = self.bar.pins.0.iter().find(|p| p.id == id).map(|p| p.kind);
+            let name = match kind {
+                Some(ItemKind::App | ItemKind::Folder) => self
+                    .bar
+                    .inventory
+                    .apps
+                    .iter()
+                    .find(|a| a.id == id)
+                    .map(|a| a.name.clone()),
+                Some(_) => shortcuts::find(id).map(|s| s.name.to_owned()),
+                None => None,
+            };
+            let icon = images.and_then(|i| i.get(id).cloned()).map_or(
+                HubIcon::Glyph(if kind == Some(ItemKind::Folder) {
+                    Glyph::Folder
+                } else {
+                    Glyph::External
+                }),
+                HubIcon::Image,
+            );
+            (name, icon)
+        };
+        let items = self.bar.prefs.hub_items.iter();
+        items.map(|item| hub_tile(item, state, pin)).collect()
     }
     /// Hand every Notch the favourites as they stand: after a setting, an
     /// icon, a switch or the Dock's items changed.
@@ -1297,10 +1310,10 @@ impl App {
                     continue;
                 }
                 island.hub = tiles.clone();
-                *island.hub_frame.get_mut() = None;
                 surface.dirty = true
             }
         }
+        self.open_hub_widgets()
     }
     fn mouse(&mut self, role: Role, msg: &MSG) -> Result<()> {
         let id = msg.message;
@@ -1347,6 +1360,7 @@ impl App {
                         self.nudge_volume(notches)
                     }
                 }
+                Role::Side => self.side_wheel(notches),
                 _ => {}
             }
             return Ok(());
@@ -1535,6 +1549,7 @@ impl App {
                 let utility_click = up.then(|| dock.finish_utility(x)).flatten();
                 let over = dock.index();
                 let drag = dock.drag;
+                let held = drag.and_then(|d| Some(dock.apps.get(d.from)?.id.clone()));
                 let click = if up { dock.finish(x, y) } else { None };
                 let tile = |n: usize| {
                     dock.apps
@@ -1552,12 +1567,10 @@ impl App {
                 }
                 self.hover_item(
                     s,
-                    under.map(|t| t.0).filter(|_| !leave && !menu).or_else(|| {
-                        utility.map(|part| match part {
-                            dock::Utility::Clock => items::CLOCK.to_owned(),
-                            dock::Utility::Weather => dock::UTILITY.to_owned(),
-                        })
-                    }),
+                    under
+                        .map(|t| t.0)
+                        .filter(|_| !leave && !menu)
+                        .or_else(|| utility.map(dock::instrument_id)),
                 )?;
                 if let Some(part) = utility_click {
                     self.open_instrument(s, part)?
@@ -1571,7 +1584,14 @@ impl App {
                 }
                 if up {
                     if let Some(d) = drag {
-                        if self.bar.pins.reorder(d.from, d.to) {
+                        let id = held.unwrap_or_default();
+                        let changed = match d.act {
+                            dock::Act::Move => self.bar.pins.reorder(d.from, d.to),
+                            dock::Act::Pin => self.pin_app(&id, d.to),
+                            dock::Act::Remove => self.bar.pins.remove(&id),
+                            dock::Act::Full | dock::Act::Stay => false,
+                        };
+                        if changed {
                             self.pin_changed()
                         }
                     } else if let Some(slot) = tool {
@@ -1595,10 +1615,8 @@ impl App {
                 }
             }
             Role::Search => {
-                let t = self.bar.reveal.x;
-                let s = 0.98 + 0.02 * t;
-                let x = (x - 20. - self.bar.width() / 2. * (1. - s)) / s;
-                let y = (y - 20. + 8. * (1. - t)) / s;
+                let (x, y) = (x - self.bar.inset(), y - 20.);
+                dirty |= self.bar.point((!leave).then_some((x, y)));
                 if right {
                     self.bar.dismiss_menu()
                 }
@@ -1711,17 +1729,17 @@ impl App {
         }
         Ok(())
     }
-    /// A press on the Dock's clock or its weather: the card about it.
-    pub fn open_instrument(&mut self, s: usize, part: dock::Utility) -> Result<()> {
+    /// A press on one of the Dock's instruments: the card about it.
+    pub fn open_instrument(&mut self, s: usize, kind: WidgetKind) -> Result<()> {
         self.items.detail_at = None;
-        if part == dock::Utility::Weather {
-            self.refresh_weather(true);
-            return self.show_card(s, dock::UTILITY);
+        if kind == WidgetKind::Weather {
+            self.refresh_weather(true)
         }
-        self.show_card(s, items::CLOCK)
+        self.show_card(s, &dock::instrument_id(kind))
     }
     /// A file is being dragged over display `s`'s Dock, or has left it.
-    /// `what` is 0 for gone, 1 for a place among the pins, 2 for the bin.
+    /// `what` is 0 for gone, 1 for a place among the pins, 2 for the bin, and
+    /// one of the refusals of `drop_target` otherwise.
     fn drag_over(&mut self, s: usize, what: usize, x: isize) {
         let bin = self
             .bar
@@ -1731,8 +1749,14 @@ impl App {
         let Some((surface, dock)) = &mut self.screens[s].dock else {
             return;
         };
-        dock.drop_x = (what == 1 && dock.pinned_count() < storage::MAX_PINS)
-            .then_some((x as i32 - surface.bounds.left) as f32 / surface.scale);
+        let x = (x as i32 - surface.bounds.left) as f32 / surface.scale;
+        dock.drop_x = (what == 1).then_some(x);
+        dock.refused = match what {
+            drop_target::NOT_FILES => Some((x, dock::FILES_ONLY)),
+            drop_target::NOT_BIN => Some((x, dock::BIN_REFUSES)),
+            drop_target::NO_ROOM => Some((x, dock::FULL)),
+            _ => None,
+        };
         dock.drop_on = bin.filter(|_| what == 2);
         surface.dirty = true
     }
@@ -1996,17 +2020,30 @@ impl App {
                         Some(Role::Notch(s)) => self.notch_at = s,
                         _ => {}
                     }
+                    // A cap that names a key goes down with it.
+                    let pressed = matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN);
+                    if (pressed || matches!(msg.message, WM_KEYUP | WM_SYSKEYUP))
+                        && (self.visible || self.popup.is_some())
+                        && launcher::keys::note(msg.wParam.0 as u16, pressed)
+                    {
+                        self.search.dirty |= self.visible;
+                        self.menu.dirty |= self.popup.is_some()
+                    }
                     match msg.message {
                         native::CLOCK_CHANGED => {
                             next_clock = 0.;
                             self.desk.clock_changed()
                         }
-                        native::TASKBAR_CREATED => {
+                        native::TASKBAR_CREATED if native::explorer_restarted() => {
                             tray.renew();
                             self.sync_windows_taskbar();
                             self.desk_restarted()
                         }
-                        SEEN_CHANGED => self.seen_changed(msg.wParam.0),
+                        SEEN_CHANGED => {
+                            for change in native::told() {
+                                self.seen_changed(change)
+                            }
+                        }
                         file_manager::KEPT => windows_changed = true,
                         m if m == shell && shell != 0 => {
                             let code = msg.wParam.0 as u32 & 0x7fff;
@@ -2018,6 +2055,14 @@ impl App {
                             );
                             if window && !self.owns(msg.lParam.0) {
                                 windows_changed = true
+                            }
+                            // A window whose taskbar button flashes is told
+                            // of here too, and again when it stops.
+                            if code == HSHELL_REDRAW {
+                                let flash = msg.wParam.0 as u32 & HSHELL_HIGHBIT != 0;
+                                if self.items.ask(msg.lParam.0 as usize, flash) {
+                                    self.sync_icons(false)
+                                }
                             }
                             if code == HSHELL_WINDOWCREATED {
                                 self.handover.appeared(msg.lParam.0)
@@ -2036,9 +2081,6 @@ impl App {
                         agents::CHANGED => self.refresh_agents(),
                         EDITOR_EVENT => self.editor_messages()?,
                         RECORD_EVENT => self.record_messages(),
-                        SETTINGS_READY => self.finish_settings(),
-                        CONTROL_READY => self.finish_control(),
-                        CATALOG_READY => self.finish_scan(),
                         RESCAN => self.scan(),
                         ICON_READY => {
                             self.sync_icons(false);
@@ -2046,15 +2088,9 @@ impl App {
                             self.sync_hub()
                         }
                         FILES_READY => self.receive_files(),
-                        HARDWARE_READY => self.finish_hardware(),
-                        HARDWARE_DONE => self.finish_hardware_action(),
                         BIN_CHANGED => self.bin_changed(),
-                        BIN_READY => self.finish_bin(),
-                        WEATHER_READY => self.weather_ready(),
                         UPDATE_READY => self.update_ready(),
                         media::READY => self.media_ready(),
-                        notification_area::READY => self.tray_ready(),
-                        SYSTEM_READY => self.finish_system(),
                         VOLUME_CHANGED => self.volume_changed(),
                         COVER_CHANGED if msg.wParam.0 == widgets::desk::MOVED => self.desk_covers(),
                         COVER_CHANGED => {
@@ -2113,6 +2149,16 @@ impl App {
                         // These wake the loop. What they announce is taken
                         // below, once a pass, so none is lost to a drag.
                         ARTIFACT_READY | CAPTURE_EVENT | VOICE_EVENT => {}
+                        // The same for a worker that is done: see `collect`.
+                        SETTINGS_READY
+                        | CONTROL_READY
+                        | CATALOG_READY
+                        | HARDWARE_READY
+                        | HARDWARE_DONE
+                        | BIN_READY
+                        | SYSTEM_READY
+                        | WEATHER_READY
+                        | notification_area::READY => {}
                         SHELF_OVER => {
                             if let Some(Role::Notch(s)) = role {
                                 self.shelf_over(s, msg.wParam.0 == 1)
@@ -2251,8 +2297,12 @@ impl App {
                                 down(VK_CONTROL),
                                 down(VK_SHIFT),
                                 msg.lParam.0 & (1 << 30) != 0,
-                            )?
+                            )?;
+                            if self.side_typing() {
+                                let _ = TranslateMessage(&msg);
+                            }
                         }
+                        WM_CHAR if role == Some(Role::Side) => self.side_char(msg.wParam.0 as u16),
                         // A key for a window that is not the shell's own,
                         // the capture overlay or a pinned capture, goes to
                         // that window below.
@@ -2304,6 +2354,7 @@ impl App {
                 if now() >= next_clock {
                     next_clock = now() + native::next_minute();
                     tray.keep();
+                    self.check_state();
                     self.scheduled_updates();
                     self.scheduled_dictations();
                     // A taskbar Explorer brought back unseen goes away again.
@@ -2311,9 +2362,12 @@ impl App {
                     let clock = native::time_formatted(self.bar.prefs.clock_format);
                     let date = native::short_date();
                     let mut dock_time_changed = clock != self.clock;
-                    self.clock = clock;
+                    let old = std::mem::replace(&mut self.clock, clock);
                     for screen in &mut self.screens {
                         if let Some((_, dock)) = &mut screen.dock {
+                            if dock_time_changed {
+                                dock.turn_from(&old)
+                            }
                             if dock.short_date != date {
                                 dock.short_date.clone_from(&date);
                                 dock_time_changed = true;
@@ -2321,6 +2375,7 @@ impl App {
                         }
                     }
                     self.refresh_weather(false);
+                    self.sync_errand();
                     self.ui.dirty = true;
                     self.refresh_windows();
                     self.read_settings();
@@ -2334,10 +2389,20 @@ impl App {
                     self.tray_dirty = false;
                     tray.set_tip(&self.hotkey);
                 }
+                if tray.shown {
+                    for (what, file) in self.lost.drain(..) {
+                        let file = file.display();
+                        tray.reminder(
+                            "Sable",
+                            &format!("{what} couldn’t be read. Your old file is kept at {file}"),
+                        )
+                    }
+                }
                 let note_timeout = self
                     .notebook
                     .tick(tray, &mut self.ui.dirty)
-                    .min(self.sync_countdown());
+                    .min(self.sync_countdown())
+                    .min(self.sync_recording());
                 if std::mem::take(&mut self.notebook.rang) {
                     self.announce("Timer finished", false);
                     // Sable's own sound, or the Windows one where that is
@@ -2387,6 +2452,12 @@ impl App {
     /// time to wake at, set by an event and cleared when it runs: nothing
     /// here repeats.
     pub fn due(&mut self, t: f64) -> AnyResult<()> {
+        if self.bar.owed.take() && self.unread_at.is_none() {
+            self.check_state()
+        }
+        if self.unread_at.is_some_and(|at| at <= t) {
+            self.ask_again(t)?
+        }
         self.collect();
         // Asked for, and the message is gone: see `native::say_again`.
         if self.reflow_at.is_none() && native::reflow_owed() {
@@ -2414,6 +2485,7 @@ impl App {
             self.count_bin()
         }
         self.agent_clock();
+        self.feed_hub_widgets(t);
         self.hover_tick(t);
         self.shelf_tick(t)?;
         self.voice_tick(t);
@@ -2440,12 +2512,21 @@ impl App {
         }
         self.preview_tick(t, ((t - last) as f32).min(0.05))?;
         let cockpit = self.cockpit_tick(t);
-        if self.visible && !self.reduce && self.bar.argument.is_none() && !self.bar.select_all {
+        if self.breathes() {
             self.bar.blink += (t - last) as f32;
             if self.bar.blink > 1.5 {
-                self.bar.blink = 0.5 + (self.bar.blink - 0.5) % 1.
+                self.bar.blink = 0.5 + (self.bar.blink - 0.5) % 1.;
+                // All of it is drawn again once in each breath, so an age it
+                // tells in words does not stand still.
+                self.search.dirty = true
             }
-            self.search.dirty |= self.bar.blink >= 0.5;
+            // It takes its own steps, however often the loop wakes. Handing
+            // glass a place wakes it too, and a step for each would never
+            // let it rest.
+            if t >= self.caret_at {
+                self.caret = self.bar.blink >= 0.5;
+                self.caret_at = t + self.bar.caret_wait(&self.renderer)
+            }
         }
         // A step the Side Notch may not take is one it never owed. Where it
         // can be seen, a countdown still turns.
@@ -2454,6 +2535,7 @@ impl App {
         }
         self.side_tick(t);
         self.desk_tick(t)?;
+        self.read_instruments(t);
         // The Side Notch counts its own steps. When the other lights take
         // one, it takes its next with them rather than wake the loop again.
         if self.next_step(t).is_some_and(|wait| wait < 0.0001)
@@ -2493,11 +2575,9 @@ impl App {
             && (self.seen.hidden() || self.seen.sparing() && self.side_notch.pulsing())
     }
     /// Windows said that the desktop can or cannot be seen now.
-    pub fn seen_changed(&mut self, code: usize) {
+    pub fn seen_changed(&mut self, change: seen::Change) {
         let was = self.seen.hidden();
-        if let Some(change) = seen::Change::from_code(code) {
-            self.seen.take(change)
-        }
+        self.seen.take(change);
         // Its countdown stood still.
         self.side.dirty |= was && !self.seen.hidden() && self.side.shown
     }
@@ -2508,20 +2588,7 @@ impl App {
     }
     /// How long the loop may sleep when no frame is due, at most `longest`.
     pub fn patience(&mut self, next: f64, longest: f64, cockpit: Option<f64>) -> f64 {
-        let timeout = if self.visible
-            && !self.reduce
-            && self.bar.argument.is_none()
-            && !self.bar.select_all
-        {
-            longest.min(if self.bar.blink < 0.5 {
-                0.5 - self.bar.blink as f64
-            } else {
-                1. / 24.
-            })
-        } else {
-            longest
-        };
-        let timeout = self.agent_timeout(timeout);
+        let timeout = self.agent_timeout(longest);
         let timeout = if self.reduce
             && self.playing()
             && self.screens.iter().any(|s| {
@@ -2575,16 +2642,20 @@ impl App {
             self.pending_voice_cue.map(|v| v.0),
             self.dictation_tap,
             self.reflow_at,
+            self.apps_by.filter(|&at| next < at),
             self.items.bin_at,
             self.items.detail_at,
             self.items.leave_at,
             self.scene_at(),
             self.card_due(),
             self.desk.next(next, self.bar.prefs.light_steps()),
+            self.instruments_due(),
+            self.extras.next(),
             self.bar.shelf.notice_until,
             self.side_open_at,
             self.side_close_at,
             self.access.look_at,
+            self.unread_at,
         ]
         .into_iter()
         .chain(self.cover_at)
@@ -2593,6 +2664,74 @@ impl App {
     }
 }
 
+/// The apartment a test makes its windows in.
+#[cfg(test)]
+pub struct Apartment;
+#[cfg(test)]
+impl Apartment {
+    pub fn enter() -> Self {
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
+        Self
+    }
+}
+#[cfg(test)]
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() }
+    }
+}
+/// Hand the loop these messages of the shell's own, and then its end. How
+/// long it took over them, in seconds.
+#[cfg(test)]
+pub fn hand_over(app: &mut App, messages: &[u32]) -> f64 {
+    // A tray with no window has no icon.
+    let mut tray = Tray::new(HWND::default(), "Alt+Space").unwrap();
+    let began = now();
+    unsafe {
+        for &msg in messages {
+            PostThreadMessageW(GetCurrentThreadId(), msg, WPARAM(0), LPARAM(0)).unwrap();
+        }
+        PostQuitMessage(0);
+    }
+    app.pump(0, &mut tray, HANDLE::default()).unwrap();
+    now() - began
+}
+/// The message that a worker is done can come after its work was taken. The
+/// next worker runs by then, and the loop does not stand still for it.
+#[test]
+fn a_late_message_waits_for_no_worker() {
+    let _com = Apartment::enter();
+    fn slow<T: Default + Send + 'static>() -> Option<live::Worker<T>> {
+        Some(items::spawn(WM_NULL, || {
+            std::thread::sleep(Duration::from_secs(2));
+            T::default()
+        }))
+    }
+    let mut app = App::new(false).unwrap();
+    (app.settings, app.control, app.scan) = (slow(), slow(), slow());
+    (app.hw_read, app.hw_act) = (slow(), slow());
+    let took = hand_over(
+        &mut app,
+        &[
+            SETTINGS_READY,
+            CONTROL_READY,
+            CATALOG_READY,
+            HARDWARE_READY,
+            HARDWARE_DONE,
+        ],
+    );
+    assert!(took < 1., "{took}");
+    assert!(app.settings.is_some() && app.control.is_some() && app.scan.is_some());
+    assert!(app.hw_read.is_some() && app.hw_act.is_some());
+    // Nor does a switch that has turned wait for a reading from before.
+    app.control = Some(items::spawn(WM_NULL, || true));
+    while !app.control.as_ref().unwrap().is_finished() {
+        std::thread::sleep(Duration::from_millis(1))
+    }
+    let began = now();
+    app.collect();
+    assert!(now() - began < 1. && app.control.is_none());
+}
 /// One refused picture is no reason to close. The loop rests a moment and
 /// draws everything again, and only trouble that stays ends it.
 #[test]

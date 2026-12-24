@@ -1,19 +1,64 @@
 use super::*;
 use native::*;
 use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
+/// Seconds the Docks wait for the first look at the installed apps. It takes
+/// about one on a busy PC, and more while Windows itself is starting.
+const APPS_WAIT: f64 = 4.;
+/// Work on a thread of its own. What it came to is there before the message
+/// that says so: the pass the message wakes always finds it. A thread's own
+/// end comes a moment later, and was missed until something else woke the
+/// loop.
+pub struct Worker<T> {
+    result: Arc<Mutex<Option<T>>>,
+    thread: std::thread::JoinHandle<()>,
+}
+impl<T: Send + 'static> Worker<T> {
+    pub fn start(msg: u32, f: impl FnOnce() -> T + Send + 'static) -> std::io::Result<Self> {
+        let id = unsafe { GetCurrentThreadId() };
+        let result = Arc::new(Mutex::new(None));
+        let slot = result.clone();
+        let thread = std::thread::Builder::new().spawn(move || {
+            let done = f();
+            *slot.lock().unwrap() = Some(done);
+            unsafe {
+                let _ = PostThreadMessageW(id, msg, WPARAM(0), LPARAM(0));
+            }
+        })?;
+        Ok(Self { result, thread })
+    }
+    pub fn is_finished(&self) -> bool {
+        self.thread.is_finished() || self.result.lock().unwrap().is_some()
+    }
+    /// What it came to, waited for if need be. Nothing if it failed.
+    pub fn join(self) -> Option<T> {
+        if !self.is_finished() {
+            let _ = self.thread.join();
+        }
+        let done = self.result.lock().unwrap().take();
+        done
+    }
+}
+/// Keep the code of Windows' own components loaded until the process ends.
+/// What makes them is kept from its first use on, for every thread. Once the
+/// last thread left COM, Windows unloaded that code, and the next worker to
+/// ask ran into nothing: a crash.
+pub fn keep_components() {
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(|| {
+        let _ = unsafe { CoIncrementMTAUsage() };
+    })
+}
 fn worker<T: Send + 'static>(
     msg: u32,
     mode: COINIT,
     f: impl FnOnce() -> T + Send + 'static,
-) -> std::thread::JoinHandle<T> {
-    let id = unsafe { GetCurrentThreadId() };
-    std::thread::spawn(move || unsafe {
+) -> Worker<T> {
+    items::spawn(msg, move || unsafe {
         let initialized = CoInitializeEx(None, mode).is_ok();
         let result = f();
         if initialized {
             CoUninitialize()
         }
-        let _ = PostThreadMessageW(id, msg, WPARAM(0), LPARAM(0));
         result
     })
 }
@@ -35,15 +80,33 @@ impl App {
             self.rescan = true;
             return;
         }
+        // A sample is drawn as it is, and waits for nothing.
+        if self.bar.writable {
+            self.apps_by.get_or_insert_with(|| now() + APPS_WAIT);
+        }
         self.scan = Some(worker(
             CATALOG_READY,
             COINIT_APARTMENTTHREADED,
             discovery::discover,
         ))
     }
+    /// The first look at the installed apps is still on its way. The Dock
+    /// comes in once it holds them and not before, with the few programs that
+    /// happen to be open. Windows' own taskbar is hidden meanwhile, so where
+    /// that look takes long the Dock comes without them.
+    pub fn awaits_apps(&self) -> bool {
+        self.apps_by.is_some_and(|at| now() < at)
+    }
     pub fn finish_scan(&mut self) {
+        if self.awaits_apps() {
+            // Whatever came of it, the Docks need not wait any longer.
+            self.apps_by = Some(0.);
+            for s in &mut self.screens {
+                s.edges.moving = true
+            }
+        }
         if let Some(task) = self.scan.take() {
-            if let Ok(data) = task.join() {
+            if let Some(data) = task.join() {
                 self.dismiss_popup();
                 self.bar.install(data);
                 self.ui.invalidate_writing();
@@ -51,6 +114,7 @@ impl App {
                     self.ui.dirty = true;
                 }
                 self.sync_items();
+                self.note_front();
                 self.sync_icons(false)
             }
         }
@@ -118,8 +182,14 @@ impl App {
             self.trim_at = Some(now() + 3.)
         }
     }
+    /// Which window is in use, for the marks on the Dock.
+    fn note_front(&mut self) {
+        let front = unsafe { GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) };
+        self.items.brought_forward(front.0 as usize)
+    }
     pub fn refresh_windows(&mut self) {
         if self.bar.icons.is_some() {
+            self.note_front();
             self.bar.inventory.correlated_windows =
                 discovery::running(&mut self.bar.inventory.apps);
             if self.bar.writable && self.bar.prefs.show_open_apps {
@@ -130,12 +200,13 @@ impl App {
             let _ = self.refresh_preview();
         }
     }
-    /// Take what the workers have finished, whether or not the message that
-    /// says so arrived. One lost to a loop of Windows' own left its worker
-    /// counted as busy for good: no settings read again, no switch that
-    /// turns, no new app found.
+    /// Take what the workers have finished, once a pass. The message that
+    /// says so only wakes the loop. One lost to a loop of Windows' own left
+    /// its worker counted as busy for good: no settings read again, no
+    /// switch that turns, no new app found. And one that came late, after
+    /// its work was taken, waited here for the next worker to end.
     pub fn collect(&mut self) {
-        fn done<T>(task: &Option<std::thread::JoinHandle<T>>) -> bool {
+        fn done<T: Send + 'static>(task: &Option<Worker<T>>) -> bool {
             task.as_ref().is_some_and(|t| t.is_finished())
         }
         if done(&self.settings) {
@@ -175,7 +246,9 @@ impl App {
             self.bar.status = "Unavailable. Open Settings.".into();
             self.search.dirty = true;
         }
-        self.finish_settings();
+        // A reading that began before the switch turned shows it as it was,
+        // and is not waited for.
+        self.settings = None;
         self.read_settings()
     }
     pub fn read_settings(&mut self) {
@@ -189,7 +262,7 @@ impl App {
     }
     pub fn finish_settings(&mut self) {
         if let Some(task) = self.settings.take() {
-            if let Ok((s, n)) = task.join() {
+            if let Some((s, n)) = task.join() {
                 if s != self.bar.states || n != self.bar.network {
                     self.bar.states = s;
                     self.bar.network = n;
@@ -233,11 +306,11 @@ impl App {
         !self.search.motion
             && !self.menu.motion
             && !self.side.motion
+            && !self.sliding()
             && self.screens.iter().all(|s| {
                 let dock = s.dock.as_ref();
                 let notch = s.notch.as_ref();
-                !s.edges.moving
-                    && dock.is_none_or(|(win, dock)| !win.motion || dock.ambient_badge_only)
+                dock.is_none_or(|(win, dock)| !win.motion || dock.ambient_badge_only)
                     && notch.is_none_or(|(win, island)| {
                         !win.motion || island.ambient || island.ambient_ear_only
                     })
@@ -308,7 +381,7 @@ impl App {
 
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    mpsc, Arc,
+    mpsc, Arc, Mutex,
 };
 pub struct FileWorker {
     epoch: Arc<AtomicU64>,
@@ -458,6 +531,43 @@ fn only_the_current_file_request_can_finish_or_add_results() {
     assert!(!worker.searching(search.generation));
 }
 
+/// The loop wakes for the message that a worker is done, takes what is done
+/// and sleeps again. So the work is done by the time the message is there.
+#[test]
+fn a_message_finds_its_own_work_done() {
+    // A thread has no queue until it asks for a message, and one sent before
+    // that is lost. The shell's own thread has windows by then.
+    unsafe {
+        let _ = PeekMessageW(&mut MSG::default(), None, 0, 0, PM_NOREMOVE);
+    }
+    for i in 0..300 {
+        let work = items::spawn(SETTINGS_READY, move || i);
+        let mut m = MSG::default();
+        unsafe {
+            let _ = GetMessageW(&mut m, None, SETTINGS_READY, SETTINGS_READY);
+        }
+        assert!(work.is_finished(), "{i}");
+        assert_eq!(work.join(), Some(i));
+    }
+}
+/// What a worker used is used again after every thread has left COM. Here
+/// that is the end of a test, in the shell it is the moment it closes.
+#[test]
+fn a_component_outlives_the_last_apartment() {
+    let turns = || {
+        worker(WM_NULL, COINIT_MULTITHREADED, || {
+            windows::Devices::Radios::Radio::GetRadiosAsync().is_ok()
+        })
+        .join()
+        .unwrap()
+    };
+    let first = {
+        let _com = events::Apartment::enter();
+        let _app = App::new(false).unwrap();
+        turns()
+    };
+    assert_eq!(turns(), first);
+}
 /// A Windows menu, a drag or a question runs a loop of its own, and drops
 /// what the workers say meanwhile. What they did is taken all the same, and
 /// a display change asked for in that time is laid out.
@@ -509,4 +619,94 @@ fn what_a_loop_of_windows_own_dropped_is_not_lost() {
     assert_eq!(app.layouts, layouts + 1);
     // The next change is heard as well.
     assert!(!native::reflow_owed());
+}
+/// A Dock with nothing in it but a program that happens to be open is a thin
+/// stub. It is not seen until the first look at the installed apps is done,
+/// and then slides in with them.
+#[test]
+fn the_dock_comes_in_with_its_apps() {
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
+    struct Com;
+    impl Drop for Com {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() }
+        }
+    }
+    let _com = Com;
+    let mut app = App::new(false).unwrap();
+    app.bar.prefs.dock_visibility = platform_win::preferences::DockVisibility::Always;
+    let one = |id: &str| discovery::Application {
+        id: id.into(),
+        name: id.into(),
+        source: "Start Menu",
+        ..Default::default()
+    };
+    app.bar.inventory.apps = vec![one("open")];
+    for s in &mut app.screens {
+        s.dock = None
+    }
+    let found = vec![one("open"), one("pinned")];
+    app.scan = Some(worker(CATALOG_READY, COINIT_MULTITHREADED, || {
+        discovery::Inventory {
+            apps: found,
+            ..Default::default()
+        }
+    }));
+    app.apps_by = Some(now() + 60.);
+    app.layout().unwrap();
+    let s = app.dock_at;
+    // A sample keeps still at the edges of the screen, and saves nothing.
+    let tick = |app: &mut App| {
+        app.bar.writable = true;
+        app.edge_tick(1. / 60.).unwrap();
+        app.bar.writable = false
+    };
+    tick(&mut app);
+    let dock = |app: &App| (app.screens[s].dock_visible(), app.screens[s].edges.moving);
+    assert_eq!(dock(&app), (false, false));
+    app.finish_scan();
+    assert!(app.scan.is_none() && app.bar.inventory.apps.len() == 2);
+    tick(&mut app);
+    assert_eq!(dock(&app), (true, true));
+    let first = app.screens[s].edges.bottom.x;
+    assert!(first > 0. && first < 1.);
+    // One made later, on a display that was just plugged in, is there at once.
+    let again = |app: &mut App| {
+        app.screens[s].dock = None;
+        app.screens[s].edges = Default::default();
+        app.layout().unwrap();
+        app.screens[s].edges.bottom.x
+    };
+    assert_eq!(again(&mut app), 1.);
+    // Whoever goes to the Dock with the keyboard sees where they are.
+    app.apps_by = Some(now() + 60.);
+    assert_eq!(again(&mut app), 0.);
+    tick(&mut app);
+    assert_eq!(dock(&app), (false, false));
+    app.screens[s].edges.keyed = true;
+    tick(&mut app);
+    assert_eq!(dock(&app), (true, true));
+    // A look that never ends keeps the Dock away for so long and no longer,
+    // and the loop wakes for it.
+    let t = now();
+    app.apps_by = Some(t + 0.5);
+    assert_eq!(again(&mut app), 0.);
+    assert!(app.patience(t, 60., None) <= 0.5);
+    app.apps_by = Some(t);
+    tick(&mut app);
+    assert_eq!(dock(&app), (true, true))
+}
+/// The proofs draw a sample that nothing brings in or out, and measure it once
+/// it has come to rest.
+#[test]
+fn a_sample_does_not_wait_for_its_apps() {
+    let _com = events::Apartment::enter();
+    let mut app = App::new(false).unwrap();
+    for s in &mut app.screens {
+        s.edges.moving = false
+    }
+    app.scan();
+    assert!(!app.awaits_apps());
+    app.finish_scan();
+    assert!(app.screens.iter().all(|s| !s.edges.moving))
 }

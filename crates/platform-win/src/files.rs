@@ -3212,10 +3212,13 @@ mod focused_tests {
         };
         // Warm once so thread runtime / CRT handles stabilize.
         let _ = collect_sorted(&mut Index::default(), &p, "file", CACHE_BYTES);
-        // Other tests open handles of their own meanwhile, so a leak is one
-        // that shows on every attempt.
-        let mut growth = vec![];
-        for _ in 0..4 {
+        // Other tests open handles of their own meanwhile, some for seconds.
+        // A leak is one that shows on every attempt.
+        let mut growth: Vec<u32> = vec![];
+        while growth.len() < 60 && !growth.iter().any(|g| *g <= 4) {
+            if !growth.is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
             let before = handle_count();
             for _ in 0..8 {
                 let mut idx = Index::default();

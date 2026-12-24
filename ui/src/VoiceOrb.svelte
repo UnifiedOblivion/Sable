@@ -8,6 +8,7 @@
 </script>
 
 <script lang="ts">
+  import { untrack } from 'svelte'
   import { restOf } from './rest'
   let { tempo = 1, size = 24, state: mode = 'idle', animate = false, light = false, level = .6 }: {
     size?: number
@@ -24,15 +25,26 @@
   const width = $derived(Math.max(2.4, Math.min(8, 144 / size)))
   const search = $derived(mode === 'searching')
   let t = $state(0), turn = $state(0)
+  type Mood = typeof mode
+  // From one mood to the next, as the native face goes: it gives way softly, with a blink halfway.
+  // While a mood holds the eyes stay open.
+  let from = $state<Mood>(untrack(() => mode)), to = $state<Mood>(untrack(() => mode)), gone = $state(1)
+  $effect(() => {
+    if (mode === untrack(() => to)) return
+    from = untrack(() => to)
+    to = mode
+    gone = untrack(() => animate && !rest.on) ? 0 : 1
+  })
   // The native turn takes 520 ms. Reverse from the current angle if the
   // user changes the stage again. Headers and hidden previews have no clock.
   $effect(() => {
     const target = search ? 1 : 0
     // At rest it keeps the pose it was in.
-    if (animate && rest.on) return
+    if (animate && rest.on) { gone = 1; return }
     if (!animate) {
       t = small ? 0 : .7
       turn = target
+      gone = 1
       return
     }
     let last = performance.now(), raf = 0
@@ -40,16 +52,18 @@
       const dt = Math.min((now - last) / 1000, .05)
       last = now
       t += dt * tempo
+      if (gone < 1) gone = Math.min(1, gone + dt / .28)
       turn = Math.min(1, Math.max(0, turn + (target ? dt : -dt) / .52))
       raf = requestAnimationFrame(tick)
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
   })
-  const listen = $derived(mode === 'listening' ? 1 : 0)
-  const think = $derived(mode === 'thinking' ? 1 : 0)
+  const weigh = (mood: Mood) => smooth(0, 1, (to === mood ? gone : 0) + (from === mood ? 1 - gone : 0))
+  const listen = $derived(weigh('listening'))
+  const think = $derived(weigh('thinking'))
   const energy = $derived(animate ? level * (.72 + .23 * Math.sin(t * 6) + .1 * Math.sin(t * 13)) : .6)
-  const voice = $derived(mode === 'speaking' ? energy : 0)
+  const voice = $derived(energy * weigh('speaking'))
   const pulse = $derived(Math.sin(Math.PI * turn))
   const breath = $derived(Math.sin(t * tau / 3.2))
   const lift = $derived(-.43 * breath - (.29 + .48 * energy) * listen - .64 * voice)
@@ -62,8 +76,7 @@
   const head = $derived(`rotate(${(7 + 5 * energy + 2 * breath) * listen + 5 * think * Math.sin(t * tau / 2.4) - 4 * pulse} 74 112) translate(0 ${4.5 * voice + 6 * pulse})`)
   const ear = $derived(`translate(${112 + 3 * listen} ${44 - 10 * listen}) scale(-1 1) rotate(${-9 - listen * (20 + 7 * breath + 6 * energy) - 6 * think})`)
   const tail = $derived(`rotate(${4.2 * breath * (1 - .5 * think) + 10 * voice + 7 * listen * energy - 8 * pulse} 117 155)`)
-  const blink = $derived(Math.max(0, t - .09) % (4.7 - 1.4 * think) / (1 + 1.55 * think))
-  const eyes = $derived((1 - .92 * smooth(0, .056, blink) * (1 - smooth(.086, .185, blink))) * (1 + .1 * listen - .21 * think))
+  const eyes = $derived((1 - .76 * smooth(.45, .94, 4 * gone * (1 - gone))) * (1 + .1 * listen - .21 * think))
   const spark = $derived(t * tau / 2.8)
   const orbit = $derived(`rotate(-20 16 16) translate(${14.4 * Math.cos(spark)} ${4.4 * Math.sin(spark)})`)
 </script>

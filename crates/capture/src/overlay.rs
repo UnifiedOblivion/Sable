@@ -1,24 +1,31 @@
-//! The capture overlay: the frozen desktop under a veil, a highlight that
+//! The capture overlay: the frozen desktop under an even dim, a line that
 //! glides to the window under the pointer, and a precise region drawn by
 //! dragging. One topmost window covers every monitor in physical pixels;
 //! Direct2D draws it on the GPU and presents on vsync, and nothing redraws
-//! unless the pointer moves, the highlight is gliding or the action bar is
-//! rising into place. It has no timer.
+//! unless the pointer moves or something is still on its way to its place.
+//! It has no timer.
 //!
 //! Click a window to take it, or drag to draw a region; edges snap to window
 //! and monitor edges (Alt draws freely, Shift makes a square). A selection
-//! then offers Copy, Shelf, OCR, Pin and Cancel, by click or by key. Opened
-//! for text, a selection is read at once. Esc or a right click cancels.
+//! can be taken hold of by its edges and carried by its middle, and offers
+//! Copy, Shelf, OCR, Pin and Cancel, by click or by key. Opened for text, a
+//! selection is read at once. Esc or a right click cancels.
 //!
 //! `Scene` is the whole behaviour with no window in it, so it is tested
 //! without one and drawn onto a CPU target for a still.
 
+mod paint;
+
 use super::frame::{bounds, monitor_at, short_title, Frame, Monitor, Rect, Win};
-use super::gfx::{self, hex, pt, rectf, rrect, Gfx};
+use super::gfx::{worn, Dress, Gfx};
 use super::wgc::{Gpu, Grab};
-use super::{emit, Event, Image, Via};
-use platform_win::preferences::{AnimationSpeed, CornerStyle};
+use super::{emit, flight, Event, Image, Via};
+use paint::paint;
+pub(crate) use paint::CRIMSON;
+use platform_win::preferences::AnimationSpeed;
+use render::{Glyph, Renderer};
 use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 use windows::core::{w, Interface, BOOL};
 use windows::Win32::Foundation::*;
@@ -37,6 +44,17 @@ const DRAG_PX: i32 = 6;
 const GLIDE: Duration = Duration::from_millis(90);
 /// How long the action bar takes to rise and clear once a region is chosen.
 const RISE: Duration = Duration::from_millis(190);
+/// How long the desktop takes to dim as the tools come up over it.
+const DIM: Duration = Duration::from_millis(130);
+/// How long the plate takes from one tool to the next, and to give way to a
+/// press.
+const SLIDE: Duration = Duration::from_millis(170);
+const PRESS: Duration = Duration::from_millis(60);
+/// How far a tool stands inside the bar, at 100% scaling.
+const PAD: f32 = 6.0;
+/// How far either side of an edge it can be taken hold of, at 100% scaling:
+/// a band 24 wide, with the line down its middle.
+const HOLD: f32 = 12.0;
 
 /// What a selection is for.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -104,21 +122,44 @@ impl Act {
             Act::Cancel => "Esc",
         }
     }
-    /// Button width at 100% scaling: the label, then its key in a cap.
-    /// Fixed, so a hit never depends on text measurement.
-    fn width(self) -> f32 {
+    fn glyph(self) -> Glyph {
         match self {
-            Act::AskImage { .. } => 156.,
-            Act::Dictate => 92.,
-            Act::Redraw => 94.,
-            Act::Copy => 76.0,
-            Act::Shelf => 76.0,
-            Act::Annotate => 100.0,
-            Act::Record => 88.0,
-            Act::Ocr => 72.0,
-            Act::Pin => 64.0,
-            Act::Cancel => 96.0,
+            Act::AskImage { .. } => Glyph::Sparkles,
+            Act::Dictate => Glyph::Mic,
+            Act::Redraw => Glyph::Lasso,
+            Act::Copy => Glyph::Copy,
+            Act::Shelf => Glyph::Shelf,
+            Act::Annotate => Glyph::Pencil,
+            Act::Record => Glyph::Record,
+            Act::Ocr => Glyph::TextScan,
+            Act::Pin => Glyph::Pin,
+            Act::Cancel => Glyph::Close,
         }
+    }
+    /// The width of its key's cap at 100% scaling.
+    fn cap(self) -> f32 {
+        if self == Act::Cancel {
+            28.0
+        } else {
+            18.0
+        }
+    }
+    /// Button width at 100% scaling: the mark, the label, then its key in a
+    /// cap. Fixed, so a hit never depends on text measurement.
+    fn width(self) -> f32 {
+        let label = match self {
+            Act::AskImage { .. } => 98.0,
+            Act::Dictate => 44.0,
+            Act::Redraw => 47.0,
+            Act::Copy => 31.0,
+            Act::Shelf => 31.0,
+            Act::Annotate => 54.0,
+            Act::Record => 43.0,
+            Act::Ocr => 28.0,
+            Act::Pin => 21.0,
+            Act::Cancel => 42.0,
+        };
+        46.0 + label + self.cap()
     }
     /// The bar reads as three groups: Copy, what keeps or works on the
     /// capture, and Cancel. These two open a group.
@@ -164,11 +205,61 @@ pub enum Step {
     Cancel,
 }
 
-/// The action bar: where it is and where each button is, in screen pixels.
+/// The action bar: where it is, the region it is for and where each button
+/// is, in screen pixels.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Bar {
     pub rect: Rect,
+    pub region: Rect,
     pub buttons: [(Act, Rect); 7],
+}
+
+/// What a chosen region is taken hold of by: which side of it across and
+/// down, or its middle, which carries the whole of it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Grip(i8, i8);
+impl Grip {
+    const BODY: Grip = Grip(0, 0);
+    const EDGES: [Grip; 8] = [
+        Grip(-1, -1),
+        Grip(0, -1),
+        Grip(1, -1),
+        Grip(1, 0),
+        Grip(1, 1),
+        Grip(0, 1),
+        Grip(-1, 1),
+        Grip(-1, 0),
+    ];
+}
+/// A region in the hand: by what, how it was, and where it was taken.
+#[derive(Clone, Copy, Debug)]
+struct Hold {
+    grip: Grip,
+    from: Rect,
+    at: (i32, i32),
+    moved: bool,
+}
+/// The plate under the lit tool: its left edge from the bar's and its width,
+/// in screen pixels, on the way from one tool to another.
+#[derive(Clone, Copy, Debug, Default)]
+struct Plate {
+    from: (f32, f32),
+    to: (f32, f32),
+    t0: Option<Instant>,
+}
+/// How much of `length` has passed since `t0`. All of it when settled.
+fn passed(
+    now: Option<Instant>,
+    t0: Option<Instant>,
+    length: Duration,
+    speed: AnimationSpeed,
+) -> f32 {
+    match (now, t0) {
+        (Some(now), Some(t0)) => (now.saturating_duration_since(t0).as_secs_f32()
+            / length.div_f32(speed.factor()).as_secs_f32())
+        .min(1.0),
+        _ => 1.0,
+    }
 }
 
 pub struct Scene {
@@ -179,12 +270,11 @@ pub struct Scene {
     pub intent: Intent,
     /// Reduced motion: the highlight and the bar take their places at once.
     pub reduce: bool,
-    pub corners: CornerStyle,
+    /// The style it is all drawn in.
+    pub look: Dress,
     speed: AnimationSpeed,
-    /// The user's accent, or white where the look keeps to neutrals.
-    pub highlight: u32,
-    contrast: bool,
-    pub dither: bool,
+    /// When it came up over the desktop.
+    born: Option<Instant>,
     /// When the action bar began to rise.
     bar_t0: Option<Instant>,
     mode: Mode,
@@ -198,8 +288,18 @@ pub struct Scene {
     hot: Option<Act>,
     /// `hot` was reached with the keyboard, so Enter does that.
     keyed: bool,
+    /// When `hot` came to its tool, for the mark that plays there.
+    hot_t0: Option<Instant>,
+    plate: Plate,
     armed: Option<Act>,
+    armed_t0: Option<Instant>,
+    /// The part of the region under the pointer, and the one being held.
+    over: Option<Grip>,
+    hold: Option<Hold>,
     dragged: bool,
+    /// The region was drawn, not taken whole from a window. Only a drawn one
+    /// is carried: a drag inside a window that was clicked draws anew.
+    drawn: bool,
     square: bool,
     trace: super::circle::Trace,
 }
@@ -211,11 +311,9 @@ impl Scene {
             wins,
             intent,
             reduce: false,
-            corners: CornerStyle::Rounded,
+            look: worn(),
             speed: AnimationSpeed::default(),
-            highlight: gfx::VIOLET,
-            contrast: false,
-            dither: false,
+            born: None,
             bar_t0: None,
             mode: Mode::Hover,
             cx: x,
@@ -227,8 +325,14 @@ impl Scene {
             snapped: (false, false),
             hot: None,
             keyed: false,
+            hot_t0: None,
+            plate: Plate::default(),
             armed: None,
+            armed_t0: None,
+            over: None,
+            hold: None,
             dragged: false,
+            drawn: false,
             square: false,
             trace: Default::default(),
         };
@@ -302,14 +406,9 @@ impl Scene {
     }
     /// The highlight now. `None` is the settled place.
     pub fn highlight(&self, now: Option<Instant>) -> Rect {
-        let t = match (now, self.hl_t0) {
-            (Some(now), Some(t0)) => (now.saturating_duration_since(t0).as_secs_f64()
-                / GLIDE.div_f32(self.speed.factor()).as_secs_f64())
-            .min(1.0),
-            _ => 1.0,
-        };
+        let t = passed(now, self.hl_t0, GLIDE, self.speed);
         let e = 1.0 - (1.0 - t).powi(3);
-        let lerp = |a: i32, b: i32| (a as f64 + (b - a) as f64 * e).round() as i32;
+        let lerp = |a: i32, b: i32| a + ((b - a) as f32 * e).round() as i32;
         Rect {
             l: lerp(self.hl_from.l, self.hl_to.l),
             t: lerp(self.hl_from.t, self.hl_to.t),
@@ -327,20 +426,218 @@ impl Scene {
     /// place. `None` is the settled bar. Only its drawing eases; where a
     /// click lands is settled from the first frame.
     pub fn bar_in(&self, now: Option<Instant>) -> f32 {
-        match (now, self.bar_t0, self.mode) {
-            (Some(now), Some(t0), Mode::Chosen(_)) => {
-                let t = now.saturating_duration_since(t0).as_secs_f32()
-                    / RISE.div_f32(self.speed.factor()).as_secs_f32();
-                1.0 - (1.0 - t.min(1.0)).powi(3)
-            }
+        match self.mode {
+            Mode::Chosen(_) => 1.0 - (1.0 - passed(now, self.bar_t0, RISE, self.speed)).powi(3),
             _ => 1.0,
         }
     }
     pub fn rising(&self, now: Instant) -> bool {
         matches!(self.mode, Mode::Chosen(_))
-            && self.bar_t0.is_some_and(|t| {
-                now.saturating_duration_since(t) < RISE.div_f32(self.speed.factor())
+            && passed(Some(now), self.bar_t0, RISE, self.speed) < 1.0
+    }
+    /// How far the desktop has dimmed since the tools came up over it. The
+    /// first frame is the desktop as it was.
+    fn dimmed(&self, now: Option<Instant>) -> f32 {
+        let t = passed(now, self.born, DIM, self.speed);
+        1.0 - (1.0 - t).powi(2)
+    }
+    /// The plate's left edge from the bar's and its width, and how fast it is
+    /// going, in screen pixels.
+    fn plate(&self, now: Option<Instant>) -> ((f32, f32), f32) {
+        let Plate { from, to, t0 } = self.plate;
+        let u = 1.0 - passed(now, t0, SLIDE, self.speed);
+        let at = |a: f32, b: f32| b + (a - b) * u * u * u;
+        let whole = SLIDE.div_f32(self.speed.factor()).as_secs_f32();
+        let speed = (to.0 - from.0) * 3.0 * u * u / whole;
+        ((at(from.0, to.0), at(from.1, to.1)), speed)
+    }
+    /// How far the plate has given way to a press.
+    fn pressed(&self, now: Option<Instant>) -> f32 {
+        match self.armed {
+            Some(_) => passed(now, self.armed_t0, PRESS, self.speed),
+            None => 0.0,
+        }
+    }
+    /// Seconds since the lit tool was lit, at the speed the user chose.
+    fn since(&self, now: Option<Instant>) -> f32 {
+        match (now, self.hot_t0) {
+            (Some(now), Some(t0)) => {
+                now.saturating_duration_since(t0).as_secs_f32() * self.speed.factor()
+            }
+            _ => f32::MAX,
+        }
+    }
+    /// Whether anything is still on its way, so another frame is needed.
+    pub fn moving(&self, now: Instant) -> bool {
+        let still = |t0, length| passed(Some(now), t0, length, self.speed) >= 1.0;
+        let plays = |act: Act| {
+            let mark = render::Moving::gesture_of(act.glyph());
+            mark.is_some_and(|m| {
+                let t = self.look.how.hover(m, self.since(Some(now)));
+                t > 0.0 && t < 1.0 || self.hot_t0 == Some(now)
             })
+        };
+        self.gliding(now)
+            || self.rising(now)
+            || !still(self.born, DIM)
+            || self.bar().is_some()
+                && (!still(self.plate.t0, SLIDE)
+                    || self.armed.is_some() && !still(self.armed_t0, PRESS)
+                    || self.hot.is_some_and(plays))
+    }
+    /// The tool the plate stands under: the one that is lit, or at rest the
+    /// one Enter does.
+    fn lit(&self) -> Act {
+        self.hot.unwrap_or(if self.circle() {
+            self.ask_image()
+        } else {
+            Act::Copy
+        })
+    }
+    /// Light a tool, or none, for the pointer or for the keyboard.
+    fn light(&mut self, act: Option<Act>, keyed: bool) {
+        if act != self.hot {
+            self.hot_t0 = act.and((!self.reduce).then(Instant::now))
+        }
+        (self.hot, self.keyed) = (act, keyed);
+        self.send_plate(false)
+    }
+    fn send_plate(&mut self, instant: bool) {
+        let Some(bar) = self.bar() else { return };
+        let lit = self.lit();
+        let Some((_, r)) = bar.buttons.iter().find(|b| b.0 == lit) else {
+            return;
+        };
+        let to = ((r.l - bar.rect.l) as f32, r.w() as f32);
+        if instant || self.reduce {
+            self.plate = Plate {
+                from: to,
+                to,
+                t0: None,
+            }
+        } else if to != self.plate.to {
+            let now = Instant::now();
+            self.plate = Plate {
+                from: self.plate(Some(now)).0,
+                to,
+                t0: Some(now),
+            }
+        }
+    }
+    /// What of the region is under a point: a band along every edge, then the
+    /// middle of one that was drawn. The drawing marks the same places.
+    fn grip_at(&self, x: i32, y: i32) -> Option<Grip> {
+        let Mode::Chosen(r) = self.mode else {
+            return None;
+        };
+        if self.circle() {
+            return None;
+        }
+        let scale = self.mon_of(&r).map_or(1.0, |m| m.scale);
+        let out = (HOLD * scale).round() as i32;
+        // A small region keeps some middle to be carried by.
+        let side = |v: i32, from: i32, to: i32| {
+            let within = out.min((to - from) / 4);
+            if v < from - out || v >= to + out {
+                None
+            } else if v < from + within {
+                Some(-1)
+            } else if v >= to - within {
+                Some(1)
+            } else {
+                Some(0)
+            }
+        };
+        let grip = Grip(side(x, r.l, r.r)?, side(y, r.t, r.b)?);
+        (grip != Grip::BODY || self.drawn).then_some(grip)
+    }
+    /// The pointer's shape, which says what a press would take hold of.
+    fn cursor(&self) -> windows::core::PCWSTR {
+        if self.hot.is_some() && !self.keyed {
+            return IDC_ARROW;
+        }
+        match self.hold.map(|h| h.grip).or(self.over) {
+            None => IDC_CROSS,
+            Some(Grip::BODY) => IDC_SIZEALL,
+            Some(Grip(0, _)) => IDC_SIZENS,
+            Some(Grip(_, 0)) => IDC_SIZEWE,
+            Some(Grip(x, y)) if x == y => IDC_SIZENWSE,
+            Some(_) => IDC_SIZENESW,
+        }
+    }
+    /// The held part follows the pointer. An edge catches on others as it
+    /// did while it was drawn, and a carried region stays on the desktop.
+    fn carry(&mut self, x: i32, y: i32, mods: Mods) -> Step {
+        let Some(mut h) = self.hold else {
+            return Step::Nothing;
+        };
+        let (dx, dy) = (x - h.at.0, y - h.at.1);
+        // A click inside is not a move, however unsteady the hand.
+        let slack = if h.grip == Grip::BODY { DRAG_PX / 2 } else { 0 };
+        if !h.moved && dx.abs() <= slack && dy.abs() <= slack {
+            return Step::Nothing;
+        }
+        h.moved = true;
+        self.hold = Some(h);
+        self.drawn = true;
+        let r = h.from;
+        self.mode = Mode::Chosen(if h.grip == Grip::BODY {
+            r.shifted(dx, dy, &self.area)
+        } else {
+            let Grip(gx, gy) = h.grip;
+            let edge = |g: i8, lo: i32, hi: i32, d: i32, free: i32| match g {
+                -1 => lo + d,
+                1 => hi + d,
+                _ => free,
+            };
+            let at = (edge(gx, r.l, r.r, dx, x), edge(gy, r.t, r.b, dy, y));
+            let (sx, sy) = self.snap(at.0, at.1, mods.alt);
+            let (held_x, held_y) = (gx != 0, gy != 0);
+            self.snapped = (self.snapped.0 && held_x, self.snapped.1 && held_y);
+            self.cx = if held_x { sx } else { x };
+            self.cy = if held_y { sy } else { y };
+            // It can be pulled right through to the other side.
+            let span = |g: i8, lo: i32, hi: i32, to: i32| match g {
+                -1 => (to, hi),
+                1 => (lo, to),
+                _ => (lo, hi),
+            };
+            let (x0, x1) = span(gx, r.l, r.r, sx);
+            let (y0, y1) = span(gy, r.t, r.b, sy);
+            let mut new = Rect::from_points(x0, y0, x1, y1);
+            new.r = new.r.max(new.l + 1);
+            new.b = new.b.max(new.t + 1);
+            new.intersect(&self.area).unwrap_or(r)
+        });
+        Step::Redraw
+    }
+    /// The arrows on a chosen region: with Alt they carry it, with Shift
+    /// they size it by its lower right corner, a pixel at a time.
+    fn nudge(&mut self, key: VIRTUAL_KEY, mods: Mods) -> Option<Step> {
+        let Mode::Chosen(r) = self.mode else {
+            return None;
+        };
+        if self.circle() || mods.alt == mods.shift {
+            return None;
+        }
+        let (dx, dy) = match key {
+            VK_LEFT => (-1, 0),
+            VK_RIGHT => (1, 0),
+            VK_UP => (0, -1),
+            VK_DOWN => (0, 1),
+            _ => return None,
+        };
+        self.mode = Mode::Chosen(if mods.alt {
+            r.shifted(dx, dy, &self.area)
+        } else {
+            Rect {
+                r: (r.r + dx).clamp(r.l + 1, self.area.r),
+                b: (r.b + dy).clamp(r.t + 1, self.area.b),
+                ..r
+            }
+        });
+        self.drawn = true;
+        Some(Step::Redraw)
     }
     /// The region being drawn or already chosen.
     pub fn selection(&self) -> Option<Rect> {
@@ -420,14 +717,21 @@ impl Scene {
             Mode::Drag { .. } => (self.cx, self.cy) = self.snap(x, y, mods.alt || self.circle()),
             Mode::Chosen(_) => {
                 (self.cx, self.cy) = (x, y);
-                let over = self.act_at(x, y);
-                let keyed = self.keyed;
-                // A pointer that is off the bar leaves the keyboard's place.
-                if over.is_some() || !keyed {
-                    (self.hot, self.keyed) = (over, false)
+                if self.hold.is_some() {
+                    return self.carry(x, y, mods);
                 }
-                // Nothing follows the pointer once a region is chosen.
-                return if (self.hot, self.keyed) == (before.2, keyed) {
+                let was = (self.hot, self.keyed, self.over);
+                let act = self.act_at(x, y);
+                // A pointer that is off the bar leaves the keyboard's place.
+                if act.is_some() || !self.keyed {
+                    self.light(act, false)
+                }
+                self.over = match act {
+                    Some(_) => None,
+                    None => self.grip_at(x, y),
+                };
+                // Nothing follows a free pointer once a region is chosen.
+                return if was == (self.hot, self.keyed, self.over) {
                     Step::Nothing
                 } else {
                     Step::Redraw
@@ -442,15 +746,28 @@ impl Scene {
     }
     pub fn down(&mut self, x: i32, y: i32) -> Step {
         (self.cx, self.cy) = (x, y);
-        if let Mode::Chosen(_) = self.mode {
+        if let Mode::Chosen(from) = self.mode {
             if let Some(a) = self.act_at(x, y) {
+                self.light(Some(a), false);
                 self.armed = Some(a);
+                self.armed_t0 = (!self.reduce).then(Instant::now);
                 return Step::Redraw;
             }
-            // A press off the bar starts over.
-            self.hot = None;
+            self.light(None, false);
+            self.over = self.grip_at(x, y);
+            if let Some(grip) = self.over {
+                self.hold = Some(Hold {
+                    grip,
+                    from,
+                    at: (x, y),
+                    moved: false,
+                });
+                return Step::Redraw;
+            }
+            // A press anywhere else starts over.
             self.retarget(true);
         }
+        self.drawn = false;
         self.trace = Default::default();
         self.mode = Mode::Pressed { x, y };
         Step::Redraw
@@ -463,8 +780,19 @@ impl Scene {
                 }
                 self.act(a)
             } else {
+                self.light(self.act_at(x, y), false);
                 Step::Redraw
             };
+        }
+        if let Some(h) = self.hold.take() {
+            if h.moved {
+                // The tools stood aside, and come back where it is now.
+                self.bar_t0 = (!self.reduce).then(Instant::now);
+                self.snapped = (false, false);
+                self.over = self.grip_at(x, y);
+                self.send_plate(true)
+            }
+            return Step::Redraw;
         }
         match self.mode {
             Mode::Pressed { .. } => match self.target {
@@ -475,7 +803,10 @@ impl Scene {
                 }
             },
             Mode::Drag { .. } => match self.selection() {
-                Some(r) if r.w() >= 2 && r.h() >= 2 => self.choose(r),
+                Some(r) if r.w() >= 2 && r.h() >= 2 => {
+                    self.drawn = true;
+                    self.choose(r)
+                }
                 _ => {
                     self.mode = Mode::Hover;
                     self.retarget(true);
@@ -492,8 +823,9 @@ impl Scene {
         }
         self.mode = Mode::Hover;
         self.trace = Default::default();
-        self.dragged = false;
-        (self.armed, self.hot) = (None, None);
+        (self.dragged, self.drawn, self.snapped) = (false, false, (false, false));
+        (self.armed, self.hold, self.over) = (None, None, None);
+        self.light(None, false);
         self.retarget(true);
         Step::Redraw
     }
@@ -512,8 +844,7 @@ impl Scene {
             Mode::Chosen(_) if matches!(key, VK_TAB | VK_LEFT | VK_RIGHT) => {
                 let acts = self.bar()?.buttons.map(|b| b.0);
                 let at = acts.iter().position(|a| Some(*a) == self.hot);
-                self.hot = Some(acts[next(at, acts.len())]);
-                self.keyed = true;
+                self.light(Some(acts[next(at, acts.len())]), true);
                 Some(Step::Redraw)
             }
             Mode::Chosen(_) if self.keyed && matches!(key, VK_RETURN | VK_SPACE) => {
@@ -546,7 +877,12 @@ impl Scene {
         if vk == VK_ESCAPE.0 {
             return Step::Cancel;
         }
-        if let Some(step) = self.walk(VIRTUAL_KEY(vk), mods) {
+        // What is in the hand is let go of before anything is done with it.
+        if self.hold.is_some() {
+            return Step::Nothing;
+        }
+        let key = VIRTUAL_KEY(vk);
+        if let Some(step) = self.nudge(key, mods).or_else(|| self.walk(key, mods)) {
             return step;
         }
         let letter = |c: char| vk == c as u16;
@@ -601,7 +937,8 @@ impl Scene {
         self.mode = Mode::Chosen(r);
         self.bar_t0 = (!self.reduce).then(Instant::now);
         self.snapped = (false, false);
-        (self.hot, self.keyed) = (self.act_at(self.cx, self.cy), false);
+        self.light(self.act_at(self.cx, self.cy), false);
+        self.send_plate(true);
         Step::Redraw
     }
     fn act(&self, a: Act) -> Step {
@@ -612,25 +949,8 @@ impl Scene {
         }
     }
 
-    /// Keep the reference actions on one line on narrow, scaled displays.
-    fn bar_scale(&self, m: &Monitor) -> f32 {
+    fn acts(&self) -> [Act; 7] {
         if self.circle() {
-            m.scale.min(m.rect.w() as f32 / 720.)
-        } else {
-            m.scale
-        }
-    }
-    /// Place the actions below the selection, above if there is no room,
-    /// or inside the selection if it spans most of the display.
-    pub fn bar(&self) -> Option<Bar> {
-        let Mode::Chosen(sel) = self.mode else {
-            return None;
-        };
-        let mon = self.mon_of(&sel)?;
-        let s = self.bar_scale(mon);
-        let px = |v: f32| (v * s).round() as i32;
-        let (pad, gap, h, edge, off) = (px(5.0), px(2.0), px(40.0), px(8.0), px(10.0));
-        let actions = if self.circle() {
             [
                 self.ask_image(),
                 Act::Dictate,
@@ -642,7 +962,28 @@ impl Scene {
             ]
         } else {
             Act::ALL
+        }
+    }
+    /// Keep the tools on one line on narrow, scaled displays.
+    fn bar_scale(&self, m: &Monitor) -> f32 {
+        let whole: f32 = self.acts().map(|a| a.width() + 10.0).iter().sum();
+        m.scale.min(m.rect.w() as f32 / (whole + 24.0))
+    }
+    /// Place the actions below the selection, above if there is no room,
+    /// or inside the selection if it spans most of the display. They stand
+    /// aside while the region is in the hand.
+    pub fn bar(&self) -> Option<Bar> {
+        let Mode::Chosen(sel) = self.mode else {
+            return None;
         };
+        if self.hold.is_some_and(|h| h.moved) {
+            return None;
+        }
+        let mon = self.mon_of(&sel)?;
+        let s = self.bar_scale(mon);
+        let px = |v: f32| (v * s).round() as i32;
+        let (pad, gap, h, edge, off) = (px(PAD), px(2.0), px(44.0), px(8.0), px(14.0));
+        let actions = self.acts();
         let widths = actions.map(|a| px(a.width()));
         // Room for the hairline that parts one group from the next.
         let part = |a: Act| if a.opens_group() { px(8.0) } else { 0 };
@@ -679,6 +1020,7 @@ impl Scene {
                 r: x + w,
                 b: y + h,
             },
+            region: sel,
             buttons,
         })
     }
@@ -719,10 +1061,16 @@ impl Scene {
     /// placed: beside the pointer and outside the region, else on another
     /// side of it, whole on the monitor and off the size pill.
     fn loupe(&self, w: i32, h: i32, pill: Option<Rect>) -> Option<(i32, i32)> {
-        let from = match self.mode {
+        let from = match (self.mode, self.hold) {
             _ if self.circle() => return None,
-            Mode::Chosen(_) => return None,
-            Mode::Drag { ax, ay } => (ax, ay),
+            // An edge in the hand is set as exactly as it was drawn.
+            (Mode::Chosen(_), Some(h)) if h.moved && h.grip != Grip::BODY => {
+                let far = |g: i8, lo: i32, hi: i32| if g < 0 { hi } else { lo };
+                let Grip(gx, gy) = h.grip;
+                (far(gx, h.from.l, h.from.r), far(gy, h.from.t, h.from.b))
+            }
+            (Mode::Chosen(_), _) => return None,
+            (Mode::Drag { ax, ay }, _) => (ax, ay),
             _ => (self.cx, self.cy),
         };
         let mon = self.mon()?;
@@ -767,1043 +1115,6 @@ impl Scene {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Drawing
-
-/// Screen pixels across the loupe: odd, so one of them is the pointer's.
-const LOUPE: i32 = 17;
-
-struct Painter<'a> {
-    corners: CornerStyle,
-    /// The user's accent, which marks what is live.
-    hue: u32,
-    dither: bool,
-    g: &'a Gfx,
-    rt: &'a ID2D1RenderTarget,
-    b: &'a ID2D1SolidColorBrush,
-    ox: f32,
-    oy: f32,
-}
-impl Painter<'_> {
-    unsafe fn text(&self, t: &str, x: f32, y: f32, size: f32, weight: i32, rgb: u32) {
-        if let Some((l, _, _)) = self.g.layout(t, size, weight) {
-            self.b.SetColor(&hex(rgb, 1.0));
-            self.rt
-                .DrawTextLayout(pt(x, y), &l, self.b, D2D1_DRAW_TEXT_OPTIONS_NONE);
-        }
-    }
-    fn measure(&self, t: &str, size: f32, weight: i32) -> (f32, f32) {
-        self.g
-            .layout(t, size, weight)
-            .map_or((0.0, 0.0), |(_, w, h)| (w, h))
-    }
-    /// Figures: every digit as wide as the next, so a size does not shift
-    /// as it is dragged.
-    unsafe fn mono(&self, t: &str, x: f32, y: f32, size: f32, weight: i32, rgb: u32) {
-        if let Some((l, _, _)) = self.g.layout_mono(t, size, weight) {
-            self.b.SetColor(&hex(rgb, 1.0));
-            self.rt
-                .DrawTextLayout(pt(x, y), &l, self.b, D2D1_DRAW_TEXT_OPTIONS_NONE);
-        }
-    }
-    fn measure_mono(&self, t: &str, size: f32, weight: i32) -> (f32, f32) {
-        self.g
-            .layout_mono(t, size, weight)
-            .map_or((0.0, 0.0), |(_, w, h)| (w, h))
-    }
-    /// A width by a height in figures with a quiet cross between. Answers
-    /// how wide and tall the run is, and draws it when `at` is given.
-    unsafe fn dims(&self, w: i32, h: i32, at: Option<(f32, f32)>, size: f32, s: f32) -> (f32, f32) {
-        let (ws, hs) = (w.to_string(), h.to_string());
-        let (ww, th) = self.measure_mono(&ws, size, 600);
-        let (cw, _) = self.measure_mono("×", size, 400);
-        let (hw, _) = self.measure_mono(&hs, size, 600);
-        let gap = 4.0 * s;
-        if let Some((x, y)) = at {
-            self.mono(&ws, x, y, size, 600, gfx::TEXT);
-            self.mono("×", x + ww + gap, y, size, 400, gfx::DIM);
-            self.mono(&hs, x + ww + cw + gap * 2.0, y, size, 600, gfx::TEXT);
-        }
-        (ww + cw + hw + gap * 2.0, th)
-    }
-    /// A floating panel: shadow, opaque body and a light rim, so it reads on
-    /// dark title bars and white pages alike.
-    unsafe fn panel(&self, x: f32, y: f32, w: f32, h: f32, s: f32) {
-        self.sheet(x, y, w, h, self.corners.radius(h / s) * s, s)
-    }
-    /// The panel with corners of its own.
-    unsafe fn sheet(&self, x: f32, y: f32, w: f32, h: f32, r: f32, s: f32) {
-        gfx::soft_shadow(
-            self.rt,
-            self.b,
-            rectf(x, y, x + w, y + h),
-            r,
-            10.0 * s,
-            4.0 * s,
-            0.7,
-        );
-        // Obsidian, a little lighter where the light falls on it.
-        let down =
-            |stops: &[(f32, u32, f32)]| gfx::gradient(self.rt, pt(0.0, y), pt(0.0, y + h), stops);
-        let body = rrect(x, y, x + w, y + h, r);
-        self.b.SetColor(&hex(gfx::MENU, 1.0));
-        match down(&[
-            (0.0, 0x212127, 1.0),
-            (0.55, 0x141417, 1.0),
-            (1.0, 0x0f0f11, 1.0),
-        ]) {
-            Some(shade) => self.rt.FillRoundedRectangle(&body, &shade),
-            None => self.rt.FillRoundedRectangle(&body, self.b),
-        }
-        let edge = rrect(x + 0.5, y + 0.5, x + w - 0.5, y + h - 0.5, r);
-        if gfx::theme().is_some() {
-            self.b.SetColor(&hex(0xffffff, 1.0));
-            return self.rt.DrawRoundedRectangle(&edge, self.b, 1.0, None);
-        }
-        self.b.SetColor(&hex(0xffffff, 0.16));
-        match down(&[
-            (0.0, 0xffffff, 0.27),
-            (0.5, 0xffffff, 0.12),
-            (1.0, 0xffffff, 0.15),
-        ]) {
-            Some(rim) => self.rt.DrawRoundedRectangle(&edge, &rim, 1.0, None),
-            None => self.rt.DrawRoundedRectangle(&edge, self.b, 1.0, None),
-        }
-        // The lip: light caught along the top edge, brightest in the middle
-        // and gone before the corners. In Dither it is a run of points.
-        let (from, to) = ((x + r).round(), (x + w - r).round());
-        let thick = s.round().max(1.0);
-        if let Some(lip) = gfx::gradient(
-            self.rt,
-            pt(from, 0.0),
-            pt(to, 0.0),
-            &[
-                (0.0, 0xffffff, 0.0),
-                (0.5, 0xffffff, 0.5),
-                (1.0, 0xffffff, 0.0),
-            ],
-        ) {
-            let mid = y.round() + thick / 2.0;
-            let style = self.dither.then_some(&self.g.points);
-            self.rt
-                .DrawLine(pt(from, mid), pt(to, mid), &lip, thick, style.map(|p| &**p));
-        }
-    }
-    /// A key cap, lit along its foot like the key it stands for.
-    unsafe fn cap(&self, r: D2D_RECT_F, round: f32, body: (u32, f32), rim: (u32, f32)) {
-        self.b.SetColor(&hex(body.0, body.1));
-        self.rt
-            .FillRoundedRectangle(&rrect(r.left, r.top, r.right, r.bottom, round), self.b);
-        self.b.SetColor(&hex(rim.0, rim.1));
-        self.rt.DrawRoundedRectangle(
-            &rrect(
-                r.left + 0.5,
-                r.top + 0.5,
-                r.right - 0.5,
-                r.bottom - 0.5,
-                round,
-            ),
-            self.b,
-            1.0,
-            None,
-        );
-        self.b.SetColor(&hex(rim.0, rim.1 * 0.8));
-        self.rt.DrawLine(
-            pt(r.left + round, r.bottom - 1.5),
-            pt(r.right - round, r.bottom - 1.5),
-            self.b,
-            1.0,
-            None,
-        );
-    }
-    /// Shades all of `all` but `hole`, as four bands with no geometry work.
-    unsafe fn veil(&self, all: D2D_RECT_F, hole: D2D_RECT_F, a: f32) {
-        self.b.SetColor(&hex(gfx::INK, a));
-        let (l, t) = (hole.left.max(all.left), hole.top.max(all.top));
-        let (r, b) = (hole.right.min(all.right), hole.bottom.min(all.bottom));
-        for band in [
-            rectf(all.left, all.top, all.right, t),
-            rectf(all.left, b, all.right, all.bottom),
-            rectf(all.left, t, l, b),
-            rectf(r, t, all.right, b),
-        ] {
-            if band.right > band.left && band.bottom > band.top {
-                self.rt.FillRectangle(&band, self.b)
-            }
-        }
-    }
-    /// The crosshair: two hairlines across the pointer's monitor, light over
-    /// dark so they read on white pages and black terminals. They are clear
-    /// at the pointer, bright beside it and quiet toward the bezel.
-    unsafe fn crosshair(&self, scene: &Scene, m: &Monitor, quiet: bool) {
-        let (px, py) = (
-            scene.cx as f32 - self.ox + 0.5,
-            scene.cy as f32 - self.oy + 0.5,
-        );
-        let (l, t) = (m.rect.l as f32 - self.ox, m.rect.t as f32 - self.oy);
-        let (r, b) = (m.rect.r as f32 - self.ox, m.rect.b as f32 - self.oy);
-        let (near, far) = if quiet { (0.46, 0.13) } else { (0.62, 0.24) };
-        let (gap, reach) = (9.0 * m.scale, 200.0 * m.scale);
-        for (rgb, k, off) in [(0x000000, 0.7, 1.0), (0xffffff, 1.0, 0.0)] {
-            for (from, to, at) in [
-                (pt(l, py + off), pt(r, py + off), (px - l, r - l)),
-                (pt(px + off, t), pt(px + off, b), (py - t, b - t)),
-            ] {
-                let stop = |d: f32, a: f32| (((at.0 + d) / at.1).clamp(0.0, 1.0), rgb, a * k);
-                let stops = [
-                    stop(-reach, far),
-                    stop(-gap, near),
-                    stop(-gap, 0.0),
-                    stop(gap, 0.0),
-                    stop(gap, near),
-                    stop(reach, far),
-                ];
-                if let Some(ink) = gfx::gradient(self.rt, from, to, &stops) {
-                    self.rt.DrawLine(from, to, &ink, 1.0, None)
-                }
-            }
-        }
-    }
-    /// The loupe: the frozen pixels round the pointer, each one a whole
-    /// number of screen pixels wide, with the pointer's own in the middle
-    /// and its place on the desktop underneath. What a drag leaves out is
-    /// veiled here too, so an edge can be set on the exact pixel.
-    unsafe fn loupe(&self, scene: &Scene, bmp: &ID2D1Bitmap, pill: Option<Rect>, s: f32) {
-        let cell = (7.0 * s).round().max(4.0) as i32;
-        let (side, foot) = (LOUPE * cell, (25.0 * s).round() as i32);
-        let Some((x, y)) = scene.loupe(side, side + foot, pill) else {
-            return;
-        };
-        let (x, y) = (x as f32 - self.ox, y as f32 - self.oy);
-        let (w, h) = (side as f32, (side + foot) as f32);
-        let r = self.corners.radius(40.0) * s;
-        self.sheet(x, y, w, h, r, s);
-        let round = rrect(x, y, x + w, y + h, r);
-        let Ok(shape) = self.g.d2d.CreateRoundedRectangleGeometry(&round) else {
-            return;
-        };
-        let mut layer = D2D1_LAYER_PARAMETERS {
-            contentBounds: round.rect,
-            geometricMask: std::mem::ManuallyDrop::new(shape.cast().ok()),
-            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            maskTransform: gfx::identity(),
-            opacity: 1.0,
-            ..Default::default()
-        };
-        self.rt.PushLayer(&layer, None);
-        let glass = rectf(x, y, x + w, y + w);
-        self.magnified(scene, bmp, glass, cell);
-        self.rt.PopLayer();
-        std::mem::ManuallyDrop::drop(&mut layer.geometricMask);
-        // The rim again, over the picture, and the line under it.
-        self.b.SetColor(&hex(0xffffff, 0.24));
-        self.rt.DrawRoundedRectangle(
-            &rrect(x + 0.5, y + 0.5, x + w - 0.5, y + h - 0.5, r),
-            self.b,
-            1.0,
-            None,
-        );
-        self.b.SetColor(&hex(0xffffff, 0.13));
-        self.rt
-            .FillRectangle(&rectf(x + 1.0, y + w, x + w - 1.0, y + w + 1.0), self.b);
-        let place = format!("{}, {}", scene.cx, scene.cy);
-        let size = 11.5 * s;
-        let (tw, th) = self.measure_mono(&place, size, 600);
-        let ty = y + w + (foot as f32 - th) / 2.0;
-        self.mono(&place, x + (w - tw) / 2.0, ty, size, 600, gfx::TEXT);
-    }
-    /// The loupe's picture in `glass`, `cell` screen pixels to a pixel.
-    unsafe fn magnified(&self, scene: &Scene, bmp: &ID2D1Bitmap, glass: D2D_RECT_F, cell: i32) {
-        let (from_x, from_y) = (scene.cx - LOUPE / 2, scene.cy - LOUPE / 2);
-        let cell = cell as f32;
-        // Where the edge of a desktop pixel falls in the loupe.
-        let at = |r: &Rect| {
-            rectf(
-                glass.left + (r.l - from_x) as f32 * cell,
-                glass.top + (r.t - from_y) as f32 * cell,
-                glass.left + (r.r - from_x) as f32 * cell,
-                glass.top + (r.b - from_y) as f32 * cell,
-            )
-        };
-        self.b.SetColor(&hex(gfx::INK, 1.0));
-        self.rt.FillRectangle(&glass, self.b);
-        let seen = Rect {
-            l: from_x,
-            t: from_y,
-            r: from_x + LOUPE,
-            b: from_y + LOUPE,
-        };
-        // Past the edge of the desktop there is nothing to show.
-        if let Some(seen) = seen.intersect(&scene.area) {
-            let source = rectf(
-                seen.l as f32 - self.ox,
-                seen.t as f32 - self.oy,
-                seen.r as f32 - self.ox,
-                seen.b as f32 - self.oy,
-            );
-            self.rt.DrawBitmap(
-                bmp,
-                Some(&at(&seen)),
-                1.0,
-                D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-                Some(&source),
-            );
-        }
-        self.b.SetColor(&hex(gfx::INK, 0.13));
-        for i in 1..LOUPE {
-            let d = i as f32 * cell;
-            let (x, y) = (glass.left + d, glass.top + d);
-            self.rt
-                .FillRectangle(&rectf(x, glass.top, x + 1.0, glass.bottom), self.b);
-            self.rt
-                .FillRectangle(&rectf(glass.left, y, glass.right, y + 1.0), self.b);
-        }
-        if let Some(sel) = scene.selection() {
-            let hole = at(&sel);
-            self.veil(glass, hole, 0.5);
-            self.b
-                .SetColor(&hex(gfx::mix(self.hue, 0xffffff, 0.35), 1.0));
-            self.rt.DrawRectangle(
-                &rectf(
-                    hole.left - 0.5,
-                    hole.top - 0.5,
-                    hole.right + 0.5,
-                    hole.bottom + 0.5,
-                ),
-                self.b,
-                1.0,
-                None,
-            );
-        }
-        // The pointer's own pixel, ringed light inside dark.
-        let own = at(&Rect {
-            l: scene.cx,
-            t: scene.cy,
-            r: scene.cx + 1,
-            b: scene.cy + 1,
-        });
-        for (grow, rgb, a) in [(1.5, gfx::INK, 0.75), (0.5, 0xffffff, 1.0)] {
-            self.b.SetColor(&hex(rgb, a));
-            self.rt.DrawRectangle(
-                &rectf(
-                    own.left - grow,
-                    own.top - grow,
-                    own.right + 1.0 + grow,
-                    own.bottom + 1.0 + grow,
-                ),
-                self.b,
-                1.0,
-                None,
-            );
-        }
-    }
-    /// A chip of text runs at (x, y), left out when it would not fit in
-    /// `fit`. A run marked so is set in figures.
-    unsafe fn badge(
-        &self,
-        runs: &[(&str, u32, i32, bool)],
-        x: f32,
-        y: f32,
-        fit: (f32, f32),
-        s: f32,
-    ) {
-        let (size, pad, gap) = (12.5 * s, 12.0 * s, 8.0 * s);
-        // Figures run a touch large for their size beside the text face.
-        let of = |mono: bool| if mono { size - 0.5 * s } else { size };
-        let sizes: Vec<_> = runs
-            .iter()
-            .map(|(t, _, wt, mono)| match mono {
-                true => self.measure_mono(t, of(true), *wt),
-                false => self.measure(t, size, *wt),
-            })
-            .collect();
-        let tw: f32 =
-            sizes.iter().map(|m| m.0).sum::<f32>() + gap * (runs.len() as f32 - 1.0).max(0.0);
-        let th = sizes.iter().map(|m| m.1).fold(0.0, f32::max);
-        let (bw, bh) = (tw + pad * 2.0, th + 9.0 * s);
-        if bw > fit.0 || bh > fit.1 {
-            return;
-        }
-        self.panel(x, y, bw, bh, s);
-        let mut at = x + pad;
-        for ((t, rgb, wt, mono), m) in runs.iter().zip(&sizes) {
-            // Each run is centred on the chip, so two faces share a line.
-            let ty = y + (bh - m.1) / 2.0;
-            match mono {
-                true => self.mono(t, at, ty, of(true), *wt, *rgb),
-                false => self.text(t, at, ty, size, *wt, *rgb),
-            }
-            at += m.0 + gap;
-        }
-    }
-    unsafe fn highlight(&self, scene: &Scene, r: Rect, settled: bool, s: f32) {
-        if r.w() <= 0 || r.h() <= 0 {
-            return;
-        }
-        let (l, t) = (r.l as f32 - self.ox, r.t as f32 - self.oy);
-        let (rr, b) = (r.r as f32 - self.ox, r.b as f32 - self.oy);
-        // Targeting is live, so it takes the accent: a faint wash, a rim
-        // inside the edge and a ring outside it.
-        self.b.SetColor(&hex(self.hue, 0.07));
-        self.rt.FillRectangle(&rectf(l, t, rr, b), self.b);
-        self.b.SetColor(&hex(self.hue, 0.28));
-        self.rt.DrawRectangle(
-            &rectf(l - 2.0, t - 2.0, rr + 2.0, b + 2.0),
-            self.b,
-            2.0,
-            None,
-        );
-        self.b
-            .SetColor(&hex(gfx::mix(self.hue, 0xffffff, 0.35), 1.0));
-        self.rt.DrawRectangle(
-            &rectf(l + 1.0, t + 1.0, rr - 1.0, b - 1.0),
-            self.b,
-            2.0,
-            None,
-        );
-        if !settled {
-            return;
-        }
-        let name = match scene.target {
-            Some(Target::Window(i)) => short_title(&scene.wins[i].title),
-            Some(Target::Monitor(i)) => format!("Display {}", i + 1),
-            None => return,
-        };
-        let size = format!("{} × {}", r.w(), r.h());
-        self.badge(
-            &[(&name, gfx::TEXT, 600, false), (&size, gfx::DIM, 500, true)],
-            l + 12.0 * s,
-            t + 12.0 * s,
-            (rr - l - 24.0 * s, b - t - 24.0 * s),
-            s,
-        );
-    }
-    /// The region's frame, corners and size. Answers where the size went.
-    unsafe fn selection(&self, scene: &Scene, r: Rect, s: f32) -> Option<Rect> {
-        let (l, t) = (r.l as f32 - self.ox, r.t as f32 - self.oy);
-        let (rr, b) = (r.r as f32 - self.ox, r.b as f32 - self.oy);
-        // The accent falls away from the frame, over the veil only: rings of
-        // points in Dither, a bloom elsewhere.
-        let side = (2.0 * s).round();
-        let (rings, style) = if self.dither {
-            let at = |i: f32| (i * side * 2.0 - side, i * side * 2.0);
-            let ring = |i: f32, a: f32| (at(i).0, at(i).1, a);
-            (
-                [ring(1.0, 0.72), ring(2.0, 0.36), ring(3.0, 0.15)],
-                Some(&self.g.points),
-            )
-        } else {
-            let ring = |from: f32, to: f32, a: f32| (from * s, to * s, a);
-            (
-                [
-                    ring(1.0, 3.0, 0.24),
-                    ring(3.0, 6.0, 0.12),
-                    ring(6.0, 10.0, 0.05),
-                ],
-                None,
-            )
-        };
-        for (from, to, a) in rings {
-            let mid = (from + to) / 2.0;
-            self.b.SetColor(&hex(self.hue, a));
-            self.rt.DrawRectangle(
-                &rectf(l - mid, t - mid, rr + mid, b + mid),
-                self.b,
-                to - from,
-                style.map(|p| &**p),
-            );
-        }
-        // The frame sits just outside the region so it never covers a pixel
-        // that will be taken.
-        self.b
-            .SetColor(&hex(gfx::mix(self.hue, 0xffffff, 0.7), 0.9));
-        self.rt.DrawRectangle(
-            &rectf(l - 0.5, t - 0.5, rr + 0.5, b + 0.5),
-            self.b,
-            1.0,
-            None,
-        );
-        // Snapped edges light up for as long as they hold.
-        if let Mode::Drag { .. } = scene.mode {
-            self.b
-                .SetColor(&hex(gfx::mix(self.hue, 0xffffff, 0.35), 1.0));
-            let (sx, sy) = (scene.cx as f32 - self.ox, scene.cy as f32 - self.oy);
-            if scene.snapped.0 {
-                self.rt.DrawLine(
-                    pt(sx - 0.5, t - 0.5),
-                    pt(sx - 0.5, b + 0.5),
-                    self.b,
-                    2.0,
-                    None,
-                );
-            }
-            if scene.snapped.1 {
-                self.rt.DrawLine(
-                    pt(l - 0.5, sy - 0.5),
-                    pt(rr + 0.5, sy - 0.5),
-                    self.b,
-                    2.0,
-                    None,
-                );
-            }
-        }
-        // Corner reticles, outside the frame: a white L over a dark one a
-        // pixel larger on its outer sides, so each holds on a white page.
-        let k = (14.0 * s).min((rr - l) / 2.0).min((b - t) / 2.0).max(3.0);
-        let th = (2.0 * s).round().max(2.0);
-        for (grow, rgb, a) in [(1.0, gfx::INK, 0.6), (0.0, 0xffffff, 0.97)] {
-            self.b.SetColor(&hex(rgb, a));
-            for (cx, cy, dx, dy) in [
-                (l, t, 1.0, 1.0),
-                (rr, t, -1.0, 1.0),
-                (l, b, 1.0, -1.0),
-                (rr, b, -1.0, -1.0),
-            ] {
-                let (x0, y0) = (cx - dx * (th + grow), cy - dy * (th + grow));
-                self.rt
-                    .FillRectangle(&norm(x0, y0, cx + dx * (k + grow), cy), self.b);
-                self.rt
-                    .FillRectangle(&norm(x0, y0, cx, cy + dy * (k + grow)), self.b);
-            }
-        }
-        // The size, live while it is drawn, in figures that hold still.
-        let size = 12.0 * s;
-        let (lw, lh) = self.dims(r.w(), r.h(), None, size, s);
-        let (bw, bh) = ((lw + 20.0 * s).ceil(), (lh + 9.0 * s).ceil());
-        let (px, py) = scene.pill(bw as i32, bh as i32)?;
-        let (x, y) = (px as f32 - self.ox, py as f32 - self.oy);
-        self.panel(x, y, bw, bh, s);
-        self.dims(
-            r.w(),
-            r.h(),
-            Some((x + 10.0 * s, y + (bh - lh) / 2.0)),
-            size,
-            s,
-        );
-        Some(Rect {
-            l: px,
-            t: py,
-            r: px + bw as i32,
-            b: py + bh as i32,
-        })
-    }
-    unsafe fn bar(&self, scene: &Scene, bar: &Bar, s: f32) {
-        let f = |r: &Rect| {
-            (
-                r.l as f32 - self.ox,
-                r.t as f32 - self.oy,
-                r.r as f32 - self.ox,
-                r.b as f32 - self.oy,
-            )
-        };
-        let (l, t, r, b) = f(&bar.rect);
-        self.panel(l, t, r - l, b - t, s);
-        // A hairline between one group and the next.
-        for pair in bar.buttons.windows(2) {
-            if pair[1].0.opens_group() {
-                let x = ((pair[0].1.r + pair[1].1.l) as f32 / 2.0 - self.ox).floor() + 0.5;
-                self.b.SetColor(&hex(0xffffff, 0.12));
-                self.rt
-                    .DrawLine(pt(x, t + 11.0 * s), pt(x, b - 11.0 * s), self.b, 1.0, None);
-            }
-        }
-        let (size, small) = (12.5 * s, 10.5 * s);
-        for (act, rect) in &bar.buttons {
-            let (l, t, r, b) = f(rect);
-            let round = self.corners.radius((b - t) / s) * s;
-            let (hot, armed) = (scene.hot == Some(*act), scene.armed == Some(*act));
-            let primary = if scene.circle() {
-                matches!(act, Act::AskImage { .. })
-            } else {
-                *act == Act::Copy
-            };
-            // Copy is the pearl primary; the rest are quiet until pointed at.
-            let (fill, a) = match (primary, armed, hot) {
-                (true, true, _) => (0xd9d9de, 1.0),
-                (true, _, true) => (0xffffff, 1.0),
-                (true, ..) => (gfx::PEARL, 1.0),
-                (false, true, _) => (scene.highlight, 0.21),
-                (false, _, true) => (scene.highlight, 0.13),
-                (false, ..) => (0xffffff, 0.0),
-            };
-            if primary && !armed {
-                // The pearl key stands a pixel off the bar until it is held.
-                self.b.SetColor(&hex(0x000000, 0.5));
-                self.rt
-                    .FillRoundedRectangle(&rrect(l, t + s, r, b + s, round), self.b);
-            }
-            if a > 0.0 {
-                self.b.SetColor(&hex(fill, a));
-                self.rt
-                    .FillRoundedRectangle(&rrect(l, t, r, b, round), self.b);
-            }
-            if !primary && (hot || armed) {
-                self.b.SetColor(&hex(
-                    scene.highlight,
-                    if scene.contrast {
-                        0.9
-                    } else if armed {
-                        0.56
-                    } else {
-                        0.34
-                    },
-                ));
-                self.rt.DrawRoundedRectangle(
-                    &rrect(l + 0.5, t + 0.5, r - 0.5, b - 0.5, round),
-                    self.b,
-                    1.0,
-                    None,
-                );
-            }
-            if hot && scene.keyed {
-                // The keyboard's own ring: a light line in a dark one, which
-                // reads on the pearl key and on the bar alike.
-                let off = 1.5 * s;
-                for (ink, width) in [(0x0a0a0d, 5.0 * s), (0xffffff, 2.0 * s)] {
-                    self.b.SetColor(&hex(ink, 1.0));
-                    self.rt.DrawRoundedRectangle(
-                        &rrect(l - off, t - off, r + off, b + off, round + off),
-                        self.b,
-                        width,
-                        None,
-                    );
-                }
-            }
-            let lit = hot || armed;
-            let (ink, key, cap, rim) = match (primary, *act) {
-                (true, _) => (gfx::INK, 0x45454d, (gfx::INK, 0.07), (gfx::INK, 0.17)),
-                (_, Act::Cancel) => (
-                    if lit { gfx::TEXT } else { gfx::DIM },
-                    if lit { 0xc9c9d0 } else { 0x92929b },
-                    (0xffffff, 0.05),
-                    (0xffffff, 0.12),
-                ),
-                _ => (
-                    gfx::TEXT,
-                    if lit { gfx::TEXT } else { 0xb7b7c0 },
-                    (0xffffff, if lit { 0.10 } else { 0.07 }),
-                    (0xffffff, if lit { 0.22 } else { 0.15 }),
-                ),
-            };
-            let (_, lh) = self.measure(act.label(), size, 600);
-            let y = t + (b - t - lh) / 2.0;
-            self.text(act.label(), l + 10.0 * s, y, size, 600, ink);
-            // Its key, in a cap: the same on every button, so the row of
-            // them reads as one line of shortcuts.
-            let (kw, kh) = self.measure(act.key(), small, 600);
-            let (cw, ch) = ((kw + 9.0 * s).max(18.0 * s).round(), (16.0 * s).round());
-            let cx = (r - 7.0 * s - cw).round();
-            let cy = (t + (b - t - ch) / 2.0).round();
-            self.cap(rectf(cx, cy, cx + cw, cy + ch), 4.5 * s, cap, rim);
-            self.text(
-                act.key(),
-                cx + (cw - kw) / 2.0,
-                cy + (ch - kh) / 2.0,
-                small,
-                600,
-                key,
-            );
-        }
-    }
-    /// Follow the pointer until a loop closes, then reveal the exact crop.
-    unsafe fn reference(&self, scene: &Scene, now: Option<Instant>) {
-        let sel = scene.selection();
-        let Some(m) = sel
-            .as_ref()
-            .and_then(|r| scene.mon_of(r))
-            .or_else(|| scene.mon())
-        else {
-            return;
-        };
-        let s = m.scale.min(m.rect.w() as f32 / 545.);
-        let xy = |(x, y): (i32, i32)| pt(x as f32 - self.ox, y as f32 - self.oy);
-        let w = scene.area.w() as f32;
-        let h = scene.area.h() as f32;
-        let chosen = matches!(scene.mode, Mode::Chosen(_));
-        let trace = &scene.trace;
-        let points = &trace.points;
-        let rise = scene.bar_in(now);
-        let pulse = if chosen { 1. - rise } else { 0. };
-        self.b
-            .SetColor(&hex(gfx::INK, if sel.is_some() { 0.60 } else { 0.22 }));
-        if let Some(r) = sel {
-            if let Ok(path) = self.g.d2d.CreatePathGeometry() {
-                if let Ok(sink) = path.Open() {
-                    sink.SetFillMode(D2D1_FILL_MODE_ALTERNATE);
-                    sink.BeginFigure(pt(0., 0.), D2D1_FIGURE_BEGIN_FILLED);
-                    for a in [pt(w, 0.), pt(w, h), pt(0., h)] {
-                        sink.AddLine(a);
-                    }
-                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                    if trace.closed {
-                        sink.BeginFigure(xy(points[0]), D2D1_FIGURE_BEGIN_FILLED);
-                        for &q in &points[1..] {
-                            sink.AddLine(xy(q));
-                        }
-                    } else {
-                        sink.BeginFigure(xy((r.l, r.t)), D2D1_FIGURE_BEGIN_FILLED);
-                        for q in [(r.r, r.t), (r.r, r.b), (r.l, r.b)] {
-                            sink.AddLine(xy(q));
-                        }
-                    }
-                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                    if sink.Close().is_ok() {
-                        self.rt.FillGeometry(&path, self.b, None);
-                    }
-                }
-            }
-            if !trace.closed {
-                self.selection(scene, r, s);
-            }
-        } else {
-            self.rt.FillRectangle(&rectf(0., 0., w, h), self.b);
-        }
-        // The fading tail shows direction. Once closed the entire edge holds
-        // at full opacity and briefly glows in sync with the action strip.
-        let glow = [
-            (12. + 14. * pulse, gfx::VIOLET, 0.14 + 0.18 * pulse),
-            (5., 0x7963e9, 0.75),
-            (2., 0xf2edff, 1.),
-        ];
-        if trace.closed {
-            // A continuous stroke keeps the outer glow smooth at segment joins.
-            if let Ok(path) = self.g.d2d.CreatePathGeometry() {
-                if let Ok(sink) = path.Open() {
-                    sink.BeginFigure(xy(points[0]), D2D1_FIGURE_BEGIN_HOLLOW);
-                    for &q in &points[1..] {
-                        sink.AddLine(xy(q));
-                    }
-                    sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-                    if sink.Close().is_ok() {
-                        for (width, color, opacity) in glow {
-                            self.b.SetColor(&hex(color, opacity));
-                            self.rt.DrawGeometry(&path, self.b, width * s, None);
-                        }
-                    }
-                }
-            }
-        } else {
-            let line = &points[points.len().saturating_sub(120)..];
-            for (width, color, opacity) in glow {
-                for (i, pair) in line.windows(2).enumerate() {
-                    let alpha = ((i + 1) as f32 / line.len() as f32).sqrt();
-                    self.b.SetColor(&hex(color, opacity * alpha));
-                    self.rt
-                        .DrawLine(xy(pair[0]), xy(pair[1]), self.b, width * s, None);
-                }
-            }
-        }
-        if !chosen && sel.is_none() {
-            for (radius, c, alpha) in [
-                (12., gfx::VIOLET, 0.27),
-                (6., gfx::VIOLET, 1.),
-                (3.5, gfx::PEARL, 1.),
-            ] {
-                self.b.SetColor(&hex(c, alpha));
-                self.rt.FillEllipse(
-                    &D2D1_ELLIPSE {
-                        point: xy((scene.cx, scene.cy)),
-                        radiusX: s * radius,
-                        radiusY: s * radius,
-                    },
-                    self.b,
-                );
-            }
-        }
-        if !chosen {
-            return self.circle_hint(scene, m, s);
-        }
-        let (title, detail) = if matches!(scene.intent, Intent::Circle { cloud: true }) {
-            (
-                "Only this area",
-                "Ask sends this crop on submit via OpenRouter     ·     Dictate reads it locally",
-            )
-        } else {
-            (
-                "Only this area",
-                "Ask uses your local vision model     ·     Dictate reads it locally",
-            )
-        };
-        let (tw, th) = self.measure(title, 13. * s, 600);
-        let (dw, dh) = self.measure(detail, 12. * s, 450);
-        let width = tw + dw + 62. * s;
-        let height = 40. * s;
-        let x = m.rect.center().0 as f32 - self.ox - width / 2.;
-        let top = m.rect.t as f32 - self.oy + 24. * s;
-        let avoid =
-            |r: Rect| r.t as f32 - self.oy < top + height + 6. * s && r.b as f32 - self.oy > top;
-        let y = if sel.is_some_and(avoid) || scene.bar().is_some_and(|bar| avoid(bar.rect)) {
-            m.rect.b as f32 - self.oy - height - 24. * s
-        } else {
-            top
-        };
-        self.panel(x, y, width, height, s);
-        self.text(
-            title,
-            x + 16. * s,
-            y + (height - th) / 2.,
-            13. * s,
-            600,
-            gfx::VIOLET_PALE,
-        );
-        let mid = x + tw + 31. * s;
-        self.b.SetColor(&hex(gfx::PEARL, 0.2));
-        self.rt
-            .DrawLine(pt(mid, y + 13. * s), pt(mid, y + 27. * s), self.b, s, None);
-        self.text(
-            detail,
-            mid + 15. * s,
-            y + (height - dh) / 2.,
-            12. * s,
-            450,
-            0xd4d4db,
-        );
-    }
-
-    /// What to do, said once and out of the way. The hint is one short line
-    /// at the foot of the screen, or at the top while the pointer is low. It
-    /// clears as the pointer sets off, and is gone before a loop can close,
-    /// so it never sits over the thing being circled.
-    unsafe fn circle_hint(&self, scene: &Scene, m: &Monitor, s: f32) {
-        let alpha = hint_alpha(scene.trace.travel() / s, scene.dragged);
-        if alpha <= 0.01 {
-            return;
-        }
-        let (size, pad, kh) = (12.5 * s, 13. * s, 20. * s);
-        let words = "Circle it or drag a box";
-        let (ww, wh) = self.measure(words, size, 500);
-        let (kw, kth) = self.measure("Esc", 11. * s, 600);
-        let cap = kw + 12. * s;
-        let (width, height) = (pad + ww + 12. * s + cap + 8. * s, 32. * s);
-        let x = m.rect.center().0 as f32 - self.ox - width / 2.;
-        let low = scene.cy > m.rect.t + m.rect.h() * 2 / 3;
-        let y = if low {
-            m.rect.t as f32 - self.oy + 24. * s
-        } else {
-            m.rect.b as f32 - self.oy - 64. * s - height
-        };
-        let room = 28. * s;
-        let layer = D2D1_LAYER_PARAMETERS {
-            contentBounds: rectf(x - room, y - room, x + width + room, y + height + room),
-            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            maskTransform: gfx::identity(),
-            opacity: alpha,
-            ..Default::default()
-        };
-        self.rt.PushLayer(&layer, None);
-        self.panel(x, y, width, height, s);
-        self.text(words, x + pad, y + (height - wh) / 2., size, 500, gfx::TEXT);
-        let (kx, ky) = (x + pad + ww + 12. * s, y + (height - kh) / 2.);
-        self.cap(
-            rectf(kx, ky, kx + cap, ky + kh),
-            5.5 * s,
-            (gfx::RAISED, 1.),
-            (0xffffff, 0.13),
-        );
-        self.text(
-            "Esc",
-            kx + (cap - kw) / 2.,
-            ky + (kh - kth) / 2.,
-            11. * s,
-            600,
-            gfx::DIM,
-        );
-        self.rt.PopLayer();
-    }
-
-    unsafe fn hint(&self, scene: &Scene, m: &Monitor) {
-        let s = m.scale;
-        let items: &[(&str, &str)] = match scene.intent {
-            Intent::Circle { .. } => &[
-                ("Circle", "with the pointer"),
-                ("Drag", "for a box"),
-                ("Esc", "to cancel"),
-            ],
-            Intent::Capture => &[
-                ("Drag", "to select"),
-                ("Click", "a window"),
-                ("Esc", "to cancel"),
-            ],
-            Intent::Text => &[
-                ("Drag", "over text"),
-                ("Click", "a window"),
-                ("Esc", "to cancel"),
-            ],
-            Intent::Record => &[
-                ("Drag", "to record"),
-                ("Click", "a window"),
-                ("Esc", "to cancel"),
-            ],
-        };
-        let (size, pad, gap, keyp, kh) = (12.5 * s, 14.0 * s, 18.0 * s, 7.0 * s, 22.0 * s);
-        let parts: Vec<_> = items
-            .iter()
-            .map(|(k, t)| (self.measure(k, size, 600), self.measure(t, size, 500)))
-            .collect();
-        let total: f32 = parts
-            .iter()
-            .map(|(k, t)| k.0 + keyp * 2.0 + 6.0 * s + t.0)
-            .sum::<f32>()
-            + gap * (parts.len() as f32 - 1.0)
-            + pad * 2.0;
-        let h = 40.0 * s;
-        let x = (m.rect.l + m.rect.r) as f32 / 2.0 - self.ox - total / 2.0;
-        let y = m.rect.b as f32 - self.oy - 64.0 * s - h;
-        self.panel(x, y, total, h, s);
-        let mut at = x + pad;
-        let top = y + (h - kh) / 2.0;
-        for ((k, t), (km, tm)) in items.iter().zip(&parts) {
-            let kw = km.0 + keyp * 2.0;
-            self.cap(
-                rectf(at.round(), top, (at + kw).round(), top + kh),
-                6.0 * s,
-                (gfx::RAISED, 1.0),
-                (0xffffff, 0.13),
-            );
-            let ky = top + (kh - km.1) / 2.0;
-            self.text(k, at + keyp, ky, size, 600, gfx::TEXT);
-            let ty = y + (h - tm.1) / 2.0;
-            self.text(t, at + kw + 6.0 * s, ty, size, 500, gfx::DIM);
-            at += kw + 6.0 * s + tm.0 + gap;
-        }
-    }
-}
-
-fn norm(x0: f32, y0: f32, x1: f32, y1: f32) -> D2D_RECT_F {
-    rectf(x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1))
-}
-
-/// How much of the Circle hint shows after the pointer has gone `travel`
-/// pixels at 100% scale: all of it at first, none once a stroke is under way.
-fn hint_alpha(travel: f32, dragging: bool) -> f32 {
-    if dragging {
-        return 0.;
-    }
-    let t = ((travel - 70.) / 150.).clamp(0., 1.);
-    1. - t * t * (3. - 2. * t)
-}
-
-/// Draws the scene over the frozen desktop. The caller begins and ends the
-/// draw. `now` of `None` draws everything settled.
-unsafe fn paint(
-    scene: &Scene,
-    g: &Gfx,
-    rt: &ID2D1RenderTarget,
-    b: &ID2D1SolidColorBrush,
-    bmp: &ID2D1Bitmap,
-    now: Option<Instant>,
-) {
-    let a = scene.area;
-    let p = Painter {
-        corners: scene.corners,
-        hue: scene.highlight,
-        dither: scene.dither,
-        g,
-        rt,
-        b,
-        ox: a.l as f32,
-        oy: a.t as f32,
-    };
-    let (w, h) = (a.w() as f32, a.h() as f32);
-    rt.SetTransform(&gfx::identity());
-    rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-    rt.DrawBitmap(
-        bmp,
-        Some(&rectf(0.0, 0.0, w, h)),
-        1.0,
-        D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
-        None,
-    );
-    if scene.circle() {
-        p.reference(scene, now);
-    } else {
-        let sel = scene.selection();
-        let dragging = matches!(scene.mode, Mode::Drag { .. });
-        let focus = match sel {
-            Some(r) => r,
-            None if dragging => Rect {
-                l: scene.cx,
-                t: scene.cy,
-                r: scene.cx,
-                b: scene.cy,
-            },
-            None => scene.highlight(now),
-        };
-        let (fl, ft) = (focus.l as f32 - p.ox, focus.t as f32 - p.oy);
-        let (fr, fb) = (focus.r as f32 - p.ox, focus.b as f32 - p.oy);
-        p.veil(rectf(0.0, 0.0, w, h), rectf(fl, ft, fr, fb), 0.5);
-
-        let scale = |r: &Rect| scene.mon_of(r).map_or(1.0, |m| m.scale);
-        let pill = match sel {
-            Some(r) => p.selection(scene, r, scale(&r)),
-            None if dragging => None,
-            None => {
-                let settled = now.is_none_or(|n| !scene.gliding(n));
-                p.highlight(scene, focus, settled, scale(&focus));
-                None
-            }
-        };
-        let chosen = matches!(scene.mode, Mode::Chosen(_));
-        if let (Some(m), false) = (scene.mon(), chosen) {
-            let (ml, mt) = (m.rect.l as f32 - p.ox, m.rect.t as f32 - p.oy);
-            let (mr, mb) = (m.rect.r as f32 - p.ox, m.rect.b as f32 - p.oy);
-            p.crosshair(scene, m, sel.is_some());
-            if !scene.dragged && !dragging {
-                p.hint(scene, m)
-            }
-            if scene.intent == Intent::Text {
-                let s = m.scale;
-                let runs = [
-                    ("Capture text", gfx::TEXT, 600, false),
-                    ("select the text to copy", gfx::DIM, 500, false),
-                ];
-                let wide: f32 = runs
-                    .iter()
-                    .map(|(t, _, wt, _)| p.measure(t, 12.5 * s, *wt).0)
-                    .sum::<f32>()
-                    + 32.0 * s;
-                p.badge(
-                    &runs,
-                    (ml + mr - wide) / 2.0,
-                    mt + 24.0 * s,
-                    (mr - ml, mb - mt),
-                    s,
-                );
-            }
-            p.loupe(scene, bmp, pill, m.scale)
-        }
-    }
-    if let Some(bar) = scene.bar() {
-        let s = scene.mon_of(&bar.rect).map_or(1., |m| scene.bar_scale(m));
-        let seated = scene.bar_in(now);
-        if seated >= 1.0 {
-            return p.bar(scene, &bar, s);
-        }
-        // Rising into place: the whole bar clears as one sheet, a few
-        // pixels under where it comes to rest.
-        let room = 32.0 * s;
-        let layer = D2D1_LAYER_PARAMETERS {
-            contentBounds: rectf(
-                bar.rect.l as f32 - p.ox - room,
-                bar.rect.t as f32 - p.oy - room,
-                bar.rect.r as f32 - p.ox + room,
-                bar.rect.b as f32 - p.oy + room,
-            ),
-            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-            maskTransform: gfx::identity(),
-            opacity: seated,
-            ..Default::default()
-        };
-        let mut lifted = gfx::identity();
-        lifted.M32 = (1.0 - seated) * 8.0 * s;
-        rt.PushLayer(&layer, None);
-        rt.SetTransform(&lifted);
-        p.bar(scene, &bar, s);
-        rt.SetTransform(&gfx::identity());
-        rt.PopLayer();
-    }
-}
-
 /// The scene drawn on the CPU over `frame`, which must be the scene's area:
 /// what the overlay shows, as a picture.
 pub fn still(scene: &Scene, frame: &Frame) -> Option<Image> {
@@ -1811,12 +1122,39 @@ pub fn still(scene: &Scene, frame: &Frame) -> Option<Image> {
 }
 
 /// The same at a moment: `None` is everything settled.
-fn still_at(scene: &Scene, frame: &Frame, now: Option<Instant>) -> Option<Image> {
+pub fn still_at(scene: &Scene, frame: &Frame, now: Option<Instant>) -> Option<Image> {
     if frame.rect != scene.area {
         return None;
     }
+    on_cpu(frame, |g, rt, bmp| unsafe {
+        rt.BeginDraw();
+        paint(scene, g, rt, bmp, now);
+        rt.EndDraw(None, None)
+    })
+}
+/// Milliseconds each of `count` frames takes there, one after another. The
+/// first makes what the rest keep, as an overlay's first frame does.
+#[cfg(test)]
+pub(crate) fn timed(scene: &Scene, frame: &Frame, count: usize) -> Vec<f64> {
+    let mut all = vec![];
+    on_cpu(frame, |g, rt, bmp| unsafe {
+        for _ in 0..count {
+            let t = Instant::now();
+            rt.BeginDraw();
+            paint(scene, g, rt, bmp, None);
+            rt.EndDraw(None, None)?;
+            all.push(t.elapsed().as_secs_f64() * 1000.)
+        }
+        Ok(())
+    });
+    all
+}
+fn on_cpu(
+    frame: &Frame,
+    draw: impl FnOnce(&Gfx, &ID2D1RenderTarget, &ID2D1Bitmap) -> windows::core::Result<()>,
+) -> Option<Image> {
     let (w, h) = (frame.rect.w(), frame.rect.h());
-    let g = Gfx::new().ok()?;
+    let g = Gfx::alone().ok()?;
     unsafe {
         let dc = CreateCompatibleDC(None);
         let bi = BITMAPINFO {
@@ -1863,10 +1201,7 @@ fn still_at(scene: &Scene, frame: &Frame, now: Option<Instant>) -> Option<Image>
                         dpiY: 96.0,
                     },
                 )?;
-                let brush = rt.CreateSolidColorBrush(&hex(0, 1.0), None)?;
-                rt.BeginDraw();
-                paint(scene, &g, &rt, &brush, &bmp, now);
-                rt.EndDraw(None, None)
+                draw(&g, &rt, &bmp)
             })();
             if drawn.is_ok() && !bits.is_null() {
                 let mut pixels =
@@ -1901,11 +1236,12 @@ struct Overlay {
     gpu: Gpu,
     swap: IDXGISwapChain1,
     bmp: ID2D1Bitmap,
-    brush: ID2D1SolidColorBrush,
     source: Source,
     prev_fg: HWND,
     /// It took the keyboard, so losing it ends the capture.
     active: bool,
+    /// Where a picture that is kept goes to.
+    keep: Option<Rect>,
 }
 impl Overlay {
     /// Draws the scene as it is now, and answers the moment it drew: what
@@ -1918,14 +1254,7 @@ impl Overlay {
         };
         unsafe {
             rt.BeginDraw();
-            paint(
-                &self.scene,
-                &self.gfx,
-                &rt,
-                &self.brush,
-                &self.bmp,
-                Some(now),
-            );
+            paint(&self.scene, &self.gfx, &rt, &self.bmp, Some(now));
             let _ = rt.EndDraw(None, None);
         }
         self.gpu.present(&self.swap);
@@ -1990,13 +1319,14 @@ pub fn describe_with(object: fn(HWND, WPARAM, LPARAM) -> Option<LRESULT>, gone: 
 
 pub struct Opts {
     pub intent: Intent,
-    pub corners: CornerStyle,
+    /// What the shell draws with. The overlay is drawn in what it wears: see
+    /// `gfx::wear`.
+    pub renderer: Rc<Renderer>,
     pub speed: AnimationSpeed,
     pub fades: bool,
-    pub highlight: u32,
-    pub contrast: bool,
-    /// Light is set in points, as the rest of the Dither style sets it.
-    pub dither: bool,
+    /// Where a picture that is copied or kept goes to, on screen. Without it
+    /// the picture goes nowhere that can be seen.
+    pub keep: Option<Rect>,
     /// Take the keyboard. Off, the overlay shows without activating and
     /// answers only what is sent to its window.
     pub activate: bool,
@@ -2019,13 +1349,15 @@ pub fn open(o: Opts) -> Result<Opened, String> {
     if is_open() {
         return Err("A capture is already open.".into());
     }
+    // A picture still on its way from the last one is not in this one.
+    flight::end();
     let t0 = Instant::now();
     let mons = super::frame::monitors();
     if mons.is_empty() {
         return Err("No display to capture.".into());
     }
     let text = |e: windows::core::Error| format!("The capture could not start ({})", e.message());
-    let gfx = Gfx::new().map_err(text)?;
+    let gfx = Gfx::new(o.renderer.clone()).map_err(text)?;
     let gpu = Gpu::new(Some(&gfx.d2d)).map_err(text)?;
     let device_ms = ms(t0);
     let built = unsafe { build(&o, mons, &gpu, t0) };
@@ -2038,10 +1370,10 @@ pub fn open(o: Opts) -> Result<Opened, String> {
                 gpu,
                 swap: parts.swap,
                 bmp: parts.bmp,
-                brush: parts.brush,
                 source: parts.source,
                 prev_fg: parts.prev_fg,
                 active: false,
+                keep: o.keep,
             },
             opened,
         ),
@@ -2063,7 +1395,11 @@ pub fn open(o: Opts) -> Result<Opened, String> {
                 SW_SHOWNOACTIVATE
             },
         );
-        ov.paint();
+        ov.scene.born = (!ov.scene.reduce).then(Instant::now);
+        let drawn = ov.paint();
+        if ov.scene.moving(drawn) {
+            ov.invalidate()
+        }
         let off: BOOL = false.into();
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &off as *const _ as _, 4);
         opened.shown_ms = ms(t0);
@@ -2085,7 +1421,6 @@ struct Parts {
     scene: Scene,
     swap: IDXGISwapChain1,
     bmp: ID2D1Bitmap,
-    brush: ID2D1SolidColorBrush,
     source: Source,
     prev_fg: HWND,
 }
@@ -2147,11 +1482,9 @@ unsafe fn build(
             Source::Gpu(g) => gpu.bitmap(g)?,
             Source::Cpu(f) => gpu.upload(area.w() as u32, area.h() as u32, &f.pixels)?,
         };
-        let dc = gpu.dc().ok_or_else(|| windows::core::Error::from(E_FAIL))?;
-        let brush = dc.CreateSolidColorBrush(&hex(0, 1.0), None)?;
-        Ok((swap, bmp, brush))
+        Ok((swap, bmp))
     })();
-    let (swap, bmp, brush) = match surface {
+    let (swap, bmp) = match surface {
         Ok(v) => v,
         Err(e) => {
             if let Some(dc) = gpu.dc() {
@@ -2167,17 +1500,12 @@ unsafe fn build(
     let mut scene = Scene::new(mons, wins, o.intent, p.x, p.y);
     scene.reduce = crate::reduced() || !o.fades;
     scene.speed = o.speed;
-    scene.highlight = o.highlight;
-    scene.contrast = o.contrast;
-    scene.dither = o.dither;
-    scene.corners = o.corners;
     Ok((
         Parts {
             hwnd,
             scene,
             swap,
             bmp,
-            brush,
             source,
             prev_fg,
         },
@@ -2232,10 +1560,10 @@ fn finish(result: Option<(Rect, Act)>) {
         gpu,
         swap,
         bmp,
-        brush,
         source,
         prev_fg,
         active,
+        keep,
     } = ov;
     let shot = result.and_then(|(rect, act)| {
         let mut image = match &source {
@@ -2247,6 +1575,15 @@ fn finish(result: Option<(Rect, Act)>) {
         }
         Some(Event::Shot { image, rect, act })
     });
+    // The picture lifts off the very spot it was taken from, so it is up
+    // before the frozen desktop under it goes.
+    let kept = matches!(result, Some((_, Act::Copy | Act::Shelf)));
+    let flying = match (&shot, keep) {
+        (Some(Event::Shot { image, rect, .. }), Some(to)) if kept && !scene.reduce => {
+            flight::Flight::new(&gpu, &gfx, image, *rect, to, scene.speed).ok()
+        }
+        _ => None,
+    };
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
         let _ = DestroyWindow(hwnd);
@@ -2257,9 +1594,14 @@ fn finish(result: Option<(Rect, Act)>) {
     }
     // Everything made from the device goes first; then the device itself,
     // now, with nothing keeping it warm.
-    drop((brush, bmp, swap, source, scene));
-    gpu.release();
-    drop(gfx);
+    drop((bmp, swap, source, scene, gfx));
+    match flying {
+        // It has the device until it lands.
+        Some(flight) => flight.go(gpu),
+        None => {
+            gpu.release();
+        }
+    }
     emit(shot.unwrap_or(Event::Cancelled));
 }
 
@@ -2300,14 +1642,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let _ = EndPaint(hwnd, &ps);
                 // Judged at the moment it drew, so the last frame of an
                 // ease is always the settled one.
-                if ov.scene.gliding(drawn) || ov.scene.rising(drawn) {
+                if ov.scene.moving(drawn) {
                     ov.invalidate()
                 }
                 Step::Nothing
             }
             WM_MOUSEMOVE => {
                 let (x, y) = point(lp);
-                ov.scene.moved(x + ox, y + oy, mods)
+                let step = ov.scene.moved(x + ox, y + oy, mods);
+                // Windows asked for the pointer's shape before it told of the
+                // move, so it is set again for where the pointer is now.
+                SetCursor(LoadCursorW(None, ov.scene.cursor()).ok());
+                step
             }
             WM_LBUTTONDOWN => {
                 let (x, y) = point(lp);
@@ -2343,8 +1689,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // Alt+Tab or a click elsewhere ends the capture.
             WM_ACTIVATE if ov.active && (wp.0 & 0xffff) as u32 == WA_INACTIVE => Step::Cancel,
             WM_SETCURSOR => {
-                let over_bar = ov.scene.hot.is_some();
-                SetCursor(LoadCursorW(None, if over_bar { IDC_ARROW } else { IDC_CROSS }).ok());
+                SetCursor(LoadCursorW(None, ov.scene.cursor()).ok());
                 return Some((Step::Nothing, 1));
             }
             WM_ERASEBKGND => return Some((Step::Nothing, 1)),
@@ -2371,6 +1716,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
 
 #[cfg(test)]
 mod tests {
+    use super::paint::{hint_alpha, LOUPE};
     use super::*;
 
     fn mon(l: i32, r: i32, scale: f32) -> Monitor {
@@ -2686,7 +2032,8 @@ mod tests {
                 let m = s.mons[0].rect;
                 let bar = s.bar().unwrap();
                 assert_eq!(bar.rect.intersect(&m), Some(bar.rect), "{sel:?}");
-                assert_eq!(bar.rect.h(), (40.0 * scale) as i32);
+                assert_eq!(bar.rect.h(), (44.0 * scale) as i32);
+                assert_eq!(bar.region, sel);
                 let (w, h) = ((90.0 * scale) as i32, (26.0 * scale) as i32);
                 let (x, y) = s.pill(w, h).unwrap();
                 let pill = Rect {
@@ -2802,9 +2149,146 @@ mod tests {
         );
     }
 
-    /// The still shows the veil, the untouched region and the bar.
+    /// A chosen region is taken hold of by a band along each edge, wide
+    /// enough to be easy, and carried by its middle. The tools stand aside
+    /// meanwhile and come back where it ends up.
     #[test]
-    fn still_draws_veil_selection_and_bar() {
+    fn a_region_is_held_by_its_edges_and_carried_by_its_middle() {
+        let mut s = scene(Intent::Capture);
+        let free = Mods {
+            shift: false,
+            alt: true,
+        };
+        s.down(1200, 500);
+        s.moved(1600, 800, free);
+        s.up(1600, 800);
+        let drawn = s.selection().unwrap();
+        for (x, y, grip) in [
+            (1200, 500, Grip(-1, -1)),
+            (1189, 489, Grip(-1, -1)),
+            (1610, 490, Grip(1, -1)),
+            (1400, 489, Grip(0, -1)),
+            (1400, 511, Grip(0, -1)),
+            (1611, 650, Grip(1, 0)),
+            (1590, 795, Grip(1, 1)),
+            (1400, 650, Grip::BODY),
+        ] {
+            assert_eq!(s.grip_at(x, y), Some(grip), "{x} {y}");
+        }
+        assert_eq!(s.grip_at(1187, 650), None);
+        // Pointing at an edge says so, and changes the pointer's shape.
+        assert_eq!(s.moved(1602, 650, free), Step::Redraw);
+        assert_eq!(s.cursor(), IDC_SIZEWE);
+        assert_eq!(s.moved(1604, 655, free), Step::Nothing);
+        // An edge keeps its distance from the pointer and moves alone.
+        s.down(1604, 655);
+        assert_eq!(s.moved(1650, 700, free), Step::Redraw);
+        assert!(s.bar().is_none(), "the tools stand aside");
+        assert!(s.loupe(119, 144, None).is_some());
+        assert_eq!(s.up(1650, 700), Step::Redraw);
+        assert_eq!(s.selection(), Some(Rect { r: 1646, ..drawn }));
+        assert!(s.bar().is_some());
+        // A corner is pulled right through to the other side.
+        s.down(1200, 500);
+        s.moved(1700, 900, free);
+        s.up(1700, 900);
+        let through = Rect {
+            l: 1646,
+            t: 800,
+            r: 1700,
+            b: 900,
+        };
+        assert_eq!(s.selection(), Some(through));
+        // Its middle carries it, never off the desktop. A click does nothing.
+        s.down(1672, 850);
+        s.up(1673, 851);
+        assert_eq!(s.selection(), Some(through));
+        s.down(1672, 850);
+        s.moved(9000, 840, free);
+        s.up(9000, 840);
+        let r = s.selection().unwrap();
+        assert_eq!((r.r, r.t, r.w(), r.h()), (5120, 790, 54, 100));
+        // One taken whole from a window is not carried: a drag draws anew.
+        s.right();
+        s.moved(400, 300, NONE);
+        s.down(400, 300);
+        s.up(400, 300);
+        assert_eq!(s.grip_at(700, 500), None);
+        assert_eq!(s.grip_at(1100, 500), Some(Grip(1, 0)));
+        s.down(700, 500);
+        assert_eq!(s.mode(), Mode::Pressed { x: 700, y: 500 });
+    }
+    /// The keyboard does what the handles do, a pixel at a time.
+    #[test]
+    fn arrows_carry_and_size_a_region() {
+        let mut s = scene(Intent::Capture);
+        s.moved(400, 300, NONE);
+        s.key(VK_RETURN.0, NONE);
+        let r = s.selection().unwrap();
+        let (alt, shift) = (
+            Mods {
+                alt: true,
+                shift: false,
+            },
+            Mods {
+                alt: false,
+                shift: true,
+            },
+        );
+        for (key, mods) in [
+            (VK_LEFT, alt),
+            (VK_UP, alt),
+            (VK_UP, alt),
+            (VK_RIGHT, shift),
+            (VK_UP, shift),
+        ] {
+            assert_eq!(s.key(key.0, mods), Step::Redraw)
+        }
+        let want = Rect {
+            l: r.l - 1,
+            t: r.t - 2,
+            r: r.r,
+            b: r.b - 3,
+        };
+        assert_eq!(s.selection(), Some(want));
+        // Without them the arrows walk the tools.
+        s.key(VK_RIGHT.0, NONE);
+        assert_eq!((s.selection(), s.hot), (Some(want), Some(Act::Copy)));
+    }
+    /// The plate rests on what Enter does, travels to what is pointed at and
+    /// is there from the first frame where nothing moves.
+    #[test]
+    fn the_plate_travels_between_the_tools() {
+        let mut s = scene(Intent::Capture);
+        s.down(1200, 500);
+        s.moved(1600, 800, NONE);
+        s.up(1600, 800);
+        let bar = s.bar().unwrap();
+        let place = |i: usize| {
+            let r = bar.buttons[i].1;
+            ((r.l - bar.rect.l) as f32, r.w() as f32)
+        };
+        assert_eq!(s.plate(None).0, place(0));
+        let (x, y) = bar.buttons[4].1.center();
+        s.moved(x, y, NONE);
+        let t0 = s.plate.t0.expect("it sets off");
+        assert_eq!(s.plate(Some(t0)).0, place(0));
+        let ((mid, _), speed) = s.plate(Some(t0 + SLIDE / 4));
+        assert!(mid > place(0).0 && mid < place(4).0 && speed > 0.0);
+        assert_eq!(s.plate(Some(t0 + SLIDE)), (place(4), 0.0));
+        assert!(s.moving(t0) && !s.moving(t0 + Duration::from_secs(2)));
+        // Off the tools it goes home.
+        s.moved(x, y + 200, NONE);
+        assert_eq!(s.plate(None).0, place(0));
+        s.reduce = true;
+        s.moved(x, y, NONE);
+        assert_eq!(s.plate(Some(Instant::now())).0, place(4));
+    }
+
+    /// The still shows the even dim, the untouched region, the one line round
+    /// it and the bar.
+    #[test]
+    fn still_draws_dim_selection_and_bar() {
         let _gui = crate::GUI.lock().unwrap_or_else(|e| e.into_inner());
         let m = Monitor {
             rect: Rect {
@@ -2831,15 +2315,30 @@ mod tests {
             b: 220,
         };
         s.mode = Mode::Chosen(sel);
+        s.send_plate(true);
         let img = still(&s, &frame).expect("Direct2D draws on the CPU");
         assert_eq!((img.width, img.height), (640, 400));
         let at = |x: usize, y: usize| img.pixels[(y * 640 + x) * 4];
-        // Inside the region the desktop is untouched; outside it is veiled.
-        assert_eq!(at(250, 140), 200);
-        assert!(at(600, 380) < 120, "{}", at(600, 380));
-        // The bar's Copy button is pearl.
-        let (x, y) = s.bar().unwrap().buttons[0].1.center();
-        assert!(at(x as usize + 20, y as usize + 8) > 225);
+        // Inside the region the desktop is untouched, right up to its edge.
+        // Outside it is dimmed, the same everywhere, right up to the line.
+        for (x, y) in [(250, 140), (100, 100), (399, 100), (330, 60), (180, 219)] {
+            assert_eq!(at(x, y), 200, "{x} {y}");
+        }
+        let dim = at(600, 20);
+        assert!(dim < 120, "{dim}");
+        for (x, y) in [(20, 380), (600, 380), (98, 100), (401, 100), (330, 58)] {
+            assert_eq!(at(x, y), dim, "{x} {y}");
+        }
+        for (x, y) in [(99, 100), (400, 100), (330, 59), (180, 220)] {
+            assert!(at(x, y) > 215, "{x} {y}: {}", at(x, y));
+        }
+        // The plate stands under Copy, lighter than the bar it is on.
+        let bar = s.bar().unwrap();
+        let under = |i: usize| {
+            let r = bar.buttons[i].1;
+            at(r.l as usize + 5, r.center().1 as usize)
+        };
+        assert!(under(0) > under(1) + 6, "{} {}", under(0), under(1));
         // A frame that is not the scene's area is refused.
         let other = Frame::new(
             Rect {
@@ -2967,9 +2466,10 @@ mod tests {
         }
     }
 
-    /// The bar rises as one clearing sheet: part-way it is see-through,
-    /// hits land where it comes to rest from the first frame, the ease ends,
-    /// and Reduced motion seats the bar and the highlight at once.
+    /// The bar grows into place as one body: part-way it is see-through and
+    /// short of its far end, hits land where it comes to rest from the first
+    /// frame, the ease ends, and Reduced motion seats the bar and the
+    /// highlight at once.
     #[test]
     fn the_bar_rises_then_rests() {
         let _gui = crate::GUI.lock().unwrap_or_else(|e| e.into_inner());
@@ -3009,17 +2509,24 @@ mod tests {
         assert!(s.bar_in(Some(t0 + RISE)) < 1.0);
         s.speed = AnimationSpeed::default();
         // Clicks land on the settled bar while it is still rising.
-        let copy = s.bar().unwrap().buttons[0].1;
-        let (x, y) = (copy.l as usize + 4, copy.center().1 as usize);
+        let bar = s.bar().unwrap();
+        let copy = bar.buttons[0].1;
         assert_eq!(s.act_at(copy.l + 4, copy.center().1), Some(Act::Copy));
-        let at = |img: &Image| img.pixels[(y * 640 + x) * 4];
+        // Two places on the bare bar: at its near end and at its far one.
+        let y = bar.rect.b as usize - 3;
+        let near = |img: &Image| img.pixels[(y * 640 + bar.rect.r as usize - 20) * 4];
+        let far = |img: &Image| img.pixels[(y * 640 + bar.rect.l as usize + 20) * 4];
         let rest = still(&s, &frame).unwrap();
-        let part = still_at(&s, &frame, Some(t0 + RISE / 4)).expect("a layer draws on the CPU");
+        let part = still_at(&s, &frame, Some(t0 + RISE / 12)).unwrap();
         let done = still_at(&s, &frame, Some(t0 + RISE)).unwrap();
-        // Pearl at rest; between the veil and pearl on the way.
-        assert!(at(&rest) > 225, "{}", at(&rest));
-        assert!(at(&part) > 130 && at(&part) < 220, "{}", at(&part));
-        assert_eq!(done.pixels, rest.pixels);
+        assert_eq!((near(&done), far(&done)), (near(&rest), far(&rest)));
+        // Between the dim and the bar on the way, from its near end on.
+        let dim = part.pixels[(20 * 640 + 600) * 4];
+        assert!(near(&part) < dim && near(&part) > near(&rest));
+        assert!(far(&part) > near(&part), "{} {}", far(&part), near(&part));
+        // Past the plate's own way too, it is the settled one.
+        let settled = still_at(&s, &frame, Some(t0 + Duration::from_secs(2))).unwrap();
+        assert_eq!(settled.pixels, rest.pixels);
         // Leaving the selection drops the ease with it.
         assert_eq!(s.right(), Step::Redraw);
         assert!(!s.rising(t0));

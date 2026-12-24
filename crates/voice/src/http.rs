@@ -36,7 +36,7 @@ pub enum VoiceError {
 impl std::fmt::Display for VoiceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NoKey => write!(f, "Add an OpenRouter key in Settings > Voice."),
+            Self::NoKey => write!(f, "No OpenRouter key yet. Add one in Voice & Assistant."),
             Self::Unauthorized => write!(f, "OpenRouter rejected API key (401)"),
             Self::NoCredits => write!(f, "OpenRouter credit limit reached (402)"),
             Self::Network(m) => write!(f, "Network error: {m}"),

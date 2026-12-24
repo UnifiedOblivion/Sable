@@ -129,19 +129,24 @@ impl App {
         }
         self.mark_notches();
     }
+    /// The names an app can be asked for by, where Ask may act on apps.
+    fn known_apps(&self) -> std::collections::HashSet<String> {
+        if !self.bar.prefs.desktop_actions {
+            return Default::default();
+        }
+        let mut keys = desktop::known_app_keys(&self.bar.inventory.apps);
+        for stem in discovery::user_process_stems() {
+            let exe_key = voice::desktop::app_key(&stem);
+            if !exe_key.is_empty() {
+                keys.insert(exe_key);
+            }
+        }
+        keys
+    }
     pub fn voice_config(&self) -> PipelineConfig {
         PipelineConfig {
-            known_apps: if self.bar.prefs.desktop_actions
-                && matches!(self.voice_engine.mode(), Some(Mode::Ask { .. }))
-            {
-                let mut keys = desktop::known_app_keys(&self.bar.inventory.apps);
-                for stem in discovery::user_process_stems() {
-                    let exe_key = voice::desktop::app_key(&stem);
-                    if !exe_key.is_empty() {
-                        keys.insert(exe_key);
-                    }
-                }
-                keys
+            known_apps: if matches!(self.voice_engine.mode(), Some(Mode::Ask { .. })) {
+                self.known_apps()
             } else {
                 Default::default()
             },
@@ -167,6 +172,7 @@ impl App {
             audible_tts: self.bar.writable,
             cleanup_style: self.effective_style(),
             live_preview: self.bar.prefs.voice_live_preview,
+            typed: None,
         }
     }
 
@@ -254,6 +260,68 @@ impl App {
         self.reply_id = Some(id);
         true
     }
+    /// Ask what was typed in the Side Notch. The answer comes in the Notch,
+    /// as it does to a spoken question. False where it cannot be asked, and
+    /// the Notch has said why.
+    pub fn ask_typed(&mut self, words: String) -> bool {
+        let p = &self.bar.prefs;
+        if !self.bar.writable {
+            return false;
+        }
+        if p.voice_mode == VoiceMode::Cloud && !voice::secrets::has_key() {
+            self.notice("No OpenRouter key yet. Add one in Voice & Assistant.");
+            return false;
+        }
+        if p.voice_mode == VoiceMode::Local
+            && !p.desktop_actions
+            && p.local_llm_mode == LocalLlmMode::Off
+        {
+            self.notice("Local Server is off. Turn it on in Voice & Assistant.");
+            return false;
+        }
+        let busy = self.write_reply.is_some() || self.edit_review.is_some();
+        if busy || self.voice_engine.is_active() {
+            self.cancel_voice()
+        }
+        self.dictation_tap = None;
+        self.redirect = None;
+        self.voice_target = None;
+        self.previous_turn = None;
+        self.session_style = None;
+        self.reply_until = None;
+        self.reply_id = None;
+        self.reply_route = Some(self.answer_route());
+        self.aim_notch();
+        self.voice_start = now();
+        let mut cfg = self.voice_config();
+        cfg.known_apps = self.known_apps();
+        cfg.memory = self.memory.context();
+        let writer = self.bar.shelf.writer();
+        let island = self.island_mut();
+        island.editing = false;
+        island.clipboard_edit = false;
+        island.asking = true;
+        island.answer_status.clear();
+        island.sources.clear();
+        island.reply_question.clear();
+        island.hands_free = false;
+        island.style_open = false;
+        island.scroll = None;
+        island.context_icon = None;
+        island.context_badge.clear();
+        island.recording = false;
+        island.recording_saving = false;
+        island.live_preview = None;
+        island.mood = avatar::Mood::Thinking;
+        island.elapsed = 0.;
+        island.spectrum = None;
+        island.energy = None;
+        self.island_state(State::Active);
+        self.cue(Cue::Submit);
+        self.voice_engine
+            .ask_typed(words, cfg, writer, &self.bar.prefs);
+        true
+    }
     pub(super) fn follow_up(&mut self) {
         if !self.island().is_reply() || self.island().reply_question.is_empty() {
             return;
@@ -312,7 +380,7 @@ impl App {
             || !self.voice_engine.is_recording()
             || self.voice_engine.mode() != Some(Mode::Dictate)
         {
-            self.notice("Finish the current voice session first");
+            self.notice("Voice is already in use. Finish or cancel it first.");
             return false;
         }
         self.voice_hold = None;
@@ -331,14 +399,14 @@ impl App {
                 && self.bar.prefs.voice_mode == VoiceMode::Local
                 && self.bar.prefs.local_llm_mode == LocalLlmMode::Off
             {
-                self.notice("Enable Local Server for Ask. Still dictating.");
+                self.notice("Still dictating. Turn on Local Server in Settings to ask.");
                 return;
             }
             self.voice_engine.reference_mode(ask);
             let mode = self.voice_engine.mode().unwrap();
             if !self.prepare_crop(image, mode) {
                 self.cancel_voice_inner(false);
-                self.notice("Couldn’t prepare the selection");
+                self.notice("Couldn’t use the selection. Select the area again.");
                 return;
             }
             // Keep the live transcript and microphone. The eventual request uses
@@ -354,7 +422,7 @@ impl App {
             return;
         }
         if self.voice_engine.is_active() {
-            self.notice("Finish the current voice session first");
+            self.notice("Voice is already in use. Finish or cancel it first.");
             return;
         }
         let mode = if ask {
@@ -374,14 +442,14 @@ impl App {
         previous: Option<(String, String)>,
     ) {
         if mode == Mode::Edit && self.bar.prefs.screen_context_mode == ScreenContextMode::Off {
-            self.notice("Enable screen context to edit");
+            self.notice("Edit needs screen context. Turn it on in Voice & Assistant.");
             return;
         }
         if self.bar.writable
             && self.bar.prefs.voice_mode == VoiceMode::Cloud
             && !voice::secrets::has_key()
         {
-            self.notice("Add OpenRouter key in Voice Settings");
+            self.notice("No OpenRouter key yet. Add one in Voice & Assistant.");
             return;
         }
         if self.bar.prefs.voice_mode == VoiceMode::Local
@@ -391,7 +459,7 @@ impl App {
                 && reference.is_none())
             && self.bar.prefs.local_llm_mode == LocalLlmMode::Off
         {
-            self.notice("Enable Local Server for Ask and Edit");
+            self.notice("Local Server is off. Turn it on in Voice & Assistant.");
             return;
         }
         if self.write_reply.is_some() || self.edit_review.is_some() {
@@ -408,7 +476,7 @@ impl App {
                 if let Some(image) = reference {
                     if !self.prepare_crop(image, mode) {
                         self.cancel_voice_inner(false);
-                        self.notice("Couldn’t prepare the selection");
+                        self.notice("Couldn’t use the selection. Select the area again.");
                         return;
                     }
                 }
@@ -640,7 +708,7 @@ impl App {
                 self.notice(if clipboard::sequence() != seq {
                     "Clipboard changed. Edit cancelled."
                 } else {
-                    "Copy up to 8,000 characters first"
+                    "Nothing to edit. Copy up to 8,000 characters first."
                 });
                 return;
             };
@@ -693,7 +761,7 @@ impl App {
     pub fn speak_text(&mut self, text: String) {
         let trimmed = text.trim();
         if trimmed.is_empty() {
-            self.notice("Nothing to speak");
+            self.notice("Nothing to read aloud. This item has no text.");
             return;
         }
         if self.write_reply.is_some() || self.edit_review.is_some() {
@@ -1113,7 +1181,9 @@ impl App {
                             self.notice("Revision copied");
                         }
                         Ok(false) => self.notice("Clipboard changed. Edit cancelled."),
-                        Err(_) => self.notice("Clipboard busy. Couldn’t copy edit."),
+                        Err(_) => {
+                            self.notice("Couldn’t copy the edit. The clipboard is busy. Try again.")
+                        }
                     }
                 }
                 VoiceEvent::TakeFailed {
