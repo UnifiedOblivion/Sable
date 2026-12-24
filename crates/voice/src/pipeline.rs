@@ -182,10 +182,19 @@ pub enum VoiceEvent {
     },
     /// All lines of the run so far, each time one of them changes.
     Run(Vec<Line>),
+    /// What a run of acts came to, instead of `Answered`: there is nothing in
+    /// it to keep, to copy or to ask on about.
+    Ran {
+        says: String,
+        how: crate::task::Ended,
+    },
     /// Asks the person. The answer is the number of one of `answers`.
     Question {
         asks: String,
         answers: Vec<String>,
+        /// The first answer is the yes and the second the no. Otherwise they
+        /// are names to choose from.
+        may: bool,
         reply: mpsc::Sender<Option<usize>>,
     },
     /// The person decided. The host keeps it in the settings.
@@ -1523,6 +1532,7 @@ fn run_pipeline(
             let mut searched = false;
             let mut aloud = Aloud::Anywhere;
             let mut instead = None;
+            let mut ended = None;
             let hand_off = |depth: crate::research::Depth| -> AskReply {
                 let text = if let Some(running) = &config.research_busy {
                     format!(
@@ -1680,6 +1690,7 @@ fn run_pipeline(
                             Aloud::OnThisPc
                         };
                         instead = record.instead;
+                        ended = record.how;
                         Ok(Routed::Answer(AskReply {
                             text: record.says,
                             sources: vec![],
@@ -1796,7 +1807,10 @@ fn run_pipeline(
                 0
             };
             let answer_text = reply.text.clone();
-            {
+            if let Some(how) = ended {
+                let says = reply.text;
+                emit(tx, wake, VoiceEvent::Ran { says, how });
+            } else {
                 emit(
                     tx,
                     wake,
@@ -1808,19 +1822,19 @@ fn run_pipeline(
                         streaming: false,
                     },
                 );
+                emit(
+                    tx,
+                    wake,
+                    VoiceEvent::Answered {
+                        memories,
+                        preference,
+                        question: prompt,
+                        answer: reply.text,
+                        sources: reply.sources,
+                        artifact,
+                    },
+                );
             }
-            emit(
-                tx,
-                wake,
-                VoiceEvent::Answered {
-                    memories,
-                    preference,
-                    question: prompt,
-                    answer: reply.text,
-                    sources: reply.sources,
-                    artifact,
-                },
-            );
             if let Some(instead) = instead {
                 emit(tx, wake, VoiceEvent::Instead(instead));
             }
@@ -2899,7 +2913,26 @@ mod tests {
         };
         let (log, events) = acting(SAID, QUIT, acting_config(), says("Discord is closed"));
         assert_eq!((log.len(), acts(&events)), (1, 1));
-        assert_eq!(answer(&events), ("Discord is closed.", 0, false));
+        // It is told as an act, and no answer with it: that would be kept
+        // as the last one, to copy and to ask on about.
+        let told = |events: &[VoiceEvent]| {
+            events.iter().find_map(|e| match e {
+                VoiceEvent::Ran { says, how } => Some((says.clone(), *how)),
+                _ => None,
+            })
+        };
+        let answered = |events: &[VoiceEvent]| {
+            events.iter().any(|e| {
+                matches!(e, VoiceEvent::Answered { .. })
+                    || matches!(e, VoiceEvent::LivePreview { label, .. } if label == "Assistant reply")
+            })
+        };
+        use crate::task::Ended;
+        assert_eq!(
+            told(&events),
+            Some(("Discord is closed.".into(), Ended::Done))
+        );
+        assert!(!answered(&events));
         // The person sees that it is done.
         let speaks = |events: &[VoiceEvent]| {
             events
@@ -2914,7 +2947,8 @@ mod tests {
             offer: None,
         };
         let (_, events) = acting(SAID, QUIT, acting_config(), not);
-        assert!(speaks(&events));
+        assert!(speaks(&events) && !answered(&events));
+        assert_eq!(told(&events).map(|t| t.1), Some(Ended::Failed));
         assert!(events.iter().any(|e| matches!(
             e,
             VoiceEvent::Instead(crate::task::Instead::Stronger { .. })

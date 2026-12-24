@@ -70,6 +70,8 @@ fn words(text: &str) -> Value {
 pub(super) struct Seen {
     pub did: Vec<Act>,
     pub asked: Vec<String>,
+    /// Whether the first answer of each question was a yes.
+    may: Vec<bool>,
     held: Vec<(u64, bool)>,
     shown: Vec<Vec<Line>>,
     kept: Vec<(Consenting, bool)>,
@@ -116,7 +118,10 @@ pub(super) fn play(
                 seen.held.push((held, yes));
                 let _ = reply.send(done("It is done"));
             }
-            VoiceEvent::Question { asks, reply, .. } => {
+            VoiceEvent::Question {
+                asks, may, reply, ..
+            } => {
+                seen.may.push(may);
                 let answer = person(&asks);
                 seen.asked.push(asks);
                 let _ = reply.send(answer);
@@ -192,6 +197,7 @@ fn one_act_that_was_read_back_ends_the_run_with_sable_s_own_words() {
     let record = record(ran);
     assert_eq!(record.says, "Discord is closed.");
     assert!(record.quiet && record.instead.is_none());
+    assert_eq!(record.how, Some(Ended::Done));
     assert_eq!(seen.did, [quit("Discord")]);
     // One request in all: nobody waits for a model to say that it is done.
     assert_eq!(model.requests(), 1);
@@ -320,6 +326,7 @@ fn what_could_not_be_seen_is_never_tried_again() {
     let record = record(ran);
     assert!(record.says.starts_with("Discord may still be open.") && !record.quiet);
     assert_eq!(record.lines[0].at, At::Unseen);
+    assert_ne!(record.how, Some(Ended::Done));
 }
 
 #[test]
@@ -425,6 +432,8 @@ fn a_choice_and_a_confirmation_are_the_person_s_and_not_the_model_s() {
     );
     assert_eq!(seen.did, [quit("Discord"), quit("Discord PTB")]);
     assert_eq!(seen.held, [(7, true)]);
+    // The Notch sets the safe answer first, and has to know which that is.
+    assert_eq!(seen.may, [false, true]);
     assert_eq!(
         (record(ran).says.as_str(), model.requests()),
         ("It is done.", 1)
@@ -446,6 +455,7 @@ fn a_choice_and_a_confirmation_are_the_person_s_and_not_the_model_s() {
     assert_eq!((seen.held, seen.asked.len()), (vec![(8, false)], 1));
     let record = record(ran);
     assert_eq!(record.says, "Left as it is.");
+    assert_eq!(record.how, Some(Ended::Declined));
     assert!(record.instead.is_none());
 }
 
@@ -499,6 +509,7 @@ fn a_stop_ends_it_before_the_next_request_and_the_next_act() {
     );
     assert_eq!((model.requests(), seen.did.len()), (1, 1));
     let record = record(ran);
+    assert_eq!(record.how, Some(Ended::Stopped));
     assert_eq!(record.says, "Discord is closed. Stopped.");
     assert!(record.instead.is_none());
 }
@@ -593,6 +604,7 @@ fn what_stood_in_a_window_is_told_and_not_kept() {
     );
     // A record is neither saved nor read out by a voice service.
     let record = record(ran);
+    assert_eq!(record.how, None, "it is something to read");
     assert_eq!(record.says, "Anna wrote that the build is done.");
     assert!(!record.quiet && record.instead.is_none() && record.lines.is_empty());
     assert_eq!(seen.did.len(), 1);
