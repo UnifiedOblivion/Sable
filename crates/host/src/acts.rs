@@ -86,7 +86,8 @@ struct Asked {
 pub struct Acts {
     /// Stands in for this PC in a test.
     pc: Option<Arc<dyn pc::Pc>>,
-    under_way: Vec<(live::Worker<Worked>, Act, To)>,
+    /// Each with the request it belongs to.
+    under_way: Vec<(live::Worker<Worked>, Act, To, u64)>,
     changes: Vec<Made>,
     /// What there is to say of a shutdown, once the line of Ask is free.
     news: Option<tune::News>,
@@ -162,7 +163,7 @@ impl Acts {
     /// Whether all that is under way only reads.
     pub fn only_reads(&self) -> bool {
         let reads = |act: &Act| matches!(act, Act::Look { .. });
-        !self.under_way.is_empty() && self.under_way.iter().all(|(_, act, _)| reads(act))
+        !self.under_way.is_empty() && self.under_way.iter().all(|(_, act, ..)| reads(act))
     }
     /// What was done of an act before its question came, in words, while that
     /// is open. Of what it asks about nothing has been done. `None` where that
@@ -317,7 +318,8 @@ impl App {
             _ => COINIT_MULTITHREADED,
         };
         let worker = live::worker(native::VOICE_EVENT, mode, work);
-        self.acts.under_way.push((worker, act, to))
+        let request = self.acts.request;
+        self.acts.under_way.push((worker, act, to, request))
     }
 
     /// Do one act, or bring the question it needs first.
@@ -345,7 +347,8 @@ impl App {
             return self.take_back(ways, stop, to);
         }
         if let Some(worked) = self.sables_own(&act) {
-            return self.came(act, worked, to);
+            let request = self.acts.request;
+            return self.came(act, worked, to, request);
         }
         let inside = matches!(act, Act::Work { .. } | Act::Find { .. });
         if inside && self.acts.touched == Some(self.acts.request) {
@@ -410,11 +413,11 @@ impl App {
                 at += 1;
                 continue;
             }
-            let (worker, act, to) = self.acts.under_way.remove(at);
+            let (worker, act, to, request) = self.acts.under_way.remove(at);
             let worked = worker
                 .join()
                 .unwrap_or_else(|| unseen("Sable couldn’t verify the result".into()).into());
-            self.came(act, worked, to)
+            self.came(act, worked, to, request)
         }
     }
     /// A shutdown that is close, or was slept through. It waits while the
@@ -449,8 +452,9 @@ impl App {
             _ => {}
         }
     }
-    /// An act is over: keep its way back, then answer.
-    fn came(&mut self, act: Act, worked: Worked, to: To) {
+    /// An act is over: keep its way back, then answer. `request` is the one
+    /// it was asked for with, which may not be the last one any more.
+    fn came(&mut self, act: Act, worked: Worked, to: To, request: u64) {
         let Worked {
             mut outcome,
             mut back,
@@ -474,7 +478,14 @@ impl App {
             self.acts.wrote = wrote
         }
         if touched {
-            self.acts.touched = Some(self.acts.request)
+            self.acts.touched = Some(request)
+        }
+        if request != self.acts.request && matches!(outcome, Outcome::Confirm { .. }) {
+            // Nobody asks it any more, and the question that is open now stays.
+            if let Some(Held::Back(_, rest)) = held {
+                self.acts.again(rest)
+            }
+            return;
         }
         if let Some((patch, says)) = own {
             let (came, change) = self.patch_spoken(patch, says);
@@ -491,14 +502,14 @@ impl App {
             let number = self.acts.number();
             self.acts.changes.push(Made {
                 number,
-                request: self.acts.request,
+                request,
                 way,
             });
             if self.acts.changes.len() > KEPT {
                 self.acts.changes.remove(0);
             }
             // One that was stopped half way has done something as well.
-            self.acts.acted = Some(self.acts.request);
+            self.acts.acted = self.acts.acted.max(Some(request));
             if let Outcome::Done { undo, .. } = &mut outcome {
                 *undo = Some(Undo(number))
             }
@@ -524,7 +535,7 @@ impl App {
             Outcome::Stopped => {}
             _ if act == Act::Undo => {}
             _ => {
-                self.acts.acted = Some(self.acts.request);
+                self.acts.acted = self.acts.acted.max(Some(request));
                 let app = app.or_else(|| {
                     // "This window" goes by the name of its app from here on.
                     let front = matches!(
@@ -539,13 +550,37 @@ impl App {
                 self.acts.remember(&act, app, &outcome)
             }
         }
-        self.answer_act(&act, outcome, to);
-        if let Some(left) = left {
-            self.deed_left(&left)
+        // Its run may have given it up by now. The person stopped it, and is
+        // told how far it came, or it took too long, and nobody has told them
+        // what came of it.
+        let asks = matches!(outcome, Outcome::Confirm { .. } | Outcome::Which { .. });
+        let heard = match to {
+            To::Run(reply) => {
+                let heard = reply.send(outcome.clone()).is_ok();
+                if heard || self.deed_cut_off(request) {
+                    self.deed_did(&act, &outcome)
+                } else {
+                    self.deed_late(&act, &outcome)
+                }
+                heard
+            }
+            To::Notch => {
+                self.told_by_hand(&act, outcome);
+                true
+            }
+        };
+        if !heard && asks {
+            self.acts.unheld();
+            self.acts.asked = None
+        }
+        match left {
+            Some(left) if heard || self.deed_cut_off(request) => self.deed_left(&left),
+            Some(left) => self.deed_late(&act, &unseen(left)),
+            None => {}
         }
     }
-    /// Every outcome leaves here. The Notch's own line hears of it first, as
-    /// the run goes on the moment it has its answer.
+    /// The answer to what never got to a worker. The Notch's own line hears of
+    /// it first, as the run goes on the moment it has its answer.
     fn answer_act(&mut self, act: &Act, outcome: Outcome, to: To) {
         match to {
             To::Run(reply) => {

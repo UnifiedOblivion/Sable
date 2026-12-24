@@ -626,6 +626,9 @@ impl Hands {
                 1
             };
             for turn in 0..turns {
+                if turn == 0 && terms.stopped() {
+                    return Ok(Worked::Stopped { typed: 0 });
+                }
                 let done = if door == Door::Select && s.classic {
                     classic::choose(&self.uia, &s.el, || pattern.act(door, work))
                 } else {
@@ -692,6 +695,9 @@ impl Hands {
         terms: &Terms,
     ) -> Done<Worked> {
         let name = s.short();
+        if terms.stopped() {
+            return Ok(Worked::Stopped { typed: 0 });
+        }
         if let Err(e) = Pattern(&s.el).act(Door::Value, &Work::Write(to.into())) {
             if untouched(&e) {
                 return Err(Why::NoWay);

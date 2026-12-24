@@ -588,6 +588,10 @@ impl App {
         self.deeds.cut = Some(self.acts.request());
         self.deed_end(&Act::Undo, says, At::Left, None)
     }
+    /// Whether the person stopped this request.
+    pub fn deed_cut_off(&self, request: u64) -> bool {
+        self.deeds.cut == Some(request)
+    }
     /// What the stopped act had done by then, now that it is known. Letters in
     /// a field stay there, and the person has to know of them.
     pub fn deed_left(&mut self, what: &str) {

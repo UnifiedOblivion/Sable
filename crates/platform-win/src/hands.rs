@@ -36,6 +36,7 @@ use serde::{Deserialize, Serialize};
 #[doc(hidden)]
 pub use shows::Looks;
 use std::{
+    cell::RefCell,
     path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -81,9 +82,15 @@ pub enum Weight {
     /// The person does this themselves, whoever asks for it.
     Yours,
 }
+thread_local! {
+    /// Whether whoever asked for what this thread does was let go meanwhile.
+    static LATE: RefCell<Arc<AtomicBool>> = RefCell::default();
+}
 impl Terms {
+    /// What nobody waits for any more is not begun: they were told that the
+    /// app does not answer.
     fn stopped(&self) -> bool {
-        (self.stop)()
+        (self.stop)() || LATE.with_borrow(|late| late.load(Ordering::SeqCst))
     }
 }
 /// Shows the person that Sable has the keyboard in one window: a closed line
@@ -946,7 +953,10 @@ fn ask_for<T: Send + 'static>(
         return Err(Why::Unarmed);
     }
     let (tx, rx) = mpsc::channel();
+    let late = Arc::new(AtomicBool::new(false));
+    let told = late.clone();
     let mut job: Job = Box::new(move |hands| {
+        LATE.set(told);
         let _ = tx.send(work(hands));
     });
     let mut to = 0;
@@ -973,6 +983,7 @@ fn ask_for<T: Send + 'static>(
         Ok(done) => done,
         Err(RecvTimeoutError::Disconnected) => Err(Why::Unreadable),
         Err(RecvTimeoutError::Timeout) => {
+            late.store(true, Ordering::SeqCst);
             // It is stuck where no limit reaches. The next request gets
             // hands of its own, and these go when they are let go.
             let mut line = LINE.lock().unwrap_or_else(|e| e.into_inner());

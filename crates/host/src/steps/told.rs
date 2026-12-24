@@ -24,6 +24,8 @@ pub struct Told {
     back: Option<acts::Undo>,
     /// What had left this PC where it was understood here.
     known: Option<Sent>,
+    /// What came of acts that were given up, while the line was in use.
+    late: Vec<String>,
     /// The end is on the line. What is spoken after it opens nothing.
     pub ended: bool,
     /// What to offer once the answer on the card has been read, and how many
@@ -101,6 +103,28 @@ impl App {
             _ => {}
         }
     }
+    /// An act came to its end after its run had given it up, and has said that
+    /// nobody knows what came of it. Now somebody does.
+    pub fn deed_late(&mut self, act: &Act, outcome: &Outcome) {
+        let (says, mark, how, back) = match outcome {
+            Outcome::Done { says, undo } => (says, At::Seen, How::Done, *undo),
+            Outcome::Already { says } => (says, At::Seen, How::Done, None),
+            Outcome::Unseen { says } => (says, At::Unseen, How::Unseen, None),
+            Outcome::Not { says, .. } => (says, At::Failed, How::Failed, None),
+            _ => return,
+        };
+        let says = format!("It took longer. {}", says.trim_end_matches('.'));
+        let steps = self.deed_steps();
+        if steps.running() || steps.asks() {
+            // The run goes on without it, or another one does. That says it
+            // with its own end.
+            self.deeds.told.late.push(says);
+            return;
+        }
+        self.deeds.undo = back;
+        self.deed_end(act, says.clone(), mark, back.map(|_| Key::Undo));
+        self.deed_record(&says, how, Sent::Nothing)
+    }
     /// A run asks. The first answer of a `may` is its yes.
     pub fn deed_question(
         &mut self,
@@ -165,6 +189,9 @@ impl App {
         // A no is to what was asked. What had been done by then stays.
         if let Some(before) = told.before.filter(|_| how == How::Declined) {
             says = format!("{} Already done: {before}.", says.trim_end())
+        }
+        for late in &told.late {
+            says = format!("{} {late}.", says.trim_end())
         }
         if says.ends_with('.') && !says.contains(". ") {
             says.pop();

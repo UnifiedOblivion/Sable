@@ -934,6 +934,34 @@ fn a_minimized_window_is_worked_where_it_is() {
         },
     );
 }
+/// Whoever asked was told that the app does not answer. What was asked for is
+/// not begun after that.
+#[test]
+fn what_nobody_waits_for_any_more_is_not_begun() {
+    stage::run(
+        "hands::tests::what_nobody_waits_for_any_more_is_not_begun",
+        || {
+            let a = stage::App::own("plain");
+            let app = of(&a);
+            let view = look(app, None, &free()).unwrap();
+            let on = number(&view, "Shuffle");
+            let (tx, rx) = mpsc::channel();
+            let given_up = ask_for(REST, Duration::from_millis(100), move |hands| {
+                std::thread::sleep(Duration::from_millis(400));
+                let done = hands.work(view.id, on, &Work::Switch(true), None, &free());
+                tx.send(done).unwrap();
+                Ok(())
+            });
+            assert_eq!(given_up, Err(Why::Hangs));
+            let done = rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert_eq!(done, Ok(Worked::Stopped { typed: 0 }));
+            assert!(!a.said().iter().any(|l| l.contains("command")));
+            // The next one is asked for anew, and is done.
+            let on = step(app, "Shuffle", Work::Switch(true), false);
+            assert_eq!(change(on).text(), "off -> on");
+        },
+    );
+}
 #[test]
 fn a_way_that_worked_is_taken_again() {
     stage::run("hands::tests::a_way_that_worked_is_taken_again", || {

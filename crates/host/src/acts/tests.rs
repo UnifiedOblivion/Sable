@@ -1113,6 +1113,70 @@ fn undo_takes_back_the_last_request_and_nothing_older() {
     assert_eq!(stand.log(), ["sound back"]);
     app.bar.writable = false;
 }
+/// The attack: a run that waited for twenty seconds has said that nobody knows
+/// what came of it, and then it was done.
+#[test]
+fn what_came_after_its_run_had_gone_is_told() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    let late = |app: &mut App, act: Act| {
+        let (reply, run) = channel();
+        app.act(act, Stop::default(), To::Run(reply));
+        drop(run);
+        let end = Instant::now() + Duration::from_secs(20);
+        while !app.acts.under_way.is_empty() && Instant::now() < end {
+            app.finish_acts();
+            std::thread::sleep(Duration::from_millis(2))
+        }
+        app.deed_steps().words()
+    };
+    app.ask_opens();
+    let says = late(&mut app, quit("Discord", false));
+    assert_eq!(says, "It took longer. Discord is closed");
+    assert_eq!(app.deeds.records[0].says, says);
+    // With the way back, as if it had been in time.
+    app.ask_opens();
+    let was = stand.room().level;
+    late(
+        &mut app,
+        Act::Level {
+            of: Of::Pc,
+            to: Level::To(77),
+        },
+    );
+    assert_eq!(app.deed_steps().key(), Some(&island::steps::Key::Undo));
+    let done = undo(&mut app);
+    assert!(matches!(done, Outcome::Done { .. }), "{done:?}");
+    assert_eq!(stand.room().level, was);
+    // Another run has the line by then: it says so with its own end.
+    app.ask_opens();
+    app.deed_run(vec![voice::acts::Line {
+        says: "Reading the window".into(),
+        at: voice::acts::At::Doing,
+        app: None,
+    }]);
+    late(&mut app, quit("Spotify", false));
+    app.deed_ran("Steam is open.".into(), voice::task::Ended::Done);
+    assert_eq!(
+        app.deed_steps().words(),
+        "Steam is open. It took longer. Spotify is closed."
+    );
+    // A question of one that is gone takes the place of no other.
+    app.ask_opens();
+    let row = tune::rows().iter().find(|s| s.risk == tune::Risk::Ask);
+    let row = row.unwrap();
+    let asks = set(row.id, "on");
+    let (reply, run) = channel();
+    app.act(asks, Stop::default(), To::Run(reply));
+    drop(run);
+    while !app.acts.under_way.is_empty() {
+        app.finish_acts();
+        std::thread::sleep(Duration::from_millis(2))
+    }
+    assert!(app.acts.held.is_none());
+    app.bar.writable = false;
+}
 /// What each kind of change goes back to.
 #[test]
 fn everything_that_can_go_back_does() {
