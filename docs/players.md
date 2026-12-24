@@ -13,16 +13,16 @@ Sable tries these methods in order:
 
 After each step, Sable checks the result. If nothing can be started automatically, Ask tells you what it couldn’t find or start and leaves the page open.
 
-When **Work inside apps** is off in **Settings → Ask**, Sable uses only methods 1, 2 and 4, and tells you when an action stops there. Songs, albums and artists open by Apple Music’s own link where Apple’s public search knows them, and otherwise on the player’s website. Playlists and adding need the window, so Ask doesn’t do either.
+When **Work inside apps** is off in **Settings → Ask**, Sable uses only methods 1, 2 and 4, and tells you when an action stops there. Songs, albums and artists open via Apple Music’s own link when Apple’s public search finds them, or on the player’s website otherwise. Playlists and adding require the app window, so Ask skips both.
 
 Sable doesn’t use player web APIs and doesn’t require API keys — Spotify and TIDAL don’t allow assistants to use theirs. The only external request is Apple’s public search, used when Apple Music’s own search finds no clear match for a song. You can turn this off under **Song lookup** in **Settings → Ask**; it sends only the song name, artist (if named) and your PC’s country (`acts/players/lookup.rs`). Playlist names are never sent there. **Recent actions** in **Settings → Ask** notes whenever a music search was sent to Apple.
 
 ## When Ask asks first
 
-- **Names, to play or show.** A name is treated as certain only when it has the same words or sound in the same order, with nothing left over except additions like “feat. …” or “Remastered 2011”. If only one result comes close and everything left over is in brackets, as in “Golden Hour (Radio Edit)”, Ask plays that one. For a live version, a different number or a longer title, Ask shows up to three choices. A playlist is also certain when it’s the only one with every word you said and its name begins with them: “gym” is “Gym 2025”, but “cleaning” isn’t “Sunday Cleaning”.
-- **Names, to add.** Both the song and the playlist need the same words. If they only sound alike, Ask shows the choices. Spelling that changes nothing doesn’t count: “the” in front, “-in’” for “-ing”, “-our” for “-or”, “OK” for “okay”, or a number in digits.
-- **Adding.** Ask reads the whole playlist first, for up to ten seconds. If the song may already be there, if it’s there with something else in brackets or behind a dash, or if the playlist couldn’t be read to the end, Ask prompts you before adding. Saying yes adds only the song named in the question; if the player finds another one by then, Ask names it and adds nothing.
-- **“This song”.** This means the song you hear. If it’s playing in a different app from the one with the playlist, Ask names both and adds nothing.
+- **Names, to play or show.** A name is treated as certain only when it has the same words or sound in the same order, with nothing left over except additions like “feat. …” or “Remastered 2011”. If only one result matches closely and the extra text is in parentheses, such as “Golden Hour (Radio Edit)”, Ask plays it. For a live version, a different number or a longer title, Ask shows up to three choices. A playlist is also certain when it’s the only one with every word you said and its name begins with them: “gym” is “Gym 2025”, but “cleaning” isn’t “Sunday Cleaning”.
+- **Names, to add.** Both the song and the playlist need the same words. If they only sound alike, Ask shows the choices. Minor spelling differences are ignored: a leading “the”, “-in’” for “-ing”, “-our” for “-or”, “OK” for “okay”, or digits instead of number words.
+- **Adding.** Ask reads the whole playlist first, for up to ten seconds. If the song may already be there (including a version with extra text in parentheses or after a dash), or if the playlist couldn’t be read to the end, Ask prompts you before adding. Confirming adds only the song named in the prompt; if the player returns a different recording when searching again, Ask names it and adds nothing.
+- **“This song”.** This means the song you hear. If it’s playing in a different app from the one with the playlist, Ask names both and adds nothing; you can still add it by saying the song’s name.
 
 The rules are in `acts/players/pick.rs`, with 143 example requests in `pick/requests.rs` and `pick/requests/second.rs`.
 

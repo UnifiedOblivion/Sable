@@ -703,7 +703,7 @@ fn a_long_list_is_read_whole_and_in_time() {
             let mut all = (0..3).map(|_| ask());
             let mut came = all.find(|came| !late(came)).expect("too busy");
             let told = told.lock().unwrap().clone();
-            assert!(told.contains(&"Reading “Gym”…".to_owned()), "{told:?}");
+            assert!(told.contains(&"Reading “Gym”".to_owned()), "{told:?}");
             // It can come to a question as well. That is answered, and the
             // song is in there once.
             if let Some(held) = came.held.take() {

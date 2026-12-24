@@ -260,7 +260,7 @@ impl At<'_> {
         // Who has said yes does not wait for all of it once more.
         if !self.unread {
             self.here
-                .says(&format!("Reading {}…", quoted(name)), &self.name)
+                .says(&format!("Reading {}", quoted(name)), &self.name)
         }
         if self.order(Order::Open(i))? != Said::Done {
             return Ok((vec![], false));
