@@ -154,6 +154,10 @@ pub fn shell_reads_another(path: &Path) -> bool {
     };
     path.components().any(end) || Name::of(path).is_some_and(|n| n.shell_gets_wrong())
 }
+/// The same place, in whatever letters.
+pub fn same_path(a: &Path, b: &Path) -> bool {
+    fold(&wide(a.as_os_str())) == fold(&wide(b.as_os_str()))
+}
 pub fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().collect()
 }

@@ -279,6 +279,7 @@ impl From<Fault> for Trouble {
     fn from(f: Fault) -> Self {
         match f.why() {
             Why::Other if f.code == NO_ANSWER => Self::Unknown,
+            Why::Other if f.code == CHANGED => Self::Changed,
             Why::Missing => Self::Missing,
             Why::Taken => Self::Taken,
             Why::Busy => Self::Busy(vec![]),

@@ -379,6 +379,10 @@ impl<'a> Run<'a> {
                     // Another drive under the same path is not this one.
                     return Err(Halt::Away);
                 }
+                if !same_path(&f.place, &place.place) {
+                    // A link has taken its place, or the place of one above.
+                    return Ok(Err(Fault::new(Call::Folder, 3)));
+                }
                 let f = Arc::new(f);
                 self.pins.insert((n, will), f.clone());
                 Ok(Ok(f))

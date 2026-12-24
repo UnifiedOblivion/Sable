@@ -270,6 +270,7 @@ impl Draft {
             .from
             .clone()
             .expect("it came from somewhere");
+        let was = self.plan.items[n].was.unwrap_or_default();
         let mut maker = Maker {
             sys,
             index: HashMap::new(),
@@ -281,8 +282,13 @@ impl Draft {
         };
         let place = maker.draft.plan.folders[from.folder as usize].clone();
         let shown = place.shown.join(from.name.os());
+        let first = maker.draft.plan.items.len();
         let r = sys.folder(&place.place, Will::Take).and_then(|f| {
             let look = sys.open(&f, &from.name, How::Look)?.look;
+            // Yes was said to what was shown.
+            if !(look.stamp.same_file(&was) || look.stamp.unchanged(&was)) {
+                return Err(Fault::new(Call::Open, CHANGED));
+            }
             maker.forever(
                 &Src {
                     n: from.folder,
@@ -294,6 +300,8 @@ impl Draft {
             )
         });
         if let Err(f) = r {
+            // All of it or nothing: a folder that is left holds what it held.
+            maker.draft.dropped[first..].fill(Drop::Quiet);
             maker.end(shown, End::Failed(f.into()))
         }
         *self = maker.draft;
@@ -539,6 +547,25 @@ impl Maker<'_> {
         }
         Ok(())
     }
+    /// Into a folder that was seen in a list, or at its name. Opening it
+    /// follows links, so if a junction has taken its place since, that is no
+    /// longer the folder the user sees: what lies behind it is not in this
+    /// tree. While it is open nobody can put something else there.
+    fn enter(&self, above: &Folder, name: &Name, seen: &Look, will: Will) -> Res<Arc<Folder>> {
+        let folder = self.sys.folder(&above.place.join(name.os()), will)?;
+        let now = self.sys.open(above, name, How::Look)?.look;
+        let id = folder.stamp.id;
+        let same = if id != 0 {
+            now.stamp.id == id && seen.stamp.id == id
+        } else {
+            same_path(&folder.place, &above.place.join(name.os()))
+        };
+        if now.folder() && same {
+            Ok(Arc::new(folder))
+        } else {
+            Err(Fault::new(Call::Folder, CHANGED))
+        }
+    }
     /// What stands at a name, or nothing.
     fn there(&self, dst: &Dst, name: &Name) -> Res<Option<Look>> {
         let Some(folder) = &dst.folder else {
@@ -624,8 +651,8 @@ impl Maker<'_> {
             let made = twin.filter(|t| self.draft.plan.items[*t].act == Act::Folder);
             let below = match (there, made) {
                 (Some(t), _) if t.folder() => {
-                    let folder =
-                        Arc::new(self.sys.folder(&dst.place.join(new.os()), Will::Change)?);
+                    let above = dst.folder.as_ref().expect("something stands in it");
+                    let folder = self.enter(above, &new, &t, Will::Change)?;
                     Some(Dst {
                         n: self.place(&folder),
                         volume: folder.volume.clone(),
@@ -702,7 +729,7 @@ impl Maker<'_> {
                     )
                 }
             };
-            self.walk(&src.folder, name, &below, need)?;
+            self.walk(&src.folder, name, &look, &below, need)?;
             if self.moving {
                 self.draft.push(
                     Item {
@@ -791,9 +818,16 @@ impl Maker<'_> {
         }
         self.draft.names.entry((dst.n, dst.key(name))).or_insert(n);
     }
-    fn walk(&mut self, above: &Folder, name: &Name, dst: &Dst, need: Option<usize>) -> Res<()> {
+    fn walk(
+        &mut self,
+        above: &Folder,
+        name: &Name,
+        seen: &Look,
+        dst: &Dst,
+        need: Option<usize>,
+    ) -> Res<()> {
         let will = if self.moving { Will::Take } else { Will::Read };
-        let folder = Arc::new(self.sys.folder(&above.place.join(name.os()), will)?);
+        let folder = self.enter(above, name, seen, will)?;
         let src = Src {
             n: self.place(&folder),
             folder,
@@ -871,7 +905,7 @@ impl Maker<'_> {
         sum.names |= name.shell_gets_wrong();
         sum.size += look.stamp.size;
         if look.folder() {
-            let folder = self.sys.folder(&above.place.join(name.os()), Will::Read)?;
+            let folder = self.enter(above, name, &look, Will::Read)?;
             sum.names |= folder.cased;
             for e in self.sys.list(&folder)? {
                 self.sum(&folder, &e.name, e.look, sum)?
@@ -1053,10 +1087,7 @@ impl Maker<'_> {
         if !look.folder() {
             return Ok(self.draft.push(item(Act::Delete), need));
         }
-        let folder = Arc::new(
-            self.sys
-                .folder(&src.folder.place.join(name.os()), Will::Take)?,
-        );
+        let folder = self.enter(&src.folder, name, &look, Will::Take)?;
         let below = Src {
             n: self.place(&folder),
             folder,

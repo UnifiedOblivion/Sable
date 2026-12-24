@@ -81,6 +81,8 @@ pub const NO_BIN: u32 = 0xe000_0003;
 /// Windows' engine ended without a word about this one, and nobody had asked it
 /// to stop. It may have been done.
 pub const NO_ANSWER: u32 = 0xe000_0004;
+/// Something else stands there than what was seen before.
+pub const CHANGED: u32 = 0xe000_0005;
 
 impl Fault {
     pub fn new(call: Call, code: u32) -> Self {
