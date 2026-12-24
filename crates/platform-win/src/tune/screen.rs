@@ -28,14 +28,14 @@ fn here() -> Res<String> {
         .into_iter()
         .find(|(h, _)| *h == front)
         .map(|(_, info)| text(&info.szDevice))
-        .ok_or(Fault::NotHere("a screen"))
+        .ok_or(Fault::NotHere("a display"))
 }
 fn handle(device: &str) -> Res<HMONITOR> {
     screens::handles()
         .into_iter()
         .find(|(_, info)| text(&info.szDevice) == device)
         .map(|(h, _)| h)
-        .ok_or(Fault::NotHere("that screen any more"))
+        .ok_or(Fault::NotHere("that display anymore"))
 }
 /// The screen a state is about, and the rest of it.
 fn parts(state: &str) -> Res<(&str, &str)> {
@@ -73,7 +73,7 @@ fn first(wmi: &IWbemServices, query: &str) -> Res<IWbemClassObject> {
         let _ = all.Next(2000, &mut found, &mut n);
     }
     let [one] = found;
-    one.ok_or(Fault::NotHere("a built-in screen"))
+    one.ok_or(Fault::NotHere("a built-in display"))
 }
 fn field(o: &IWbemClassObject, name: &str) -> Res<VARIANT> {
     let mut v = VARIANT::default();
@@ -174,11 +174,12 @@ fn beside(all: impl Iterator<Item = i32>, now: i32, up: bool) -> Option<i32> {
 pub struct Ddc(pub bool);
 impl Ddc {
     fn of(&self, device: &str) -> Res<String> {
-        let monitors =
-            Monitors::of(handle(device)?).ok_or(Fault::NotHere("a monitor that listens"))?;
-        let (_, [lo, value, hi]) = monitors
-            .ask(self.0)
-            .ok_or(Fault::NotHere("a monitor that listens"))?;
+        let monitors = Monitors::of(handle(device)?).ok_or(Fault::NotHere(
+            "a monitor that supports brightness controls",
+        ))?;
+        let (_, [lo, value, hi]) = monitors.ask(self.0).ok_or(Fault::NotHere(
+            "a monitor that supports brightness controls",
+        ))?;
         Ok(format!("{device} {value} {lo} {hi}"))
     }
     fn numbers(rest: &str) -> Res<[i32; 3]> {
@@ -290,7 +291,7 @@ impl Mode {
         let (device, rest) = parts(state)?;
         let to = Shape::parse(rest)?;
         let mut m =
-            mode(device, ENUM_CURRENT_SETTINGS).ok_or(Fault::NotHere("that screen any more"))?;
+            mode(device, ENUM_CURRENT_SETTINGS).ok_or(Fault::NotHere("that display anymore"))?;
         m.dmPelsWidth = to.w;
         m.dmPelsHeight = to.h;
         m.dmDisplayFrequency = to.hz;
@@ -375,7 +376,7 @@ impl Door for Mode {
     fn again(&self, like: &str) -> Res<String> {
         let device = parts(like)?.0;
         let m =
-            mode(device, ENUM_CURRENT_SETTINGS).ok_or(Fault::NotHere("that screen any more"))?;
+            mode(device, ENUM_CURRENT_SETTINGS).ok_or(Fault::NotHere("that display anymore"))?;
         Ok(Shape::of(&m).text(device))
     }
     fn write(&self, state: &str) -> Res<()> {
@@ -454,7 +455,7 @@ fn path(device: &str) -> Res<DISPLAYCONFIG_PATH_INFO> {
                 DisplayConfigGetDeviceInfo(&mut source.header) == 0
                     && text(&source.viewGdiDeviceName) == device
             })
-            .ok_or(Fault::NotHere("that screen any more"))
+            .ok_or(Fault::NotHere("that display anymore"))
     }
 }
 /// One record about a screen, as plain numbers: some of them have no name in
@@ -580,7 +581,7 @@ impl Door for Hdr {
             (all[5] & 1 == 1 && all[5] & 4 == 0, all[5] & 2 != 0)
         };
         if !has {
-            return Err(Fault::NotHere("a screen with HDR"));
+            return Err(Fault::NotHere("an HDR display"));
         }
         Ok(format!("{device} {}", bit(is)))
     }
@@ -661,7 +662,7 @@ impl Door for Project {
             return Err(Fault::Page);
         };
         if *n > 0 && connected() < 2 {
-            return Err(Fault::NotHere("a second screen"));
+            return Err(Fault::NotHere("a second display"));
         }
         let to = TOPOLOGIES.get(usize::from(*n)).ok_or(Fault::Page)?;
         Ok(to.to_string())
@@ -707,7 +708,7 @@ impl Door for Main {
         let to = all
             .iter()
             .find(|(device, ..)| device == state)
-            .ok_or(Fault::NotHere("that screen any more"))?
+            .ok_or(Fault::NotHere("that display anymore"))?
             .2;
         for (device, _, at) in &all {
             let mut m = mode(device, ENUM_CURRENT_SETTINGS).ok_or(Fault::Refused)?;
@@ -739,7 +740,7 @@ impl Door for Main {
         };
         let all = places();
         if all.len() < 2 {
-            return Err(Fault::NotHere("a second screen"));
+            return Err(Fault::NotHere("a second display"));
         }
         let others: Vec<_> = all.iter().filter(|(device, ..)| device != now).collect();
         match (said.as_str(), &others[..]) {
@@ -771,7 +772,7 @@ pub fn taskbar_edge() -> Res<u32> {
     };
     (unsafe { SHAppBarMessage(ABM_GETTASKBARPOS, &mut data) } != 0)
         .then_some(data.uEdge)
-        .ok_or(Fault::NotHere("Windows' taskbar"))
+        .ok_or(Fault::NotHere("a Windows taskbar"))
 }
 
 #[cfg(test)]

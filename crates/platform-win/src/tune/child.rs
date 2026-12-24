@@ -94,7 +94,7 @@ fn told(output: &str) -> Res<String> {
     }
     Err(match line("no=") {
         Some("page") => Fault::Page,
-        Some("here") => Fault::NotHere("this version of Windows"),
+        Some("here") => Fault::NotHere("support for this in this version of Windows"),
         Some("armed") => Fault::Unarmed,
         Some(code) => code.parse().map_or(Fault::Refused, Fault::Failed),
         // It fell over before it could say anything.

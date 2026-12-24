@@ -455,7 +455,7 @@ impl Door for Proxy {
             Value::On(true) => {
                 const ADDRESS: &str = r"C\Internet Settings\ProxyServer";
                 if reg::text(ADDRESS).is_none_or(|s| s.is_empty()) {
-                    return Err(Fault::NotHere("the address of a proxy server"));
+                    return Err(Fault::NotHere("a proxy server address"));
                 }
                 flags | Self::SERVER
             }

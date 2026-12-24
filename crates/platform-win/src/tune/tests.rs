@@ -703,7 +703,7 @@ fn a_door_that_fails_leads_to_the_next_and_the_last_to_the_page() {
         panic!("{done:?}")
     };
     assert!(
-        says.contains("not changed") && page == "ms-settings:taskbar",
+        says.contains("wasn’t changed") && page == "ms-settings:taskbar",
         "{says}"
     );
 }
@@ -767,7 +767,7 @@ fn a_question_comes_before_the_first_write() {
     for s in rows().iter().filter(|s| s.back == Back::Gone) {
         let done = change(s, &Value::Do, false, &patient);
         assert!(
-            matches!(&done, Outcome::Ask { asks, .. } if asks.contains("cannot be undone")),
+            matches!(&done, Outcome::Ask { asks, .. } if asks.contains("can’t be undone")),
             "{done:?}"
         );
     }

@@ -144,7 +144,9 @@ pub type Raw = unsafe extern "system" fn() -> isize;
 pub fn late(library: PCWSTR, name: PCSTR) -> Res<Raw> {
     unsafe {
         let library = LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
-        GetProcAddress(library, name).ok_or(Fault::NotHere("this version of Windows"))
+        GetProcAddress(library, name).ok_or(Fault::NotHere(
+            "support for this in this version of Windows",
+        ))
     }
 }
 /// The same for a library by its whole path.
@@ -1048,7 +1050,7 @@ impl Door for Saver {
     }
     fn aim(&self, want: &Value, _: &str) -> Res<String> {
         if *want == Value::On(true) && !saver_chosen() {
-            return Err(Fault::NotHere("a chosen screen saver"));
+            return Err(Fault::NotHere("a screen saver selected"));
         }
         flag(want)
     }
@@ -1409,7 +1411,9 @@ impl Program {
 impl Door for Program {
     fn read(&self, _: Option<&Value>) -> Res<String> {
         if !system32(self.0).is_file() {
-            return Err(Fault::NotHere("this version of Windows"));
+            return Err(Fault::NotHere(
+                "support for this in this version of Windows",
+            ));
         }
         Ok(bit(!self.runs().is_empty()))
     }

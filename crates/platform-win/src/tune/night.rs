@@ -312,7 +312,9 @@ impl Door for Schedule {
                 // it at midnight.
                 const PLACE: &str = r"L\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location\Value";
                 if reg::text(PLACE).as_deref() != Some("Allow") {
-                    return Err(Fault::NotHere("the location, which sunset needs"));
+                    return Err(Fault::NotHere(
+                        "location access, which sunset scheduling needs",
+                    ));
                 }
                 Ok("1 -".into())
             }

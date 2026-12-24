@@ -152,7 +152,7 @@ impl PerApp {
                 {
                     return Err(Fault::Refused);
                 }
-                Err(Fault::NotHere("that app in this list"))
+                Err(Fault::NotHere("that app in the list"))
             }
             [one] => Ok(one.path.clone()),
             _ => Err(Fault::Which(

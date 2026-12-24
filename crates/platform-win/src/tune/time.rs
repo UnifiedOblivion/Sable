@@ -105,7 +105,7 @@ impl Door for Zone {
                     .ok_or(Fault::Page)
             })
             .map_err(|e| match e {
-                Fault::NotHere(_) => Fault::Wrong("a city or a zone of Windows' list".into()),
+                Fault::NotHere(_) => Fault::Wrong("a city or Windows time zone".into()),
                 e => e,
             })
     }

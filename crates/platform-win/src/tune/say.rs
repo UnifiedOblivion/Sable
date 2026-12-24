@@ -58,7 +58,7 @@ pub fn is(s: &Setting, v: &Value) -> String {
     format!("{}: {}.", s.title, shown(s, v))
 }
 pub fn standard(s: &Setting) -> String {
-    format!("{}: set to something Sable has no name for.", s.title)
+    format!("{}: using a custom setting.", s.title)
 }
 pub fn changed(s: &Setting, v: &Value) -> String {
     let mut says = match v {
@@ -66,16 +66,16 @@ pub fn changed(s: &Setting, v: &Value) -> String {
         v => format!("{} is now {}.", s.title, shown(s, v)),
     };
     if s.later {
-        says.push_str(" You see it after the next sign-in.")
+        says.push_str(" It takes effect after your next sign-in.")
     }
     says
 }
 pub fn opened(s: &Setting) -> String {
-    format!("Opened: {}.", s.title)
+    format!("Opened {}.", s.title)
 }
 pub fn asks(s: &Setting, v: &Value) -> String {
     match v {
-        Value::Do if s.back == Back::Gone => format!("{}? This cannot be undone.", s.title),
+        Value::Do if s.back == Back::Gone => format!("{}? This can’t be undone.", s.title),
         Value::Do => format!("{}?", s.title),
         v => format!("Change {} to {}?", s.title, shown(s, v)),
     }
@@ -88,17 +88,17 @@ pub fn yes(s: &Setting, v: &Value) -> String {
     }
 }
 pub fn which(s: &Setting) -> String {
-    format!("Which one do you mean for {}?", s.title)
+    format!("Which option for {}?", s.title)
 }
 pub fn unseen(s: &Setting) -> String {
     format!(
-        "Sable tried to change {}, and could not see whether it worked.",
+        "Tried to change {}, but couldn’t confirm the result.",
         s.title
     )
 }
 pub fn unsaved(s: &Setting) -> String {
     format!(
-        "{} was not changed: Sable could not save what it was before.",
+        "{} wasn’t changed. Couldn’t save the previous value.",
         s.title
     )
 }
@@ -106,45 +106,45 @@ pub fn unsaved(s: &Setting) -> String {
 pub fn fault(s: &Setting, why: &Fault) -> String {
     let title = s.title;
     match why {
-        Fault::Unarmed => format!("{title} was not changed: this is a test."),
-        Fault::NotHere(what) => format!("{title} was not changed: this PC does not have {what}."),
-        Fault::Wrong(can) => format!("{title} was not changed. It can be {can}."),
+        Fault::Unarmed => format!("{title} wasn’t changed. Windows actions are off."),
+        Fault::NotHere(what) => format!("{title} wasn’t changed. This PC doesn’t have {what}."),
+        Fault::Wrong(can) => format!("{title} wasn’t changed. Try {can}."),
         Fault::Which(_) => which(s),
-        Fault::Refused => format!("{title} was not changed: Windows did not allow it."),
+        Fault::Refused => format!("{title} wasn’t changed. Windows didn’t allow it."),
         Fault::Page => by_hand(s),
-        Fault::Declined => format!("{title} was not changed: you said no."),
-        Fault::Stopped => format!("{title} was not changed: stopped."),
-        Fault::Failed(_) => format!("{title} was not changed: Windows did not do it."),
+        Fault::Declined => format!("{title} wasn’t changed. Cancelled."),
+        Fault::Stopped => format!("{title} wasn’t changed. Stopped."),
+        Fault::Failed(_) => format!("{title} wasn’t changed. Windows didn’t apply it."),
     }
 }
 pub fn by_hand(s: &Setting) -> String {
-    format!(
-        "You can change {} on this page. Sable changed nothing.",
-        s.title
-    )
+    format!("Change {} on this page. Sable changed nothing.", s.title)
 }
 /// Protection, accounts and passwords.
 pub fn never(s: &Setting) -> String {
     format!(
-        "Sable does not change {}. This is the page for it.",
+        "Sable leaves {} to you. Open the page to change it.",
         s.title
     )
 }
 pub fn newer(s: &Setting) -> String {
-    format!("{} needs a newer Windows. Nothing was changed.", s.title)
+    format!(
+        "{} requires a newer version of Windows. Nothing changed.",
+        s.title
+    )
 }
 pub fn back(s: &Setting, v: Option<&Value>) -> String {
     match v {
-        Some(v) => format!("{} is {} again.", s.title, shown(s, v)),
-        None => format!("{} is as it was before.", s.title),
+        Some(v) => format!("Restored {} to {}.", s.title, shown(s, v)),
+        None => format!("Restored {}.", s.title),
     }
 }
 /// Somebody changed it since.
 pub fn theirs(s: &Setting) -> String {
-    format!("{} was changed since then. Sable left it alone.", s.title)
+    format!("{} changed since then, so Sable left it alone.", s.title)
 }
 pub fn nothing_to_undo() -> String {
-    "There is no change to undo.".into()
+    "Nothing to undo.".into()
 }
 
 /// The answers that are only read.
@@ -160,7 +160,7 @@ pub mod fact {
         format!("Battery: {charge}%{how}.")
     }
     pub fn address(address: &str) -> String {
-        format!("Your IP address is {address}. It is the one inside your own network.")
+        format!("Your local IP address is {address}.")
     }
     pub fn space(drives: &[(String, String, String)]) -> String {
         let one =
@@ -175,37 +175,37 @@ pub mod fact {
     }
     pub fn devices(names: &[String]) -> String {
         match names {
-            [] => "Sable sees no USB devices.".into(),
-            names => format!("Plugged in: {}.", names.join(", ")),
+            [] => "No USB devices found.".into(),
+            names => format!("Connected: {}.", names.join(", ")),
         }
     }
     pub fn internet(on: bool) -> String {
         if on {
-            "You are online."
+            "You’re online."
         } else {
-            "This PC has no internet connection."
+            "This PC isn’t connected to the internet."
         }
         .into()
     }
     pub fn wifi(name: Option<&str>) -> String {
         match name {
-            Some(name) => format!("You are on the Wi-Fi network {name}."),
-            None => "This PC is not on Wi-Fi.".into(),
+            Some(name) => format!("Connected to Wi-Fi network {name}."),
+            None => "Not connected to Wi-Fi.".into(),
         }
     }
     pub fn restart(needed: bool) -> String {
         if needed {
-            "Windows waits for a restart."
+            "Windows needs a restart."
         } else {
             "No restart is needed."
         }
         .into()
     }
     pub fn apps(count: usize) -> String {
-        format!("{count} apps are installed.")
+        format!("{count} apps installed.")
     }
     pub fn name(name: &str) -> String {
-        format!("This PC is called {name}.")
+        format!("This PC is named {name}.")
     }
     pub fn processor(name: &str) -> String {
         format!("Processor: {name}.")
@@ -215,9 +215,9 @@ pub mod fact {
     }
     pub fn may(what: &str, yes: bool) -> String {
         if yes {
-            format!("Sable may use the {what}.")
+            format!("Sable can use the {what}.")
         } else {
-            format!("Windows does not let Sable use the {what}.")
+            format!("Windows doesn’t allow Sable to use the {what}.")
         }
     }
 }
@@ -254,7 +254,7 @@ mod tests {
         ] {
             let says = fault(s, &why);
             assert!(
-                says.contains("not changed") || says.contains("changed nothing"),
+                says.contains("wasn’t changed") || says.contains("changed nothing"),
                 "{says}"
             );
             assert!(!says.contains("is now"), "{says}");
