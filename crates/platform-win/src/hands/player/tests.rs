@@ -383,6 +383,26 @@ fn a_long_playlist_is_read_whole() {
         },
     )
 }
+/// Where the word "playlist" says which entry it is, and where none does.
+#[test]
+fn playlists_that_come_late_into_a_menu_are_waited_for() {
+    stage::run(
+        "hands::player::tests::playlists_that_come_late_into_a_menu_are_waited_for",
+        || {
+            for args in [["slow=1400", "lang=de"], ["slow=1400", "lang=nl"]] {
+                let app = stage::App::player(&args);
+                lists(&app);
+                app.said();
+                let add = Order::Add {
+                    row: None,
+                    list: "K-Pop".into(),
+                };
+                assert_eq!(does(&app, add), Ok(Said::Done), "{args:?}");
+                assert_eq!(deeds(&app), ["added Quiet Engine | K-Pop | p1"]);
+            }
+        },
+    )
+}
 #[test]
 fn what_is_not_clear_in_a_menu_is_left_alone() {
     stage::run(

@@ -17,7 +17,7 @@
 #![allow(non_upper_case_globals)]
 use super::{list, words, *};
 use crate::players::{Parts, Repeat};
-use std::time::Instant;
+use std::{collections::VecDeque, time::Instant};
 use windows::{
     core::{Result as Told, BSTR},
     Win32::System::Variant::VARIANT,
@@ -764,16 +764,20 @@ impl Room<'_> {
     /// The entries that come within a time, once there are no more of them.
     /// Those that were there and are gone again were closed by the person.
     fn come(&self, before: &[Entry], limit: Duration) -> Done<Vec<Entry>> {
+        let begun = Instant::now();
         let mut last = 0;
-        let new = self.until(limit, || {
+        let new = self.until(limit.max(MENU), || {
             let mut now = self.entries();
             now.retain(|e| !before.iter().any(|b| b.number == e.number));
             if now.is_empty() && last > 0 {
                 return Some(Err(Why::Taken));
             }
+            // The time is for the first of them. On a busy PC a look takes
+            // long, and what has begun to come is waited for.
+            let none = now.is_empty() && begun.elapsed() >= limit;
             let settled = !now.is_empty() && now.len() == last;
             last = now.len();
-            settled.then_some(Ok(now))
+            (none || settled).then_some(Ok(now))
         });
         new.unwrap_or(Ok(vec![]))
     }
@@ -1335,12 +1339,21 @@ impl Room<'_> {
         let Some(menu) = self.menu(button)? else {
             return Ok(Said::Lost(Lost::Menu));
         };
+        let own = menu.len();
         let mut open = menu;
-        // Many languages have the word. It only says where to look first.
-        let mut more: Vec<&Entry> = open.iter().filter(|e| e.opens).collect();
-        more.sort_by_key(|e| !words::fold(&e.name).contains("playlist"));
-        let more: Vec<El> = more.iter().map(|e| e.el.clone()).collect();
-        for el in more.iter().take(8) {
+        // Many languages have the word. It only says where to look first, and
+        // to wait there. An entry that has shown nothing gets a second, longer
+        // look after the others.
+        let more = open.iter().filter(|e| e.opens).map(|e| {
+            let likely = words::fold(&e.name).contains("playlist");
+            (e.el.clone(), if likely { MENU } else { SUBMENU })
+        });
+        let mut more: Vec<(El, Duration)> = more.collect();
+        more.sort_by_key(|(_, limit)| std::cmp::Reverse(*limit));
+        more.truncate(8);
+        let mut more = VecDeque::from(more);
+        let begun = Instant::now();
+        while let Some((el, limit)) = more.pop_front() {
             if self.terms.stopped() {
                 self.close(button);
                 return Ok(Said::Stopped { back: None });
@@ -1361,7 +1374,10 @@ impl Room<'_> {
                 Ok(()) | Err(Why::Hangs) => {}
                 Err(_) => continue,
             }
-            let new = self.come(&open, SUBMENU)?;
+            let new = self.come(&open, limit)?;
+            if new.is_empty() && limit < MENU && begun.elapsed() < MENU * 2 {
+                more.push_back((el, MENU))
+            }
             // A list can be called what an entry for sharing is called. Among
             // the person's lists there is more than one of theirs.
             let theirs = new.iter().filter(|e| lists.contains(&e.name)).count();
@@ -1394,7 +1410,11 @@ impl Room<'_> {
                 }
                 _ => {
                     let _ = unsafe { pattern.Collapse() };
-                    open = self.entries()
+                    // Those of this one are not to be taken for the next.
+                    self.until(SUBMENU, || {
+                        open = self.entries();
+                        (open.len() <= own).then_some(())
+                    });
                 }
             }
         }

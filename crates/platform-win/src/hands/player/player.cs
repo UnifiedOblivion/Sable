@@ -10,7 +10,8 @@
 //
 // player.exe [lang=de] [lists=40] [songs=400] [page=150] [find=300]
 //            [late=500] [cold=1500] [ask] [askin] [twins] [again] [noids]
-//            [nostate] [stuck] [deaf] [shifts] [touch=search|menu|page]
+//            [nostate] [stuck] [deaf] [shifts] [slow=1400]
+//            [touch=search|menu|page]
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -202,13 +203,33 @@ class Player : Window
         share.Items.Add(Entry(Word("Copy Link", "Link kopieren"), delegate { Say("shared"); }));
         share.Items.Add(Entry("Gym", delegate { Say("shared with Gym"); }));
         menu.Items.Add(share);
-        var add = Entry(Word("Add to Playlist", "Zur Playlist hinzufügen"), null);
-        add.Items.Add(Entry(Word("New Playlist", "Neue Playlist"), delegate { Say("new list"); }));
-        foreach (var list in lists)
+        // In Dutch it is called by no word that others have.
+        var dutch = want.ContainsKey("lang") && want["lang"] == "nl";
+        var add = Entry(dutch ? "Toevoegen aan afspeellijst"
+            : Word("Add to Playlist", "Zur Playlist hinzufügen"), null);
+        Action fill = delegate
         {
-            var to = list;
-            add.Items.Add(Entry(list.Name, delegate { Add(song, to); }));
+            add.Items.Add(Entry(Word("New Playlist", "Neue Playlist"),
+                delegate { Say("new list"); }));
+            foreach (var list in lists)
+            {
+                var to = list;
+                add.Items.Add(Entry(list.Name, delegate { Add(song, to); }));
+            }
+        };
+        // It opens at once and is empty until the playlists are known.
+        if (Has("slow"))
+        {
+            var once = false;
+            add.Items.Add(new Separator());
+            add.SubmenuOpened += delegate
+            {
+                if (once) return;
+                once = true;
+                After(Number("slow", 1400), fill);
+            };
         }
+        else fill();
         menu.Items.Add(add);
         if (of != null)
         {
