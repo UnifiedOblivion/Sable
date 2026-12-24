@@ -229,7 +229,8 @@ pub enum Clash {
     Taken = 1 (size: u64, written: u64, folder: bool, undo: bool),
     /// Two sources of one job would get the same name.
     Twin = 2,
-    /// It cannot go to the bin: only for good.
+    /// It cannot go to the bin: only for good. For `Redo` of a Replace, and
+    /// only there, it is the file at `to`, which gives way again.
     NoBin = 3,
     /// The target cannot keep these streams, and the source would go.
     Streams = 4 (names: Vec<String>),

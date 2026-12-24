@@ -129,7 +129,8 @@ pub struct World {
 fn agrees(q: &Question, answer: Answer) -> Vec<String> {
     let at = match (answer, &q.clash) {
         (Answer::Replace, Clash::Taken(_, _, _, false)) => q.to.as_ref().unwrap(),
-        (Answer::Yes, Clash::NoBin | Clash::Forever) => &q.from,
+        // It is about the old file, where there is one.
+        (Answer::Yes, Clash::NoBin | Clash::Forever) => q.to.as_ref().unwrap_or(&q.from),
         _ => return vec![],
     };
     let all = tree(at).into_values().chain(fs::read_to_string(at));

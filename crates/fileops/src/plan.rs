@@ -309,11 +309,13 @@ impl Draft {
                     let item = &mut self.plan.items[n];
                     (item.old, item.old_name) = (Some(Old { stamp, goes }), name);
                 }
-                // What comes back in its place still does.
-                (Answer::Yes, Clash::NoBin) if self.plan.items[n].act == Act::Unmake => {
-                    self.plan.items[n].act = Act::Delete
-                }
-                (Answer::Yes, Clash::NoBin) => self.for_good(sys, n),
+                (Answer::Yes, Clash::NoBin) => match &mut self.plan.items[n] {
+                    // It is about what gives way, for Redo of a Replace.
+                    Item { old: Some(old), .. } => old.goes = Goes::Aside,
+                    // What comes back in its place still does.
+                    item if item.act == Act::Unmake => item.act = Act::Delete,
+                    _ => self.for_good(sys, n),
+                },
                 (Answer::Yes, Clash::Encryption) => self.plan.items[n].open = true,
                 (Answer::Yes, Clash::Streams(names)) => self.plan.items[n].without = names.clone(),
                 _ => {}
@@ -359,10 +361,20 @@ impl Draft {
                 None,
             )
         });
-        if let Err(f) = r {
-            // All of it or nothing: a folder that is left holds what it held.
-            maker.draft.dropped[first..].fill(Drop::Quiet);
-            maker.end(shown, End::Failed(f.into()))
+        match r {
+            // For Undo, it still has to do with that item of the first job, and
+            // something may come back in its place.
+            Ok(top) => {
+                let items = &mut maker.draft.plan.items;
+                let was = items[n].clone();
+                let top = &mut items[top];
+                (top.origin, top.back, top.old_name) = (was.origin, was.back, was.old_name)
+            }
+            Err(f) => {
+                // All of it or nothing: a folder that is left holds what it held.
+                maker.draft.dropped[first..].fill(Drop::Quiet);
+                maker.end(shown, End::Failed(f.into()))
+            }
         }
         *self = maker.draft;
     }
@@ -661,24 +673,8 @@ impl Maker<'_> {
         }
         Ok(())
     }
-    /// Into a folder that was seen in a list, or at its name. Opening it
-    /// follows links, so if a junction has taken its place since, that is no
-    /// longer the folder the user sees: what lies behind it is not in this
-    /// tree. While it is open nobody can put something else there.
     fn enter(&self, above: &Folder, name: &Name, seen: &Look, will: Will) -> Res<Arc<Folder>> {
-        let folder = self.sys.folder(&above.place.join(name.os()), will)?;
-        let now = self.sys.open(above, name, How::Look)?.look;
-        let id = folder.stamp.id;
-        let same = if id != 0 {
-            now.stamp.id == id && seen.stamp.id == id
-        } else {
-            same_path(&folder.place, &above.place.join(name.os()))
-        };
-        if now.folder() && same {
-            Ok(Arc::new(folder))
-        } else {
-            Err(Fault::new(Call::Folder, CHANGED))
-        }
+        enter(self.sys, above, name, seen, will).map(Arc::new)
     }
     /// What stands at a name, or nothing.
     fn there(&self, dst: &Dst, name: &Name) -> Res<Option<Look>> {
@@ -988,8 +984,7 @@ impl Maker<'_> {
             names: shell_reads_another(&shown) || shell_reads_another(&dst.shown.join(name.os())),
             ..Sum::default()
         };
-        let r = self.sum(&src.folder, name, look, &mut sum);
-        match r {
+        match sum.add(self.sys, &src.folder, name, look) {
             Err(f) => return self.fail(shown, f),
             // It would follow links, and take one name for another.
             Ok(()) if sum.links || sum.names => {
@@ -1032,19 +1027,6 @@ impl Maker<'_> {
         let n = self.draft.push(item, None);
         let twin = self.draft.names.get(&(dst.n, dst.key(name))).copied();
         self.takes(n, dst, name, there, twin);
-    }
-    fn sum(&self, above: &Folder, name: &Name, look: Look, sum: &mut Sum) -> Res<()> {
-        sum.links |= look.link();
-        sum.names |= name.shell_gets_wrong();
-        sum.size += look.stamp.size;
-        if look.folder() {
-            let folder = self.enter(above, name, &look, Will::Read)?;
-            sum.names |= folder.cased;
-            for e in self.sys.list(&folder)? {
-                self.sum(&folder, &e.name, e.look, sum)?
-            }
-        }
-        Ok(())
     }
 
     fn rename(&mut self, pairs: &[(PathBuf, Name)]) -> Res<()> {
@@ -1169,7 +1151,7 @@ impl Maker<'_> {
                 Some((_, room)) => *room,
                 None => self.sys.bin(&src.folder)?,
             };
-            if let Err(f) = self.sum(&src.folder, &name, look, &mut sum) {
+            if let Err(f) = sum.add(self.sys, &src.folder, &name, look) {
                 self.fail(path, f);
                 continue;
             }
@@ -1496,11 +1478,46 @@ impl Maker<'_> {
         Ok(top)
     }
 }
+/// Into a folder that was seen in a list, or at its name. Opening it follows
+/// links, so if a junction has taken its place since, that is no longer the
+/// folder the user sees: what lies behind it is not in this tree. While it is
+/// open nobody can put something else there.
+fn enter(sys: &dyn Sys, above: &Folder, name: &Name, seen: &Look, will: Will) -> Res<Folder> {
+    let folder = sys.folder(&above.place.join(name.os()), will)?;
+    let now = sys.open(above, name, How::Look)?.look;
+    let id = folder.stamp.id;
+    let same = if id != 0 {
+        now.stamp.id == id && seen.stamp.id == id
+    } else {
+        same_path(&folder.place, &above.place.join(name.os()))
+    };
+    if now.folder() && same {
+        Ok(folder)
+    } else {
+        Err(Fault::new(Call::Folder, CHANGED))
+    }
+}
+/// All of one thing together, with everything in it.
 #[derive(Default)]
-struct Sum {
-    size: u64,
+pub(crate) struct Sum {
+    pub size: u64,
     links: bool,
     names: bool,
+}
+impl Sum {
+    pub fn add(&mut self, sys: &dyn Sys, above: &Folder, name: &Name, look: Look) -> Res<()> {
+        self.links |= look.link();
+        self.names |= name.shell_gets_wrong();
+        self.size += look.stamp.size;
+        if look.folder() {
+            let folder = enter(sys, above, name, &look, Will::Read)?;
+            self.names |= folder.cased;
+            for e in sys.list(&folder)? {
+                self.add(sys, &folder, &e.name, e.look)?
+            }
+        }
+        Ok(())
+    }
 }
 /// Windows' engine takes neither such a name nor such a path to the bin.
 pub(crate) fn fits_bin(path: &Path) -> bool {

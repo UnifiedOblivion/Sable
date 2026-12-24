@@ -63,6 +63,111 @@ fn redo_of_a_replace_asks_when_the_bin_is_too_small() {
     }
 }
 
+fn small(free: u64) -> Rules {
+    Rules {
+        bin: BinIs::Pretend(free),
+        ..Rules::default()
+    }
+}
+/// What was restored in place of another file goes for good after a yes, and the
+/// other one comes back. After a no nothing has happened.
+#[test]
+fn a_yes_to_undo_of_a_restore_without_room() {
+    let make = || {
+        let room = Room::new("t3-yes");
+        files(&room, &[("a/one.txt", "newer")]);
+        let all = [("1.txt", "a/one.txt", "one"), ("2.txt", "a/two.txt", "2")];
+        thrown(&room, "", &all);
+        let w = World::new(&room, plain_rules(&room)).unwrap();
+        let what = ["1.txt", "2.txt"].map(|n| lies(&room, "", n));
+        let r = w.job(&Ask::Restore(what.into()), replace).unwrap();
+        assert!(r.all_done());
+        drop(w);
+        // Room for one of them.
+        let w = World::new(&room, small(2)).unwrap();
+        (room, w, r.id)
+    };
+    let (room, w, id) = make();
+    let draft = w.engine.undo(2, id).unwrap();
+    let asked: Vec<_> = draft.questions.iter().map(|q| &q.from).collect();
+    assert_eq!(asked, [&room.at(r"a\one.txt")]);
+    let undone = w.turn(id, Kind::Undo).unwrap();
+    assert!(undone.all_done(), "{undone:#?}");
+    assert_eq!(shown(&seen(&room)), ["a/", "a/one.txt=newer"]);
+    let bin = w.lab.in_bin();
+    assert_eq!(bin.len(), 1, "{bin:?}");
+    assert!(!has(&room, "one"), "that is what the yes was for");
+    // It is gone, and the other one could be done again: all or nothing.
+    let not = w.turn(id, Kind::Redo).unwrap_err();
+    assert_eq!(not, [(room.at(r"a\one.txt"), Trouble::NotInBin)]);
+    clean(&room).unwrap();
+
+    let (room, w, id) = make();
+    let before = shown(&tree(room.path()));
+    let mut draft = w.engine.undo(2, id).unwrap();
+    let no = [(draft.questions[0].id, Answer::Skip)];
+    draft.answer(&*w.lab, &no);
+    let (id, _) = w.engine.begin(draft).unwrap();
+    let r = w.engine.run(id, &Unwatched, false);
+    assert!(matches!(r, Outcome::Settled(_)), "{r:?}");
+    assert_eq!(read(&room, "a/one.txt").as_deref(), Some("one"));
+    let still = before
+        .iter()
+        .filter(|l| l.contains("one") || l.contains("newer"));
+    let now = shown(&tree(room.path()));
+    assert!(still.into_iter().all(|l| now.contains(l)), "{now:?}")
+}
+/// A folder counts with all that was put into it since it was restored.
+#[test]
+fn a_restored_folder_that_has_grown() {
+    let room = Room::new("t3-grown");
+    thrown(&room, "", &[("1/in.txt", "a/d", "in")]);
+    files(&room, &[("a/", "")]);
+    let w = World::new(&room, plain_rules(&room)).unwrap();
+    let what = vec![lies(&room, "", "1")];
+    let r = w.job(&Ask::Restore(what), replace).unwrap();
+    drop(w);
+    let asks = |free| {
+        let w = World::new(&room, small(free)).unwrap();
+        let draft = w.engine.undo(2, r.id).unwrap();
+        draft.questions.iter().any(|q| q.clash == Clash::NoBin)
+    };
+    assert!(asks(1) && !asks(2));
+    files(&room, &[("a/d/more/new.txt", "a new and large one")]);
+    assert!(asks(2) && asks(20) && !asks(21));
+    // And with a yes all of it goes, as nothing of it can come back.
+    let w = World::new(&room, small(2)).unwrap();
+    let undone = w.turn(r.id, Kind::Undo).unwrap();
+    assert!(undone.all_done(), "{undone:#?}");
+    assert_eq!(shown(&seen(&room)), ["a/"]);
+    let not = w.turn(r.id, Kind::Redo).unwrap_err();
+    assert_eq!(not, [(room.at(r"a\d"), Trouble::NotInBin)])
+}
+/// With a yes, the old file of a Replace that is done again goes for good, and
+/// not before the new one is there.
+#[test]
+fn a_yes_to_redo_of_a_replace_without_room() {
+    let all = [("a/1", "new"), ("b/1", "an old and large file")];
+    let (room, w) = world("t3-again", &all, plain_rules);
+    let r = w.job(&copy(&room, &["a/1"], "b"), replace).unwrap();
+    w.turn(r.id, Kind::Undo).unwrap();
+    drop(w);
+    let w = World::new(&room, small(5)).unwrap();
+    let draft = w.engine.redo(2, r.id).unwrap();
+    let q = &draft.questions[0];
+    assert_eq!(
+        (&q.clash, q.to.as_ref()),
+        (&Clash::NoBin, Some(&room.at(r"b\1")))
+    );
+    let again = w.turn(r.id, Kind::Redo).unwrap();
+    assert!(again.all_done(), "{again:#?}");
+    assert_eq!(read(&room, "b/1").as_deref(), Some("new"));
+    assert!(!has(&room, "an old and large file"));
+    let not = w.turn(r.id, Kind::Undo).unwrap_err();
+    assert_eq!(not[0].1, Trouble::NotInBin);
+    clean(&room).unwrap()
+}
+
 /// The bin is being emptied, by a yes, and somebody takes a Replace back. Its
 /// old file is on its way out for good, so nothing may be changed.
 #[test]
@@ -102,8 +207,8 @@ fn the_source_of_an_unproven_move_stays_in_the_bin() {
         .job(&moved(&room, &["a/1"], "b"), replace)
         .unwrap()
         .all_done());
-    let shells = w.lab.log().into_iter().filter(|l| l.call == Call::Shell);
-    let last = shells.last().unwrap().n;
+    let log = w.lab.log();
+    let last = log.iter().rfind(|l| l.call == Call::Shell).unwrap().n;
     drop((room, w));
     let mut bad = vec![];
     for after in 0..6 {
