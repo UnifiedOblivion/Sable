@@ -269,7 +269,9 @@ pub fn install(
     }
     if asset == Asset::Model(Model::ParakeetV3) {
         if worker(Model::ParakeetV3).is_none() {
-            install(Asset::Runtime, cancel, |_, _| {})?;
+            // By name: a closure here would be a new type in each round, without end.
+            fn unseen(_: u64, _: u64) {}
+            install(Asset::Runtime, cancel, unseen)?;
         }
         if ready(Model::ParakeetV3) {
             return Ok(());
