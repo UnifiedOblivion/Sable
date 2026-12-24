@@ -1,5 +1,11 @@
 //! One WinRT listener for all displays. Read metadata and decode art away from
 //! the shell thread, and release the old subscriptions on a session change.
+//! What is drawn is the current player while it plays or rests in a song.
+//! `asks` works every player there is.
+// The acts of Ask call it, which join this from another branch.
+#[allow(dead_code)]
+pub mod asks;
+
 use super::*;
 use island::Player;
 use std::sync::{mpsc, Arc};
@@ -26,6 +32,8 @@ enum Request {
 #[derive(Default)]
 pub struct Monitor {
     pub player: Player,
+    /// Every player, for what a person asks of one by name.
+    pub players: asks::Players,
     requests: Option<mpsc::Sender<Request>>,
     updates: Option<mpsc::Receiver<Player>>,
 }
@@ -43,9 +51,10 @@ impl Monitor {
         let (out, updates) = mpsc::channel();
         self.requests = Some(tx.clone());
         self.updates = Some(updates);
+        let players = self.players.clone();
         std::thread::spawn(move || {
             if unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok() {
-                let _ = listen(tid, tx, rx, out);
+                let _ = listen(tid, &players, tx, rx, out);
                 unsafe { RoUninitialize() }
             }
         });
@@ -205,15 +214,7 @@ fn read(session: &Session, old: &Player, reload: bool) -> Result<Player> {
     } else {
         old.clone()
     };
-    p.rate = if status == Status::Playing {
-        state
-            .PlaybackRate()
-            .and_then(|r| r.Value())
-            .unwrap_or(1.)
-            .clamp(0.1, 16.) as f32
-    } else {
-        0.
-    };
+    p.rate = asks::rate(&state)?;
     let controls = state.Controls()?;
     p.buttons = [
         controls.IsPreviousEnabled()?,
@@ -227,26 +228,11 @@ fn read(session: &Session, old: &Player, reload: bool) -> Result<Player> {
     ];
     p.duration = 0.;
     p.seek = false;
-    if let Ok(t) = session.GetTimelineProperties() {
-        let start = t.StartTime()?.Duration;
-        let span = t.EndTime()?.Duration.saturating_sub(start);
-        if (1..=10_000_000 * 86400 * 30i64).contains(&span) {
-            p.duration = span as f32 / 1e7;
-            p.position = t.Position()?.Duration.saturating_sub(start).clamp(0, span) as f32 / 1e7;
-            if let Ok(stamp) = t.LastUpdatedTime() {
-                let unix = stamp.UniversalTime.saturating_sub(116444736000000000) as f64 / 1e7;
-                let elapsed = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs_f64()
-                    - unix;
-                if (0.0..p.duration as f64).contains(&elapsed) {
-                    p.position += elapsed as f32 * p.rate;
-                }
-            }
-            p.seek = controls.IsPlaybackPositionEnabled().unwrap_or(false);
-            p.at = Some(std::time::Instant::now());
-        }
+    if let Some(line) = asks::line(session, p.rate)? {
+        p.duration = line.length;
+        p.position = line.position;
+        p.seek = controls.IsPlaybackPositionEnabled().unwrap_or(false);
+        p.at = Some(std::time::Instant::now());
     }
     Ok(p)
 }
@@ -278,11 +264,13 @@ fn command(session: &Session, req: Request, player: &Player) -> Result<()> {
 }
 fn listen(
     tid: u32,
+    players: &asks::Players,
     tx: mpsc::Sender<Request>,
     rx: mpsc::Receiver<Request>,
     out: mpsc::Sender<Player>,
 ) -> Result<()> {
     let manager = Manager::RequestAsync()?.join()?;
+    players.know(&manager);
     macro_rules! changed {
         ($metadata:expr) => {{
             let notify = tx.clone();
@@ -337,6 +325,9 @@ fn listen(
         } else {
             Player::default()
         };
+        if let Some(s) = current.as_ref().filter(|_| player.rate > 0.) {
+            players.heard(s)
+        }
         if out.send(player.clone()).is_err() {
             break;
         }
