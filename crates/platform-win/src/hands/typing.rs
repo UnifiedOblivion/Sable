@@ -849,7 +849,7 @@ mod tests {
                 let sent = did.iter().any(|d| d == "find");
                 assert!(sent || end != End::Seen, "{which} at {at}: {end:?}");
                 assert!(!play.watching);
-                assert_eq!(did.last().is_none_or(|d| d == "unwatch"), true);
+                assert!(did.last().is_none_or(|d| d == "unwatch"));
                 assert!(play.ended.lock().unwrap().len() <= 1);
             }
         }

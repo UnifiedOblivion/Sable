@@ -972,6 +972,15 @@ impl<'a> Body<'a> {
             sent: 0,
         }
     }
+    /// The line stands there for a while before a key is pressed, and the
+    /// window may show something private by then.
+    pub(super) fn still_open(&self, window: isize) -> Done<()> {
+        let h = HWND(window as _);
+        match closed(self.app, &class(h), &title(h), &self.terms.excluded) {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
+    }
 }
 impl typing::World for Body<'_> {
     fn still(&self) -> Duration {
@@ -1123,6 +1132,7 @@ impl typing::World for Body<'_> {
         self.pass.as_ref().is_some_and(|p| typing::send(p, block))
     }
     fn takes_shortcuts(&self) -> Done<()> {
+        self.still_open(typing::front())?;
         unsafe {
             let at = self.uia.GetFocusedElement().map_err(fault)?;
             if !at.CurrentIsPassword().is_ok_and(|b| !b.as_bool()) {

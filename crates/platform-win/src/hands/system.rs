@@ -123,9 +123,10 @@ fn leads(about: About) -> bool {
     match about.kind {
         Kind::Tab => true,
         Kind::Button | Kind::Item | Kind::Link => {
-            // The list of pages at the side, and the cards that open one.
+            // The list of pages at the side, and the cards that open one. A
+            // button that is called by its page may still do something there.
             about.class.contains("NavigationViewItem")
-                || about.id.starts_with("SettingsPage")
+                || about.kind != Kind::Button && about.id.starts_with("SettingsPage")
                 || matches!(
                     words::common(about.name),
                     Some("back" | "close" | "cancel" | "home")
@@ -203,7 +204,9 @@ mod tests {
             assert_eq!(asks(kind, name, "", work), Care::Free, "{name}");
         }
         let page = "SettingsPageAppsDefaults";
-        assert_eq!(asks(Kind::Item, "Default apps", page, press), Care::Free);
+        let shows = asks(Kind::Item, "Default apps", page, press.clone());
+        let does = asks(Kind::Button, "Save", page, press);
+        assert_eq!((shows, does), (Care::Free, ask));
         // What asks anywhere says here what it says there.
         let acts = asks(Kind::Button, "Delete", "", Work::Press);
         assert_eq!(acts, Care::Ask(Risk::Acts));

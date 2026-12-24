@@ -457,7 +457,7 @@ impl World for OnStage<'_, '_> {
     }
     fn takes_shortcuts(&self) -> Result<(), Why> {
         // On this desktop the keyboard is in no control that can be asked.
-        Ok(())
+        self.body.still_open(self.front.get())
     }
     fn press_find(&mut self) -> bool {
         assert!(self.told().is_some_and(|ago| ago >= typing::WORDS));

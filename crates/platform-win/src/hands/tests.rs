@@ -712,6 +712,23 @@ fn a_search_opens_the_box_it_needs() {
         let came = search_there(of(&app), "bank", &line, &terms);
         assert_eq!(came, Ok(Worked::Stopped { typed: 0 }));
         assert!(!app.said().iter().any(|l| l.contains("find")));
+        // The attack: it turns private while the line is read.
+        let app = stage::App::own("notes keys");
+        let (window, start) = (app.window, Instant::now());
+        let terms = Terms {
+            stop: Arc::new(move || {
+                if start.elapsed() > Duration::from_millis(900) {
+                    call(HWND(window as _), "News (Incognito)");
+                }
+                false
+            }),
+            ..free()
+        };
+        let came = search_there(of(&app), "bank", &line, &terms);
+        assert_eq!(came, Err(Why::Sealed));
+        assert!(!app.said().iter().any(|l| l.contains("find")));
+        assert_eq!(written(&app, 119), WORDS);
+        let app = stage::App::own("notes keys");
         for text in ["", " \n", &"a".repeat(401)] {
             let came = search_there(of(&app), text, &line, &free());
             assert_eq!(came, Err(Why::Length));

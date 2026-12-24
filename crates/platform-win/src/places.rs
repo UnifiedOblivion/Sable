@@ -893,6 +893,10 @@ mod tests {
             "places::tests::a_picture_is_taken_without_touching_the_window",
             || {
                 let (_a, app) = app("plain");
+                // It is there before it has drawn itself, and is one colour
+                // until then.
+                let drawn = || picture(app, 300, &free_terms()).is_ok();
+                assert!(until(Duration::from_secs(2), drawn));
                 let start = Instant::now();
                 let p = picture(app, 300, &free_terms()).unwrap();
                 println!("{p:?} {} ms", start.elapsed().as_millis());

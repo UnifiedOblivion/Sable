@@ -105,15 +105,25 @@ fn head(asked: &Asked, app: &str, name: usize, title: usize) -> String {
     };
     let window = window(&asked.window, app, title);
     match (asked.risk, &asked.work) {
-        (Risk::Replaces, _) => format!("Replace the text in {what}{twin} in {window}?"),
         // What it will be is as much a part of the yes as what it is.
+        (Risk::Replaces, Work::Write(text)) if plain(text).is_empty() => {
+            format!("Clear the text in {what}{twin} in {window}?")
+        }
+        (Risk::Replaces, Work::Write(text)) => {
+            let with = some(&plain(text), name);
+            format!("Replace the text in {what}{twin} in {window} with {with}?")
+        }
         (Risk::Setting, Work::Switch(on)) => {
             let to = if *on { "on" } else { "off" };
             format!("Turn {to} {what}{twin} in {window}?")
         }
         (Risk::Setting, Work::Write(text)) => {
-            let to = named(&cut(text, name));
-            format!("Set {what}{twin} to {to} in {window}?")
+            let to = some(&plain(text), name);
+            format!("Set {what}{twin} in {window} to {to}?")
+        }
+        (_, Work::Write(text)) => {
+            let with = some(&plain(text), name);
+            format!("Fill {what}{twin} in {window} with {with}?")
         }
         (_, work) => format!("{} {what}{twin} in {window}?", verb(work)),
     }
@@ -143,20 +153,25 @@ fn told(letter: &Letter, name: usize, most: usize) -> String {
     } else {
         "now has"
     };
+    format!("{field} {has} {}.", some(&text, most))
+}
+/// So many letters of a text, and how many more there are.
+fn some(text: &str, most: usize) -> String {
     let all = text.chars().count();
     if all <= most {
-        return format!("{field} {has} {}.", named(&text));
+        return named(text);
     }
     let shown: String = text.chars().take(most).collect();
     let rest = match all - most {
         1 => "1 more letter".to_owned(),
         n => format!("{n} more letters"),
     };
-    format!("{field} {has} {} and {rest}.", named(&(shown + "…")))
+    format!("{} and {rest}", named(&(shown + "…")))
 }
 /// The question, and the word on the button that agrees.
 pub fn ask(asked: &Asked, app: &str, letters: &[Letter]) -> (String, String) {
     let yes = match (asked.risk, &asked.work) {
+        (Risk::Replaces, Work::Write(text)) if plain(text).is_empty() => "Clear",
         (Risk::Replaces, _) => "Replace",
         (Risk::Setting, Work::Switch(true)) => "Turn on",
         (Risk::Setting, Work::Switch(false)) => "Turn off",
@@ -274,8 +289,20 @@ mod tests {
         let mut to = asked("To", "New mail");
         (to.risk, to.work) = (Risk::Replaces, Work::Write("x".into()));
         let (asks, yes) = ask(&to, "Outlook", &[]);
-        assert_eq!(asks, "Replace the text in “To” in “New mail” (Outlook)?");
-        assert_eq!(yes, "Replace");
+        let says = "Replace the text in “To” in “New mail” (Outlook) with “x”?";
+        assert_eq!((asks.as_str(), yes.as_str()), (says, "Replace"));
+        // A long one with how much of it is not shown, and none at all.
+        to.work = Work::Write("word ".repeat(200));
+        let (asks, _) = ask(&to, "Outlook", &[]);
+        assert!(fits(&asks) && asks.contains(" more letters?"), "{asks}");
+        to.work = Work::Write(String::new());
+        let (asks, yes) = ask(&to, "Outlook", &[]);
+        let says = "Clear the text in “To” in “New mail” (Outlook)?";
+        assert_eq!((asks.as_str(), yes.as_str()), (says, "Clear"));
+        (to.risk, to.work) = (Risk::Unnamed, Work::Write("x".into()));
+        let (asks, _) = ask(&to, "Outlook", &[]);
+        let says = "Fill an unnamed control in “New mail” (Outlook) with “x”?";
+        assert_eq!(asks, says);
         // In Windows' own settings with what it will be.
         let mut blue = asked("Bluetooth", "Settings");
         blue.risk = Risk::Setting;
@@ -287,7 +314,7 @@ mod tests {
             ),
             (
                 Work::Write("40".into()),
-                "Set “Bluetooth” to “40” in Settings?",
+                "Set “Bluetooth” in Settings to “40”?",
                 "Change",
             ),
             (Work::Press, "Press “Bluetooth” in Settings?", "Press"),

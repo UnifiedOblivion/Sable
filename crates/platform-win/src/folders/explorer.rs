@@ -149,6 +149,16 @@ fn place_of(view: &IFolderView2) -> Result<Option<Place>> {
         Ok(rules::place(&name, attributes, path.as_deref()))
     }
 }
+#[test]
+#[ignore = "Asks this PC's Explorer. Nothing is shown"]
+fn a_window_on_no_list_could_show_settings() {
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.unwrap();
+    for _ in 0..5 {
+        let start = Instant::now();
+        assert!(super::shows_settings(HWND(1 as _)));
+        println!("asked every window in {:?}", start.elapsed());
+    }
+}
 fn path_of(item: &IShellItem) -> Option<String> {
     unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }
         .ok()
