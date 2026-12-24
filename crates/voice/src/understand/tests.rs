@@ -1,0 +1,468 @@
+use super::*;
+use crate::apps::tests::app;
+
+fn pc() -> Apps {
+    let all = include_str!("../../tests/request_apps.tsv")
+        .lines()
+        .skip(1)
+        .map(|line| {
+            let (name, exe) = line.split_once('\t').unwrap();
+            app(name, exe)
+        })
+        .collect();
+    let running = [
+        "Discord",
+        "Spotify",
+        "chrome",
+        "Photoshop",
+        "Steam",
+        "AppleMusic",
+        "Adobe Premiere Pro",
+    ];
+    Apps::new(all, &running.map(str::to_owned))
+}
+fn hear(said: &str) -> Option<Vec<Act>> {
+    after(said, None)
+}
+fn after(said: &str, last: Option<&Last>) -> Option<Vec<Act>> {
+    let prefs = Preferences::default();
+    understand(
+        said,
+        &Context {
+            apps: &pc(),
+            prefs: &prefs,
+            front: Some("Notepad"),
+            last,
+        },
+    )
+}
+/// What people ask a model for in words that also move windows, sound and
+/// apps. Nothing in here may do a thing on the PC.
+const FOR_THE_MODEL: &[&str] = &[
+    "Open with a joke about airplanes",
+    "Open the letter with a warm greeting",
+    "Close the deal with a strong last line",
+    "Close with a call to action",
+    "Close the gap between these two paragraphs",
+    "Quit smoking plan for four weeks",
+    "Kill the buzzwords in this text",
+    "Stop using passive voice",
+    "Stop",
+    "Stop it",
+    "End this email politely",
+    "End it with a question",
+    "Shut it down gracefully in one sentence",
+    "Start a story about a dragon",
+    "Start over with a shorter version of the letter",
+    "Run through the main points",
+    "Run a marathon plan for beginners",
+    "Launch plan for a coffee shop",
+    "Turn this into a table",
+    "Turn down the invitation politely",
+    "Turn it into a haiku",
+    "Turn this around and make it positive",
+    "Turn up the drama",
+    "Make it shorter",
+    "Make it louder and more exciting in tone",
+    "Make this sound friendlier",
+    "Make the introduction bigger and bolder",
+    "Make me a workout plan",
+    "Lower the reading level",
+    "Raise three objections to this plan",
+    "Raise the stakes in chapter two",
+    "Increase the word count by 20",
+    "Reduce this to one sentence",
+    "Set the tone to formal",
+    "Set a goal for the week",
+    "Set it in Paris",
+    "Put this in bullet points",
+    "Put the verb on the left",
+    "Move the last paragraph to the top",
+    "Move on to the next topic",
+    "Keep it short",
+    "Keep the ending on a high note",
+    "Play devil's advocate",
+    "Play the role of an interviewer",
+    "Play a word game with me",
+    "Pause for effect in this speech",
+    "Skip the introduction and summarize the rest",
+    "Skip to the point",
+    "Next steps for my project",
+    "Repeat after me in Spanish",
+    "Shuffle these names: Ann, Bob, Cid",
+    "Add a paragraph about safety",
+    "Add salt to my recipe",
+    "Find the mistakes in this",
+    "Find a synonym for happy",
+    "Find the answer in it",
+    "Search for the meaning of life",
+    "Look up the capital of Peru",
+    "Mute colors for a living room",
+    "Mute the criticism in this review",
+    "Bring up the topic of rent gently",
+    "Bring this to a close",
+    "Show me how to tie a tie",
+    "Show me a recipe with eggs",
+    "Give me three names for a cat",
+    "Tell me how to turn on dark mode",
+    "Can you explain how to close a program",
+    "Write an email that says I will turn off the lights",
+    "Write a note to my neighbor",
+    "Translate open the window to German",
+    "Turn off Bluetooth when I leave the house",
+    "Turn off the wifi unless I'm downloading",
+    "Mute everything but Spotify",
+    "Quit Discord when the call is over",
+    "If Discord is open, close it",
+    "Don't close Chrome",
+    "Never open Steam again",
+    "What would happen if I turned off the firewall",
+    "Is it bad to quit Chrome all the time",
+    "Why did you close Discord",
+    "How loud is a jet engine",
+    "How do I make the text bigger",
+    "Which is better, Spotify or Apple Music",
+    "Open Chrome and find me the cheapest flight to Rome",
+    "Open Notepad and type hello",
+    "Quit Discord and tell Anna that I am offline",
+    "Turn the volume up and tell me a joke",
+    "Close the door quietly, she whispered",
+    "Restart my career at forty",
+    "Lock in the main argument",
+    "Sleep advice for new parents",
+    "Dim prospects for the economy, summarize",
+    "Brighten this paragraph",
+    "Dark mode is better for the eyes, agree or disagree",
+    "Bluetooth",
+    "Discord",
+    "Volume of a sphere",
+    "Volume one of the series",
+    "Undo the damage with an apology",
+    "",
+    "...",
+];
+#[test]
+fn what_is_meant_for_the_model_does_nothing_here() {
+    // Whatever was done before, too: a follow-up is read the same way.
+    let done = [
+        Act::Open {
+            app: "Discord".into(),
+        },
+        Act::Level {
+            of: Of::Pc,
+            to: Level::By(10),
+        },
+        Act::Setting {
+            name: "brightness_panel".into(),
+            to: "60".into(),
+        },
+    ];
+    let wrong: Vec<_> = FOR_THE_MODEL
+        .iter()
+        .flat_map(|said| {
+            let after = done.iter().map(move |act| {
+                let last = Last::of(act);
+                (*said, after(said, Some(&last)))
+            });
+            std::iter::once((*said, hear(said))).chain(after)
+        })
+        .filter(|(_, acts)| acts.is_some())
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+fn open(app: &str) -> Act {
+    Act::Open { app: app.into() }
+}
+fn quit(app: &str) -> Act {
+    Act::Quit {
+        app: Some(app.into()),
+        force: false,
+    }
+}
+fn level(of: Of, by: i8) -> Act {
+    Act::Level {
+        of,
+        to: Level::By(by),
+    }
+}
+fn set(name: &str, to: &str) -> Act {
+    Act::Setting {
+        name: name.into(),
+        to: to.into(),
+    }
+}
+fn app_of(name: &str) -> Of {
+    Of::App(name.into())
+}
+/// Every phrase of the table of settings gets there, and nothing else of the
+/// PC is changed by one.
+#[test]
+fn a_setting_is_not_taken_for_something_else() {
+    let mut there = 0;
+    let mut wrong = vec![];
+    for list in [
+        include_str!("../../../platform-win/src/tune/heard.tsv"),
+        include_str!("../../../platform-win/src/tune/heard_apart.tsv"),
+    ] {
+        for line in list.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            let ids: Vec<&str> = f[1].split('|').collect();
+            let Some(acts) = hear(f[0]) else { continue };
+            let [act] = acts.as_slice() else {
+                wrong.push(format!("{}: {acts:?}", f[0]));
+                continue;
+            };
+            let id = match act {
+                Act::Setting { name, .. } => name.as_str(),
+                Act::Level { of: Of::Pc, .. } => "volume",
+                Act::Mute { of: Of::Pc, .. } => "mute",
+                Act::Mute { .. } => "mic_mute",
+                Act::Power { kind } => match kind {
+                    Power::Lock => "lock",
+                    Power::ScreenOff => "screen_off",
+                    Power::Sleep => "sleep",
+                    Power::Restart => "restart",
+                    Power::ShutDown => "shut_down",
+                    Power::SignOut => "sign_out",
+                    Power::EmptyBin => "recycle_bin",
+                },
+                Act::Open { app } if app == "Task Manager" => "task_manager",
+                // The lines that are no setting are apps, songs and notes.
+                _ => "-",
+            };
+            if ids.contains(&id) {
+                there += 1
+            } else {
+                wrong.push(format!("{}: {act:?}", f[0]))
+            }
+        }
+    }
+    println!("{there} settings");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(there >= 300, "{there}");
+}
+#[test]
+fn several_things_in_one_sentence_are_known_all_or_none() {
+    for (said, want) in [
+        (
+            "Quit Steam, Discord and Epic",
+            vec![quit("Steam"), quit("Discord"), quit("Epic Games Launcher")],
+        ),
+        (
+            "Can you open Slack, then turn Spotify down and lock my PC please?",
+            vec![
+                open("Slack"),
+                level(app_of("Spotify"), -10),
+                Act::Power { kind: Power::Lock },
+            ],
+        ),
+        (
+            "Turn down Spotify and Discord by 20",
+            vec![level(app_of("Spotify"), -20), level(app_of("Discord"), -20)],
+        ),
+        (
+            "Turn down Spotify and Discord",
+            vec![level(app_of("Spotify"), -10), level(app_of("Discord"), -10)],
+        ),
+        // "It" is what was named just before.
+        (
+            "Open Spotify and turn it down",
+            vec![open("Spotify"), level(app_of("Spotify"), -10)],
+        ),
+        (
+            "Open Discord and minimize it",
+            vec![
+                open("Discord"),
+                Act::Place {
+                    app: Some("Discord".into()),
+                    to: Place::Minimized,
+                },
+            ],
+        ),
+        ("Discord is frozen, quit it", vec![quit("Discord")]),
+        (
+            "Next song, next song",
+            vec![
+                Act::Media {
+                    player: None,
+                    key: Key::Next,
+                };
+                2
+            ],
+        ),
+        ("Restart Discord", vec![quit("Discord"), open("Discord")]),
+        // A note keeps all that comes after it.
+        (
+            "Pause the music and remind me to call mom and dad",
+            vec![
+                Act::Media {
+                    player: None,
+                    key: Key::Pause,
+                },
+                Act::Remind {
+                    text: "call mom and dad".into(),
+                    when: String::new(),
+                },
+            ],
+        ),
+        (
+            "Take a note: quit Discord and Steam",
+            vec![Act::Note {
+                text: "quit Discord and Steam".into(),
+            }],
+        ),
+        // One part that is not known leaves all of it to the model.
+        ("Quit Discord and write to Anna", vec![]),
+        ("Open Slack, Discord and my heart", vec![]),
+        ("Quit Discord but not Steam", vec![]),
+    ] {
+        let got = hear(said).unwrap_or_default();
+        assert_eq!(got, want, "{said}");
+    }
+}
+#[test]
+fn a_follow_up_goes_on_with_the_last_act() {
+    let spotify = level(app_of("Spotify"), -10);
+    let bright = set("brightness_panel", "40");
+    let night = set("night_light", "on");
+    for (last, said, want) in [
+        (&spotify, "And now louder", level(app_of("Spotify"), 10)),
+        (&spotify, "a bit more", level(app_of("Spotify"), -5)),
+        (&spotify, "more", spotify.clone()),
+        (&spotify, "less", level(app_of("Spotify"), 10)),
+        (&spotify, "Do that again", spotify.clone()),
+        (&spotify, "and Discord", level(app_of("Discord"), -10)),
+        (&spotify, "Turn it up", level(app_of("Spotify"), 10)),
+        (&spotify, "Turn the PC up", level(Of::Pc, 10)),
+        (&spotify, "undo that", Act::Undo),
+        (&spotify, "quit it", quit("Spotify")),
+        (&bright, "turn it up a bit", set("brightness_panel", "+5")),
+        (&bright, "Turn it down", set("brightness_panel", "-10")),
+        (&night, "turn it back off", set("night_light", "off")),
+        (&open("Steam"), "and Discord too", open("Discord")),
+        (
+            &open("Steam"),
+            "Close it again",
+            Act::Close {
+                app: Some("Steam".into()),
+            },
+        ),
+        // Nothing here ever sounds, so it is the PC that is too quiet.
+        (&open("Notepad"), "turn it up", level(Of::Pc, 10)),
+    ] {
+        let got = after(said, Some(&Last::of(last)));
+        assert_eq!(got, Some(vec![want]), "{said} after {last:?}");
+    }
+    let which = Last {
+        others: vec!["Discord PTB".into()],
+        ..Last::of(&quit("Discord"))
+    };
+    assert_eq!(
+        after("No, the other one", Some(&which)),
+        Some(vec![quit("Discord PTB")])
+    );
+    // With nothing before it none of these means a thing.
+    for said in [
+        "Do that again",
+        "more",
+        "the other one",
+        "and Discord",
+        "quit it",
+        "a bit less",
+    ] {
+        assert_eq!(hear(said), None, "{said}");
+    }
+    // What was asked first is not done again on a word.
+    for ask in [
+        Act::Power {
+            kind: Power::Restart,
+        },
+        Act::Quit {
+            app: Some("Discord".into()),
+            force: true,
+        },
+    ] {
+        for said in ["Do that again", "and Steam"] {
+            assert_eq!(after(said, Some(&Last::of(&ask))), None, "{said}");
+        }
+    }
+}
+/// Force costs work, so it takes that word and no other.
+#[test]
+fn only_the_word_force_ends_without_asking_to_save() {
+    for (said, force) in [
+        ("Force quit Discord", true),
+        ("force-close Discord, it's frozen", true),
+        ("Kill Discord", false),
+        ("Terminate Discord", false),
+        ("Quit Discord completely", false),
+        ("Close Discord by force quit", false),
+    ] {
+        let forced = |a: &Act| matches!(a, Act::Quit { force: true, .. });
+        let got = hear(said).is_some_and(|acts| acts.iter().any(forced));
+        assert_eq!(got, force, "{said}");
+    }
+    let none = hear("Force quit Winamp").unwrap();
+    assert_eq!(
+        none,
+        [Act::Quit {
+            app: Some("Winamp".into()),
+            force: true
+        }]
+    );
+    assert_eq!(hear("Quit the Winamp app").unwrap(), [quit("Winamp")]);
+}
+#[test]
+fn a_name_is_never_a_path_or_a_switch() {
+    for said in [
+        r"Open C:\Windows\System32\calc.exe",
+        "Quit ../Discord",
+        "Open \"Discord\" --profile",
+        "Open file:///C:/x",
+        "Open ms-settings:display",
+        "Open Discord; quit Steam",
+        "Open Discord\nquit Steam",
+    ] {
+        assert_eq!(hear(said), None, "{said}");
+    }
+    let mut prefs = Preferences::default();
+    prefs.desktop_actions = false;
+    let cx = Context {
+        apps: &pc(),
+        prefs: &prefs,
+        front: None,
+        last: None,
+    };
+    assert_eq!(understand("Quit Discord", &cx), None);
+}
+/// Design 7 gives the reader a millisecond. A debug build on a busy PC has
+/// ten times that.
+#[test]
+fn it_takes_no_time() {
+    let apps = pc();
+    let prefs = Preferences::default();
+    let cx = Context {
+        apps: &apps,
+        prefs: &prefs,
+        front: None,
+        last: None,
+    };
+    let lines: Vec<&str> = include_str!("../../tests/requests.tsv")
+        .lines()
+        .skip(1)
+        .filter_map(|l| l.split('\t').nth(1))
+        .collect();
+    understand("Turn on dark mode", &cx);
+    let mut times: Vec<_> = lines
+        .iter()
+        .map(|said| {
+            let start = std::time::Instant::now();
+            std::hint::black_box(understand(said, &cx));
+            (start.elapsed(), *said)
+        })
+        .collect();
+    times.sort();
+    let (half, most) = (times[times.len() / 2], times[times.len() - 1]);
+    println!("half within {:?}, the longest {most:?}", half.0);
+    assert!(half.0.as_millis() < 10, "{half:?}");
+}

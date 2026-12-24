@@ -70,7 +70,7 @@ pub enum Phase {
 pub struct PipelineConfig {
     pub memory: crate::memory::Context,
     /// Local matching only. Never serialized into a provider request.
-    pub known_apps: std::collections::HashSet<String>,
+    pub apps: Arc<crate::apps::Apps>,
     pub previous: Option<(String, String)>,
     pub previous_id: Option<u64>,
     pub preferences: Preferences,
@@ -95,10 +95,12 @@ pub struct PipelineConfig {
     pub live_preview: bool,
     /// What was typed instead of said. Nothing is then transcribed.
     pub typed: Option<String>,
-    /// The host answers `VoiceEvent::Act`. Without that a model gets no acts.
+    /// The host answers `VoiceEvent::Act`. Without that nothing here acts.
     pub acts: bool,
-    /// The app that Ask last did something with, for "close it".
-    pub last_app: Option<String>,
+    /// What Ask did last, for "close it", "louder" and "the other one".
+    pub last: Option<crate::understand::Last>,
+    /// The app in front when Ask began, for "mute this".
+    pub front: Option<String>,
     /// Ends the run of acts this request may lead to. `Engine` sets its own.
     pub stop: Stop,
 }
@@ -107,12 +109,13 @@ impl Default for PipelineConfig {
     fn default() -> Self {
         Self {
             acts: false,
-            last_app: None,
+            last: None,
+            front: None,
             stop: Stop::default(),
             typed: None,
             previous: None,
             previous_id: None,
-            known_apps: Default::default(),
+            apps: Default::default(),
             memory: Default::default(),
             preferences: Preferences::default(),
             edit_target: None,
@@ -131,15 +134,6 @@ impl Default for PipelineConfig {
             live_preview: true,
         }
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DesktopPrep {
-    /// Ask the user to approve this verified desktop action before running it.
-    Confirm { summary: String, preview: String },
-    /// Resolved immediately without needing confirmation (not running,
-    /// protected, ambiguous, or disabled).
-    Immediate(String),
 }
 
 /// Where an answer may be read out.
@@ -207,8 +201,6 @@ pub enum VoiceEvent {
     /// Bounds just the final transcription request, including chunked takes.
     Transcribing(Option<VoiceMode>),
     MemoryDraft(String),
-    PrepareDesktop(crate::desktop::Command, mpsc::Sender<DesktopPrep>),
-    Desktop(crate::desktop::Command, mpsc::Sender<String>),
     Lookup {
         preset: Option<platform_win::preferences::ConnectorPreset>,
         name: String,
@@ -1434,36 +1426,24 @@ fn run_pipeline(
                 }
             }
             let memory_question = fresh.then(|| crate::memory::from_memory(&text)).flatten();
-            let mut local_unknown_quit: Option<String> = None;
-            let desktop =
-                if fresh && memory_question.is_none() && config.preferences.desktop_actions {
-                    crate::spoken_settings::parse(&text, &config.preferences)
-                        .map(crate::desktop::Command::Settings)
-                        .or_else(|| {
-                            let cmd = crate::desktop::parse(&text)?;
-                            if cmd.targets_installed_app(&config.known_apps) {
-                                Some(cmd)
-                            } else {
-                                if cmd.explicit_local_quit(&text) {
-                                    use crate::desktop::Command::{ForceQuit, Quit};
-                                    if let Quit(name) | ForceQuit(name) = cmd {
-                                        local_unknown_quit = Some(name);
-                                    }
-                                }
-                                None
-                            }
-                        })
-                } else {
-                    None
-                };
+            // The person's own words, in a follow-up as well. What is known here
+            // needs no model, no web and no account.
+            let known = (config.acts && !image && !web_search && memory_question.is_none())
+                .then(|| {
+                    let context = crate::understand::Context {
+                        apps: &config.apps,
+                        prefs: &config.preferences,
+                        front: config.front.as_deref(),
+                        last: config.last.as_ref(),
+                    };
+                    crate::understand::understand(&text, &context)
+                })
+                .flatten();
             // The web is for a spoken question on a cloud route: never an image,
             // a memory question or a command for this PC.
             let cloud = config.preferences.voice_mode == VoiceMode::Cloud;
             let access = config.preferences.voice_web_access;
-            let open = desktop.is_none()
-                && local_unknown_quit.is_none()
-                && memory_question.is_none()
-                && !image;
+            let open = known.is_none() && memory_question.is_none() && !image;
             let online = open && cloud && access != WebAccess::Off;
             let stop_research = online && fresh && crate::research::wants_stop(&text);
             let research = (online && !stop_research)
@@ -1490,7 +1470,7 @@ fn run_pipeline(
                 && research.is_none()
                 && config.preferences.desktop_actions
                 && config.preferences.ask_model_acts != Consent::Refused
-                && crate::task::fits(&text, active, &config.known_apps);
+                && crate::task::fits(&text, active, config.apps.keys());
             let screen = if memory_question.is_some() || acts {
                 &blank
             } else {
@@ -1520,8 +1500,7 @@ fn run_pipeline(
             }
             let tools = fresh
                 && memory_question.is_none()
-                && desktop.is_none()
-                && local_unknown_quit.is_none()
+                && known.is_none()
                 && !web_search
                 && !stop_research
                 && research.is_none()
@@ -1529,8 +1508,7 @@ fn run_pipeline(
             let personal = fresh
                 && !web_search
                 && !tools
-                && desktop.is_none()
-                && local_unknown_quit.is_none()
+                && known.is_none()
                 && !stop_research
                 && research.is_none();
             // Sable's own line about a research run is no model answer: it is
@@ -1581,111 +1559,13 @@ fn run_pipeline(
                 web_search,
                 private: config.preferences.ask_private_hosts,
             };
-            let first = if let Some(cmd) = desktop {
-                let mut immediate = None;
-                let mut approved = true;
-                // A plain quit or close costs no work: an app that would
-                // lose some asks for itself, and is then left open.
-                if matches!(cmd, crate::desktop::Command::ForceQuit(_)) {
-                    let (prep_tx, prep_rx) = mpsc::channel();
-                    emit(tx, wake, VoiceEvent::PrepareDesktop(cmd.clone(), prep_tx));
-                    match prep_rx.recv_timeout(std::time::Duration::from_secs(5)) {
-                        Ok(DesktopPrep::Immediate(msg)) => {
-                            immediate = Some(msg);
-                        }
-                        Ok(DesktopPrep::Confirm { summary, preview }) => {
-                            let (reply, rx) = mpsc::channel();
-                            emit(
-                                tx,
-                                wake,
-                                VoiceEvent::ConfirmWrite {
-                                    preset: None,
-                                    name: "Windows".into(),
-                                    summary,
-                                    preview,
-                                    reply,
-                                },
-                            );
-                            let deadline =
-                                std::time::Instant::now() + std::time::Duration::from_secs(300);
-                            let mut timed_out = false;
-                            approved = loop {
-                                if cancel.load(Ordering::Acquire) {
-                                    emit(tx, wake, VoiceEvent::ConnectorDone);
-                                    return;
-                                }
-                                if std::time::Instant::now() >= deadline {
-                                    timed_out = true;
-                                    break false;
-                                }
-                                match rx.recv_timeout(std::time::Duration::from_millis(200)) {
-                                    Ok(ok) => break ok,
-                                    Err(mpsc::RecvTimeoutError::Disconnected) => break false,
-                                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                                }
-                            };
-                            emit(tx, wake, VoiceEvent::ConnectorDone);
-                            if timed_out {
-                                immediate = Some("Timed out waiting for confirmation.".into());
-                            }
-                        }
-                        Err(_) => {
-                            immediate = Some("Windows did not report a result.".into());
-                        }
-                    }
-                }
-                let result = if let Some(msg) = immediate {
-                    msg
-                } else if approved && !cancel.load(Ordering::Acquire) {
-                    let (reply, rx) = mpsc::channel();
-                    emit(tx, wake, VoiceEvent::Desktop(cmd, reply));
-                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-                    loop {
-                        match rx.recv_timeout(std::time::Duration::from_millis(100)) {
-                            Ok(result) => break result,
-                            // Stopped: the end of this turn is told below.
-                            _ if cancel.load(Ordering::Acquire) => break "Cancelled.".into(),
-                            Err(mpsc::RecvTimeoutError::Timeout)
-                                if std::time::Instant::now() < deadline => {}
-                            Err(_) => break "Windows did not report a result.".into(),
-                        }
-                    }
-                } else {
-                    "Cancelled.".into()
-                };
-                Ok(Routed::Answer(AskReply {
-                    text: result,
-                    sources: vec![],
-                }))
-            } else if let Some(name) = local_unknown_quit {
-                own_words = true;
-                Ok(Routed::Answer(AskReply {
-                    text: format!(
-                        "I couldn’t find an app named {name} running or installed on this PC."
-                    ),
-                    sources: vec![],
-                }))
-            } else if stop_research {
-                own_words = true;
-                emit(tx, wake, VoiceEvent::StopResearch);
-                Ok(Routed::Answer(AskReply {
-                    text: if config.research_busy.is_some() {
-                        "Research stopped. Nothing was saved."
-                    } else {
-                        "No research is running."
-                    }
-                    .into(),
-                    sources: vec![],
-                }))
-            } else if let Some(depth) = research {
-                own_words = true;
-                Ok(Routed::Answer(hand_off(depth)))
-            } else if web_search {
-                Ok(Routed::Web(WebNeed::Search))
+            use crate::task::Ran;
+            let mut events = |event| emit(tx, wake, event);
+            let ran = if let Some(known) = known {
+                let record = crate::task::known(&config, known, &text, &mut events);
+                Some(Ok(Ran::Record(record)))
             } else if acts {
-                use crate::task::Ran;
-                let mut events = |event| emit(tx, wake, event);
-                match crate::task::run(
+                Some(crate::task::run(
                     &config,
                     &request,
                     &text,
@@ -1693,7 +1573,12 @@ fn run_pipeline(
                     tools,
                     router,
                     &mut events,
-                ) {
+                ))
+            } else {
+                None
+            };
+            let first = if let Some(ran) = ran {
+                match ran {
                     Ok(Ran::Routed(routed)) => Ok(routed),
                     Ok(Ran::Record(record)) => {
                         // It names apps, titles and what stood in a window.
@@ -1713,6 +1598,23 @@ fn run_pipeline(
                     }
                     Err(e) => Err(e),
                 }
+            } else if stop_research {
+                own_words = true;
+                emit(tx, wake, VoiceEvent::StopResearch);
+                Ok(Routed::Answer(AskReply {
+                    text: if config.research_busy.is_some() {
+                        "Research stopped. Nothing was saved."
+                    } else {
+                        "No research is running."
+                    }
+                    .into(),
+                    sources: vec![],
+                }))
+            } else if let Some(depth) = research {
+                own_words = true;
+                Ok(Routed::Answer(hand_off(depth)))
+            } else if web_search {
+                Ok(Routed::Web(WebNeed::Search))
             } else if tools {
                 crate::connectors::ask(&config, &request, &transport, router, &mut |event| {
                     emit(tx, wake, event)
@@ -2474,6 +2376,7 @@ mod tests {
                 synthetic_capture(500., 300),
                 Mode::Ask { web_search: false },
                 PipelineConfig {
+                    acts: true,
                     speak_replies: false,
                     ..Default::default()
                 },
@@ -2487,14 +2390,12 @@ mod tests {
         });
         let mut done = false;
         while let Ok(event) = rx.recv_timeout(Duration::from_secs(3)) {
-            if let VoiceEvent::Desktop(
-                crate::desktop::Command::Settings(crate::spoken_settings::Change::Apply(patch, _)),
-                reply,
-            ) = event
-            {
-                assert_eq!(patch["animation_speed"], "Fluid");
+            if let VoiceEvent::Act { act, reply, .. } = event {
+                let words = "Set my animation speed to Fluid".to_owned();
+                assert_eq!(act, Act::Sable { words });
                 done = true;
-                reply.send("Done".to_owned()).unwrap();
+                let says = "Done".to_owned();
+                reply.send(Outcome::Done { says, undo: None }).unwrap();
             }
         }
         worker.join().unwrap();
@@ -3338,222 +3239,117 @@ mod tests {
     }
 
     #[test]
-    fn quit_command_prepares_confirms_executes_and_handles_unknown_pc_apps_locally() {
-        // 1. Approved force quit: PrepareDesktop -> ConfirmWrite -> Desktop -> Answered.
-        for approve in [true, false] {
+    fn a_known_request_needs_no_model_and_asks_only_what_the_host_asks() {
+        use crate::{apps, task::Ended};
+        // Says `said` to a host that holds a question for a forced end, and
+        // gives back what was carried out, what was told, and whether a model
+        // was asked. `stop` ends the run while the host is still at it.
+        let run = |said: &'static str, yes: bool, stop: bool| {
             let log = Arc::new(Mutex::new(Vec::<&'static str>::new()));
             let transport = Arc::new(ScriptedTransport {
-                transcript: "Force quit Discord on my PC".into(),
-                answer: "LLM should never be called".into(),
+                transcript: said.into(),
+                answer: "never".into(),
                 log: log.clone(),
             });
-            let mut cfg = PipelineConfig {
+            let discord = apps::tests::app("Discord", "Discord.exe");
+            let config = PipelineConfig {
+                acts: true,
+                apps: Arc::new(apps::Apps::new(vec![discord], &["Discord".into()])),
                 speak_replies: false,
                 ..Default::default()
             };
-            cfg.known_apps.insert("discord".into());
+            let ends = config.stop.clone();
             let (tx, rx) = mpsc::channel();
-            let wake: WakeFn = Arc::new(|| {});
             let worker = std::thread::spawn(move || {
                 run_pipeline(
                     synthetic_capture(1000., 300),
                     Mode::Ask { web_search: false },
-                    cfg,
+                    config,
                     None,
                     transport,
                     Arc::new(LiveSpectrum::new()),
                     Arc::new(AtomicBool::new(false)),
                     &tx,
-                    &wake,
-                );
+                    &(Arc::new(|| {}) as WakeFn),
+                )
             });
-            let mut saw_prep = false;
-            let mut saw_confirm = false;
-            let mut saw_exec = false;
-            let mut reply_text = String::new();
-            for ev in rx {
-                match ev {
-                    VoiceEvent::PrepareDesktop(cmd, reply) => {
-                        assert_eq!(cmd, crate::desktop::Command::ForceQuit("Discord".into()));
-                        saw_prep = true;
-                        let _ = reply.send(DesktopPrep::Confirm {
-                            summary: "Force quit app".into(),
-                            preview: "Discord (3 processes) — unsaved work may be lost".into(),
-                        });
+            let done = |says: &str| Outcome::Done {
+                says: says.into(),
+                undo: None,
+            };
+            let (mut did, mut told, mut kept) = (vec![], None, vec![]);
+            for event in rx {
+                match event {
+                    VoiceEvent::Act { reply, .. } if stop => {
+                        kept.push(reply);
+                        ends.stop()
                     }
-                    VoiceEvent::ConfirmWrite { summary, reply, .. } => {
-                        assert_eq!(summary, "Force quit app");
-                        saw_confirm = true;
-                        let _ = reply.send(approve);
+                    VoiceEvent::Act { act, reply, .. } => {
+                        let outcome = match &act {
+                            Act::Quit { force: true, .. } => Outcome::Confirm {
+                                asks: "Force quit Discord?".into(),
+                                yes: "Force quit".into(),
+                                no: "Don’t".into(),
+                                held: 7,
+                            },
+                            _ => {
+                                did.push(act);
+                                done("Discord is closed")
+                            }
+                        };
+                        reply.send(outcome).unwrap()
                     }
-                    VoiceEvent::Desktop(cmd, reply) => {
-                        assert_eq!(cmd, crate::desktop::Command::ForceQuit("Discord".into()));
-                        saw_exec = true;
-                        let _ = reply.send("Quit Discord.".into());
+                    VoiceEvent::Question {
+                        asks, may, reply, ..
+                    } => {
+                        assert!(may && asks == "Force quit Discord?", "{asks}");
+                        reply.send(Some(usize::from(!yes))).unwrap()
                     }
-                    VoiceEvent::Answered { answer, .. } => reply_text = answer,
-                    VoiceEvent::Done => break,
+                    VoiceEvent::Held {
+                        held, yes, reply, ..
+                    } => {
+                        assert_eq!(held, 7);
+                        if yes {
+                            did.push(Act::Undo);
+                            reply.send(done("Discord is closed")).unwrap()
+                        }
+                    }
+                    VoiceEvent::Ran { how, .. } => told = Some(how),
+                    VoiceEvent::Answered { .. } => panic!("{said}: kept as an answer"),
                     _ => {}
                 }
             }
             worker.join().unwrap();
-            assert!(saw_prep && saw_confirm);
-            assert_eq!(saw_exec, approve);
-            assert_eq!(
-                reply_text,
-                if approve {
-                    "Quit Discord."
-                } else {
-                    "Cancelled."
-                }
-            );
-            assert!(
-                !log.lock().unwrap().contains(&"ask_start"),
-                "desktop quit must never fall back to the chat model"
-            );
+            let model = log.lock().unwrap().contains(&"ask_start");
+            (did, told, model)
+        };
+        // A forced end only after the yes, and what the host held is what
+        // was done.
+        let force = "Force quit Discord on my PC";
+        assert_eq!(
+            run(force, true, false),
+            (vec![Act::Undo], Some(Ended::Done), false)
+        );
+        assert_eq!(
+            run(force, false, false),
+            (vec![], Some(Ended::Declined), false)
+        );
+        // A plain quit or close needs no question.
+        for said in ["Quit Discord", "Close Discord"] {
+            let (did, told, model) = run(said, false, false);
+            assert_eq!((did.len(), told, model), (1, Some(Ended::Done), false));
         }
+        // Stop is heard while the host is still at it.
+        let start = Instant::now();
+        let (_, told, _) = run("Quit Discord", false, true);
+        assert_eq!(told, Some(Ended::Stopped));
+        assert!(start.elapsed() < Duration::from_secs(5));
+        // An app that is not here is the host's to tell, not a model's.
+        let (did, _, model) = run("Quit FooBar entirely on my PC", false, false);
+        let app = Some("FooBar".to_owned());
+        assert_eq!((did, model), (vec![Act::Quit { app, force: false }], false));
 
-        // A plain quit or close needs no card and no click. Stop is heard
-        // while the host is still at it, and ends the turn at once.
-        for (said, stopped) in [
-            ("Quit Discord", false),
-            ("Close Discord", false),
-            ("Quit Discord", true),
-        ] {
-            let mut cfg = PipelineConfig {
-                speak_replies: false,
-                ..Default::default()
-            };
-            cfg.known_apps.insert("discord".into());
-            let (tx, rx) = mpsc::channel();
-            let wake: WakeFn = Arc::new(|| {});
-            let cancel = Arc::new(AtomicBool::new(false));
-            let stop = cancel.clone();
-            let worker = std::thread::spawn(move || {
-                run_pipeline(
-                    synthetic_capture(1000., 300),
-                    Mode::Ask { web_search: false },
-                    cfg,
-                    None,
-                    Arc::new(ScriptedTransport {
-                        transcript: said.into(),
-                        answer: "unused".into(),
-                        log: Default::default(),
-                    }),
-                    Arc::new(LiveSpectrum::new()),
-                    cancel,
-                    &tx,
-                    &wake,
-                );
-            });
-            let mut held = None;
-            let mut answers = vec![];
-            for ev in rx {
-                match ev {
-                    VoiceEvent::PrepareDesktop(..) | VoiceEvent::ConfirmWrite { .. } => {
-                        panic!("{said} asked first")
-                    }
-                    VoiceEvent::Desktop(_, reply) if stopped => {
-                        held = Some((reply, std::time::Instant::now()));
-                        stop.store(true, Ordering::Release);
-                    }
-                    VoiceEvent::Desktop(_, reply) => reply.send("Quit Discord.".into()).unwrap(),
-                    VoiceEvent::Answered { answer, .. } => answers.push(answer),
-                    VoiceEvent::Done => break,
-                    _ => {}
-                }
-            }
-            worker.join().unwrap();
-            if stopped {
-                let (_reply, at) = held.expect("the host was asked");
-                assert!(at.elapsed() < Duration::from_secs(5));
-                assert!(answers.is_empty());
-            } else {
-                assert_eq!(answers, ["Quit Discord."]);
-            }
-        }
-
-        // 2. Immediate resolution (e.g. not running / protected) skips ConfirmWrite and Desktop.
-        {
-            let transport = Arc::new(ScriptedTransport {
-                transcript: "Force quit Discord".into(),
-                answer: "unused".into(),
-                log: Arc::new(Mutex::new(Vec::new())),
-            });
-            let mut cfg = PipelineConfig {
-                speak_replies: false,
-                ..Default::default()
-            };
-            cfg.known_apps.insert("discord".into());
-            let (tx, rx) = mpsc::channel();
-            let wake: WakeFn = Arc::new(|| {});
-            let worker = std::thread::spawn(move || {
-                run_pipeline(
-                    synthetic_capture(1000., 300),
-                    Mode::Ask { web_search: false },
-                    cfg,
-                    None,
-                    transport,
-                    Arc::new(LiveSpectrum::new()),
-                    Arc::new(AtomicBool::new(false)),
-                    &tx,
-                    &wake,
-                );
-            });
-            let mut saw_confirm = false;
-            let mut saw_exec = false;
-            let mut reply_text = String::new();
-            for ev in rx {
-                match ev {
-                    VoiceEvent::PrepareDesktop(_, reply) => {
-                        let _ = reply.send(DesktopPrep::Immediate("Discord isn’t running.".into()));
-                    }
-                    VoiceEvent::ConfirmWrite { .. } => saw_confirm = true,
-                    VoiceEvent::Desktop(_, _) => saw_exec = true,
-                    VoiceEvent::Answered { answer, .. } => reply_text = answer,
-                    VoiceEvent::Done => break,
-                    _ => {}
-                }
-            }
-            worker.join().unwrap();
-            assert!(!saw_confirm && !saw_exec);
-            assert_eq!(reply_text, "Discord isn’t running.");
-        }
-
-        // 3. Explicit PC quit for an unknown app answers locally without calling LLM.
-        {
-            let log = Arc::new(Mutex::new(Vec::new()));
-            let transport = Arc::new(ScriptedTransport {
-                transcript: "Quit FooBar entirely on my PC".into(),
-                answer: "LLM reply".into(),
-                log: log.clone(),
-            });
-            let cfg = PipelineConfig {
-                speak_replies: false,
-                ..Default::default()
-            };
-            let (tx, rx) = mpsc::channel();
-            let wake: WakeFn = Arc::new(|| {});
-            run_pipeline(
-                synthetic_capture(1000., 300),
-                Mode::Ask { web_search: false },
-                cfg,
-                None,
-                transport,
-                Arc::new(LiveSpectrum::new()),
-                Arc::new(AtomicBool::new(false)),
-                &tx,
-                &wake,
-            );
-            let events: Vec<_> = rx.try_iter().collect();
-            assert!(events.iter().any(|e| matches!(
-                e,
-                VoiceEvent::Answered { answer, .. } if answer.contains("FooBar")
-            )));
-            assert!(!log.lock().unwrap().contains(&"ask_start"));
-        }
-
-        // 4. Non-app phrase ("Quit smoking") still goes to Ask LLM normally.
+        // Non-app phrase ("Quit smoking") still goes to Ask LLM normally.
         {
             let log = Arc::new(Mutex::new(Vec::new()));
             let transport = Arc::new(ScriptedTransport {
@@ -3586,7 +3382,7 @@ mod tests {
             assert!(log.lock().unwrap().contains(&"ask_start"));
         }
 
-        // 5. Explicit Web Ask in Local mode neither triggers desktop commands nor web search.
+        // Explicit Web Ask in Local mode neither triggers desktop commands nor web search.
         {
             let log = Arc::new(Mutex::new(Vec::new()));
             let transport = Arc::new(ScriptedTransport {
@@ -3618,7 +3414,7 @@ mod tests {
             let events: Vec<_> = rx.try_iter().collect();
             assert!(!events.iter().any(|e| matches!(
                 e,
-                VoiceEvent::Desktop(_, _) | VoiceEvent::Phase(Phase::Searching)
+                VoiceEvent::Act { .. } | VoiceEvent::Phase(Phase::Searching)
             )));
             assert!(log.lock().unwrap().contains(&"ask_start"));
         }
