@@ -5,6 +5,7 @@ use crate::{
     folder::Band,
     layout::{INSET, TITLE},
     ledger,
+    menu::On,
     preview::Press,
     under::{LONG, WIDTHS},
     well::Well,
@@ -33,10 +34,11 @@ enum Hold {
     Nothing,
     /// A button. It acts when it is let go where it was pressed.
     Spot(Spot),
-    /// A file among several chosen ones. It alone is chosen on release, so
-    /// that all of them can be dragged. That drag begins here once it is
-    /// built.
-    File(usize),
+    /// A file that is chosen. All that are go along when the pointer moves.
+    /// With true it was one of several, and it alone is chosen on release.
+    File(usize, bool),
+    /// The same with the right button, which asks for the menu on release.
+    Right,
     /// The name of the one file that was chosen already.
     Name(usize),
     Band {
@@ -257,6 +259,7 @@ impl Files {
                     if !self.pane().folder.as_ref().is_some_and(chosen) {
                         self.press_row(row, Mods::default())
                     }
+                    self.held.what = Hold::Right
                 } else if let Some(Spot::Group(i, of) | Spot::FoldGroup(i, of)) = over {
                     // The menu is for the files of the group, and for others
                     // that are chosen with them.
@@ -302,10 +305,17 @@ impl Files {
                     f.chosen.count() > 1 && f.entry(row).is_some_and(|e| f.chosen.has(e))
                 });
                 if many && !m.ctrl && !m.shift {
-                    Hold::File(row)
+                    Hold::File(row, true)
                 } else {
                     self.press_row(row, m);
-                    Hold::Nothing
+                    let f = self.pane().folder.as_ref();
+                    let on = f.is_some_and(|f| f.entry(row).is_some_and(|e| f.chosen.has(e)));
+                    // Ctrl takes one out again, and nothing hangs on that.
+                    if on {
+                        Hold::File(row, false)
+                    } else {
+                        Hold::Nothing
+                    }
                 }
             }
             // Ctrl opens it in a tab, as it does at the side.
@@ -431,6 +441,8 @@ impl Files {
             return;
         }
         match self.held.what {
+            Hold::File(..) | Hold::Name(_) => self.drag_out(false),
+            Hold::Right => self.drag_out(true),
             Hold::Band { .. } => self.draw_band(),
             Hold::Thumb { pane, grip } => {
                 let room = self.room(pane);
@@ -470,6 +482,15 @@ impl Files {
             _ => {}
         }
         let _ = m;
+    }
+    /// The chosen files leave with the pointer. From here on Windows has it,
+    /// until they are let go.
+    fn drag_out(&mut self, right: bool) {
+        self.held = Held::default();
+        // What lies in the bin comes out of it by its menu alone.
+        if let Some(On::Files(picked)) = self.picked() {
+            self.want(Want::Drag(picked, right))
+        }
     }
     /// Choose what the rectangle touches, again and again while it changes.
     fn draw_band(&mut self) {
@@ -529,7 +550,9 @@ impl Files {
                     self.take_choice(i)
                 }
             }
-            (Button::Left, Hold::File(row)) if !held.moved => self.press_row(row, Mods::default()),
+            (Button::Left, Hold::File(row, true)) if !held.moved => {
+                self.press_row(row, Mods::default())
+            }
             (Button::Left, Hold::Name(row)) if !held.moved => {
                 let entry = self.pane().folder.as_ref().and_then(|f| f.entry(row));
                 // From the press on, as Windows measures a double click.
@@ -733,6 +756,7 @@ impl Files {
             more |= pane.step(now, dt, px)
         }
         more |= self.step_views(dt) | self.step_batch(dt) | self.step_ledger(dt);
+        more |= self.step_drag(dt);
         if let Some((entry, _)) = self.slow.take_if(|s| s.1 - now < 1e-3) {
             let order = self.pane().folder.as_ref().map(|f| f.rows.clone());
             if let Some(order) = order {
@@ -779,11 +803,11 @@ impl Files {
         let pictures = pictures.filter(|p| p.shape.picture(self.scale).is_some());
         let still = pictures.filter_map(|p| p.drift.wakes(self.now));
         let all = at.chain(still).chain(self.lists_at());
-        let all = all.chain(self.slow.map(|s| s.1));
+        let all = all.chain(self.slow.map(|s| s.1)).chain(self.drag_wakes());
         all.chain(self.views_wake()).min_by(f64::total_cmp)
     }
 }
-fn pane_of(spot: Spot) -> Option<usize> {
+pub(crate) fn pane_of(spot: Spot) -> Option<usize> {
     match spot {
         Spot::Path(i)
         | Spot::Filter(i)

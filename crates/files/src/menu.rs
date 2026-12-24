@@ -6,7 +6,7 @@
 //! Our own rows stand first and are there with the first picture. What other
 //! programs add comes last, into rows that are kept for it: whenever their
 //! answer comes, nothing that is already shown moves.
-use crate::{Deed, Folder, Key, Mods, Rect};
+use crate::{Deed, Folder, Key, Mods, Rect, Verb};
 use platform_win::listing::{Binned, By, Listing, Place, FOLDER};
 use render::{Glyph, Image, Spring};
 use std::{
@@ -110,20 +110,23 @@ pub enum On {
     Place(PathBuf),
     /// A tab by its place, and the folder it shows.
     Tab(usize, PathBuf),
+    /// Files that the right button let go over this folder, and what can be
+    /// done with them there.
+    Dropped(PathBuf, Vec<Verb>),
 }
 impl On {
     /// The one folder it is about: the one files are in, or itself.
     pub fn folder(&self) -> &PathBuf {
         match self {
             On::Files(p) | On::Binned(p) => &p.folder,
-            On::Folder(p) | On::Place(p) | On::Tab(_, p) => p,
+            On::Folder(p) | On::Place(p) | On::Tab(_, p) | On::Dropped(p, _) => p,
         }
     }
     /// Everything it is about.
     pub fn paths(&self) -> Vec<PathBuf> {
         match self {
             On::Files(p) | On::Binned(p) => p.paths(),
-            On::Folder(p) | On::Place(p) | On::Tab(_, p) => vec![p.clone()],
+            On::Folder(p) | On::Place(p) | On::Tab(_, p) | On::Dropped(p, _) => vec![p.clone()],
         }
     }
     /// The place that it is, or is in, where that is no folder on a drive.
@@ -248,6 +251,8 @@ pub enum Do {
     CloseRight,
     TabWindow,
     Act(Act),
+    /// Do this with the files that were let go.
+    Drop(Verb),
     CopyPath,
     Terminal,
     Admin,
@@ -264,6 +269,8 @@ pub enum Do {
     Again(usize),
     Page(Page),
     Back,
+    /// The menu goes, and nothing else happens.
+    Leave,
     Nothing,
 }
 #[derive(Clone, Debug, Default)]
@@ -594,6 +601,7 @@ impl Menu {
                 self.turn(None);
                 Said::Stay
             }
+            Do::Leave => Said::Go,
             what => Said::Do(what),
         }
     }

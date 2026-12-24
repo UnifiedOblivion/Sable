@@ -57,7 +57,7 @@ fn target(on: &On) -> Option<Target> {
         }),
         On::Folder(path) => Some(Target::Space(path.clone())),
         On::Place(path) => Some(Target::one(path, true)),
-        On::Binned(_) | On::Tab(..) => None,
+        On::Binned(_) | On::Tab(..) | On::Dropped(..) => None,
     }
 }
 /// Things of one kind get the same entries, or nearly.
@@ -73,6 +73,7 @@ fn kind(on: &On) -> String {
         On::Place(_) => "folder".into(),
         On::Folder(_) | On::Tab(..) => "space".into(),
         On::Binned(_) => "bin".into(),
+        On::Dropped(..) => "drop".into(),
     }
 }
 impl Others {
@@ -88,7 +89,8 @@ impl Others {
     }
     /// Whether Windows has a menu for this, and somebody to show it.
     pub fn shows(&self, on: &On) -> bool {
-        self.guest.is_some() && !matches!(on, On::Tab(..)) && on.place().is_none()
+        let own = matches!(on, On::Tab(..) | On::Dropped(..));
+        self.guest.is_some() && !own && on.place().is_none()
     }
     /// It is started in the first quiet moment after a window has opened.
     pub fn is_due(&self) -> bool {

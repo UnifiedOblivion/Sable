@@ -1,6 +1,6 @@
 //! Every word the menu shows or a screen reader says of it, and its keys.
 use super::Act;
-use crate::{Key, Mods};
+use crate::{Key, Mods, Verb};
 
 /// What a screen reader calls the menu, and the text that is typed in it.
 pub const MENU: &str = "Menu";
@@ -55,6 +55,15 @@ pub fn act(act: Act) -> &'static str {
         Act::EmptyBin => "Empty the Recycle Bin",
     }
 }
+/// What can be done with files the right button has let go over a folder.
+pub fn drop_here(verb: Verb) -> &'static str {
+    match verb {
+        Verb::Move | Verb::Bin => "Move here",
+        Verb::Copy => "Copy here",
+        Verb::Link => "Create shortcuts here",
+    }
+}
+pub const CANCEL: &str = "Cancel";
 /// While nobody knows yet what the last change was.
 pub const UNDO: &str = "Undo";
 /// What had no room among the rows of other programs.
