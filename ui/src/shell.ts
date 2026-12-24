@@ -398,8 +398,25 @@ export type Snapshot = {
   /** What Windows calls the program it opens folders with, and whether Sable can tell when a window
       of it has come. Nothing when that is File Explorer. */
   file_manager?: { name: string; follows: boolean } | null
+  /** Sable as the program Windows opens folders with. Nothing until the General page has asked. */
+  folder_opening?: FolderOpening | null
   player?: {title: string; artist: string; playing: boolean}
   weather: Weather | null; dock_pins: Pin[]; system_reduced: boolean; system_opaque:boolean; clock: string
+}
+export type FolderOpening = {
+  on: boolean
+  /** The change is on its way through Windows. */
+  busy: boolean
+  /** Why this copy of Sable cannot open folders. */
+  why_not?: string | null
+  /** What went wrong the last time. */
+  trouble?: string | null
+  /** Part of what Sable had set has gone. */
+  repair: boolean
+  /** Nobody uninstalls this copy of Sable: its folder is deleted. */
+  portable: boolean
+  /** What opens each kind of place now. No name is File Explorer. */
+  who: { what: string; name?: string | null }[]
 }
 export type Assets = { icons: Record<string, string>; wallpaper?: string | null }
 export type MemoryEntry = {id:number;body:string;topics:string;enabled:boolean;cloud:boolean;automatic:boolean}

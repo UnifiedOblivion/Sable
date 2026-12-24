@@ -69,6 +69,31 @@ pub fn refresh_version() {
     }
 }
 
+/// Sable Setup put this copy where it is, and its uninstaller takes it away.
+pub fn is_installed() -> bool {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let mut at = [0u16; 520];
+    let mut len = 1040;
+    let known = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            ENTRY,
+            w!("InstallLocation"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(at.as_mut_ptr().cast()),
+            Some(&mut len),
+        )
+    };
+    let end = at.iter().position(|u| *u == 0).unwrap_or(at.len());
+    let at = String::from_utf16_lossy(&at[..end]);
+    known.is_ok()
+        && exe.parent().is_some_and(|folder| {
+            let at = at.trim_end_matches('\\');
+            at.eq_ignore_ascii_case(&folder.to_string_lossy())
+        })
+}
+
 /// Where Windows keeps what a person starts at sign-in, and where it notes
 /// the entries switched off in Task Manager. Sable Setup writes the same
 /// value when its startup box is ticked, so the switch in Settings shows

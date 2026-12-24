@@ -1,18 +1,37 @@
 //! Folders that other programs send to File Explorer, handed to the program
 //! this PC opens folders with, while the setting is on.
+use super::files::take::{carry_out, End, Wish};
 use super::*;
-use platform_win::folders::Watch;
+use platform_win::folders::{
+    claim::{who, Class, Standing},
+    Watch,
+};
 
 /// A folder window that was hidden stays with File Explorer after all, so
 /// the Dock has one more window to show.
 pub const KEPT: u32 = WM_APP + 71;
+/// A process that was to change who opens folders has ended.
+pub const FOLDERS: u32 = WM_APP + 72;
 
 /// The watch on File Explorer's windows. With the setting off there is none:
 /// no thread, no hook and nothing registered.
-pub struct Handover<W = Watch>(Option<W>);
+pub struct Handover<W = Watch> {
+    watch: Option<W>,
+    /// Only where folders open in Sable itself.
+    here: Option<files::Here>,
+    /// Folders are being taken, or given back, by a process of its own.
+    work: Option<live::Worker<End>>,
+    /// Why the last of these did not come about.
+    trouble: Option<&'static str>,
+}
 impl<W> Default for Handover<W> {
     fn default() -> Self {
-        Self(None)
+        Self {
+            watch: None,
+            here: None,
+            work: None,
+            trouble: None,
+        }
     }
 }
 impl<W> Handover<W> {
@@ -21,42 +40,191 @@ impl<W> Handover<W> {
     /// was ended may have left a window hidden, whatever the setting is now.
     fn sync(
         &mut self,
-        prefs: &Preferences,
+        wanted: bool,
         live: bool,
         recover: impl FnOnce(),
         start: impl FnOnce() -> Option<W>,
     ) {
-        if live && self.0.is_none() {
+        if live && self.watch.is_none() {
             recover()
         }
-        if !live || !prefs.replace_explorer {
-            self.0 = None
-        } else if self.0.is_none() {
-            self.0 = start()
+        if !live || !wanted {
+            self.watch = None
+        } else if self.watch.is_none() {
+            self.watch = start()
         }
     }
 }
 impl Handover {
     /// A window of some program has appeared.
     pub fn appeared(&self, window: isize) {
-        if let Some(watch) = &self.0 {
+        if let Some(watch) = &self.watch {
             watch.appeared(window)
         }
     }
 }
 impl App {
-    /// At start, and when the setting changes.
+    /// At start, when the setting changes, and when folders are taken or
+    /// given back.
     pub fn sync_handover(&mut self) {
-        let (prefs, live) = (&self.bar.prefs, self.bar.writable);
+        let live = self.bar.writable;
+        // The watch asks who opens folders, so whoever does is there first.
+        let held = live && files::held_here();
+        if !held {
+            self.handover.here = None
+        } else if self.handover.here.is_none() {
+            self.handover.here = files::Here::new()
+        }
         let shell = unsafe { GetCurrentThreadId() };
         let kept = move || unsafe {
             let _ = PostThreadMessageW(shell, KEPT, WPARAM(0), LPARAM(0));
         };
         let start = || Watch::new(kept);
-        self.handover.sync(prefs, live, folders::recover, start)
+        let wanted = held || self.bar.prefs.replace_explorer;
+        self.handover.sync(wanted, live, folders::recover, start)
+    }
+    /// Once at start: take folders again after a rest, put right what was left
+    /// half done, and have somebody watch over them until this Sable ends.
+    /// A Sable that never had folders finds nothing in one look, and no
+    /// thread or process is started for it.
+    pub fn look_after_folders(&mut self) {
+        if !self.bar.writable || !files::take::is_known() {
+            return;
+        }
+        // It listens before Windows is told to ask it.
+        self.handover.here = self.handover.here.take().or_else(files::Here::new);
+        self.change_folders(|| {
+            let again = files::take::needs_again();
+            files::watch_over(again);
+            if again {
+                carry_out(Wish::Again)
+            } else {
+                End::Done
+            }
+        })
+    }
+    /// The switch in Settings.
+    pub fn open_folders_here(&mut self, on: bool) {
+        if !on {
+            return self.change_folders(|| carry_out(Wish::GiveBack));
+        }
+        // It listens before Windows is told to ask it.
+        let here = self.handover.here.take().or_else(files::Here::new);
+        let probe = here.as_ref().map(files::Here::probe);
+        self.handover.here = here;
+        self.change_folders(move || {
+            let Some(probe) = probe else {
+                return End::Refused;
+            };
+            files::watch_over(true);
+            let end = carry_out(Wish::Take);
+            if end == End::Done && !probe.arrives() {
+                carry_out(Wish::GiveBack);
+                return End::Unheard;
+            }
+            end
+        })
+    }
+    /// "Repair" in Settings: write again what is missing. What somebody else
+    /// has taken is only taken back because it was asked for here.
+    pub fn repair_folders(&mut self) {
+        let Standing::Held { lost, .. } = files::take::standing() else {
+            return;
+        };
+        if lost.is_empty() {
+            self.change_folders(|| carry_out(Wish::Again))
+        } else {
+            self.open_folders_here(true)
+        }
+    }
+    fn change_folders(&mut self, work: impl FnOnce() -> End + Send + 'static) {
+        if !self.bar.writable || self.handover.work.is_some() {
+            return;
+        }
+        self.handover.trouble = None;
+        self.handover.work = live::Worker::start(FOLDERS, work).ok();
+        self.folders_shown_again()
+    }
+    /// That has ended, one way or the other.
+    pub fn folders_changed(&mut self) {
+        let Some(work) = self.handover.work.take_if(|work| work.is_finished()) else {
+            return;
+        };
+        let end = work.join().unwrap_or(End::Failed);
+        self.handover.trouble = trouble(end, &files::take::standing());
+        self.sync_handover();
+        self.folders_shown_again()
+    }
+    /// Who opens folders, for the page that can change it.
+    pub fn folder_opening(&self) -> serde_json::Value {
+        if !self.bar.writable {
+            return serde_json::Value::Null;
+        }
+        let exe = std::env::current_exe().unwrap_or_default();
+        let standing = files::take::standing();
+        let on = files::held_here();
+        let repair = matches!(&standing, Standing::Held { lost, broken, .. }
+            if on && (*broken || !lost.is_empty()));
+        // All of it, while this Sable was closed. Then its start does nothing,
+        // and nobody else says why the switch is off.
+        let taken = matches!(&standing, Standing::Resting { exe: own, taken: true, .. }
+            if own.as_os_str().eq_ignore_ascii_case(&exe));
+        let since = taken.then(|| trouble(End::Taken, &standing)).flatten();
+        let who = [
+            (Class::Folder, "Folders"),
+            (Class::Drive, "Drives"),
+            (Class::WinE, "Windows + E"),
+            (Class::ThisPc, "This PC"),
+            (Class::Bin, "Recycle Bin"),
+        ]
+        .map(|(class, what)| serde_json::json!({"what":what,"name":who(class)}));
+        serde_json::json!({
+            "on":on,
+            "busy":self.handover.work.is_some(),
+            "why_not":files::take::may_hold(&exe, false).err(),
+            "trouble":self.handover.trouble.or(since),
+            "repair":repair,
+            // Nobody gives folders back where the power is cut and this copy
+            // is deleted before it has started again.
+            "portable":!installed::is_installed(),
+            "who":who,
+        })
+    }
+}
+/// What to say of it, where that is needed. `now` is how folders stand since.
+fn trouble(end: End, now: &Standing) -> Option<&'static str> {
+    match end {
+        // Windows also refused the way back. Every folder still opens, for
+        // this Sable runs, but not all of them alike.
+        End::Failed | End::Unheard if matches!(now, Standing::Held { .. }) => {
+            Some("Windows stopped the change halfway. Some folders open in Sable and others don’t. Try again.")
+        }
+        End::Done => None,
+        End::Refused => Some("This copy of Sable can’t open your folders."),
+        End::Failed => Some("Windows didn’t allow the change. Your folders open as before."),
+        End::Unheard => Some("Windows still uses another program. Your folders open as before."),
+        End::Taken => {
+            Some("Another app has taken over folders since. Turn this on again to use Sable.")
+        }
     }
 }
 
+#[test]
+fn a_change_that_stopped_halfway_is_not_called_undone() {
+    let halfway = Standing::Held {
+        exe: "sable.exe".into(),
+        copy: String::new(),
+        has: vec![Class::Folder],
+        lost: vec![],
+        broken: true,
+    };
+    for end in [End::Failed, End::Unheard] {
+        let says = |now: &Standing| trouble(end, now).unwrap().contains("as before");
+        assert!(says(&Standing::Off));
+        assert!(!says(&halfway), "{end:?}");
+    }
+    assert_eq!(trouble(End::Done, &halfway), None);
+}
 /// With a watch that only counts, so that no window of this PC is touched.
 #[test]
 fn nothing_watches_file_explorer_until_it_is_asked_to() {
@@ -72,7 +240,7 @@ fn nothing_watches_file_explorer_until_it_is_asked_to() {
     // How many run after it, and how often hidden windows were looked for.
     let mut sync = |prefs: &Preferences, live| {
         let recover = || looks.set(looks.get() + 1);
-        handover.sync(prefs, live, recover, || {
+        handover.sync(prefs.replace_explorer, live, recover, || {
             watches.set(watches.get() + 1);
             Some(Counted(&watches))
         });

@@ -77,33 +77,34 @@ Filename: "{app}\sable.exe"; Parameters: "--remove-agent-hooks"; RunOnceId: "Rem
 ; The copy an in-app update keeps beside the new one.
 Type: files; Name: "{app}\sable.previous-*.exe"
 
-[Code]
-// Ask every running Sable to close, as its own Quit does, and give it a
-// moment to put the Windows taskbar back. Sable runs one copy at a time.
-procedure CloseSable;
-var
-  Code, Tries: Integer;
-begin
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM sable.exe', '', SW_HIDE, ewWaitUntilTerminated, Code);
-  if Code <> 0 then
-    exit;
-  for Tries := 1 to 40 do
-  begin
-    Exec(ExpandConstant('{cmd}'), '/C tasklist /FI "IMAGENAME eq sable.exe" /NH | find /I "sable.exe"', '', SW_HIDE, ewWaitUntilTerminated, Code);
-    if Code <> 0 then
-      exit;
-    Sleep(150);
-  end;
-end;
+#include "folders.iss"
 
+[Code]
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  CloseSable;
   Result := '';
+  if not CloseSable then
+    Result := 'Sable is still running. Let it finish if it is copying files, or end sable.exe in Task Manager. Then run Setup again.'
+  // sable.exe is missing for a moment while it is replaced. Until the new
+  // one has started, folders open as they did before Sable.
+  else if not LendFoldersBack then
+    Result := 'Windows couldn''t give your folders back for the update. Your version is unchanged. Try again.';
 end;
 
+// Nothing has been removed yet at this step, and Abort ends the uninstaller.
+// [UninstallRun] would go on whatever the program says.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if CurUninstallStep = usAppMutexCheck then
-    CloseSable;
+  if CurUninstallStep <> usAppMutexCheck then
+    exit;
+  while not CloseSable do
+    if SuppressibleMsgBox('Sable is still running. Let it finish if it is copying files, or end sable.exe in Task Manager. Then try again.', mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+      Abort;
+  while not GiveFoldersBack do
+    if SuppressibleMsgBox('Windows couldn''t give your folders back, so Sable was not removed. Without Sable they would not open.', mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+      Abort;
+  // [UninstallRun] waits for the program, and would never go on. It only
+  // makes a note of one that is not there.
+  if SableHangs then
+    DeleteFile(SableExe);
 end;

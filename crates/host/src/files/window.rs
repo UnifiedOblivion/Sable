@@ -6,6 +6,7 @@
 //! leaves its answer in the inbox and rings [`frame::NEWS`]. At rest the
 //! thread sleeps until Windows or a worker has something to say.
 use super::{
+    files::ask::{self, Ask},
     glass::{Backdrop, Glass, Inside},
     *,
 };
@@ -18,7 +19,6 @@ use std::{
     sync::{mpsc, Arc},
 };
 
-pub mod ask;
 mod events;
 mod frame;
 mod hear;
@@ -34,7 +34,6 @@ mod stage;
 #[cfg(test)]
 mod tests;
 mod work;
-use ask::Ask;
 use hear::{News, Watched};
 use kept::Kept;
 use outside::Asked;
@@ -586,24 +585,20 @@ fn turn() -> bool {
     }
     true
 }
-/// What stands after the role's own flag on the command line.
+/// What stands on the command line. This asks the disk.
 fn asked() -> Ask {
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
     use windows::Win32::System::Environment::GetCommandLineW;
-    let line = unsafe { GetCommandLineW() };
-    let line = unsafe { line.as_wide() };
-    let flag: Vec<u16> = "--files".encode_utf16().collect();
-    let at = line.windows(flag.len()).position(|w| w == flag);
-    let rest: Option<OsString> = at.map(|at| OsString::from_wide(&line[at + flag.len()..]));
-    rest.and_then(|r| ask::read_command_line(&r))
-        .unwrap_or(Ask::Home)
+    let line = OsString::from_wide(unsafe { GetCommandLineW().as_wide() });
+    ask::read_command_line(&line).unwrap_or(Ask::Home)
 }
 /// The role: until a minute after the last window is closed.
 pub fn role() -> AnyResult<()> {
     let data = std::thread::spawn(storage::data_dir);
+    let ask = std::thread::spawn(asked);
     listing::waits::never_here();
     let mut manager = Manager::new(data.join().ok().flatten())?;
-    manager.ask(asked())?;
+    manager.ask(ask.join().unwrap_or(Ask::Home))?;
     manager.call(false);
     manager.work.watch_types();
     MANAGER.set(Some(manager));

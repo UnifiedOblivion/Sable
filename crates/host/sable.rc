@@ -1,1 +1,9 @@
 1 ICON "assets/sable.ico"
+
+// The number alone. Setup reads it: an older Sable that is asked to give
+// folders back does not know what that means, and would open instead.
+1 VERSIONINFO
+FILEVERSION VERSION
+PRODUCTVERSION VERSION
+BEGIN
+END
