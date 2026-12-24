@@ -984,7 +984,7 @@ impl Sys for Real {
         orders: &[Order],
         asking: bool,
         told: ToldOfAll,
-        waits: &dyn Fn(),
+        may: May,
     ) -> Vec<Res<Arrived>> {
         let refuse = |o: &Order| match o {
             Order::Restore { bin, .. } => self.guard.bin(bin).is_err(),
@@ -997,7 +997,7 @@ impl Sys for Real {
                 .collect();
         }
         self.shell
-            .run(orders, asking, told, waits, &|at: &Folder, path: &Path| {
+            .run(orders, asking, told, may, &|at: &Folder, path: &Path| {
                 // What the bin's own report says is there, by handle.
                 let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
                 let path = verbatim(path)?;

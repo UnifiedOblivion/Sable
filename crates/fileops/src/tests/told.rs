@@ -350,13 +350,13 @@ fn a_job_that_waits_for_windows_says_so() {
     files(&room, &[("a/1", "one")]);
     // Another run of these tests may have it for a while. A worker that has
     // nothing to do does not wait that long.
-    let turn = Turn::take(|| ());
+    let turn = Turn::take(|| true).unwrap();
     let (_, w) = worker(&room, from_a_server(&room), 200);
     let window = Window::of(&room);
     let new = crate::names::Name::text("2").unwrap();
     let n = window.client.ask(Ask::Rename(vec![(room.at("a/1"), new)]));
     let until = Instant::now() + SOON;
-    while window.any(SOON) != Some((n, Hear::Waits)) {
+    while window.any(SOON) != Some((n, Hear::Waits(None))) {
         assert!(Instant::now() < until, "it does not say so")
     }
     assert_eq!(read(&room, "a/1").as_deref(), Some("one"));

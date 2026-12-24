@@ -86,7 +86,7 @@ impl Window {
             let hear = self.about(number, until).expect("an answer in time");
             match hear {
                 // Tests in other processes want their turn with Windows too.
-                Hear::Progress(..) | Hear::Queued | Hear::Waits | Hear::Hello(_) => {}
+                Hear::Progress(..) | Hear::Queued | Hear::Waits(_) | Hear::Hello(_) => {}
                 hear => return hear,
             }
         }

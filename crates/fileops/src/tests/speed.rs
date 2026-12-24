@@ -60,7 +60,7 @@ fn by_windows(sys: &Real, room: &Room, from: &str, to: &str) {
         }],
         false,
         &|_, _| true,
-        &|| (),
+        &|_| true,
     );
     assert!(r[0].is_ok(), "{r:?}");
 }

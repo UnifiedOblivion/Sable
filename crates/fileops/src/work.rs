@@ -293,6 +293,8 @@ struct State {
     /// Who uses which files, in the order they came.
     claims: Vec<(u128, Claim)>,
     running: usize,
+    /// The job that Windows' own engine is at work for.
+    inside: Option<u128>,
     last: Option<Instant>,
     closing: bool,
 }
@@ -325,6 +327,8 @@ struct Watcher<'a> {
     cancel: Arc<AtomicBool>,
     start: Instant,
     told: AtomicU64,
+    /// It has said that it waits, and for which job.
+    behind: Mutex<Option<Option<u128>>>,
 }
 impl Watch for Watcher<'_> {
     fn progress(&self, p: Progress) {
@@ -336,6 +340,7 @@ impl Watch for Watcher<'_> {
                 .compare_exchange(last, now + 50, Relaxed, Relaxed)
                 .is_ok()
         {
+            *self.behind.lock().unwrap() = None;
             self.worker
                 .say(self.number, Hear::Progress(p, self.about.clone()))
         }
@@ -347,9 +352,21 @@ impl Watch for Watcher<'_> {
         self.worker.leaving.load(Relaxed)
     }
     fn waits(&self) {
+        let behind = self.worker.state().inside;
+        if self.behind.lock().unwrap().replace(behind) == Some(behind) {
+            return;
+        }
         // The next progress takes it back, however soon it comes.
         self.told.store(0, Relaxed);
-        self.worker.say(self.number, Hear::Waits)
+        self.worker.say(self.number, Hear::Waits(behind))
+    }
+    fn inside(&self, is: bool) {
+        let inside = &mut self.worker.state().inside;
+        if is {
+            *inside = Some(self.number)
+        } else if *inside == Some(self.number) {
+            *inside = None
+        }
     }
 }
 
@@ -561,6 +578,7 @@ impl Worker {
                 cancel,
                 start: Instant::now(),
                 told: AtomicU64::new(0),
+                behind: Mutex::default(),
             };
             let outcome = self.engine.run(id, &watch, resumed);
             drop(turn);

@@ -496,7 +496,7 @@ fn rw14_device_names_through_windows() {
                 to: (&home, &b),
             },
         ] {
-            let r = sys.shell(&[order], false, &|_, _| true, &|| ());
+            let r = sys.shell(&[order], false, &|_, _| true, &|_| true);
             assert_eq!(r[0].is_err(), name(n).is_a_device(), "{n}: {r:?}");
         }
         assert_eq!(at.exists(), name(n).is_a_device(), "{n}");
