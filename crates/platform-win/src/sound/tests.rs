@@ -395,6 +395,34 @@ fn headphones_are_named_without_their_part() {
     // Reading them opens nothing and calls nobody.
     assert!(headsets().iter().all(|h| !h.id.is_empty()));
 }
+/// Success is a device that can be heard, not a driver that said yes.
+#[test]
+fn headphones_are_there_when_they_can_be_heard() {
+    use Flow::{Input, Output};
+    let stands = |parts: &[(Flow, bool)], on| stands(parts.iter().copied(), on);
+    let only_calls = [(Output, false), (Input, true)];
+    assert!(!stands(&only_calls, true) && !stands(&only_calls, false));
+    assert!(stands(
+        &[(Output, false), (Output, true), (Input, false)],
+        true
+    ));
+    assert!(stands(&[(Input, true)], true));
+    assert!(stands(&[(Output, false), (Input, false)], false));
+    assert!(!stands(&[(Output, false), (Input, false)], true));
+}
+/// The way from a device to its driver, walked with the devices of this PC up
+/// to the door that takes the request. Nothing is asked of any of them.
+#[test]
+fn every_device_leads_to_its_driver() {
+    let _com = Apartment::enter();
+    for part in parts(|_| true) {
+        assert!(part.driver.starts_with(r"{2}.\\?\"), "no driver's address");
+        assert!(part.headset.starts_with('{') && part.headset.ends_with('}'));
+        assert!(!part.active() || part.control().is_ok());
+    }
+    assert!(bluetooth(r"{2}.\\?\bthenum#{0000110b}_x") && bluetooth(r"{2}.\\?\BTHHFENUM#x"));
+    assert!(!bluetooth(r"{2}.\\?\usb#vid_bth") && !bluetooth(""));
+}
 /// A test process is never armed. Each door that changes the PC is tried with
 /// a wish that would change nothing if it stood open.
 #[test]
@@ -494,6 +522,35 @@ fn every_sound_of_an_app_follows() {
     // An app that ended has nothing to put back.
     drop(player);
     assert_eq!(put_back(&loud), Err(Why::Silent));
+}
+/// Windows took the level and something else moved it at once. What is told is
+/// what is read, never what was sent.
+#[test]
+fn a_level_that_does_not_stay_is_not_called_done() {
+    if no_output() {
+        return;
+    }
+    let folder = Folder::new("odd");
+    let exe = folder.program("app.exe");
+    let player = Silent::start(&exe);
+    let pid = player.child.id();
+    let mut player = player.mine(pid);
+    player.play(1);
+    heard(&Source::App(app(&exe)), 1);
+    let _com = Apartment::enter();
+    let mine = || sessions(|p| p == pid);
+    let other_hand = || {
+        for f in mine() {
+            f.knob.set(Some(0.77), None).unwrap()
+        }
+        Ok(mine())
+    };
+    match turn(mine(), |_| (0.3, false), other_hand) {
+        Err(Why::Unseen(change)) => assert_eq!(change.percent(), 77),
+        other => panic!("{other:?}"),
+    }
+    let ended = || Ok(vec![]);
+    assert_eq!(turn(mine(), |_| (0.3, false), ended), Err(Why::Silent));
 }
 /// A second run of the program takes the place of the first, by the part of
 /// the name that Windows keeps.
@@ -647,4 +704,6 @@ fn measure() {
     print("master read", turns(&mut |_| drop(read(&Source::Pc))));
     print("roles read", turns(&mut |_| drop(roles(Flow::Output))));
     print("headsets read", turns(&mut |_| drop(headsets())));
+    let _com = Apartment::enter();
+    println!("devices followed to a driver: {}", parts(|_| true).len());
 }

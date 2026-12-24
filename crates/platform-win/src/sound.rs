@@ -903,6 +903,7 @@ pub struct Headset {
 /// that can call it.
 struct Part {
     device: IMMDevice,
+    flow: Flow,
     headset: String,
     driver: String,
 }
@@ -917,36 +918,46 @@ fn property(d: &IMMDevice, key: &PROPERTYKEY) -> String {
         text.unwrap_or_default()
     }
 }
-/// The driver at the other end of an endpoint, where it is a Bluetooth one.
-fn bluetooth(d: &IMMDevice) -> Option<String> {
+/// The driver at the other end of an endpoint.
+fn driver(d: &IMMDevice) -> Option<String> {
     unsafe {
         let endpoint = d.Activate::<IDeviceTopology>(CLSCTX_ALL, None).ok()?;
         let far = endpoint.GetConnector(0).ok()?.GetConnectedTo().ok()?;
         let part = far.cast::<IPart>().ok()?;
-        let id = discovery::take(part.GetTopologyObject().ok()?.GetDeviceId().ok()?);
-        id.to_lowercase().contains(r"\\?\bth").then_some(id)
+        Some(discovery::take(
+            part.GetTopologyObject().ok()?.GetDeviceId().ok()?,
+        ))
     }
 }
-fn parts() -> Vec<Part> {
+/// Music and calls come by drivers of different names that begin alike.
+fn bluetooth(driver: &str) -> bool {
+    driver.to_lowercase().starts_with(r"{2}.\\?\bth")
+}
+fn parts(which: impl Fn(&str) -> bool) -> Vec<Part> {
     let mut out = vec![];
-    unsafe {
-        // One that is switched off or out of reach counts as unplugged.
-        let state = DEVICE_STATE(DEVICE_STATE_ACTIVE.0 | DEVICE_STATE_UNPLUGGED.0);
-        let Ok(list) = devices().and_then(|all| all.EnumAudioEndpoints(eAll, state)) else {
-            return out;
-        };
-        for i in 0..list.GetCount().unwrap_or(0) {
-            let Ok(device) = list.Item(i) else { continue };
-            let Some(driver) = bluetooth(&device) else {
+    // One that is switched off or out of reach counts as unplugged. One the
+    // person disabled is left alone.
+    let state = DEVICE_STATE(DEVICE_STATEMASK_ALL & !DEVICE_STATE_DISABLED.0);
+    for flow in [Flow::Output, Flow::Input] {
+        unsafe {
+            let Ok(list) = devices().and_then(|all| all.EnumAudioEndpoints(flow.raw(), state))
+            else {
                 continue;
             };
-            let headset = property(&device, &PKEY_Device_ContainerId);
-            if !headset.is_empty() {
-                out.push(Part {
-                    device,
-                    headset,
-                    driver,
-                })
+            for i in 0..list.GetCount().unwrap_or(0) {
+                let Ok(device) = list.Item(i) else { continue };
+                let Some(driver) = driver(&device).filter(|d| which(d)) else {
+                    continue;
+                };
+                let headset = property(&device, &PKEY_Device_ContainerId);
+                if !headset.is_empty() {
+                    out.push(Part {
+                        device,
+                        flow,
+                        headset,
+                        driver,
+                    })
+                }
             }
         }
     }
@@ -973,10 +984,13 @@ impl Part {
             },
         };
         let size = size_of::<KSIDENTIFIER>() as u32;
+        let control = self.control()?;
+        unsafe { control.KsProperty(&request, size, std::ptr::null_mut(), 0, &mut 0) }
+    }
+    fn control(&self) -> Result<IKsControl> {
         unsafe {
             let driver = devices()?.GetDevice(&HSTRING::from(&self.driver))?;
-            let control: IKsControl = driver.Activate(CLSCTX_ALL, None)?;
-            control.KsProperty(&request, size, std::ptr::null_mut(), 0, &mut 0)
+            driver.Activate(CLSCTX_ALL, None)
         }
     }
 }
@@ -992,24 +1006,39 @@ fn headset_name(part: &str) -> &str {
 /// Paired headphones, headsets and speakers, connected or not.
 pub fn headsets() -> Vec<Headset> {
     let _com = Apartment::enter();
+    let parts = parts(bluetooth);
     let mut out: Vec<Headset> = vec![];
-    for part in parts() {
-        let connected = part.active();
-        if let Some(known) = out.iter_mut().find(|h| h.id == part.headset) {
-            known.connected |= connected;
+    for part in &parts {
+        if out.iter().any(|h| h.id == part.headset) {
             continue;
         }
         let mut name = property(&part.device, &PKEY_DeviceInterface_FriendlyName);
         if name.is_empty() {
             name = device_name(&part.device)
         }
+        let whole = parts.iter().filter(|p| p.headset == part.headset);
         out.push(Headset {
             name: headset_name(&name).into(),
-            id: part.headset,
-            connected,
+            id: part.headset.clone(),
+            connected: stands(whole.map(|p| (p.flow, p.active())), true),
         })
     }
     out
+}
+/// Whether a device is there, or gone, by which of its parts are active. Its
+/// microphone alone is not enough where there is something to hear with, and
+/// it is gone only when all of it is.
+fn stands(parts: impl Iterator<Item = (Flow, bool)>, connected: bool) -> bool {
+    let (mut heard, mut some, mut output) = (false, false, false);
+    for (flow, active) in parts {
+        output |= flow == Flow::Output;
+        heard |= flow == Flow::Output && active;
+        some |= active
+    }
+    match connected {
+        true => heard || (some && !output),
+        false => !some,
+    }
 }
 /// Connects headphones or lets them go, and waits until Windows says they are
 /// there or gone. `Ok(false)` means it was so before.
@@ -1022,12 +1051,12 @@ pub fn connect(
     if !hardware::armed() {
         return Err(Why::Off);
     }
-    let mut parts = parts();
+    let mut parts = parts(bluetooth);
     parts.retain(|p| p.headset == id);
     if parts.is_empty() {
         return Err(Why::NoDevice);
     }
-    let there = || parts.iter().any(Part::active) == connect;
+    let there = || stands(parts.iter().map(|p| (p.flow, p.active())), connect);
     if there() {
         return Ok(false);
     }
