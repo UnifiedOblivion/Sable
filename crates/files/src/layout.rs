@@ -228,7 +228,10 @@ impl Files {
         self.settle_pages();
         self.show_carets();
         // What the pointer is over changes when things move under it.
-        self.over = self.pointer.and_then(|p| self.spot(p))
+        self.over = self.pointer.and_then(|p| self.spot(p));
+        if self.is_dragged_over() {
+            self.aim()
+        }
     }
     fn lay_title(&self, l: &mut Layout) {
         let w = self.size.0;

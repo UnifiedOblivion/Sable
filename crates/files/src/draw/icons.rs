@@ -117,7 +117,9 @@ impl Files {
         let e = entry as usize;
         if f.list.is(e, FOLDER) && c.theme().is_some() {
             // In the colour of its name, on the highlight too.
-            return c.glyph_stamp(Glyph::Folder, x, y, size, inks.loud);
+            return c.fade(inks.alpha, || {
+                c.glyph_stamp(Glyph::Folder, x, y, size, inks.loud)
+            });
         }
         if f.list.is(e, FOLDER) {
             return marks::folder(c, s, x, y, size, inks.alpha);

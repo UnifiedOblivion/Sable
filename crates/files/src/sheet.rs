@@ -71,6 +71,11 @@ impl Sheet {
         self.at = at;
         at
     }
+    /// The same, and no higher than what is on it.
+    pub fn no_higher(&mut self, high: f32) -> Rect {
+        self.at.h = self.at.h.min(high);
+        self.at
+    }
     /// Send it back to a place. False where things do not move, and it is
     /// gone at once.
     pub fn leave(&mut self, to: Rect, now: f64, motion: bool) -> bool {

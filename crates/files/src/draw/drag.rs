@@ -82,7 +82,7 @@ impl Files {
         if !no {
             let glyph = match self.drag.as_ref().and_then(|d| d.verb.ok()) {
                 Some(crate::Verb::Copy) => Glyph::Plus,
-                Some(crate::Verb::Link) => Glyph::Reply,
+                Some(crate::Verb::Link) => Glyph::External,
                 Some(crate::Verb::Bin) => Glyph::Trash,
                 _ => Glyph::Right,
             };

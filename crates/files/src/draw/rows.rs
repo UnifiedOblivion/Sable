@@ -240,6 +240,10 @@ impl Files {
         }
     }
     pub(super) fn draw_hover(&self, c: &Canvas, s: &Skin, at: Rect) {
+        // What files are dragged over has a mark of its own.
+        if self.is_dragged_over() {
+            return;
+        }
         if let Some(t) = c.theme() {
             return c.inked(false, || {
                 c.ring(
@@ -329,7 +333,7 @@ impl Files {
         let top = y - size / 2.;
         if f.list.is(e, FOLDER) && c.theme().is_some() {
             // In the colour of its name, on the highlight too.
-            c.glyph_stamp(Glyph::Folder, from, top, size, ink)
+            c.fade(alpha, || c.glyph_stamp(Glyph::Folder, from, top, size, ink))
         } else if f.list.is(e, FOLDER) {
             marks::folder(c, s, from, top, size, alpha)
         } else {

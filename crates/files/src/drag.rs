@@ -228,7 +228,7 @@ impl Files {
         }
     }
     /// Find out what is under them, which changes without the pointer too.
-    fn aim(&mut self) {
+    pub(crate) fn aim(&mut self) {
         let Some(mut drag) = self.drag.take() else {
             return;
         };

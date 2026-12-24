@@ -162,7 +162,7 @@ const BETWEEN: f32 = 8.;
 /// one with them below it.
 const TELLS: f32 = 46.;
 const BESIDE: f32 = 56.;
-const BELOW: f32 = 88.;
+const BELOW: f32 = 96.;
 /// The edge of the square a picture has.
 pub(crate) const PICTURE: f32 = 40.;
 /// Two times closer than this are the same: some drives count in two seconds.
@@ -281,7 +281,7 @@ impl Ledger {
             [at(2.), at(1.)]
         } else {
             let wide = inner / 2.;
-            let at = |k: f32| Rect::new(x + k * wide, row.y + 34., wide - BETWEEN, row.h - 40.);
+            let at = |k: f32| Rect::new(x + k * wide, row.y + 44., wide - BETWEEN, row.h - 52.);
             [at(0.), at(1.)]
         }
     }
@@ -297,7 +297,7 @@ impl Ledger {
         } else {
             inner
         };
-        let h = if two && !l.wide { 34. } else { row.h };
+        let h = if two && !l.wide { 44. } else { row.h };
         Rect::new(x, row.y, w.max(40.), h)
     }
     /// The size of a picture of this sheet, in pixels.
@@ -702,7 +702,8 @@ impl Files {
             let mut press = |what: Press, at: Rect, name: &str| {
                 l.add(Spot::Ledger(what), at, name);
             };
-            press(Press::Sheet, p.at, "");
+            // Nor is what lies beside it to be reached before it is done with.
+            press(Press::Sheet, list, "");
             for i in p.rows.clone() {
                 press(Press::Row(i), b.place(&p, i), &b.say.rows[i].name)
             }
@@ -747,6 +748,10 @@ impl Files {
         let before = if many { label + BETWEEN } else { 0. };
         let two = before + room(false) + room(true) > inner.w;
         let high = if two { FOOT + BUTTON + BETWEEN } else { FOOT };
+        // A few rows leave the folder below them in sight.
+        let rows = b.say.rows.len() as f32 * b.row_high(p.wide);
+        let at = b.sheet.no_higher(HEAD + rows + 2. + high);
+        p.at = at;
         let y = at.foot() - high + 8.;
         let last = at.foot() - FOOT + 8.;
         if many {
@@ -793,7 +798,7 @@ impl Files {
             let row = b.whole(&p, i);
             let two = b.say.rows[i].two.is_some();
             let y = if two && !p.wide {
-                row.y + 6.
+                row.y + 9.
             } else {
                 row.mid() - SMALL / 2.
             };

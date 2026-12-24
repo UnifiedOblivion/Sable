@@ -223,9 +223,7 @@ impl Files {
             _ => at,
         };
         if let (true, Some(t)) = (f.on, theme) {
-            c.inked(false, || {
-                c.fill(at.x, at.y, at.w, at.h, 0., t.highlight, 1.)
-            })
+            c.inked(false, || c.fill(at.x, at.y, at.w, at.h, r, t.highlight, 1.))
         } else {
             if f.on {
                 let hue = if f.danger { rose(s.sheet) } else { s.hue };

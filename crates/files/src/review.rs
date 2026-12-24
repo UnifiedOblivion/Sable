@@ -7,6 +7,7 @@ use platform_win::{
 };
 use render::{InterfaceStyle, Material, Preferences, SurfaceId};
 mod groups;
+mod moving;
 mod names;
 mod preview;
 
@@ -714,6 +715,9 @@ macro_rules! looks {
                 }
                 if wanted("groups") {
                     groups::groups(&LOOKS[$i], scale)
+                }
+                if wanted("moving") {
+                    moving::moving(&LOOKS[$i], scale)
                 }
             }
             if wanted("scenes") {
