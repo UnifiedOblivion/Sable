@@ -47,9 +47,11 @@ pub fn fold(s: &str) -> Vec<String> {
 
 /// Languages that put no space between words.
 pub fn spaceless(s: &str) -> bool {
-    s.chars().any(|c| {
-        matches!(c, '\u{0e00}'..='\u{0eff}' | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}')
-    })
+    // Asked of each pattern for each word, and most of them are plain letters.
+    !s.is_ascii()
+        && s.chars().any(|c| {
+            matches!(c, '\u{0e00}'..='\u{0eff}' | '\u{3040}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ac00}'..='\u{d7af}')
+        })
 }
 
 pub fn says(words: &[String], text: &str, pattern: &str) -> bool {
