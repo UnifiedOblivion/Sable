@@ -56,6 +56,9 @@ impl std::fmt::Display for VoiceError {
 pub struct SttRequest<'a> {
     pub model: &'a str,
     pub wav: &'a [u8],
+    /// Names that may be said in it, from `names::fitting`. Empty where the
+    /// owner has not switched on that they leave the PC.
+    pub names: &'a [String],
 }
 
 pub struct AskRequest<'a> {
@@ -737,6 +740,60 @@ pub fn build_stt_payload(model: &str, wav: &[u8]) -> Value {
         "temperature": 0,
         "response_format": "json",
     })
+}
+
+/// A take with its names, where the model takes any. One that refuses them
+/// all the same hears the take without them.
+fn transcription(
+    req: &SttRequest<'_>,
+    mut post: impl FnMut(&Value) -> Result<Value, VoiceError>,
+) -> Result<Value, VoiceError> {
+    let mut body = build_stt_payload(req.model, req.wav);
+    if req.names.is_empty() || !crate::names::takes(req.model) {
+        return post(&body);
+    }
+    body["keyterms"] = json!(req.names);
+    match post(&body) {
+        Err(VoiceError::Api(400 | 422, _)) => {
+            if let Some(map) = body.as_object_mut() {
+                map.remove("keyterms");
+            }
+            post(&body)
+        }
+        reply => reply,
+    }
+}
+
+#[test]
+fn names_go_with_a_take_only_where_the_model_takes_them() {
+    let names = ["Obsidian".to_owned(), "Zed".to_owned()];
+    let sent = |model: &str, names: &[String], refuses: bool| {
+        let mut bodies = Vec::new();
+        let req = SttRequest {
+            model,
+            wav: b"RIFF",
+            names,
+        };
+        let reply = transcription(&req, |body| {
+            bodies.push(body.clone());
+            if refuses && body.get("keyterms").is_some() {
+                return Err(VoiceError::Api(400, "keyterms".into()));
+            }
+            Ok(json!({"text": "ok"}))
+        });
+        assert!(reply.is_ok());
+        bodies
+    };
+    let with = sent(DEFAULT_STT_MODEL, &names, false);
+    assert_eq!(with.len(), 1);
+    assert_eq!(with[0]["keyterms"], json!(["Obsidian", "Zed"]));
+    // Without names it is the request it always was.
+    let plain = build_stt_payload(DEFAULT_STT_MODEL, b"RIFF");
+    assert_eq!(sent(DEFAULT_STT_MODEL, &[], false)[0], plain);
+    assert!(sent("cohere/transcribe-2", &names, false)[0]
+        .get("keyterms")
+        .is_none());
+    assert_eq!(sent(DEFAULT_STT_MODEL, &names, true)[1..], [plain]);
 }
 
 /// How every answer of Ask in words is written. It is worth its length for
@@ -1483,8 +1540,9 @@ impl Transport for WinHttpTransport {
     }
     fn transcribe(&self, req: &SttRequest<'_>) -> Result<String, VoiceError> {
         let key = secrets::read_key().ok_or(VoiceError::NoKey)?;
-        let body = build_stt_payload(req.model, req.wav);
-        let resp = post_json("/api/v1/audio/transcriptions", key.as_str(), &body)?;
+        let resp = transcription(req, |body| {
+            post_json("/api/v1/audio/transcriptions", key.as_str(), body)
+        })?;
         let raw = resp["text"].as_str().unwrap_or_default();
         Ok(clean_transcript(raw))
     }
