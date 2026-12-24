@@ -5,7 +5,7 @@
 //! is not read here. That is for the reader of words (`understand`) and for a
 //! model.
 use super::words::*;
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::OnceLock};
 
 /// Above this it is a letter and no request. A model gets no acts for it, and
 /// so nothing here takes longer than it does for this much.
@@ -91,12 +91,23 @@ pub struct Place {
     pub quoted: bool,
 }
 
+/// What a name is held against at one word.
+#[derive(Clone, Debug, Default)]
+struct Spot {
+    /// This word, and with one, two, three and four more, as the key of an app.
+    keys: Vec<String>,
+    /// How a word of another script sounds, and where it ends.
+    sound: Option<(usize, String)>,
+}
 #[derive(Clone, Debug, Default)]
 pub struct Request {
     pub tokens: Vec<Token>,
     pub parts: Vec<Part>,
     /// The apps of this PC that are named, one for each time.
     pub apps: Vec<Place>,
+    /// One for each word, made for the first name that is looked for. A long
+    /// request is asked for many of them.
+    spots: OnceLock<Vec<Spot>>,
 }
 
 fn closes(open: char, c: char) -> bool {
@@ -601,38 +612,46 @@ impl Request {
         self.parts[n] = part
     }
 
+    fn spots(&self) -> &[Spot] {
+        self.spots.get_or_init(|| {
+            let mut spots = vec![Spot::default(); self.tokens.len()];
+            for part in &self.parts {
+                for at in part.from..part.to {
+                    let mut whole = String::new();
+                    for to in at..part.to.min(at + 5) {
+                        whole.push_str(&self.tokens[to].fold);
+                        spots[at].keys.push(crate::desktop::app_key(&whole))
+                    }
+                    spots[at].sound = self.run(at).map(|(to, word)| (to, sound(&word)))
+                }
+            }
+            spots
+        })
+    }
     /// Where one of these names stands. An ending behind it is no matter, and
     /// neither are the letters it is written in.
     pub fn places(&self, names: &[String]) -> Vec<Place> {
-        let mut out = Vec::new();
+        let mut out: Vec<Place> = Vec::new();
         let names: Vec<String> = names.iter().map(|n| fold(n).concat()).collect();
         let keys: Vec<String> = names.iter().map(|n| crate::desktop::app_key(n)).collect();
-        let mut sounds: Option<Vec<String>> = None;
+        let sounds: Vec<String> = names.iter().map(|n| sound(n)).collect();
+        let spots = self.spots();
         for (n, part) in self.parts.iter().enumerate() {
-            for at in part.from..part.to {
-                let mut whole = String::new();
-                let mut found = None;
-                for to in at + 1..=part.to.min(at + 5) {
-                    whole.push_str(&self.tokens[to - 1].fold);
-                    if !whole.is_empty() && keys.contains(&crate::desktop::app_key(&whole)) {
-                        found = Some(to)
-                    }
-                }
+            for (at, spot) in (part.from..).zip(&spots[part.from..part.to]) {
+                let same = |key: &String| !key.is_empty() && keys.contains(key);
+                let found = spot.keys.iter().rposition(same).map(|more| at + 1 + more);
                 let word = &self.tokens[at].fold;
                 let near = || names.iter().any(|n| inflected(word, n)).then_some(at + 1);
                 let heard = || {
-                    let (to, word) = self.run(at)?;
-                    let word = sound(&word);
-                    let all =
-                        sounds.get_or_insert_with(|| names.iter().map(|n| sound(n)).collect());
-                    all.iter().any(|n| same_sound(&word, n)).then_some(to)
+                    let (to, word) = spot.sound.as_ref()?;
+                    sounds.iter().any(|n| same_sound(word, n)).then_some(*to)
                 };
                 if let Some(to) = found.or_else(near).or_else(heard) {
                     out.push(self.place(n, at, to))
                 }
             }
             let inside = |name: &&String| spaceless(name) && part.text.contains(name.as_str());
-            if out.iter().all(|p| p.part != n) && names.iter().any(|n| inside(&n)) {
+            if out.last().is_none_or(|p| p.part != n) && names.iter().any(|n| inside(&n)) {
                 out.push(self.place(n, part.from, part.to))
             }
         }
