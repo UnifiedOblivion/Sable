@@ -21,6 +21,11 @@ voice = {path="../voice"}
 webview2-com = "0.39"
 serde = { version = "1", features = ["derive"] }
 
+# A shell extension that misbehaves on demand, for the tests of the guest.
+[[example]]
+name = "odd_menu"
+crate-type = ["cdylib"]
+
 [dev-dependencies]
 # Setup runs on a desktop of its own in the tests.
 windows = { workspace = true, features = ["Win32_System_StationsAndDesktops"] }

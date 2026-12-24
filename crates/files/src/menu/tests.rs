@@ -43,7 +43,7 @@ fn right(s: &mut Stage, at: (f32, f32), m: Mods) -> Wish {
 fn on_row(s: &mut Stage, row: usize) -> Menu {
     let at = s.row(row, false);
     let wish = right(s, at, NONE);
-    Menu::new(&s.f, wish, vec![])
+    Menu::new(&s.f, wish, None)
 }
 fn names(m: &Menu) -> Vec<&str> {
     m.rows.iter().map(|r| &*r.name).collect()
@@ -178,7 +178,7 @@ fn the_keyboard_opens_it_where_it_is() {
     assert!(w.keys && matches!(&w.on, On::Files(p) if p.names() == ["b.txt"]));
     // Under the row, not over it.
     assert_eq!((w.at.y, w.at.h), (s.f.row_y(0, 3), 28.));
-    let m = Menu::new(&s.f, w, vec![]);
+    let m = Menu::new(&s.f, w, None);
     assert_eq!(m.at, Some(0));
     // F6 leads to the places and then to the tabs.
     s.key(Key::F(6), NONE);
@@ -231,7 +231,7 @@ fn the_keys_beside_the_rows_work_without_the_menu() {
             }
             s.key(Key::Menu, NONE);
             let wish = wish(&mut s);
-            let m = Menu::new(&s.f, wish, vec![]);
+            let m = Menu::new(&s.f, wish, None);
             (s, m)
         };
         let count = new().1.rows.len();
@@ -316,7 +316,7 @@ fn what_destroys_is_pressed_twice() {
     // Its keys open the menu with the question asked, and answer it.
     s.key(Key::Delete, SHIFT);
     let w = wish(&mut s);
-    let mut m = Menu::new(&s.f, w, vec![]);
+    let mut m = Menu::new(&s.f, w, None);
     assert!(m.is_armed(at(&m, "Delete for good")));
     m.now += 0.1;
     assert_eq!(m.key(Key::Delete, SHIFT, true), Said::Stay);
@@ -332,7 +332,7 @@ fn it_is_gone_through_with_the_keyboard() {
     let mut s = stage(ALL);
     s.key(Key::Menu, NONE);
     let w = wish(&mut s);
-    let mut m = Menu::new(&s.f, w, vec![]);
+    let mut m = Menu::new(&s.f, w, None);
     let name = |m: &Menu| m.rows[m.at.unwrap()].name.to_string();
     assert_eq!(name(&m), "Sort by");
     // Up from the first goes to the last that can be chosen: nothing is in
@@ -435,7 +435,7 @@ fn other_programs_fill_the_room_that_was_kept() {
     let last = m.theirs().to_vec();
     let at_row = s.row(2, false);
     let w = right(&mut s, at_row, NONE);
-    let mut m = Menu::new(&s.f, w, last);
+    let mut m = Menu::new(&s.f, w, Some(last));
     let before = places(&m);
     assert_eq!(m.rows[at(&m, "Guard")].stand, Stand::Soon);
     // One went, one came, and their order is another one.
@@ -456,7 +456,7 @@ fn other_programs_fill_the_room_that_was_kept() {
     // Nothing came in its place: it stays there and cannot be pressed.
     let last = m.theirs().to_vec();
     let w = right(&mut s, at_row, NONE);
-    let mut m = Menu::new(&s.f, w, last);
+    let mut m = Menu::new(&s.f, w, Some(last));
     m.answer(vec![their(5, "Git")], vec![]);
     let gone = at(&m, "Zipper");
     assert_eq!(m.rows[gone].stand, Stand::Off);
@@ -473,8 +473,23 @@ fn a_row_pressed_too_early_waits_for_its_program() {
     let at_row = s.row(2, false);
     let mut open = |last: &[Their]| {
         let w = right(&mut s, at_row, NONE);
-        Menu::new(&s.f, w, last.to_vec())
+        let last = (!last.is_empty()).then(|| last.to_vec());
+        Menu::new(&s.f, w, last)
     };
+    // Others answer first. It still waits, and theirs can be used already.
+    let mut m = open(&last);
+    m.now += 1.;
+    press(&mut m, "Guard");
+    let (row, high) = (at(&m, "Guard"), m.height());
+    assert_eq!(
+        m.answer_so_far(vec![their(11, "Zipper")], vec![]),
+        Said::Stay
+    );
+    assert!(m.is_waiting());
+    assert_eq!(m.rows[at(&m, "Zipper")].stand, Stand::Ready);
+    assert_eq!((at(&m, "Guard"), m.height()), (row, high));
+    let said = m.answer_so_far(vec![their(11, "Zipper"), their(12, "Guard")], vec![]);
+    assert_eq!(said, Said::Do(Do::Theirs(12)));
     let mut m = open(&last);
     m.now += 1.;
     assert_eq!(press(&mut m, "Guard"), Said::Stay);
@@ -509,6 +524,21 @@ fn who_did_not_answer_is_named_and_can_be_asked_again() {
     m.now += 1.;
     let row = words::left_out("Odd Tools");
     assert_eq!(press(&mut m, &row), Said::Do(Do::Again(0)));
+    // The rest stays where it is while that one is asked.
+    let (place, high) = (at(&m, "Zipper"), m.height());
+    m.ask_again();
+    assert_eq!((at(&m, "Zipper"), m.height()), (place, high));
+    assert_eq!(m.rows[place].stand, Stand::Soon);
+    assert_eq!(m.rows[place + 1].stand, Stand::Kept);
+    m.answer(vec![their(4, "Zipper"), their(5, "Odd")], vec![]);
+    assert_eq!((at(&m, "Odd"), m.height()), (place + 1, high));
+    // Where nobody added anything the last time, no room is kept.
+    let at_row = s.row(2, false);
+    let w = right(&mut s, at_row, NONE);
+    let mut m = Menu::new(&s.f, w, Some(vec![]));
+    assert_eq!(names(&m).last(), Some(&"More options"));
+    m.answer_so_far(vec![their(1, "New here")], vec![]);
+    assert_eq!(names(&m).last(), Some(&"New here"))
 }
 #[test]
 fn what_has_no_room_is_a_page_away() {
@@ -585,7 +615,7 @@ fn tabs_and_places_do_what_their_rows_say() {
         whole: false,
         asks: None,
     };
-    let m = Menu::new(&s.f, wish(on(&s, 1)), vec![]);
+    let m = Menu::new(&s.f, wish(on(&s, 1)), None);
     assert_eq!(
         names(&m),
         [
@@ -604,7 +634,7 @@ fn tabs_and_places_do_what_their_rows_say() {
     assert_eq!(titles(&s), ["work", "one"]);
     s.f.carry_out(&to, &Do::CloseTab);
     assert_eq!(titles(&s), ["work"]);
-    let m = Menu::new(&s.f, wish(on(&s, 0)), vec![]);
+    let m = Menu::new(&s.f, wish(on(&s, 0)), None);
     assert_eq!(
         names(&m),
         ["New tab", "Reopen closed tab", "Copy as path", "Close tab"]

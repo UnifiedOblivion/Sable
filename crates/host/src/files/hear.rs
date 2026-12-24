@@ -27,6 +27,8 @@ pub enum News {
     Changed(PathBuf),
     /// Windows says from now on when a type gets another icon.
     Listening(TypesWatch),
+    /// What other programs add to the menu.
+    Guest(crate::files::guest::keeper::Told),
     /// Sable's settings are watched, and may have changed.
     Settling(Watch),
     Settled,
@@ -151,6 +153,7 @@ impl Manager {
             }
             News::Listening(watch) => self.types = Some(watch),
             News::Settling(watch) => self.settings = Some(watch),
+            News::Guest(told) => self.guest_told(told),
             News::Settled => self.work.settings(),
             News::Settings(prefs) => {
                 if let Some(prefs) = prefs.filter(|p| **p != self.prefs) {

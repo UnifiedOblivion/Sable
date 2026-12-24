@@ -57,7 +57,7 @@ impl Row {
         }
         row.group = t.group;
         row.stand = match (t.off, asked) {
-            (_, Asked::Waits) => Stand::Soon,
+            (_, Asked::Waits) if t.id == 0 => Stand::Soon,
             (true, _) => Stand::Off,
             _ => Stand::Ready,
         };
@@ -97,9 +97,17 @@ fn only_if(is: bool, row: Row) -> Option<Row> {
     is.then_some(row)
 }
 
+/// Their numbers are of a question that is over.
+pub(super) fn forget(all: &mut [Their]) {
+    for t in all {
+        t.id = 0;
+        forget(&mut t.more)
+    }
+}
 /// The rows other programs added the last time, with what they say now. One
 /// that is still there keeps its place, whatever came or went beside it.
-pub(super) fn settle(old: Vec<Their>, mut new: Vec<Their>) -> Vec<Their> {
+/// Until `all` have answered, one that is not there may still come.
+pub(super) fn settle(old: Vec<Their>, mut new: Vec<Their>, all: bool) -> Vec<Their> {
     let mut out: Vec<Their> = vec![];
     for was in old {
         match new.iter().position(|n| n.name == was.name) {
@@ -108,6 +116,7 @@ pub(super) fn settle(old: Vec<Their>, mut new: Vec<Their>) -> Vec<Their> {
                 now.icon = now.icon.or(was.icon);
                 out.push(now)
             }
+            None if !all => out.push(was),
             None => out.push(Their {
                 id: 0,
                 off: true,
@@ -115,6 +124,10 @@ pub(super) fn settle(old: Vec<Their>, mut new: Vec<Their>) -> Vec<Their> {
                 ..was
             }),
         }
+    }
+    if !all {
+        out.extend(new);
+        return out;
     }
     let mut new = new.into_iter();
     for gone in out.iter_mut().filter(|t| t.id == 0) {
@@ -372,8 +385,13 @@ fn of_tab(files: &Files, tab: usize) -> Vec<Row> {
 
 impl Menu {
     /// The menu a window opens. `last` is what other programs added the last
-    /// time to something of this kind.
-    pub fn new(files: &Files, wish: Wish, last: Vec<Their>) -> Self {
+    /// time to something of this kind, and nothing when nobody has been asked.
+    pub fn new(files: &Files, wish: Wish, mut last: Option<Vec<Their>>) -> Self {
+        if let Some(last) = &mut last {
+            // A row whose program no longer had it is not shown once more.
+            last.retain(|t| t.id != 0);
+            forget(last)
+        }
         let can = files.can;
         let own = match &wish.on {
             On::Files(p) => of_files(p, can),
@@ -386,7 +404,8 @@ impl Menu {
         let mut menu = Self {
             asked: asks(has(&Do::Whole)),
             with_asked: asks(has(&Do::Page(Page::With))),
-            theirs: if has(&Do::Whole) { last } else { vec![] },
+            kept: if last.is_none() { KEPT } else { 0 },
+            theirs: last.filter(|_| has(&Do::Whole)).unwrap_or_default(),
             by_keys: wish.keys,
             wish,
             own,
@@ -468,7 +487,6 @@ impl Menu {
     fn their_rows(&self) -> Vec<Row> {
         let mut rows: Vec<Row> = match self.asked {
             Asked::No => return vec![],
-            Asked::Waits if self.theirs.is_empty() => (0..KEPT).map(|_| Row::kept()).collect(),
             asked => self
                 .theirs
                 .iter()
@@ -476,6 +494,10 @@ impl Menu {
                 .map(|r| Row { group: false, ..r })
                 .collect(),
         };
+        if self.asked == Asked::Waits {
+            rows.extend((rows.len()..self.kept).map(|_| Row::kept()));
+            return rows;
+        }
         let left = self.left.iter().enumerate();
         rows.extend(
             left.map(|(i, name)| Row::new(Do::Again(i), words::left_out(name), Glyph::Restart, "")),

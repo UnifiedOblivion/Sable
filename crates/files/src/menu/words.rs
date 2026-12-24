@@ -62,6 +62,11 @@ pub fn rest(n: usize) -> String {
 pub fn left_out(name: &str) -> String {
     format!("{name} did not answer. Try again")
 }
+/// At the foot of the window: what was chosen ended with a fault of the
+/// program it belongs to.
+pub fn fell(name: &str) -> String {
+    format!("{name} stopped working")
+}
 /// What a found row says of the page it is on.
 pub fn on(page: &str) -> String {
     format!("in {page}")

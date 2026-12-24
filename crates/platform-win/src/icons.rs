@@ -147,13 +147,13 @@ fn shell_icon(path: &str, by_type: bool) -> Option<Image> {
     }
 }
 /// A picture Windows handed over, with its clear parts put right.
-pub(crate) fn image_of(bitmap: &Bitmap) -> Option<Image> {
+pub fn image_of(bitmap: &Bitmap) -> Option<Image> {
     let mut img = pixels(bitmap)?;
     repair(&mut img, None).then_some(img)
 }
 /// A square picture made smaller. Every new pixel is the mean of what it
 /// covers, so no line of a small icon is lost between two samples.
-pub(crate) fn smaller(img: Image, px: u32) -> Image {
+pub fn smaller(img: Image, px: u32) -> Image {
     if img.width == px && img.height == px || px == 0 {
         return img;
     }

@@ -93,7 +93,7 @@ fn menus(scale: f32) -> Vec<Menu> {
             keys: false,
             ..wish
         };
-        Menu::new(&s.f, wish, last)
+        Menu::new(&s.f, wish, Some(last).filter(|l| !l.is_empty()))
     };
     // A file, answered, the pointer on a row of ours.
     let mut file = ask(&mut s, Some(9), vec![]);
@@ -154,7 +154,7 @@ fn menus(scale: f32) -> Vec<Menu> {
             whole: false,
             asks: None,
         };
-        Menu::new(&s.f, wish, theirs()[1..2].to_vec())
+        Menu::new(&s.f, wish, Some(theirs()[1..2].to_vec()))
     };
     let mut place = on(&s, On::Place(s.f.leads_to(Spot::Pin(1)).unwrap()));
     place.answer(theirs()[1..2].to_vec(), vec![]);

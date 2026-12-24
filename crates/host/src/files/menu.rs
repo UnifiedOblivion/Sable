@@ -12,6 +12,7 @@ use model::{Can, Errand, Menu, MenuSkin, On, Said, Wish};
 
 mod card;
 mod hands;
+mod others;
 mod spoken;
 #[cfg(test)]
 mod tests;
@@ -44,6 +45,7 @@ pub struct Open {
     pointer: Option<(i32, i32)>,
     /// How high the card was when its window was last put in its place.
     placed: f32,
+    asking: others::Asking,
 }
 pub struct Menus {
     sheet: Option<Sheet>,
@@ -54,6 +56,7 @@ pub struct Menus {
     look: render::Look,
     theme: Option<ContrastTheme>,
     pub hands: Box<dyn Hands>,
+    pub others: others::Others,
     /// How long the last one took from the wish to its picture, in seconds.
     #[cfg(test)]
     pub took: f64,
@@ -69,6 +72,7 @@ impl Menus {
             look,
             theme: None,
             hands: Box::new(OnlyCopies),
+            others: Default::default(),
             #[cfg(test)]
             took: 0.,
         }
@@ -92,6 +96,7 @@ impl Menus {
     pub fn can(&self) -> Can {
         Can {
             paste: hands::holds_files(),
+            guest: self.others.guest.is_some(),
             ..self.hands.can()
         }
     }
@@ -141,12 +146,16 @@ impl Manager {
         let backed = self.glass.is_some();
         self.menus.skin = MenuSkin::of(look, backed, &self.prefs, theme, !self.motion)
     }
-    /// When the window for menus is made: once a window of Files is in sight
-    /// and nobody has done anything for a moment.
+    /// When the window for menus is made, and the process for what others add
+    /// to them started: once a window of Files is in sight and nobody has done
+    /// anything for a moment.
     pub fn menu_is_due(&self) -> Option<f64> {
         let there = self.windows.iter().any(|w| w.waits.is_none());
-        let due = there && !self.rested && !self.menus.failed && self.menus.sheet.is_none();
-        due.then_some(self.touched + QUIET)
+        let due = self.sheet_is_due() || self.menus.others.is_due();
+        (there && due).then_some(self.touched + QUIET)
+    }
+    fn sheet_is_due(&self) -> bool {
+        !self.rested && !self.menus.failed && self.menus.sheet.is_none()
     }
     /// The time came for something about the menu.
     pub fn menu_late(&mut self, at: f64) {
@@ -156,11 +165,14 @@ impl Manager {
                 open.dirty = true
             }
         }
-        if self.menu_is_due().is_some_and(|t| t <= at) {
-            if let Some(owner) = self.windows.last().map(|w| w.hwnd) {
-                // One that cannot be made is tried again when it is needed.
-                self.menus.failed = said(self.make_sheet(owner)).is_none()
-            }
+        if self.menu_is_due().is_none_or(|t| t > at) {
+            return;
+        }
+        self.menus.others.call();
+        let owner = self.windows.last().map(|w| w.hwnd);
+        if let Some(owner) = owner.filter(|_| self.sheet_is_due()) {
+            // One that cannot be made is tried again when it is needed.
+            self.menus.failed = said(self.make_sheet(owner)).is_none()
         }
     }
     fn make_sheet(&mut self, owner: HWND) -> Result<()> {
@@ -186,7 +198,7 @@ impl Manager {
             whole: false,
             asks: None,
         };
-        let menu = Menu::new(f, wish, vec![]);
+        let menu = Menu::new(f, wish, None);
         self.paint_menu(&menu, scale)
     }
     fn paint_menu(&mut self, menu: &Menu, scale: f32) -> Result<()> {
@@ -219,6 +231,9 @@ impl Manager {
         if self.menus.sheet.as_ref().is_some_and(|s| s.owner == owner) {
             self.drop_menu()
         }
+        if self.windows.iter().all(|w| w.hwnd == owner) {
+            self.menus.others.leave()
+        }
     }
     /// The graphics card, or the processor, takes over.
     pub fn hand_menu_over(&mut self, engine: &Engine) -> Result<()> {
@@ -246,8 +261,10 @@ impl Manager {
         }
         let f = &self.windows[i].files;
         let (scale, at) = (f.scale, wish.at);
-        let mut menu = Menu::new(f, wish, vec![]);
+        let last = self.menus.others.last(&wish.on);
+        let mut menu = Menu::new(f, wish, last);
         menu.now = now();
+        let asking = self.menus.others.ask(&menu, scale);
         // Everything from here on is in pixels of the displays.
         let px = |u: f32| (u * scale).round() as i32;
         let (x, y) = frame::on_screen(owner, (px(at.x), px(at.y)));
@@ -274,6 +291,7 @@ impl Manager {
             period: self.windows[i].period,
             pointer: None,
             placed: 0.,
+            asking,
         });
         if let Some(sheet) = &mut self.menus.sheet {
             if std::mem::replace(&mut sheet.owner, owner) != owner {
@@ -406,7 +424,9 @@ impl Manager {
             }
             // Its glass goes with it.
             self.glaze_menu();
-            self.menus.open = None;
+            if let Some(mut open) = self.menus.open.take() {
+                open.asking.is_over(&self.menus.others)
+            }
             if lost {
                 // It was kept looking active for the menu.
                 let _ = PostMessageW(Some(owner), WM_NCACTIVATE, WPARAM(0), LPARAM(0));
@@ -479,6 +499,9 @@ impl Manager {
             Said::Go => return self.close_menu(true),
             Said::Do(what) => what,
         };
+        if self.menu_of_others(&what) {
+            return;
+        }
         let Some(open) = &self.menus.open else { return };
         let (owner, on) = (open.owner, open.menu.wish.on.clone());
         self.close_menu(true);

@@ -618,7 +618,9 @@ pub fn role() -> AnyResult<()> {
     let data = std::thread::spawn(storage::data_dir);
     let ask = std::thread::spawn(asked);
     listing::waits::never_here();
-    let mut manager = Manager::new(data.join().ok().flatten())?;
+    let data = data.join().ok().flatten();
+    let mut manager = Manager::new(data.clone())?;
+    manager.have_guest(data);
     manager.ask(ask.join().unwrap_or(Ask::Home))?;
     manager.call(false);
     manager.work.watch_types();

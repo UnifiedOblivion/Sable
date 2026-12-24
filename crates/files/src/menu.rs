@@ -247,7 +247,8 @@ pub struct Row {
 /// Something another program adds.
 #[derive(Clone, Debug, Default)]
 pub struct Their {
-    /// The number the process that asked it knows it by.
+    /// The number the process that asked it knows it by. Nought while it has
+    /// not answered, and what is shown is from the last time.
     pub id: u32,
     pub name: String,
     pub icon: Option<Arc<Image>>,
@@ -312,6 +313,8 @@ pub struct Menu {
     /// Our own rows of the first page.
     own: Vec<Row>,
     theirs: Vec<Their>,
+    /// So many rows are kept for them until all have answered.
+    kept: usize,
     pub asked: Asked,
     /// Who did not answer, or ended, and is not asked any more.
     left: Vec<String>,
@@ -653,10 +656,29 @@ impl Menu {
     /// filled, and none of those above moves. A row that was pressed before
     /// this is done now, if it is still there.
     pub fn answer(&mut self, found: Vec<Their>, left: Vec<String>) -> Said {
+        self.take_up(found, left, true)
+    }
+    /// The same while some of them still take their time: all that is known
+    /// so far. The others keep the room they had.
+    pub fn answer_so_far(&mut self, found: Vec<Their>, left: Vec<String>) -> Said {
+        self.take_up(found, left, false)
+    }
+    /// Ask once more. What stands there stays, and waits for its program.
+    pub fn ask_again(&mut self) {
+        rows::forget(&mut self.theirs);
+        self.left.clear();
+        // The one that is asked again may add something.
+        self.kept = self.theirs.len() + 1;
+        (self.asked, self.since) = (Asked::Waits, self.now);
+        self.fill()
+    }
+    fn take_up(&mut self, found: Vec<Their>, left: Vec<String>, all: bool) -> Said {
         let before: Vec<Do> = self.rows.iter().map(|r| r.what.clone()).collect();
-        self.theirs = rows::settle(std::mem::take(&mut self.theirs), found);
+        self.theirs = rows::settle(std::mem::take(&mut self.theirs), found, all);
         self.left = left;
-        self.asked = Asked::Done;
+        if all {
+            self.asked = Asked::Done
+        }
         self.fill();
         let other = |i: usize| before.get(i) != self.rows.get(i).map(|r| &r.what);
         if self.pointer.and_then(|p| self.hit(p)).is_some_and(other) {
@@ -677,7 +699,11 @@ impl Menu {
                 self.came = f64::NEG_INFINITY;
                 self.take(i)
             }
-            None => Said::Stay,
+            None => {
+                // Its program may still answer.
+                self.waits = (!all).then_some(name);
+                Said::Stay
+            }
         }
     }
     /// The programs a file can be opened with.

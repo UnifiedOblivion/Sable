@@ -791,6 +791,10 @@ const HOSTS: [&str; 6] = [
 ];
 /// The name a program gives itself in its version details.
 fn described(path: &Path) -> Option<String> {
+    version_text(path, "FileDescription")
+}
+/// One of the version details of a program or a library.
+pub fn version_text(path: &Path, what: &str) -> Option<String> {
     let file = HSTRING::from(path.as_os_str());
     unsafe {
         let size = GetFileVersionInfoSizeW(&file, None);
@@ -813,9 +817,7 @@ fn described(path: &Path) -> Option<String> {
             return None;
         }
         let [language, page] = *at.cast::<[u16; 2]>();
-        let key = HSTRING::from(format!(
-            r"\StringFileInfo\{language:04x}{page:04x}\FileDescription"
-        ));
+        let key = HSTRING::from(format!(r"\StringFileInfo\{language:04x}{page:04x}\{what}"));
         if !VerQueryValueW(block, &key, &mut at, &mut len).as_bool() || len == 0 {
             return None;
         }
