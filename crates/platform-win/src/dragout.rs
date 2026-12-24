@@ -276,7 +276,9 @@ fn shell_object_names_the_files() {
                 (path.into(), false),
             ];
             assert!(object(&files[1..]).is_err(), "{path}");
-            assert_eq!(drag(HWND::default(), &files, None, true), Outcome::Failed)
+            for wants in [Wants::Copy, Wants::Usual, Wants::Move] {
+                assert_eq!(drag(HWND::default(), &files, None, wants), Outcome::Failed)
+            }
         }
         let card = Image {
             width: 2,
