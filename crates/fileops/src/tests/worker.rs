@@ -66,6 +66,10 @@ impl Window {
             }
         }
     }
+    /// Whatever comes next, about any number.
+    pub fn any(&self, time: Duration) -> Option<(u128, Hear)> {
+        self.heard.recv_timeout(time).ok()
+    }
     /// The last word, if it comes within this time.
     pub fn within(&self, time: Duration, number: u128) -> Option<Hear> {
         let until = Instant::now() + time;

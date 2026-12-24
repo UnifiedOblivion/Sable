@@ -512,6 +512,8 @@ impl Lab {
                 id: if v.lasting_ids() { folder.stamp.id } else { 0 },
                 ..folder.stamp
             };
+            // Servers do not say whether they tell letters apart.
+            folder.cased &= v.local;
         }
     }
     /// What this PC cannot make: a file that is encrypted or in a cloud.

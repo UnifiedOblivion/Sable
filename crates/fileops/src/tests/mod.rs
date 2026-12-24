@@ -10,6 +10,8 @@ mod measure;
 mod order;
 mod power;
 mod random;
+mod second_s;
+mod second_w;
 mod speed;
 mod steps;
 mod stops;
