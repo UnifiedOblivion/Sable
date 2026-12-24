@@ -1,0 +1,1560 @@
+//! The window of a music player: its bar, its lists and its menus, by the ids
+//! of `players` where that has them and by what is there where it has none.
+//! No word of any language decides what is pressed. "Play" is the entry with
+//! the title of the song in it, and "Add to Playlist" the one that opens a
+//! list with the person's own playlists.
+//!
+//! Each order is one thing, done once, and it ends with what was seen. What
+//! goes first and what is said of it is up to whoever gives the orders. The
+//! rows and lists that were read are kept here, so that the next order can
+//! mean one of them. Before it is pressed it is read again: a list gives its
+//! rows to other songs as it moves.
+//!
+//! The person can take the window at any moment. Another text in the search
+//! box, another list or a menu that is gone is their hand, and nothing more
+//! is pressed then.
+// UI Automation's own names for its states.
+#![allow(non_upper_case_globals)]
+use super::{list, words, *};
+use crate::players::{Parts, Repeat};
+use std::time::Instant;
+use windows::{
+    core::{Result as Told, BSTR},
+    Win32::System::Variant::VARIANT,
+};
+
+type El = IUIAutomationElement;
+
+/// How long the parts of a player may take: a press to show in the bar, a
+/// menu, a page, and what a search finds.
+const FOLLOWS: Duration = Duration::from_millis(1500);
+const MENU: Duration = Duration::from_millis(3000);
+const SUBMENU: Duration = Duration::from_millis(800);
+const PAGE: Duration = Duration::from_secs(6);
+const RESULTS: Duration = Duration::from_secs(10);
+/// The page of the search before is still there for so long at most.
+const TURNS: Duration = Duration::from_millis(1600);
+/// How long a page without a single row stays so before it is believed.
+const NOTHING: Duration = Duration::from_millis(1500);
+/// A page of the same name as the one before it: nothing else tells that it
+/// has come.
+const SAME: Duration = Duration::from_millis(400);
+/// How long a list may be gone through.
+const READS: Duration = Duration::from_secs(4);
+const LOOK: Duration = Duration::from_millis(50);
+/// A song is where it was told to be if it is so near, in seconds.
+const NEAR: f64 = 2.5;
+/// Songs of one page that are kept. The end of a longer list is still read.
+const MOST: usize = 2000;
+
+/// A part of the bar and what it should be.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Turn {
+    Shuffle(bool),
+    Repeat(Repeat),
+    /// To a second of the song, and so many on or back.
+    Seek(f64),
+    Skip(f64),
+    Favourite(bool),
+}
+/// Something that stands in a row: a song, an album, an artist. All of it are
+/// words of the player, and never more than words.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Row {
+    /// Its title is the first, or the second behind a number.
+    pub cells: Vec<String>,
+    /// In seconds, where the row tells one.
+    pub length: Option<u32>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Order {
+    /// Whether the window can be worked by now.
+    Look,
+    Turn(Turn),
+    /// Presses the button of the bar that plays and pauses.
+    PlayBar,
+    /// Reads the playlists at the side, all of them.
+    Lists,
+    /// Shows the playlist of this place in the last `Lists`.
+    Open(usize),
+    /// Searches. `title` ends the wait as soon as it is there.
+    Search {
+        words: String,
+        title: String,
+    },
+    /// Shows the page of a row that was found.
+    Enter(usize),
+    /// Plays all of the page that was shown last.
+    PlayPage,
+    /// Plays one row that was found.
+    Play(usize),
+    /// Reads the songs of the page that was shown last: all of them as long
+    /// as the time allows, or only the end.
+    Songs {
+        all: bool,
+    },
+    /// Puts the row, or the song that plays, into the playlist of this name.
+    Add {
+        row: Option<usize>,
+        list: String,
+    },
+    /// Takes the row out of the playlist it is shown in.
+    Remove(usize),
+    /// Shows again what was shown before Sable came.
+    Home,
+}
+/// What could not be found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lost {
+    Bar,
+    /// The part is there and does not say how it is, so it was not touched.
+    State,
+    Search,
+    Page,
+    PlayButton,
+    Menu,
+    /// The menu has no entry that plays it, or none with the playlist in it.
+    Entry,
+    /// Two playlists of that name stand in the menu.
+    Twins,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum Said {
+    /// What there is to be worked. `asks`: the player waits for an answer of
+    /// the person's.
+    There {
+        ready: bool,
+        asks: bool,
+    },
+    /// It follows. `back` makes it as it was, and `at` is where the song is.
+    Turned {
+        back: Turn,
+        at: Option<f64>,
+    },
+    Already,
+    /// It was pressed once and nothing was seen of it.
+    Unseen {
+        back: Option<Turn>,
+    },
+    Lists(Vec<String>),
+    /// `whole`: it is all there is.
+    Rows {
+        rows: Vec<Row>,
+        whole: bool,
+        count: Option<u32>,
+    },
+    /// Pressed or shown. What came of it is seen elsewhere.
+    Done,
+    /// The player asks something before it goes on.
+    Asks,
+    Lost(Lost),
+    Stopped {
+        back: Option<Turn>,
+    },
+}
+
+/// A playlist at the side.
+struct Side {
+    id: String,
+    name: String,
+    el: El,
+}
+/// What was read in a window of a player, for the next order.
+#[derive(Default)]
+pub(super) struct Shown {
+    app: Option<App>,
+    lists: Vec<Side>,
+    rows: Vec<(Row, El)>,
+    /// The page that Sable has opened, and the playlist it is, by its place.
+    page: Option<(String, Option<String>)>,
+    /// The playlist that was open before.
+    home: Option<Option<String>>,
+}
+
+pub fn play(app: App, parts: &'static Parts, order: Order, terms: &Terms) -> Result<Said, Why> {
+    let terms = terms.clone();
+    ask_for(REST, LIMIT * 2, move |hands| {
+        hands.player(app, parts, order, &terms)
+    })
+}
+
+/// "3:05" and "1:02:03", in seconds.
+fn length(text: &str) -> Option<u32> {
+    let parts: Vec<&str> = text.split(':').collect();
+    let number = |p: &&str| (1..=2).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
+    if !(2..=3).contains(&parts.len()) || !parts.iter().all(number) || parts.last()?.len() != 2 {
+        return None;
+    }
+    parts
+        .iter()
+        .try_fold(0u32, |all, p| Some(all * 60 + p.parse::<u32>().ok()?))
+}
+/// What the name of a repeat button says, in the languages most players come
+/// in. Only for one without a picture that is known.
+fn repeats(name: &str) -> Option<Repeat> {
+    const OFF: &str = "off,not,dont,disabled,nicht,aus,deaktiviert,pas,désactivé,désactivée,no,\
+         non,não,desativado,desactivado,disattivato,niet,uit,nie,wyłączone,не,выкл,выключен,\
+         вимкнено,kapalı,av,inte,ikke,fra,ei,pois,ne,vypnuto,ki,オフ,しない,안,끔,关闭,關閉,\
+         不重复,不重複";
+    const ALL: &str = "all,alle,alles,tout,tous,toutes,todo,todos,todas,tutto,tutti,tudo,\
+         wszystko,wszystkie,все,всё,всі,tümünü,tümü,alla,kaikki,vše,összes,すべて,全曲,전체,모두,\
+         全部,所有";
+    const ONE: &str = "one,once,song,track,titel,einen,eines,un,une,titre,uno,una,brano,canción,\
+         um,uma,música,één,nummer,jeden,utwór,один,песню,трек,одну,bir,şarkı,låt,sang,yksi,\
+         kappale,jednu,skladbu,egy,1,1曲,한,곡,单曲,單曲";
+    let name = words::fold(name);
+    let alone = |w: &str| name.split(' ').any(|n| n == w);
+    let has = |list: &str| list.split(',').any(|w| alone(w) || words::says(&name, w));
+    if has(OFF) {
+        Some(Repeat::Off)
+    } else if has(ALL) {
+        Some(Repeat::All)
+    } else if has(ONE) {
+        Some(Repeat::One)
+    } else {
+        None
+    }
+}
+/// The name of a part without the words that are known in it: those of a song
+/// or a list say nothing of what the part does.
+fn without(name: &str, known: &[String]) -> String {
+    let mut rest = name.to_owned();
+    for words in known.iter().filter(|k| !k.is_empty()) {
+        rest = rest.replacen(words, " ", 1)
+    }
+    rest
+}
+/// Whether the name of a button says that it plays this now: "Play", or
+/// "Play Bohemian Rhapsody by Queen". "Play next" does not.
+fn plays(name: &str, known: &[String]) -> bool {
+    let rest = without(name, known);
+    if words::common(&rest) == Some("play") {
+        return true;
+    }
+    let rest = words::fold(&rest);
+    let has = |what| {
+        let names = words::names(what, None);
+        names.iter().any(|w| words::says(&rest, &words::fold(w)))
+    };
+    has("play") && !has("next")
+}
+
+/// One look at a window, with all it takes to find something there. The whole
+/// tree is searched: some players keep a button out of the part of it that is
+/// meant for people.
+struct Room<'a> {
+    hands: &'a Hands,
+    ward: &'a Ward,
+    root: El,
+    parts: &'static Parts,
+    terms: &'a Terms,
+    /// Fetches one thing, and the same with all there is in it.
+    one: IUIAutomationCacheRequest,
+    tree: IUIAutomationCacheRequest,
+    /// Entries that are in no menu Sable has opened: those of a menu bar, and
+    /// the one of every title bar.
+    still: RefCell<Vec<Vec<i32>>>,
+}
+/// An entry of an open menu.
+struct Entry {
+    el: El,
+    number: Vec<i32>,
+    name: String,
+    opens: bool,
+    toggles: Option<bool>,
+}
+
+fn id(el: &El) -> String {
+    unsafe { el.CachedAutomationId() }
+        .unwrap_or_default()
+        .to_string()
+}
+fn name(el: &El) -> String {
+    list::tidy(&unsafe { el.CachedName() }.unwrap_or_default().to_string())
+}
+fn is(el: &El, kind: UIA_CONTROLTYPE_ID) -> bool {
+    (unsafe { el.CachedControlType() }) == Ok(kind)
+}
+fn inside(el: &El) -> Vec<El> {
+    // No children is no array at all.
+    let Ok(all) = (unsafe { el.GetCachedChildren() }) else {
+        return vec![];
+    };
+    let n = unsafe { all.Length() }.unwrap_or(0);
+    (0..n)
+        .filter_map(|i| unsafe { all.GetElement(i) }.ok())
+        .collect()
+}
+fn a_row(el: &El) -> bool {
+    is(el, UIA_ListItemControlTypeId) || is(el, UIA_DataItemControlTypeId)
+}
+/// The words of a row in their order, without those on its buttons and those
+/// of rows inside it.
+fn cells(row: &El) -> Vec<String> {
+    fn go(el: &El, deep: usize, out: &mut Vec<String>) {
+        for part in inside(el) {
+            let text = is(&part, UIA_TextControlTypeId) || is(&part, UIA_HyperlinkControlTypeId);
+            let name = name(&part);
+            // Pictures of a font have no letters.
+            if text && words::named(&name) {
+                out.push(name)
+            } else if deep > 0 && !text && !is(&part, UIA_ButtonControlTypeId) && !a_row(&part) {
+                go(&part, deep - 1, out)
+            }
+        }
+    }
+    let mut out = vec![];
+    go(row, 4, &mut out);
+    out
+}
+/// `None` for what is no row but holds some, and for one that is empty yet.
+fn row(el: &El) -> Option<Row> {
+    fn holds(el: &El, deep: usize) -> bool {
+        inside(el)
+            .iter()
+            .any(|p| a_row(p) || deep > 0 && holds(p, deep - 1))
+    }
+    if holds(el, 6) {
+        return None;
+    }
+    let mut cells = cells(el);
+    if cells.is_empty() {
+        cells = vec![name(el)]
+            .into_iter()
+            .filter(|n| words::named(n))
+            .collect()
+    }
+    let last = cells.last().and_then(|c| length(c));
+    if last.is_some() && cells.len() > 1 {
+        cells.pop();
+    }
+    (!cells.is_empty()).then_some(Row {
+        cells,
+        length: last,
+    })
+}
+fn buttons(row: &El) -> Vec<El> {
+    fn go(el: &El, deep: usize, out: &mut Vec<El>) {
+        for part in inside(el) {
+            if is(&part, UIA_ButtonControlTypeId) || is(&part, UIA_SplitButtonControlTypeId) {
+                out.push(part)
+            } else if deep > 0 && !a_row(&part) {
+                go(&part, deep - 1, out)
+            }
+        }
+    }
+    let mut out = vec![];
+    go(row, 5, &mut out);
+    out
+}
+fn toggled(el: &El) -> Option<bool> {
+    let toggle =
+        unsafe { el.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) };
+    Some(unsafe { toggle.ok()?.CurrentToggleState() }.ok()? == ToggleState_On)
+}
+
+impl Room<'_> {
+    fn when(&self, property: UIA_PROPERTY_ID, value: VARIANT) -> Told<IUIAutomationCondition> {
+        self.hands.is(property, value)
+    }
+    fn kind(&self, kind: UIA_CONTROLTYPE_ID) -> Told<IUIAutomationCondition> {
+        self.when(UIA_ControlTypePropertyId, kind.0.into())
+    }
+    fn all(
+        &self,
+        of: &El,
+        what: &IUIAutomationCondition,
+        with: &IUIAutomationCacheRequest,
+    ) -> Vec<El> {
+        let found = self.hands.patient(self.ward, || unsafe {
+            match of.FindAllBuildCache(TreeScope_Descendants, what, with) {
+                Ok(found) => Ok(Some(found)),
+                // Nothing found is no array at all.
+                Err(e) if e.code().is_ok() => Ok(None),
+                Err(e) => Err(e),
+            }
+        });
+        let Ok(Some(found)) = found else {
+            return vec![];
+        };
+        let n = unsafe { found.Length() }.unwrap_or(0);
+        (0..n)
+            .filter_map(|i| unsafe { found.GetElement(i) }.ok())
+            .collect()
+    }
+    /// The parts of this id, in the order of the window.
+    fn every(&self, of: &El, id: &str) -> Vec<El> {
+        match self.when(UIA_AutomationIdPropertyId, BSTR::from(id).into()) {
+            Ok(what) if !id.is_empty() => self.all(of, &what, &self.one),
+            _ => vec![],
+        }
+    }
+    fn first(&self, of: &El, id: &str) -> Option<El> {
+        if id.is_empty() {
+            return None;
+        }
+        let what = self.when(UIA_AutomationIdPropertyId, BSTR::from(id).into());
+        unsafe { of.FindFirstBuildCache(TreeScope_Descendants, &what.ok()?, &self.one) }.ok()
+    }
+    /// Those with this in their id.
+    fn like(&self, of: &El, id: &str) -> Vec<El> {
+        if id.is_empty() {
+            return vec![];
+        }
+        let part = PropertyConditionFlags_MatchSubstring;
+        let value = BSTR::from(id).into();
+        let what = unsafe {
+            self.hands
+                .uia
+                .CreatePropertyConditionEx(UIA_AutomationIdPropertyId, &value, part)
+        };
+        what.map_or(vec![], |what| self.all(of, &what, &self.one))
+    }
+    /// The bar is small. Where it has no id of its own the window is searched.
+    fn bar(&self) -> El {
+        self.first(&self.root, self.parts.bar)
+            .unwrap_or_else(|| self.root.clone())
+    }
+    fn part(&self, id: &str) -> Option<El> {
+        self.first(&self.bar(), id)
+    }
+    /// The same with all that is in it, as it is now.
+    fn whole(&self, el: &El) -> Option<El> {
+        unsafe { el.BuildUpdatedCache(&self.tree) }.ok()
+    }
+    fn wait(&self) {
+        std::thread::sleep(LOOK)
+    }
+    /// Looks again and again until there is something.
+    fn until<T>(&self, limit: Duration, mut look: impl FnMut() -> Option<T>) -> Option<T> {
+        let end = Instant::now() + limit;
+        loop {
+            if let Some(found) = look() {
+                return Some(found);
+            }
+            if Instant::now() >= end || self.terms.stopped() {
+                return None;
+            }
+            self.wait()
+        }
+    }
+
+    // ---- Pressing ----
+
+    /// Uses a part once. What asks for money is the person's own, whatever id
+    /// it has: without a subscription "Play" can be a way to buy one.
+    fn press(&self, el: &El) -> Done<()> {
+        self.press_for(el, &[])
+    }
+    /// The same for a part whose name has these words in it. They are those
+    /// of a song or a list, and say nothing of what the part does.
+    fn press_for(&self, el: &El, known: &[String]) -> Done<()> {
+        let called = unsafe { el.CurrentName() }.unwrap_or_default().to_string();
+        let called = without(&called, known);
+        let about = words::About {
+            kind: Kind::Button,
+            name: &called,
+            id: "",
+            class: "",
+            full: false,
+            shows: shows::Shows::Nothing,
+            filled: false,
+        };
+        let care = words::weighs(about, &Work::Press, &*self.terms.weigh);
+        if let Some(Care::Never(why)) = care {
+            return Err(why);
+        }
+        if !unsafe { el.CurrentIsEnabled() }.map_err(fault)?.as_bool() {
+            return Err(Why::Disabled);
+        }
+        let done = unsafe {
+            if let Ok(p) = el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+            {
+                p.Invoke()
+            } else if let Ok(p) =
+                el.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+            {
+                p.Toggle()
+            } else if let Ok(p) = el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                UIA_SelectionItemPatternId,
+            ) {
+                p.Select()
+            } else {
+                return Err(Why::NoWay);
+            }
+        };
+        match done.map_err(fault) {
+            // A player that opens a menu can answer only once that is closed.
+            Ok(()) | Err(Why::Hangs) => Ok(()),
+            Err(why) => Err(why),
+        }
+    }
+    fn select(&self, el: &El) -> Done<()> {
+        let item = unsafe {
+            el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+        };
+        match item {
+            Ok(item) => unsafe { item.Select() }.map_err(fault),
+            Err(_) => self.press(el),
+        }
+    }
+    fn chosen(&self, el: &El) -> bool {
+        let item = unsafe {
+            el.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId)
+        };
+        item.and_then(|i| unsafe { i.CurrentIsSelected() })
+            .is_ok_and(|b| b.as_bool())
+    }
+    /// Whether the player waits for an answer: a question inside its window,
+    /// or one before it that holds it.
+    fn asks(&self) -> bool {
+        use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+        if !unsafe { IsWindowEnabled(self.ward.window()) }.as_bool() {
+            return true;
+        }
+        let dialog = || -> Told<Vec<El>> {
+            let is = self.when(UIA_IsDialogPropertyId, true.into())?;
+            let window = self.kind(UIA_WindowControlTypeId)?;
+            let either = unsafe { self.hands.uia.CreateOrCondition(&is, &window) }?;
+            Ok(self.all(&self.root, &either, &self.one))
+        };
+        let seen = |el: &El| unsafe { el.CachedIsOffscreen() }.is_ok_and(|b| !b.as_bool());
+        dialog().is_ok_and(|all| all.iter().any(|el| self.ward.hidden || seen(el)))
+    }
+
+    // ---- The bar ----
+
+    /// What the button for repeating says: by its picture, else by its name.
+    fn repeat(&self, el: &El) -> Option<Repeat> {
+        fn names(el: &El, out: &mut String) {
+            out.push_str(&unsafe { el.CachedName() }.unwrap_or_default().to_string());
+            inside(el).iter().for_each(|p| names(p, out))
+        }
+        let now = self.whole(el)?;
+        let mut all = String::new();
+        names(&now, &mut all);
+        let mark = all
+            .chars()
+            .find_map(|c| self.parts.marks.iter().find(|m| m.0 == c));
+        mark.map(|m| m.1).or_else(|| repeats(&name(&now)))
+    }
+    fn turn(&self, turn: Turn) -> Done<Said> {
+        match turn {
+            Turn::Shuffle(on) => {
+                let Some(el) = self.part(self.parts.shuffle) else {
+                    return Ok(Said::Lost(Lost::Bar));
+                };
+                let Some(was) = toggled(&el) else {
+                    return Ok(Said::Lost(Lost::State));
+                };
+                if was == on {
+                    return Ok(Said::Already);
+                }
+                self.press(&el)?;
+                let back = Turn::Shuffle(was);
+                let so = self.until(FOLLOWS, || (toggled(&el) == Some(on)).then_some(()));
+                Ok(self.turned(so.is_some(), back, None))
+            }
+            Turn::Repeat(to) => {
+                let Some(el) = self.part(self.parts.repeat) else {
+                    return Ok(Said::Lost(Lost::Bar));
+                };
+                let Some(was) = self.repeat(&el) else {
+                    return Ok(Said::Lost(Lost::State));
+                };
+                let (mut now, back) = (was, Turn::Repeat(was));
+                // It goes round three states, and says late which it is in.
+                // Each is seen before the next press.
+                for _ in 0..3 {
+                    if now == to {
+                        break;
+                    }
+                    if self.terms.stopped() {
+                        let back = (now != was).then_some(back);
+                        return Ok(Said::Stopped { back });
+                    }
+                    self.press(&el)?;
+                    let next = self.until(FOLLOWS, || self.repeat(&el).filter(|n| *n != now));
+                    match next {
+                        Some(next) => now = next,
+                        None => return Ok(self.turned(false, back, None)),
+                    }
+                }
+                Ok(match now == to {
+                    true if was == to => Said::Already,
+                    so => self.turned(so, back, None),
+                })
+            }
+            Turn::Seek(_) | Turn::Skip(_) => {
+                let bar = self.bar();
+                let el = self.parts.place.iter().find_map(|id| {
+                    let here = self.first(&bar, id);
+                    here.or_else(|| self.first(&self.root, id))
+                });
+                let range = el.and_then(|el| unsafe {
+                    el.GetCurrentPatternAs::<IUIAutomationRangeValuePattern>(
+                        UIA_RangeValuePatternId,
+                    )
+                    .ok()
+                });
+                let Some(range) = range else {
+                    return Ok(Said::Lost(Lost::Bar));
+                };
+                let (was, least, most) = unsafe {
+                    let was = range.CurrentValue().map_err(fault)?;
+                    let least = range.CurrentMinimum().map_err(fault)?;
+                    (was, least, range.CurrentMaximum().map_err(fault)?)
+                };
+                // Before a song is loaded there is nowhere to go.
+                if most <= least {
+                    return Ok(Said::Lost(Lost::State));
+                }
+                let to = match turn {
+                    Turn::Skip(by) => was + by,
+                    Turn::Seek(to) => to,
+                    _ => was,
+                };
+                let to = to.max(least).min(most).round();
+                unsafe { range.SetValue(to) }.map_err(fault)?;
+                let start = Instant::now();
+                let now = self.until(FOLLOWS, || {
+                    let now = unsafe { range.CurrentValue() }.ok()?;
+                    // The song goes on meanwhile.
+                    let late = start.elapsed().as_secs_f64();
+                    (-NEAR..=NEAR + late).contains(&(now - to)).then_some(now)
+                });
+                Ok(self.turned(now.is_some(), Turn::Seek(was), now))
+            }
+            Turn::Favourite(on) => {
+                let Some(button) = self.part(self.parts.menu) else {
+                    return Ok(Said::Lost(Lost::Bar));
+                };
+                // The one entry of that menu that is on or off.
+                let switch = |menu: Vec<Entry>| {
+                    let mut all = menu.into_iter().filter(|e| e.toggles.is_some());
+                    all.next().filter(|_| all.next().is_none())
+                };
+                let Some(menu) = self.menu(&button)? else {
+                    return Ok(Said::Lost(Lost::Menu));
+                };
+                let Some(entry) = switch(menu) else {
+                    self.close(&button);
+                    return Ok(Said::Lost(Lost::Entry));
+                };
+                if entry.toggles == Some(on) {
+                    self.close(&button);
+                    return Ok(Said::Already);
+                }
+                if self.terms.stopped() {
+                    self.close(&button);
+                    return Ok(Said::Stopped { back: None });
+                }
+                self.press(&entry.el)?;
+                // The menu closes with it, and says what is so when it opens
+                // again.
+                self.until(SUBMENU, || self.entries().is_empty().then_some(()));
+                let now = match self.menu(&button)? {
+                    Some(menu) => switch(menu).and_then(|e| e.toggles),
+                    None => None,
+                };
+                self.close(&button);
+                Ok(self.turned(now == Some(on), Turn::Favourite(!on), None))
+            }
+        }
+    }
+    fn turned(&self, so: bool, back: Turn, at: Option<f64>) -> Said {
+        match so {
+            true => Said::Turned { back, at },
+            false if self.terms.stopped() => Said::Stopped { back: Some(back) },
+            false => Said::Unseen { back: Some(back) },
+        }
+    }
+
+    // ---- Menus ----
+
+    /// The entries of every open menu. A menu can be a window of its own.
+    fn entries(&self) -> Vec<Entry> {
+        let Ok(what) = self.kind(UIA_MenuItemControlTypeId) else {
+            return vec![];
+        };
+        let mut found = self.all(&self.root, &what, &self.one);
+        for window in work::windows_of(self.ward.app.pid) {
+            if window == self.ward.app.window {
+                continue;
+            }
+            let root = unsafe { self.hands.uia.ElementFromHandle(HWND(window as _)) };
+            if let Ok(root) = root {
+                found.extend(self.all(&root, &what, &self.one))
+            }
+        }
+        let still = self.still.borrow();
+        let mut out: Vec<Entry> = vec![];
+        for el in found {
+            let number = list::identity(&el);
+            // A menu in a window of its own can be found in both. What has no
+            // number is the menu of the title bar, which Windows answers for.
+            let known = still.contains(&number) || out.iter().any(|e| e.number == number);
+            if number.is_empty() || known {
+                continue;
+            }
+            let state = |of, state| match list::yes(&el, of) {
+                true => list::whole(&el, state),
+                false => None,
+            };
+            let opens = state(
+                UIA_IsExpandCollapsePatternAvailablePropertyId,
+                UIA_ExpandCollapseExpandCollapseStatePropertyId,
+            );
+            let toggles = state(
+                UIA_IsTogglePatternAvailablePropertyId,
+                UIA_ToggleToggleStatePropertyId,
+            );
+            out.push(Entry {
+                name: name(&el),
+                opens: opens.is_some_and(|s| s != ExpandCollapseState_LeafNode.0),
+                toggles: toggles.map(|s| s == ToggleState_On.0),
+                number,
+                el,
+            })
+        }
+        out
+    }
+    /// The entries that come within a time, once there are no more of them.
+    /// Those that were there and are gone again were closed by the person.
+    fn come(&self, before: &[Entry], limit: Duration) -> Done<Vec<Entry>> {
+        let mut last = 0;
+        let new = self.until(limit, || {
+            let mut now = self.entries();
+            now.retain(|e| !before.iter().any(|b| b.number == e.number));
+            if now.is_empty() && last > 0 {
+                return Some(Err(Why::Taken));
+            }
+            let settled = !now.is_empty() && now.len() == last;
+            last = now.len();
+            settled.then_some(Ok(now))
+        });
+        new.unwrap_or(Ok(vec![]))
+    }
+    /// Opens the menu of a button. `None` where none came.
+    fn menu(&self, button: &El) -> Done<Option<Vec<Entry>>> {
+        let before = self.entries();
+        let numbers = before.iter().map(|e| e.number.clone());
+        self.still.borrow_mut().extend(numbers);
+        let pattern = unsafe {
+            button.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                UIA_ExpandCollapsePatternId,
+            )
+        };
+        match pattern {
+            Ok(p) => match unsafe { p.Expand() }.map_err(fault) {
+                Ok(()) | Err(Why::Hangs) => {}
+                Err(_) => self.press(button)?,
+            },
+            Err(_) => self.press(button)?,
+        }
+        let new = self.come(&before, MENU)?;
+        Ok((!new.is_empty()).then_some(new))
+    }
+    /// Closes what is open, without a key: by what lies behind the menu, else
+    /// by its button.
+    fn close(&self, button: &El) {
+        if self.entries().is_empty() {
+            return;
+        }
+        if let Some(away) = self.first(&self.root, self.parts.away) {
+            let _ = self.press(&away);
+        }
+        if self
+            .until(SUBMENU, || self.entries().is_empty().then_some(()))
+            .is_some()
+        {
+            return;
+        }
+        let pattern = unsafe {
+            button.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                UIA_ExpandCollapsePatternId,
+            )
+        };
+        // Never with a press: that could open it once more.
+        if let Ok(p) = pattern {
+            let _ = unsafe { p.Collapse() };
+        }
+    }
+    /// The button of a row that opens its menu.
+    fn more(&self, row: &El) -> Option<El> {
+        if !self.parts.menus {
+            return None;
+        }
+        let item = unsafe {
+            row.GetCurrentPatternAs::<IUIAutomationScrollItemPattern>(UIA_ScrollItemPatternId)
+        };
+        if let Ok(item) = item {
+            let _ = unsafe { item.ScrollIntoView() };
+        }
+        self.until(SUBMENU, || buttons(&self.whole(row)?).pop())
+    }
+
+    // ---- Lists ----
+
+    /// What scrolls the list something stands in, and a list itself.
+    fn scroller(&self, el: &El) -> Option<IUIAutomationScrollPattern> {
+        let walker = unsafe { self.hands.uia.RawViewWalker() }.ok()?;
+        let mut at = el.clone();
+        for _ in 0..10 {
+            let scroll = unsafe {
+                at.GetCurrentPatternAs::<IUIAutomationScrollPattern>(UIA_ScrollPatternId)
+            };
+            if let Ok(scroll) = scroll {
+                if unsafe { scroll.CurrentVerticallyScrollable() }.is_ok_and(|b| b.as_bool()) {
+                    return Some(scroll);
+                }
+            }
+            at = unsafe { walker.GetParentElement(&at) }.ok()?;
+        }
+        None
+    }
+    fn scroll(&self, by: &IUIAutomationScrollPattern, to: f64) {
+        // Minus one leaves the other way alone.
+        if unsafe { by.SetScrollPercent(-1., to) }.is_err() {
+            return;
+        }
+        let mut last = f64::NAN;
+        self.until(Duration::from_millis(400), || {
+            let now = unsafe { by.CurrentVerticalScrollPercent() }.ok()?;
+            let still = (now - to).abs() < 0.6 || now == last;
+            last = now;
+            still.then_some(())
+        });
+        // The rows come a moment after the list has moved.
+        std::thread::sleep(LOOK)
+    }
+    /// Goes through a list from its top, and hands each stop to `look`, until
+    /// that has enough or the time is over. The list is put back. Whether it
+    /// came to the end.
+    fn through(&self, by: &IUIAutomationScrollPattern, mut look: impl FnMut() -> bool) -> bool {
+        let at = |p: &IUIAutomationScrollPattern| {
+            unsafe { p.CurrentVerticalScrollPercent() }.unwrap_or(0.)
+        };
+        let (was, end) = (at(by), Instant::now() + READS);
+        // Seven tenths of what is in sight: no row falls between two stops.
+        let sight = unsafe { by.CurrentVerticalViewSize() }.unwrap_or(50.);
+        let step = (sight / (100. - sight).max(1.) * 70.).clamp(0.5, 100.);
+        let (mut to, mut whole) = (0f64, false);
+        loop {
+            self.scroll(by, to);
+            if look() {
+                break;
+            }
+            if to >= 100. {
+                whole = true;
+                break;
+            }
+            if self.terms.stopped() || Instant::now() >= end {
+                break;
+            }
+            to = (to + step).min(100.)
+        }
+        self.scroll(by, was.max(0.));
+        whole
+    }
+    fn sides(&self) -> Vec<Side> {
+        let found = self.like(&self.root, self.parts.playlist);
+        found
+            .into_iter()
+            .filter(|el| words::named(&name(el)))
+            .map(|el| Side {
+                id: id(&el),
+                name: name(&el),
+                el,
+            })
+            .collect()
+    }
+    fn lists(&self) -> Vec<Side> {
+        let mut all = self.sides();
+        let Some(by) = all.first().and_then(|s| self.scroller(&s.el)) else {
+            return all;
+        };
+        // In the order of the window from here on.
+        all.clear();
+        self.through(&by, || {
+            for side in self.sides() {
+                if !all.iter().any(|s| s.id == side.id) {
+                    all.push(side)
+                }
+            }
+            false
+        });
+        all
+    }
+    /// A playlist at the side as it is now. It may have to be looked for.
+    fn side(&self, id: &str) -> Option<El> {
+        self.first(&self.root, id).or_else(|| {
+            let any = self.sides();
+            let by = self.scroller(&any.first()?.el)?;
+            let mut found = None;
+            self.through(&by, || {
+                found = self.first(&self.root, id);
+                // It is gone again once the list is back where it was.
+                if let Some(el) = &found {
+                    let _ = self.select(el);
+                }
+                found.is_some()
+            });
+            found
+        })
+    }
+    /// The page of this name: the list whose head has it, or whatever else
+    /// says it outside the lists at the side.
+    fn page(&self, called: &str) -> Option<El> {
+        let called = words::fold(called);
+        let begins = |text: &str| {
+            let text = words::fold(text);
+            text.strip_prefix(called.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        };
+        let lists = self.kind(UIA_ListControlTypeId).ok()?;
+        let queue = |el: &El| !self.parts.queue.is_empty() && id(el).starts_with(self.parts.queue);
+        let mut near = None;
+        for el in self.all(&self.root, &lists, &self.tree) {
+            let Some(head) = inside(&el).into_iter().next().filter(|_| !queue(&el)) else {
+                continue;
+            };
+            let whole = |t: &String| words::fold(t) == called;
+            // "Gym" is not the head of "Gym 2025" while it says its name alone.
+            let cells = cells(&head);
+            if cells.first().is_some_and(whole) {
+                return Some(el);
+            }
+            if near.is_none() && begins(&name(&head)) && (cells.is_empty() || begins(&cells[0])) {
+                near = Some(el)
+            }
+        }
+        if near.is_some() || !self.parts.playlist.is_empty() {
+            return near;
+        }
+        // A player nobody knows more of.
+        let text = self.kind(UIA_TextControlTypeId).ok()?;
+        let says = self.all(&self.root, &text, &self.one);
+        let there = says.iter().any(|el| words::fold(&name(el)) == called);
+        there.then(|| self.root.clone())
+    }
+    /// The songs in sight, from the top down, without those of `queues`: what
+    /// comes next stands in the same window, and is no result.
+    fn rows(&self, of: &El, queues: &[El]) -> Vec<(Row, El)> {
+        let either = || -> Told<IUIAutomationCondition> {
+            let (a, b) = (
+                self.kind(UIA_ListItemControlTypeId)?,
+                self.kind(UIA_DataItemControlTypeId)?,
+            );
+            unsafe { self.hands.uia.CreateOrCondition(&a, &b) }
+        };
+        let Ok(what) = either() else {
+            return vec![];
+        };
+        let side =
+            |el: &El| !self.parts.playlist.is_empty() && id(el).contains(self.parts.playlist);
+        let next: Vec<Vec<i32>> = queues
+            .iter()
+            .flat_map(|queue| self.all(queue, &what, &self.one))
+            .map(|el| list::identity(&el))
+            .collect();
+        let mut rows: Vec<(Row, El)> = vec![];
+        for el in self.all(of, &what, &self.tree) {
+            if side(&el) || !next.is_empty() && next.contains(&list::identity(&el)) {
+                continue;
+            }
+            if let Some(row) = row(&el) {
+                rows.push((row, el))
+            }
+        }
+        rows
+    }
+    fn button_of_the_page(&self, page: &El, called: &str) -> Option<El> {
+        let bar = self.first(&self.root, self.parts.bar);
+        for of in [page, &self.root] {
+            for id in self.parts.page {
+                let in_bar: Vec<_> = bar
+                    .iter()
+                    .flat_map(|bar| self.every(bar, id))
+                    .map(|el| list::identity(&el))
+                    .collect();
+                let mut all = self.every(of, id).into_iter();
+                let there = all.find(|el| !in_bar.contains(&list::identity(el)));
+                if there.is_some() {
+                    return there;
+                }
+            }
+        }
+        if !self.parts.page.is_empty() && self.parts.menus {
+            return None;
+        }
+        self.by_name(&[called.to_owned()])
+    }
+    /// The one button that says it plays this. A plain "Play" is the one of
+    /// the bar in most players, so it takes the title.
+    fn by_name(&self, known: &[String]) -> Option<El> {
+        let all = self.hands.read(self.ward, &self.root).ok()?;
+        let title = words::fold(known.first()?);
+        let is = |s: &&list::Seen| {
+            s.kind == Kind::Button
+                && plays(&s.name, known)
+                && words::says(&words::fold(&s.name), &title)
+        };
+        all.iter().find(is).map(|s| s.el.clone())
+    }
+
+    // ---- Searching ----
+
+    fn box_to_search(&self) -> Option<El> {
+        let edit = |el: &El| is(el, UIA_EditControlTypeId);
+        let known = self
+            .every(&self.root, self.parts.search)
+            .into_iter()
+            .find(edit);
+        known.or_else(|| {
+            let all = self.hands.read(self.ward, &self.root).ok()?;
+            let found = self
+                .hands
+                .search_box(self.ward, &self.root, &all, self.terms);
+            found.map(|s| s.el)
+        })
+    }
+    /// What starts the search: a button behind the box.
+    fn starter(&self) -> Option<El> {
+        self.first(&self.root, self.parts.go).or_else(|| {
+            let all = self.hands.read(self.ward, &self.root).ok()?;
+            let is = |s: &&list::Seen| s.kind == Kind::Button && words::opens_search(&s.name);
+            all.iter().find(is).map(|s| s.el.clone())
+        })
+    }
+    /// What the window says, without the times that go on by themselves.
+    fn texts(&self) -> Vec<String> {
+        let Ok(what) = self.kind(UIA_TextControlTypeId) else {
+            return vec![];
+        };
+        let all = self.all(&self.root, &what, &self.one);
+        let time = |t: &String| length(t.trim_start_matches(['-', '−'])).is_some();
+        all.iter().map(name).filter(|t| !time(t)).collect()
+    }
+    fn busy(&self) -> bool {
+        let what = self.kind(UIA_ProgressBarControlTypeId);
+        what.is_ok_and(|what| {
+            let all = self.all(&self.root, &what, &self.one);
+            let seen = |el: &El| unsafe { el.CachedIsOffscreen() }.is_ok_and(|b| !b.as_bool());
+            all.iter().any(seen)
+        })
+    }
+    fn search(&self, shown: &mut Shown, text: &str, title: &str) -> Done<Said> {
+        let text = harmless(text);
+        if text.is_empty() || text.chars().count() > 200 {
+            return Err(Why::Length);
+        }
+        let Some(field) = self.box_to_search() else {
+            return Ok(Said::Lost(Lost::Search));
+        };
+        let trace = |(row, el): &(Row, El)| (row.clone(), list::identity(el));
+        let queues = self.like(&self.root, self.parts.queue);
+        let before: Vec<_> = self.rows(&self.root, &queues).iter().map(trace).collect();
+        let value =
+            unsafe { field.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) };
+        let Ok(value) = value else {
+            return Ok(Said::Lost(Lost::Search));
+        };
+        unsafe { value.SetValue(&BSTR::from(text.as_str())) }.map_err(fault)?;
+        let written = || list::text(&field).map(|now| harmless(&now));
+        if self
+            .until(FOLLOWS, || (written()? == text).then_some(()))
+            .is_none()
+        {
+            return Ok(match self.terms.stopped() {
+                true => Said::Stopped { back: None },
+                false => Said::Lost(Lost::Search),
+            });
+        }
+        let Some(go) = self.starter() else {
+            return Ok(Said::Lost(Lost::Search));
+        };
+        let page = self.texts();
+        self.press(&go)?;
+        let (start, wanted) = (Instant::now(), words::fold(title));
+        let (mut last, mut since) = (0, Instant::now());
+        let (mut bare, mut quiet) = (vec![], Instant::now());
+        let mut rows = vec![];
+        while start.elapsed() < RESULTS {
+            if self.terms.stopped() {
+                return Ok(Said::Stopped { back: None });
+            }
+            self.wait();
+            // An empty box is one the player has cleared.
+            if written().is_some_and(|now| !now.is_empty() && now != text) {
+                return Err(Why::Taken);
+            }
+            rows = self.rows(&self.root, &queues);
+            // The page of the last search can stay for a moment, and the same
+            // search can find the same rows again.
+            if start.elapsed() < TURNS {
+                rows.retain(|r| !before.contains(&trace(r)))
+            } else {
+                rows.retain(|r| r.0.cells.len() > 1 || !before.contains(&trace(r)))
+            }
+            if rows.len() != last {
+                (last, since) = (rows.len(), Instant::now());
+                continue;
+            }
+            if rows.is_empty() {
+                if self.asks() {
+                    return Ok(Said::Asks);
+                }
+                // Another page has come, it stays as it is and nothing goes
+                // round on it: it says that there is nothing.
+                let now = self.texts();
+                if now != bare {
+                    (bare, quiet) = (now, Instant::now())
+                } else if bare != page && quiet.elapsed() >= NOTHING && !self.busy() {
+                    break;
+                }
+                continue;
+            }
+            let there = !wanted.is_empty()
+                && rows
+                    .iter()
+                    .any(|(r, _)| r.cells.iter().take(2).any(|c| words::fold(c) == wanted));
+            // Its parts come one by one. What was asked for ends the wait.
+            let still = Duration::from_millis(if there { 100 } else { 900 });
+            if since.elapsed() >= still {
+                break;
+            }
+        }
+        shown.rows = rows;
+        Ok(self.told(shown, true, None))
+    }
+    fn told(&self, shown: &Shown, whole: bool, count: Option<u32>) -> Said {
+        Said::Rows {
+            rows: shown.rows.iter().map(|(r, _)| r.clone()).collect(),
+            whole,
+            count,
+        }
+    }
+    /// How many rows the list says it has.
+    fn count(&self, el: &El) -> Option<u32> {
+        let value = unsafe { el.GetCurrentPropertyValue(UIA_SizeOfSetPropertyId) }.ok()?;
+        u32::try_from(i32::try_from(&value).ok()?)
+            .ok()
+            .filter(|n| *n > 0)
+    }
+    /// The songs of the page that Sable has opened.
+    fn songs(&self, shown: &mut Shown, all: bool) -> Done<Said> {
+        let page = shown
+            .page
+            .as_ref()
+            .and_then(|(called, _)| self.page(called));
+        let Some(page) = page else {
+            return Ok(Said::Lost(Lost::Page));
+        };
+        // Its rows stand in one list, and the first of them is the head.
+        let read = |keep: &mut Vec<(Row, El)>| {
+            for (row, el) in self.rows(&page, &[]) {
+                if keep.len() < MOST && !keep.iter().any(|(r, _)| *r == row) {
+                    keep.push((row, el))
+                }
+            }
+        };
+        let mut rows = vec![];
+        let whole = match self.scroller(&page) {
+            None => {
+                read(&mut rows);
+                true
+            }
+            Some(by) if all => self.through(&by, || {
+                read(&mut rows);
+                false
+            }),
+            Some(by) => {
+                self.scroll(&by, 100.);
+                read(&mut rows);
+                false
+            }
+        };
+        let count = rows.last().and_then(|(_, el)| self.count(el));
+        shown.rows = rows;
+        if self.terms.stopped() {
+            return Ok(Said::Stopped { back: None });
+        }
+        Ok(self.told(shown, whole, count))
+    }
+    /// Waits for the page of this name. `old` is the one that was there
+    /// before, of the same name.
+    /// `of` is the list at the side it belongs to: while that is the one that
+    /// is selected, nobody has gone elsewhere.
+    fn turns_to(&self, called: &str, old: Option<Vec<i32>>, of: Option<&El>) -> Done<bool> {
+        let start = Instant::now();
+        let mut ours = false;
+        let turned = self.until(PAGE, || {
+            if let Some(of) = of {
+                let now = self.chosen(of);
+                if ours && !now {
+                    return Some(Err(Why::Taken));
+                }
+                ours = now
+            }
+            let page = self.page(called)?;
+            let same = old.as_ref() == Some(&list::identity(&page));
+            (!same || start.elapsed() >= SAME).then_some(Ok(true))
+        });
+        turned.unwrap_or(Ok(false))
+    }
+    /// A row that was read, if it still is what it was.
+    fn again<'s>(&self, shown: &'s Shown, at: usize) -> Done<(&'s Row, El)> {
+        let (was, el) = shown.rows.get(at).ok_or(Why::Changed)?;
+        let now = self.whole(el).ok_or(Why::Changed)?;
+        match row(&now) {
+            Some(now) if now == *was => Ok((was, el.clone())),
+            _ => Err(Why::Changed),
+        }
+    }
+    /// The entry of a menu that plays this song: the one with its title.
+    /// One that the list of Ask has something against, as "Delete", is not it.
+    fn that_plays(&self, menu: Vec<Entry>, row: &Row) -> Option<Entry> {
+        let titles = row.cells.iter().take(2).map(|c| words::fold(c));
+        let titles: Vec<String> = titles.filter(|t| !t.is_empty()).collect();
+        let has = |e: &Entry| {
+            let name = words::fold(&e.name);
+            !e.opens
+                && titles.iter().any(|t| name.contains(t.as_str()))
+                && (self.terms.weigh)(&without(&e.name, &row.cells)) == Weight::Free
+        };
+        let mut all: Vec<Entry> = menu.into_iter().filter(has).collect();
+        let plain = |e: &Entry| plays(&e.name, &row.cells);
+        let at = all.iter().position(plain).unwrap_or(0);
+        (!all.is_empty()).then(|| all.swap_remove(at))
+    }
+    /// Opens one list after another in a menu, until one has the playlist.
+    /// `lists` are all of them.
+    fn add(&self, button: &El, list: &str, lists: &[String]) -> Done<Said> {
+        let Some(menu) = self.menu(button)? else {
+            return Ok(Said::Lost(Lost::Menu));
+        };
+        let mut open = menu;
+        // Many languages have the word. It only says where to look first.
+        let mut more: Vec<&Entry> = open.iter().filter(|e| e.opens).collect();
+        more.sort_by_key(|e| !words::fold(&e.name).contains("playlist"));
+        let more: Vec<El> = more.iter().map(|e| e.el.clone()).collect();
+        for el in more.iter().take(8) {
+            if self.terms.stopped() {
+                self.close(button);
+                return Ok(Said::Stopped { back: None });
+            }
+            let pattern = unsafe {
+                el.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                    UIA_ExpandCollapsePatternId,
+                )
+            };
+            // The person closed the menu, or did something else in it.
+            let Ok(pattern) = pattern else {
+                return Err(Why::Taken);
+            };
+            if self.entries().is_empty() {
+                return Err(Why::Taken);
+            }
+            match unsafe { pattern.Expand() }.map_err(fault) {
+                Ok(()) | Err(Why::Hangs) => {}
+                Err(_) => continue,
+            }
+            let new = self.come(&open, SUBMENU)?;
+            // A list can be called what an entry for sharing is called. Among
+            // the person's lists there is more than one of theirs.
+            let theirs = new.iter().filter(|e| lists.contains(&e.name)).count();
+            let of_lists = theirs >= lists.len().min(2);
+            let same = |e: &&Entry| !e.opens && e.name == list;
+            let near = |e: &&Entry| !e.opens && words::fold(&e.name) == words::fold(list);
+            let mut named: Vec<&Entry> = new.iter().filter(same).collect();
+            if named.is_empty() && words::named(list) {
+                named = new.iter().filter(near).collect()
+            }
+            match named[..] {
+                [_, _, ..] if of_lists => {
+                    self.close(button);
+                    return Ok(Said::Lost(Lost::Twins));
+                }
+                [entry] if of_lists => {
+                    if self.terms.stopped() {
+                        self.close(button);
+                        return Ok(Said::Stopped { back: None });
+                    }
+                    self.press_for(&entry.el, std::slice::from_ref(&entry.name))?;
+                    self.until(SUBMENU, || self.entries().is_empty().then_some(()));
+                    // "Already in this playlist": that is for the person.
+                    let asks = self.until(LOOK * 6, || self.asks().then_some(()));
+                    return Ok(if asks.is_some() {
+                        Said::Asks
+                    } else {
+                        Said::Done
+                    });
+                }
+                _ => {
+                    let _ = unsafe { pattern.Collapse() };
+                    open = self.entries()
+                }
+            }
+        }
+        self.close(button);
+        Ok(Said::Lost(Lost::Entry))
+    }
+
+    fn order(&self, shown: &mut Shown, order: Order) -> Done<Said> {
+        Ok(match order {
+            Order::Look => Said::There {
+                ready: self.first(&self.root, self.parts.bar).is_some()
+                    || self.box_to_search().is_some(),
+                asks: self.asks(),
+            },
+            Order::Turn(turn) => self.turn(turn)?,
+            Order::PlayBar => match self.part(self.parts.play) {
+                Some(el) => {
+                    self.press(&el)?;
+                    Said::Done
+                }
+                None => Said::Lost(Lost::PlayButton),
+            },
+            Order::Lists => {
+                if shown.home.is_none() {
+                    let sides = self.sides();
+                    let open = sides.iter().find(|s| self.chosen(&s.el));
+                    shown.home = Some(open.map(|s| s.id.clone()))
+                }
+                shown.lists = self.lists();
+                Said::Lists(shown.lists.iter().map(|s| s.name.clone()).collect())
+            }
+            Order::Open(at) => {
+                let Some(side) = shown.lists.get(at) else {
+                    return Err(Why::Old);
+                };
+                let (id, called) = (side.id.clone(), side.name.clone());
+                let old = self.page(&called).map(|el| list::identity(&el));
+                let Some(el) = self.side(&id) else {
+                    return Err(Why::Changed);
+                };
+                let open = self.chosen(&el) && old.is_some();
+                if !open {
+                    self.select(&el)?
+                }
+                let there = open || self.turns_to(&called, old, Some(&el))?;
+                if self.terms.stopped() {
+                    return Ok(Said::Stopped { back: None });
+                }
+                if !there {
+                    return Ok(Said::Lost(Lost::Page));
+                }
+                shown.page = Some((called, Some(id)));
+                Said::Done
+            }
+            Order::Search { words, title } => self.search(shown, &words, &title)?,
+            Order::Enter(at) => {
+                let (row, el) = self.again(shown, at)?;
+                let called = row.cells[0].clone();
+                let old = self.page(&called).map(|el| list::identity(&el));
+                self.press_for(&el, &row.cells)?;
+                let there = self.turns_to(&called, old, None)?;
+                if self.terms.stopped() {
+                    return Ok(Said::Stopped { back: None });
+                }
+                if !there {
+                    return Ok(match self.asks() {
+                        true => Said::Asks,
+                        false => Said::Lost(Lost::Page),
+                    });
+                }
+                shown.page = Some((called, None));
+                Said::Done
+            }
+            Order::PlayPage => {
+                let Some((called, of)) = shown.page.clone() else {
+                    return Err(Why::Old);
+                };
+                // Somebody has opened another page since.
+                let Some(page) = self.page(&called) else {
+                    return Err(Why::Taken);
+                };
+                let theirs = |of: &String| self.side(of).is_some_and(|el| !self.chosen(&el));
+                if of.as_ref().is_some_and(theirs) {
+                    return Err(Why::Taken);
+                }
+                let button = self.until(FOLLOWS, || self.button_of_the_page(&page, &called));
+                match button {
+                    Some(button) => {
+                        self.press_for(&button, &[called])?;
+                        Said::Done
+                    }
+                    None => Said::Lost(Lost::PlayButton),
+                }
+            }
+            Order::Play(at) => {
+                let (row, el) = self.again(shown, at)?;
+                if !self.parts.menus {
+                    // Only what says itself that it plays this.
+                    let whole = self.whole(&el).ok_or(Why::Changed)?;
+                    let this = |b: &El| plays(&name(b), &row.cells);
+                    let button = buttons(&whole).into_iter().find(this);
+                    let button = button.or_else(|| self.by_name(&row.cells));
+                    return Ok(match button {
+                        Some(button) => {
+                            self.press_for(&button, &row.cells)?;
+                            Said::Done
+                        }
+                        None => Said::Lost(Lost::PlayButton),
+                    });
+                }
+                let Some(button) = self.more(&el) else {
+                    return Ok(Said::Lost(Lost::Menu));
+                };
+                let Some(menu) = self.menu(&button)? else {
+                    return Ok(Said::Lost(Lost::Menu));
+                };
+                match self.that_plays(menu, row) {
+                    Some(_) if self.terms.stopped() => {
+                        self.close(&button);
+                        Said::Stopped { back: None }
+                    }
+                    // The person has closed it.
+                    Some(_) if self.entries().is_empty() => return Err(Why::Taken),
+                    Some(entry) => {
+                        self.press_for(&entry.el, &row.cells)?;
+                        Said::Done
+                    }
+                    None => {
+                        self.close(&button);
+                        Said::Lost(Lost::Entry)
+                    }
+                }
+            }
+            Order::Songs { all } => self.songs(shown, all)?,
+            Order::Add { row, list } => {
+                let button = match row {
+                    Some(at) => self.more(&self.again(shown, at)?.1),
+                    None => self.part(self.parts.menu),
+                };
+                let mut lists: Vec<String> = vec![];
+                for side in &shown.lists {
+                    if !lists.contains(&side.name) {
+                        lists.push(side.name.clone())
+                    }
+                }
+                match button {
+                    Some(button) => self.add(&button, &list, &lists)?,
+                    None => Said::Lost(Lost::Menu),
+                }
+            }
+            Order::Remove(at) => {
+                let (_, el) = self.again(shown, at)?;
+                let known = !self.parts.remove.is_empty();
+                let Some(button) = self.more(&el).filter(|_| known) else {
+                    return Ok(Said::Lost(Lost::Menu));
+                };
+                let Some(menu) = self.menu(&button)? else {
+                    return Ok(Said::Lost(Lost::Menu));
+                };
+                match menu.iter().find(|e| id(&e.el) == self.parts.remove) {
+                    Some(entry) => {
+                        self.press(&entry.el)?;
+                        let asks = self.until(LOOK * 6, || self.asks().then_some(()));
+                        match asks {
+                            Some(()) => Said::Asks,
+                            None => Said::Done,
+                        }
+                    }
+                    None => {
+                        self.close(&button);
+                        Said::Lost(Lost::Entry)
+                    }
+                }
+            }
+            Order::Home => {
+                // Only while it still is the page that Sable has opened.
+                let ours = shown.page.as_ref().and_then(|(_, of)| of.clone());
+                let still =
+                    ours.is_some_and(|id| self.side(&id).is_some_and(|el| self.chosen(&el)));
+                if let (true, Some(Some(id))) = (still, shown.home.take()) {
+                    if let Some(el) = self.side(&id) {
+                        self.select(&el)?
+                    }
+                }
+                Said::Done
+            }
+        })
+    }
+}
+
+impl Hands {
+    fn player(
+        &mut self,
+        app: App,
+        parts: &'static Parts,
+        order: Order,
+        terms: &Terms,
+    ) -> Done<Said> {
+        if terms.stopped() {
+            return Ok(Said::Stopped { back: None });
+        }
+        // It may still be at work on what it was told just now.
+        let end = Instant::now() + FOLLOWS;
+        let ward = loop {
+            match ward(app, &terms.excluded) {
+                Err(Why::Hangs) if Instant::now() < end && !terms.stopped() => {}
+                other => break other?,
+            }
+        };
+        let root = self.root(&ward, terms)?;
+        self.wake(&ward, &root, terms)?;
+        let mut shown = std::mem::take(&mut self.player);
+        // What was read in another window means nothing here.
+        if shown.app != Some(app) {
+            shown = Shown {
+                app: Some(app),
+                ..Default::default()
+            }
+        }
+        let request = |scope| -> Told<IUIAutomationCacheRequest> {
+            unsafe {
+                let ask = self.uia.CreateCacheRequest()?;
+                for property in [
+                    UIA_NamePropertyId,
+                    UIA_ControlTypePropertyId,
+                    UIA_AutomationIdPropertyId,
+                ] {
+                    ask.AddProperty(property)?;
+                }
+                // Asked of one part, not of all in a row.
+                for property in [
+                    UIA_IsOffscreenPropertyId,
+                    UIA_IsExpandCollapsePatternAvailablePropertyId,
+                    UIA_ExpandCollapseExpandCollapseStatePropertyId,
+                    UIA_IsTogglePatternAvailablePropertyId,
+                    UIA_ToggleToggleStatePropertyId,
+                ] {
+                    if scope == TreeScope_Element {
+                        ask.AddProperty(property)?;
+                    }
+                }
+                ask.SetTreeFilter(&self.uia.RawViewCondition()?)?;
+                ask.SetTreeScope(scope)?;
+                Ok(ask)
+            }
+        };
+        let room = Room {
+            one: request(TreeScope_Element).map_err(fault)?,
+            tree: request(TreeScope_Subtree).map_err(fault)?,
+            hands: self,
+            ward: &ward,
+            root,
+            parts,
+            terms,
+            still: Default::default(),
+        };
+        let done = room.order(&mut shown, order);
+        self.player = shown;
+        done
+    }
+}
+
+#[cfg(test)]
+mod tests;

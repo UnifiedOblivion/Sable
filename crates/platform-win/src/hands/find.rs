@@ -104,7 +104,7 @@ impl Hands {
     }
     /// The box to search with among what can be used now: the one with the
     /// plainest name, or the first of those.
-    fn search_box(
+    pub(super) fn search_box(
         &self,
         ward: &Ward,
         root: &IUIAutomationElement,
