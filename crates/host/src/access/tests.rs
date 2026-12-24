@@ -836,6 +836,49 @@ fn a_card_and_the_previews_are_read() {
     assert_eq!(named(&tree, "Notes").help, "Minimized");
     named(&tree, "Close Draft");
 }
+/// The card over a folder, with its files, with none, and with one of them
+/// that is looked at.
+#[test]
+fn a_folder_of_the_dock_lists_its_files() {
+    use ::files::glance::{Glance, Spot};
+    use platform_win::listing::{Latest, Newest};
+    let file = |name: &str| Newest {
+        name: name.into(),
+        time: 0,
+        size: 2_400_000,
+        flags: 0,
+    };
+    let path = std::path::PathBuf::from(r"C:\one\Downloads");
+    let room = (1200., 900.);
+    let mut card = Glance::new(path, "Downloads".into(), Default::default(), room);
+    let list = |card: &Glance| {
+        let (w, h) = card.size();
+        let f = frame(w, h);
+        let tree = folder_list(card, f);
+        let what = |spot| What::Preview(window_preview::Spot::Folder(spot));
+        agrees(&tree, f, 0., |x, y| card.hit(x, y).map(what), never);
+        tree
+    };
+    named(&list(&card), "No answer yet");
+    card.read(&Ok(Latest {
+        folders: 1,
+        files: 2,
+        newest: vec![file("report.pdf"), file("notes.txt")],
+        at: None,
+    }));
+    card.over = Some(Spot::File(1));
+    let tree = list(&card);
+    assert_eq!(tree.focused().map(|e| e.name.as_str()), Some("notes.txt"));
+    assert_eq!(named(&tree, "report.pdf").place, Some((1, 2)));
+    named(&tree, "Preview report.pdf");
+    named(&tree, "Open Downloads");
+    card.look(1, 0.);
+    card.over = Some(Spot::Body);
+    let tree = list(&card);
+    assert_eq!(tree.focused().map(|e| e.place), Some(Some((2, 2))));
+    named(&tree, "Back");
+    named(&tree, "Open");
+}
 #[test]
 fn a_capture_lists_its_tools_where_they_are() {
     use capture::{

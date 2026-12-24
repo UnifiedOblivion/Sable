@@ -478,9 +478,25 @@ impl Pose {
         })
     }
 }
-/// What is on the card of a folder, for the upper window. The lower one has
-/// the panel alone.
-pub fn draw_folder(c: &Canvas, glance: &Glance, skin: Palette, pose: Pose) {
+/// The card has no blur of its own behind it, so a glass skin is drawn thick
+/// enough to carry what is written on it.
+pub fn thick(skin: Palette) -> Palette {
+    Palette {
+        alpha: if skin.glass {
+            skin.alpha.max(0.92)
+        } else {
+            skin.alpha
+        },
+        ..skin
+    }
+}
+/// The card of a folder on the lower window, which has the panel alone.
+pub fn draw_folder_base(c: &Canvas, glance: &Glance, skin: Palette, pose: Pose) {
+    let panel = || pose.draw_panel(c, skin);
+    pose.draw(c, glance.size(), panel, || {})
+}
+/// The same on the upper one: what came last into the folder.
+pub fn draw_folder_over(c: &Canvas, glance: &Glance, skin: Palette, pose: Pose) {
     let skin = Skin::on(skin, skin.widget_accent);
     let files = || c.fade(pose.ink, || glance.draw(c, &skin));
     pose.draw(c, glance.size(), || {}, files)
@@ -1461,16 +1477,7 @@ impl Previews {
         let Some(wins) = self.wins.as_ref() else {
             return Ok(false);
         };
-        // The card has no blur of its own behind it, so a glass skin is
-        // drawn thick enough to carry its titles.
-        let skin = Palette {
-            alpha: if skin.glass {
-                skin.alpha.max(0.92)
-            } else {
-                skin.alpha
-            },
-            ..skin
-        };
+        let skin = thick(skin);
         // At rest the compositor keeps the pictures live by itself.
         if !self.dirty && !self.moving && self.skin == Some(skin) {
             return Ok(false);
@@ -1491,12 +1498,12 @@ impl Previews {
         let face = &s.face;
         renderer.frame(&mut self.cache[0], b, s.scale, |c| match face {
             Face::Windows(card) => card.draw_base(c, skin, pose),
-            Face::Folder(_) => pose.draw(c, face.size(), || pose.draw_panel(c, skin), || {}),
+            Face::Folder(glance) => draw_folder_base(c, glance, skin, pose),
         })?;
         renderer.frame(&mut self.cache[1], b, s.scale, |c| {
             match face {
                 Face::Windows(card) => card.draw_over(c, skin, pose, None),
-                Face::Folder(glance) => draw_folder(c, glance, skin, pose),
+                Face::Folder(glance) => draw_folder_over(c, glance, skin, pose),
             }
             if let Some(ring) = face.ring() {
                 let (w, h) = face.size();
@@ -1733,7 +1740,7 @@ mod tests {
             let card = Card::new("App".into(), None, tiles.collect(), EDGES, 1800.);
             let (w, h) = (card.layout.w as i32, card.layout.h as i32);
             Shown {
-                card,
+                face: Face::Windows(card),
                 tile: 0,
                 place: RECT {
                     left,
@@ -1768,7 +1775,7 @@ mod tests {
             assert!(pose.panel.x + pose.panel.w <= (b.right - b.left) as f32 + 0.01)
         }
         let b = new.bounds(0.);
-        let rest = Pose::rest(&new.card, 0., 0., 310.);
+        let rest = Pose::of(new.face.size(), 0., 0., 310.);
         let end = new.pose(b, 1., 0.);
         assert_eq!((end.icon, end.grown, end.ink), (310., 1., 1.));
         assert!((end.panel.w - rest.panel.w).abs() < 1.);

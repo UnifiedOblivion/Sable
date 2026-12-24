@@ -285,6 +285,10 @@ impl Glance {
     pub fn looks_at(&self) -> Option<usize> {
         self.look.as_ref().map(|l| l.of)
     }
+    /// All there is to be seen of it is there.
+    pub fn is_whole(&self) -> bool {
+        self.look.as_ref().is_some_and(|l| l.view.is_whole())
+    }
     /// Look into a file, or into another one.
     pub fn look(&mut self, i: usize, now: f64) {
         let Some(file) = self.files.get(i) else {

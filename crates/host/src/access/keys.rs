@@ -854,7 +854,8 @@ impl App {
         }
         Ok(())
     }
-    fn keys_what(&self) -> Option<What> {
+    /// What the keyboard is on.
+    pub fn keys_what(&self) -> Option<What> {
         self.access.keys.as_ref().map(|k| k.what)
     }
     fn keys_press(&mut self, ctrl: bool) -> Result<()> {

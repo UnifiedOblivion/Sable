@@ -90,6 +90,8 @@ impl Question {
         self.over.load(Ordering::Relaxed)
     }
     fn answer(&self, post: &Post) {
+        #[cfg(test)]
+        tests::waits_for(&self.path);
         let tell = |news| {
             if !self.is_over() {
                 post.send(self.card, news)
