@@ -64,7 +64,7 @@ pub fn run(name: &str, test: impl FnOnce()) {
         let _ = crate::dpi_aware();
         return test();
     }
-    let place = format!("sable-test-{}-{}", std::process::id(), crate::counter());
+    let place = format!("sable-test-{}", once());
     let mut said = tempfile();
     let code = unsafe {
         let desk = CreateDesktopW(
@@ -152,13 +152,17 @@ pub fn run(name: &str, test: impl FnOnce()) {
     assert_eq!(code, 0, "{name} failed on its own desktop");
 }
 static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// A name that no other test has. Two of them can begin in one tick of the
+/// clock.
+fn once() -> String {
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let number = COUNT.fetch_add(1, Relaxed);
+    format!("{}-{}-{number}", std::process::id(), crate::counter())
+}
 fn tempfile() -> std::fs::File {
     use std::os::windows::fs::OpenOptionsExt;
-    let path = std::env::temp_dir().join(format!(
-        "sable-stage-{}-{}.txt",
-        std::process::id(),
-        crate::counter()
-    ));
+    let path = std::env::temp_dir().join(format!("sable-stage-{}.txt", once()));
     std::fs::OpenOptions::new()
         .read(true)
         .write(true)
