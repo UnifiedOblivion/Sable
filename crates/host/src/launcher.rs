@@ -2766,6 +2766,18 @@ impl Launcher {
             };
             c.text_center(caption, x + 12., 212., w - 24., 12., 0, DIM);
             self.button(c, mid - 95., 190., Action::Primary, "Open")
+        } else if self.ask_row_is(e) {
+            let about = self.about(e, false);
+            c.text_center(&about, x + 12., 212., w - 24., 12., 0, DIM);
+            // What is known here is done here, and a local model stays here.
+            let local = self.prefs.voice_mode == VoiceMode::Local;
+            let sent = if self.request || local {
+                "Nothing"
+            } else {
+                "What you typed"
+            };
+            self.preview_row(c, 0, "Leaves this PC", sent, false);
+            self.button(c, mid - 95., 190., Action::Primary, "Ask")
         } else {
             let state = self.state(e);
             let level = state.strip_suffix('%').and_then(|v| v.parse::<f32>().ok());
