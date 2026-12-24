@@ -15,7 +15,7 @@ fn real(room: &Room) -> Real {
 fn name(s: &str) -> Name {
     Name::known(&s.encode_utf16().collect::<Vec<_>>()).unwrap()
 }
-const GO: Told = &|_| true;
+const GO: ToldOfAll = &|_, _| true;
 /// Nobody has to hear that it waits for its turn.
 const ALONE: &dyn Fn() = &|| ();
 
@@ -63,7 +63,8 @@ fn a_copy_beside_the_handle_that_will_delete() {
     fs::write(room.at("a.txt:mark"), b"side").unwrap();
     let home = sys.folder(room.path(), Will::Change).unwrap();
     let held = sys.open(&home, &name("a.txt"), How::Take).unwrap();
-    let beside = sys.copy((&home, &name("a.txt")), (&home, &name("b.txt")), GO);
+    let (a, b) = (name("a.txt"), name("b.txt"));
+    let beside = sys.copy((&home, &a), (&home, &b), &|_| true);
     println!("CopyFile2 beside a handle with DELETE that shares reading only: {beside:?}");
     let streams = sys.streams(&held).unwrap();
     assert_eq!(streams.len(), 2);

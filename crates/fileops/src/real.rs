@@ -983,7 +983,7 @@ impl Sys for Real {
         &self,
         orders: &[Order],
         asking: bool,
-        told: Told,
+        told: ToldOfAll,
         waits: &dyn Fn(),
     ) -> Vec<Res<Arrived>> {
         let refuse = |o: &Order| match o {

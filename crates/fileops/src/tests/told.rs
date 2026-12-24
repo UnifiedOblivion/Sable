@@ -10,6 +10,7 @@ use crate::{job::*, journal, lab::*, plan::*, run::*, sys::*, talk::*};
 use platform_win::turn::Turn;
 use std::{
     io,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -252,6 +253,94 @@ fn a_job_that_waits_for_windows_says_so() {
     w.join().unwrap().unwrap();
 }
 
+/// Writes down every word on how far a job is, and before which call it came:
+/// the next one, or the one that is not over yet.
+struct Words(Arc<Lab>, Mutex<Vec<(u64, Progress)>>);
+impl Watch for Words {
+    fn progress(&self, p: Progress) {
+        let done = self.0.log().len() as u64;
+        self.1.lock().unwrap().push((done + 1, p))
+    }
+}
+fn words(w: &World, id: JobId, resumed: bool) -> (Outcome, Vec<(u64, Progress)>) {
+    let words = Words(w.lab.clone(), Mutex::default());
+    let outcome = w.engine.run(id, &words, resumed);
+    (outcome, words.1.into_inner().unwrap())
+}
+/// A job of small files is one batch, and nothing of it is settled before the
+/// last one is written. On a slow drive that takes long, and it is told all the
+/// same: file by file, never back, and full at the end.
+#[test]
+fn a_batch_says_how_far_it_is() {
+    type Case = (Call, fn(&Room) -> Rules, fn(&Room) -> Ask, usize);
+    fn a(r: &Room) -> Vec<std::path::PathBuf> {
+        (0..60).map(|n| r.at(&format!("a/{n}"))).collect()
+    }
+    let all: [Case; 5] = [
+        (Call::Copy, two_drives, |r| Ask::Move(a(r), r.at("b")), 50),
+        (
+            Call::Copy,
+            two_drives,
+            |r| Ask::Copy(a(r), r.at("b"), false),
+            50,
+        ),
+        // Windows' own engine, which says it twenty times a second.
+        (
+            Call::Shell,
+            from_a_server,
+            |r| Ask::Copy(a(r), r.at("b"), false),
+            1,
+        ),
+        (Call::Shell, plain_rules, |r| Ask::Recycle(a(r)), 50),
+        (Call::Remove, plain_rules, |r| Ask::Delete(a(r)), 50),
+    ];
+    for (call, rules, ask, least) in all {
+        let room = Room::new("words");
+        many(&room);
+        let w = World::new(&room, rules(&room)).unwrap();
+        let ask = ask(&room);
+        let id = begin(&w, &ask, replace);
+        let (outcome, words) = words(&w, id, false);
+        assert!(matches!(outcome, Outcome::Settled(_)), "{outcome:?}");
+        // Said before the last of the calls that take the time was over.
+        let calls = w.lab.log().into_iter().filter(|l| l.call == call);
+        let last = calls.last().unwrap().n;
+        let what = format!("{call:?}: {words:?}");
+        let mut inside: Vec<_> = words.iter().filter(|w| w.0 <= last).collect();
+        inside.retain(|w| (1..60).contains(&w.1.items));
+        inside.dedup_by_key(|w| w.1.items);
+        assert!(inside.len() >= least, "{what}");
+        let far = |w: &(u64, Progress)| (w.1.items, w.1.bytes);
+        assert!(words.is_sorted_by_key(far), "{what}");
+        let writes = matches!(ask, Ask::Copy(..) | Ask::Move(..));
+        let bytes = if writes { 420 } else { 0 };
+        let last = words.last().unwrap().1;
+        assert_eq!((last.items, last.all_items), (60, 60), "{what}");
+        assert_eq!((last.bytes, last.all_bytes), (bytes, bytes), "{what}");
+    }
+}
+/// What was done before a question, or by the last worker, still counts.
+#[test]
+fn a_job_that_goes_on_is_as_far_as_it_was() {
+    let room = Room::new("as-far");
+    let ask = many(&room);
+    let w = World::new(&room, two_drives(&room)).unwrap();
+    let id = begin(&w, &ask, replace);
+    // The name of the last one is taken when its turn comes.
+    files(&room, &[("b/59", "another")]);
+    let (Outcome::Waiting(q), _) = words(&w, id, false) else {
+        panic!()
+    };
+    let far = |w: &(u64, Progress)| w.1.items >= 59 && w.1.bytes >= 59 * 7;
+    w.engine.answer(id, &[(q[0].id, Answer::Again)]).unwrap();
+    let (_, all) = words(&w, id, false);
+    assert!(all.iter().all(far), "{all:?}");
+    drop(w);
+    // The next worker looks at each of them first.
+    let w = World::new(&room, two_drives(&room)).unwrap();
+    let (_, all) = words(&w, id, true);
+    assert!(far(all.last().unwrap()), "{all:?}")
+}
 /// B34, below the worker: a file or a name that an open job needs is left as
 /// it is, and what else was asked for is done.
 #[test]

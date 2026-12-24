@@ -18,7 +18,7 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
     sync::{
-        atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering::*},
+        atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering::*},
         Arc, Mutex,
     },
 };
@@ -57,8 +57,11 @@ impl Watch for Unwatched {}
 crate::wire::wire! {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Progress {
+    /// Those that are over, and those of a batch that are written and wait for
+    /// the others of it.
     pub items: u32,
     pub all_items: u32,
+    /// Of what is written. What only gets another name, or goes, has none.
     pub bytes: u64,
     pub all_bytes: u64,
     /// Reading back what was written, before a source goes.
@@ -153,6 +156,10 @@ pub struct Run<'a> {
     patience: AtomicI32,
     bytes: AtomicU64,
     items: AtomicU32,
+    /// Items of the running batch that are written, or gone, and not over yet.
+    ahead: AtomicU32,
+    /// Whose bytes are counted.
+    counted: Vec<AtomicBool>,
     /// The job was found in the journal and not begun just now.
     resumed: bool,
     /// What a file was at the moment it was renamed.
@@ -183,6 +190,14 @@ fn lasts(note: &Note, item: &Item, state: &State) -> bool {
         Note::OldInBin(Trouble::Taken) => true,
         Note::OldInBin(_) => state.bin.is_none() && item.back.is_none(),
         _ => false,
+    }
+}
+/// The bytes that have to be written for this one.
+fn to_write(item: &Item) -> u64 {
+    if matches!(item.act, Act::Copy | Act::Carry) {
+        item.size
+    } else {
+        0
     }
 }
 /// What a drive that is gone says.
@@ -269,11 +284,20 @@ impl<'a> Run<'a> {
                 _ => {}
             }
         }
+        // What was over before a question was asked is over now.
+        let over = |n: &usize| sofar.ends[*n].is_some();
+        let bytes = (0..count)
+            .filter(over)
+            .map(|n| to_write(&job.plan.items[n]));
         Some(Self {
             readers,
             movers,
             now: HashMap::new(),
-            all_bytes: job.plan.items.iter().map(|i| i.size).sum(),
+            all_bytes: job.plan.items.iter().map(to_write).sum(),
+            bytes: AtomicU64::new(bytes.sum()),
+            items: AtomicU32::new((0..count).filter(over).count() as u32),
+            ahead: AtomicU32::new(0),
+            counted: (0..count).map(|n| AtomicBool::new(over(&n))).collect(),
             sys,
             journal,
             watch,
@@ -281,8 +305,6 @@ impl<'a> Run<'a> {
             sofar,
             pins: HashMap::new(),
             patience: AtomicI32::new(PATIENCE_ALL),
-            bytes: AtomicU64::new(0),
-            items: AtomicU32::new(0),
             resumed,
             absent: HashSet::new(),
             unsaid: BTreeSet::new(),
@@ -526,9 +548,25 @@ impl<'a> Run<'a> {
             .expect("this kind of item has a target")
     }
     fn end(&mut self, n: usize, end: End) {
-        self.sofar.ends[n] = Some(end);
-        let items = self.items.fetch_add(1, Relaxed) + 1;
-        self.tell(items, false)
+        if self.sofar.ends[n].replace(end).is_none() {
+            *self.items.get_mut() += 1;
+            let ahead = self.ahead.get_mut();
+            *ahead = ahead.saturating_sub(1)
+        }
+        self.count(n);
+        self.tell(false)
+    }
+    /// All there was to write for this one is written, or never will be.
+    fn count(&self, n: usize) {
+        if !self.counted[n].swap(true, Relaxed) {
+            self.bytes.fetch_add(to_write(self.item(n)), Relaxed);
+        }
+    }
+    /// One more of a batch is done, as far as it goes without the others.
+    fn is_ahead(&self, n: usize) {
+        self.count(n);
+        self.ahead.fetch_add(1, Relaxed);
+        self.tell(false)
     }
     fn fail(&mut self, n: usize, why: impl Into<Trouble>) {
         let why = why.into();
@@ -559,9 +597,9 @@ impl<'a> Run<'a> {
             self.unsaid.insert(n);
         }
     }
-    fn tell(&self, items: u32, checking: bool) {
+    fn tell(&self, checking: bool) {
         self.watch.progress(Progress {
-            items,
+            items: self.items.load(Relaxed) + self.ahead.load(Relaxed),
             all_items: self.job.plan.items.len() as u32,
             bytes: self.bytes.load(Relaxed),
             all_bytes: self.all_bytes,
@@ -656,9 +694,32 @@ impl<'a> Run<'a> {
     }
     /// Through Windows' own engine. For all but a copy that is one at a time in
     /// all of Sable, and the user hears when this job waits for another one.
-    fn windows(&self, orders: &[Order], asking: bool, told: Told) -> Vec<Res<Arrived>> {
+    fn windows(&self, orders: &[Order], asking: bool, told: ToldOfAll) -> Vec<Res<Arrived>> {
         let waits = || self.watch.waits();
         self.sys.shell(orders, asking, told, &waits)
+    }
+    /// The same for the copies of these items, one order for each. Windows says
+    /// how far it is, and that is passed on.
+    fn all_by_windows(
+        &self,
+        items: &[usize],
+        orders: &[Order],
+        asking: bool,
+        goes_on: &(dyn Fn() -> bool + Sync),
+    ) -> Vec<Res<Arrived>> {
+        let (bytes, ahead) = (self.bytes.load(Relaxed), self.ahead.load(Relaxed));
+        let all: u64 = items.iter().map(|n| to_write(self.item(*n))).sum();
+        let told = |done: u64, said: u32| {
+            self.bytes.store(bytes + done.min(all), Relaxed);
+            self.ahead.store(ahead + said, Relaxed);
+            self.tell(false);
+            goes_on()
+        };
+        let said = self.windows(orders, asking, &told);
+        self.bytes.store(bytes, Relaxed);
+        items.iter().for_each(|n| self.count(*n));
+        self.ahead.store(ahead + items.len() as u32, Relaxed);
+        said
     }
     /// Again and again while somebody has it open, for two seconds.
     fn patiently<T>(&self, mut f: impl FnMut() -> Res<T>) -> Res<T> {
@@ -1837,10 +1898,11 @@ impl<'a> Run<'a> {
         let (carry, copy): (Vec<_>, Vec<_>) = ready
             .into_iter()
             .partition(|w| self.item(w.n).act == Act::Carry && w.held.is_some());
-        self.tell(self.items.load(Relaxed), !carry.is_empty());
+        self.tell(!carry.is_empty());
         let proofs = each(self.sys.threads(), carry, |w| {
             let held = w.held.as_ref().expect("a source to move is held");
             let r = self.proven(w.n, held, &targets[&w.n], &temporary(self.job.id, w.n));
+            self.tell(true);
             (w, r)
         });
         self.leaving()?;
@@ -2138,6 +2200,7 @@ impl<'a> Run<'a> {
             .into_iter()
             .partition(|t| self.item(t.0).writer == Writer::Windows && !self.item(t.0).link);
         let notes = Mutex::new(vec![]);
+        *self.ahead.get_mut() = 0;
         let mut out = each(self.sys.threads(), ours, |(n, source, target)| {
             // Nothing is made of this: the job stops here right after.
             if self.watch.leave() {
@@ -2148,7 +2211,7 @@ impl<'a> Run<'a> {
             let told = |done: u64| {
                 if one {
                     self.bytes.store(before + done, Relaxed);
-                    self.tell(self.items.load(Relaxed), false);
+                    self.tell(false);
                 }
                 self.goes_on(n)
             };
@@ -2158,7 +2221,7 @@ impl<'a> Run<'a> {
             if one {
                 self.bytes.store(before, Relaxed)
             }
-            self.bytes.fetch_add(self.item(n).size, Relaxed);
+            self.is_ahead(n);
             (n, r)
         });
         // Windows' engine: hold the sources, give one order for all, and then
@@ -2196,8 +2259,9 @@ impl<'a> Run<'a> {
                 .collect();
             let watch = self.watch;
             let forward = held.iter().any(|h| self.forward(h.0));
-            let told = |_: u64| (!watch.stop() || forward) && !watch.leave();
-            let said = self.windows(&orders, false, &told);
+            let goes_on = || (!watch.stop() || forward) && !watch.leave();
+            let items: Vec<_> = held.iter().map(|h| h.0).collect();
+            let said = self.all_by_windows(&items, &orders, false, &goes_on);
             drop(orders);
             for ((n, _, target, _, h, again), said) in held.into_iter().zip(said) {
                 let r = match said {
@@ -2207,7 +2271,6 @@ impl<'a> Run<'a> {
                     Ok(_) => Err(Trouble::Taken),
                     Err(f) => Err(f.into()),
                 };
-                self.bytes.fetch_add(self.item(n).size, Relaxed);
                 out.push((n, r));
             }
         }
@@ -2717,6 +2780,14 @@ impl<'a> Run<'a> {
     /// Send these to the bin. Where each lies now, or nothing when it went and
     /// nobody can find it. The stamp is what each was before.
     fn to_bin(&self, all: Vec<(&Folder, &Name, Stamp)>, asking: bool) -> Vec<Res<Option<Binned>>> {
+        self.all_to_bin(all, asking, &|_, _| true)
+    }
+    fn all_to_bin(
+        &self,
+        all: Vec<(&Folder, &Name, Stamp)>,
+        asking: bool,
+        told: ToldOfAll,
+    ) -> Vec<Res<Option<Binned>>> {
         let orders: Vec<_> = all
             .iter()
             .map(|(at, name, _)| Order::Recycle { at, name })
@@ -2732,7 +2803,7 @@ impl<'a> Run<'a> {
             },
             Err(f) => Err(f),
         };
-        let said = self.windows(&orders, asking, &|_| true);
+        let said = self.windows(&orders, asking, told);
         all.iter().zip(said).map(took).collect()
     }
     /// Old files of items that did not come to an end go back to their names.
@@ -3199,7 +3270,7 @@ impl<'a> Run<'a> {
             Err(f) => return Ok(Some(f.into())),
         }
         match self
-            .windows(&[Order::Rename { from, to }], asking, &|_| true)
+            .windows(&[Order::Rename { from, to }], asking, &|_, _| true)
             .pop()
             .expect("one answer")
         {
@@ -3209,7 +3280,7 @@ impl<'a> Run<'a> {
                     from: (to.0, &name),
                     to: from,
                 };
-                let back = self.windows(&[back], asking, &|_| true).pop();
+                let back = self.windows(&[back], asking, &|_, _| true).pop();
                 let back = matches!(back, Some(Ok(Arrived::Named(b))) if b == *from.1);
                 if !back && *to.1 == self.to(n).name {
                     // It stays under the name that Windows gave it.
@@ -3311,11 +3382,17 @@ impl<'a> Run<'a> {
             return Ok(not);
         }
         self.put(vec![Record::ToBin(go.iter().map(|g| g.0 as u32).collect())])?;
-        let said = self.to_bin(
+        let told = |_: u64, said: u32| {
+            self.ahead.store(said, Relaxed);
+            self.tell(false);
+            true
+        };
+        let said = self.all_to_bin(
             go.iter()
                 .map(|(_, at, from, was)| (at.as_ref(), &from.name, *was))
                 .collect(),
             asking,
+            &told,
         );
         let mut lie = vec![];
         for ((n, at, from, was), mut r) in go.into_iter().zip(said) {
@@ -3367,6 +3444,7 @@ impl<'a> Run<'a> {
             self.put(vec![Record::Removing(
                 go.iter().map(|g| g.0 as u32).collect(),
             )])?;
+            *self.ahead.get_mut() = 0;
             let ends = each(self.sys.threads(), go, |(n, at, from)| {
                 // What is left then, the next worker sees.
                 if self.watch.leave() {
@@ -3388,6 +3466,7 @@ impl<'a> Run<'a> {
                     self.sys.remove(f, None)?;
                     Ok(End::Done)
                 });
+                self.is_ahead(n);
                 (n, Some(r.unwrap_or_else(End::Failed)))
             });
             for (n, end) in ends {
@@ -3595,7 +3674,7 @@ impl<'a> Run<'a> {
                     to: (&at, &to.name),
                 }],
                 false,
-                &|_| true,
+                &|_, _| true,
             )
             .pop()
             .expect("one answer");
@@ -3702,7 +3781,9 @@ impl<'a> Run<'a> {
         let said = if orders.is_empty() {
             vec![]
         } else {
-            self.windows(&orders, true, &|_| !watch.stop())
+            let items: Vec<_> = go.iter().map(|g| g.0).collect();
+            self.ahead.store(0, Relaxed);
+            self.all_by_windows(&items, &orders, true, &|| !watch.stop())
         };
         drop(orders);
         let mut away = vec![];

@@ -6,7 +6,7 @@
 //! each item is what counts, not the one of the whole.
 use crate::{
     names::*,
-    sys::{Arrived, Binned, Call, Fault, Folder, Order, Res, Told, NO_ANSWER, NO_BIN},
+    sys::{Arrived, Binned, Call, Fault, Folder, Order, Res, ToldOfAll, NO_ANSWER, NO_BIN},
 };
 use platform_win::turn::Turn;
 use std::{
@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering::*},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*},
         mpsc::*,
         Arc, Mutex,
     },
@@ -70,6 +70,8 @@ struct Task {
 #[derive(Default)]
 struct Shared {
     done: AtomicU64,
+    /// How many items have an answer.
+    said: AtomicU32,
     stop: AtomicBool,
 }
 
@@ -110,7 +112,7 @@ impl Shell {
         &self,
         orders: &[Order],
         asking: bool,
-        told: Told,
+        told: ToldOfAll,
         waits: &dyn Fn(),
         seen: &dyn Fn(&Folder, &Path) -> Option<Binned>,
     ) -> Vec<Res<Arrived>> {
@@ -178,8 +180,10 @@ impl Shell {
             let kind = again[0].1.kind;
             let (now, later): (Vec<_>, Vec<_>) = again.into_iter().partition(|i| i.1.kind == kind);
             let _turn = (kind != Kind::Copy).then(|| Turn::take(waits));
+            let before = results.iter().flatten().count() as u32;
+            let told = |bytes, said| told(bytes, before + said);
             let (said, stopped) =
-                self.once(now.iter().map(|i| i.1.clone()).collect(), asking, told);
+                self.once(now.iter().map(|i| i.1.clone()).collect(), asking, &told);
             again = later;
             let stuck = stopped || said.iter().all(Option::is_none);
             for ((n, item), said) in now.into_iter().zip(said) {
@@ -203,7 +207,7 @@ impl Shell {
             .collect()
     }
     /// The answers, and whether the user stopped it.
-    fn once(&self, items: Vec<Item>, asking: bool, told: Told) -> (Vec<Option<Said>>, bool) {
+    fn once(&self, items: Vec<Item>, asking: bool, told: ToldOfAll) -> (Vec<Option<Said>>, bool) {
         let count = items.len();
         let thread = self.0.lock().unwrap().pop().unwrap_or_else(Self::thread);
         let shared = Arc::new(Shared::default());
@@ -224,7 +228,7 @@ impl Shell {
                     return (said, shared.stop.load(Relaxed));
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    if !told(shared.done.load(Relaxed)) {
+                    if !told(shared.done.load(Relaxed), shared.said.load(Relaxed)) {
                         shared.stop.store(true, Relaxed)
                     }
                 }
@@ -256,6 +260,7 @@ struct Log {
     /// Items still to be told of, by their path.
     wait: HashMap<Vec<u16>, Vec<usize>>,
     said: Vec<Option<Said>>,
+    shared: Arc<Shared>,
 }
 impl Log {
     /// Windows says a path of 260 letters and more with `\\?\` before it,
@@ -270,7 +275,8 @@ impl Log {
         // What lies inside of an item is told of too, and is not asked about.
         if let Some(n) = self.wait.get_mut(&Self::key(&path)).and_then(Vec::pop) {
             if let Some(said) = self.said.get_mut(n) {
-                *said = Some((hr, new))
+                *said = Some((hr, new));
+                self.shared.said.fetch_add(1, Relaxed);
             }
         }
     }
@@ -411,6 +417,7 @@ fn perform(items: &[Item], asking: bool, shared: &Arc<Shared>) -> Vec<Option<Sai
     let log = Rc::new(RefCell::new(Log {
         wait,
         said: vec![None; items.len()],
+        shared: shared.clone(),
     }));
     let run = || -> Result<()> {
         unsafe {
@@ -517,6 +524,7 @@ mod tests {
         let log = Rc::new(RefCell::new(Log {
             wait: HashMap::from([(Log::key(&at), vec![0])]),
             said: vec![None],
+            shared: Arc::default(),
         }));
         let sink: IFileOperationProgressSink = Sink(log.clone()).into();
         let item: IShellItem =

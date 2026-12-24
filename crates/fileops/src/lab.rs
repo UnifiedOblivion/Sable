@@ -773,7 +773,7 @@ impl Lab {
         unreachable!()
     }
     /// The orders by Windows' own engine, with what it did written down.
-    fn really(&self, orders: &[Order], told: Told, waits: &dyn Fn()) -> Vec<Res<Arrived>> {
+    fn really(&self, orders: &[Order], told: ToldOfAll, waits: &dyn Fn()) -> Vec<Res<Arrived>> {
         let place = |f: &Folder, n: &Name| f.place.join(n.os());
         let was: Vec<_> = orders
             .iter()
@@ -1136,7 +1136,7 @@ impl Sys for Lab {
         &self,
         orders: &[Order],
         _asking: bool,
-        told: Told,
+        told: ToldOfAll,
         waits: &dyn Fn(),
     ) -> Vec<Res<Arrived>> {
         let real = self.rules.bin == BinIs::Real;
@@ -1166,7 +1166,12 @@ impl Sys for Lab {
                     .map(|_| Err(Fault::new(Call::Shell, NO_BIN)))
                     .collect()
             } else {
-                orders.iter().map(|o| self.order(o)).collect()
+                let one = |(n, o)| {
+                    let said = self.order(o);
+                    told(0, n as u32 + 1);
+                    said
+                };
+                orders.iter().enumerate().map(one).collect()
             }
         };
         let half = || {

@@ -511,6 +511,8 @@ pub fn takes(sys: &dyn Sys, step: Step) -> bool {
 
 /// Called with the bytes done so far. False stops the copy.
 pub type Told<'a> = &'a (dyn Fn(u64) -> bool + Sync);
+/// The same for many at once: the bytes, and how many of them have an answer.
+pub type ToldOfAll<'a> = &'a (dyn Fn(u64, u32) -> bool + Sync);
 
 /// Windows, or a test standing in for it.
 pub trait Sys: Send + Sync {
@@ -566,7 +568,7 @@ pub trait Sys: Send + Sync {
         &self,
         orders: &[Order],
         asking: bool,
-        told: Told,
+        told: ToldOfAll,
         waits: &dyn Fn(),
     ) -> Vec<Res<Arrived>>;
     /// Whether Windows lets this user make symbolic links.
