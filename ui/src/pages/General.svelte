@@ -51,7 +51,8 @@
   <section>
     <!-- Both rows stay readable when they cannot be turned on, because they say why. -->
     <Row id="open_folders" label="Open folders in Sable" off={!snapshot.writable} hint={opening?.why_not
-      ?? 'Use Sable for folders, drives and Windows + E, also when another app opens them. Turn this off, or uninstall Sable, and they open as they did before.'}>
+      ?? 'Use Sable for folders, drives and Windows + E, also when another app opens them. While Sable is closed, and once you turn this off or remove Sable, they open as they did before.'
+        + (opening?.portable ? ' This copy is portable. If the power fails while it runs, start it once more before you delete it, or no folder will open.' : '')}>
       <Switch label="Open folders in Sable" disabled={!opening || opening.busy || (!!opening.why_not && !opening.on)} checked={wanted ?? !!opening?.on} onchange={ask}/>
     </Row>
     <Row label="What opens them now" off={!snapshot.writable} hint={opening ? openers(opening.who) : 'Asking Windows…'}>

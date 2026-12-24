@@ -413,6 +413,8 @@ export type FolderOpening = {
   trouble?: string | null
   /** Part of what Sable had set has gone. */
   repair: boolean
+  /** Nobody uninstalls this copy of Sable: its folder is deleted. */
+  portable: boolean
   /** What opens each kind of place now. No name is File Explorer. */
   who: { what: string; name?: string | null }[]
 }

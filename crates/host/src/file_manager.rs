@@ -147,7 +147,8 @@ impl App {
         let Some(work) = self.handover.work.take_if(|work| work.is_finished()) else {
             return;
         };
-        self.handover.trouble = trouble(work.join().unwrap_or(End::Failed));
+        let end = work.join().unwrap_or(End::Failed);
+        self.handover.trouble = trouble(end, &files::take::standing());
         self.sync_handover();
         self.folders_shown_again()
     }
@@ -161,6 +162,11 @@ impl App {
         let on = files::held_here();
         let repair = matches!(&standing, Standing::Held { lost, broken, .. }
             if on && (*broken || !lost.is_empty()));
+        // All of it, while this Sable was closed. Then its start does nothing,
+        // and nobody else says why the switch is off.
+        let taken = matches!(&standing, Standing::Resting { exe: own, taken: true, .. }
+            if own.as_os_str().eq_ignore_ascii_case(&exe));
+        let since = taken.then(|| trouble(End::Taken, &standing)).flatten();
         let who = [
             (Class::Folder, "Folders"),
             (Class::Drive, "Drives"),
@@ -173,14 +179,23 @@ impl App {
             "on":on,
             "busy":self.handover.work.is_some(),
             "why_not":files::take::may_hold(&exe, false).err(),
-            "trouble":self.handover.trouble,
+            "trouble":self.handover.trouble.or(since),
             "repair":repair,
+            // Nobody gives folders back where the power is cut and this copy
+            // is deleted before it has started again.
+            "portable":!installed::is_installed(),
             "who":who,
         })
     }
 }
-fn trouble(end: End) -> Option<&'static str> {
+/// What to say of it, where that is needed. `now` is how folders stand since.
+fn trouble(end: End, now: &Standing) -> Option<&'static str> {
     match end {
+        // Windows also refused the way back. Every folder still opens, for
+        // this Sable runs, but not all of them alike.
+        End::Failed | End::Unheard if matches!(now, Standing::Held { .. }) => {
+            Some("Windows stopped the change halfway. Some folders open in Sable and others don’t. Try again.")
+        }
         End::Done => None,
         End::Refused => Some("This copy of Sable can’t open your folders."),
         End::Failed => Some("Windows didn’t allow the change. Your folders open as before."),
@@ -191,6 +206,22 @@ fn trouble(end: End) -> Option<&'static str> {
     }
 }
 
+#[test]
+fn a_change_that_stopped_halfway_is_not_called_undone() {
+    let halfway = Standing::Held {
+        exe: "sable.exe".into(),
+        copy: String::new(),
+        has: vec![Class::Folder],
+        lost: vec![],
+        broken: true,
+    };
+    for end in [End::Failed, End::Unheard] {
+        let says = |now: &Standing| trouble(end, now).unwrap().contains("as before");
+        assert!(says(&Standing::Off));
+        assert!(!says(&halfway), "{end:?}");
+    }
+    assert_eq!(trouble(End::Done, &halfway), None);
+}
 /// With a watch that only counts, so that no window of this PC is touched.
 #[test]
 fn nothing_watches_file_explorer_until_it_is_asked_to() {
