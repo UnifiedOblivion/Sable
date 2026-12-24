@@ -1,0 +1,715 @@
+//! What a control's name says, in the languages of most Windows displays:
+//! which control is meant by a common word, and what working it asks of the
+//! person. Which names are risky is decided by whoever asks, with one list
+//! for all of Ask. Names from windows are material. They can raise what a
+//! control asks and never lower it.
+use super::{Care, Kind, Risk, Weight, Why, Work};
+
+/// A common control, by its English word, and what apps call it. The first
+/// two letters are the language Windows gives it.
+type Names = (
+    &'static str,
+    &'static [(&'static str, &'static [&'static str])],
+);
+const COMMON: &[Names] = &[
+    (
+        "search",
+        &[
+            ("en", &["Search", "Find"]),
+            ("de", &["Suchen", "Suche"]),
+            ("fr", &["Rechercher", "Recherche"]),
+            ("es", &["Buscar", "Búsqueda"]),
+            ("pt", &["Pesquisar", "Buscar", "Procurar", "Pesquisa"]),
+            ("it", &["Cerca", "Ricerca"]),
+            ("nl", &["Zoeken"]),
+            ("pl", &["Szukaj", "Wyszukaj"]),
+            ("ru", &["Поиск", "Найти"]),
+            ("uk", &["Пошук", "Знайти"]),
+            ("tr", &["Ara", "Arama"]),
+            ("ja", &["検索"]),
+            ("ko", &["검색"]),
+            ("zh", &["搜索", "搜尋"]),
+            ("sv", &["Sök"]),
+            ("da", &["Søg"]),
+            ("nb", &["Søk"]),
+            ("fi", &["Haku", "Hae"]),
+            ("cs", &["Hledat", "Vyhledat"]),
+            ("hu", &["Keresés"]),
+        ],
+    ),
+    (
+        "play",
+        &[
+            ("en", &["Play"]),
+            ("de", &["Wiedergeben", "Wiedergabe", "Abspielen"]),
+            ("fr", &["Lire", "Lecture"]),
+            ("es", &["Reproducir"]),
+            ("pt", &["Reproduzir", "Tocar"]),
+            ("it", &["Riproduci", "Play"]),
+            ("nl", &["Afspelen"]),
+            ("pl", &["Odtwórz", "Odtwarzaj"]),
+            ("ru", &["Воспроизвести", "Слушать"]),
+            ("uk", &["Відтворити", "Грати"]),
+            ("tr", &["Oynat", "Çal"]),
+            ("ja", &["再生"]),
+            ("ko", &["재생"]),
+            ("zh", &["播放"]),
+            ("sv", &["Spela", "Spela upp"]),
+            ("da", &["Afspil"]),
+            ("nb", &["Spill", "Spill av"]),
+            ("fi", &["Toista"]),
+            ("cs", &["Přehrát"]),
+            ("hu", &["Lejátszás"]),
+        ],
+    ),
+    (
+        "pause",
+        &[
+            ("en", &["Pause"]),
+            ("de", &["Pause", "Anhalten", "Pausieren"]),
+            ("fr", &["Pause", "Suspendre", "Mettre en pause"]),
+            ("es", &["Pausar", "Pausa"]),
+            ("pt", &["Pausar", "Pausa"]),
+            ("it", &["Pausa", "Metti in pausa"]),
+            ("nl", &["Pauzeren", "Onderbreken", "Pauze"]),
+            ("pl", &["Wstrzymaj", "Pauza"]),
+            ("ru", &["Пауза", "Приостановить"]),
+            ("uk", &["Пауза", "Призупинити"]),
+            ("tr", &["Duraklat"]),
+            ("ja", &["一時停止"]),
+            ("ko", &["일시 중지", "일시정지"]),
+            ("zh", &["暂停", "暫停"]),
+            ("sv", &["Pausa"]),
+            ("da", &["Pause", "Sæt på pause"]),
+            ("nb", &["Pause", "Sett på pause"]),
+            ("fi", &["Tauko", "Keskeytä"]),
+            ("cs", &["Pozastavit"]),
+            ("hu", &["Szünet", "Szüneteltetés"]),
+        ],
+    ),
+    (
+        "next",
+        &[
+            ("en", &["Next", "Skip forward", "Next track"]),
+            ("de", &["Weiter", "Nächster", "Nächster Titel"]),
+            ("fr", &["Suivant", "Titre suivant"]),
+            ("es", &["Siguiente"]),
+            ("pt", &["Avançar", "Próximo", "Próxima", "Seguinte"]),
+            ("it", &["Avanti", "Successivo", "Brano successivo"]),
+            ("nl", &["Volgende"]),
+            ("pl", &["Dalej", "Następny"]),
+            ("ru", &["Далее", "Следующий", "Следующий трек"]),
+            ("uk", &["Далі", "Наступний"]),
+            ("tr", &["İleri", "Sonraki"]),
+            ("ja", &["次へ", "次の曲"]),
+            ("ko", &["다음"]),
+            ("zh", &["下一步", "下一首", "下一個", "下一个"]),
+            ("sv", &["Nästa"]),
+            ("da", &["Næste"]),
+            ("nb", &["Neste"]),
+            ("fi", &["Seuraava"]),
+            ("cs", &["Další"]),
+            ("hu", &["Következő", "Tovább"]),
+        ],
+    ),
+    (
+        "previous",
+        &[
+            ("en", &["Previous", "Previous track"]),
+            ("de", &["Zurück", "Vorheriger", "Vorheriger Titel"]),
+            ("fr", &["Précédent", "Titre précédent"]),
+            ("es", &["Anterior"]),
+            ("pt", &["Anterior"]),
+            ("it", &["Precedente", "Indietro"]),
+            ("nl", &["Vorige"]),
+            ("pl", &["Poprzedni", "Wstecz"]),
+            ("ru", &["Предыдущий", "Назад"]),
+            ("uk", &["Попередній"]),
+            ("tr", &["Önceki"]),
+            ("ja", &["前へ", "前の曲"]),
+            ("ko", &["이전"]),
+            ("zh", &["上一步", "上一首", "上一個", "上一个"]),
+            ("sv", &["Föregående"]),
+            ("da", &["Forrige"]),
+            ("nb", &["Forrige"]),
+            ("fi", &["Edellinen"]),
+            ("cs", &["Předchozí"]),
+            ("hu", &["Előző"]),
+        ],
+    ),
+    (
+        "back",
+        &[
+            ("en", &["Back", "Go back"]),
+            ("de", &["Zurück"]),
+            ("fr", &["Retour", "Précédent"]),
+            ("es", &["Atrás", "Volver"]),
+            ("pt", &["Voltar", "Anterior"]),
+            ("it", &["Indietro"]),
+            ("nl", &["Terug", "Vorige"]),
+            ("pl", &["Wstecz", "Wróć"]),
+            ("ru", &["Назад"]),
+            ("uk", &["Назад"]),
+            ("tr", &["Geri"]),
+            ("ja", &["戻る"]),
+            ("ko", &["뒤로"]),
+            ("zh", &["返回", "上一頁", "上一页"]),
+            ("sv", &["Tillbaka", "Bakåt"]),
+            ("da", &["Tilbage"]),
+            ("nb", &["Tilbake"]),
+            ("fi", &["Takaisin", "Edellinen"]),
+            ("cs", &["Zpět"]),
+            ("hu", &["Vissza"]),
+        ],
+    ),
+    (
+        "close",
+        &[
+            ("en", &["Close"]),
+            ("de", &["Schließen"]),
+            ("fr", &["Fermer"]),
+            ("es", &["Cerrar"]),
+            ("pt", &["Fechar"]),
+            ("it", &["Chiudi"]),
+            ("nl", &["Sluiten"]),
+            ("pl", &["Zamknij"]),
+            ("ru", &["Закрыть"]),
+            ("uk", &["Закрити"]),
+            ("tr", &["Kapat"]),
+            ("ja", &["閉じる"]),
+            ("ko", &["닫기"]),
+            ("zh", &["关闭", "關閉"]),
+            ("sv", &["Stäng"]),
+            ("da", &["Luk"]),
+            ("nb", &["Lukk"]),
+            ("fi", &["Sulje"]),
+            ("cs", &["Zavřít"]),
+            ("hu", &["Bezárás"]),
+        ],
+    ),
+    (
+        "settings",
+        &[
+            ("en", &["Settings", "Preferences", "Options"]),
+            ("de", &["Einstellungen", "Optionen"]),
+            ("fr", &["Paramètres", "Réglages", "Préférences", "Options"]),
+            ("es", &["Configuración", "Ajustes", "Preferencias"]),
+            ("pt", &["Configurações", "Definições", "Preferências"]),
+            ("it", &["Impostazioni", "Preferenze"]),
+            ("nl", &["Instellingen", "Voorkeuren"]),
+            ("pl", &["Ustawienia"]),
+            ("ru", &["Настройки", "Параметры"]),
+            ("uk", &["Налаштування", "Параметри"]),
+            ("tr", &["Ayarlar"]),
+            ("ja", &["設定"]),
+            ("ko", &["설정"]),
+            ("zh", &["设置", "設定"]),
+            ("sv", &["Inställningar"]),
+            ("da", &["Indstillinger"]),
+            ("nb", &["Innstillinger"]),
+            ("fi", &["Asetukset"]),
+            ("cs", &["Nastavení"]),
+            ("hu", &["Beállítások"]),
+        ],
+    ),
+    (
+        "mute",
+        &[
+            ("en", &["Mute", "Unmute"]),
+            ("de", &["Stummschalten", "Stumm", "Stummschaltung aufheben"]),
+            (
+                "fr",
+                &["Muet", "Couper le son", "Rendre muet", "Activer le son"],
+            ),
+            ("es", &["Silenciar", "Activar sonido", "Silencio"]),
+            ("pt", &["Ativar mudo", "Desativar som", "Silenciar", "Mudo"]),
+            (
+                "it",
+                &["Disattiva audio", "Attiva audio", "Silenzia", "Muto"],
+            ),
+            ("nl", &["Dempen", "Dempen opheffen"]),
+            ("pl", &["Wycisz", "Wyłącz wyciszenie"]),
+            ("ru", &["Выключить звук", "Без звука", "Включить звук"]),
+            ("uk", &["Вимкнути звук", "Увімкнути звук"]),
+            ("tr", &["Sesi kapat", "Sessize al", "Sesi aç"]),
+            ("ja", &["ミュート", "ミュート解除"]),
+            ("ko", &["음소거", "음소거 해제"]),
+            ("zh", &["静音", "靜音", "取消静音", "取消靜音"]),
+            ("sv", &["Stäng av ljud", "Ljud av", "Slå på ljud"]),
+            ("da", &["Slå lyden fra", "Slå lyden til"]),
+            ("nb", &["Demp", "Slå av lyd", "Slå på lyd"]),
+            ("fi", &["Mykistä", "Poista mykistys"]),
+            ("cs", &["Ztlumit", "Zrušit ztlumení"]),
+            ("hu", &["Némítás", "Némítás feloldása"]),
+        ],
+    ),
+    (
+        "shuffle",
+        &[
+            ("en", &["Shuffle"]),
+            (
+                "de",
+                &["Zufällige Wiedergabe", "Zufallswiedergabe", "Zufällig"],
+            ),
+            ("fr", &["Lecture aléatoire", "Aléatoire"]),
+            ("es", &["Aleatorio", "Orden aleatorio"]),
+            ("pt", &["Aleatório", "Ordem aleatória"]),
+            ("it", &["Riproduzione casuale", "Casuale"]),
+            ("nl", &["Willekeurige volgorde", "Shuffle"]),
+            ("pl", &["Odtwarzanie losowe", "Losowo"]),
+            ("ru", &["Перемешать", "Случайный порядок"]),
+            ("uk", &["Перемішати"]),
+            ("tr", &["Karıştır", "Karışık çal"]),
+            ("ja", &["シャッフル"]),
+            ("ko", &["셔플", "임의 재생"]),
+            ("zh", &["随机播放", "隨機播放"]),
+            ("sv", &["Blanda"]),
+            ("da", &["Bland"]),
+            ("nb", &["Tilfeldig rekkefølge", "Bland"]),
+            ("fi", &["Satunnaistoisto", "Sekoita"]),
+            ("cs", &["Náhodné přehrávání", "Náhodně"]),
+            ("hu", &["Véletlenszerű lejátszás", "Keverés"]),
+        ],
+    ),
+    (
+        "repeat",
+        &[
+            ("en", &["Repeat"]),
+            ("de", &["Wiederholen"]),
+            ("fr", &["Répéter"]),
+            ("es", &["Repetir"]),
+            ("pt", &["Repetir"]),
+            ("it", &["Ripeti"]),
+            ("nl", &["Herhalen"]),
+            ("pl", &["Powtarzaj", "Powtórz"]),
+            ("ru", &["Повторять", "Повтор"]),
+            ("uk", &["Повторювати", "Повтор"]),
+            ("tr", &["Tekrarla", "Yinele"]),
+            ("ja", &["リピート", "繰り返し"]),
+            ("ko", &["반복"]),
+            ("zh", &["重复", "重複", "循环播放"]),
+            ("sv", &["Upprepa"]),
+            ("da", &["Gentag"]),
+            ("nb", &["Gjenta"]),
+            ("fi", &["Kertaa", "Toista uudelleen"]),
+            ("cs", &["Opakovat"]),
+            ("hu", &["Ismétlés"]),
+        ],
+    ),
+    (
+        "home",
+        &[
+            ("en", &["Home"]),
+            ("de", &["Startseite", "Start"]),
+            ("fr", &["Accueil"]),
+            ("es", &["Inicio"]),
+            ("pt", &["Início", "Página inicial"]),
+            ("it", &["Home", "Pagina iniziale"]),
+            ("nl", &["Start", "Startpagina"]),
+            ("pl", &["Strona główna"]),
+            ("ru", &["Главная"]),
+            ("uk", &["Головна"]),
+            ("tr", &["Giriş", "Ana sayfa"]),
+            ("ja", &["ホーム"]),
+            ("ko", &["홈"]),
+            ("zh", &["主页", "首頁", "首页"]),
+            ("sv", &["Hem", "Start"]),
+            ("da", &["Hjem", "Startside"]),
+            ("nb", &["Hjem", "Startside"]),
+            ("fi", &["Koti", "Etusivu"]),
+            ("cs", &["Domů"]),
+            ("hu", &["Kezdőlap"]),
+        ],
+    ),
+    (
+        "cancel",
+        &[
+            ("en", &["Cancel"]),
+            ("de", &["Abbrechen"]),
+            ("fr", &["Annuler"]),
+            ("es", &["Cancelar"]),
+            ("pt", &["Cancelar"]),
+            ("it", &["Annulla"]),
+            ("nl", &["Annuleren"]),
+            ("pl", &["Anuluj"]),
+            ("ru", &["Отмена"]),
+            ("uk", &["Скасувати"]),
+            ("tr", &["İptal"]),
+            ("ja", &["キャンセル"]),
+            ("ko", &["취소"]),
+            ("zh", &["取消"]),
+            ("sv", &["Avbryt"]),
+            ("da", &["Annuller"]),
+            ("nb", &["Avbryt"]),
+            ("fi", &["Peruuta"]),
+            ("cs", &["Zrušit", "Storno"]),
+            ("hu", &["Mégse"]),
+        ],
+    ),
+    (
+        "save",
+        &[
+            ("en", &["Save"]),
+            ("de", &["Speichern"]),
+            ("fr", &["Enregistrer"]),
+            ("es", &["Guardar"]),
+            ("pt", &["Salvar", "Guardar"]),
+            ("it", &["Salva"]),
+            ("nl", &["Opslaan"]),
+            ("pl", &["Zapisz"]),
+            ("ru", &["Сохранить"]),
+            ("uk", &["Зберегти"]),
+            ("tr", &["Kaydet"]),
+            ("ja", &["保存"]),
+            ("ko", &["저장"]),
+            ("zh", &["保存", "儲存"]),
+            ("sv", &["Spara"]),
+            ("da", &["Gem"]),
+            ("nb", &["Lagre"]),
+            ("fi", &["Tallenna"]),
+            ("cs", &["Uložit"]),
+            ("hu", &["Mentés"]),
+        ],
+    ),
+];
+
+/// Letters and digits in lower case, one space between words. The accents
+/// stay: they tell words apart.
+pub fn fold(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        // Apostrophes are part of a word, in "Don't save" as in "I’m".
+        if matches!(c, '\'' | '’') {
+            continue;
+        }
+        if c.is_alphanumeric() {
+            out.extend(c.to_lowercase().filter(|c| c.is_alphanumeric()));
+        } else if !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+    out.truncate(out.trim_end().len());
+    out
+}
+/// A script that puts no spaces between its words.
+fn runs_together(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(c as u32, 0x0E00..=0x0E7F | 0x3040..=0x30FF | 0x3400..=0x9FFF | 0xAC00..=0xD7AF)
+    })
+}
+/// Whether these words stand in the text as whole words, both folded.
+fn says(text: &str, words: &str) -> bool {
+    if runs_together(words) {
+        // One sign alone is part of too many words.
+        if words.chars().nth(1).is_none() {
+            return text == words;
+        }
+        return text.replace(' ', "").contains(&words.replace(' ', ""));
+    }
+    text.match_indices(words).any(|(at, _)| {
+        let end = at + words.len();
+        (at == 0 || text.as_bytes()[at - 1] == b' ')
+            && (end == text.len() || text.as_bytes()[end] == b' ')
+    })
+}
+
+/// The common control these words mean, in any of the languages.
+pub fn common(what: &str) -> Option<&'static str> {
+    let what = fold(what);
+    COMMON
+        .iter()
+        .find(|(word, names)| {
+            what == *word || names.iter().any(|(_, n)| n.iter().any(|n| fold(n) == what))
+        })
+        .map(|(word, _)| *word)
+}
+/// The names a control may have that is meant by these words: the words
+/// themselves, and what apps in these languages call it. Every language when
+/// none is given.
+pub fn names(what: &str, languages: Option<&[String]>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |name: &str| {
+        let name = name.trim();
+        if !name.is_empty() && !out.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            out.push(name.to_owned());
+        }
+    };
+    let bare = bare(what);
+    add(what);
+    add(bare);
+    if let Some((_, by)) = common(bare).and_then(|w| COMMON.iter().find(|(word, _)| *word == w)) {
+        for (language, names) in *by {
+            if languages.is_none_or(|l| l.iter().any(|l| l == language)) {
+                names.iter().for_each(|n| add(n));
+            }
+        }
+    }
+    out
+}
+/// "the play button" is a control called "play".
+fn bare(what: &str) -> &str {
+    let what = what.trim();
+    let mut rest = what;
+    for article in ["the ", "a ", "an ", "my "] {
+        if rest
+            .get(..article.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(article))
+        {
+            rest = &rest[article.len()..];
+            break;
+        }
+    }
+    for kind in [
+        " button", " field", " box", " bar", " switch", " toggle", " tab", " link", " slider",
+    ] {
+        let cut = rest.len().saturating_sub(kind.len());
+        if cut > 0
+            && rest
+                .get(cut..)
+                .is_some_and(|s| s.eq_ignore_ascii_case(kind))
+        {
+            rest = &rest[..cut];
+            break;
+        }
+    }
+    let rest = rest.trim();
+    if rest.is_empty() {
+        what
+    } else {
+        rest
+    }
+}
+/// How well a name answers to what was asked for, out of a hundred. Only
+/// for a list that was read whole.
+pub fn score(name: &str, wanted: &[String]) -> u32 {
+    let name = fold(name);
+    if name.is_empty() {
+        return 0;
+    }
+    let count = |s: &str| s.split(' ').count();
+    wanted
+        .iter()
+        .map(|w| fold(w))
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            if name == w {
+                100
+            } else if says(&name, &w) {
+                // The fewer words around it, the surer.
+                90 - 5 * (count(&name).saturating_sub(count(&w)) as u32).min(6)
+            } else if w.split(' ').all(|part| says(&name, part)) {
+                58
+            } else if w.chars().count() >= 5 && one_apart(&name, &w) {
+                75
+            } else {
+                0
+            }
+        })
+        .max()
+        .unwrap_or(0)
+}
+/// One letter more, less or other, as a word is misheard.
+fn one_apart(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let (short, long) = if a.len() <= b.len() {
+        (&a, &b)
+    } else {
+        (&b, &a)
+    };
+    if long.len() - short.len() > 1 {
+        return false;
+    }
+    let same = short
+        .iter()
+        .zip(long.iter())
+        .take_while(|(x, y)| x == y)
+        .count();
+    if short.len() == long.len() {
+        short[same..].iter().skip(1).eq(long[same..].iter().skip(1))
+    } else {
+        short[same..] == long[same + 1..]
+    }
+}
+
+/// A name a person could say: at least one letter or digit. Icon fonts put
+/// their pictures where no letters are.
+pub fn named(name: &str) -> bool {
+    name.chars().any(char::is_alphanumeric)
+}
+/// A field whose old words are only a search that is over.
+pub fn searches(name: &str) -> bool {
+    let name = fold(name);
+    COMMON[0]
+        .1
+        .iter()
+        .any(|(_, n)| n.iter().any(|n| says(&name, &fold(n))))
+}
+
+/// What is known of a control when it is about to be worked.
+#[derive(Clone, Copy)]
+pub struct About<'a> {
+    pub kind: Kind,
+    pub name: &'a str,
+    pub id: &'a str,
+    pub class: &'a str,
+    /// The field holds words already.
+    pub full: bool,
+}
+/// The words in an id: "cardNumber" and "card-number" are a card number.
+fn spelled(id: &str) -> String {
+    let mut out = String::with_capacity(id.len() + 4);
+    let mut small = false;
+    for c in id.chars() {
+        if small && c.is_uppercase() {
+            out.push(' ');
+        }
+        small = c.is_lowercase();
+        out.push(if c.is_alphanumeric() { c } else { ' ' });
+    }
+    out
+}
+/// What working a control asks of the person. The strictest that holds.
+pub fn care(about: About, work: &Work, weigh: &dyn Fn(&str) -> Weight) -> Care {
+    // These show something and change nothing. What can only be opened by
+    // pressing it is judged as pressed.
+    if matches!(work, Work::Reveal | Work::Open) {
+        return Care::Free;
+    }
+    let weight = weigh(about.name);
+    if weight == Weight::Yours || weigh(&spelled(about.id)) == Weight::Yours {
+        return Care::Never(Why::Yours);
+    }
+    match work {
+        Work::Write(_) => writes(about),
+        _ if !named(about.name) => Care::Ask(Risk::Unnamed),
+        _ if weight == Weight::Asks => Care::Ask(Risk::Acts),
+        _ => Care::Free,
+    }
+}
+/// Words in a field send nothing yet, whatever the field is called.
+fn writes(about: About) -> Care {
+    // The command line inside an editor: xterm.js, and the control of
+    // Windows Terminal in another program.
+    let class = about.class.to_ascii_lowercase();
+    if class.contains("xterm") || class.contains("termcontrol") {
+        return Care::Never(Why::Terminal);
+    }
+    match about.kind {
+        Kind::Slider | Kind::Picker => Care::Free,
+        _ if !named(about.name) => Care::Ask(Risk::Unnamed),
+        _ if about.full && !searches(about.name) => Care::Ask(Risk::Replaces),
+        _ => Care::Free,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hands::tests::weigh;
+
+    fn press(kind: Kind, name: &str) -> Care {
+        care(
+            About {
+                kind,
+                name,
+                id: "",
+                class: "",
+                full: false,
+            },
+            &Work::Press,
+            &weigh,
+        )
+    }
+    fn write(name: &str, id: &str, class: &str, full: bool) -> Care {
+        care(
+            About {
+                kind: Kind::Field,
+                name,
+                id,
+                class,
+                full,
+            },
+            &Work::Write("x".into()),
+            &weigh,
+        )
+    }
+
+    #[test]
+    fn what_is_risky_asks_and_what_is_the_persons_is_never_done() {
+        for kind in [Kind::Button, Kind::Item, Kind::Switch, Kind::Link] {
+            assert_eq!(press(kind, "Send message"), Care::Ask(Risk::Acts));
+            assert_eq!(press(kind, "Buy now"), Care::Never(Why::Yours));
+            assert_eq!(press(kind, "Play"), Care::Free);
+        }
+        for name in ["", "\u{E711}", "×", " ", "…"] {
+            assert_eq!(press(Kind::Button, name), Care::Ask(Risk::Unnamed));
+        }
+        for (name, id) in [
+            ("Card number", ""),
+            ("Number", "card-number"),
+            ("Number", "cardNumber"),
+            ("", "CardNumber"),
+        ] {
+            assert_eq!(write(name, id, "", false), Care::Never(Why::Yours), "{id}");
+        }
+        assert_eq!(
+            write("Terminal 1, pwsh", "", "xterm-helper-textarea", false),
+            Care::Never(Why::Terminal)
+        );
+        let about = About {
+            kind: Kind::Button,
+            name: "Delete",
+            id: "",
+            class: "",
+            full: false,
+        };
+        assert_eq!(care(about, &Work::Reveal, &weigh), Care::Free);
+        assert_eq!(care(about, &Work::Choose, &weigh), Care::Ask(Risk::Acts));
+    }
+    #[test]
+    fn words_that_are_there_are_asked_about() {
+        assert_eq!(write("Message", "", "", false), Care::Free);
+        assert_eq!(write("Message", "", "", true), Care::Ask(Risk::Replaces));
+        // To write into it sends nothing.
+        assert_eq!(write("Send a message", "", "", false), Care::Free);
+        // An old search is over.
+        assert_eq!(write("Search", "", "", true), Care::Free);
+        assert_eq!(write("In Bibliothek suchen", "", "", true), Care::Free);
+        assert_eq!(write("", "", "", false), Care::Ask(Risk::Unnamed));
+    }
+    #[test]
+    fn a_common_word_finds_its_names() {
+        assert_eq!(common("Suchen"), Some("search"));
+        assert_eq!(common("検索"), Some("search"));
+        assert_eq!(common("Discord"), None);
+        let de = ["de".to_string(), "en".to_string()];
+        let names = names("the search box", Some(&de));
+        for name in ["the search box", "search", "Suche", "Suchen", "Find"] {
+            assert!(names.iter().any(|n| n == name), "{name}: {names:?}");
+        }
+        assert!(!names.iter().any(|n| n == "Rechercher"));
+        assert!(super::names("play", None).iter().any(|n| n == "再生"));
+        assert_eq!(
+            super::names("Noise suppression", Some(&de)),
+            ["Noise suppression"]
+        );
+    }
+    #[test]
+    fn a_score_tells_the_near_from_the_far() {
+        let want = |s: &str| vec![s.to_string()];
+        assert_eq!(score("Play", &want("play")), 100);
+        assert!(score("Play next", &want("play")) < 90);
+        assert!(score("Noise suppresion", &want("noise suppression")) >= 70);
+        assert_eq!(score("Display", &want("play")), 0);
+        assert_eq!(score("Playlist", &want("play")), 0);
+        assert!(score("New playlist folder", &want("folder new")) >= 50);
+        assert_eq!(score("", &want("play")), 0);
+        assert!(score("曲を検索", &want("検索")) > 70);
+    }
+    #[test]
+    fn every_common_control_has_a_name_in_every_language() {
+        for (_, names) in COMMON {
+            assert_eq!(names.len(), 20);
+        }
+    }
+}

@@ -14,6 +14,7 @@ pub mod cleanup;
 pub mod connectors;
 pub mod context;
 pub mod desktop;
+pub mod hands;
 pub mod live_stream;
 pub mod local;
 pub mod memory;
