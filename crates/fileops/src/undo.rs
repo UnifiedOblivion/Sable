@@ -7,11 +7,15 @@ use crate::{
     guard::Will,
     job::*,
     names::Name,
-    plan::{fits_bin, Draft},
+    plan::{fits_bin, Draft, Sum},
     prove,
     sys::*,
 };
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::{hash_map::Entry, HashMap},
+    path::PathBuf,
+    sync::Arc,
+};
 
 /// Whether this item of a settled job changed anything.
 fn changed(job: &Job, n: usize) -> bool {
@@ -64,6 +68,23 @@ pub fn turned(
     draft.over(first.plan.folders.clone());
     draft.plan.of = Some(first.id);
     draft.plan.about = first.plan.about.clone();
+    let folders = &first.plan.folders;
+    let mut nears: HashMap<VolumeId, Option<Folder>> = HashMap::new();
+    // Whether this is still in the bin. Where nobody can say, `refusals` finds
+    // the reason.
+    let mut lies = |b: &Binned| {
+        let near = nears.entry(b.stamp.volume).or_insert_with(|| {
+            let mut on = folders.iter().filter(|f| f.volume == b.stamp.volume);
+            on.find_map(|f| sys.folder(&f.place, Will::Read).ok())
+        });
+        let found = near.as_ref().map(|near| in_bin(sys, near, b));
+        !matches!(found, Some(Ok(false)))
+    };
+    let is_there = |(at, stamp): &(At, Stamp)| {
+        let home = sys.folder(&folders[at.folder as usize].place, Will::Read);
+        let file = home.and_then(|home| sys.open(&home, &at.name, How::Look));
+        file.is_ok_and(|f| f.stamp().unchanged(stamp))
+    };
     let mut bad = vec![];
     let mut all: Vec<_> = last(jobs, first).into_iter().enumerate().collect();
     // What came last goes first.
@@ -167,6 +188,12 @@ pub fn turned(
             }
             // It was not removed, so there is nothing to make again.
             Act::Empty if stays => continue,
+            // The bin had no room for it, and it went for good with all that
+            // was in it.
+            Act::Empty if !matches!(first.plan.items[origin].act, Act::Folder | Act::Empty) => {
+                bad.push((path(), Trouble::NotInBin));
+                continue;
+            }
             Act::Empty => {
                 let made = job.plan.items.iter().chain(&first.plan.items);
                 let twin = made
@@ -180,7 +207,15 @@ pub fn turned(
                     ..Item::new(Act::Folder)
                 }
             }
-            Act::Unmake => match (&state.bin, &item.first) {
+            // When the bin was emptied since, it is copied once more, if there
+            // is still something to copy.
+            Act::Unmake => match (
+                state.bin.as_ref().filter(|b| {
+                    let first = item.first.as_ref();
+                    lies(b) || !first.is_some_and(is_there)
+                }),
+                &item.first,
+            ) {
                 (Some(b), _) => Item {
                     to: item.from.clone(),
                     back: Some(b.clone()),
@@ -241,21 +276,27 @@ pub fn turned(
     if draft.plan.items.is_empty() && bad.is_empty() {
         bad.push((PathBuf::new(), Trouble::Missing))
     }
-    let (not, alone) = refusals(sys, &draft);
+    let (not, no_bin) = refusals(sys, &draft);
     bad.extend(not);
     if !bad.is_empty() {
         return Err(bad);
     }
-    alone.into_iter().for_each(|n| draft.ask(n, Clash::NoBin));
+    no_bin.into_iter().for_each(|n| draft.ask(n, Clash::NoBin));
     Ok(draft)
 }
+/// Whether this lies in the bin as it did.
+fn in_bin(sys: &dyn Sys, near: &Folder, b: &Binned) -> Res<bool> {
+    let found = sys.by_id(near, b.stamp.id)?;
+    Ok(found.is_some_and(|f| f.bin && f.at.stamp.unchanged(&b.stamp)))
+}
 
-/// Everything that stands against it, and which copies can only go for good
-/// though their original is not there any more as it was copied. Nothing is
-/// changed here.
+/// Everything that stands against it, and the items of which something can
+/// only go for good, because the bin has no room for it: what was brought out
+/// of it, an old file that gives way again, or a copy whose original is not
+/// there any more as it was copied. Nothing is changed here.
 fn refusals(sys: &dyn Sys, draft: &Draft) -> (Vec<(PathBuf, Trouble)>, Vec<usize>) {
     let plan = &draft.plan;
-    let (mut bad, mut alone) = (vec![], vec![]);
+    let (mut bad, mut no_bin) = (vec![], vec![]);
     let mut rooms: HashMap<VolumeId, BinRoom> = HashMap::new();
     let mut pins: HashMap<(u32, Will), Res<Arc<Folder>>> = HashMap::new();
     let mut folder = |n: u32, will: Will| {
@@ -305,9 +346,17 @@ fn refusals(sys: &dyn Sys, draft: &Draft) -> (Vec<(PathBuf, Trouble)>, Vec<usize
                     .filter(|n| plan.folders[*n as usize].volume == back.stamp.volume)
                     .find_map(|n| folder(n, Will::Read).ok());
                 let near = near.ok_or(Trouble::Gone)?;
-                let found = sys.by_id(&near, back.stamp.id)?;
-                if !found.is_some_and(|f| f.bin && f.at.stamp.unchanged(&back.stamp)) {
+                if !in_bin(sys, &near, back)? {
                     return Err(Trouble::NotInBin);
+                }
+            }
+            let gives_way = item.old.filter(|o| o.goes == Goes::Bin);
+            if let (Some(old), Some(to)) = (gives_way, &item.to) {
+                let at = folder(to.folder, Will::Read)?;
+                let name = item.old_name.as_ref().unwrap_or(&to.name);
+                knows_room(sys, &mut rooms, &at)?;
+                if !bin_takes(sys, &mut rooms, &at, name, old.stamp.size) {
+                    no_bin.push(n)
                 }
             }
             if item.act == Act::Empty {
@@ -326,6 +375,16 @@ fn refusals(sys: &dyn Sys, draft: &Draft) -> (Vec<(PathBuf, Trouble)>, Vec<usize
                 if !prove::is(sys, &at, &from.name, was)? {
                     return Err(Trouble::Changed);
                 }
+                // With all that was put into a folder since.
+                if item.act == Act::Recycle {
+                    let look = sys.open(&at, &from.name, How::Look)?.look;
+                    let mut sum = Sum::default();
+                    sum.add(sys, &at, &from.name, look)?;
+                    knows_room(sys, &mut rooms, &at)?;
+                    if !bin_takes(sys, &mut rooms, &at, &from.name, sum.size) {
+                        no_bin.push(n)
+                    }
+                }
             }
             if item.act == Act::Unmake {
                 let (first, stamp) = item.first.as_ref().ok_or(Trouble::Lost)?;
@@ -338,7 +397,7 @@ fn refusals(sys: &dyn Sys, draft: &Draft) -> (Vec<(PathBuf, Trouble)>, Vec<usize
                     let there = folder(first.folder, Will::Read)
                         .and_then(|f| sys.open(&f, &first.name, How::Look));
                     if !there.is_ok_and(|f| f.stamp().unchanged(stamp)) {
-                        alone.push(n)
+                        no_bin.push(n)
                     }
                 }
             }
@@ -381,7 +440,15 @@ fn refusals(sys: &dyn Sys, draft: &Draft) -> (Vec<(PathBuf, Trouble)>, Vec<usize
             bad.push((plan.folders[at as usize].shown.clone(), Trouble::Full))
         }
     }
-    (bad, alone)
+    (bad, no_bin)
+}
+/// Where Windows does not say how much room there is, that is no reason to offer
+/// "for good" instead.
+fn knows_room(sys: &dyn Sys, rooms: &mut HashMap<VolumeId, BinRoom>, at: &Folder) -> Res<()> {
+    if let Entry::Vacant(room) = rooms.entry(at.volume.id) {
+        room.insert(sys.bin(at)?);
+    }
+    Ok(())
 }
 /// Whether the bin takes this one, beside those that were counted before it.
 pub fn bin_takes(

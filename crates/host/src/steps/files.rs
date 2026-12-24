@@ -296,6 +296,7 @@ impl Work {
             | Said::Holders(..)
             | Said::OnDrive(..)
             | Said::Lost(_)
+            | Said::Strange(_)
             | Said::Drives { .. } => {}
             // Each of the jobs says it by itself.
             Said::Leaving => {}

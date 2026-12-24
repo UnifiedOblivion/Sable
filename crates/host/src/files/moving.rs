@@ -223,15 +223,33 @@ impl Did {
                     .filter(|(_, e)| e.end == End::Done && is_named(e))
                     .map(|(path, _)| path.as_path())
                     .collect();
+                // Where the old folder is a link by now, it is known by its
+                // name alone.
+                let elsewhere = |n: &Note| match n {
+                    Note::Elsewhere(at) => Some(at.clone()),
+                    _ => None,
+                };
+                let notes = report.rest.iter().flat_map(|r| &r.1.notes);
+                let mut elsewhere: Vec<PathBuf> = notes.filter_map(elsewhere).collect();
                 for b in binned {
                     let Some(old) = own(&b.from) else { continue };
                     let done = |at: &Path| name(at, old.clone()).is_some();
                     if !done(&b.place) || !done(&b.from) {
                         continue;
                     }
+                    let is_it = |at: &PathBuf| {
+                        let plain = at.with_file_name(&old);
+                        *at == plain || is_numbered(&plain, at)
+                    };
                     let new = named.iter().position(|new| is_numbered(&b.from, new));
-                    let came = new.map_or(b.from.as_path(), |i| named.remove(i));
-                    add(&in_bin(Some(&old)), Some(came.into()))
+                    let came = if let Some(i) = new {
+                        named.remove(i).into()
+                    } else if let Some(i) = elsewhere.iter().position(is_it) {
+                        elsewhere.remove(i)
+                    } else {
+                        b.from.clone()
+                    };
+                    add(&in_bin(Some(&old)), Some(came))
                 }
             }
             Ask::EmptyBin(_) => add(&in_bin(Some("*".as_ref())), None),
@@ -508,6 +526,7 @@ impl Manager {
             // Nobody has asked for these here.
             Said::OnDrive(..) => {}
             Said::Lost(files) => self.are_lost(files),
+            Said::Strange(count) => self.are_strange(count),
             Said::Drives { known } => self.drives_known(known),
             // Their lines are made anew after this.
             Said::Leaving => {}

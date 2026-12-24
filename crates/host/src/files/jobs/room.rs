@@ -7,6 +7,7 @@
 use fileops::{guard::*, names::*, sys::*, work, Real};
 use platform_win::listing;
 use std::{
+    any::Any,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
@@ -168,6 +169,17 @@ struct Pretend {
     rules: Arc<Rules>,
 }
 impl Pretend {
+    /// Wait while somebody else has the turn, for as long as the test wants
+    /// it. False where `may` has ended that.
+    fn has_turn(&self, may: May) -> bool {
+        while self.rules.turn.load(SeqCst) {
+            if !may(true) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20))
+        }
+        may(false)
+    }
     /// What Windows says about a drive that was pulled out, also to somebody
     /// who had a folder of it open.
     fn there(&self, at: &Folder, call: Call) -> Res<()> {
@@ -288,6 +300,9 @@ impl Sys for Pretend {
         }
         Ok(found)
     }
+    fn turn(&self, may: May) -> Option<Box<dyn Any>> {
+        self.has_turn(may).then(|| Box::new(()) as Box<dyn Any>)
+    }
     fn shell(
         &self,
         orders: &[Order],
@@ -295,11 +310,7 @@ impl Sys for Pretend {
         told: ToldOfAll,
         may: May,
     ) -> Vec<Res<Arrived>> {
-        // Somebody else has the turn, for as long as the test wants it.
-        while self.rules.turn.load(SeqCst) && may(true) {
-            std::thread::sleep(Duration::from_millis(20))
-        }
-        if self.rules.turn.load(SeqCst) || !may(false) {
+        if !self.has_turn(may) {
             let no = |_: &Order| Err(Fault::new(Call::Shell, 1223));
             return orders.iter().map(no).collect();
         }

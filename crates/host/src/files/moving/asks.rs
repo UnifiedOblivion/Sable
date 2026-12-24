@@ -277,14 +277,16 @@ impl Manager {
             let there = found.there.get(&q.id);
             // One that comes from elsewhere is known by the name it comes with.
             let to = q.to.as_deref().unwrap_or(&q.from);
-            let own = match to.parent() == q.from.parent() {
+            let goes = matches!(q.clash, Clash::NoBin);
+            let own = match goes || to.parent() == q.from.parent() {
                 true => to,
                 false => &q.from,
             };
             let bin = matches!(q.clash, Clash::EmptyBin(..));
-            let name = match bin {
-                true => said_as::BIN.into(),
-                false => said_as::name(own),
+            let name = match q.clash {
+                Clash::EmptyBin(..) => said_as::BIN.into(),
+                Clash::Asks(count) if count > 1 => ::files::words::items(count as usize),
+                _ => said_as::name(own),
             };
             // A short name, or other letters: the person has to know which
             // file that is.

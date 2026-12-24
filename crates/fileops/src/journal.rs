@@ -17,9 +17,12 @@ use std::{
 
 const HEAD: &[u8; 16] = b"Sable Files log\n";
 const MARK: u32 = 0x5ab1_e0f5;
-const VERSION: u16 = 1;
+/// Goes up with every change to the form of a plan or a record.
+const VERSION: u16 = 2;
 /// Mark, length, checksum, version, job.
 const FRAME: usize = 4 + 4 + 4 + 2 + 16;
+/// The number of what is not about a job.
+const NO_JOB: JobId = 0;
 /// Settled jobs that Undo still knows.
 pub const KEPT: usize = 50;
 /// Kept free beyond what the open jobs may need. With a drive that is full,
@@ -103,9 +106,11 @@ struct Raw<'a> {
     whole: &'a [u8],
 }
 impl Raw<'_> {
-    /// Nothing when this version does not know all of it.
+    /// Nothing when this version does not know all of it. The form of what is
+    /// not about a job never changes: after an update the drives that are never
+    /// changed are still known, and nobody is asked for them.
     fn records(&self) -> Option<Vec<Record>> {
-        (self.version == VERSION)
+        (self.version == VERSION || self.job == NO_JOB)
             .then(|| wire::whole(self.body))
             .flatten()
     }
@@ -135,6 +140,8 @@ struct Read {
     jobs: Vec<Job>,
     /// Jobs with a record this version does not know. Left alone.
     foreign: Vec<JobId>,
+    /// Those of them that the user has heard of.
+    told: Vec<JobId>,
     lost: Vec<PathBuf>,
     never: Option<(u64, Vec<VolumeId>)>,
     /// Which bytes belong to which job, in order.
@@ -197,9 +204,10 @@ fn read(all: &[u8]) -> Read {
 impl Read {
     fn take(&mut self, r: &Raw) {
         let records = r.records();
-        // These two are not about a job, and are written anew each time.
+        // These are not about a job, and are written anew each time.
         match records.as_deref() {
             Some([Record::Lost(files)]) => return self.lost = files.clone(),
+            Some([Record::Told(jobs)]) => return self.told = jobs.clone(),
             Some([Record::Never(number, drives)]) => {
                 return self.never = Some((*number, drives.clone()))
             }
@@ -254,6 +262,14 @@ impl Read {
     }
 }
 
+/// How many jobs may be open that this version cannot read, and nobody has said
+/// so yet. Of most of them nothing is known but their number.
+fn strange(foreign: &[JobId], told: &[JobId], jobs: &[Job]) -> usize {
+    let closed = |id: &JobId| jobs.iter().any(|j| j.id == *id && j.closed());
+    let new = foreign.iter().filter(|id| **id != NO_JOB);
+    new.filter(|id| !told.contains(id) && !closed(id)).count()
+}
+
 /// Whether a journal has a job that somebody has to look after. For
 /// `sable.exe`, which starts a worker then and never repairs anything itself.
 /// Reads one file.
@@ -261,15 +277,16 @@ pub fn has_open_jobs(home: &Path) -> bool {
     std::fs::read(home.join("journal")).is_ok_and(|all| read(&all).open())
 }
 /// Whether there is something the user has not heard yet: a job that is not
-/// over, a report nobody has shown, or files that were lost. For a window that
-/// comes, which then asks a worker for it with `Client::resume`. Reads one
-/// file.
+/// over, a report nobody has shown, files that were lost, or a job of another
+/// version. For a window that comes, which then asks a worker for it with
+/// `Client::resume`. Reads one file.
 pub fn has_news(home: &Path) -> bool {
     let Ok(all) = std::fs::read(home.join("journal")) else {
         return false;
     };
     let read = read(&all);
-    read.open() || !read.lost.is_empty() || read.jobs.iter().any(Job::untold)
+    let strange = strange(&read.foreign, &read.told, &read.jobs) > 0;
+    read.open() || strange || !read.lost.is_empty() || read.jobs.iter().any(Job::untold)
 }
 
 /// The file that says that the user has ended the job with this number.
@@ -316,6 +333,13 @@ pub fn said(mut bytes: &[u8]) -> Vec<(JobId, Record)> {
     }
     out
 }
+/// A journal with a job of the version before this one.
+#[cfg(test)]
+pub fn of_another_version(job: JobId) -> Vec<u8> {
+    let list = wire::bytes(&vec![Record::Never(0, vec![])]);
+    let old = |job, body: &[u8]| framed(job, VERSION - 1, body);
+    [&HEAD[..], &old(NO_JOB, &list), &old(job, b"?")].concat()
+}
 /// Every job of the journal that lies in this folder.
 #[cfg(test)]
 pub fn jobs_in(home: &Path) -> Vec<Job> {
@@ -332,6 +356,7 @@ pub struct Journal {
     torn: bool,
     pub jobs: Vec<Job>,
     foreign: Vec<JobId>,
+    told: Vec<JobId>,
     bytes: Vec<(JobId, Vec<u8>)>,
     /// What a damaged journal still named, or the journal itself when it was
     /// gone. Kept until the user has seen it.
@@ -356,6 +381,7 @@ impl Journal {
             torn: false,
             jobs: vec![],
             foreign: vec![],
+            told: vec![],
             bytes: vec![],
             lost: vec![],
             never: None,
@@ -401,6 +427,11 @@ impl Journal {
                 journal.sys.random() as u32
             ))
             .unwrap();
+            if strange(&read.foreign, &read.told, &read.jobs) > 0 {
+                // Of these only the damaged one knows.
+                let copy = journal.home.dos.join(name.os());
+                journal.lost.push(plain(&copy))
+            }
             let copy = journal.sys.open(&journal.home, &name, How::New)?;
             journal.sys.write(&copy, 0, all)?;
             journal.sys.flush(&copy, Flush::Disk)?;
@@ -413,7 +444,8 @@ impl Journal {
             journal.torn = read.damage == Damage::End;
             journal.end = read.end as u64;
             journal.reserved = all.len() as u64;
-            (journal.jobs, journal.foreign, journal.bytes) = (read.jobs, read.foreign, read.bytes);
+            (journal.jobs, journal.bytes) = (read.jobs, read.bytes);
+            (journal.foreign, journal.told) = (read.foreign, read.told);
             journal.file = found.map(|f| f.0);
             if mine != list {
                 journal.rewrite()?
@@ -533,9 +565,12 @@ impl Journal {
     pub fn put(&mut self, id: JobId, records: &[Record]) -> Res<()> {
         self.whole_again()?;
         self.write(id, together(id, records))?;
+        let again = takes(&*self.sys, Step::UnseenAgain);
         if let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) {
             for r in records {
+                let seen = job.seen;
                 let fits = job.take(r.clone());
+                job.seen |= seen && !again;
                 debug_assert!(fits, "{r:?}");
             }
         }
@@ -579,10 +614,15 @@ impl Journal {
         }
         Ok(())
     }
-    /// What the user was told about is forgotten.
+    /// What the user was told about is forgotten, and jobs of another version
+    /// are not told of again.
     pub fn seen_lost(&mut self) -> Res<()> {
         self.lost.clear();
+        self.told = self.foreign.clone();
         self.rewrite()
+    }
+    pub fn strange(&self) -> usize {
+        strange(&self.foreign, &self.told, &self.jobs)
     }
     /// The whole list, in place of the last one. When it cannot be written,
     /// the last one holds as well, whichever of them the disk has.
@@ -598,7 +638,7 @@ impl Journal {
     fn list(&self) -> Vec<u8> {
         let record = |drives: &Vec<_>| Record::Never(self.number, drives.clone());
         let list = self.never.as_ref().map(record);
-        list.map_or(vec![], |r| together(0, &[r]))
+        list.map_or(vec![], |r| together(NO_JOB, &[r]))
     }
     fn write_second(&self) -> Res<()> {
         let all = [&HEAD[..], &self.list()].concat();
@@ -610,7 +650,9 @@ impl Journal {
     /// Between jobs only.
     pub fn tidy(&mut self) -> Res<()> {
         let foreign = self.foreign.clone();
-        let done = |j: &&Job| j.closed() && !j.untold() && !foreign.contains(&j.id);
+        let keeps = takes(&*self.sys, Step::KeepsUnseen);
+        let untold = |j: &Job| keeps && j.untold();
+        let done = |j: &&Job| j.closed() && !untold(j) && !foreign.contains(&j.id);
         let settled = self.jobs.iter().filter(done).count();
         let too_many = settled.saturating_sub(KEPT);
         // Room that was kept for jobs that are over.
@@ -636,7 +678,10 @@ impl Journal {
     fn rewrite(&mut self) -> Res<()> {
         let mut all = [&HEAD[..], &self.list()].concat();
         if !self.lost.is_empty() {
-            all.extend(together(0, &[Record::Lost(self.lost.clone())]))
+            all.extend(together(NO_JOB, &[Record::Lost(self.lost.clone())]))
+        }
+        if !self.told.is_empty() {
+            all.extend(together(NO_JOB, &[Record::Told(self.told.clone())]))
         }
         self.bytes.iter().for_each(|b| all.extend(&b.1));
         let end = all.len() as u64;
@@ -1029,6 +1074,42 @@ mod tests {
             j.lost
         );
         assert!(has_news(room.path()) || has_open_jobs(room.path()))
+    }
+    /// Jobs of the version before this one: told once, each of them, and what
+    /// they wrote stays for whoever can read it. The list of drives that are
+    /// never changed is known all the same.
+    #[test]
+    fn jobs_of_another_version_are_told_once() {
+        let room = Room::new("journal-strange");
+        let never = vec![drive(3, Fs::Ntfs).id];
+        let list = wire::bytes(&vec![Record::Never(9, never.clone())]);
+        let old = |job, body: &[u8]| framed(job, VERSION - 1, body);
+        let all = [&HEAD[..], &old(NO_JOB, &list), &old(5, b"?"), &old(5, b"!")].concat();
+        std::fs::write(room.at("journal"), all).unwrap();
+        // The second file was written by that version, too.
+        let second = [&HEAD[..], &old(NO_JOB, &list)].concat();
+        std::fs::write(room.at("never"), second).unwrap();
+        assert!(has_news(room.path()) && !has_open_jobs(room.path()));
+        let mut j = open(&room, Rules::default()).1.unwrap();
+        assert_eq!((j.strange(), &j.never), (1, &Some(never)));
+        // One that is over has nothing to say, whatever came after that.
+        work(&mut j, 7).unwrap();
+        j.write(7, framed(7, VERSION + 1, b"?")).unwrap();
+        drop(j);
+        let mut j = open(&room, Rules::default()).1.unwrap();
+        assert_eq!((j.strange(), &j.foreign[..]), (1, &[5, 7][..]));
+        j.seen_lost().unwrap();
+        assert!(j.strange() == 0 && !has_news(room.path()));
+        drop(j);
+        let mut j = open(&room, Rules::default()).1.unwrap();
+        assert!(j.strange() == 0 && j.foreign.contains(&5));
+        // And another one is news again.
+        j.write(6, old(6, b"?")).unwrap();
+        drop(j);
+        assert!(has_news(room.path()));
+        let kept = std::fs::read(room.at("journal")).unwrap();
+        let five = old(5, b"!");
+        assert!(kept.windows(five.len()).any(|w| w == five))
     }
     /// Any single byte that turns, anywhere: nothing panics, and no record is
     /// ever read as something it was not.

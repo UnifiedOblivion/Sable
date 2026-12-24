@@ -138,8 +138,7 @@ pub struct Item {
     pub open: bool,
     /// For `Undo` and `Redo`: the item of the first job that this turns round.
     pub origin: Option<u32>,
-    /// What the user knows `from` as, when that is a name in the bin: where it
-    /// was.
+    /// What the user knows it as when it lies in the bin: where it was.
     pub known: Option<PathBuf>,
     /// The name that `to` was to have when it was asked for. Only of what the
     /// request names, and not of what lies in a folder.
@@ -171,11 +170,12 @@ impl Item {
             size: 0,
         }
     }
-    /// What it is about, for the user.
+    /// What it is about, for the user. What comes out of the bin is told by the
+    /// place it comes to.
     pub fn path(&self, folders: &[Place]) -> PathBuf {
         let at = self.from.as_ref().or(self.to.as_ref());
         let shown = |a: &At| folders[a.folder as usize].shown.join(a.name.os());
-        let known = self.known.clone();
+        let known = self.known.clone().filter(|_| self.from.is_some());
         known.or_else(|| at.map(shown)).unwrap_or_default()
     }
     /// What would go with the source of a move for good, and nobody has said
@@ -229,7 +229,8 @@ pub enum Clash {
     Taken = 1 (size: u64, written: u64, folder: bool, undo: bool),
     /// Two sources of one job would get the same name.
     Twin = 2,
-    /// It cannot go to the bin: only for good.
+    /// It cannot go to the bin: only for good. For `Redo` of a Replace, and
+    /// only there, it is the file at `to`, which gives way again.
     NoBin = 3,
     /// The target cannot keep these streams, and the source would go.
     Streams = 4 (names: Vec<String>),
@@ -243,6 +244,9 @@ pub enum Clash {
     /// So many things in the bin, of this size together, go for good. One
     /// question for all of them, and a yes to just these.
     EmptyBin = 8 (count: u32, size: u64),
+    /// Windows will ask for an administrator, and whoever began the job may not
+    /// be there any more: it was cut. One question for so many items of it.
+    Asks = 9 (count: u32),
 }
 }
 wire! {
@@ -265,10 +269,12 @@ impl Clash {
             Self::Taken(..) if gone => &[Answer::Both],
             Self::Taken(_, _, true, _) | Self::Twin => &[Answer::Both, Answer::Skip],
             Self::Taken(..) => &[Answer::Both, Answer::Replace, Answer::Skip],
+            Self::Asks(_) if gone => &[Answer::Yes],
             Self::NoBin
             | Self::Streams(_)
             | Self::Forever
             | Self::Encryption
+            | Self::Asks(_)
             | Self::EmptyBin(..) => &[Answer::Yes, Answer::Skip],
             Self::Stuck(_) if gone => &[Answer::Again, Answer::Both],
             Self::Stuck(_) => &[Answer::Again, Answer::Both, Answer::Skip],
@@ -425,13 +431,17 @@ pub enum Note {
     Left = 13 (name: Name),
     /// It has moved, and the drive would not take the day it was made.
     Day = 14,
+    /// It came out of the bin, and not to the folder it was in: that is a link
+    /// by now, or came back under another name itself. Here it is.
+    Elsewhere = 15 (at: PathBuf),
 }
 }
 wire! {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
     Done = 1,
-    /// Source and target are the same file.
+    /// Source and target are the same file. Or it was a folder for something
+    /// that did not come out of the bin, and is gone again.
     Nothing = 2,
     Skipped = 3,
     Cancelled = 4,
@@ -450,10 +460,10 @@ impl Ended {
     pub fn plain(&self) -> bool {
         self.end == End::Done && self.notes.is_empty()
     }
-    /// The same, and that it has another name now is worth a word and no
-    /// trouble.
+    /// The same, and that it has another name or place now is worth a word and
+    /// no trouble.
     pub fn well(&self) -> bool {
-        let named = |n: &Note| matches!(n, Note::Named(_));
+        let named = |n: &Note| matches!(n, Note::Named(_) | Note::Elsewhere(_));
         self.end == End::Done && self.notes.iter().all(named)
     }
 }
@@ -506,6 +516,8 @@ pub enum Record {
     NotGone = 24 (items: Vec<u32>),
     /// A window has shown its report to the user.
     Seen = 25,
+    /// Jobs of another version that the user has heard of. Not about a job.
+    Told = 26 (jobs: Vec<JobId>),
 }
 }
 
@@ -578,7 +590,9 @@ impl Job {
         }
         let alone = |items: Vec<u32>| items.into_iter().map(|n| (n, ()));
         match record {
-            Record::Plan(_) | Record::Lost(_) | Record::Never(..) => return false,
+            Record::Plan(_) | Record::Lost(_) | Record::Never(..) | Record::Told(_) => {
+                return false
+            }
             Record::Safe(i) => each!(i, |s, stamp| s.safe = Some(stamp)),
             Record::Proven(i) => each!(alone(i), |s, ()| s.proven = true),
             Record::ToBin(i) => each!(alone(i), |s, ()| s.to_bin = true),

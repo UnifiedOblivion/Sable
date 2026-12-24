@@ -1,20 +1,24 @@
 //! What the worker has to say that is about no job of today: files that a
-//! damaged record still named, and a list of drives that nobody can read any
-//! more. Each has a line at the foot until somebody has dealt with it.
+//! damaged record still named, jobs of another version of Sable, and a list of
+//! drives that nobody can read any more. Each has a line at the foot until
+//! somebody has dealt with it.
 use super::*;
 use ::files::{
     ledger::{Act, Acts, Row, Sayings},
     Doing,
 };
 
-/// The numbers of the two lines. A job has one that Windows made up, which is
-/// never this small.
+/// The numbers of the lines. A job has one that Windows made up, which is never
+/// this small.
 const LOST: u128 = 1;
 const DRIVES: u128 = 2;
+const STRANGE: u128 = 3;
 
 #[derive(Default)]
 pub struct Told {
     lost: Vec<PathBuf>,
+    /// So many jobs only another version can read.
+    strange: usize,
     /// The list of drives has to be said again.
     unknown: bool,
     /// The drives that were asked about, in the order of the sheet.
@@ -33,6 +37,9 @@ impl Told {
                 (Step::Close, said_as::CLOSE.into()),
             ];
             (LOST, said_as::lost(self.lost.len()), steps)
+        } else if self.strange > 0 {
+            let steps = vec![(Step::Close, said_as::CLOSE.into())];
+            (STRANGE, said_as::strange(self.strange), steps)
         } else {
             return None;
         };
@@ -52,29 +59,40 @@ impl Manager {
             moving.told.lost = files
         }
     }
+    pub(super) fn are_strange(&mut self, count: u32) {
+        if let Some(moving) = &mut self.moving {
+            moving.told.strange = count as usize
+        }
+    }
     pub(super) fn drives_known(&mut self, known: bool) {
         if let Some(moving) = &mut self.moving {
             moving.told.unknown = !known
         }
     }
-    /// Something was pressed in one of the two lines, or below its sheet.
-    /// False where the number is that of a job.
+    /// Something was pressed in one of these lines, or below its sheet. False
+    /// where the number is that of a job.
     pub(super) fn step_of_told(&mut self, hwnd: HWND, number: u128, step: Step) -> bool {
         match (number, step) {
             (LOST, Step::See) => self.show_lost(hwnd),
-            (LOST, Step::Close) => {
+            (LOST | STRANGE, Step::Close) => {
                 for w in &mut self.windows {
-                    w.files.unsay(Some(LOST));
+                    w.files.unsay(Some(number));
                     w.dirty = true
                 }
                 if let Some(moving) = &mut self.moving {
-                    moving.told.lost.clear();
-                    moving.jobs.seen_lost()
+                    match number {
+                        LOST => moving.told.lost.clear(),
+                        _ => moving.told.strange = 0,
+                    }
+                    // The worker forgets both with one word.
+                    if moving.told.lost.is_empty() && moving.told.strange == 0 {
+                        moving.jobs.seen_lost()
+                    }
                 }
                 self.line_up(true)
             }
             (DRIVES, Step::See) => self.ask_drives(hwnd),
-            (LOST | DRIVES, _) => {}
+            (LOST | DRIVES | STRANGE, _) => {}
             _ => return false,
         }
         true

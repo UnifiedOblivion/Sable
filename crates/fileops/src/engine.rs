@@ -39,7 +39,10 @@ pub struct Past {
 
 fn report(job: &Job) -> Option<Report> {
     let ends = job.settled.as_ref()?;
-    let items = job.plan.items.iter().zip(ends).filter(|(_, e)| !e.plain());
+    // Nobody has asked for that folder, and it is not there.
+    let none = |i: &Item, e: &Ended| i.act == Act::Folder && e.end == End::Nothing;
+    let items = job.plan.items.iter().zip(ends);
+    let items = items.filter(|(i, e)| !e.plain() && !none(i, e));
     let rest = items.map(|(i, e)| (i.path(&job.plan.folders), e.clone()));
     Some(Report {
         id: job.id,
@@ -221,6 +224,12 @@ impl Engine {
                     }
                 }
             };
+            // One question for all that need an administrator.
+            let asks = matches!(q.clash, Clash::Asks(_));
+            let same = |s: &State| asks && s.waiting.as_ref() == Some(&q.clash);
+            let all = job.state.iter().enumerate().filter(|(_, s)| same(s));
+            let more = all.map(|(m, _)| m as u32).filter(|m| m != n);
+            changes.extend(more.map(|m| (m, change.clone())));
             changes.push((*n, change));
         }
         let mut noted = vec![];
@@ -326,6 +335,10 @@ impl Engine {
     /// Files that a damaged journal still named.
     pub fn lost(&self) -> Vec<PathBuf> {
         self.journal.lock().unwrap().lost.clone()
+    }
+    /// So many jobs of another version may be open, and nobody has said so.
+    pub fn strange(&self) -> usize {
+        self.journal.lock().unwrap().strange()
     }
     pub fn seen_lost(&self) -> Res<()> {
         self.journal.lock().unwrap().seen_lost()

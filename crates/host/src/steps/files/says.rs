@@ -41,6 +41,12 @@ pub fn asks(q: &Question, many: usize) -> String {
             size(*bytes, &mut text);
             text
         }
+        // It is one question for so many files.
+        Clash::Asks(1) => format!("Windows wants an administrator for “{file}”"),
+        Clash::Asks(count) => {
+            let all = items(*count as usize);
+            format!("Windows wants an administrator for {all}")
+        }
     })
 }
 /// An answer, by what it does to all of them.

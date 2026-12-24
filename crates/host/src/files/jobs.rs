@@ -228,7 +228,8 @@ impl Job {
 
 /// Something was not done with a file, or was done with a word to be said
 /// about it. What the user left out or ended is none of that, nor is a name
-/// with a number: the file stands there, and is chosen.
+/// with a number: the file stands there, and is chosen. One that came out of
+/// the bin to another folder has to be found first.
 pub fn is_told(e: &Ended) -> bool {
     let word = |n: &Note| !matches!(n, Note::Named(_));
     matches!(e.end, End::Failed(_)) || e.notes.iter().any(word)
@@ -278,6 +279,9 @@ pub enum Said {
     OnDrive(u128, Vec<u128>),
     /// Files that a damaged journal still named. [`Jobs::seen_lost`].
     Lost(Vec<PathBuf>),
+    /// So many jobs were begun by another version of Sable, and only that one
+    /// can bring them to their end. [`Jobs::seen_lost`].
+    Strange(u32),
     /// Whether the list of drives that are never changed can be read. When
     /// not, nothing at all is changed before the user has said it once more
     /// with [`Jobs::never`].
@@ -381,6 +385,7 @@ impl Board {
         // What nobody asked for by a number.
         match hear {
             Hear::Lost(files) => return Some(Said::Lost(files)),
+            Hear::Strange(count) => return Some(Said::Strange(count)),
             Hear::Never(_, known) => return Some(Said::Drives { known }),
             Hear::Leaving => {
                 let begun = |j: &&mut Job| j.begun && j.is_at_work();
@@ -461,6 +466,7 @@ impl Board {
             Hear::Hello(_)
             | Hear::Leaving
             | Hear::Lost(_)
+            | Hear::Strange(_)
             | Hear::Never(..)
             | Hear::Past(_)
             | Hear::Holders(_)
@@ -716,7 +722,8 @@ impl Jobs {
         }
         self.board.forget(number)
     }
-    /// The user has read which files a damaged journal still named.
+    /// The user has read which files a damaged journal still named, and that
+    /// there are jobs of another version. Neither is told again after this.
     pub fn seen_lost(&self) {
         self.client.seen_lost()
     }

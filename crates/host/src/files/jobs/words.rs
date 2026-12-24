@@ -44,6 +44,18 @@ pub fn lost(n: usize) -> String {
 }
 pub const LOST: &str = "It was being changed. See if it is as you want it";
 pub const LOST_RECORD: &str = "This is the record itself. Nobody can say which changes were open";
+/// Changes that were begun by another version of Sable and may not be done.
+pub fn strange(n: usize) -> String {
+    match n {
+        1 => {
+            "A change was begun by another version of Sable. Only that version can finish it".into()
+        }
+        n => format!(
+            "{} changes were begun by another version of Sable. Only that version can finish them",
+            counted(n)
+        ),
+    }
+}
 /// Leads to where a file is.
 pub const WHERE: &str = "Show in its folder";
 /// Brings the program to the front that has a file open.
@@ -197,7 +209,7 @@ pub fn how_far(job: &Job, now: f64) -> String {
 /// That a job waits for an answer. About the bin there is one for all of it.
 pub fn waits(all: &[Question]) -> String {
     match all {
-        [one] if matches!(one.clash, Clash::EmptyBin(..)) => question(one),
+        [one] if matches!(one.clash, Clash::EmptyBin(..) | Clash::Asks(_)) => question(one),
         _ => questions(all.len()),
     }
 }
@@ -358,6 +370,10 @@ pub fn note(note: &Note) -> String {
         Note::Fetched => "It was downloaded first".into(),
         Note::Left(name) => format!("What was written of it is kept as “{name}”"),
         Note::Day => "The drive did not keep the day it was made".into(),
+        Note::Elsewhere(at) => {
+            let folder = at.parent().unwrap_or(at).to_string_lossy();
+            format!("Its old folder leads somewhere else now. It is in {folder}")
+        }
     }
 }
 /// Over a list of questions.
@@ -385,6 +401,7 @@ fn question(q: &Question) -> String {
         Clash::EmptyBin(count, _) => {
             format!("Delete {} for good?", items(count as usize))
         }
+        Clash::Asks(_) => "Windows will ask for an administrator".into(),
     }
 }
 /// What is asked about one file. `there` is the true name of the file that
@@ -405,6 +422,10 @@ pub fn asks(q: &Question, there: Option<&str>) -> String {
             text
         }
         (Clash::Twin, _) => format!("Another one of the files has this name. Both go to “{into}”"),
+        // Done again, a file gives way that is not the one that comes.
+        (Clash::NoBin, _) if q.to.is_some() => {
+            format!("“{into}” has a file with this name. It can only be deleted for good")
+        }
         (Clash::NoBin, _) => "It can only be deleted for good".into(),
         (Clash::Forever, _) => "This can’t be undone".into(),
         (Clash::Streams(names), _) => {
@@ -419,6 +440,9 @@ pub fn asks(q: &Question, there: Option<&str>) -> String {
             text.push_str(". This can’t be undone");
             text
         }
+        (Clash::Asks(_), _) => {
+            "This was cut short, and Windows doesn’t let it go on unasked".into()
+        }
     }
 }
 pub fn answer(clash: &Clash, answer: Answer) -> &'static str {
@@ -430,6 +454,7 @@ pub fn answer(clash: &Clash, answer: Answer) -> &'static str {
         (Answer::Yes, Clash::EmptyBin(..)) => "Empty the Recycle Bin",
         (Answer::Yes, Clash::NoBin | Clash::Forever) => "Delete for good",
         (Answer::Yes, Clash::Encryption) => "Copy anyway",
+        (Answer::Yes, Clash::Asks(_)) => "Go on",
         (Answer::Yes, _) => "Go on without it",
     }
 }

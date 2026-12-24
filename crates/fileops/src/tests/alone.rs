@@ -7,9 +7,18 @@ use super::{
     second_s::Stop as Ends,
     steps::{steps, writes},
     stops::calls,
+    third,
+    turns::waits,
     world::*,
 };
-use crate::{job::*, lab::*, plan::*, run::*, sys::*};
+use crate::{
+    job::*,
+    journal::{Journal, KEPT},
+    lab::*,
+    plan::*,
+    run::*,
+    sys::*,
+};
 use std::{
     fs,
     path::Path,
@@ -29,7 +38,7 @@ pub fn alone(step: Step) -> Option<Scenario> {
         Step::FlushBack => an_old_file_under_another_name,
         Step::FlushJournal | Step::FlushSwap => a_list_and_a_power_cut,
         Step::FlushAgain => a_stick_after_a_cut,
-        Step::ProofOfStreams => a_wrong_byte_in_a_stream,
+        Step::Proof | Step::ProofOfStreams => a_wrong_byte_in_a_move,
         Step::ProofOfFolder => a_wrong_byte_on_a_folder,
         Step::ProofOfLinks => another_link,
         Step::ProofAgain => a_byte_that_turned,
@@ -40,6 +49,10 @@ pub fn alone(step: Step) -> Option<Scenario> {
         Step::SameTemp => somebody_writes_into_ours,
         Step::SameOld => another_file_than_was_shown,
         Step::StaysWithOld => a_drive_that_goes_in_between,
+        Step::SameDrive => third::a_folder_that_leads_to_another_drive,
+        Step::WholeFolder => third::a_folder_that_cannot_be_read,
+        Step::UnseenAgain | Step::KeepsUnseen => a_report_that_nobody_has_seen,
+        Step::OneRound => a_name_while_somebody_else_has_the_turn,
         _ => return None,
     })
 }
@@ -112,8 +125,8 @@ fn a_stick_after_a_cut(without: Option<Step>) -> Result<(), String> {
     }
     Ok(())
 }
-/// Each write of a move with a stream, with a wrong byte in it.
-fn a_wrong_byte_in_a_stream(without: Option<Step>) -> Result<(), String> {
+/// Each write of a move, of files and of a stream, with a wrong byte in it.
+fn a_wrong_byte_in_a_move(without: Option<Step>) -> Result<(), String> {
     let case = CASES.iter().find(|c| c.name == "to another drive").unwrap();
     for n in writes(case, Kind::Copy) {
         for seed in 1..6 {
@@ -571,6 +584,40 @@ fn a_drive_that_goes_in_between(without: Option<Step>) -> Result<(), String> {
         })?
     }
     Ok(())
+}
+/// Sixty jobs come after one whose report nobody has seen, and it is still
+/// told. When it was seen and has something new to say, it is told again.
+fn a_report_that_nobody_has_seen(without: Option<Step>) -> Result<(), String> {
+    let (room, w) = world("unseen", &[("a/1", "one"), ("b/", "")], plain_rules);
+    let plan = w.engine.plan(1, &copy(&room, &["a/1"], "b")).ready().1;
+    drop(w);
+    let rules = Rules {
+        without,
+        ..Rules::default()
+    };
+    let lab = Lab::new(room.path(), rules);
+    let mut j = Journal::open(lab, &room.at("home")).unwrap();
+    let end = |j: &mut Journal, id, notes| {
+        let end = End::Done;
+        j.put(id, &[Record::Settled(vec![Ended { end, notes }])])
+    };
+    for id in 1..=KEPT as u128 + 12 {
+        j.begin(id, &plan).unwrap();
+        let notes = if id == 1 { vec![Note::InUse] } else { vec![] };
+        end(&mut j, id, notes).unwrap()
+    }
+    j.tidy().unwrap();
+    let untold = |j: &Journal| j.job(1).is_some_and(Job::untold);
+    is(untold(&j), || "it was thrown away".into())?;
+    j.put(1, &[Record::Seen]).unwrap();
+    let seen = !untold(&j);
+    end(&mut j, 1, vec![Note::Newer]).unwrap();
+    is(seen && untold(&j), || "what is new is not told".into())
+}
+/// Undo of a Replace, and somebody else gets the turn after each of its own.
+fn a_name_while_somebody_else_has_the_turn(without: Option<Step>) -> Result<(), String> {
+    let case = CASES.iter().find(|c| c.name == "on one drive").unwrap();
+    (0..4).try_for_each(|n| waits(case, Kind::Undo, n, false, without).map(|_| ()))
 }
 /// As they are, all of them are good.
 #[test]

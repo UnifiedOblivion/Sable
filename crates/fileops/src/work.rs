@@ -836,6 +836,10 @@ impl Worker {
         if !lost.is_empty() {
             window.tell(0, &Hear::Lost(lost))
         }
+        let strange = self.engine.strange();
+        if strange > 0 {
+            window.tell(0, &Hear::Strange(strange as u32))
+        }
         if self.engine.never().is_none() {
             window.tell(0, &self.never())
         }
