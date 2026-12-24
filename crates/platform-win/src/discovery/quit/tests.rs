@@ -22,7 +22,10 @@ const HEARD: PCWSTR = w!("heard");
 const SAVES: Duration = Duration::from_millis(3500);
 /// The same where it takes longer than anybody waits.
 const SAVES_LONG: Duration = Duration::from_secs(9);
-const KINDS: [&str; 24] = [
+const KINDS: [&str; 27] = [
+    "one saves, one hides",
+    "tray, leaves late",
+    "tray at work",
     "saving",
     "saving behind",
     "saving long",
@@ -49,7 +52,10 @@ const KINDS: [&str; 24] = [
     "own command",
 ];
 /// These have an icon in the tray, as Electron makes one.
-const WITH_ICON: [&str; 8] = [
+const WITH_ICON: [&str; 11] = [
+    "one saves, one hides",
+    "tray, leaves late",
+    "tray at work",
     "saving long",
     "hides, then closes",
     "tray, then saves",
@@ -60,6 +66,7 @@ const WITH_ICON: [&str; 8] = [
     "asks late",
 ];
 static MODE: AtomicU8 = AtomicU8::new(0);
+static TOOK_DOWN: AtomicBool = AtomicBool::new(false);
 
 unsafe fn show(owner: Option<HWND>) -> HWND {
     let title = match KINDS[MODE.load(Ordering::Relaxed) as usize] {
@@ -99,6 +106,11 @@ unsafe extern "system" fn stand(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             let _ = DestroyWindow(h);
             save(kind)
         }
+        // The first that is told goes, and any other one only hides.
+        (WM_CLOSE, "one saves, one hides") if !TOOK_DOWN.swap(true, Ordering::Relaxed) => {
+            let _ = DestroyWindow(h);
+            save(kind)
+        }
         // It says yes to everything meanwhile, and does not listen.
         (WM_CLOSE, "hides, then saves" | "tray, then saves" | "hides, then closes") => {
             let _ = ShowWindow(h, SW_HIDE);
@@ -126,7 +138,7 @@ unsafe extern "system" fn stand(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
         (WM_ENDSESSION, "deaf tray") if w.0 != 0 => {
             let _ = SetWindowTextW(h, HEARD);
         }
-        (WM_ENDSESSION, "deaf tray" | "hides for good") => {}
+        (WM_ENDSESSION, "deaf tray" | "hides for good" | "tray at work") => {}
         (WM_ENDSESSION, _) if kind.contains("sav") || kind == "hides, then closes" => {}
         (WM_ENDSESSION, _) if w.0 != 0 => {
             let _ = DestroyWindow(h);
@@ -135,6 +147,7 @@ unsafe extern "system" fn stand(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             let _ = DestroyWindow(h);
         }
         (WM_DESTROY, "two windows" | "saving behind" | "saving long" | "hides, then closes") => {}
+        (WM_DESTROY, "one saves, one hides") => {}
         (WM_DESTROY, _) => PostQuitMessage(0),
         _ => return DefWindowProcW(h, m, w, l),
     }
@@ -142,12 +155,29 @@ unsafe extern "system" fn stand(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
 }
 fn save(kind: &str) {
     let time = match kind {
-        "saving long" | "hides, then closes" => SAVES_LONG,
+        "saving long" | "hides, then closes" | "one saves, one hides" => SAVES_LONG,
         _ => SAVES,
     };
     std::thread::spawn(move || {
         std::thread::sleep(time);
         std::process::exit(BY_ITSELF)
+    });
+}
+/// Writes 200 KB a second, as a recorder of sound does, until it is ended.
+/// Windows removes the file with it.
+fn record() {
+    use std::{io::Write, os::windows::fs::OpenOptionsExt};
+    let place = std::env::temp_dir().join(format!("sable-quit-{}.tmp", std::process::id()));
+    let mut file = std::fs::File::options()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .custom_flags(0x0400_0000)
+        .open(place)
+        .unwrap();
+    std::thread::spawn(move || loop {
+        file.write_all(&[7; 8192]).unwrap();
+        std::thread::sleep(Duration::from_millis(40));
     });
 }
 /// Out of sight as well, and with nothing to say of its own.
@@ -221,9 +251,10 @@ fn stand_in() {
         let window = show(None);
         match kind.as_str() {
             "asking" => ask(window),
-            "two windows" => {
+            "two windows" | "one saves, one hides" => {
                 show(None);
             }
+            "tray at work" => record(),
             "saving behind" | "saving long" | "hides, then closes" => {
                 let _ = ShowWindow(show(None), SW_HIDE);
             }
@@ -248,6 +279,7 @@ fn stand_in() {
     }
     std::thread::sleep(match kind.as_str() {
         "slow" => Duration::from_millis(700),
+        "tray, leaves late" => Duration::from_secs(1),
         "saving" => SAVES,
         "lingers" => Duration::from_secs(25),
         _ => Duration::ZERO,
@@ -304,7 +336,7 @@ impl StandIn {
             "no window" => true,
             "asking" => all.iter().any(|t| t.shown && !t.enabled),
             "reason" => all.iter().any(unsaved),
-            "two windows" => all.iter().filter(|t| t.shown).count() == 2,
+            "two windows" | "one saves, one hides" => all.iter().filter(|t| t.shown).count() == 2,
             "saving behind" | "saving long" | "hides, then closes" => {
                 all.iter().filter(|t| !t.icon).count() == 2
                     && all.iter().filter(|t| t.shown).count() == 1
@@ -413,6 +445,7 @@ fn a_second_quit_does_not_end_what_the_first_left_at_work() {
             ("saving long", false),
             ("saving long", true),
             ("hides, then closes", false),
+            ("one saves, one hides", false),
         ] {
             s.spawn(move || {
                 let mut app = StandIn::start(kind);
@@ -424,10 +457,26 @@ fn a_second_quit_does_not_end_what_the_first_left_at_work() {
                     assert_eq!(app.quit().0, Ending::Behind, "{kind}");
                 }
                 let again = app.quit().0;
-                assert!(matches!(again, Ending::Unasked | Ending::Gone), "{again:?}");
+                assert!(matches!(again, Ending::Behind | Ending::Gone), "{again:?}");
                 assert_eq!(app.last(), Some(BY_ITSELF), "{kind} {close}");
             });
         }
+    });
+}
+/// It said yes to Windows, as any program does that never thought of it.
+#[test]
+fn a_tray_app_that_records_or_is_on_its_way_out_is_left() {
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            let mut app = StandIn::start("tray at work");
+            for _ in 0..2 {
+                assert_eq!((app.quit().0, app.ended()), (Ending::Behind, None));
+            }
+        });
+        s.spawn(|| {
+            let mut app = StandIn::start("tray, leaves late");
+            assert_eq!((app.quit().0, app.last()), (Ending::Gone, Some(BY_ITSELF)));
+        });
     });
 }
 /// Only an icon in the tray tells that an app means to stay out of sight. One

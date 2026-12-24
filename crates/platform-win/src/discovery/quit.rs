@@ -2,8 +2,8 @@
 //! button asks, then the way Windows asks before an update. Only an app that
 //! sits in the tray is ended from outside: its icon says that it means to
 //! stay, where any other app out of sight may be at work, and nobody can see
-//! at what. It had time, said yes for itself and shows no sign of unsaved
-//! work. The helpers that it started go with it, and no other process of the
+//! at what. It had time, said yes for itself, shows no sign of unsaved work
+//! and did next to nothing meanwhile. The helpers that it started go with it, and no other process of the
 //! program. Every wait has a limit, and looks at `stop` until the app has
 //! been told that it ends.
 use super::*;
@@ -59,6 +59,11 @@ const LEAVING: Duration = Duration::from_millis(1500);
 /// For an app in the tray, before it is asked once more. It may be saving
 /// there. Windows gives a Store app as long.
 const SAVING: Duration = Duration::from_secs(5);
+/// What a process that rests in the tray stays below in that time: bytes
+/// written, and time it computed in units of 100 ns. On a PC with twelve of
+/// them the most was 256 KB. A recorder of sound alone writes 900.
+const WROTE: u64 = 512 * 1024;
+const RAN: u64 = 10_000_000;
 /// The same for one that is known to save nothing there.
 const CHATTING: Duration = Duration::from_secs(1);
 /// Closed, these go to the tray to stay, and what they hold is on a server.
@@ -299,6 +304,9 @@ fn at_work(key: &ProcessKey) -> bool {
     all.contains(&(key.0, key.1))
 }
 fn goes_on(key: &ProcessKey) {
+    if chats(&key.2) {
+        return;
+    }
     let mut all = AT_WORK.lock().unwrap_or_else(|e| e.into_inner());
     if !all.contains(&(key.0, key.1)) {
         // Whoever was here first has long ended.
@@ -308,9 +316,12 @@ fn goes_on(key: &ProcessKey) {
         all.push((key.0, key.1));
     }
 }
+fn chats(exe: &str) -> bool {
+    CHATS.contains(&stem(Path::new(exe)).to_lowercase().as_str())
+}
 /// How long an app may still be at work behind the windows it hid.
 fn patience(exe: &str) -> Duration {
-    if CHATS.contains(&stem(Path::new(exe)).to_lowercase().as_str()) {
+    if chats(exe) {
         CHATTING
     } else {
         SAVING
@@ -354,15 +365,41 @@ impl Running<'_> {
             .map(|(key, _)| key.0)
             .collect()
     }
-    /// Its windows are closed, and it still runs. Remember who closed one.
-    fn behind(&self, asked: &[(usize, u32)]) -> Ending {
-        let now = self.tops();
+    /// Remember who took down a window that was asked to close, and runs on.
+    fn remember(&self, asked: &[(usize, u32)], now: &[Top]) {
         for (key, _) in &self.live {
             let mut mine = asked.iter().filter(|w| w.1 == key.0);
             if mine.any(|w| !now.iter().any(|t| t.id() == *w)) {
                 goes_on(key)
             }
         }
+    }
+    /// What each process has written and computed so far. Chat programs are
+    /// left out: what they do out of sight is nobody's work.
+    fn worked(&self) -> Vec<(u32, u64, u64)> {
+        let of = |h: &Process| {
+            let mut io = IO_COUNTERS::default();
+            unsafe { GetProcessIoCounters(h.0, &mut io) }.ok()?;
+            Some((io.WriteTransferCount, crate::times(h.0).ok()?.1))
+        };
+        self.live
+            .iter()
+            .filter(|(key, _)| !chats(&key.2))
+            .filter_map(|(key, h)| of(h).map(|(wrote, ran)| (key.0, wrote, ran)))
+            .collect()
+    }
+    /// Whether one of them did more since then than an app at rest does.
+    fn busy(&self, then: &[(u32, u64, u64)]) -> bool {
+        self.worked().iter().any(|(pid, wrote, ran)| {
+            then.iter().any(|(p, w, r)| {
+                p == pid && (wrote.saturating_sub(*w) > WROTE || ran.saturating_sub(*r) > RAN)
+            })
+        })
+    }
+    /// Its windows are closed, and it still runs.
+    fn behind(&self, asked: &[(usize, u32)]) -> Ending {
+        let now = self.tops();
+        self.remember(asked, &now);
         match now.iter().find(|t| t.shown) {
             Some(t) => stays(t.id()),
             None => Ending::Behind,
@@ -601,10 +638,17 @@ fn leave_the_tray(mut app: Running, before: &[Top], hid: &[(usize, u32)]) -> End
     if own.iter().any(unsaved) {
         return Ending::Asks(None);
     }
+    // One window may be gone while another one only hides.
+    app.remember(hid, &own);
     let resting = app.resting(&own, hid);
     if resting.is_empty() && hid.is_empty() {
-        return Ending::Unasked;
+        return if app.live.iter().any(|(key, _)| at_work(key)) {
+            Ending::Behind
+        } else {
+            Ending::Unasked
+        };
     }
+    let then = app.worked();
     // Some hide first and then save. Nothing was told yet, so all of it can
     // still be left as it is.
     let time = app
@@ -624,9 +668,11 @@ fn leave_the_tray(mut app: Running, before: &[Top], hid: &[(usize, u32)]) -> End
     if windows.iter().any(unsaved) {
         return Ending::Asks(None);
     }
+    app.remember(hid, &windows);
     let mut ready = app.resting(&windows, hid);
     ready.retain(|pid| resting.contains(pid));
-    if ready.is_empty() {
+    // It says yes to Windows even while it records or downloads.
+    if ready.is_empty() || app.busy(&then) {
         return app.behind(hid);
     }
     windows.retain(|t| ready.contains(&t.pid));
@@ -691,6 +737,20 @@ fn leave_the_tray(mut app: Running, before: &[Top], hid: &[(usize, u32)]) -> End
     }
     if let Some(ending) = shown(&app) {
         return ending;
+    }
+    // One that takes its windows down now is on its way out by itself.
+    let now = app.tops();
+    let leaving = |(key, _): &(ProcessKey, Process)| {
+        let mut mine = told.iter().filter(|t| t.pid == key.0 && !chats(&key.2));
+        mine.any(|t| !now.iter().any(|n| n.window == t.window))
+    };
+    if app.live.iter().any(leaving) {
+        let told: Vec<_> = told.iter().map(Top::id).collect();
+        return if app.leaves(CLOSING) {
+            Ending::Gone
+        } else {
+            app.behind(&told)
+        };
     }
     ready.retain(|pid| told.iter().any(|t| t.pid == *pid));
     // What they started goes with them. Not one that has or had a window: it
