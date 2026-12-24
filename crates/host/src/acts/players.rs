@@ -98,7 +98,9 @@ pub fn bare(words: &str) -> String {
 /// apps.
 fn barred(what: &str, name: &str) -> Outcome {
     Outcome::Not {
-        says: format!("“Work inside apps” is off, so Sable can’t {what} in {name}"),
+        says: format!(
+            "“Work inside apps” is off in Settings → Ask, so Sable can’t {what} in {name}"
+        ),
         offer: Some(Offer {
             label: format!("Show {name}"),
             act: Box::new(Act::Open {
@@ -393,7 +395,7 @@ impl At<'_> {
             } => "add songs to playlists",
             Act::Music {
                 then: Then::Show, ..
-            } => "look for music",
+            } => "search for music",
             _ => "start music",
         };
         barred(what, &self.name).into()
@@ -822,7 +824,7 @@ impl At<'_> {
     /// Sable.
     fn there_only(&self, what: &str) -> Worked {
         not(&format!(
-            "Showing {what} in {}. “Work inside apps” is off, so Sable can’t start it there",
+            "Showing {what} in {}. Turn on “Work inside apps” in Settings → Ask to start it",
             self.name
         ))
         .into()
@@ -1014,7 +1016,7 @@ impl At<'_> {
             Started::Plays(_, back) | Started::Unseen(back) => {
                 let but = match other.is_empty() {
                     true => "nothing changed yet".into(),
-                    false => format!("couldn’t confirm that {} is from there", quoted(&other)),
+                    false => format!("couldn’t confirm {} is from there", quoted(&other)),
                 };
                 Worked::from(unseen(format!("{asked}, but {but}"))).with(back)
             }
@@ -1060,7 +1062,7 @@ impl At<'_> {
             true => format!("Couldn’t find any playlists in {name}"),
             false if whole => format!("Couldn’t find a playlist named {said} in {name}"),
             false => {
-                format!("Couldn’t read all playlists in {name}, and found none named {said}")
+                format!("Couldn’t read all playlists in {name}, and didn’t find {said}")
             }
         })
     }
@@ -1376,7 +1378,7 @@ pub fn in_window(here: &Here, name: &str, now: Option<&Playing>, key: Key) -> Op
         };
         let now = add::instead(now, title);
         let says = format!(
-            "{now}, so Sable left the favorite of {} alone",
+            "{now}, so Sable didn’t change favorites for {}",
             quoted(title)
         );
         return Some(not(&says).into());

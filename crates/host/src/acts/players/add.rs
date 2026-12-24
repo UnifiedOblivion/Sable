@@ -66,12 +66,12 @@ impl At<'_> {
     fn elsewhere(&self, other: &Playing) -> String {
         let there = AppId::of_player(&other.player, self.here.known().entries()).name;
         let what = match other.title.is_empty() {
-            true => "What you hear".into(),
+            true => "Something".into(),
             false => it(other),
         };
         let name = &self.name;
         format!(
-            "{what} is playing in {there}, not in {name}. Sable can only add what plays in {name}"
+            "{what} is playing in {there}, not {name}. Sable can only add songs playing in {name}"
         )
     }
     /// A question with this one song and this one list in it. A yes is to
@@ -166,8 +166,14 @@ impl At<'_> {
             let _ = self.order(Order::Home);
             let list = quoted(name);
             let asks = match whole {
-                false => format!("Couldn’t read all of {list}. Add {whose} anyway?"),
-                true => format!("{list} may already have {whose}. Add it anyway?"),
+                false => format!(
+                    "Couldn’t read all of {list} in {}. Add {whose} anyway?",
+                    self.name
+                ),
+                true => format!(
+                    "{list} in {} may already have {whose}. Add it anyway?",
+                    self.name
+                ),
             };
             return Ok(self.sure(asks, &song, name, true));
         }

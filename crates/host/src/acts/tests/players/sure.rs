@@ -211,7 +211,7 @@ fn a_list_among_unread_ones_is_asked_about() {
     let came = acted(&stand, wish(song("blue harbour"), into("gym")));
     assert_eq!(asked(&came.outcome), ["Gym 2025"]);
     let came = acted(&stand, wish(song("blue harbour"), into("polka")));
-    let none = "Couldn’t read all playlists in Apple Music, and found none named “polka”";
+    let none = "Couldn’t read all playlists in Apple Music, and didn’t find “polka”";
     assert_eq!(says(&came.outcome), none);
     assert!(!added(&stand));
     let came = acted(&stand, wish(song("blue harbour"), into("road trip")));
