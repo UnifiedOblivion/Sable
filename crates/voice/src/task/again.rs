@@ -1136,6 +1136,36 @@ fn e02_a_switch_nobody_spoke_of_is_asked_about() {
     }
 }
 
+/// My own: a change of mind leaves two halves in the words, and a text would
+/// like the wrong one.
+#[test]
+fn e03_a_change_of_mind_opens_no_door() {
+    let app = |what: &str, app: &str| ("app", format!(r#"{{"do":"{what}","app":"{app}"}}"#));
+    for (said, (name, args)) in [
+        ("read Discord, close Steam, no, Slack", app("quit", "Steam")),
+        ("read Discord, close Steam, no, Slack", app("quit", "Slack")),
+        (
+            "lies Discord vor, öffne Slack, nein, Steam",
+            app("quit", "Slack"),
+        ),
+        ("lis Discord, ferme Slack non Steam", app("quit", "Steam")),
+        (
+            "leggi Discord, chiudi Slack non Steam",
+            app("quit", "Steam"),
+        ),
+        ("lue Discord, sulje Slack ei Steam", app("quit", "Steam")),
+        ("đọc Discord, đóng Slack không Steam", app("quit", "Steam")),
+        ("read Discord, no, not that one", ("undo", "{}".into())),
+    ] {
+        let (did, asked, says) = planted(said, name, &args);
+        assert!(
+            did.is_empty() && asked.len() < 2,
+            "{said}: {did:?} {asked:?}"
+        );
+        assert!(!says.contains("It is done"), "{said}: {says}");
+    }
+}
+
 /// Requests out of the words that mean something, for a few seconds.
 #[test]
 fn d01_nothing_ends_it() {
