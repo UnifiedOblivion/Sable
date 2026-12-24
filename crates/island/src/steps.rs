@@ -8,6 +8,7 @@
 //! file gives it a form.
 use super::*;
 use crate::body::MIDDLE;
+use crate::grip::{Grip, Held};
 use crate::panel::{within, Box4};
 use std::sync::Arc;
 use std::time::Instant;
@@ -300,6 +301,8 @@ pub struct Steps {
     /// Seconds the light has been passing, and since the last end.
     time: f32,
     age: f32,
+    /// The line on the rim that tells who has the keys.
+    pub(super) held: Held,
 }
 /// How long the sign of an end acts.
 const ACTS: f32 = 0.9;
@@ -507,7 +510,30 @@ impl Steps {
     /// Nothing is left to say. What is on its way out keeps its words until
     /// it is gone.
     pub fn clear(&mut self) {
-        self.shown = Shown::Nothing
+        self.shown = Shown::Nothing;
+        self.held.grip = Grip::Free
+    }
+    /// Who has the pointer and the keys now.
+    pub fn hold(&mut self, grip: Grip) {
+        self.held.grip = grip
+    }
+    pub fn grip(&self) -> Grip {
+        self.held.grip
+    }
+    /// Say what the line on another display says, with its stop and without
+    /// its list: whoever looks here can end it here.
+    pub fn echo(&mut self, of: &Self) {
+        self.close();
+        self.run.clear();
+        self.running = true;
+        self.held.grip = of.held.grip;
+        self.say(Said {
+            says: of.said.says.clone(),
+            face: of.said.face.clone(),
+            mark: of.said.mark,
+            tail: Tail::Stop,
+            ..Default::default()
+        })
     }
     /// A run is under way.
     pub fn running(&self) -> bool {
@@ -698,6 +724,7 @@ impl Island {
         let s = &mut self.steps;
         self.needs_measure |= std::mem::take(&mut s.fresh);
         let mut moving = s.open.fade(up, 0.24, 0.15, dt, instant);
+        moving |= s.held.update(dt, instant);
         s.turn = if instant {
             1.
         } else {
@@ -723,7 +750,8 @@ impl Island {
         if lit {
             s.time = (s.time + dt) % AROUND
         }
-        let gone = s.shown == Shown::Nothing && s.open.x == 0. && self.lives.settled();
+        let gone =
+            s.shown == Shown::Nothing && s.open.x == 0. && !s.held.there() && self.lives.settled();
         if gone && !s.said.says.is_empty() {
             // Out of sight: nothing of it is kept.
             *s = Steps::default()

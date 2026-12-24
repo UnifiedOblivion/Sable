@@ -6,6 +6,7 @@ mod agents;
 mod body;
 mod connectors;
 mod edge;
+pub mod grip;
 mod lane;
 pub mod notice;
 mod panel;
@@ -469,6 +470,8 @@ pub struct Island {
     pub hue: u32,
     /// The unmodified live accent. Text and controls use a darker step on pale glass.
     pub avatar_hue: Option<u32>,
+    /// The two inks of the line that tells who has the keys. See `grip`.
+    pub thread: (u32, u32),
     pub elapsed: f32,
     pub morph: Spring,
     /// The hardest colour the words being drawn may stand on. See `paper`.
@@ -665,6 +668,7 @@ impl Default for Island {
             animate: true,
             hue: VIOLET,
             avatar_hue: None,
+            thread: (0xb0a9fc, 0xd9d8ff),
             elapsed: 0.,
             morph: Spring::default(),
             ground: Default::default(),
@@ -1366,6 +1370,7 @@ impl Island {
         {
             let _own = c.pale_scope(p.light && self.preview_reveal.x > 0.5);
             self.draw_edge(c, &body, &path, p);
+            self.draw_grip(c, &path, p)
         }
         let (from, to, t) = self.views.views();
         if self.views.settled() || self.on_line() {

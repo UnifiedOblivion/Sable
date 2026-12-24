@@ -5,7 +5,7 @@
 //! `cargo test -p island --test stills -- --ignored --nocapture`
 //! `SABLE_SKIN` keeps to the skins whose names it is a part of.
 use avatar::Mood;
-use island::{steps::*, *};
+use island::{grip::Grip, steps::*, *};
 use render::*;
 use std::sync::Arc;
 
@@ -708,7 +708,7 @@ fn deed(n: usize, s: &Skin) -> Island {
                     says: "Stopped after 2 of 4 steps".into(),
                     next: "Not done: add it to Road Trip.".into(),
                     face: of(&a.music),
-                    mark: At::Failed,
+                    mark: At::Left,
                     key: None,
                 },
                 now,
@@ -833,11 +833,13 @@ fn asked(n: usize, s: &Skin) -> Island {
         }
         7 => {
             run(&mut i, 7);
+            i.steps
+                .step(step("Left the last message unsent", of(&a.music), At::Left));
             i.steps.end(
                 End {
                     says: "Stopped after 5 of 7 steps".into(),
                     face: of(&a.music),
-                    mark: At::Failed,
+                    mark: At::Left,
                     ..Default::default()
                 },
                 now,
@@ -962,6 +964,93 @@ fn moves() {
             |c, n| {
                 let moment = MOMENTS[n % MOMENTS.len()];
                 moved(n / MOMENTS.len(), moment, &s, c).draw(c, s.palette)
+            },
+        )
+    }
+}
+/// The line on the rim that tells who has the keys: its forms, and then its
+/// movements, a row of moments for each.
+const GRIPS: usize = 8;
+fn grip(n: usize, s: &Skin) -> Island {
+    let a = apps();
+    let mut i = rest(1, s);
+    match n {
+        0 | 4 | 5 | 6 => {
+            i.steps.step(step(
+                "Using the keyboard in Discord",
+                of(&a.chat),
+                At::Doing,
+            ));
+            i.steps.hold(Grip::Closed)
+        }
+        1 | 7 => {
+            i.steps
+                .step(step("The keyboard is yours", of(&a.chat), At::Doing));
+            i.steps.hold(Grip::Open)
+        }
+        _ => {
+            i = asked(if n == 2 { 1 } else { 9 }, s);
+            i.steps.hold(Grip::Asks)
+        }
+    }
+    match n {
+        4 => i.style = NotchStyle::FloatingPill,
+        5 => {
+            i.steps.step(step("Opened Discord", of(&a.chat), At::Seen));
+            i.steps
+                .step(step("Writing to Alex Morgan", of(&a.chat), At::Doing));
+            i.state = State::Steps
+        }
+        6 => i.set_player(track("Evening Walk")),
+        7 => i.style = NotchStyle::FloatingPill,
+        _ => {}
+    }
+    i
+}
+fn gripped(n: usize, moment: f32, s: &Skin, c: &Canvas) -> Island {
+    let (from, to) = [
+        (Grip::Free, Grip::Closed),
+        (Grip::Closed, Grip::Open),
+        (Grip::Open, Grip::Closed),
+        (Grip::Closed, Grip::Free),
+    ][n];
+    let mut i = grip(0, s);
+    i.steps.hold(from);
+    let mut i = seat(i, c);
+    i.steps.hold(to);
+    let mut left = moment;
+    while left > 0. {
+        i.update(FRAME.min(left), false);
+        left -= FRAME
+    }
+    i
+}
+#[test]
+#[ignore]
+fn grips() {
+    let Some(dir) = folder() else { return };
+    const TIMES: [f32; 7] = [0., 0.05, 0.1, 0.15, 0.2, 0.25, 0.4];
+    for (name, s) in skins(SKINS.len()) {
+        for scale in [1., 1.25, 1.5, 2.] {
+            let file = format!("grip-{}-{name}.png", scale * 100.);
+            sheet(
+                &dir.join(file),
+                (2, GRIPS),
+                (500., 196.),
+                scale,
+                &s,
+                |c, n| seat(grip(n, &s), c).draw(c, s.palette),
+            )
+        }
+        sheet(
+            &dir.join(format!("grip-moves-{name}.png")),
+            (4, 4 * TIMES.len()),
+            (330., 52.),
+            1.5,
+            &s,
+            |c, n| {
+                let i = gripped(n % 4, TIMES[n / 4], &s, c);
+                i.draw(c, s.palette)
             },
         )
     }
