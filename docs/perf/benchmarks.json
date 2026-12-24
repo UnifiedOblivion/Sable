@@ -1,22 +1,25 @@
 {
-  "title": "Sable v0.5.0 measured performance",
-  "about": "Windows 11 Pro · Ryzen 7 5800X · release build",
+  "title": "Sable v0.8.0 vs. v0.7.0 on the same desktop",
+  "about": "Two 2560×1440 displays, coding agents active · Windows 11 Pro · Ryzen 7 5800X · release builds",
   "figures": [
-    { "value": "34.0", "unit": "MiB", "label": "Idle working set", "note": "68.6 MiB private commit" },
-    { "value": "0", "unit": "ticks", "label": "Idle CPU over 20 s", "note": "1 process, no browser" },
-    { "value": "0.45", "unit": "ms", "label": "Warm Search open", "note": "median" },
-    { "value": "0.008", "unit": "ms", "label": "Search ranking", "note": "95th percentile, 462 items" }
+    { "value": "11", "unit": "ms/s", "label": "Processor time", "note": "v0.7.0: 53 ms/s" },
+    { "value": "28", "unit": "MiB", "label": "Memory in use", "note": "v0.7.0: 91 MiB" },
+    { "value": "0.7", "unit": "MB/s", "label": "Disk and cache reads", "note": "v0.7.0: 12.2 MB/s" },
+    { "value": "0.03", "unit": "ms/s", "label": "At rest, nothing moving", "note": "whole-shell test" }
   ],
   "chart": {
-    "title": "Drawing agent lights on two simulated 144 Hz displays",
-    "unit": "CPU cores",
-    "steps": [0, 1, 2, 3],
+    "title": "Processor time while coding agents work",
+    "unit": "ms per second",
+    "digits": 0,
+    "steps": [0, 20, 40, 60],
     "rows": [
-      { "label": "Dark Liquid Glass, full redraw", "value": 3.022 },
-      { "label": "Pure Obsidian, full redraw", "value": 1.593 },
-      { "label": "Dark Liquid Glass, Classic lights", "value": 0.091 },
-      { "label": "Dark Liquid Glass, Matrix lights", "value": 0.009, "ours": true }
+      { "label": "v0.7.0 · All of Sable", "value": 53 },
+      { "label": "v0.8.0 · All of Sable", "value": 11, "ours": true },
+      { "label": "v0.7.0 · Main thread", "value": 23 },
+      { "label": "v0.8.0 · Main thread", "value": 6, "ours": true },
+      { "label": "v0.7.0 · Reading T3 Code", "value": 27 },
+      { "label": "v0.8.0 · Reading T3 Code", "value": 4, "ours": true }
     ]
   },
-  "foot": "Settings closed. How it was measured: docs/performance.md"
+  "foot": "Median of four alternating runs each. Full methodology: docs/performance.md"
 }

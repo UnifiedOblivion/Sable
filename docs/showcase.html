@@ -61,6 +61,7 @@ h2 { font-size: clamp(30px, 4.4vw, 60px); line-height: 1.05; letter-spacing: -0.
 :root:has(#to-focus:checked) .of-focus { visibility: visible; }
 .name { width: 100%; height: 90px; padding: 0 var(--edge); display: flex; align-items: center; }
 .name img { width: auto; height: 44px; }
+.name span { margin-left: 22px; color: var(--soft); font-size: 17px; font-weight: 400; }
 .name .pale { display: none; }
 :root:has(#to-focus:checked) .name .pale { display: block; }
 :root:has(#to-focus:checked) .name .dark { display: none; }
@@ -91,6 +92,7 @@ h2 { font-size: clamp(30px, 4.4vw, 60px); line-height: 1.05; letter-spacing: -0.
 main { padding-bottom: 150px; }
 section { margin-top: clamp(84px, 11vw, 176px); }
 .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 24px; margin-bottom: clamp(20px, 2.6vw, 36px); }
+.head p { flex-basis: 100%; max-width: 62ch; margin: 0; color: var(--soft); font-size: clamp(16px, 1.3vw, 19px); text-wrap: pretty; }
 .keys { display: flex; gap: 6px; }
 kbd { min-width: 30px; padding: 3px 9px; border-radius: 6px; background: var(--key); box-shadow: inset 0 0 0 1px var(--line); color: var(--soft); font: 500 14px/22px var(--face); text-align: center; }
 .wide { padding: 0 var(--edge); }
@@ -106,6 +108,7 @@ kbd { min-width: 30px; padding: 3px 9px; border-radius: 6px; background: var(--k
 .top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2.2fr); align-items: end; padding: 0 var(--edge); gap: var(--edge); }
 .top img { border-radius: 0 0 var(--round) var(--round); }
 .top .head, .left .head { flex-direction: column; margin: 0; gap: 16px; }
+.top .head p, .left .head p { flex-basis: auto; }
 
 /* The Side Notch comes out of the left edge. */
 .left { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); align-items: center; gap: var(--edge); padding-right: var(--edge); }
@@ -122,12 +125,14 @@ kbd { min-width: 30px; padding: 3px 9px; border-radius: 6px; background: var(--k
 :root:has(#to-focus:checked) .numbers .dark { display: none; }
 
 @media (max-width: 760px) {
-  .name { height: 84px; justify-content: center; }
+  .name { height: 108px; flex-direction: column; justify-content: center; gap: 6px; }
+  .name span { margin: 0; font-size: 15px; }
   .name img { height: 38px; }
   .styles { bottom: 14px; }
   .styles label { min-width: 84px; padding: 9px 12px; }
   .top, .left, .pair { grid-template-columns: minmax(0, 1fr); gap: 20px; }
   .top .head, .left .head { flex-direction: row; order: -1; }
+  .top .head p, .left .head p { flex-basis: 100%; }
   .left .head { padding-left: var(--edge); }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -146,6 +151,7 @@ kbd { min-width: 30px; padding: 3px 9px; border-radius: 6px; background: var(--k
   <h1 class="name">
     <img class="dark" src="media/sable-lockup-dark.png" alt="Sable" />
     <img class="pale" src="media/sable-lockup-light.png" alt="Sable" />
+    <span>One Windows 11 desktop, in three styles.</span>
   </h1>
 </header>
 
@@ -164,45 +170,46 @@ kbd { min-width: 30px; padding: 3px 9px; border-radius: 6px; background: var(--k
   </section>
 
   <section class="foot">
-    <div class="head"><h2>Dock</h2></div>
+    <div class="head"><h2>Dock</h2><p>Icons lift under the pointer, and window previews grow straight out of them. Marks beneath each icon tell open, launching, active and waiting apps apart by shape.</p></div>
     <img class="moves" src="media/dock.webp" loading="lazy" alt="Icons on the Dock rise under the pointer, and a window preview grows out of one of them" />
     <img src="media/dock-marks.webp" loading="lazy" alt="The Dock in three styles, with the marks under its icons for windows that are open, starting or asking for attention, and an agent at work on one icon" />
   </section>
 
   <section class="top">
-    <div class="head"><h2>Notch</h2><span class="keys"><kbd>Ctrl</kbd><kbd>Win</kbd></span></div>
+    <div class="head"><h2>Notch</h2><span class="keys"><kbd>Ctrl</kbd><kbd>Win</kbd></span><p>Quiet at the top edge until you reach for it. Hold Ctrl+Win to dictate word by word into any app.</p></div>
     <img class="moves" src="media/notch.webp" loading="lazy" alt="The Notch opens, listens, and writes down a spoken sentence word by word" />
   </section>
 
   <section class="left">
     <img class="moves" src="media/side-notch.webp" loading="lazy" alt="The Side Notch opens at the edge of the screen, an agent's question is approved, and its work is done" />
-    <div class="head"><h2>Side Notch</h2></div>
+    <div class="head"><h2>Side Notch</h2><p>Tucked into the left or right edge for coding agents, notes and saved answers. Approve or deny requests without leaving the panel.</p></div>
   </section>
 
   <section class="pair">
-    <div class="head"><h2>Search</h2><span class="keys"><kbd>Alt</kbd><kbd>Space</kbd></span></div>
+    <div class="head"><h2>Search</h2><span class="keys"><kbd>Alt</kbd><kbd>Space</kbd></span><p>Press Alt+Space for apps, answers and streaming local files. Filter by category or preview a file without losing your query.</p></div>
     <img class="moves" src="media/search.webp" loading="lazy" alt="Search grows out of its field as a word is typed, and lists the files with it in their names" />
     <img src="media/files.webp" loading="lazy" alt="Search in the Dither style with five results for one word: a PDF, a picture, a table, a film and a drawing" />
   </section>
 
   <section class="wide">
-    <div class="head"><h2>Capture</h2></div>
+    <div class="head"><h2>Capture</h2><p>Freeze every display, frame a region with a pixel magnifier and adjust it with the mouse or arrow keys. Each shot flies to where it is kept.</p></div>
     <img class="moves" src="media/capture.webp" loading="lazy" alt="A part of the screen is framed and copied, and the picture flies into the Notch" />
   </section>
 
   <section class="wide">
-    <div class="head"><h2>Widgets</h2></div>
+    <div class="head"><h2>Widgets</h2><p>Ten kinds and 30 faces across the desktop, Dock and Hub. Desktop widgets stop reading and drawing whenever a window covers them.</p></div>
     <img class="moves" src="media/widgets.webp" loading="lazy" alt="Six widgets turn to other faces one after another, and a timer runs out" />
     <img src="media/widget-faces.webp" loading="lazy" alt="Six kinds of widget in three rows, each row in another style and each widget with another face" />
   </section>
 
   <section class="wide">
-    <div class="head"><h2>Settings</h2></div>
+    <div class="head"><h2>Settings</h2><p>Every preview is drawn by the desktop’s own code. Switch styles, compare materials or change a setting straight from search.</p></div>
     <img class="moves" src="media/settings.webp" loading="lazy" alt="Settings changes from Sable to Dither to Focus and back" />
     <img src="media/looks.webp" loading="lazy" alt="Weather and clock widgets in seven looks side by side" />
   </section>
 
-  <section class="numbers" aria-label="Measured performance">
+  <section class="numbers">
+    <div class="head"><h2>Performance</h2><p>Measured across the whole shell on Windows 11 Pro.</p></div>
     <img class="dark" src="media/benchmarks.svg" loading="lazy" alt="Measured performance" />
     <img class="pale" src="media/benchmarks-light.svg" loading="lazy" alt="Measured performance" />
   </section>

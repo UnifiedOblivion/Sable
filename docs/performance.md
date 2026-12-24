@@ -1,166 +1,129 @@
-# Performance of Sable v0.5.0
+# Performance of Sable v0.8.0
 
-All measurements below were collected on **Sable v0.5.0** compiled from the locked workspace with its release profile (`opt-level = "s"`, LTO, stripped) using **Rust 1.100.0** on one Windows 11 Pro PC (build 26300, AMD Ryzen 7 5800X, 8 cores / 16 logical processors). Desktop idle, native file search, ambient agent CPU, and crate micro-benchmarks ran separately. Results vary with hardware, installed apps, display refresh rates, scaling, active glass backdrops, and search scope.
+Everything here was measured with release builds (`opt-level = "s"`, LTO, stripped) on one PC with Windows 11 Pro (build 26300) and an AMD Ryzen 7 5800X with 8 cores and 16 logical processors. Results depend on your PC, your displays, the material you choose and what your apps and agents do.
+
+Processor time is given in milliseconds a second: 10 ms a second is one hundredth of one logical processor. All threads of Sable are counted, on the real desktop by processor cycles. The Windows compositor, coding agents and speech models are not.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="media/benchmarks-light.svg" />
-  <img src="media/benchmarks.svg" width="100%" alt="Sable v0.5.0 used 34.0 MiB at idle and recorded no CPU ticks in 20 seconds. In the dual-display rendering test, Matrix lights used 0.009 CPU cores with frame reuse and 3.022 with full redraws." />
+  <img src="media/benchmarks.svg" width="100%" alt="Sable v0.8.0 compared with v0.7.0 on the same dual-display desktop with coding agents active: processor time drops from 53 to 11 ms per second, memory in use from 91 to 28 MiB, and disk and cache reads from 12.2 to 0.7 MB per second. At rest in the whole-shell test, Sable uses 0.03 ms per second." />
 </picture>
 
-## Package sizes (Windows 11 x64)
+## On a real desktop
 
-| Artifact | Exact bytes | Size | Notes |
-| --- | ---: | ---: | --- |
-| `sable.exe` | 9,558,016 | **9.12 MiB** | Single native executable; 55 recorded cues across 5 sound palettes account for 2,897,728 bytes (2.76 MiB) |
-| `Sable-Setup-x64.exe` | 6,272,929 | **5.98 MiB** | Per-user Inno Setup 6 installer (LZMA2), no admin prompt |
-| `Sable-portable-x64.zip` | 5,360,061 | **5.11 MiB** | Portable folder containing `sable.exe`, `sable.portable`, `Read me.txt`, and `LICENSE` |
+The same desktop with v0.8.0 and v0.7.0 by turns, four times each: two 2560×1440 displays at 144 Hz, Dark Liquid Glass, Dither, Balanced motion, a Dock and a Notch on both displays, the Side Notch, and coding agents at work in T3 Code. Each figure is the middle of four samples of 20 to 22 seconds, taken 12 seconds after the start. Other work kept the processor busy all the time.
 
-## At rest (idle desktop)
-
-Measured with `sable.exe --phase1-proof` against the clean v0.5.0 release executable. All **24 of 24** desktop gates passed.
-
-| Measured during the desktop proof | Sable v0.5.0 |
-| --- | ---: |
-| Working set after Settings closed, before idle cleanup | **18.0 MiB** (17.95 MiB) |
-| Working set after settling (20 s, single-display opaque Dock) | **34.0 MiB** (34.02 MiB) |
-| Private committed memory after settling | **68.6 MiB** (68.62 MiB) |
-| Two-display idle working set (Dock widgets on both displays) | **17.8 MiB** working set · 68.1 MiB commit · 0 CPU ticks |
-| CPU time during the 20-second idle sample | **No CPU ticks recorded** (0.0%) |
-| Sable process tree after settling | **1** process |
-| WebView2 processes with Settings open → closed | **5 → 0** (225 ms teardown) |
-| GDI / USER / handle leaks across 9 repeat Settings visits | **0** GDI · **0** USER · **0** handle growth |
-
-Windows counts shared and private resident pages in **Working set** and process-private allocations (including pages Windows can page out) in **Private commit** — corresponding to **Working set** and **Commit size** in Task Manager's Details tab.
-
-After closing Settings or the Annotation Editor, Sable releases WebView2 child processes, previews, temporary artwork, and device data. When idle and above 45 MiB working set, Sable asks Windows to release cold pages. Idle CPU is sampled over 20.0 seconds (`cpu_100ns = 0`); Windows accounts process CPU in 15.625 ms ticks, so zero means no measurable CPU time elapsed during the quiet window.
-
-In v0.5.0, idle wakeups avoid unnecessary kernel and repaint work: a raw mouse move (`WM_INPUT`) asks Windows only where the pointer is when Dock previews are closed and edge springs are settled, idle timer checks avoid clock syscalls when no timer is scheduled, and unchanged 60-second settings polls, window switches, and agent polls trigger **0 repaints**.
-
-## A desktop with agents at work
-
-This is the figure to expect while coding agents run and Sable shows them. It counts all of Sable: the shell's loop, the T3 Code observer, reading the agents' records, drawing and handing pictures to Windows. It does not count the Windows compositor or the agents.
-
-**On a real desktop, v0.7.0** used **88 to 137 ms of processor time a second**, about 0.09 to 0.14 of one logical processor, with 54 MB in use and 89 MB private. That was the release build on two 2560×1440 displays at 144 Hz, with Dark Liquid Glass, Dither, Balanced motion and T3 Code agents at work. The main thread took about 55 ms, nine tenths of it in the kernel, and the T3 observer about 37 ms. The next version has not been measured on a real desktop yet.
-
-**In one test of the whole shell**, the same work costs 86% less after v0.7.0. The test runs the shell's own loop with real windows, glass and presents on two simulated 144 Hz displays, and the observer on an invented T3 Code profile of 2,700 threads that changes twice a second. Both columns are debug builds run in turn on the same PC, the mean of two runs of 24 seconds:
-
-| Processor time a second | v0.7.0 | After | Change |
+| | v0.7.0 | v0.8.0 | Change |
 | --- | ---: | ---: | ---: |
-| Five agents at work, two displays | 119.1 ms | **16.5 ms** | **-86%** |
-| … of which the main thread | 72.2 ms | 10.2 ms | -86% |
-| … the T3 observer | 29.6 ms | 5.8 ms | -80% |
-| … the drawing threads | 17.2 ms | 0.4 ms | -97% |
-| The loop wakes | 141 times | 15 times | -89% |
-| The same, with energy saver on | not measured | **5.7 ms** | |
-| The same, with the PC locked | not measured | **6.0 ms** | |
-| No agents, nothing moving | 0.05 ms | 0.07 ms | none |
+| Processor time a second, agents at work | 53 ms | **11 ms** | **-79%** |
+| … lowest and highest sample | 29 to 99 ms | 11 to 16 ms | |
+| … of which the main thread | 23 ms | 6 ms | -72% |
+| … reading T3 Code | 27 ms | 4 ms | -84% |
+| Read from disk or cache a second | 12.2 MB | **0.7 MB** | **-94%** |
+| Memory in use (working set) | 91 MiB | **28 MiB** | **-69%** |
+| Memory of its own (private) | 47 MiB | **33 MiB** | **-30%** |
+| From start to a Dock with its apps | 1.2 s | 1.2 s | none |
 
-Other work on the PC moves these figures by up to a factor of two, so compare only runs made in turn. What changed:
+Memory grows with use. After nine hours, v0.7.0 used 83 to 90 MiB of private memory on this desktop. v0.8.0 has not been measured for that long yet.
+
+## In a test of the whole shell
+
+The test runs the shell's own loop with real windows, glass and presents on two simulated 144 Hz displays, with the look above. For agents it reads an invented T3 Code profile of 2,700 threads that changes twice a second. It can be repeated on any PC, and other work on the PC moves it less than a real desktop.
+
+| Processor time a second | v0.8.0 |
+| --- | ---: |
+| At rest, nothing moving | **0.03 ms** |
+| Five agents at work | **13.3 ms** |
+| Music in both Notches, Balanced motion | **7.8 ms** |
+| Music in both Notches, Full motion | **13.6 ms** |
+| Six widgets in both Docks while a track plays | **7.8 ms** |
+| Six widgets on the desktop | **1.2 ms** |
+| Search open, nobody typing | **54 ms** |
+
+**Compared with v0.7.0**, with debug builds of both, run in turn, the mean of two runs of 24 seconds. A debug build is slower than what you download, so read the change and not the figures:
+
+| Processor time a second, five agents at work | v0.7.0 | v0.8.0 | Change |
+| --- | ---: | ---: | ---: |
+| All of Sable | 119.1 ms | 16.5 ms | **-86%** |
+| … the main thread | 72.2 ms | 10.2 ms | -86% |
+| … reading T3 Code | 29.6 ms | 5.8 ms | -80% |
+| … drawing | 17.2 ms | 0.4 ms | -97% |
+| The loop wakes | 141 times | 15 times | -89% |
+
+What changed:
 
 1. **Agent records are read when they change.** Every report from an agent made the main thread open all of its record files. With 109 files that took 44 to 57 ms each time, and now takes about 1 ms.
-2. **The T3 observer finds its rows through T3 Code's own indexes** instead of reading whole tables. It still opens the database read-only for each look, holds no transaction, and lets go of the file straight after.
+2. **T3 Code’s database is read through its own indexes** instead of table by table. Sable still opens it read-only for each check, keeps no open transaction, and closes the file right away.
 3. **An agent's next step draws only what shows it.** A resting Notch or a Dock is drawn again when its marks change.
-4. **All lights step together**, 15 times a second with Balanced motion and about 30 with Full. The Dock now keeps to that as the Notches do.
-5. **Lights hold still when nobody can see them:** the display is off, the PC is locked or another account has the screen. They also hold still with energy saver on or in a remote session. News is still drawn.
-6. **A fast mouse wakes the shell at most 165 times a second** instead of up to 1,000. A wake with nothing to do costs about 0.01 ms. Moves over Sable's own windows still arrive at once.
+4. **All lights step together**, 15 times a second with Balanced motion and about 30 with Full.
+5. **Lights pause when nobody can see them:** the display is off, the PC is locked, a full-screen app covers them or another account has the screen. They also pause with energy saver on or over Remote Desktop. New alerts still appear.
+6. **A fast mouse wakes the shell at most 165 times a second** and no longer up to 1,000 times.
+
+While agents work, T3 Code writes to its database all the time, so Sable looks every 1.2 seconds (every 3 seconds when nothing runs). One read takes 7 to 8 ms.
 
 ## Opening, moving and typing
 
-What each movement costs in processor time, over all threads and from its first frame to its last. It is not time anybody waits: Windows' software renderer spreads it over the processor's cores. Both columns are release builds of the version after v0.7.0, before and after the changes listed below, run in turn on the PC named at the top. Each figure is the median of three runs, of six for music, five for agents and two for widgets. The test runs the shell with real windows, Dark Liquid Glass, Dither and Balanced motion on two simulated 144 Hz displays, and does not count the Windows compositor.
+What each movement costs in processor time, from its first frame to its last. This is not time anybody waits: the software renderer of Windows spreads it over the cores. Both columns are builds made on the way to v0.8.0, before and after its last round of work, each figure the middle of three runs or more.
 
-| Processor time | Before | After | Change |
+| Processor time | Before | v0.8.0 | Change |
 | --- | ---: | ---: | ---: |
-| Search opens | 738 ms | **492 ms** | **-33%** |
-| Search takes seven letters | 1,661 ms | **325 ms** | **-80%** |
-| Search shuts | 545 ms | **383 ms** | **-30%** |
-| Search stays open and nobody types, a second | 3,879 ms | **54 ms** | **-99%** |
-| A wave along a Dock of 12 apps | 1,324 ms | **1,090 ms** | **-18%** |
-| An app is dragged over seven places | 1,119 ms | **989 ms** | **-12%** |
-| The Notch opens | 417 ms | **388 ms** | **-7%** |
+| Search opens | 738 ms | **492 ms** | -33% |
+| Search takes seven letters | 1,661 ms | **325 ms** | -80% |
+| Search shuts | 545 ms | **383 ms** | -30% |
+| A wave along a Dock of 12 apps | 1,324 ms | **1,090 ms** | -18% |
+| An app is dragged over seven places | 1,119 ms | **989 ms** | -12% |
+| The Notch opens | 417 ms | **388 ms** | -7% |
 | The Notch shuts | 208 ms | 208 ms | none |
 | The Side Notch opens, shuts | 204, 85 ms | 213, 84 ms | none |
-| Six widgets on the desktop, a minute | 313 ms | **70 ms** | **-78%** |
-| Six instruments on two Docks and a track that plays, a second | 9.9 ms | **7.8 ms** | **-21%** |
-| Music in both Notches, a second | 7.9 ms | 7.8 ms | none |
-| Five agents at work, a second | 13.2 ms | 13.3 ms | none |
+| Six widgets on the desktop, a minute | 313 ms | **70 ms** | -78% |
 
-| What the shell holds | Before | After | Change |
-| --- | ---: | ---: | ---: |
-| Private memory after the first layout | 24.2 MiB | **20.7 MiB** | -3.5 MiB |
-| … with apps, icons and Search loaded and Search open | 48.6 MiB | **41.0 MiB** | -7.6 MiB |
-| … after Search has closed and the shell has tidied up | 41.3 MiB | **37.5 MiB** | -3.8 MiB |
-| Working set after the same | 9.5 MiB | 9.7 MiB | none |
-| `sable.exe` | 11,741,184 bytes | **10,455,552 bytes** | **-11%** |
+What changed:
 
-The memory test has no agents, no Settings and no open files, so expect more on a desktop in use. What changed:
+1. **Each panel and bar is drawn straight into the image Windows displays.** It was previously drawn into one bitmap and copied to a second.
+2. **The glass backdrop under Search, cards, menus and widgets is reused** while items on top of it move. It blends about twenty light layers across the glass, making it the costliest part of a frame.
+3. **Each light is calculated only as far as it reaches.**
+4. **Search, menus and the Side Notch draw once per frame.**
+5. **The caret blinks alone.** Nothing else in Search redraws for it.
+6. **The Settings UI is compressed inside the executable** and unpacked when Settings opens.
 
-1. **Each surface is drawn straight into the picture Windows shows.** It was drawn into one picture and then copied to a second.
-2. **The sheet of glass under Search, cards, menus and widgets is kept** while what stands on it moves. It is some twenty lights over the whole surface, and the dearest part of a frame.
-3. **A light is worked out only as far as it reaches**, and no longer over the whole surface.
-4. **Search, menus and the Side Notch draw once for each frame.** Giving glass its new place wakes the shell, and a surface that drew on every wake woke it again: an open Search never rested.
-5. **The caret breathes alone.** Nothing else in Search is drawn for it, and it takes no steps while its light holds.
-6. **The page of Settings is packed inside the program** and unpacked when Settings opens.
+## Memory
 
-## Drawing agent indicators on two 144 Hz displays
-
-**These figures cover one part alone: drawing the lights.** They leave out handing each picture to Windows, the T3 observer and the agents' records, which together were most of the cost on a real desktop. For the whole, see the section above.
-
-Idle measurements above exclude active agent monitoring, local speech models, file indexing, recording, glass compositing, and open Settings. When live agents work on the desktop, status marks animate across the Dock, Notch, and Side Notch.
-
-In v0.5.0, settled surfaces no longer re-rasterize full layered WIC frames through Direct2D WARP when only status lights or badges move:
-
-1. **Quantized no-op frame skips:** Matrix LED cells quantize to 4 bits (`0..=15`); frames whose visible light grid matches the last painted frame are skipped entirely (~68% of ticks on the benchmark below).
-2. **Dirty-rect base-bitmap overlay patching:** Only the small badge, ear, or collapsed Side Notch rail rectangle (`~44×44` px or `~14×92` px) is restored from a cached snapshot, composited, and submitted via `UpdateLayeredWindowIndirect` (`prcDirty`).
-3. **Settled animation frame reuse & move-without-repaint:** Repeating status-light phases reuse cached frames directly (`patch_cycle`), and Dock slide motion moves stationary content without repainting icons.
-
-The [rendering benchmark](../crates/host/src/side/bench.rs) runs each case for five seconds in the same v0.5.0 test binary. It simulates two 144 Hz displays. Each has a Dock with 12 apps, weather, a clock and a working agent, plus a Notch. The test measures CPU time spent drawing these surfaces offscreen. One core means one logical processor busy for the whole sample.
-
-The cases named `v042_*` model the older full-redraw approach with the Side Notch off. The optimized cases also draw the Side Notch. Each percentage compares against full redraws with the same material. These figures describe rendering work in this test. They exclude the Windows compositor, live agent monitoring and the coding agents themselves.
-
-| Configuration (5.00 s @ dual 144 Hz) | Total CPU | Main thread | WARP pool | Full draws | Patch draws | Skipped | Working set | vs. full redraw |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Opaque (full redraws, no Side Notch) | 1.593 cores | 0.468 c | 1.124 c | 1,728 | 0 | 0 | 45.6 MiB | baseline |
-| Dark Liquid Glass (full redraws, no Side Notch) | 3.022 cores | 0.548 c | 2.474 c | 1,728 | 0 | 0 | 55.2 MiB | baseline |
-| Opaque · Matrix (+ Side Notch, dirty-rect patch) | **0.009 cores** | 0.009 c | 0.000 c | 0 | 597 | 1,275 | 50.5 MiB | **-99.4%** |
-| Dark Liquid Glass · Matrix + frame reuse (+ Side Notch, default) | **0.009 cores** | 0.006 c | 0.003 c | 0 | 597 | 1,275 | 54.1 MiB | **-99.7%** |
-| Dark Liquid Glass · Classic emblems (+ Side Notch) | **0.091 cores** | 0.037 c | 0.053 c | 0 | 2,993 | 31 | 50.5 MiB | **-97.0%** |
-
-Warmed allocation tests (`crates/dock/tests/allocations.rs`, `crates/island/tests/allocations.rs`) assert **0 Rust heap allocations** per warmed frame on both full and overlay-patched paths.
-
-When live T3 Code monitoring is enabled, its background observer checks the local v2 database WAL header and file metadata every 1.2 s while sessions are active (or every 3 s with none). It opens SQLite only when files change or at the fallback interval, and tells the desktop only when observed session data changes. While agents work, T3 Code writes to that database at almost every check, so expect nearly every check to read it. One read takes 7 to 8 ms, in the test above and on a real database.
-
-## Search, rendering and voice latency
-
-### Native file search
-
-Measured on a generated local tree of **32,768 files in 2,592 subfolders** containing 32 files named `Cargo.toml`, using Deep scope with unlimited depth, default folder exclusions, and Everything disabled. Nine separate processes each started with an empty Sable filename index while the Windows filesystem cache stayed intact.
-
-| Query across 9 fresh processes | Median |
+| What the shell holds in the test | v0.8.0 |
 | --- | ---: |
-| First full scan, no matches | **22.979 ms** |
-| Different missing name, cached index | **0.031 ms** |
-| Cached search for `Cargo.toml`, first result | **0.307 ms** |
-| Same query, first ten results | **2.713 ms** |
-| Same query, all 32 results | **8.228 ms** |
+| Private memory after the first layout | **20.7 MiB** |
+| … with apps, icons and Search loaded and Search open | **41.0 MiB** |
+| … after Search has closed and the shell has tidied up | **37.5 MiB** |
+| Working set after the same | **9.7 MiB** |
 
-First full scans ranged from 22.018 to 32.674 ms (22.018–24.108 ms across the 8 warm runs). Every run returned all 32 expected hits. Cached matches still check filesystem metadata before display. Scanning large drives with cold OS caches takes longer; Sable streams results progressively as the search worker runs.
+The test has no agents, no Settings and no open files. The table of the real desktop above shows what to expect in use. Settings and the Annotation Editor start WebView2 when they open. All of its processes end when they close.
 
-### Apps, commands, surfaces and voice
+## Size
 
-| Timed workload | Samples | Median | 95th percentile |
-| --- | ---: | ---: | ---: |
-| Tier-0 local catalog ranking (462 items) | 500 | **0.0051 ms** | **0.0080 ms** |
-| Tier-0 synthetic catalog ranking (10,000 items) | 500 | **0.0992 ms** | **0.2326 ms** |
-| Warm Search open (posted hotkey to handler return) | 50 | **0.448 ms** | **0.624 ms** |
-| Dock update and draw (1.0× scale) | 60 | **1.21 ms** | **1.40 ms** |
-| Notch update and draw (1.0× scale, 0 blank morph frames) | 60 | **1.38 ms** | **1.81 ms** |
-| Direct2D 15-icon draw (cached vs. uncached) | 200 | **0.143 ms** (vs. 0.396 ms) | **0.160 ms** (vs. 0.447 ms) |
-| Direct2D Search 10 highlighted labels + caret | 200 | **0.275 ms** | **0.310 ms** |
-| Dock 12-app full hover wave (1180×202) | 200 | **1.589 ms** | **1.859 ms** |
-| Voice 1024-pt FFT + Hann + 28 log bands | 5,000 | **8.63 µs/frame** | — |
-| Voice local dictation cleanup (237 built-in rules) | 1,000 | **16.90 µs/call** | — |
+| Download | Bytes | Size |
+| --- | ---: | ---: |
+| `sable.exe` | 10,557,952 | 10.07 MiB |
+| `Sable-Setup-x64.exe` | 6,990,339 | 6.67 MiB |
+| `Sable-portable-x64.zip` | 6,306,400 | 6.01 MiB |
 
-Active workloads — local Whisper models, cloud or local LLM requests, screen recording, live preview thumbnails, open Settings, large file scans, and glass backdrop compositing — add CPU, RAM, and GPU activity while in use.
+v0.7.0 was 10,374,656 bytes. 55 recorded sounds in five palettes take 2.76 MiB of it.
+
+## Parts, one at a time
+
+| | Middle | 95th percentile |
+| --- | ---: | ---: |
+| A frame of a Dock of 12 apps under the pointer, Sable, opaque | 1.16 ms | 1.24 ms |
+| … on glass | 1.88 ms | 2.44 ms |
+| … Dither, opaque | 1.01 ms | 1.25 ms |
+| … Dither, on glass | 1.83 ms | 1.96 ms |
+| 15 app icons, kept from an earlier frame | 0.12 ms | 0.14 ms |
+| 15 app icons, drawn for the first time | 0.39 ms | 0.48 ms |
+| Ten results in Search with their marked letters | 0.26 ms | 0.30 ms |
+| The bands of the voice wave, a frame | 0.011 ms | |
+| Cleaning up a dictation on this PC | 0.020 ms | |
+
+The Dock, the Notch and the Side Notch make no Rust heap allocations while drawing a frame they have drawn before. Automated tests verify this.
+
+**File search** was last measured on a quiet PC with v0.5.0: a first scan of 32,768 files in 2,592 folders took 23 ms, and a cached name took 0.3 ms to the first result. v0.7.0 and v0.8.0, run in turn, take the same time for that tree. In four folders of 8,192 files each, v0.8.0 takes 28% less time. Large drives that Windows has not read yet take longer, and results appear as they are found.
 
 ## Reproduce these measurements
 

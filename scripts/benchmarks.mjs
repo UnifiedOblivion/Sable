@@ -66,7 +66,7 @@ function draw(style) {
       text(EDGE, y + 11.5, 14, row.ours ? style.ink : style.soft, row.label, row.ours ? 'font-weight="600"' : ''),
       bar(style, BARS, y, to(row.value), ink),
       `<rect x="${end - 5}" y="${y - 3}" width="50" height="${BAR + 6}" fill="${style.sheet}"/>`,
-      text(end, y + 11.5, 14, style.ink, row.value.toFixed(3), 'font-weight="600" class="figure"'),
+      text(end, y + 11.5, 14, style.ink, row.value.toFixed(chart.digits), 'font-weight="600" class="figure"'),
     ].join('')
   })
   const told = [
