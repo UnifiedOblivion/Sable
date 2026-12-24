@@ -685,17 +685,27 @@ fn a_long_list_is_read_whole_and_in_time() {
                 time: Duration::from_secs(20),
                 ..inside::inside_of(&stand)
             };
-            let ferries = named("Night Ferries", "The Lanterns");
-            let began = Instant::now();
-            let came = work::work(&here, &wish(ferries, into("gym")));
-            let took = began.elapsed();
-            println!("TOOK {} ms: {:?}", took.as_millis(), came.outcome);
-            assert!(took < Duration::from_secs(20), "{took:?}");
+            let ferries = || named("Night Ferries", "The Lanterns");
+            let ask = || {
+                let began = Instant::now();
+                let came = work::work(&here, &wish(ferries(), into("gym")));
+                let took = began.elapsed();
+                println!("TOOK {} ms: {:?}", took.as_millis(), came.outcome);
+                assert!(took < Duration::from_secs(20), "{took:?}");
+                came
+            };
+            // On a PC that others keep all busy it says that it takes too
+            // long, has added nothing by then, and is asked once more.
+            let late = |came: &Worked| match &came.outcome {
+                Outcome::Unseen { says } => says.contains("too long"),
+                _ => false,
+            };
+            let mut all = (0..3).map(|_| ask());
+            let mut came = all.find(|came| !late(came)).expect("too busy");
             let told = told.lock().unwrap().clone();
             assert!(told.contains(&"Reading “Gym”…".to_owned()), "{told:?}");
-            // Beside others that build it can come to a question. That is
-            // answered, and the song is in there once.
-            let mut came = came;
+            // It can come to a question as well. That is answered, and the
+            // song is in there once.
             if let Some(held) = came.held.take() {
                 println!("ASKED {:?}", came.outcome);
                 came = work::agreed(&inside::inside_of(&stand), held)

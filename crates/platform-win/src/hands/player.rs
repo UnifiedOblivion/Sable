@@ -406,13 +406,15 @@ fn inside(el: &El) -> Vec<El> {
 fn a_row(el: &El) -> bool {
     is(el, UIA_ListItemControlTypeId) || is(el, UIA_DataItemControlTypeId)
 }
-/// What the rows of a list can stand in.
-const HOLDS: [UIA_CONTROLTYPE_ID; 5] = [
-    UIA_ListControlTypeId,
-    UIA_DataGridControlTypeId,
-    UIA_GroupControlTypeId,
-    UIA_PaneControlTypeId,
-    UIA_CustomControlTypeId,
+/// What stands beside the rows of a list and holds none.
+const ALONE: [UIA_CONTROLTYPE_ID; 7] = [
+    UIA_TextControlTypeId,
+    UIA_HyperlinkControlTypeId,
+    UIA_ButtonControlTypeId,
+    UIA_SplitButtonControlTypeId,
+    UIA_ImageControlTypeId,
+    UIA_ScrollBarControlTypeId,
+    UIA_ProgressBarControlTypeId,
 ];
 /// The words of a row in their order, without those on its buttons and those
 /// of rows inside it.
@@ -1334,16 +1336,22 @@ impl Room<'_> {
         });
         let side =
             |el: &El| !self.parts.playlist.is_empty() && id(el).contains(self.parts.playlist);
-        let next: Vec<Vec<i32>> = queues
-            .iter()
-            .chain(own)
-            .flat_map(|queue| self.all(queue, &rows, &self.one))
-            .map(|el| list::identity(&el))
-            .collect();
-        let known = |el: &El| side(el) || !next.is_empty() && next.contains(&list::identity(el));
+        let mut all: Vec<&El> = all.iter().filter(|el| a_row(el) && !side(el)).collect();
+        // Most often they stand in the list itself, which is quick to see.
+        // What is left then can still be deeper in one of them.
+        for scope in [TreeScope_Children, TreeScope_Descendants] {
+            for queue in queues.iter().chain(own) {
+                if all.is_empty() || self.terms.stopped() {
+                    break;
+                }
+                let theirs = self.found(queue, scope, &rows, &self.one);
+                let theirs: Vec<Vec<i32>> = theirs.iter().map(list::identity).collect();
+                all.retain(|el| !theirs.contains(&list::identity(el)))
+            }
+        }
         // What is in a row is only read for those that count. On a busy PC
         // that takes longer than all the rest.
-        let all = all.iter().filter(|el| a_row(el) && !known(el));
+        let all = all.into_iter().take_while(|_| !self.terms.stopped());
         let all = all.filter_map(|el| self.whole(el));
         let rows = all.filter_map(|el| Some((row(&el)?, el)));
         (rows.collect(), own.is_some())
@@ -1357,7 +1365,7 @@ impl Room<'_> {
         for part in self.found(list, TreeScope_Children, &any, &self.one) {
             if a_row(&part) {
                 out.push(part)
-            } else if deep > 0 && HOLDS.iter().any(|kind| is(&part, *kind)) {
+            } else if deep > 0 && !ALONE.iter().any(|kind| is(&part, *kind)) {
                 self.parts_of(&part, deep - 1, out)
             }
         }
@@ -1391,7 +1399,7 @@ impl Room<'_> {
             }
         }
         let mut there = vec![];
-        self.parts_of(list, 3, &mut there);
+        self.parts_of(list, 4, &mut there);
         let seen = |el: &El| unsafe { el.CachedIsOffscreen() }.is_ok_and(|b| !b.as_bool());
         let (from, to) = match all {
             true => (0, usize::MAX),
@@ -1585,7 +1593,7 @@ impl Room<'_> {
         let (start, wanted) = (Instant::now(), words::fold(title));
         let (mut last, mut since) = (0, Instant::now());
         let (mut bare, mut quiet) = (vec![], Instant::now());
-        let mut rows = vec![];
+        let (mut rows, mut asked) = (vec![], Instant::now());
         // The page of before can stay for a moment. Only the same search finds
         // the same rows again.
         let stays = if old.again { TURNS } else { TURNS * 3 };
@@ -1599,6 +1607,9 @@ impl Room<'_> {
             }
             let own;
             (rows, own) = self.rows(queues, shown);
+            if self.terms.stopped() {
+                return Ok(Said::Stopped { back: None });
+            }
             if start.elapsed() < stays {
                 rows.retain(|r| !old.before.contains(&trace(r)))
             }
@@ -1607,8 +1618,12 @@ impl Room<'_> {
                 continue;
             }
             if rows.is_empty() {
-                if self.asks() {
-                    return Ok(Said::Asks);
+                // Each time that goes through the whole window.
+                if asked.elapsed() >= NOTHING / 2 {
+                    if self.asks() {
+                        return Ok(Said::Asks);
+                    }
+                    asked = Instant::now()
                 }
                 if own {
                     continue;
