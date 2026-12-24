@@ -135,7 +135,7 @@
 
 <h2>What leaves this PC</h2>
 <section>
-  <Row label="Your voice" hint={cloud ? 'The recording goes to your speech model for transcription' + (prefs.voice_send_names ? ', with up to 40 names from your dictionary, your apps and your playlists' : '') + '. Requests typed in Search send no audio.' : 'Transcribed on this PC.'}>
+  <Row label="Your voice" hint={cloud ? 'The recording goes to your speech model for transcription' + (prefs.voice_send_names ? ', with up to 40 names from your dictionary and open apps' : '') + '. Requests typed in Search send no audio.' : 'Transcribed on this PC.'}>
     <button class="add" onclick={() => s.jump(4, 'voice_mode')}>{cloud ? 'Cloud engine' : 'Local engine'}<Icon name="right" size={13}/></button>
   </Row>
   <Row id="ask_model_acts" label="Your words" off={!acts}
