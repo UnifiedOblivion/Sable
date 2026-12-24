@@ -456,6 +456,14 @@ pub enum Step {
     FlushBack,
     /// A file that came out of the bin.
     FlushRestored,
+    /// What went to the bin, before it is written down where it lies.
+    FlushBinned,
+    /// What Windows wrote into a protected folder, where anybody may.
+    FlushDirect,
+    /// What a new worker finds, before it writes down what it saw.
+    FlushFirst,
+    /// The folder for old files is gone, before nobody looks after it.
+    FlushCleared,
     FlushEnd,
     /// The final file, before it is proven again.
     FlushAgain,

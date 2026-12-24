@@ -426,8 +426,8 @@ pub enum Record {
     Stray = 21 (items: Vec<u32>),
     /// Everything there is to say about these so far.
     Noted = 22 (items: Vec<(u32, Vec<Note>)>),
-    /// These folders are about to be made, and the time of that.
-    Making = 23 (time: u64, items: Vec<u32>),
+    /// Nobody has the names of these folders, and they are about to be made.
+    Making = 23 (items: Vec<u32>),
 }
 }
 
@@ -455,8 +455,8 @@ pub struct State {
     /// file that had it was on its way out: that one goes back to it.
     pub first: Option<Name>,
     pub notes: Vec<Note>,
-    /// A folder that is there and was made since then is ours.
-    pub making: Option<u64>,
+    /// The name was free just before this job took it: a folder there is ours.
+    pub making: bool,
 }
 /// One job as the journal knows it.
 #[derive(Clone, Debug)]
@@ -509,7 +509,7 @@ impl Job {
             Record::Direct(i) => each!(alone(i), |s, ()| s.direct = true),
             Record::Stray(i) => each!(alone(i), |s, ()| s.stray = true),
             Record::Noted(i) => each!(i, |s, notes| s.notes = notes),
-            Record::Making(time, i) => each!(alone(i), |s, ()| s.making = Some(time)),
+            Record::Making(i) => each!(alone(i), |s, ()| s.making = true),
             Record::Waiting(i) => each!(i, |s, clash| s.waiting = Some(clash)),
             Record::Again(i) => each!(i, |s, stamp| {
                 s.again = Some(stamp);

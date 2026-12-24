@@ -51,6 +51,30 @@ fn places(job: &Job, n: usize) -> Places {
     }
 }
 
+/// Drives on which this job changes something. A source that is only read stays
+/// as it was.
+fn changed(job: &Job) -> impl Iterator<Item = VolumeId> + '_ {
+    let at = |i: &Item| {
+        let reads = matches!(i.act, Act::Copy | Act::Folder);
+        let from = i.from.clone().filter(|_| !reads);
+        from.into_iter().chain(i.to.clone())
+    };
+    let all = job.plan.items.iter().flat_map(at);
+    all.map(|a| job.plan.folders[a.folder as usize].volume)
+}
+/// All that a job has on this drive are protected folders, where only Windows'
+/// engine writes. Nobody can flush there, and nothing there is called proven.
+fn sealed(job: &Job, volume: VolumeId) -> bool {
+    let asks = |f: u32| {
+        let items = job.plan.items.iter();
+        let mut there = items.filter(|i| i.to.as_ref().is_some_and(|t| t.folder == f));
+        there.any(|i| i.writer == Writer::Asking)
+    };
+    let folders = job.plan.folders.iter().enumerate();
+    let mut on = folders.filter(|f| f.1.volume == volume).peekable();
+    on.peek().is_some() && on.all(|f| asks(f.0 as u32))
+}
+
 #[derive(Default)]
 struct Reader {
     /// As the flushed records have them.
@@ -61,7 +85,7 @@ struct Reader {
     contents: BTreeMap<String, (VolumeId, bool)>,
     /// Names that were given or taken away since the last flush of a drive.
     names: HashMap<VolumeId, Vec<String>>,
-    /// Files on a stick that were not flushed again under their new name.
+    /// New files on a stick that were not flushed again under their name.
     on_stick: BTreeMap<String, String>,
     changes: usize,
 }
@@ -115,7 +139,7 @@ impl Reader {
             };
             let clean = |n: usize| {
                 let v = places(job, n).volume.unwrap();
-                match self.names.get(&v) {
+                match self.names.get(&v).filter(|_| !sealed(job, v)) {
                     Some(names) => Err(format!("{record:?} before {names:?} were flushed")),
                     None => Ok(()),
                 }
@@ -136,8 +160,8 @@ impl Reader {
                 Record::InBin(all) | Record::SourceBinned(all) => each(binned(all))?,
                 Record::Settled(_) | Record::Cleared => {
                     each((0..job.plan.items.len()).collect())?;
-                    let sources = job.plan.folders.iter().map(|f| f.volume);
-                    for v in sources {
+                    let all = job.plan.folders.iter().map(|f| f.volume);
+                    for v in all.filter(|v| !sealed(job, *v)) {
                         if let Some(names) = self.names.get(&v) {
                             return Err(format!("settled or cleared before {names:?}"));
                         }
@@ -164,7 +188,9 @@ impl Reader {
                     return bad("its content is not on the disk");
                 }
                 self.name(l.volume, l.to.as_ref().unwrap());
-                if l.id == 0 {
+                // A new file, whose source may be about to go. For all other
+                // names the flush of the drive has to do.
+                if l.id == 0 && self.any(|_, _, _, p| p.temp.as_ref() == Some(&from)) {
                     self.on_stick.insert(from, to);
                 }
             }
@@ -176,8 +202,8 @@ impl Reader {
             }
             Call::MakeFolder => {
                 let at = key(&l.at);
-                let planned = self.any(|_, i, _, p| {
-                    let ours = i.act == Act::Folder && p.to.as_ref() == Some(&at);
+                let planned = self.any(|_, i, s, p| {
+                    let ours = i.act == Act::Folder && p.to.as_ref() == Some(&at) && s.making;
                     ours || p.home.as_ref() == Some(&at)
                 });
                 if !planned {
@@ -337,8 +363,8 @@ pub fn check(log: &[Line], before: Vec<Job>, cut: bool) -> Result<usize, String>
     };
     if cut {
         let open = reader.jobs.iter().filter(|j| !j.closed());
-        let drives = open.flat_map(|j| j.plan.folders.iter().map(|f| f.volume));
-        reader.names = drives
+        reader.names = open
+            .flat_map(changed)
             .map(|v| (v, vec!["what was before the cut".to_owned()]))
             .collect()
     }

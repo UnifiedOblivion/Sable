@@ -600,6 +600,13 @@ impl Sys for Real {
         }
     }
     fn flush_folder(&self, at: &Folder) -> Res<()> {
+        // Windows' own driver for FAT does nothing at all for a folder, unless
+        // it is the root: that one is the whole drive.
+        let root = (at.volume.local && !at.volume.lasting_ids())
+            .then(|| at.place.components().take(2).collect::<PathBuf>())
+            .and_then(|root| self.folder(&root, Will::Change).ok())
+            .filter(|root| root.volume.id == at.volume.id);
+        let at = root.as_ref().unwrap_or(at);
         match unsafe { FlushFileBuffers(at.raw()) }.map_err(|e| from(Call::Flush, &e)) {
             // Sticks and servers may not know this for a folder. Nothing is
             // promised about names there, and a source waits for the flush of
