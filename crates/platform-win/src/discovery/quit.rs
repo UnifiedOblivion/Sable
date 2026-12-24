@@ -44,10 +44,11 @@ const CLOSING: Duration = Duration::from_secs(3);
 /// A new dialog has to stand this long. Some apps show one for a moment
 /// while they save by themselves.
 const QUESTION: Duration = Duration::from_millis(150);
-/// For an app that took its windows down and is on its way out.
+/// For an app that took its windows down, before it is asked once more.
 const LEAVING: Duration = Duration::from_millis(1500);
-/// Windows itself gives a Store app five seconds to save once it is closed.
-const STORE_LEAVING: Duration = Duration::from_secs(5);
+/// Before an app that took its windows down is ended from outside. It may be
+/// saving behind them. Windows gives a Store app as long.
+const SAVING: Duration = Duration::from_secs(5);
 /// For an app in the tray, after it was told that it ends now.
 const TRAY: Duration = Duration::from_millis(300);
 /// For the command an app has of its own. Steam takes up to ten seconds.
@@ -394,7 +395,7 @@ pub fn quit_app(targets: &[ProcessKey], framed: &[(usize, u32)], stop: &AtomicBo
     if !hardware::armed() {
         return Ending::Unarmed;
     }
-    ask_to_end(targets, framed, command_of(targets), stop)
+    ask_to_end(targets, framed, command_of(targets), false, stop)
 }
 fn command_of(targets: &[ProcessKey]) -> Option<(&str, Vec<&str>)> {
     let steam = reg(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath");
@@ -402,10 +403,12 @@ fn command_of(targets: &[ProcessKey]) -> Option<(&str, Vec<&str>)> {
         .iter()
         .find_map(|t| own_command(&t.2, steam.as_deref()).map(|arg| (t.2.as_str(), vec![arg])))
 }
+/// `closed` says that its window is gone already and it may be on its way out.
 fn ask_to_end(
     targets: &[ProcessKey],
     framed: &[(usize, u32)],
     own: Option<(&str, Vec<&str>)>,
+    mut closed: bool,
     stop: &AtomicBool,
 ) -> Ending {
     let mut app = Running {
@@ -477,24 +480,31 @@ fn ask_to_end(
             Look::Asks(window) => return Ending::Asks(Some(window)),
             Look::Stopped => return Ending::Stopped,
             Look::Stays(window) => return stays(window),
-            Look::Closed => {
-                let limit = if framed.is_empty() {
-                    LEAVING
+            // Windows ends a Store app itself, and does not let it listen
+            // meanwhile.
+            Look::Closed if !framed.is_empty() => {
+                return if app.leaves(SAVING) {
+                    Ending::Gone
+                } else if app.stopped() {
+                    Ending::Stopped
                 } else {
-                    STORE_LEAVING
-                };
-                if app.leaves(limit) {
+                    Ending::Runs
+                }
+            }
+            Look::Closed => {
+                if app.leaves(LEAVING) {
                     return Ending::Gone;
                 }
+                closed = true;
             }
             Look::Hidden => {}
         }
     }
-    ask_as_windows(app, &before, &asked)
+    ask_as_windows(app, &before, closed)
 }
 /// The second question, for an app with nothing left to see. Windows asks
 /// the same of every program before it signs out or updates.
-fn ask_as_windows(mut app: Running, before: &[Top], asked: &[Top]) -> Ending {
+fn ask_as_windows(mut app: Running, before: &[Top], closed: bool) -> Ending {
     // Only its own windows. The process that holds the frame of a Store app
     // holds those of all others too.
     let mut windows = app.tops();
@@ -556,19 +566,9 @@ fn ask_as_windows(mut app: Running, before: &[Top], asked: &[Top]) -> Ending {
             };
         }
     }
-    // An app that took its windows down by itself is on its way out. One
-    // with no window left to tell has had its time already.
-    let kept = asked.is_empty()
-        || app
-            .tops()
-            .iter()
-            .any(|t| asked.iter().any(|a| a.window == t.window));
-    let limit = match told.is_empty() {
-        true => Duration::ZERO,
-        false if kept => TRAY,
-        false => LEAVING,
-    };
-    if app.leaves(limit) {
+    // One in the tray has said that it is ready. One that took its windows
+    // down by itself is at work, and nobody can see at what.
+    if app.leaves(if closed { SAVING } else { TRAY }) {
         return Ending::Gone;
     }
     if app.stopped() {
@@ -693,8 +693,11 @@ fn close_with_app(
     if ending == Ending::Gone && leaves_by_itself(&app, stop) {
         return Closing::App;
     }
-    match ask_to_end(&app, &[], command_of(&app), stop) {
+    let closed = ending == Ending::Gone;
+    match ask_to_end(&app, &[], command_of(&app), closed, stop) {
         Ending::Gone => Closing::App,
+        // The window was closed, and nothing else of the app can be asked.
+        Ending::Unasked if closed => Closing::App,
         other => Closing::Left(other),
     }
 }

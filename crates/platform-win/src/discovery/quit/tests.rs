@@ -16,7 +16,12 @@ const CLASS: PCWSTR = w!("SableQuitStandIn");
 /// from outside leaves 0.
 const BY_ITSELF: i32 = 7;
 const SHUTDOWN: u32 = WM_APP + 1;
-const KINDS: [&str; 15] = [
+/// What one still works after its window is gone.
+const SAVES: Duration = Duration::from_millis(3500);
+const KINDS: [&str; 18] = [
+    "saving",
+    "saving behind",
+    "lingers",
     "two windows",
     "plain",
     "slow",
@@ -65,8 +70,16 @@ unsafe fn ask(window: HWND) {
 unsafe extern "system" fn stand(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let kind = KINDS[MODE.load(Ordering::Relaxed) as usize];
     match (m, kind) {
-        (WM_CLOSE, "plain" | "slow" | "two windows") => {
+        (WM_CLOSE, "plain" | "slow" | "two windows" | "saving" | "lingers") => {
             let _ = DestroyWindow(h);
+        }
+        // Its other window is never seen, and says yes to everything.
+        (WM_CLOSE, "saving behind") => {
+            let _ = DestroyWindow(h);
+            std::thread::spawn(|| {
+                std::thread::sleep(SAVES);
+                std::process::exit(BY_ITSELF)
+            });
         }
         (WM_CLOSE, "asks" | "asking") => ask(h),
         (WM_CLOSE, "asks inside") => {}
@@ -83,14 +96,14 @@ unsafe extern "system" fn stand(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             return LRESULT(0);
         }
         (WM_QUERYENDSESSION, _) => return LRESULT(1),
-        (WM_ENDSESSION, "deaf tray") => {}
+        (WM_ENDSESSION, "deaf tray" | "saving behind") => {}
         (WM_ENDSESSION, _) if w.0 != 0 => {
             let _ = DestroyWindow(h);
         }
         (SHUTDOWN, _) => {
             let _ = DestroyWindow(h);
         }
-        (WM_DESTROY, "two windows") => {}
+        (WM_DESTROY, "two windows" | "saving behind") => {}
         (WM_DESTROY, _) => PostQuitMessage(0),
         _ => return DefWindowProcW(h, m, w, l),
     }
@@ -127,6 +140,9 @@ fn stand_in() {
             "two windows" => {
                 show(None);
             }
+            "saving behind" => {
+                let _ = ShowWindow(show(None), SW_HIDE);
+            }
             "reason" => ShutdownBlockReasonCreate(window, w!("Saving")).unwrap(),
             "hung" => std::thread::sleep(Duration::from_secs(25)),
             _ => {}
@@ -136,9 +152,12 @@ fn stand_in() {
             DispatchMessageW(&m);
         }
     }
-    if kind == "slow" {
-        std::thread::sleep(Duration::from_millis(700))
-    }
+    std::thread::sleep(match kind.as_str() {
+        "slow" => Duration::from_millis(700),
+        "saving" => SAVES,
+        "lingers" => Duration::from_secs(25),
+        _ => Duration::ZERO,
+    });
     std::process::exit(BY_ITSELF)
 }
 /// Not a test: the command by which the last stand-in ends itself.
@@ -189,6 +208,7 @@ impl StandIn {
             "asking" => all.iter().any(|t| t.shown && !t.enabled),
             "reason" => all.iter().any(unsaved),
             "two windows" => all.iter().filter(|t| t.shown).count() == 2,
+            "saving behind" => all.len() > 1 && all.iter().filter(|t| t.shown).count() == 1,
             _ => all.iter().any(|t| t.shown),
         };
         while !ready(tops(&HashSet::from([me.0.id()]), &[])) {
@@ -218,7 +238,8 @@ impl StandIn {
     }
     fn quit(&mut self) -> (Ending, u128) {
         let began = Instant::now();
-        let ending = ask_to_end(&[self.key()], &[], None, &AtomicBool::new(false));
+        let stop = AtomicBool::new(false);
+        let ending = ask_to_end(&[self.key()], &[], None, false, &stop);
         (ending, began.elapsed().as_millis())
     }
 }
@@ -234,6 +255,46 @@ fn an_app_that_ends_when_asked_is_never_ended_from_outside() {
         println!("{kind}: {ms} ms");
         assert!(ms < 5000, "{kind} {ms}");
     }
+}
+/// A window that is gone does not say that the work is done. Whoever saves
+/// behind it is waited for, and whoever never leaves is ended in the end.
+/// Of a Store app that is up to Windows.
+#[test]
+fn an_app_that_saves_after_its_window_is_gone_gets_the_time() {
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for kind in ["saving", "saving behind"] {
+            s.spawn(move || {
+                let mut app = StandIn::start(kind);
+                let (ending, ms) = app.quit();
+                println!("{kind}: {ms} ms");
+                assert_eq!(
+                    (ending, app.ended()),
+                    (Ending::Gone, Some(BY_ITSELF)),
+                    "{kind}"
+                );
+            });
+            let stop = &stop;
+            s.spawn(move || {
+                let mut app = StandIn::start(kind);
+                let key = app.key();
+                let closing = close_with_app(app.window(), || vec![key], stop);
+                assert_eq!(closing, Closing::App, "close {kind}");
+                assert_eq!(app.0.wait().unwrap().code(), Some(BY_ITSELF), "{kind}");
+            });
+        }
+        s.spawn(|| {
+            let mut app = StandIn::start("lingers");
+            let (ending, ms) = app.quit();
+            println!("lingers: {ms} ms");
+            assert_eq!((ending, app.ended()), (Ending::Gone, Some(0)));
+        });
+        s.spawn(|| {
+            let mut app = StandIn::start("lingers");
+            let ending = ask_to_end(&[app.key()], &[app.window()], None, false, &stop);
+            assert_eq!((ending, app.ended()), (Ending::Runs, None));
+        });
+    });
 }
 #[test]
 fn a_tray_app_that_does_not_go_is_ended() {
@@ -344,7 +405,7 @@ fn stop_ends_the_ladder_and_not_the_app() {
     let stop = AtomicBool::new(false);
     let key = app.key();
     let ending = std::thread::scope(|s| {
-        let quit = s.spawn(|| ask_to_end(&[key], &[], None, &stop));
+        let quit = s.spawn(|| ask_to_end(&[key], &[], None, false, &stop));
         std::thread::sleep(Duration::from_millis(200));
         stop.store(true, Ordering::Release);
         quit.join().unwrap()
@@ -352,7 +413,7 @@ fn stop_ends_the_ladder_and_not_the_app() {
     assert_eq!((ending, app.ended()), (Ending::Stopped, None));
     // Stopped before it began, even a tray app is left to run.
     let mut tray = StandIn::start("deaf tray");
-    let ending = ask_to_end(&[tray.key()], &[], None, &stop);
+    let ending = ask_to_end(&[tray.key()], &[], None, false, &stop);
     assert_eq!((ending, tray.ended()), (Ending::Stopped, None));
 }
 #[test]
@@ -366,7 +427,8 @@ fn an_app_with_a_command_of_its_own_ends_by_it() {
         "discovery::quit::tests::stand_in_ends_the_other",
         "--ignored",
     ];
-    let ending = ask_to_end(&[key], &[], Some((&exe, args)), &AtomicBool::new(false));
+    let stop = AtomicBool::new(false);
+    let ending = ask_to_end(&[key], &[], Some((&exe, args)), false, &stop);
     let _ = std::fs::remove_file(mark());
     assert_eq!((ending, app.ended()), (Ending::Gone, Some(BY_ITSELF)));
 
@@ -425,7 +487,7 @@ fn another_process_of_the_same_id_is_not_ended() {
         (pid, birth, r"C:\Apps\other.exe".to_owned()),
     ] {
         assert_eq!(
-            ask_to_end(std::slice::from_ref(&wrong), &[], None, &stop),
+            ask_to_end(std::slice::from_ref(&wrong), &[], None, false, &stop),
             Ending::Gone
         );
         force(&[wrong]);
@@ -433,7 +495,10 @@ fn another_process_of_the_same_id_is_not_ended() {
     }
     // Nor is what Windows needs, whatever it is called by.
     let shell = (pid, birth, r"C:\Windows\explorer.exe".to_owned());
-    assert_eq!(ask_to_end(&[shell], &[], None, &stop), Ending::Denied);
+    assert_eq!(
+        ask_to_end(&[shell], &[], None, false, &stop),
+        Ending::Denied
+    );
     assert_eq!(app.ended(), None);
 }
 #[test]
