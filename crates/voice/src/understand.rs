@@ -1389,13 +1389,11 @@ fn searches(p: Part, cx: &Context) -> Option<Act> {
         Whom::Site(site) => Act::Link {
             to: links::search(site, &text)?,
         },
-        Whom::App(name) if task::is_player(&name) => {
-            Act::Music {
-                player: Some(name),
-                what: kind(what).unwrap_or(Music::Words(text)),
-                then: Then::Show,
-            }
-        }
+        Whom::App(name) if task::is_player(&name) => Act::Music {
+            player: Some(name),
+            what: kind(what).unwrap_or(Music::Words(text)),
+            then: Then::Show,
+        },
         Whom::App(name) => Act::Find {
             app: Some(name),
             text,

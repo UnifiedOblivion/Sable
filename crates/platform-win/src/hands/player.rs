@@ -1152,7 +1152,11 @@ impl Room<'_> {
             None if self.parts.go.is_empty() => {}
             None => return Ok(Said::Lost(Lost::Search)),
         }
-        let old = Old { before, page, again };
+        let old = Old {
+            before,
+            page,
+            again,
+        };
         // An empty box is one the player has cleared.
         let ours = || written().is_none_or(|now| now.is_empty() || now == text);
         self.results(shown, title, &queues, old, ours)

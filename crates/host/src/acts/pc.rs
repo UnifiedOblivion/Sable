@@ -2,18 +2,24 @@
 //! read or change, so that a test can stand in for the whole PC and see what
 //! would have been done to it. Every door that changes something is closed
 //! until the program is armed, whatever stands behind it.
+use super::players::lookup::{self, Known, Of};
 use crate::{
     desktop::{self, Ended, Forced, Leaving},
     hold,
-    media::asks::{Answer, Players, Which},
+    media::asks::{Answer, Players, Playing, Which},
     native,
 };
 use platform_win::{
     discovery::{self, Application},
-    hands::{self, Terms, View},
+    hands::{
+        self,
+        player::{Order, Said},
+        Terms, View,
+    },
     hardware::{self, AudioDevice, MediaKey},
     insert::WindowIdentity,
     places::{self, Placed, Spot},
+    players::{self, Parts},
     sound::{self, Change, Flow, Headset, Heard, Moved, Roles, Source, Want, Why},
     tune::{self, Setting, Value},
 };
@@ -200,6 +206,20 @@ pub trait Pc: Send + Sync {
     fn connect(&self, id: &str, on: bool, stop: &Stop) -> Result<bool, Why>;
 
     fn player(&self, which: &Which, key: Key, stop: &Stop) -> Answer;
+    /// All that show themselves to Windows, the ones that rest too.
+    fn players(&self, stop: &Stop) -> Vec<Playing>;
+    /// Works the window of a player by the facts of its row, once.
+    fn in_player(
+        &self,
+        window: Window,
+        parts: &'static Parts,
+        order: Order,
+        terms: &Terms,
+    ) -> Result<Said, hands::Why>;
+    /// Has a player open one of its own links.
+    fn show_in(&self, app: &Application, link: &str) -> bool;
+    /// What Apple's public search knows for these words.
+    fn known(&self, words: &str, of: Of, stop: &Stop) -> Vec<Known>;
     /// Whether anything can be heard now, of a player or not.
     fn sounds(&self) -> bool;
     fn media_key(&self, key: MediaKey) -> bool;
@@ -412,6 +432,24 @@ impl Pc for Windows {
 
     fn player(&self, which: &Which, key: Key, stop: &Stop) -> Answer {
         self.players.ask(which, key, stop)
+    }
+    fn players(&self, stop: &Stop) -> Vec<Playing> {
+        self.players.all(stop)
+    }
+    fn in_player(
+        &self,
+        window: Window,
+        parts: &'static Parts,
+        order: Order,
+        terms: &Terms,
+    ) -> Result<Said, hands::Why> {
+        hands::player::play(app_at(window), parts, order, terms)
+    }
+    fn show_in(&self, app: &Application, link: &str) -> bool {
+        hardware::armed() && players::open(app, link)
+    }
+    fn known(&self, words: &str, of: Of, stop: &Stop) -> Vec<Known> {
+        lookup::ask(words, of, stop)
     }
     fn sounds(&self) -> bool {
         hardware::sessions().iter().any(|s| s.active && !s.muted)

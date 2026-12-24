@@ -586,27 +586,39 @@ fn music_that_is_to_be_found_is_known_here() {
     let words = |words: &str| Music::Words(words.into());
     for (said, want) in [
         ("Search for my gym playlist", show(None, list("gym"))),
-        ("Show me my Road Trip playlist", show(None, list("Road Trip"))),
-        ("Open my gym playlist on Spotify", show(Some("Spotify"), list("gym"))),
-        ("Find the song Blue Harbour", show(None, song("Blue Harbour", None))),
+        (
+            "Show me my Road Trip playlist",
+            show(None, list("Road Trip")),
+        ),
+        (
+            "Open my gym playlist on Spotify",
+            show(Some("Spotify"), list("gym")),
+        ),
+        (
+            "Find the song Blue Harbour",
+            show(None, song("Blue Harbour", None)),
+        ),
         (
             "search for a song called Blue Harbour by the Lanterns",
             show(None, song("Blue Harbour", Some("the Lanterns"))),
         ),
-        ("Search Spotify for Queen", show(Some("Spotify"), words("Queen"))),
+        (
+            "Search Spotify for Queen",
+            show(Some("Spotify"), words("Queen")),
+        ),
         (
             "Search Spotify for my gym playlist",
             show(Some("Spotify"), list("gym")),
         ),
-        ("Search for Queen in Spotify", show(Some("Spotify"), words("Queen"))),
+        (
+            "Search for Queen in Spotify",
+            show(Some("Spotify"), words("Queen")),
+        ),
         (
             "Play Blue Harbour on YouTube Music",
             play("YouTube Music", words("Blue Harbour")),
         ),
-        (
-            "Play my gym playlist in TIDAL",
-            play("TIDAL", list("gym")),
-        ),
+        ("Play my gym playlist in TIDAL", play("TIDAL", list("gym"))),
     ] {
         assert_eq!(hear(said), want, "{said}");
     }

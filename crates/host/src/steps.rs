@@ -401,6 +401,10 @@ impl App {
         let mark = at(line.at);
         self.deed_step(line, mark, true)
     }
+    /// What an act does now, in the place of what it did until now.
+    pub fn deed_now(&mut self, line: Line) {
+        self.deed_step(line, At::Doing, false)
+    }
     /// With `keep` the step before it stays on the list.
     fn deed_step(&mut self, line: Line, mark: At, keep: bool) {
         let face = self.deed_face(line.app.as_deref(), None);

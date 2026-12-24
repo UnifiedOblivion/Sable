@@ -12,7 +12,7 @@ use super::{
     work::*,
 };
 use platform_win::hands::{
-    harmless, Asked, Change, Found, Item, Kind, Risk, Why, Work, Worked as Came,
+    self, harmless, Asked, Change, Found, Item, Kind, Risk, Why, Work, Worked as Came,
 };
 use std::time::Instant;
 use voice::acts::{self, Act, Offer, Outcome, Step};
@@ -197,6 +197,33 @@ pub fn work(here: &Here, view: u32, steps: &[Step]) -> Worked {
         }
         None => no(Why::Old).into(),
     }
+}
+/// Works one control of a list that was read just now.
+pub fn use_one(
+    here: &Here,
+    window: Window,
+    app: &str,
+    view: hands::View,
+    on: u16,
+    work: acts::Work,
+) -> Worked {
+    let view = Viewed {
+        window,
+        app: app.to_owned(),
+        id: view.id,
+        items: view.items,
+    };
+    let rest = Rest {
+        view,
+        steps: vec![Step {
+            on,
+            work,
+            then: None,
+        }],
+        asked: None,
+        before: None,
+    };
+    go(here, rest)
 }
 /// The steps in their order. A yes is for the first of them alone.
 pub fn go(here: &Here, rest: Rest) -> Worked {

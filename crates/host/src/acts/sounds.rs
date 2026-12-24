@@ -1,7 +1,7 @@
 //! What Ask does to sound and to players. Each outcome is told from what
 //! Windows or the player said afterwards.
 use super::{
-    already, done, not, unseen,
+    already, done, not, players, unseen,
     work::{theirs, to_page, told, Here, Not, Way, Worked},
     OFF,
 };
@@ -505,7 +505,14 @@ pub fn media(here: &Here, player: Option<&str>, key: Key) -> Result<Worked, Not>
         return Ok(already(says).into());
     }
     let app = named.or_else(|| app_behind(here, &answer));
-    let mut worked = told_by(key, answer, app.as_deref());
+    // What it does not let Windows do, its own window may still have.
+    let there = match (&answer, &app) {
+        (Answer::NotOffered(now), Some(app)) => players::in_window(here, app, Some(now), key),
+        (Answer::NoPlayer, Some(app)) if key == Key::Play => players::begins(here, app),
+        (Answer::NoPlayer, Some(app)) => players::in_window(here, app, None, key),
+        _ => None,
+    };
+    let mut worked = there.unwrap_or_else(|| told_by(key, answer, app.as_deref()));
     worked.app = app;
     Ok(worked)
 }
@@ -541,7 +548,7 @@ fn told_by(key: Key, answer: Answer, app: Option<&str>) -> Worked {
     }
 }
 /// What a player shows after it was asked.
-fn shows(key: Key, now: &Playing) -> String {
+pub fn shows(key: Key, now: &Playing) -> String {
     let song = match (now.title.is_empty(), now.artist.is_empty()) {
         (true, _) => None,
         (_, true) => Some(now.title.clone()),

@@ -22,6 +22,7 @@ use voice::acts::{Class, Key, Level, Music, Of, Place, Power, Step, Then, Work};
 
 mod controls;
 mod inside;
+mod players;
 mod session;
 
 /// The pretended PC as it stands.
@@ -50,6 +51,9 @@ struct Room {
     devices: Vec<AudioDevice>,
     headsets: Vec<Headset>,
     playing: Option<Playing>,
+    /// Players beside that one.
+    others: Vec<Playing>,
+    juke: players::Juke,
     /// Settings that were changed, by the number of the change.
     settings: Vec<(u64, &'static str, tune::Value)>,
     /// Nothing follows what is asked, as where an app hangs.
@@ -531,14 +535,50 @@ impl Pc for Stand {
         Ok(turned)
     }
 
-    fn player(&self, which: &Which, key: Key, _: &Stop) -> Answer {
-        let Some(mut now) = self.room().playing.clone() else {
+    fn players(&self, _: &Stop) -> Vec<Playing> {
+        players::all(self)
+    }
+    fn in_player(
+        &self,
+        window: Window,
+        parts: &'static platform_win::players::Parts,
+        order: hands::player::Order,
+        terms: &Terms,
+    ) -> Result<hands::player::Said, hands::Why> {
+        players::in_player(self, window, parts, order, terms)
+    }
+    fn show_in(&self, app: &discovery::Application, link: &str) -> bool {
+        self.note(format!("show {link}"));
+        // It comes in front by itself.
+        let window = app.windows.first().copied();
+        window.is_some_and(|window| {
+            self.room().front = Front::at(window, 0);
+            true
+        })
+    }
+    fn known(
+        &self,
+        words: &str,
+        of: super::players::lookup::Of,
+        _: &Stop,
+    ) -> Vec<super::players::lookup::Known> {
+        players::known(self, words, of)
+    }
+    fn player(&self, which: &Which, key: Key, stop: &Stop) -> Answer {
+        let is = |p: &Playing| match which {
+            Which::Any => true,
+            Which::Named(app) => app.plays_as(&p.player),
+            Which::This(player) => p.player == *player,
+        };
+        let Some(mut now) = self.players(stop).into_iter().find(is) else {
             return Answer::NoPlayer;
         };
-        if let Which::Named(app) = which {
-            if !app.plays_as(&now.player) {
-                return Answer::NoPlayer;
-            }
+        let bar = matches!(
+            key,
+            Key::Seek(_) | Key::Skip(_) | Key::Shuffle(_) | Key::Favourite(_)
+        ) || matches!(key, Key::RepeatOff | Key::RepeatOne | Key::RepeatAll);
+        if bar && self.room().juke.closed {
+            return Answer::NotOffered(now);
         }
         let state = match key {
             Key::Now => return Answer::Already(now),
@@ -556,7 +596,13 @@ impl Pc for Stand {
         if key == Key::Next {
             now.title.push_str(" again")
         }
-        self.room().playing = Some(now.clone());
+        {
+            let mut room = self.room();
+            let room = &mut *room;
+            let mut all = room.playing.iter_mut().chain(&mut room.others);
+            let there = all.find(|p| p.player == now.player);
+            *there.unwrap() = now.clone()
+        }
         let back = match key {
             Key::Pause => Some(Key::Play),
             Key::Play => Some(Key::Pause),
@@ -916,6 +962,12 @@ fn unarmed_no_act_changes_the_pc() {
     let typed = lined.type_in(1, 1, "x", None, &terms);
     assert_eq!(typed.unwrap_err(), off);
     lined.works((1, 1));
+    let parts = &platform_win::players::PLAYERS[0].parts;
+    let bar = hands::player::Order::PlayBar;
+    assert_eq!(pc.in_player((1, 1), parts, bar, &terms).unwrap_err(), off);
+    assert!(!pc.show_in(&app, "spotify:search:x"));
+    let of = super::players::lookup::Of::Song;
+    assert!(pc.known("x", of, &stop).is_empty());
     assert!(!pc.open("https://example.com") && !pc.page("ms-settings:") && !pc.keep(1));
     assert!(!pc.media_key(MediaKey::PlayPause));
     assert_eq!(pc.close(&leaving).0, not(OFF));
@@ -1396,15 +1448,8 @@ fn settings_go_through_their_table() {
 fn every_setting_has_the_page_that_is_offered() {
     let stand = Stand::new();
     let here = Here {
-        pc: Arc::new(stand.clone()),
         apps: vec![],
-        front: None,
-        stop: Stop::default(),
-        hides_taskbar: false,
-        excluded: vec![],
-        viewed: None,
-        wrote: vec![],
-        known: OnceCell::new(),
+        ..inside::inside_of(&stand)
     };
     for s in tune::rows() {
         let offer = work::to_page(s.title);

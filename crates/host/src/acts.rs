@@ -16,10 +16,10 @@ use std::{
     time::Instant,
 };
 use voice::{
-    acts::{Act, Offer, Outcome, Stop, Undo},
+    acts::{Act, Line, Offer, Outcome, Stop, Undo},
     apps::Apps,
     desktop::app_key,
-    spoken_settings,
+    spoken_settings, task,
     understand::Last,
 };
 use work::{Held, Here, Way, Worked};
@@ -29,6 +29,7 @@ mod inside;
 mod later;
 mod notch;
 mod pc;
+mod players;
 mod sounds;
 mod timed;
 mod work;
@@ -82,7 +83,15 @@ struct Asked {
     answers: Vec<String>,
     /// The answers are values of this setting.
     values: Option<(&'static tune::Setting, tune::Value)>,
+    /// What was asked about: as it was worked, and as it had come.
+    of: [Act; 2],
+    /// What each answer does, where the answer alone does not say it.
+    picks: Vec<Pick>,
 }
+/// An act, and which one is meant where several things have the name in it.
+type Pick = (Act, Option<usize>);
+/// Lines that workers have for the Notch, each with its request.
+type Telling = Arc<Mutex<Vec<(u64, Line)>>>;
 #[derive(Default)]
 pub struct Acts {
     /// Stands in for this PC in a test.
@@ -101,6 +110,12 @@ pub struct Acts {
     /// the place of one that nobody answered.
     held: Option<(u64, Held, Act)>,
     asked: Option<Asked>,
+    /// An answer that stands for another act: that one, and how it came. The
+    /// next answer is given to how it came.
+    picked: Option<[Act; 2]>,
+    /// The player that a request has used last.
+    player: Option<String>,
+    telling: Telling,
     last: Option<(Instant, Last)>,
     /// The window that was read last, for the steps in it.
     viewed: Option<inside::Viewed>,
@@ -207,6 +222,24 @@ impl Acts {
         let at = self.changes.iter().rposition(setting);
         at.map(|at| self.changes.remove(at)).into_iter().collect()
     }
+    /// What an act stands for that has come back with an answer in it. An act
+    /// has room for a name, and the answer can say more than that.
+    fn pick(&mut self, act: Act) -> Pick {
+        let Some(asked) = &self.asked else {
+            return (act, None);
+        };
+        let is = |answer: &String| {
+            let mut of = asked.of.iter();
+            of.any(|of| task::choose(of.clone(), answer.clone()) == act)
+        };
+        let all = asked.answers.iter().zip(&asked.picks);
+        let mut all = all.filter(|(answer, _)| is(answer));
+        let (Some((_, (what, nth))), None) = (all.next(), all.next()) else {
+            return (act, None);
+        };
+        self.picked = Some([what.clone(), act]);
+        (what.clone(), *nth)
+    }
     /// A value that was chosen where the question was not which setting.
     fn value_of(&mut self, act: &Act) -> Option<(&'static tune::Setting, tune::Value)> {
         let (Act::Setting { name, .. }, Some(asked)) = (act, &self.asked) else {
@@ -303,6 +336,8 @@ impl App {
             }),
         };
         self.acts.wrote.retain(|w| w.at.elapsed() < IT);
+        let (telling, request) = (self.acts.telling.clone(), self.acts.request);
+        let thread = unsafe { GetCurrentThreadId() };
         Here {
             pc,
             apps: self.bar.inventory.apps.clone(),
@@ -312,6 +347,16 @@ impl App {
             excluded: self.bar.prefs.screen_context_excluded_apps.clone(),
             viewed: self.acts.viewed.clone().filter(|_| inside),
             wrote: self.acts.wrote.clone(),
+            player: self.acts.player.clone(),
+            lookup: self.bar.prefs.ask_song_search,
+            nth: None,
+            tell: Arc::new(move |line| {
+                let mut all = telling.lock().unwrap_or_else(|e| e.into_inner());
+                all.push((request, line));
+                unsafe {
+                    let _ = PostThreadMessageW(thread, native::VOICE_EVENT, WPARAM(0), LPARAM(0));
+                }
+            }),
             known: OnceCell::new(),
         }
     }
@@ -355,12 +400,14 @@ impl App {
             let request = self.acts.request;
             return self.came(act, worked, to, request);
         }
-        let inside = matches!(act, Act::Work { .. } | Act::Find { .. });
+        let inside = matches!(act, Act::Work { .. } | Act::Find { .. } | Act::Music { .. });
         if inside && self.acts.touched == Some(self.acts.request) {
             return self.answer_act(&act, not(YOURS), to);
         }
         let value = self.acts.value_of(&act);
-        let here = self.here(stop, inside);
+        let (act, nth) = self.acts.pick(act);
+        let mut here = self.here(stop, inside);
+        here.nth = nth;
         let what = act.clone();
         self.begin_act(act, to, move || match value {
             Some((s, value)) => work::setting(&here, s, &value).unwrap_or_else(|no| *no),
@@ -412,6 +459,7 @@ impl App {
         let news = SHUTS.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.acts.news = news.or(self.acts.news.take());
         self.tell_news();
+        self.tell_lines();
         let mut at = 0;
         while at < self.acts.under_way.len() {
             if !self.acts.under_way[at].0.is_finished() {
@@ -423,6 +471,17 @@ impl App {
                 .join()
                 .unwrap_or_else(|| unseen("Sable couldn’t verify the result".into()).into());
             self.came(act, worked, to, request)
+        }
+    }
+    /// What an act is about to do, in the place of what it did until now. One
+    /// that nobody waits for any more says nothing.
+    fn tell_lines(&mut self) {
+        let told = self.acts.telling.clone();
+        let all = std::mem::take(&mut *told.lock().unwrap_or_else(|e| e.into_inner()));
+        for (request, line) in all {
+            if request == self.acts.request && self.deed_steps().running() {
+                self.deed_now(line)
+            }
         }
     }
     /// A shutdown that is close, or was slept through. It waits while the
@@ -473,6 +532,7 @@ impl App {
             left,
             touched,
             still,
+            picks,
             ..
         } = worked;
         self.acts.again(still);
@@ -532,9 +592,13 @@ impl App {
                 // There is room for so many. Whoever means another one says
                 // more of its name.
                 answers.truncate(island::steps::ANSWERS);
+                let came = self.acts.picked.take().filter(|[is, _]| *is == act);
+                let came = came.map_or(act.clone(), |[_, came]| came);
                 self.acts.asked = Some(Asked {
                     answers: answers.clone(),
                     values,
+                    of: [act.clone(), came],
+                    picks,
                 })
             }
             Outcome::Stopped => {}
@@ -552,6 +616,10 @@ impl App {
                     );
                     front.then(|| self.front_app()).flatten()
                 });
+                let plays = matches!(act, Act::Music { .. } | Act::Media { .. });
+                if plays && app.is_some() && !matches!(outcome, Outcome::Not { .. }) {
+                    self.acts.player = app.clone()
+                }
                 self.acts.remember(&act, app, &outcome)
             }
         }

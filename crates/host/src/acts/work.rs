@@ -1,6 +1,6 @@
 //! One act on a worker: from its class to the outcome that was read back.
 //! Nothing here touches the window thread or Sable's own state.
-use super::{already, asks, done, inside, later, not, pc::*, sounds, unseen, Made, OFF};
+use super::{already, asks, done, inside, later, not, pc::*, players, sounds, unseen, Made, OFF};
 use crate::{
     desktop::{Ended, Forced, Leaving},
     media::asks::Back,
@@ -13,7 +13,7 @@ use platform_win::{
 };
 use std::{cell::OnceCell, path::Path, sync::Arc, time::Duration};
 use voice::{
-    acts::{Act, Class, Offer, Outcome, Place, Power, Stop},
+    acts::{Act, At, Class, Line, Offer, Outcome, Place, Power, Stop},
     apps::{self, Among, Apps, Found},
     links::{self, Folder, Link},
 };
@@ -24,7 +24,7 @@ const LOOK: Duration = Duration::from_millis(25);
 const FOLLOWS: Duration = Duration::from_millis(600);
 /// How long an app may take to show its first window. Some start for longer.
 /// Then the outcome says that it was started and not that it is there.
-const STARTS: Duration = match cfg!(test) {
+pub const STARTS: Duration = match cfg!(test) {
     true => Duration::from_millis(300),
     false => Duration::from_secs(8),
 };
@@ -50,6 +50,14 @@ pub struct Here {
     pub viewed: Option<inside::Viewed>,
     /// What Sable has written into windows lately.
     pub wrote: Vec<inside::Wrote>,
+    /// The player that Ask has used last, by its name.
+    pub player: Option<String>,
+    /// Apple's public search may be asked.
+    pub lookup: bool,
+    /// Of two things with one name, the one the person has chosen.
+    pub nth: Option<usize>,
+    /// Puts a line on the Notch while the act goes on.
+    pub tell: Arc<dyn Fn(Line) + Send + Sync>,
     pub known: OnceCell<Apps>,
 }
 
@@ -77,6 +85,12 @@ pub struct Worked {
     pub left: Option<String>,
     /// The person's own hand ended it. Only they start it again.
     pub touched: bool,
+    /// The app itself asks the person something, in its own window.
+    pub asks_there: bool,
+    /// What each answer of a `Which` does, where the answer alone does not
+    /// say it. With the place of the one that is meant, among several of its
+    /// name.
+    pub picks: Vec<(Act, Option<usize>)>,
     // Of a way back alone.
     /// It is behind them, though it did not end as done: somebody changed it
     /// since, or it is gone.
@@ -100,6 +114,8 @@ impl From<Outcome> for Worked {
             wrote: None,
             left: None,
             touched: false,
+            asks_there: false,
+            picks: vec![],
             over: false,
             rest: None,
             still: vec![],
@@ -161,6 +177,8 @@ pub enum Way {
     Placed(Vec<(Window, Stood, Option<Stands>)>, String),
     /// A control inside a window.
     Control(inside::Control),
+    /// The window of a player.
+    Window(players::Undoing),
     /// A setting of Sable's own: before, and after.
     Own(serde_json::Value, serde_json::Value),
     /// A note, a reminder, an alarm or a timer that was made.
@@ -174,7 +192,7 @@ impl Way {
     /// Whether it leads into the window of an app.
     pub fn inside(&self) -> bool {
         match self {
-            Self::Control(_) => true,
+            Self::Control(_) | Self::Window(_) => true,
             Self::All(ways) => ways.iter().any(Self::inside),
             _ => false,
         }
@@ -185,6 +203,14 @@ impl Here {
     /// What the hands may read, and what stops them.
     pub fn terms(&self) -> Terms {
         voice::hands::terms(self.excluded.clone(), &self.stop)
+    }
+    /// Tells the person what comes next, before it is done.
+    pub fn says(&self, line: &str, app: &str) {
+        (self.tell)(Line {
+            says: line.to_owned(),
+            app: Some(app.to_owned()),
+            at: At::Doing,
+        })
     }
     /// The apps as they are now. Looked at once in an act, and only where it
     /// names one.
@@ -392,7 +418,7 @@ fn carry_out(here: &Here, act: &Act) -> Result<Worked, Not> {
         Act::Level { of, to } => sounds::level(here, of, *to)?,
         Act::Mute { of, on } => sounds::mute(here, of, *on)?,
         Act::Media { player, key } => sounds::media(here, player.as_deref(), *key)?,
-        Act::Music { .. } => later::music(here, act)?,
+        Act::Music { .. } => players::music(here, act)?,
         Act::Setting { name, to } => by_words(here, name, to)?,
         Act::Page { name } => page(here, name)?,
         Act::Power { kind } => match power(*kind) {
@@ -941,6 +967,7 @@ fn take_back(here: &Here, way: Way) -> Worked {
         }
         Way::Placed(windows, name) => placed_back(here, windows, name),
         Way::Control(control) => inside::control_back(here, control),
+        Way::Window(undoing) => players::back(here, undoing),
         // Sable's own is taken back on the thread that holds it, and several
         // have gone their way above.
         Way::Own(..) | Way::Entry(_) | Way::Timer(..) | Way::All(_) => not(OFF).into(),

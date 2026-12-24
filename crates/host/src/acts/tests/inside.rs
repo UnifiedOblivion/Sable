@@ -210,7 +210,7 @@ fn what_was_worked_goes_back_where_all_of_it_can() {
     assert_eq!(stand.log(), ["type \"old words\" into Message"]);
     app.bar.writable = false;
 }
-fn inside_of(stand: &Stand) -> Here {
+pub fn inside_of(stand: &Stand) -> Here {
     Here {
         pc: Arc::new(stand.clone()),
         apps: stand.room().apps.clone(),
@@ -220,6 +220,10 @@ fn inside_of(stand: &Stand) -> Here {
         excluded: vec![],
         viewed: None,
         wrote: vec![],
+        player: None,
+        lookup: false,
+        nth: None,
+        tell: Arc::new(|_| {}),
         known: OnceCell::new(),
     }
 }
