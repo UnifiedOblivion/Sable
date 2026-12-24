@@ -42,6 +42,8 @@ pub struct Here {
     /// The window in front as Ask began.
     pub front: Option<Seen>,
     pub stop: Stop,
+    /// How long whoever asked waits for the outcome.
+    pub time: Duration,
     /// Sable itself keeps the Windows taskbar away.
     pub hides_taskbar: bool,
     /// Apps the person has closed to Sable's eyes.
