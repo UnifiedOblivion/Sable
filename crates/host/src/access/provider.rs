@@ -5,7 +5,7 @@
 #![allow(non_upper_case_globals)]
 use super::*;
 use windows::{
-    core::{implement, IUnknown, IUnknownImpl, Interface, BOOL, BSTR, PCWSTR},
+    core::{implement, IUnknown, IUnknownImpl, Interface, Ref, BOOL, BSTR, PCWSTR},
     Win32::System::{
         Com::SAFEARRAY,
         Ole::{SafeArrayCreateVector, SafeArrayDestroy, SafeArrayPutElement},
@@ -26,7 +26,10 @@ const ROOT: i32 = 0;
     ISelectionItemProvider,
     IExpandCollapseProvider,
     IRangeValueProvider,
-    IValueProvider
+    IValueProvider,
+    IItemContainerProvider,
+    IVirtualizedItemProvider,
+    IScrollItemProvider
 )]
 struct Node {
     win: Arc<Win>,
@@ -61,6 +64,7 @@ unsafe fn array<T>(kind: VARENUM, values: &[T]) -> Result<*mut SAFEARRAY> {
 impl Part {
     fn control(self) -> UIA_CONTROLTYPE_ID {
         match self {
+            Self::Window => UIA_WindowControlTypeId,
             Self::Pane => UIA_PaneControlTypeId,
             Self::Toolbar => UIA_ToolBarControlTypeId,
             Self::Group => UIA_GroupControlTypeId,
@@ -114,15 +118,22 @@ impl Node_Impl {
     /// The list and this element's place in it.
     fn here(&self) -> Result<(Arc<Tree>, usize)> {
         let tree = self.win.tree()?;
-        let at = if self.id == ROOT {
-            0
-        } else {
-            tree.find(self.id).ok_or_else(unavailable)?
-        };
-        if at >= tree.items.len() {
-            return Err(unavailable());
+        if self.id == ROOT {
+            return (!tree.items.is_empty())
+                .then_some((tree, 0))
+                .ok_or_else(unavailable);
         }
-        Ok((tree, at))
+        if let Some(at) = tree.find(self.id) {
+            return Ok((tree, at));
+        }
+        let far = tree.far(self.id).ok_or_else(unavailable)?;
+        Ok((Arc::new(far), 2))
+    }
+    /// Rows of this list that are not elements while they are out of sight.
+    fn long(&self) -> Result<Arc<dyn Long>> {
+        let tree = self.win.tree()?;
+        let long = tree.long.iter().find(|l| l.list() == self.id);
+        long.cloned().ok_or_else(|| failed(UIA_E_NOTSUPPORTED))
     }
     fn read<T>(&self, get: impl FnOnce(&Element) -> Option<T>) -> Result<T> {
         let (tree, at) = self.here()?;
@@ -143,7 +154,16 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
     }
     fn GetPatternProvider(&self, pattern: UIA_PATTERN_ID) -> Result<IUnknown> {
         let (tree, at) = self.here()?;
-        if !tree.items[at].answers(pattern) {
+        let e = &tree.items[at];
+        let in_long = |id: i32| tree.long.iter().any(|l| l.list() == id);
+        let answers = match pattern {
+            UIA_ItemContainerPatternId => in_long(e.id),
+            UIA_VirtualizedItemPatternId | UIA_ScrollItemPatternId => {
+                e.part == Part::ListItem && in_long(tree.items[e.parent].id)
+            }
+            _ => e.answers(pattern),
+        };
+        if !answers {
             return none();
         }
         let me: IRawElementProviderSimple = self.to_interface();
@@ -268,9 +288,10 @@ impl IRawElementProviderFragmentRoot_Impl for Node_Impl {
         }
     }
     fn GetFocus(&self) -> Result<IRawElementProviderFragment> {
-        match self.win.tree()?.focused() {
-            Some(e) => Ok(self.sibling(e.id)),
-            None => none(),
+        let tree = self.win.tree()?;
+        match tree.focus {
+            Some(id) if tree.focused().is_some() || tree.far(id).is_some() => Ok(self.sibling(id)),
+            _ => none(),
         }
     }
 }
@@ -294,10 +315,19 @@ impl IToggleProvider_Impl for Node_Impl {
 impl ISelectionProvider_Impl for Node_Impl {
     fn GetSelection(&self) -> Result<*mut SAFEARRAY> {
         let (tree, at) = self.here()?;
-        let chosen: Vec<IUnknown> = tree
-            .children(at)
-            .filter(|i| tree.items[*i].chosen == Some(true))
-            .filter_map(|i| self.sibling(tree.items[i].id).cast().ok())
+        let ids = match self.long() {
+            // A client asks each of them in turn. A hundred thousand would
+            // hold it for minutes, and it can find them one by one.
+            Ok(long) => long.chosen(MANY),
+            Err(_) => {
+                let chosen = |i: &usize| tree.items[*i].chosen == Some(true);
+                let of = tree.children(at).filter(chosen);
+                of.map(|i| tree.items[i].id).collect()
+            }
+        };
+        let chosen: Vec<IUnknown> = ids
+            .into_iter()
+            .filter_map(|id| self.sibling(id).cast().ok())
             .collect();
         // An array of objects is given each pointer itself, and takes its own
         // reference to it.
@@ -316,7 +346,7 @@ impl ISelectionProvider_Impl for Node_Impl {
         }
     }
     fn CanSelectMultiple(&self) -> Result<BOOL> {
-        Ok(false.into())
+        Ok(self.long().is_ok().into())
     }
     fn IsSelectionRequired(&self) -> Result<BOOL> {
         Ok(self.read(|e| Some(e.part == Part::Tabs))?.into())
@@ -327,6 +357,9 @@ impl ISelectionItemProvider_Impl for Node_Impl {
         self.ask(Verb::Choose)
     }
     fn AddToSelection(&self) -> Result<()> {
+        if self.is_of_many()? {
+            return self.ask(Verb::Add(true));
+        }
         // One at a time: adding the chosen one changes nothing.
         if self.read(|e| e.chosen)? {
             Ok(())
@@ -335,6 +368,9 @@ impl ISelectionItemProvider_Impl for Node_Impl {
         }
     }
     fn RemoveFromSelection(&self) -> Result<()> {
+        if self.is_of_many()? {
+            return self.ask(Verb::Add(false));
+        }
         Err(failed(UIA_E_INVALIDOPERATION))
     }
     fn IsSelected(&self) -> Result<BOOL> {
@@ -347,6 +383,56 @@ impl ISelectionItemProvider_Impl for Node_Impl {
             i if i < tree.items.len() => self.sibling(tree.items[i].id).cast(),
             _ => none(),
         }
+    }
+}
+/// The most chosen rows a client is given in one answer.
+const MANY: usize = 1000;
+impl Node_Impl {
+    /// It is a row of a list in which more than one can be chosen.
+    fn is_of_many(&self) -> Result<bool> {
+        let (tree, at) = self.here()?;
+        let list = tree.items[tree.items[at].parent].id;
+        Ok(tree.long.iter().any(|l| l.list() == list))
+    }
+}
+impl IItemContainerProvider_Impl for Node_Impl {
+    fn FindItemByProperty(
+        &self,
+        after: Ref<IRawElementProviderSimple>,
+        property: UIA_PROPERTY_ID,
+        value: &VARIANT,
+    ) -> Result<IRawElementProviderSimple> {
+        let long = self.long()?;
+        let sought = match property {
+            UIA_PROPERTY_ID(0) => Sought::Any,
+            UIA_NamePropertyId => Sought::Name(BSTR::try_from(value)?.to_string()),
+            UIA_SelectionItemIsSelectedPropertyId => Sought::Chosen(bool::try_from(value)?),
+            _ => return Err(windows::Win32::Foundation::E_INVALIDARG.into()),
+        };
+        let after = match after.as_ref() {
+            // The number is the last part of the name each row goes by.
+            Some(row) => {
+                let id = unsafe { row.GetPropertyValue(UIA_AutomationIdPropertyId)? };
+                let id = BSTR::try_from(&id)?.to_string();
+                let id = id.strip_prefix("sable-").and_then(|n| n.parse().ok());
+                Some(id.ok_or_else(unavailable)?)
+            }
+            None => None,
+        };
+        match long.after(after, &sought) {
+            Some(id) => self.sibling(id).cast(),
+            None => none(),
+        }
+    }
+}
+impl IVirtualizedItemProvider_Impl for Node_Impl {
+    fn Realize(&self) -> Result<()> {
+        self.ask(Verb::Reveal)
+    }
+}
+impl IScrollItemProvider_Impl for Node_Impl {
+    fn ScrollIntoView(&self) -> Result<()> {
+        self.ask(Verb::Reveal)
     }
 }
 impl IExpandCollapseProvider_Impl for Node_Impl {

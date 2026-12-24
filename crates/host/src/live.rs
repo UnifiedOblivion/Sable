@@ -219,6 +219,7 @@ impl App {
             self.finish_scan()
         }
         self.poll_hardware();
+        self.finish_quits();
         self.finish_bin();
         self.finish_system();
         self.poll_tray();

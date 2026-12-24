@@ -187,6 +187,10 @@ cargo test --locked -p sable --bin sable --no-run
 foreach ($bench in 'bench_moves', 'bench_open_search', 'bench_dock_instruments', 'a_minute_of_six_widgets') {
     cargo test --release --locked -p sable --bin sable -- --ignored --nocapture $bench
 }
+
+# 8. The window of Sable Files, promise beside result, in about a minute. It
+#    stands on a desktop nobody sees, over folders it makes and removes.
+cargo test --release --locked -p sable --bin sable -- --ignored --nocapture lab_of_the_window
 ```
 
 [File search benchmark](../crates/platform-win/examples/search_latency.rs) · [Desktop checks](../crates/host/src/proof/phase1.rs) · [Ambient CPU benchmark](../crates/host/src/side/bench.rs) · [Working desktop and memory](../crates/host/src/working_desktop.rs) · [Idle measurement](../crates/host/src/proof.rs) · [Settings teardown](../crates/host/src/proof/phase1/motion.rs)

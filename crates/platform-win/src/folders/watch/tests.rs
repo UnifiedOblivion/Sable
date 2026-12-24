@@ -34,6 +34,10 @@ struct Fake {
     /// Whoever asks for the file manager waits as long as this is held.
     gate: Mutex<()>,
     asked: AtomicU32,
+    /// The file manager is Sable itself.
+    ours: AtomicBool,
+    /// What was sent to Explorer and has not come yet.
+    sent: Mutex<Vec<Place>>,
 }
 /// The file manager's windows are numbers from here on.
 const MANAGER: isize = 0x7000_0000;
@@ -76,6 +80,7 @@ impl Source for Own {
         drop(self.0.gate.lock());
         Some(FileManager {
             follows: !self.0.unsupported.load(SeqCst),
+            own: self.0.ours.load(SeqCst),
             // One that is not given up when it shows nothing in time.
             ..FileManager::sample(r"C:\nowhere\fpilot.exe")
         })
@@ -128,6 +133,14 @@ impl Source for Own {
     }
     fn shown(&self) -> Shown {
         self.0.shown.lock().unwrap().clone()
+    }
+    fn sending(&self) -> bool {
+        !self.0.sent.lock().unwrap().is_empty()
+    }
+    fn sent(&self, place: &Place) -> bool {
+        let mut sent = self.0.sent.lock().unwrap();
+        let at = sent.iter().position(|p| p == place);
+        at.map(|at| sent.remove(at)).is_some()
     }
 }
 
@@ -365,6 +378,42 @@ fn a_tab_that_stays_keeps_its_window() {
     assert_eq!(desk.end(&told), End::Handed);
     assert!(!is_open(c) && is_open(b) && is_untouched(w));
     unsafe { DestroyWindow(handle(w)).unwrap() }
+}
+
+/// Sable has sent a folder to Explorer. The window that comes for it is never
+/// hidden and stays, and one for another folder that comes first goes over.
+#[test]
+fn a_folder_that_sable_sent_away_stays_with_explorer() {
+    let desk = Desktop::new();
+    desk.fake.ours.store(true, SeqCst);
+    desk.fake.sent.lock().unwrap().push(place("sent"));
+    for (folder, end) in [("other", End::Handed), ("sent", End::Again)] {
+        let w = window();
+        let tab = desk.tab(w, Look::Soon);
+        let told = desk.follow(w, None);
+        let read = desk.fake.read.load(SeqCst);
+        assert!(until(|| desk.fake.read.load(SeqCst) > read + 1));
+        assert!(is_untouched(w), "{folder} was hidden");
+        desk.shows(tab, at(folder));
+        assert_eq!(desk.end(&told), end);
+        assert_eq!(is_open(w), folder == "sent");
+        if is_open(w) {
+            assert!(is_untouched(w));
+            unsafe { DestroyWindow(handle(w)).unwrap() }
+        }
+    }
+    // The mark is used up: the next one goes over, hidden, and so does the
+    // same folder right after it.
+    for _ in 0..2 {
+        let w = window();
+        let tab = desk.tab(w, Look::Soon);
+        let told = desk.follow(w, None);
+        assert!(until(|| held(w)));
+        desk.shows(tab, at("sent"));
+        assert_eq!(desk.end(&told), End::Handed);
+    }
+    let all = ["other", "sent", "sent"].map(place);
+    assert_eq!(desk.fake.folders(), all);
 }
 
 /// The hidden window has the keyboard when Explorer shows it. It is given
@@ -782,9 +831,9 @@ fn a_program_of_the_same_name_is_not_explorer() {
     assert!(source::is_explorer(&own.join("Explorer.EXE")));
     assert!(!source::is_explorer(&own.join(r"Temp\explorer.exe")));
     assert!(!source::is_explorer(Path::new(r"C:\Rival\explorer.exe")));
-    assert!(!Explorer.trusts(unsafe { GetCurrentProcessId() }));
+    assert!(!Explorer(None).trusts(unsafe { GetCurrentProcessId() }));
     let shell = unsafe { GetShellWindow() };
     if !shell.is_invalid() {
-        assert!(Explorer.trusts(maker(shell).1));
+        assert!(Explorer(None).trusts(maker(shell).1));
     }
 }

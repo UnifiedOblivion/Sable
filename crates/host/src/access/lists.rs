@@ -192,7 +192,7 @@ impl List {
         }
         Tree {
             items: self.items,
-            focus: None,
+            ..Default::default()
         }
     }
 }

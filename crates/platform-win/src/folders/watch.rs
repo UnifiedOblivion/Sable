@@ -11,6 +11,7 @@
 pub use super::veil::{held, let_go_all};
 use super::{
     arrival::{command_line, program, Coming},
+    leave::Marks,
     rules::{Desk, End, Front, Hands, Look, Place, GUARD},
     source::{is, maker, open_windows, tabs, Explorer, Source},
     veil::Veil,
@@ -190,9 +191,10 @@ impl FileManager {
 /// Show every folder window that a copy of Sable left hidden. This asks
 /// Explorer nothing.
 pub fn recover() {
-    let [class, _] = Explorer.classes();
+    let explorer = Explorer(None);
+    let [class, _] = explorer.classes();
     for h in open_windows(class) {
-        if Explorer.trusts(maker(h).1) {
+        if explorer.trusts(maker(h).1) {
             veil::recover(h)
         }
     }
@@ -310,6 +312,12 @@ impl Desk for OnItsWay {
     fn typing(&self) -> bool {
         self.shared.source.typing(self.window)
     }
+    fn ours(&self) -> bool {
+        self.manager.as_ref().is_some_and(|m| m.own)
+    }
+    fn sent(&mut self, place: &Place) -> bool {
+        self.shared.source.sent(place)
+    }
     fn start(&mut self, place: &Place, chosen: Option<&Path>) -> bool {
         let Some(manager) = &self.manager else {
             return false;
@@ -390,8 +398,11 @@ impl Shared {
             folder: false,
         };
         // Explorer shows it any moment now. It is hidden first and shown
-        // again when the answer is no, unless that was the last one too.
-        if self.follows.load(SeqCst) {
+        // again when the answer is no, unless that was the last one too. One
+        // that Sable has sent to Explorer is never hidden, and until it is
+        // read this may be that one.
+        let sending = self.source.sending();
+        if self.follows.load(SeqCst) && !sending {
             way.hide()
         }
         way.manager = self.manager();
@@ -402,7 +413,9 @@ impl Shared {
         let Some(manager) = way.manager.clone() else {
             return way.finish(End::NotStarted);
         };
-        way.hide();
+        if !sending {
+            way.hide()
+        }
         let end = loop {
             let end = rules::hand_over(&mut way, &GUARD);
             if way.folder && matches!(end, End::Handed | End::NoWindow) {
@@ -660,7 +673,7 @@ impl Watch {
     /// `kept` is called when a window that was on its way, or could have been,
     /// stays with Explorer after all.
     pub fn new(kept: impl Fn() + Send + 'static) -> Option<Self> {
-        Self::over(Box::new(Explorer), kept)
+        Self::over(Box::new(Explorer(Marks::watched())), kept)
     }
     fn over(source: Box<dyn Source>, kept: impl Fn() + Send + 'static) -> Option<Self> {
         let (tell, told) = mpsc::channel();

@@ -5,8 +5,9 @@
 //! file manager someone has, and nothing here writes to the registry.
 use super::*;
 use std::{
+    ffi::OsString,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 use windows::{
@@ -18,12 +19,19 @@ use windows::{
 };
 
 mod arrival;
+pub mod claim;
+mod drives;
 mod explorer;
+mod leave;
+pub mod registry;
 mod rules;
 mod source;
 mod stand;
 mod veil;
 mod watch;
+pub use drives::{is_built_in, is_locked, is_near};
+pub use leave::{to_explorer, Leaves};
+pub use stand::Waiting;
 pub use watch::{held, let_go_all, recover, Watch};
 
 /// File managers that select a file when they are started with its path. Any
@@ -45,6 +53,8 @@ pub struct FileManager {
     /// Whether it can be told when its window has opened. Where it cannot,
     /// no window of Explorer's is hidden or closed for it.
     pub follows: bool,
+    /// It is this very program. Then nothing is started: it is told.
+    pub own: bool,
     /// Empty where Windows alone can start it.
     exe: PathBuf,
     /// Its command line after the program, with Windows' own placeholder.
@@ -56,8 +66,15 @@ pub struct FileManager {
 /// A question to Windows: a class, a verb and what is asked about them.
 type Ask<'a> = &'a dyn Fn(&str, &str, ASSOCSTR) -> Option<String>;
 
-fn ask_windows(class: &str, verb: &str, what: ASSOCSTR) -> Option<String> {
+/// Without a verb, about the one that a double click means.
+pub fn ask_windows(class: &str, verb: &str, what: ASSOCSTR) -> Option<String> {
+    let chosen = verb.is_empty();
     let (class, verb) = (HSTRING::from(class), HSTRING::from(verb));
+    let verb = if chosen {
+        PCWSTR::null()
+    } else {
+        PCWSTR(verb.as_ptr())
+    };
     let mut text = [0u16; 2048];
     let mut len = text.len() as u32;
     let told = unsafe {
@@ -66,7 +83,7 @@ fn ask_windows(class: &str, verb: &str, what: ASSOCSTR) -> Option<String> {
             ASSOCF_INIT_DEFAULTTOFOLDER,
             what,
             PCWSTR(class.as_ptr()),
-            PCWSTR(verb.as_ptr()),
+            verb,
             Some(PWSTR(text.as_mut_ptr())),
             &mut len,
         )
@@ -131,10 +148,17 @@ impl FileManager {
         // call. It is named here, and cannot be started.
         let handler = ask("Directory", "open", ASSOCSTR_DELEGATEEXECUTE).is_some();
         // `cmd /c` and its like open the window through someone else.
-        let own = exe.is_absolute() && !is_windows_own(&exe);
+        let direct = exe.is_absolute() && !is_windows_own(&exe);
+        let own = std::env::current_exe().is_ok_and(|me| same_file(&me, &exe));
+        let known = if own {
+            here().is_some()
+        } else {
+            direct && !given_up(&exe)
+        };
         Some(Self {
             name,
-            follows: own && !handler && !given_up(&exe),
+            follows: known && !handler,
+            own,
             folder: folder.to_string(),
             exe: if handler { PathBuf::new() } else { exe },
             home,
@@ -144,7 +168,7 @@ impl FileManager {
     /// out twice in a row opens its folders in some way that cannot be told.
     fn came(&self, came: bool) {
         // A program that was tried out by hand has a window. It is only slow.
-        if selects(&self.exe) {
+        if self.own || selects(&self.exe) {
             return;
         }
         let mut lost = LOST.lock().unwrap_or_else(|e| e.into_inner());
@@ -194,6 +218,23 @@ impl FileManager {
                 && folder(&self.exe).is_some_and(|own| Some(own) == folder(program))
     }
 }
+/// Shows a folder in this program itself, or its home where there is none,
+/// with these in it selected. The answer is the window that shows it.
+pub type Here = dyn Fn(Option<&Path>, &[OsString]) -> Option<isize> + Send + Sync;
+static HERE: Mutex<Option<Arc<Here>>> = Mutex::new(None);
+/// From now on this program can show folders, or no longer.
+pub fn show_here(show: Option<Arc<Here>>) {
+    *HERE.lock().unwrap_or_else(|e| e.into_inner()) = show
+}
+fn here() -> Option<Arc<Here>> {
+    HERE.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+/// Show a file in its folder, or the folder where there is no file.
+fn told_here(folder: Option<&Path>, file: Option<&Path>) -> Option<isize> {
+    let name = file.and_then(Path::file_name).map(OsString::from);
+    here()?(folder, name.as_slice())
+}
+
 /// How often in a row each program was asked for a window that never came.
 static LOST: Mutex<Vec<(PathBuf, u8)>> = Mutex::new(Vec::new());
 fn given_up(exe: &Path) -> bool {
@@ -205,7 +246,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
     a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
 }
 /// The folder Windows is in.
-fn windows_folder() -> PathBuf {
+pub(crate) fn windows_folder() -> PathBuf {
     let mut path = [0u16; 260];
     let len = unsafe { GetSystemWindowsDirectoryW(Some(&mut path)) } as usize;
     String::from_utf16_lossy(&path[..len.min(path.len())]).into()
@@ -244,6 +285,11 @@ fn launch(program: &std::ffi::OsStr, args: &str) -> Option<Process> {
     unsafe { ShellExecuteExW(&mut info) }.ok()?;
     Some(Process(info.hProcess))
 }
+/// Open a folder as a double click does: in the program Windows asks.
+pub fn as_windows_does(folder: &Path) -> bool {
+    let _com = Apartment::enter();
+    launch(folder.as_os_str(), "").is_some()
+}
 /// A window by its number, which unlike its handle can go between threads.
 fn handle(raw: isize) -> HWND {
     HWND(raw as _)
@@ -279,12 +325,14 @@ pub fn reveal(path: &Path) -> bool {
         && apart(move || {
             let shown = FileManager::current().is_some_and(|m| {
                 let folder = path.parent().unwrap_or(&path);
+                if m.own {
+                    return told_here(Some(folder), Some(&path)).is_some();
+                }
                 rules::GUARD.remember(&rules::Place::Folder(folder.to_path_buf()));
                 m.show(&path).is_some()
             });
             if !shown {
-                let args = format!(r#"/select,"{}""#, path.display());
-                launch("explorer.exe".as_ref(), &args);
+                to_explorer(Leaves::File(&path));
             }
         })
 }
@@ -299,6 +347,7 @@ mod tests {
             Self {
                 name: "x".into(),
                 follows: true,
+                own: false,
                 exe: exe.into(),
                 folder: r#""%1""#.into(),
                 home: String::new(),
@@ -459,6 +508,41 @@ mod tests {
         let known = FileManager::sample(r"C:\Tools\fpilot.exe");
         (0..5).for_each(|_| known.came(false));
         assert!(!super::given_up(&known.exe));
+    }
+    /// Sable itself opens folders here. It is followed once it can show them,
+    /// and is never started for one.
+    #[test]
+    fn sable_is_told_and_not_started() {
+        let _alone = veil::alone();
+        let exe = std::env::current_exe().unwrap();
+        let command = format!(r#""{}" --open "%1""#, exe.display());
+        let list = [("Directory", "open", ASSOCSTR_COMMAND, &*command)];
+        let found = || FileManager::from(&answers(&list)).unwrap();
+        assert!(found().own && !found().follows);
+        let told = Arc::new(Mutex::new(vec![]));
+        let to = told.clone();
+        show_here(Some(Arc::new(move |folder, names| {
+            let folder = folder.map(Path::to_path_buf);
+            to.lock().unwrap().push((folder, names.to_vec()));
+            Some(7)
+        })));
+        assert!(found().follows);
+        assert_eq!(told_here(None, None), Some(7));
+        let (folder, file) = (Path::new(r"C:\a"), Path::new(r"C:\a\b.txt"));
+        assert_eq!(told_here(Some(folder), Some(file)), Some(7));
+        show_here(None);
+        assert_eq!(told_here(None, None), None);
+        assert!(!found().follows);
+        let is = [
+            (None, vec![]),
+            (Some(folder.to_path_buf()), vec!["b.txt".into()]),
+        ];
+        assert_eq!(*told.lock().unwrap(), is);
+        // Another copy of Sable is a file manager like any other.
+        let other = r#""C:\Other\sable.exe" --open "%1""#;
+        let list = [("Directory", "open", ASSOCSTR_COMMAND, other)];
+        let found = FileManager::from(&answers(&list)).unwrap();
+        assert!(!found.own && found.follows);
     }
     /// A `"` would end the path early and make the rest of it switches.
     #[test]

@@ -22,6 +22,9 @@ mod export_dock;
 mod export_taskbar;
 mod export_voice;
 mod file_manager;
+mod files;
+#[path = "files/window.rs"]
+mod files_window;
 mod files_work;
 mod fullscreen;
 mod glass;
@@ -291,7 +294,11 @@ struct App {
     activity: dictation_activity::Activity,
     dictations: dictations::Dictations,
     memory: memory::Store,
-    undo_setting: Option<(serde_json::Value, serde_json::Value)>,
+    undo_setting: Option<desktop::Undo>,
+    /// That change was the last thing asked, so "undo that" means it.
+    undo_last: bool,
+    /// Apps on their way out, each looked for once more after it has gone.
+    quits: Vec<live::Worker<desktop::QuitTold>>,
 
     settings: Option<live::Worker<(settings::States, settings::Network)>>,
     control: Option<live::Worker<bool>>,
@@ -523,6 +530,8 @@ impl App {
             dictations: Default::default(),
             memory: memory::Store::open(live),
             undo_setting: None,
+            undo_last: false,
+            quits: vec![],
 
             settings: None,
             control: None,
@@ -2323,6 +2332,8 @@ fn attach_parent_console_if_cli() {
                 | "--settings-host"
                 | "--editor-host"
                 | "--record-host"
+                | "--files"
+                | "--files-guest"
                 | "--remove-agent-hooks"
         )
     ) {
@@ -2343,6 +2354,9 @@ fn main() -> AnyResult<()> {
     {
         platform_win::agents::hooks::run(&std::env::args().nth(2).ok_or("Missing harness")?)?;
         return Ok(());
+    }
+    if let Some(code) = files::role() {
+        std::process::exit(code)
     }
     if std::env::args_os()
         .nth(1)
@@ -2470,6 +2484,8 @@ fn run() -> AnyResult<()> {
         Some("--settings-host") => return webview_settings::host(),
         Some("--editor-host") => return editor_host::host(),
         Some("--record-host") => return capture::record::run_host(),
+        Some("--files") => return files_window::role(),
+        Some("--files-guest") => return files::guest::role::role(),
         // Sable Setup's uninstaller, before it removes the program.
         Some("--remove-agent-hooks") => {
             // Sable Setup runs this as it removes the program: nothing is

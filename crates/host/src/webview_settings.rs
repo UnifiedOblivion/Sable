@@ -239,6 +239,12 @@ enum Message {
     StartAtSignIn {
         on: bool,
     },
+    /// Windows opens folders with this copy of Sable, or with whoever had
+    /// them before.
+    OpenFoldersHere {
+        on: bool,
+    },
+    RepairFolders,
     Rendered {
         tab: usize,
     },
@@ -374,6 +380,8 @@ impl Message {
                 | VoiceSample
                 | SoundSample { .. }
                 | StartAtSignIn { .. }
+                | OpenFoldersHere { .. }
+                | RepairFolders
                 | PreviewNotchState { .. }
                 | Hardware { .. }
                 | Page { .. }
@@ -425,6 +433,8 @@ struct SettingsCache {
     start_at_sign_in: Option<bool>,
     /// The program Windows opens folders with, unless that is Explorer.
     file_manager: Option<Option<folders::FileManager>>,
+    /// Who opens folders, and whether Sable may.
+    folder_opening: Option<Value>,
     imports: Option<(
         artifacts::import::SourceProbe,
         artifacts::import::SourceProbe,
@@ -812,6 +822,12 @@ impl App {
             })
             .collect()
     }
+    /// Who opens folders has changed, or is just about to.
+    pub fn folders_shown_again(&mut self) {
+        self.ui.cache.file_manager = None;
+        self.ui.cache.folder_opening = None;
+        self.ui.dirty = true
+    }
     fn refresh_settings_cache(&mut self) {
         let b = &self.bar;
         if self.ui.cache.credentials.is_none() {
@@ -848,6 +864,10 @@ impl App {
             let asked = b.writable.then(folders::FileManager::current).flatten();
             self.ui.cache.file_manager = Some(asked);
         }
+        if self.ui.tab == 9 && self.ui.cache.folder_opening.is_none() {
+            self.ui.cache.folder_opening = Some(self.folder_opening());
+        }
+        let b = &self.bar;
         if b.writable && self.ui.tab == VOICE_PAGE && self.ui.cache.imports.is_none() {
             let store_ref = b.shelf.store.as_ref();
             let sc = artifacts::import::default_screencut_dir()
@@ -1037,6 +1057,7 @@ impl App {
             "update":self.updates.state(),
             "start_at_sign_in":start_at_sign_in,
             "file_manager":cache.file_manager.iter().flatten().next().map(|m| json!({"name":m.name,"follows":m.follows})),
+            "folder_opening":cache.folder_opening,
             "materials":materials,"ramp":b.prefs.accent.ramp(),
             "hardware":self.hardware_json(),
             "voice":{
@@ -1556,7 +1577,8 @@ impl App {
                         8 => self.ui.cache.credentials = None,
                         9 => {
                             self.ui.cache.start_at_sign_in = None;
-                            self.ui.cache.file_manager = None
+                            self.ui.cache.file_manager = None;
+                            self.ui.cache.folder_opening = None
                         }
                         _ => {}
                     }
@@ -1612,6 +1634,8 @@ impl App {
                         self.ui.dirty = true
                     }
                 }
+                OpenFoldersHere { on } => self.open_folders_here(on),
+                RepairFolders => self.repair_folders(),
                 ReorderPin { id, to } => {
                     if let Some(from) = self.bar.pins.position(&id) {
                         if self.bar.pins.reorder(from, to) {

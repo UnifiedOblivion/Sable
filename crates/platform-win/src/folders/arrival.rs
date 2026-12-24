@@ -25,6 +25,24 @@ pub trait Started {
     fn tie(&mut self, window: isize) -> Tie;
     /// It has handed the folder to a copy that was running, and ended.
     fn ended(&self) -> bool;
+    /// The window, where it has said so itself.
+    fn window(&self) -> Option<isize> {
+        None
+    }
+}
+/// Sable's own window, which was there when it answered.
+pub struct Told(pub isize);
+impl Started for Told {
+    fn follow(&mut self) {}
+    fn tie(&mut self, _: isize) -> Tie {
+        Tie::None
+    }
+    fn ended(&self) -> bool {
+        true
+    }
+    fn window(&self) -> Option<isize> {
+        Some(self.0)
+    }
 }
 /// The windows someone can see, with their titles.
 pub type Shown = HashMap<isize, String>;
@@ -76,6 +94,10 @@ impl Coming {
         front: isize,
         claimed: &mut HashSet<isize>,
     ) -> Option<Came> {
+        if let Some(window) = self.started.window() {
+            let new = !self.before.contains_key(&window);
+            return Some(Came { window, new });
+        }
         self.started.follow();
         claimed.retain(|window| now.contains_key(window));
         let least = if self.started.ended() || self.since.elapsed() >= ALONE {
@@ -357,6 +379,18 @@ mod tests {
         // A number that is free again can come back as another window.
         assert_eq!(a.look(&windows(&[]), 1, &mut claimed), None);
         assert!(claimed.is_empty());
+    }
+    /// Sable has said which window it is, so nothing is made of titles.
+    #[test]
+    fn a_window_of_sables_own_is_believed_at_once() {
+        let place = Place::Folder(r"C:\Work\Plans".into());
+        let mut claimed = HashSet::new();
+        for (window, new) in [(5, false), (9, true)] {
+            let before = windows(&[(5, "Music")]);
+            let mut c = Coming::new(&place, before, 1, Box::new(Told(window)));
+            let came = c.look(&windows(&[(5, "Music")]), 1, &mut claimed);
+            assert_eq!(came, Some(Came { window, new }));
+        }
     }
     #[test]
     fn someone_switching_to_the_file_manager_is_no_arrival() {

@@ -1410,7 +1410,7 @@ impl Canvas<'_> {
             }
         }
     }
-    fn cached_bitmap(&self, img: &std::sync::Arc<Image>) -> Result<ID2D1Bitmap> {
+    pub(crate) fn cached_bitmap(&self, img: &std::sync::Arc<Image>) -> Result<ID2D1Bitmap> {
         let key = std::sync::Arc::as_ptr(img) as usize;
         if let Some(entry) = self.res.borrow().bitmaps.get(&key) {
             if entry.weak.strong_count() > 0 {
@@ -1419,9 +1419,10 @@ impl Canvas<'_> {
         }
         let bitmap = self.bitmap(img)?;
         let mut res = self.res.borrow_mut();
-        if res.bitmaps.len() >= 64 {
+        let most = 64 + res.more_bitmaps;
+        if res.bitmaps.len() >= most {
             res.bitmaps.retain(|_, v| v.weak.strong_count() > 0);
-            if res.bitmaps.len() >= 64 {
+            if res.bitmaps.len() >= most {
                 res.bitmaps.clear();
             }
         }

@@ -174,6 +174,15 @@ pub trait Desk {
     fn in_sight(&self) -> bool;
     /// Something is being typed in it, such as a new name for a file.
     fn typing(&self) -> bool;
+    /// Sable itself is the file manager. What it sends to Explorer is marked,
+    /// so nothing has to be guessed from what comes back.
+    fn ours(&self) -> bool {
+        false
+    }
+    /// This was sent to Explorer, and is its own.
+    fn sent(&mut self, _: &Place) -> bool {
+        false
+    }
     fn start(&mut self, place: &Place, chosen: Option<&Path>) -> bool;
     /// The file manager has a window for it.
     fn arrived(&mut self) -> bool;
@@ -197,6 +206,9 @@ pub enum End {
 /// How long each step may take. A window that is hidden is never kept so for
 /// longer than these together.
 const READ: Duration = Duration::from_millis(3000);
+/// The same where Sable is the file manager: it takes the PC's folders from
+/// Explorer altogether, so a window that nobody can read is seen soon.
+const READ_OURS: Duration = Duration::from_millis(1000);
 const CHOOSE: Duration = Duration::from_millis(1500);
 pub const ARRIVE: Duration = Duration::from_millis(4000);
 const CHECK: Duration = Duration::from_millis(300);
@@ -214,7 +226,7 @@ pub fn hand_over(desk: &mut impl Desk, guard: &Guard) -> End {
         Ok(found) => found,
         Err(end) => return end,
     };
-    if !guard.admits(&place, desk.now()) {
+    if desk.sent(&place) || !desk.ours() && !guard.admits(&place, desk.now()) {
         return End::Again;
     }
     if !desk.start(&place, chosen.as_deref()) {
@@ -265,6 +277,7 @@ pub fn hand_over(desk: &mut impl Desk, guard: &Guard) -> End {
 /// Where it is and what is selected there, once that can be relied on.
 fn read(desk: &mut impl Desk) -> std::result::Result<(Place, Option<PathBuf>), End> {
     let start = desk.now();
+    let limit = if desk.ours() { READ_OURS } else { READ };
     let mut at: Option<(Place, Instant)> = None;
     let mut complete = None;
     loop {
@@ -304,7 +317,7 @@ fn read(desk: &mut impl Desk) -> std::result::Result<(Place, Option<PathBuf>), E
             }
         }
         let folder = matches!(at, Some((Place::Folder(_), _)));
-        if now - start > if folder { READ + CHOOSE } else { READ } {
+        if now - start > if folder { limit + CHOOSE } else { limit } {
             return Err(End::Unreadable);
         }
         if !desk.rest() {
@@ -349,6 +362,8 @@ mod tests {
         typing: bool,
         /// What it shows once the file manager has been started.
         then: Option<Look>,
+        ours: bool,
+        sent: Option<Place>,
     }
     impl Fake {
         fn new(looks: &[Look]) -> Self {
@@ -367,6 +382,8 @@ mod tests {
                 in_sight: false,
                 typing: false,
                 then: None,
+                ours: false,
+                sent: None,
             }
         }
     }
@@ -396,6 +413,12 @@ mod tests {
         }
         fn typing(&self) -> bool {
             self.typing
+        }
+        fn ours(&self) -> bool {
+            self.ours
+        }
+        fn sent(&mut self, place: &Place) -> bool {
+            self.sent.take_if(|sent| sent == place).is_some()
         }
         fn start(&mut self, place: &Place, chosen: Option<&Path>) -> bool {
             self.started = Some((place.clone(), chosen.map(Path::to_path_buf)));
@@ -547,6 +570,33 @@ mod tests {
         let mut later = Fake::new(&[at(None, true)]);
         later.time = second.time + MINUTE;
         assert_eq!(hand_over(&mut later, &guard), End::Handed);
+    }
+    /// Sable says what it sends to Explorer. So a folder that is asked for
+    /// again and again is Sable's each time, and only a marked one is not.
+    #[test]
+    fn sable_takes_every_folder_but_the_one_it_sent_away() {
+        let guard = guard();
+        let mut time = Instant::now();
+        for round in 0..4 {
+            let mut w = Fake::new(&[at(None, true)]);
+            (w.ours, w.time) = (true, time);
+            assert_eq!(hand_over(&mut w, &guard), End::Handed, "{round}");
+            time = w.time;
+        }
+        let mut w = Fake::new(&[at(None, true)]);
+        (w.ours, w.sent) = (true, Some(Place::Folder(DIR.into())));
+        assert_eq!(hand_over(&mut w, &guard), End::Again);
+        assert!(w.started.is_none() && !w.closed);
+        // Another folder that comes in between goes over.
+        let mut w = Fake::new(&[at(None, true)]);
+        (w.ours, w.sent) = (true, Some(Place::Home));
+        assert_eq!(hand_over(&mut w, &guard), End::Handed);
+        // One that nobody can read is in sight after a second.
+        let mut w = Fake::new(&[Look::Soon]);
+        w.ours = true;
+        let start = w.time;
+        assert_eq!(hand_over(&mut w, &guard), End::Unreadable);
+        assert!(w.time - start <= READ_OURS + Duration::from_millis(20));
     }
     /// A slow file manager that hands every folder back to Explorer gets it
     /// twice, and then Explorer keeps it.

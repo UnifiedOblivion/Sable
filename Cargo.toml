@@ -4,7 +4,7 @@ resolver = "2"
 
 [workspace.package]
 edition = "2021"
-version = "0.8.0"
+version = "0.8.1"
 
 [profile.release]
 codegen-units = 1
@@ -16,6 +16,7 @@ strip = true
 [workspace.dependencies]
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",
     "Win32_Graphics_Direct3D",
@@ -78,6 +79,10 @@ windows = { version = "0.62", features = [
     "Win32_Networking_WinSock",
     "Devices_Radios",
     "Win32_System_Shutdown",
+    "Win32_System_Ioctl",
+    "Win32_System_StationsAndDesktops",
+    "Win32_Storage_Xps",
+    "Win32_UI_Input_Ime",
     "Win32_System_Power",
     "Win32_System_RemoteDesktop",
     "Win32_System_WinRT",

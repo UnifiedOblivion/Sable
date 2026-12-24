@@ -54,9 +54,10 @@ fn main() {
     pack_page(out.join("page.bin"));
     let output = out.join("sable.res");
     let rc = sdk_compiler().unwrap_or_else(|| "rc.exe".into());
+    let version = env!("CARGO_PKG_VERSION").replace('.', ",");
     let status = Command::new(rc)
         .current_dir("../..")
-        .args(["/nologo", "/fo"])
+        .args(["/nologo", "/d", &format!("VERSION={version},0"), "/fo"])
         .arg(&output)
         .arg("crates/host/sable.rc")
         .status();

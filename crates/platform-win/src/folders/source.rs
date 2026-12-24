@@ -3,8 +3,9 @@
 //! A test brings windows of its own, so that none ever hides, closes or hands
 //! over a window of whoever runs it, and none takes the keyboard.
 use super::{
-    arrival::{program, shown, Kin, Shown, Started},
+    arrival::{program, shown, Kin, Shown, Started, Told},
     explorer::Reader,
+    leave::Marks,
     rules::{Hands, Look, Place},
     *,
 };
@@ -37,14 +38,23 @@ pub trait Source: Send + Sync + 'static {
         chosen: Option<&Path>,
     ) -> Option<Box<dyn Started>>;
     fn shown(&self) -> Shown;
+    /// Something was sent to Explorer a moment ago. A new window may be that.
+    fn sending(&self) -> bool {
+        false
+    }
+    /// This was sent to Explorer, and stays there. True once for each time.
+    fn sent(&self, _: &Place) -> bool {
+        false
+    }
 }
 
 /// The one in the Windows folder, and no other program of that name.
 pub fn is_explorer(program: &Path) -> bool {
     same_file(program, &windows_folder().join("explorer.exe"))
 }
-/// File Explorer, and the desktop as it is.
-pub struct Explorer;
+/// File Explorer, and the desktop as it is. With what was sent there, for a
+/// watch.
+pub struct Explorer(pub Option<Marks>);
 impl Source for Explorer {
     fn classes(&self) -> [&'static str; 2] {
         [FOLDER_WINDOW, TAB]
@@ -132,6 +142,13 @@ impl Source for Explorer {
         place: &Place,
         chosen: Option<&Path>,
     ) -> Option<Box<dyn Started>> {
+        if manager.own {
+            let folder = match place {
+                Place::Folder(folder) => Some(&**folder),
+                Place::Home => None,
+            };
+            return Some(Box::new(Told(told_here(folder, chosen)?)));
+        }
         let process = match (place, chosen) {
             (Place::Home, _) => manager.open_home(),
             (Place::Folder(_), Some(file)) => manager.show(file),
@@ -141,6 +158,12 @@ impl Source for Explorer {
     }
     fn shown(&self) -> Shown {
         shown()
+    }
+    fn sending(&self) -> bool {
+        self.0.as_ref().is_some_and(Marks::any)
+    }
+    fn sent(&self, place: &Place) -> bool {
+        self.0.as_ref().is_some_and(|marks| marks.takes(place))
     }
 }
 
