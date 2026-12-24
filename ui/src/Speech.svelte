@@ -80,8 +80,8 @@
     {#if voice.notice && !verifying}<div role="status" class="row">{voice.notice.message}</div>{/if}
     <div class="row">Speech model
       <Select label="Speech model" value={prefs.eleven_model} onchange={v=>onchange({eleven_model:v})} options={[
-        {value:'eleven_v4_turbo',label:'v4 Turbo',desc:'The most natural'},
-        {value:'eleven_flash_v2_5',label:'Flash v2.5',desc:'Default'},
+        {value:'eleven_v4_turbo',label:'v4 Turbo',desc:'Default'},
+        {value:'eleven_flash_v2_5',label:'Flash v2.5',desc:'Starts a little sooner'},
         ...(prefs.eleven_model==='eleven_v4_turbo'||prefs.eleven_model==='eleven_flash_v2_5'?[]:[{value:prefs.eleven_model,
           label:prefs.eleven_model==='eleven_multilingual_v2'?'Multilingual v2':prefs.eleven_model,desc:'Your earlier choice'}])]}/>
     </div>

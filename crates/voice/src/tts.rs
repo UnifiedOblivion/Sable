@@ -898,12 +898,12 @@ mod tests {
         assert!(speech_body("Hi", &p).0.get("speed").is_none());
         p.speech_provider = SpeechProvider::ElevenLabs;
         p.speech_speed = 90;
+        assert_eq!(p.eleven_model, "eleven_v4_turbo");
+        assert!(speech_body("Hi", &p).0.get("voice_settings").is_none());
+        p.eleven_model = "eleven_flash_v2_5".into();
         let (body, voice) = speech_body("Hi", &p);
-        assert_eq!(p.eleven_model, "eleven_flash_v2_5");
         assert_eq!(body["voice_settings"]["speed"], 0.9);
         assert_eq!(voice, Some(p.eleven_voice.as_str()));
-        p.eleven_model = "eleven_v4_turbo".into();
-        assert!(speech_body("Hi", &p).0.get("voice_settings").is_none());
     }
 
     #[test]
