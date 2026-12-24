@@ -209,7 +209,7 @@ fn level(state: &State) -> Option<f64> {
 }
 
 /// The windows of an app that can be seen.
-fn windows_of(pid: u32) -> Vec<isize> {
+pub(super) fn windows_of(pid: u32) -> Vec<isize> {
     struct Look(u32, Vec<isize>);
     unsafe extern "system" fn each(h: HWND, l: LPARAM) -> windows::core::BOOL {
         let look = &mut *(l.0 as *mut Look);
@@ -255,6 +255,26 @@ impl Poll {
     }
 }
 
+/// A window, and all that can be used in it.
+type Around = (IUIAutomationElement, Vec<Seen>);
+/// The control a step is about.
+struct Meant {
+    ward: Ward,
+    s: Seen,
+    /// The list it is in now, and its number there.
+    at: (u32, u16),
+    /// Read just now, where it was.
+    around: Option<Around>,
+}
+/// What the question about a step is made of, apart from its control.
+struct Question<'a> {
+    ward: &'a Ward,
+    /// What is in the field.
+    old: Option<&'a str>,
+    around: Option<&'a Around>,
+    yes: Option<&'a Asked>,
+}
+
 impl Hands {
     /// The control behind a number, if it is still what it was.
     fn again(&self, view: u32, on: u16, terms: &Terms) -> Done<(Ward, Seen)> {
@@ -286,18 +306,73 @@ impl Hands {
         Ok((ward, now))
     }
 
+    /// The control the person said yes to. The list it was in may be old by
+    /// then, and the hands themselves may have been gone in between, so it is
+    /// looked for by the number Windows gave it and by nothing that another
+    /// control can have as well.
+    fn meant(&mut self, view: u32, on: u16, yes: &Asked, terms: &Terms) -> Done<Meant> {
+        let ward = ward(yes.app, &terms.excluded)?;
+        let root = self.root(&ward, terms)?;
+        self.wake(&ward, &root, terms)?;
+        let all = self.read(&ward, &root)?;
+        let is = |s: &&Seen| s.kind == yes.kind && list::identity(&s.el) == yes.control;
+        let s = match all.iter().find(is) {
+            Some(s) if !yes.control.is_empty() && s.short() == yes.name => s.clone(),
+            _ => return Err(Why::Changed),
+        };
+        let page = all.iter().map(Seen::trace).collect();
+        let held = self.held.as_mut().filter(|h| {
+            let there = (on as usize).checked_sub(1).and_then(|i| h.items.get(i));
+            h.id == view
+                && h.at.elapsed() < FRESH
+                && there.is_some_and(|t| list::identity(&t.el) == yes.control)
+        });
+        let at = match held {
+            Some(held) => {
+                (held.page, held.read) = (Some(page), Instant::now());
+                (view, on)
+            }
+            None => {
+                let view = self.hold(&ward, vec![s.clone()], Some(page), None, 0, terms);
+                (view.id, 1)
+            }
+        };
+        Ok(Meant {
+            ward,
+            s,
+            at,
+            around: Some((root, all)),
+        })
+    }
+
     pub(super) fn work(
         &mut self,
         view: u32,
         on: u16,
         work: &Work,
-        yes: bool,
+        yes: Option<&Asked>,
         terms: &Terms,
     ) -> Done<Worked> {
         if terms.stopped() {
             return Ok(Worked::Stopped { typed: 0 });
         }
-        let (ward, mut s) = self.again(view, on, terms)?;
+        let Meant {
+            ward,
+            mut s,
+            at,
+            around,
+        } = match yes {
+            Some(yes) => self.meant(view, on, yes, terms)?,
+            None => {
+                let (ward, s) = self.again(view, on, terms)?;
+                Meant {
+                    ward,
+                    s,
+                    at: (view, on),
+                    around: None,
+                }
+            }
+        };
         // What opens and closes a part of a window is a switch to some apps.
         let work = if *work == Work::Open && s.kind == Kind::Switch && !s.offers.expand {
             &Work::Switch(true)
@@ -319,14 +394,21 @@ impl Hands {
             let full = old.as_ref().is_some_and(|t| !list::blank(t));
             s.state = if full { State::Full } else { State::Empty };
         }
-        if let Some(asks) = self.asks(&s, work, yes, terms)? {
+        let question = Question {
+            ward: &ward,
+            old: old.as_deref(),
+            around: around.as_ref(),
+            yes,
+        };
+        if let Some(asks) = self.asks(&question, &s, work, terms)? {
             return Ok(asks);
         }
         if field && s.offers.read_only {
             return Err(Why::ReadOnly);
         }
         if field && s.offers.keys {
-            return Ok(Worked::Keys { name });
+            let (view, on) = at;
+            return Ok(Worked::Keys { name, view, on });
         }
         let mut doors = doors(work, &s);
         if s.classic && !classic::quiet(&self.uia, &s.el, s.kind) {
@@ -342,7 +424,7 @@ impl Hands {
         // for what could not be opened.
         if *work == Work::Open {
             if door == Door::Invoke {
-                if let Some(asks) = self.asks(&s, &Work::Press, yes, terms)? {
+                if let Some(asks) = self.asks(&question, &s, &Work::Press, terms)? {
                     return Ok(asks);
                 }
             } else {
@@ -372,17 +454,59 @@ impl Hands {
         self.remember(&ward, &s, &done);
         Ok(done)
     }
-    /// The question a step needs, if it needs one and has no yes.
-    fn asks(&self, s: &Seen, work: &Work, yes: bool, terms: &Terms) -> Done<Option<Worked>> {
-        match words::care(s.about(), work, &*terms.weigh) {
-            Care::Never(why) => Err(why),
-            Care::Ask(risk) if !yes => Ok(Some(Worked::Asks {
-                name: s.short(),
-                kind: s.kind,
-                risk,
-            })),
-            _ => Ok(None),
-        }
+    /// The question a step needs, if it needs one and has no yes to just
+    /// this. `work` is what the step comes to with this control.
+    fn asks(&self, q: &Question, s: &Seen, work: &Work, terms: &Terms) -> Done<Option<Worked>> {
+        let risk = match q.ward.care(s, work, terms) {
+            Care::Never(why) => return Err(why),
+            Care::Free => return Ok(None),
+            Care::Ask(risk) => risk,
+        };
+        let twin = match q.around {
+            Some((root, all)) => self.twin(root, all, s),
+            None => {
+                let root = self.root(q.ward, terms)?;
+                let all = self.read(q.ward, &root)?;
+                self.twin(&root, &all, s)
+            }
+        };
+        let now = Asked {
+            app: q.ward.app,
+            control: list::identity(&s.el),
+            name: s.short(),
+            kind: s.kind,
+            risk,
+            work: work.clone(),
+            window: list::tidy(&title(q.ward.window())),
+            twin,
+            holds: q.old.map(str::to_owned),
+        };
+        Ok(match q.yes {
+            Some(yes) if yes.covers(&now) => None,
+            _ => Some(Worked::Asks(Box::new(now))),
+        })
+    }
+    pub(super) fn holds(
+        &mut self,
+        app: App,
+        fields: &[(String, Kind)],
+        terms: &Terms,
+    ) -> Done<Vec<Option<String>>> {
+        let ward = ward(app, &terms.excluded)?;
+        let root = self.root(&ward, terms)?;
+        self.wake(&ward, &root, terms)?;
+        let all = self.read(&ward, &root)?;
+        Ok(fields
+            .iter()
+            .map(|(name, kind)| {
+                let mut there = all.iter().filter(|s| s.kind == *kind && s.short() == *name);
+                // With two of them nobody knows which is meant.
+                match (there.next(), there.next()) {
+                    (Some(s), None) => list::text(&s.el).map(|text| typing::harmless(&text)),
+                    _ => None,
+                }
+            })
+            .collect())
     }
     /// A way that led to a change that was seen is kept, and one that led
     /// nowhere is counted.
@@ -574,7 +698,7 @@ impl Hands {
         let fresh = self
             .held
             .as_mut()
-            .filter(|h| h.at.elapsed() < BASE)
+            .filter(|h| h.read.elapsed() < BASE)
             .and_then(|h| h.page.take());
         let page = match fresh {
             Some(page) => page,
@@ -717,22 +841,20 @@ impl Hands {
         let old = list::text(&s.el);
         let full = old.as_ref().is_some_and(|t| !list::blank(t));
         s.state = if full { State::Full } else { State::Empty };
-        if let Some(asks) = self.asks(&s, &Work::Write(String::new()), letter.yes, terms)? {
+        let work = Work::Write(letter.text.clone());
+        let question = Question {
+            ward: &ward,
+            old: old.as_deref(),
+            around: None,
+            yes: letter.yes.as_ref(),
+        };
+        if let Some(asks) = self.asks(&question, &s, &work, terms)? {
             return Ok(asks);
         }
         if s.offers.read_only {
             return Err(Why::ReadOnly);
         }
-        let mut body = Body {
-            uia: &self.uia,
-            el: &s.el,
-            app: &ward.exe,
-            line,
-            terms,
-            watch: None,
-            pass: None,
-            sent: 0,
-        };
+        let mut body = Body::new(self, &s.el, &ward.exe, line, terms);
         let done = match write(&mut body, ward.app.window, &letter.text, full) {
             typing::End::Seen => written(s.short(), old),
             typing::End::Unseen => Worked::Unseen { name: s.short() },
@@ -817,7 +939,7 @@ pub(super) struct Letter {
     pub view: u32,
     pub on: u16,
     pub text: String,
-    pub yes: bool,
+    pub yes: Option<Asked>,
 }
 /// The real world for [`typing::write`].
 pub(super) struct Body<'a> {
@@ -830,6 +952,35 @@ pub(super) struct Body<'a> {
     pass: Option<Pass>,
     /// Events of Sable's own the watch must have heard.
     sent: u32,
+}
+impl<'a> Body<'a> {
+    pub(super) fn new(
+        hands: &'a Hands,
+        el: &'a IUIAutomationElement,
+        app: &'a str,
+        line: &'a dyn Hold,
+        terms: &'a Terms,
+    ) -> Self {
+        Self {
+            uia: &hands.uia,
+            el,
+            app,
+            line,
+            terms,
+            watch: None,
+            pass: None,
+            sent: 0,
+        }
+    }
+    /// The line stands there for a while before a key is pressed, and the
+    /// window may show something private by then.
+    pub(super) fn still_open(&self, window: isize) -> Done<()> {
+        let h = HWND(window as _);
+        match closed(self.app, &class(h), &title(h), &self.terms.excluded) {
+            Some(why) => Err(why),
+            None => Ok(()),
+        }
+    }
 }
 impl typing::World for Body<'_> {
     fn still(&self) -> Duration {
@@ -979,6 +1130,30 @@ impl typing::World for Body<'_> {
     fn send(&mut self, block: &[u16]) -> bool {
         self.sent += 2 * block.len() as u32;
         self.pass.as_ref().is_some_and(|p| typing::send(p, block))
+    }
+    fn takes_shortcuts(&self) -> Done<()> {
+        self.still_open(typing::front())?;
+        unsafe {
+            let at = self.uia.GetFocusedElement().map_err(fault)?;
+            if !at.CurrentIsPassword().is_ok_and(|b| !b.as_bool()) {
+                return Err(Why::Password);
+            }
+            // A command line inside an editor, and all it is made of.
+            let walker = self.uia.RawViewWalker().map_err(fault)?;
+            let mut at = Ok(at);
+            for _ in 0..5 {
+                let Ok(el) = at else { break };
+                if words::command_line(&el.CurrentClassName().unwrap_or_default().to_string()) {
+                    return Err(Why::Terminal);
+                }
+                at = walker.GetParentElement(&el);
+            }
+        }
+        Ok(())
+    }
+    fn press_find(&mut self) -> bool {
+        self.sent += typing::FIND;
+        self.pass.as_ref().is_some_and(typing::send_find)
     }
     fn text(&self) -> Option<String> {
         list::text(self.el)

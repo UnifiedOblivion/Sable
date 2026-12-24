@@ -24,6 +24,7 @@ use voice::{
 };
 use work::{Held, Here, Way, Worked};
 
+mod asks;
 mod inside;
 mod later;
 mod notch;
@@ -101,6 +102,9 @@ pub struct Acts {
     last: Option<(Instant, Last)>,
     /// The window that was read last, for the steps in it.
     viewed: Option<inside::Viewed>,
+    /// What was written into fields, for the question before it is sent. "Send
+    /// it" may be a request of its own, so it is kept as long as "it" is.
+    wrote: Vec<inside::Wrote>,
     /// The request that the person's own hand ended. Nothing more is worked
     /// for that one.
     touched: Option<u64>,
@@ -150,6 +154,30 @@ impl Acts {
     /// Whether that question is still open.
     fn holds(&self, number: u64) -> bool {
         self.held.as_ref().is_some_and(|(n, ..)| *n == number)
+    }
+    /// Which request is being served.
+    pub fn request(&self) -> u64 {
+        self.request
+    }
+    /// Whether all that is under way only reads.
+    pub fn only_reads(&self) -> bool {
+        let reads = |act: &Act| matches!(act, Act::Look { .. });
+        !self.under_way.is_empty() && self.under_way.iter().all(|(_, act, _)| reads(act))
+    }
+    /// What was done of an act before its question came, in words, while that
+    /// is open. Of what it asks about nothing has been done. `None` where that
+    /// is not known.
+    pub fn waits(&self, asks: bool) -> Option<String> {
+        if !asks || !self.under_way.is_empty() {
+            return None;
+        }
+        match self.held.as_ref().map(|(_, held, _)| held) {
+            Some(Held::Rest(rest)) => Some(rest.before.clone().unwrap_or_default()),
+            // The screen has changed already, and of several changes some
+            // may have been taken back.
+            Some(Held::Keep(..) | Held::Back(..)) => None,
+            Some(Held::Force(_) | Held::Setting(..)) | None => Some(String::new()),
+        }
     }
     /// Whether something stands in for this PC, in a test.
     #[cfg(test)]
@@ -268,6 +296,7 @@ impl App {
                 line: inside.then(|| self.deed_hold()),
             }),
         };
+        self.acts.wrote.retain(|w| w.at.elapsed() < IT);
         Here {
             pc,
             apps: self.bar.inventory.apps.clone(),
@@ -276,6 +305,7 @@ impl App {
             hides_taskbar: self.bar.prefs.hide_windows_taskbar,
             excluded: self.bar.prefs.screen_context_excluded_apps.clone(),
             viewed: self.acts.viewed.clone().filter(|_| inside),
+            wrote: self.acts.wrote.clone(),
             known: OnceCell::new(),
         }
     }
@@ -317,7 +347,7 @@ impl App {
         if let Some(worked) = self.sables_own(&act) {
             return self.came(act, worked, to);
         }
-        let inside = matches!(act, Act::Work { .. });
+        let inside = matches!(act, Act::Work { .. } | Act::Find { .. });
         if inside && self.acts.touched == Some(self.acts.request) {
             return self.answer_act(&act, not(YOURS), to);
         }
@@ -333,7 +363,8 @@ impl App {
     pub fn held(&mut self, number: u64, yes: bool, stop: Stop, to: To) {
         let held = self.acts.held.take_if(|(n, ..)| *n == number);
         let Some((_, held, act)) = held else {
-            let says = "That question closed, so nothing changed";
+            // What was done before it stays done.
+            let says = "That question closed, so Sable didn’t do that";
             return self.answer_act(&Act::Undo, not(says), to);
         };
         let may = self.may_act();
@@ -342,8 +373,10 @@ impl App {
             held if yes && may => self.begin_act(act, to, move || work::agreed(&here, held)),
             Held::Keep(..) if may => self.begin_act(act, to, move || work::declined(&here, held)),
             held => {
-                if let Held::Back(_, rest) = held {
-                    self.acts.again(rest)
+                match held {
+                    Held::Back(_, rest) => self.acts.again(rest),
+                    Held::Rest(rest) => self.deeds.told.before = rest.before,
+                    _ => {}
                 }
                 let outcome = if may { Outcome::Stopped } else { not(OFF) };
                 self.answer_act(&act, outcome, to)
@@ -427,6 +460,8 @@ impl App {
             ended,
             own,
             viewed,
+            wrote,
+            left,
             touched,
             still,
             ..
@@ -434,6 +469,9 @@ impl App {
         self.acts.again(still);
         if viewed.is_some() {
             self.acts.viewed = viewed
+        }
+        if let Some(wrote) = wrote {
+            self.acts.wrote = wrote
         }
         if touched {
             self.acts.touched = Some(self.acts.request)
@@ -501,7 +539,10 @@ impl App {
                 self.acts.remember(&act, app, &outcome)
             }
         }
-        self.answer_act(&act, outcome, to)
+        self.answer_act(&act, outcome, to);
+        if let Some(left) = left {
+            self.deed_left(&left)
+        }
     }
     /// Every outcome leaves here. The Notch's own line hears of it first, as
     /// the run goes on the moment it has its answer.

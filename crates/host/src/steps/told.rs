@@ -17,6 +17,8 @@ pub struct Told {
     no: bool,
     /// The lines that said so.
     declined: usize,
+    /// What had been done of the act they said no to.
+    pub before: Option<String>,
     /// How many acts were done, and how all of them are taken back.
     did: usize,
     back: Option<acts::Undo>,
@@ -24,8 +26,9 @@ pub struct Told {
     known: Option<Sent>,
     /// The end is on the line. What is spoken after it opens nothing.
     pub ended: bool,
-    /// What to offer once the answer on the card has been read.
-    later: Option<Instead>,
+    /// What to offer once the answer on the card has been read, and how many
+    /// acts had been done by then.
+    later: Option<(Instead, usize)>,
 }
 
 impl App {
@@ -69,6 +72,10 @@ impl App {
     /// outcome goes on to the run.
     pub fn deed_did(&mut self, act: &Act, outcome: &Outcome) {
         self.deed_begins();
+        // The person stopped it, and it was done all the same.
+        if let Outcome::Done { says, .. } | Outcome::Unseen { says } = outcome {
+            self.deed_left(says)
+        }
         let sent = self.deeds.sent;
         let told = &mut self.deeds.told;
         match (act, outcome) {
@@ -155,6 +162,10 @@ impl App {
         };
         // One sentence stands there as a line does, without its full stop.
         let mut says = says;
+        // A no is to what was asked. What had been done by then stays.
+        if let Some(before) = told.before.filter(|_| how == How::Declined) {
+            says = format!("{} Already done: {before}.", says.trim_end())
+        }
         if says.ends_with('.') && !says.contains(". ") {
             says.pop();
         }
@@ -170,7 +181,7 @@ impl App {
     pub fn deed_instead(&mut self, instead: Instead) {
         if !self.deeds.told.ended {
             // The answer is on the card, and is read first.
-            self.deeds.told.later = Some(instead);
+            self.deeds.told.later = Some((instead, self.deeds.told.did));
             return;
         }
         let name = match &instead {
@@ -198,9 +209,13 @@ impl App {
         {
             return;
         }
-        if let Some(instead) = self.deeds.told.later.take() {
-            let says = "Nothing changed on this PC";
-            self.deed_end(&Act::Undo, says.into(), At::Left, None);
+        if let Some((instead, did)) = self.deeds.told.later.take() {
+            let says = match did {
+                0 => "Nothing changed on this PC".to_owned(),
+                1 => "1 step completed".to_owned(),
+                n => format!("{n} steps completed"),
+            };
+            self.deed_end(&Act::Undo, says, At::Left, None);
             self.deeds.told.ended = true;
             self.deed_instead(instead)
         }
@@ -251,6 +266,7 @@ impl App {
     /// Something else took the place of the run: it was cancelled where it
     /// was, and tells nothing of itself any more.
     pub fn deed_dropped(&mut self) {
+        let waited = self.acts.waits(self.deed_steps().asks());
         self.acts.dropped();
         let told = std::mem::take(&mut self.deeds.told);
         let waits = matches!(self.deeds.asked, Some(Asked::Run { .. }));
@@ -260,7 +276,7 @@ impl App {
         let held = self.deed_steps().grip() != Grip::Free;
         self.deed_hands_off();
         if self.deed_steps().running() && (held || !told.lines.is_empty()) {
-            self.deed_cut()
+            self.deed_cut(waited)
         } else if waits {
             self.deed_steps_mut().clear();
             self.deed_shown()

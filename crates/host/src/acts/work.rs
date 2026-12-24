@@ -7,7 +7,7 @@ use crate::{
 };
 use platform_win::{
     discovery::Application,
-    hands::{Terms, Why},
+    hands::{self, Terms, Why, Worked as Came},
     sound::{Change, Headset, Moved, Source},
     tune::{self, Kind, Part, Risk, Setting, Value, Want},
 };
@@ -48,6 +48,8 @@ pub struct Here {
     pub excluded: Vec<String>,
     /// The window that was read last.
     pub viewed: Option<inside::Viewed>,
+    /// What Sable has written into windows lately.
+    pub wrote: Vec<inside::Wrote>,
     pub known: OnceCell<Apps>,
 }
 
@@ -69,6 +71,10 @@ pub struct Worked {
     pub own: Option<(serde_json::Value, String)>,
     /// A window that was read, for the steps in it.
     pub viewed: Option<inside::Viewed>,
+    /// What stands in fields by Sable's hand now.
+    pub wrote: Option<Vec<inside::Wrote>>,
+    /// What had been done by the time it was stopped, in words.
+    pub left: Option<String>,
     /// The person's own hand ended it. Only they start it again.
     pub touched: bool,
     // Of a way back alone.
@@ -91,6 +97,8 @@ impl From<Outcome> for Worked {
             ended: None,
             own: None,
             viewed: None,
+            wrote: None,
+            left: None,
             touched: false,
             over: false,
             rest: None,
@@ -320,9 +328,15 @@ pub fn agreed(here: &Here, held: Held) -> Worked {
             true => Worked::from(done(says)).with(Some(Way::Tune(change))),
             false => not("It already reverted").into(),
         },
-        Held::Rest(rest) => inside::go(here, rest, true),
+        Held::Rest(rest) => inside::go(here, rest),
         Held::Back(control, mut rest) => {
-            let first = inside::control_back(here, &control, true);
+            let mut first = inside::control_back(here, &control);
+            if let Some(Held::Back(_, all)) = &mut first.held {
+                // It is not what they were asked about any more, and they are
+                // asked again.
+                *all = rest;
+                return first;
+            }
             let mut left = vec![];
             if !rest.is_empty() {
                 let Made {
@@ -336,7 +350,7 @@ pub fn agreed(here: &Here, held: Held) -> Worked {
                     way,
                 };
                 if !first.is_over() {
-                    left.push(made(Way::Control(control)))
+                    left.push(made(Way::Control(control.unasked())))
                 }
                 if let Way::All(mut ways) = way {
                     ways.remove(0);
@@ -574,7 +588,52 @@ fn find(here: &Here, app: Option<&str>, text: &str) -> Result<Worked, Not> {
             }
         },
     };
-    let worked: Worked = here.pc.find_in(window, text).into();
+    // By its program alone it can be closed to Sable. The hands ask that
+    // again, and what only the window itself can tell.
+    let mut exes: Vec<String> = here
+        .known()
+        .entries()
+        .iter()
+        .filter(|a| a.windows.contains(&window))
+        .map(apps::effective_exe_stem)
+        .collect();
+    let mine = here.front.as_ref().filter(|w| w.window == window);
+    exes.extend(mine.map(|w| apps::exe_stem(&w.identity().process).to_owned()));
+    let closed = exes
+        .iter()
+        .filter(|exe| !exe.is_empty())
+        .find_map(|exe| hands::closed(exe, "", "", &here.excluded));
+    if let Some(why) = closed {
+        return Ok(no(why).into());
+    }
+    let worked: Worked = match here.pc.find_in(window, text, &here.terms()) {
+        Ok(Came::Seen { .. } | Came::Already { .. }) => {
+            done("Filled the app’s Find box".into()).into()
+        }
+        Ok(Came::Unseen { .. }) => {
+            unseen("Wrote in the app’s Find box, but couldn’t confirm it".into()).into()
+        }
+        Ok(Came::Stopped { typed }) => {
+            let all = hands::harmless(text).chars().count();
+            let left = (typed > 0).then(|| format!("{typed} of {all} letters are in the Find box"));
+            match here.stop.stopped() {
+                true => Worked {
+                    left,
+                    ..Outcome::Stopped.into()
+                },
+                false => inside::touched(
+                    Act::Find {
+                        app: app.map(str::to_owned),
+                        text: text.to_owned(),
+                    },
+                    left.as_deref(),
+                ),
+            }
+        }
+        // What would have to be asked about is no box to search with.
+        Ok(Came::Asks(_) | Came::Keys { .. }) => no(Why::NoBox).into(),
+        Err(why) => no(why).into(),
+    };
     Ok(match app {
         Some(_) => worked.of(&name),
         None => worked,
@@ -833,7 +892,7 @@ fn take_back(here: &Here, way: Way) -> Worked {
             }
         }
         Way::Placed(windows, name) => placed_back(here, windows, name),
-        Way::Control(control) => inside::control_back(here, control, false),
+        Way::Control(control) => inside::control_back(here, control),
         // Sable's own is taken back on the thread that holds it, and several
         // have gone their way above.
         Way::Own(..) | Way::Entry(_) | Way::Timer(..) | Way::All(_) => not(OFF).into(),

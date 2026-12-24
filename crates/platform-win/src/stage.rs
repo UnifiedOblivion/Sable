@@ -273,7 +273,26 @@ const PLAY: usize = 101;
 const DEEP: usize = 110;
 const HANG: usize = 111;
 const DIALOG: usize = 112;
+/// Opens the box to search with, and the box with its label.
+const FIND: usize = 120;
+const FIND_BOX: [i32; 2] = [121, 122];
+/// Stands for Ctrl+F, which no program can be sent on this desktop.
+pub const PRESS_FIND: u32 = WM_APP + 1;
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    let find = m == WM_COMMAND && w.0 == FIND || m == PRESS_FIND;
+    if find {
+        for id in FIND_BOX {
+            if let Ok(part) = GetDlgItem(Some(h), id) {
+                let _ = ShowWindow(part, SW_SHOWNA);
+            }
+        }
+        say(if m == WM_COMMAND {
+            "find button"
+        } else {
+            "find keys"
+        });
+        return LRESULT(0);
+    }
     match m {
         WM_COMMAND => {
             let (id, code) = (w.0 & 0xffff, w.0 >> 16);
@@ -450,6 +469,7 @@ fn app() {
         }
         let title = match kind.as_str() {
             "private" => w!("News - Browser (InPrivate)"),
+            "mail" => w!("(2) Message to Anna"),
             _ => w!("Stage window"),
         };
         let fixed = kind == "fixed";
@@ -507,6 +527,37 @@ fn app() {
             }
         } else if kind == "classic" {
             classic(h, module);
+        } else if kind.starts_with("notes") {
+            // An editor whose search box is out of sight: "notes" has a
+            // button for it, "notes keys" has none, "notes bare" has no box.
+            child(label, w!("Message to the search team"), 0, 10, 0);
+            child(edit, w!("words of the person"), WS_BORDER.0, 40, 119);
+            if kind == "notes" {
+                child(button, w!("Suchen"), 0, 70, FIND);
+            }
+            if kind != "notes bare" {
+                let label = child(label, w!("Find"), 0, 100, FIND_BOX[1] as usize);
+                let field = child(edit, w!(""), WS_BORDER.0, 130, FIND_BOX[0] as usize);
+                for part in [label, field] {
+                    let _ = ShowWindow(part, SW_HIDE);
+                }
+            }
+        } else if kind == "mail" {
+            // Two rows with a button of one name, a letter, and two buttons
+            // that nothing but their place tells apart.
+            child(label, w!("Junk"), 0, 10, 0);
+            child(button, w!("Delete"), 0, 1010, 301);
+            child(label, w!("Anna"), 0, 40, 0);
+            child(button, w!("Delete"), 0, 1040, 302);
+            child(label, w!("To"), 0, 70, 0);
+            let to = child(w!("COMBOBOX"), w!(""), CBS_DROPDOWN as u32, 100, 303);
+            let _ = SetWindowTextW(to, w!("anna@example.com"));
+            child(label, w!("Message"), 0, 130, 0);
+            child(edit, w!(""), WS_BORDER.0, 160, 304);
+            child(button, w!("Send"), 0, 190, 305);
+            child(button, w!("OK"), 0, 220, 306);
+            child(button, w!("Delete it"), 0, 250, 307);
+            child(button, w!("Delete it"), 0, 280, 308);
         } else {
             child(button, w!("Play"), 0, 10, PLAY);
             child(button, w!("Shuffle"), BS_AUTOCHECKBOX as u32, 40, 102);

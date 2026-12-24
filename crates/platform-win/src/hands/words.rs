@@ -371,6 +371,31 @@ const COMMON: &[Names] = &[
             ("hu", &["Mentés"]),
         ],
     ),
+    (
+        "edit",
+        &[
+            ("en", &["Edit"]),
+            ("de", &["Bearbeiten"]),
+            ("fr", &["Modifier", "Edition", "Édition"]),
+            ("es", &["Editar", "Edición"]),
+            ("pt", &["Editar"]),
+            ("it", &["Modifica"]),
+            ("nl", &["Bewerken"]),
+            ("pl", &["Edycja", "Edytuj"]),
+            ("ru", &["Правка", "Изменить"]),
+            ("uk", &["Редагування", "Редагувати", "Правка"]),
+            ("tr", &["Düzenle", "Düzen"]),
+            ("ja", &["編集"]),
+            ("ko", &["편집"]),
+            ("zh", &["编辑", "編輯"]),
+            ("sv", &["Redigera"]),
+            ("da", &["Rediger"]),
+            ("nb", &["Rediger"]),
+            ("fi", &["Muokkaa"]),
+            ("cs", &["Upravit", "Úpravy"]),
+            ("hu", &["Szerkesztés"]),
+        ],
+    ),
 ];
 
 /// Letters and digits in lower case, one space between words. The accents
@@ -545,6 +570,33 @@ pub fn searches(name: &str) -> bool {
         .any(|(_, n)| n.iter().any(|n| says(&name, &fold(n))))
 }
 
+/// Whether a field is there to search with, by its name or by what the
+/// programmers call it. "Message to the search team" has the word as well, so
+/// it has to stand at one end: "Search in Mail", "In Bibliothek suchen".
+pub fn search_box(name: &str, id: &str) -> bool {
+    let ends = |text: &str| {
+        let text = fold(text);
+        let few = text.split(' ').count() <= 4;
+        COMMON[0].1.iter().flat_map(|(_, n)| *n).any(|n| {
+            let word = fold(n);
+            let whole = |rest: &str| runs_together(&word) || rest.is_empty();
+            let begins = text.strip_prefix(&word);
+            let ends = text.strip_suffix(&word);
+            begins.is_some_and(|rest| whole(rest) || rest.starts_with(' '))
+                || few && ends.is_some_and(|rest| whole(rest) || rest.ends_with(' '))
+        })
+    };
+    ends(name)
+        || spelled(id).split(' ').any(|part| {
+            let part = part.to_ascii_lowercase();
+            matches!(part.as_str(), "search" | "searchbox" | "find" | "findbox")
+        })
+}
+/// The same word and nothing else, as on a button that opens such a field.
+pub fn opens_search(name: &str) -> bool {
+    common(name) == Some("search")
+}
+
 /// What is known of a control when it is about to be worked.
 #[derive(Clone, Copy)]
 pub struct About<'a> {
@@ -586,16 +638,21 @@ pub fn care(about: About, work: &Work, weigh: &dyn Fn(&str) -> Weight) -> Care {
         _ => Care::Free,
     }
 }
+/// The command line inside an editor: xterm.js, and the control of Windows
+/// Terminal in another program.
+pub fn command_line(class: &str) -> bool {
+    let class = class.to_ascii_lowercase();
+    class.contains("xterm") || class.contains("termcontrol")
+}
 /// Words in a field send nothing yet, whatever the field is called.
 fn writes(about: About) -> Care {
-    // The command line inside an editor: xterm.js, and the control of
-    // Windows Terminal in another program.
-    let class = about.class.to_ascii_lowercase();
-    if class.contains("xterm") || class.contains("termcontrol") {
+    if command_line(about.class) {
         return Care::Never(Why::Terminal);
     }
     match about.kind {
-        Kind::Slider | Kind::Picker => Care::Free,
+        Kind::Slider => Care::Free,
+        // A picker people can type into is a field with a list to it: who a
+        // mail goes to, in many programs.
         _ if !named(about.name) => Care::Ask(Risk::Unnamed),
         _ if about.full && !searches(about.name) => Care::Ask(Risk::Replaces),
         _ => Care::Free,
@@ -678,6 +735,29 @@ mod tests {
         assert_eq!(write("", "", "", false), Care::Ask(Risk::Unnamed));
     }
     #[test]
+    fn review_words_in_a_picker_are_asked_about_too() {
+        let to = |kind, name, full| {
+            care(
+                About {
+                    kind,
+                    name,
+                    id: "",
+                    class: "",
+                    full,
+                },
+                &Work::Write("x".into()),
+                &weigh,
+            )
+        };
+        for kind in [Kind::Field, Kind::Picker] {
+            assert_eq!(to(kind, "To", true), Care::Ask(Risk::Replaces));
+            assert_eq!(to(kind, "To", false), Care::Free);
+            assert_eq!(to(kind, "Search", true), Care::Free);
+            assert_eq!(to(kind, "", false), Care::Ask(Risk::Unnamed));
+        }
+        assert_eq!(to(Kind::Slider, "Level", true), Care::Free);
+    }
+    #[test]
     fn a_common_word_finds_its_names() {
         assert_eq!(common("Suchen"), Some("search"));
         assert_eq!(common("検索"), Some("search"));
@@ -693,6 +773,43 @@ mod tests {
             super::names("Noise suppression", Some(&de)),
             ["Noise suppression"]
         );
+    }
+    #[test]
+    fn a_search_box_is_told_from_a_letter_about_a_search() {
+        for name in [
+            "Search",
+            "Find",
+            "Search Documents",
+            "Search or start a new chat",
+            "Find a setting",
+            "In Bibliothek suchen",
+            "Suchen",
+            "Rechercher dans Documents",
+            "Buscar mensajes",
+            "曲を検索",
+            "検索ボックス",
+            "搜索联系人",
+            "검색",
+            "Поиск в чатах",
+        ] {
+            assert!(search_box(name, ""), "{name}");
+        }
+        assert!(search_box("What do you want to play?", "search-input"));
+        assert!(search_box("", "SearchTextBox"));
+        for name in [
+            "Message",
+            "Message to the search team",
+            "Research notes",
+            "Finder of lost things",
+            "Notes on the job I search",
+            "Your name",
+            "",
+        ] {
+            assert!(!search_box(name, "text"), "{name}");
+        }
+        assert!(!search_box("Message", "research-notes"));
+        assert!(opens_search("Suchen") && opens_search("Find"));
+        assert!(!opens_search("Find next") && !opens_search("Search with Bing"));
     }
     #[test]
     fn a_score_tells_the_near_from_the_far() {

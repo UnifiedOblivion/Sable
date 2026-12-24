@@ -13,13 +13,17 @@
 //! [`find`] give a numbered list, [`work`] works a number of it. Where only
 //! real keys help, [`work`] says so and [`type_in`] does it.
 mod classic;
+mod find;
 mod list;
+mod sealed;
+mod system;
 mod typing;
 mod ways;
 mod words;
 mod work;
 use crate::{insert, Process};
 use list::Held;
+pub use sealed::sealed;
 use serde::{Deserialize, Serialize};
 use std::{
     path::Path,
@@ -30,6 +34,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+pub use typing::harmless;
 use windows::{
     core::{Interface, PWSTR},
     Win32::{
@@ -221,6 +226,8 @@ pub enum Risk {
     Unnamed,
     /// Writes over words that are there.
     Replaces,
+    /// Changes something in Windows' own settings.
+    Setting,
 }
 /// What working a control asks of the person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -323,16 +330,76 @@ pub enum Worked {
     /// a new look.
     Unseen { name: String },
     /// Nothing was done. It needs a yes to exactly this.
-    Asks {
-        name: String,
-        kind: Kind,
-        risk: Risk,
-    },
+    Asks(Box<Asked>),
     /// Nothing was done. Only real keys reach this field, and the person
-    /// has to be told before they are used.
-    Keys { name: String },
+    /// has to be told before they are used. [`type_in`] finds it there.
+    Keys { name: String, view: u32, on: u16 },
     /// After so many letters. Nothing at all but for typing.
     Stopped { typed: usize },
+}
+/// Everything the person has to know to say yes to one step, and so the one
+/// thing their yes is good for: this control, this work, in this window as it
+/// was. It is handed back with the yes and held against what is there then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub app: App,
+    /// Windows' own number for the control. No other has it while this one
+    /// lives, whatever it is called and wherever it stands.
+    pub control: Vec<i32>,
+    pub name: String,
+    pub kind: Kind,
+    pub risk: Risk,
+    pub work: Work,
+    /// What the title of the window says.
+    pub window: String,
+    /// Where others have the same name, which of them it is.
+    pub twin: Option<Twin>,
+    /// The words that would be written over.
+    pub holds: Option<String>,
+}
+impl Asked {
+    /// Whether a yes to this is a yes to that as well.
+    fn covers(&self, now: &Self) -> bool {
+        let same = |a: &Self, b: &Self| {
+            a.app == b.app
+                && a.control == b.control
+                && a.name == b.name
+                && a.kind == b.kind
+                && a.work == b.work
+                && a.twin == b.twin
+                && a.holds == b.holds
+                && still(&a.window) == still(&b.window)
+        };
+        !self.control.is_empty() && same(self, now)
+    }
+}
+/// What tells a control from others of its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Twin {
+    /// What it belongs to: the name of its row, or what stands beside it.
+    By(String),
+    /// Nothing but its place: the second of three.
+    Nth(usize, usize),
+}
+/// A title without what comes and goes while nothing happens to the window:
+/// the count of what is new, and the mark of what was not saved or read.
+fn still(title: &str) -> &str {
+    let mut rest = title.trim();
+    loop {
+        let before = rest;
+        rest = rest
+            .trim_start_matches(['•', '●', '*', '∙', '·', '!'])
+            .trim_start();
+        if let Some((count, after)) = rest.strip_prefix('(').and_then(|r| r.split_once(')')) {
+            let count = count.trim_end_matches('+');
+            if !count.is_empty() && count.chars().all(|c| c.is_ascii_digit()) {
+                rest = after.trim_start()
+            }
+        }
+        if rest == before {
+            return rest;
+        }
+    }
 }
 /// Why nothing was done. Each has its own words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -365,6 +432,8 @@ pub enum Why {
     Yours,
     /// The control offers no way to do this.
     NoWay,
+    /// Nothing to search with, and nothing that opens it.
+    NoBox,
     ReadOnly,
     // For typing alone.
     /// Nothing to type, or too much.
@@ -408,6 +477,7 @@ impl Why {
             Self::Password => "Passwords are yours to type.",
             Self::Yours => "Sable leaves this part to you.",
             Self::NoWay => "The app doesn’t support that here.",
+            Self::NoBox => "Couldn’t find the app’s Find box, so nothing was typed.",
             Self::ReadOnly => "This field can’t be edited.",
             Self::Length => "Nothing to type, or the text is too long.",
             Self::Busy => "You were using the keyboard or mouse. Nothing was typed.",
@@ -436,75 +506,6 @@ pub(crate) fn may() -> bool {
     crate::hardware::armed()
 }
 
-/// Windows nobody reads for the person, by program and by title: password
-/// managers, private browser windows, what the person has excluded, and
-/// Sable's own. Dictation, Ask and the hands all go by this one list.
-pub fn sealed(exe: &str, title: &str, password: bool, excluded: &[String]) -> bool {
-    let stem = exe.to_lowercase();
-    let stem = stem.strip_suffix(".exe").unwrap_or(&stem);
-    let title = title.to_lowercase();
-    password
-        || stem.is_empty()
-        || matches!(
-            stem,
-            "sable"
-                | "1password"
-                | "bitwarden"
-                | "keepass"
-                | "keepassxc"
-                | "dashlane"
-                | "lastpass"
-                | "enpass"
-                | "nordpass"
-                | "roboform"
-                | "proton pass"
-                | "protonpass"
-        )
-        || excluded
-            .iter()
-            .any(|x| x.trim_end_matches(".exe").eq_ignore_ascii_case(stem))
-        || [
-            "inprivate",
-            "incognito",
-            "private browsing",
-            "private window",
-            // What browsers call it in other languages. A word people also
-            // use for other things counts only in the brackets of a title.
-            "(private)",
-            "inkognito",
-            "privater modus",
-            "navigation privée",
-            "incógnito",
-            "navegación privada",
-            "navigazione in incognito",
-            "navigazione anonima",
-            "(anônima)",
-            "(anónima)",
-            "navegação anónima",
-            "navegação privativa",
-            "navegação privada",
-            "privénavigatie",
-            "tryb prywatny",
-            "инкогнито",
-            "приватный просмотр",
-            "інкогніто",
-            "приватний перегляд",
-            "(gizli)",
-            "gizli gezinti",
-            "anonymní",
-            "(シークレット)",
-            "シークレット モード",
-            "プライベートブラウジング",
-            "시크릿 모드",
-            "사생활 보호 모드",
-            "无痕",
-            "無痕",
-            "隐私浏览",
-            "隱私瀏覽",
-        ]
-        .iter()
-        .any(|s| title.contains(s))
-}
 /// Where a line of text is an order to the PC.
 fn terminal(exe: &str, class: &str) -> bool {
     matches!(
@@ -519,31 +520,59 @@ fn terminal(exe: &str, class: &str) -> bool {
             | "openconsole"
             | "bash"
             | "wsl"
+            | "wslg"
+            | "ubuntu"
+            | "nu"
             | "mintty"
             | "alacritty"
             | "wezterm-gui"
-            | "kitty"
             | "ghostty"
             | "hyper"
             | "tabby"
             | "terminus"
             | "warp"
+            | "wave"
             | "waveterm"
             | "rio"
+            | "contour"
+            | "extraterm"
+            | "far"
             | "conemu"
             | "conemu64"
+            | "conemuc"
+            | "conemuc64"
             | "cmder"
-            | "putty"
-            | "kitty_portable"
-            | "mobaxterm"
+            | "console"
+            | "superputty"
+            | "solar-putty"
+            | "mremoteng"
             | "securecrt"
             | "xshell"
             | "termius"
+            | "teraterm"
+            | "ttermpro"
+            | "zoc"
+            | "zoc8"
+            | "zoc9"
             | "fluentterminal"
-    ) || matches!(
-        class,
-        "ConsoleWindowClass" | "CASCADIA_HOSTING_WINDOW_CLASS" | "mintty" | "VirtualConsoleClass"
+            | "fluentterminal.app"
     )
+        // Those that carry their version or their kind in the name of their
+        // file: "putty-64bit", "MobaXterm_Personal_25.1".
+        || ["putty", "kitty", "mobaxterm", "wezterm", "windowsterminal"]
+            .iter()
+            .any(|t| exe.starts_with(t))
+        || matches!(
+            class,
+            "ConsoleWindowClass"
+                | "CASCADIA_HOSTING_WINDOW_CLASS"
+                | "mintty"
+                | "VirtualConsoleClass"
+                | "PuTTY"
+                | "KiTTY"
+                | "VTWin32"
+                | "PseudoConsoleWindow"
+        )
 }
 
 /// A window that may be worked, and what is known of it.
@@ -556,16 +585,29 @@ struct Ward {
     /// Nobody can see it: in the tray, minimized or cloaked. Such a window
     /// tells its state late.
     hidden: bool,
+    /// It is a window of Windows' own settings.
+    system: bool,
 }
 impl Ward {
     fn window(&self) -> HWND {
         HWND(self.app.window as _)
     }
+    /// What working this control in this window asks of the person.
+    fn care(&self, s: &list::Seen, work: &Work, terms: &Terms) -> Care {
+        match self.system {
+            true => system::care(&self.exe, s.about(), work, &*terms.weigh),
+            false => words::care(s.about(), work, &*terms.weigh),
+        }
+    }
 }
-fn title(h: HWND) -> String {
-    let mut text = [0u16; 1024];
-    let n = unsafe { GetWindowTextW(h, &mut text) }.max(0) as usize;
-    String::from_utf16_lossy(&text[..n])
+/// The whole of it. That a window is private stands at the very end, behind
+/// what a page calls itself, and pages may have names of any length.
+pub(crate) fn title(h: HWND) -> String {
+    unsafe {
+        let mut text = vec![0u16; GetWindowTextLengthW(h).clamp(0, 0x7FFE) as usize + 1];
+        let n = GetWindowTextW(h, &mut text).max(0) as usize;
+        String::from_utf16_lossy(&text[..n])
+    }
 }
 pub(crate) fn class(h: HWND) -> String {
     let mut text = [0u16; 256];
@@ -620,6 +662,19 @@ fn runs_programs(h: HWND, class: &str) -> bool {
         && unsafe { GetDlgItem(Some(h), FIELD) }
             .is_ok_and(|field| self::class(field).eq_ignore_ascii_case("ComboBox"))
 }
+/// What a window is closed to Sable for, by its program, class and title. A
+/// caller who knows the program alone can ask with that, before anything.
+pub fn closed(exe: &str, class: &str, title: &str, excluded: &[String]) -> Option<Why> {
+    if sealed(exe, title, false, excluded) {
+        return Some(Why::Sealed);
+    }
+    let exe = exe.to_lowercase();
+    let exe = exe.strip_suffix(".exe").unwrap_or(&exe);
+    if terminal(exe, class) {
+        return Some(Why::Terminal);
+    }
+    (exe == "sechealthui").then_some(Why::Protection)
+}
 /// Everything that is looked at before a window is touched, each time it is.
 fn ward(app: App, excluded: &[String]) -> Done<Ward> {
     if !may() {
@@ -649,14 +704,8 @@ fn ward(app: App, excluded: &[String]) -> Done<Ward> {
         .file_stem()
         .map(|s| s.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    if sealed(&exe, &title(h), false, excluded) {
-        return Err(Why::Sealed);
-    }
-    if terminal(&exe, &class) {
-        return Err(Why::Terminal);
-    }
-    if exe == "sechealthui" {
-        return Err(Why::Protection);
+    if let Some(why) = closed(&exe, &class, &title(h), excluded) {
+        return Err(why);
     }
     if runs_programs(h, &class) {
         return Err(Why::RunBox);
@@ -672,6 +721,7 @@ fn ward(app: App, excluded: &[String]) -> Done<Ward> {
         .map_or(0, |t| t.as_secs());
     Ok(Ward {
         app,
+        system: system::is(&exe, &class, h),
         exe,
         version,
         class,
@@ -931,11 +981,30 @@ pub fn find(app: App, what: &str, kinds: &[Kind], terms: &Terms) -> Result<Found
     let (what, kinds, terms) = (what.to_owned(), kinds.to_vec(), terms.clone());
     ask(move |hands| hands.find(app, &what, &kinds, &terms))
 }
-/// Works one control of the last list, once. `yes` says that the person has
-/// agreed to exactly this step, and holds for this call alone.
-pub fn work(view: u32, on: u16, work: Work, yes: bool, terms: &Terms) -> Result<Worked, Why> {
-    let terms = terms.clone();
-    ask(move |hands| hands.work(view, on, &work, yes, &terms))
+/// Works one control of the last list, once. With a `yes` it is the control
+/// the person was asked about, wherever the list is by now: it is that one
+/// and as it was, or it is asked about anew, or it is gone.
+pub fn work(
+    view: u32,
+    on: u16,
+    work: Work,
+    yes: Option<&Asked>,
+    terms: &Terms,
+) -> Result<Worked, Why> {
+    let (yes, terms) = (yes.cloned(), terms.clone());
+    ask(move |hands| hands.work(view, on, &work, yes.as_ref(), &terms))
+}
+/// What fields of a window hold now, each by its name and kind. `None` for
+/// one that is not there, that is there twice, or that says nothing. For the
+/// question before something is sent, and for nothing else: a model never
+/// gets this.
+pub fn holds(
+    app: App,
+    fields: &[(String, Kind)],
+    terms: &Terms,
+) -> Result<Vec<Option<String>>, Why> {
+    let (fields, terms) = (fields.to_vec(), terms.clone());
+    ask(move |hands| hands.holds(app, &fields, &terms))
 }
 /// Types into a field that [`work`] has called [`Worked::Keys`], with real
 /// keys, while `line` shows it. It never presses Enter, and ends at the
@@ -945,7 +1014,7 @@ pub fn type_in(
     view: u32,
     on: u16,
     text: &str,
-    yes: bool,
+    yes: Option<&Asked>,
     line: Arc<dyn Hold>,
     terms: &Terms,
 ) -> Result<Worked, Why> {
@@ -954,13 +1023,29 @@ pub fn type_in(
         view,
         on,
         text: text.to_owned(),
-        yes,
+        yes: yes.cloned(),
     };
     // Four thousand letters take about eight seconds.
     ask_for(REST, LIMIT * 3, move |hands| {
         hands.type_in(letter, &*line, &terms, |body, window, text, over| {
             typing::write(body, window, text, over)
         })
+    })
+}
+/// Writes into the search box of an app and leaves the person there. Where
+/// the box is closed it is opened, with a button, a menu, or Ctrl+F at last:
+/// real keys, so `line` shows them.
+pub fn search(app: App, text: &str, line: Arc<dyn Hold>, terms: &Terms) -> Result<Worked, Why> {
+    let (text, terms) = (text.to_owned(), terms.clone());
+    ask_for(REST, LIMIT * 2, move |hands| {
+        hands.search(
+            app,
+            &text,
+            &*line,
+            &terms,
+            |body, window| typing::find(body, window),
+            |body, window, text, over| typing::write(body, window, text, over),
+        )
     })
 }
 /// Waits until a control of this name is there, for a second and a half at

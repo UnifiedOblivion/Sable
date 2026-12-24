@@ -90,7 +90,7 @@ pub struct Setting {
     pub id: &'static str,
     /// What a person reads.
     pub title: &'static str,
-    say: &'static str,
+    pub(crate) say: &'static str,
     pub kind: Kind,
     doors: &'static str,
     page: &'static str,

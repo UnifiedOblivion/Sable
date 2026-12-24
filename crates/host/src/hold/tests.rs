@@ -291,7 +291,12 @@ fn where_the_line_cannot_stand_there_is_no_pass() {
             }
             drop(app);
             no(&line);
-            assert!(at_rest(&line));
+            // Whoever asked hears the no from the thread as it ends, and so a
+            // moment before it has ended. No line has stood in that time.
+            assert!(lines().is_empty());
+            let (heard, there) = (Instant::now(), !at_rest(&line));
+            assert!(soon(|| at_rest(&line), GOES));
+            println!("still ending: {there}, {:?}", heard.elapsed());
         },
     )
 }

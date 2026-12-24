@@ -34,8 +34,13 @@ struct Room {
     list: u32,
     /// Windows has put the app to sleep.
     asleep: bool,
-    /// The person touches the keyboard while Sable types.
-    touch: bool,
+    /// The title of that window, and what is in its fields.
+    title: String,
+    texts: std::collections::HashMap<String, String>,
+    /// The person touches the keyboard after so many letters.
+    touch: Option<usize>,
+    /// It is the stop that ends the letters, and no key of theirs.
+    stops: Option<Stop>,
     /// How often the person was shown in which window Sable works.
     line: usize,
     level: f32,
@@ -107,6 +112,7 @@ impl Stand {
                 control(4, Kind::Button, "Delete", Control::None, ACTS),
                 control(5, Kind::Button, "Emoji", Control::None, Care::Free),
             ],
+            title: "@Anna - Discord".into(),
             level: 0.4,
             devices: vec![
                 device("a", "Speakers (Desk)", true),
@@ -260,24 +266,43 @@ impl Pc for Stand {
         view: u32,
         on: u16,
         work: &hands::Work,
-        yes: bool,
+        yes: Option<&hands::Asked>,
         _: &Terms,
     ) -> Result<hands::Worked, hands::Why> {
         use hands::{Change, Work, Worked};
         let mut room = self.room();
-        if view != room.list {
-            return Err(hands::Why::Old);
-        }
+        // As the hands do it: a yes leads to the control it was given for,
+        // and to no other, whatever the list is by now.
+        let on = match yes {
+            Some(asked) => asked.control[0] as u16,
+            None if view != room.list => return Err(hands::Why::Old),
+            None => on,
+        };
         let at = room.controls.iter().position(|i| i.n == on);
         let at = at.ok_or(hands::Why::Changed)?;
         let item = room.controls[at].clone();
         let name = item.name;
-        if let (Care::Ask(risk), false) = (item.care, yes) {
-            let kind = item.kind;
-            return Ok(Worked::Asks { name, kind, risk });
+        if let Care::Ask(risk) = item.care {
+            let mut alike = room.controls.iter().filter(|i| i.name == name);
+            let nth = alike.clone().position(|i| i.n == on);
+            let now = hands::Asked {
+                app: hands::App { window: 1, pid: 7 },
+                control: vec![on as i32],
+                name: name.clone(),
+                kind: item.kind,
+                risk,
+                work: work.clone(),
+                window: room.title.clone(),
+                twin: alike.nth(1).and(nth).map(|n| hands::Twin::Nth(n + 1, 2)),
+                holds: room.texts.get(&name).cloned(),
+            };
+            if yes != Some(&now) {
+                return Ok(Worked::Asks(Box::new(now)));
+            }
         }
         if let Work::Write(_) = work {
-            return Ok(Worked::Keys { name });
+            let view = room.list;
+            return Ok(Worked::Keys { name, view, on });
         }
         let now = match work {
             Work::Switch(true) => Control::On,
@@ -303,25 +328,46 @@ impl Pc for Stand {
             _ => Change::Opened,
         };
         room.controls[at].state = now;
+        if name == "Send" {
+            room.texts.clear()
+        }
         Ok(Worked::Seen { name, change, back })
+    }
+    fn holds(
+        &self,
+        _: Window,
+        fields: &[(String, Kind)],
+        _: &Terms,
+    ) -> Result<Vec<Option<String>>, hands::Why> {
+        let room = self.room();
+        let there = |name: &String| room.controls.iter().any(|i| i.name == *name);
+        let text = |name: &String| room.texts.get(name).cloned().unwrap_or_default();
+        let held = |(name, _): &(String, Kind)| there(name).then(|| text(name));
+        Ok(fields.iter().map(held).collect())
     }
     fn type_in(
         &self,
         view: u32,
         on: u16,
         text: &str,
-        _: bool,
+        _: Option<&hands::Asked>,
         _: &Terms,
     ) -> Result<hands::Worked, hands::Why> {
         use hands::{Change, Work, Worked};
         let mut room = self.room();
         assert_eq!(view, room.list);
-        if std::mem::take(&mut room.touch) {
-            return Ok(Worked::Stopped { typed: 0 });
+        let at = room.controls.iter().position(|i| i.n == on).unwrap();
+        let name = room.controls[at].name.clone();
+        if let Some(typed) = room.touch.take() {
+            let begun: String = text.chars().take(typed).collect();
+            room.texts.insert(name, begun);
+            if let Some(stop) = room.stops.take() {
+                stop.stop()
+            }
+            return Ok(Worked::Stopped { typed });
         }
-        let item = room.controls.iter_mut().find(|i| i.n == on).unwrap();
-        let name = item.name.clone();
-        item.state = Control::Full;
+        room.controls[at].state = Control::Full;
+        room.texts.insert(name.clone(), text.into());
         room.log.push(format!("type {text:?} into {name}"));
         Ok(Worked::Seen {
             name,
@@ -362,9 +408,25 @@ impl Pc for Stand {
         self.note(format!("end {}", forced.label()));
         (done("ended".into()), None)
     }
-    fn find_in(&self, window: Window, _: &str) -> Outcome {
-        self.note(format!("find {}", window.0));
-        done("found".into())
+    fn find_in(&self, window: Window, text: &str, _: &Terms) -> Result<hands::Worked, hands::Why> {
+        use hands::{Change, Worked};
+        self.note(format!("find {text:?} in {}", window.0));
+        let mut room = self.room();
+        if let Some(typed) = room.touch.take() {
+            if let Some(stop) = room.stops.take() {
+                stop.stop()
+            }
+            return Ok(Worked::Stopped { typed });
+        }
+        let name = "Find".to_owned();
+        Ok(match room.stuck {
+            true => Worked::Unseen { name },
+            false => Worked::Seen {
+                name,
+                change: Change::Opened,
+                back: None,
+            },
+        })
     }
 
     fn heard(&self, source: &Source) -> Result<Vec<Heard>, Why> {
@@ -808,7 +870,7 @@ fn unarmed_no_act_changes_the_pc() {
     }
     assert_eq!(
         one(&mut app, |a, to| a.held(1, true, Stop::default(), to)),
-        { not("That question closed, so nothing changed") }
+        { not("That question closed, so Sable didn’t do that") }
     );
     assert!(app.acts.under_way.is_empty() && app.acts.changes.is_empty());
     app.bar.writable = false;
@@ -838,17 +900,19 @@ fn unarmed_no_act_changes_the_pc() {
     let found = pc.find((1, 1), "Send", Kind::Button, &terms);
     assert_eq!(found.unwrap_err(), off);
     let press = hands::Work::Press;
-    assert_eq!(pc.work(1, 1, &press, true, &terms).unwrap_err(), off);
+    assert_eq!(pc.work(1, 1, &press, None, &terms).unwrap_err(), off);
     assert_eq!(pc.appears((1, 1), "Send", &terms).unwrap_err(), off);
+    let fields = [("Message".to_owned(), Kind::Field)];
+    assert_eq!(pc.holds((1, 1), &fields, &terms).unwrap_err(), off);
     // No line, no hands. With one it is the line that is refused.
-    let typed = pc.type_in(1, 1, "x", true, &terms);
+    let typed = pc.type_in(1, 1, "x", None, &terms);
     assert_eq!(typed.unwrap_err(), hands::Why::Unshown);
     let line = Some(shell(&Stand::new()).deed_hold());
     let lined = Windows {
         players: Default::default(),
         line,
     };
-    let typed = lined.type_in(1, 1, "x", true, &terms);
+    let typed = lined.type_in(1, 1, "x", None, &terms);
     assert_eq!(typed.unwrap_err(), off);
     lined.works((1, 1));
     assert!(!pc.open("https://example.com") && !pc.page("ms-settings:") && !pc.keep(1));
@@ -856,7 +920,8 @@ fn unarmed_no_act_changes_the_pc() {
     assert_eq!(pc.close(&leaving).0, not(OFF));
     assert_eq!(pc.quit(&leaving).0, not(OFF));
     assert_eq!(pc.end(Forced::sample("Nothing")).0, not(OFF));
-    assert_eq!(pc.find_in((1, 1), "x"), not(OFF));
+    let found = |pc: &Windows| pc.find_in((1, 1), "x", &terms).unwrap_err();
+    assert_eq!((found(&pc), found(&lined)), (hands::Why::Unshown, off));
     assert_eq!(pc.files(false, "x", &stop), not(OFF));
     // A PC without speakers has nothing to refuse.
     let refused = [Err(Why::Off), Err(Why::NoDevice)];
@@ -1273,6 +1338,7 @@ fn every_setting_has_the_page_that_is_offered() {
         hides_taskbar: false,
         excluded: vec![],
         viewed: None,
+        wrote: vec![],
         known: OnceCell::new(),
     };
     for s in tune::rows() {

@@ -37,6 +37,8 @@ pub struct Offers {
     pub read_only: bool,
     /// Setting its text does not reach the app: a document inside a page.
     pub keys: bool,
+    /// A picker that gives a few words to choose from and takes no others.
+    pub fixed: bool,
 }
 /// One control as it was read.
 #[derive(Clone)]
@@ -65,7 +67,9 @@ impl Seen {
             name: &self.name,
             id: &self.id,
             class: &self.class,
-            full: self.state == State::Full,
+            // What is chosen from a list is no work of the person's that is
+            // gone when something else is chosen.
+            full: self.state == State::Full && !self.offers.fixed,
         }
     }
     /// What tells one state of a page from the next. A slider that runs
@@ -86,6 +90,8 @@ pub struct Held {
     pub items: Vec<Seen>,
     /// All usable controls of the window, when it was read whole.
     pub page: Option<Vec<(Kind, String, State)>>,
+    /// When that was.
+    pub read: Instant,
     /// What was asked for, when a control was looked for by name.
     pub wish: Option<(ways::Place, u64)>,
 }
@@ -263,6 +269,7 @@ pub fn seen(el: IUIAutomationElement) -> Option<Seen> {
                 .is_ok_and(|v| BSTR::try_from(&v).is_ok_and(|s| !s.is_empty())),
             read_only: false,
             keys: false,
+            fixed: false,
         };
         // A page writes "readonly=true" on what is only read. Elsewhere the
         // pattern says it.
@@ -276,6 +283,9 @@ pub fn seen(el: IUIAutomationElement) -> Option<Seen> {
         let lines = web && aria.contains("multiline=true");
         offers.keys = offers.text && (lines || !offers.value);
         let kind = kind(control, offers)?;
+        // Only a page is known to say with this what can be typed into.
+        // Elsewhere a picker counts as a field.
+        offers.fixed = kind == Kind::Picker && web && !offers.text;
         let name = tidy(&el.CachedName().unwrap_or_default().to_string());
         let name = if words::named(&name) {
             name
@@ -338,6 +348,30 @@ pub fn expanded(state: Option<i32>) -> State {
         Some(ExpandCollapseState_Collapsed) => State::Closed,
         _ => State::None,
     }
+}
+/// Windows' own number for a control. Nothing where it has none.
+pub fn identity(el: &IUIAutomationElement) -> Vec<i32> {
+    use windows::Win32::System::Ole::{
+        SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
+    };
+    let mut out = vec![];
+    // The array is ours, and holds whole numbers of 32 bits.
+    unsafe {
+        let Ok(array) = el.GetRuntimeId() else {
+            return out;
+        };
+        if let (Ok(first), Ok(last)) = (SafeArrayGetLBound(array, 1), SafeArrayGetUBound(array, 1))
+        {
+            for i in first..=last {
+                let mut n = 0i32;
+                if SafeArrayGetElement(array, &i, (&raw mut n).cast()).is_ok() {
+                    out.push(n)
+                }
+            }
+        }
+        let _ = SafeArrayDestroy(array);
+    }
+    out
 }
 /// What is in a field. Only ever compared, and handed back for the way back.
 pub fn text(el: &IUIAutomationElement) -> Option<String> {
@@ -427,7 +461,57 @@ impl Hands {
         if sealed(&ward.exe, &name, false, &terms.excluded) {
             return Err(Why::Sealed);
         }
+        self.open_to_us(ward, &root)?;
         Ok(root)
+    }
+    /// What no title says in every language: that the page in a browser is
+    /// the one with the passwords or the cards.
+    fn open_to_us(&self, ward: &Ward, root: &IUIAutomationElement) -> Done<()> {
+        if !sealed::browser(&ward.exe) {
+            return Ok(());
+        }
+        match self.addresses(root, ward.hidden) {
+            Ok(all) if all.iter().any(|a| sealed::page(a)) => Err(Why::Sealed),
+            Err(e) if fault(e.clone()) == Why::Hangs => Err(Why::Hangs),
+            _ => Ok(()),
+        }
+    }
+    /// The addresses of the pages a window shows. A page inside a page is not
+    /// asked: it is what it is because of the one around it, and there can be
+    /// hundreds. The tools for developers beside a page are a page too.
+    pub(super) fn addresses(&self, root: &IUIAutomationElement, hidden: bool) -> Told<Vec<String>> {
+        const PAGES: usize = 4;
+        let mut all = vec![];
+        unsafe {
+            let mut page = self.is(
+                UIA_ControlTypePropertyId,
+                UIA_DocumentControlTypeId.0.into(),
+            )?;
+            // The other tabs of a window are out of sight. In a window nobody
+            // sees all of them are.
+            if !hidden {
+                let here = self.is(UIA_IsOffscreenPropertyId, false.into())?;
+                page = self.uia.CreateAndCondition(&page, &here)?;
+            }
+            let walker = self.uia.CreateTreeWalker(&page)?;
+            let mut at = walker.GetFirstChildElement(root);
+            for _ in 0..PAGES {
+                let el = match at {
+                    Ok(el) => el,
+                    // No more of them is no error.
+                    Err(e) if e.code().is_ok() => break,
+                    Err(e) => return Err(e),
+                };
+                if let Ok(address) = el
+                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .and_then(|v| v.CurrentValue())
+                {
+                    all.push(address.to_string());
+                }
+                at = walker.GetNextSiblingElement(&el);
+            }
+        }
+        Ok(all)
     }
     pub(super) fn is(
         &self,
@@ -456,7 +540,12 @@ impl Hands {
     /// until then a window has only its frame. A page nobody has asked before
     /// it went out of sight builds none until it is shown again. One that was
     /// asked keeps it.
-    fn wake(&mut self, ward: &Ward, root: &IUIAutomationElement, terms: &Terms) -> Done<()> {
+    pub(super) fn wake(
+        &mut self,
+        ward: &Ward,
+        root: &IUIAutomationElement,
+        terms: &Terms,
+    ) -> Done<()> {
         if self.woken.contains(&ward.app) || !chromium(ward) {
             return Ok(());
         }
@@ -485,6 +574,8 @@ impl Hands {
             }
             std::thread::sleep(Duration::from_millis(25));
         }
+        // Until now there was no page to ask what it is.
+        self.open_to_us(ward, root)?;
         self.woken.push(ward.app);
         Ok(())
     }
@@ -595,14 +686,14 @@ impl Hands {
         }
         let left_out = all.len().saturating_sub(most);
         all.truncate(most);
-        let mut view = self.hold(app, all, Some(page), None, left_out, terms);
+        let mut view = self.hold(&ward, all, Some(page), None, left_out, terms);
         view.matched = matched;
         Ok(view)
     }
     /// Keeps the controls, and gives out their numbers.
-    fn hold(
+    pub(super) fn hold(
         &mut self,
-        app: App,
+        ward: &Ward,
         mut items: Vec<Seen>,
         page: Option<Vec<(Kind, String, State)>>,
         wish: Option<(ways::Place, u64)>,
@@ -624,13 +715,13 @@ impl Hands {
                     kind: s.kind,
                     name: s.short(),
                     state: s.state.clone(),
-                    care: words::care(
-                        s.about(),
+                    care: ward.care(
+                        s,
                         &match s.kind {
                             Kind::Field | Kind::Slider => Work::Write(String::new()),
                             _ => Work::Press,
                         },
-                        &*terms.weigh,
+                        terms,
                     ),
                 })
                 .collect(),
@@ -640,12 +731,111 @@ impl Hands {
         self.held = Some(Held {
             id,
             at: Instant::now(),
-            app,
+            app: ward.app,
             items,
             page,
+            read: Instant::now(),
             wish,
         });
         view
+    }
+    /// What tells a control from the others of its name, in the words of the
+    /// window: whose row it is in, or what is written beside it.
+    pub(super) fn twin(&self, root: &IUIAutomationElement, all: &[Seen], s: &Seen) -> Option<Twin> {
+        let name = words::fold(&s.name);
+        let alike: Vec<&Seen> = all
+            .iter()
+            .filter(|t| words::fold(&t.name) == name)
+            .collect();
+        if alike.len() < 2 {
+            return None;
+        }
+        let me = identity(&s.el);
+        let mine = alike.iter().position(|t| identity(&t.el) == me)?;
+        let beside = |i: usize| {
+            let others: Vec<RECT> = alike
+                .iter()
+                .enumerate()
+                .filter(|(n, _)| *n != i)
+                .map(|(_, t)| t.place)
+                .collect();
+            self.beside(root, alike[i], &others)
+        };
+        // Two rows may be called the same, and then the name says nothing.
+        let by = beside(mine).filter(|by| {
+            (0..alike.len().min(TWINS))
+                .filter(|i| *i != mine)
+                .all(|i| beside(i).as_ref() != Some(by))
+        });
+        Some(match by {
+            Some(by) => Twin::By(by),
+            None => Twin::Nth(mine + 1, alike.len()),
+        })
+    }
+    /// The name of the nearest thing around a control that none of the others
+    /// is in, or else what is written in it, or on the same line.
+    fn beside(&self, root: &IUIAutomationElement, s: &Seen, others: &[RECT]) -> Option<String> {
+        const UP: usize = 8;
+        let own = words::fold(&s.name);
+        let says = |el: &IUIAutomationElement| {
+            let name = tidy(&unsafe { el.CachedName() }.unwrap_or_default().to_string());
+            (words::named(&name) && words::fold(&name) != own).then(|| cut(&name))
+        };
+        let middle = |r: &RECT| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let inside =
+            |r: &RECT, (x, y): (i32, i32)| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+        unsafe {
+            let text = self
+                .is(UIA_ControlTypePropertyId, UIA_TextControlTypeId.0.into())
+                .ok()?;
+            let walker = self.uia.ControlViewWalker().ok()?;
+            let mut at = s.el.clone();
+            for _ in 0..UP {
+                let Ok(up) = walker.GetParentElementBuildCache(&at, &self.ask) else {
+                    break;
+                };
+                at = up;
+                let place = at.CachedBoundingRectangle().unwrap_or_default();
+                let top = self
+                    .uia
+                    .CompareElements(&at, root)
+                    .is_ok_and(|b| b.as_bool());
+                if top || others.iter().any(|o| inside(&place, middle(o))) {
+                    break;
+                }
+                let written = || {
+                    let all = self.each(&at, &text).ok()?;
+                    all.iter().find_map(&says)
+                };
+                if let Some(name) = says(&at).or_else(written) {
+                    return Some(name);
+                }
+            }
+            // Windows' own controls all hang from the window itself. What
+            // belongs together stands on one line there.
+            let (x, y) = middle(&s.place);
+            let mut near: Option<(i32, String)> = None;
+            for el in self.each(root, &text).ok()? {
+                let place = el.CachedBoundingRectangle().unwrap_or_default();
+                let (left, _) = middle(&place);
+                if place.right <= place.left || y < place.top || y >= place.bottom {
+                    continue;
+                }
+                // One of the others stands nearer to it.
+                let far = (left - x).abs();
+                let theirs = others.iter().any(|o| {
+                    let (ox, oy) = middle(o);
+                    oy >= place.top && oy < place.bottom && (left - ox).abs() < far
+                });
+                if theirs || near.as_ref().is_some_and(|(n, _)| *n <= far) {
+                    continue;
+                }
+                if let Some(name) = says(&el) {
+                    near = Some((far, name))
+                }
+            }
+            near.map(|(_, name)| name)
+        }
     }
 
     /// From the cheapest question to the dearest: the way that worked, the
@@ -686,7 +876,7 @@ impl Hands {
                     && (way.version == ward.version || words::score(&s.name, &wanted) >= 60)
             });
             if there.len() == 1 {
-                return Ok(Found::One(self.hold(app, there, None, key, 0, terms)));
+                return Ok(Found::One(self.hold(&ward, there, None, key, 0, terms)));
             }
             self.ways.fail(&place, wish);
         }
@@ -700,13 +890,15 @@ impl Hands {
             there.retain(right);
             match there.len() {
                 0 => {}
-                1 => return Ok(Found::One(self.hold(app, there, None, key, 0, terms))),
+                1 => return Ok(Found::One(self.hold(&ward, there, None, key, 0, terms))),
                 // Two with the whole name are two. Two with a part of it may
                 // still be told apart below.
                 _ if whole => {
                     let more = there.len().saturating_sub(TWINS);
                     there.truncate(TWINS);
-                    return Ok(Found::Many(self.hold(app, there, None, None, more, terms)));
+                    return Ok(Found::Many(
+                        self.hold(&ward, there, None, None, more, terms),
+                    ));
                 }
                 _ => {}
             }
@@ -734,9 +926,9 @@ impl Hands {
         let mut there: Vec<Seen> = scored.into_iter().map(|(_, s)| s).collect();
         there.truncate(TWINS);
         Ok(if there.len() == 1 {
-            Found::One(self.hold(app, there, page, key, 0, terms))
+            Found::One(self.hold(&ward, there, page, key, 0, terms))
         } else {
-            Found::Many(self.hold(app, there, page, None, more, terms))
+            Found::Many(self.hold(&ward, there, page, None, more, terms))
         })
     }
     /// Any of these names. A part of a name has to be long enough to mean

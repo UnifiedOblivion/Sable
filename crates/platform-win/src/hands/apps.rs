@@ -82,7 +82,12 @@ impl Bench {
     fn step(&self, name: &str, how: Work, yes: bool) -> Result<Worked, Why> {
         let (view, item) = self.item(name);
         let start = Instant::now();
-        let done = work(view.id, item.n, how.clone(), yes, &free());
+        let done = match work(view.id, item.n, how.clone(), None, &free()) {
+            Ok(Worked::Asks(asked)) if yes => {
+                work(view.id, item.n, how.clone(), Some(&asked), &free())
+            }
+            came => came,
+        };
         println!(
             "{name}, {how:?}: {done:?}, {} ms",
             start.elapsed().as_millis()
@@ -99,7 +104,7 @@ impl Bench {
     fn asks(&self, name: &str, how: Work, risk: Risk) {
         let done = self.step(name, how, false);
         assert!(
-            matches!(done, Ok(Worked::Asks { risk: r, .. }) if r == risk),
+            matches!(&done, Ok(Worked::Asks(asked)) if asked.risk == risk),
             "{name}: {done:?}"
         );
     }
@@ -189,10 +194,10 @@ fn a_page() {
     assert_eq!(b.change("Mute", Work::Switch(true)), "off -> on");
     assert_eq!(
         b.change("Search", Work::Write("Grüße 日本".into())),
-        "empty -> written"
+        "empty -> updated"
     );
     assert!(b.change("Volume", Work::Write("80".into())).contains("80"));
-    assert_eq!(b.change("Rock", Work::Choose), "not chosen -> chosen");
+    assert_eq!(b.change("Rock", Work::Choose), "not selected -> selected");
     for what in [
         "click trusted",
         "check true",
@@ -281,7 +286,7 @@ fn a_window_of_wpf_is_worked() {
         assert_eq!(b.change("Shuffle", Work::Switch(true)), "off -> on");
         // Its header is a switch, and that is what there is to open it.
         assert_eq!(b.change("More", Work::Open), "off -> on");
-        assert_eq!(b.change("Row 3", Work::Choose), "not chosen -> chosen");
+        assert_eq!(b.change("Row 3", Work::Choose), "not selected -> selected");
         assert!(b.heard("checked") && b.heard("select"));
         b.never(&["ACTIVATED"]);
         drop(b);
@@ -312,7 +317,7 @@ fn a_window_of_winforms_is_worked() {
         b.step("Press me", Work::Press, false).unwrap();
         assert!(b.heard("click"));
         assert_eq!(b.change("Shuffle", Work::Switch(true)), "off -> on");
-        assert_eq!(b.change("Row 3", Work::Choose), "not chosen -> chosen");
+        assert_eq!(b.change("Row 3", Work::Choose), "not selected -> selected");
         assert!(b.heard("checked") && b.heard("select"));
         b.never(&["ACTIVATED"]);
         drop(b);
@@ -325,17 +330,48 @@ fn a_page_inside_an_app_is_worked() {
     stage::run("hands::apps::a_page_inside_an_app_is_worked", || {
         let mut b = Bench::new(web());
         b.look();
+        // A page that has just come takes no clicks before it was drawn.
+        std::thread::sleep(Duration::from_secs(1));
         b.step("Go now", Work::Press, false).unwrap();
         assert_eq!(b.change("Shuffle", Work::Switch(true)), "off -> on");
         assert_eq!(
             b.change("Search", Work::Write("abc".into())),
-            "empty -> written"
+            "empty -> updated"
         );
         assert!(b.change("Volume", Work::Write("80".into())).contains("80"));
         for what in ["click trusted", "check true", "input 3", "range 80"] {
-            assert!(b.heard(what), "{what}");
+            assert!(b.heard(what), "{what}: {:?}", b.said);
         }
         b.never(&["winfocus", "focus=true"]);
+    });
+}
+
+/// What a browser says of a page is what a page says here: its address, in no
+/// language. By it the pages of passwords and cards are known.
+#[test]
+#[ignore = "needs the test programs of SABLE_LAB"]
+fn a_page_tells_its_address() {
+    stage::run("hands::apps::a_page_tells_its_address", || {
+        for app in [electron("plain"), web()] {
+            let b = Bench::new(app);
+            b.look();
+            let of = b.of;
+            let (all, took) = ask(move |hands| {
+                let ward = ward(of, &[])?;
+                let root = hands.root(&ward, &free())?;
+                let (mut all, mut took) = (vec![], vec![]);
+                for _ in 0..6 {
+                    let start = Instant::now();
+                    all = hands.addresses(&root, false).map_err(fault)?;
+                    took.push(start.elapsed().as_millis())
+                }
+                Ok((all, took))
+            })
+            .unwrap();
+            println!("{all:?} {took:?} ms");
+            assert_eq!(all.len(), 1);
+            assert!(all[0].contains(':'));
+        }
     });
 }
 
@@ -419,6 +455,15 @@ impl World for OnStage<'_, '_> {
             })
         }
     }
+    fn takes_shortcuts(&self) -> Result<(), Why> {
+        // On this desktop the keyboard is in no control that can be asked.
+        self.body.still_open(self.front.get())
+    }
+    fn press_find(&mut self) -> bool {
+        assert!(self.told().is_some_and(|ago| ago >= typing::WORDS));
+        let window = HWND(self.front.get() as _);
+        unsafe { PostMessageW(Some(window), stage::PRESS_FIND, WPARAM(0), LPARAM(0)) }.is_ok()
+    }
     fn text(&self) -> Option<String> {
         self.body.text()
     }
@@ -433,7 +478,7 @@ fn type_there(
     view: u32,
     on: u16,
     text: &str,
-    yes: bool,
+    yes: Option<&Asked>,
     line: &Arc<Line>,
     terms: &Terms,
 ) -> Result<Worked, Why> {
@@ -442,7 +487,7 @@ fn type_there(
         view,
         on,
         text: text.to_owned(),
-        yes,
+        yes: yes.cloned(),
     };
     ask(move |hands| {
         hands.type_in(letter, &*line, &terms, |body, window, text, over| {
@@ -452,6 +497,38 @@ fn type_there(
             };
             typing::write(&mut stage, window, text, over)
         })
+    })
+}
+/// The same for a search.
+pub(super) fn search_there(
+    app: App,
+    text: &str,
+    line: &Arc<Line>,
+    terms: &Terms,
+) -> Result<Worked, Why> {
+    let (text, line, terms) = (text.to_owned(), line.clone(), terms.clone());
+    ask_for(REST, LIMIT * 2, move |hands| {
+        let front = Cell::new(0);
+        hands.search(
+            app,
+            &text,
+            &*line,
+            &terms,
+            |body, window| {
+                let mut stage = OnStage {
+                    body,
+                    front: front.clone(),
+                };
+                typing::find(&mut stage, window)
+            },
+            |body, window, text, over| {
+                let mut stage = OnStage {
+                    body,
+                    front: Cell::new(0),
+                };
+                typing::write(&mut stage, window, text, over)
+            },
+        )
     })
 }
 const LATE: &str = "I will be ten minutes late, sorry 🙂 see you there";
@@ -473,17 +550,21 @@ fn a_chat_box_takes_the_letters_and_sends_nothing() {
                 ("Draft", true, "some rich text"),
             ] {
                 let (view, item) = b.item(name);
-                if yes {
-                    let asked = type_there(view.id, item.n, LATE, false, &line, &free());
-                    assert!(matches!(
-                        asked,
-                        Ok(Worked::Asks {
-                            risk: Risk::Replaces,
-                            ..
-                        })
-                    ));
+                let asked =
+                    yes.then(
+                        || match type_there(view.id, item.n, LATE, None, &line, &free()) {
+                            Ok(Worked::Asks(asked)) => asked,
+                            other => panic!("{name}: {other:?}"),
+                        },
+                    );
+                if let Some(asked) = &asked {
+                    assert_eq!(asked.risk, Risk::Replaces);
+                    // A yes to these words is none to others.
+                    let more = type_there(view.id, item.n, "x", Some(asked), &line, &free());
+                    assert!(matches!(more, Ok(Worked::Asks(_))), "{more:?}");
                 }
                 let start = Instant::now();
+                let yes = asked.as_deref();
                 let done = type_there(view.id, item.n, LATE, yes, &line, &free());
                 println!("{name}: {done:?} {} ms", start.elapsed().as_millis());
                 let Ok(Worked::Seen { back, .. }) = done else {
@@ -500,7 +581,12 @@ fn a_chat_box_takes_the_letters_and_sends_nothing() {
             assert_eq!(*line.0.lock().unwrap(), [Ended::Done; 4]);
             // A line break in the words is a space, and Enter is no key at all.
             let (view, item) = b.item("Message");
-            let done = type_there(view.id, item.n, "one\ntwo\r\n", true, &line, &free());
+            let lines = "one\ntwo\r\n";
+            let Ok(Worked::Asks(asked)) = type_there(view.id, item.n, lines, None, &line, &free())
+            else {
+                panic!("it is not empty")
+            };
+            let done = type_there(view.id, item.n, lines, Some(&asked), &line, &free());
             assert!(matches!(done, Ok(Worked::Seen { .. })), "{done:?}");
             b.never(&["Enter", "page: SENT"]);
         },
@@ -522,12 +608,12 @@ fn after_a_stop_the_window_is_read_again() {
             ..free()
         };
         let long = "word ".repeat(700);
-        let done = type_there(view.id, item.n, &long, false, &line, &terms);
+        let done = type_there(view.id, item.n, &long, None, &line, &terms);
         println!("{done:?} {} ms", start.elapsed().as_millis());
         assert!(matches!(done, Ok(Worked::Stopped { typed }) if typed > 0 && typed < 3500));
         assert!(start.elapsed() < end + Duration::from_millis(300));
         assert_eq!(*line.0.lock().unwrap(), [Ended::Stopped]);
-        let again = type_there(view.id, item.n, "x", true, &line, &free());
+        let again = type_there(view.id, item.n, "x", None, &line, &free());
         assert_eq!(again, Err(Why::Old));
         assert_eq!(line.0.lock().unwrap().len(), 1);
     });

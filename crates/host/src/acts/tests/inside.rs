@@ -107,10 +107,14 @@ fn one_yes_is_for_one_control() {
         steps(list, &all)
     };
     let came = ask(&mut app, &[look(None), act(1)]).remove(1);
-    assert_eq!(asks(&came), "Press “Send” in Discord?");
+    assert_eq!(
+        asks(&came),
+        "Press “Send” in “@Anna - Discord”? “Message” has “on my way”."
+    );
     assert_eq!(stand.log(), ["type \"on my way\" into Message"]);
     let next = answer(&mut app, &came, true);
-    assert_eq!(asks(&next), "Press “Delete” in Discord?");
+    // What was sent is gone from there, and nothing more is said of it.
+    assert_eq!(asks(&next), "Press “Delete” in “@Anna - Discord”?");
     assert_eq!(stand.log(), ["Press Send"]);
     // The first yes again does nothing, and a no leaves it as it is.
     let came = answer(&mut app, &came, true);
@@ -126,7 +130,7 @@ fn after_a_touch_only_the_person_goes_on() {
     let _com = events::Apartment::enter();
     let stand = Stand::new();
     let mut app = shell(&stand);
-    stand.room().touch = true;
+    stand.room().touch = Some(0);
     let act = steps(1, &[(2, write("hello")), (5, Work::Press)]);
     let came = ask(&mut app, &[look(None), act.clone(), act.clone()]);
     let Outcome::Not {
@@ -192,7 +196,7 @@ fn what_was_worked_goes_back_where_all_of_it_can() {
         inside_of(&stand)
     };
     let field = within::Control::sample((1, 7), Kind::Field, "Message", "old words");
-    let worked = within::control_back(&here(Care::Ask(Risk::Replaces)), &field, false);
+    let worked = within::control_back(&here(Care::Ask(Risk::Replaces)), &field);
     assert_eq!(
         asks(&worked.outcome),
         "Restore “Message” to its previous value?"
@@ -215,8 +219,200 @@ fn inside_of(stand: &Stand) -> Here {
         hides_taskbar: false,
         excluded: vec![],
         viewed: None,
+        wrote: vec![],
         known: OnceCell::new(),
     }
+}
+/// The attack: a search in an app that is closed to Sable, by what it is or
+/// by the person's own list. No door is so much as tried. Beside it the same
+/// words in an app that is open, with how each end of it is told.
+#[test]
+fn review_a_search_never_enters_a_private_app() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    let closed = [
+        ("1Password", 3),
+        ("Windows Terminal", 4),
+        ("Windows Security", 5),
+        ("Diary", 6),
+    ];
+    for (name, window) in closed {
+        let exe = match name {
+            "Windows Security" => "sechealthui".into(),
+            _ => name.to_lowercase().replace(' ', ""),
+        };
+        let new = discovery::Application {
+            id: name.into(),
+            name: name.into(),
+            target: format!(r"C:\Apps\{name}.exe"),
+            executable: format!(r"c:\apps\{exe}.exe"),
+            source: "Start Menu",
+            windows: vec![(window, 7)],
+            ..Default::default()
+        };
+        stand.room().apps.push(new.clone());
+        app.bar.inventory.apps.push(new);
+    }
+    app.bar.prefs.screen_context_excluded_apps = vec!["diary.exe".into()];
+    let find = |a: &str| Act::Find {
+        app: name(a),
+        text: "bank".into(),
+    };
+    for (name, _) in closed {
+        let came = ask(&mut app, &[find(name)]).remove(0);
+        assert!(matches!(came, Outcome::Not { .. }), "{name}: {came:?}");
+        assert!(stand.log().is_empty(), "{name}");
+    }
+
+    let came = ask(&mut app, &[find("Discord")]).remove(0);
+    assert_eq!(came, done("Filled the app’s Find box".into()));
+    assert_eq!(stand.log(), ["find \"bank\" in 1"]);
+    // Nothing was seen of it.
+    stand.room().stuck = true;
+    let came = ask(&mut app, &[find("Discord")]).remove(0);
+    assert!(matches!(came, Outcome::Unseen { .. }), "{came:?}");
+    stand.room().stuck = false;
+    stand.log();
+    // The person's own hand ended it, and what follows it does nothing.
+    stand.room().touch = Some(2);
+    let came = ask(&mut app, &[find("Discord"), find("Discord")]);
+    let said = "You took over, so Sable stopped. 2 of 4 letters are in the Find box. \
+                Say “go on” to continue";
+    assert_eq!(says(&came[0]), said);
+    assert_eq!(came[1], not(YOURS));
+    assert_eq!(stand.log().len(), 1);
+    app.bar.writable = false;
+}
+/// The attack: two rows, each with a Delete of its own. The one that was
+/// meant goes while the question stands, and the yes finds the other.
+#[test]
+fn review_a_yes_is_for_the_control_that_was_meant() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    let two = || control(6, Kind::Button, "Delete", Control::None, ACTS);
+    stand.room().controls.push(two());
+    let press = |list| steps(list, &[(6, Work::Press)]);
+    let came = ask(&mut app, &[look(None), press(1)]).remove(1);
+    let says = "Press “Delete” (2 of 2) in “@Anna - Discord”?";
+    assert_eq!(asks(&came), says);
+    stand.room().controls.retain(|i| i.n != 6);
+    stand.room().list += 1;
+    let next = answer(&mut app, &came, true);
+    assert_eq!(next, not("That control isn’t there anymore"));
+    assert!(stand.log().is_empty(), "the other one was pressed");
+
+    // The everyday act: still there, in a list that has grown old.
+    stand.room().controls.push(two());
+    let came = ask(&mut app, &[look(None)]).remove(0);
+    assert!(matches!(came, Outcome::Read { .. }));
+    let list = stand.room().list;
+    let came = ask(&mut app, &[press(list)]).remove(0);
+    stand.room().list += 1;
+    assert!(is_done(&answer(&mut app, &came, true)));
+    assert_eq!(stand.log(), ["Press Delete"]);
+    // Another chat is open by then: it is asked again, with that one.
+    let list = stand.room().list;
+    ask(&mut app, &[look(None)]);
+    let came = ask(&mut app, &[press(list + 1)]).remove(0);
+    stand.room().title = "@Mallory - Discord".into();
+    let next = answer(&mut app, &came, true);
+    let says = "Press “Delete” (2 of 2) in “@Mallory - Discord”?";
+    assert_eq!(asks(&next), says);
+    assert!(stand.log().is_empty());
+    app.bar.writable = false;
+}
+/// The attack: the question before a send says nothing of who gets what.
+#[test]
+fn review_the_question_before_a_send_names_who_and_what() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    stand.room().controls[1].name = "Message @Mallory".into();
+    let act = steps(1, &[(2, write("I am coming")), (3, Work::Press)]);
+    let came = ask(&mut app, &[look(None), act]).remove(1);
+    let says = asks(&came).to_owned();
+    assert!(
+        says.contains("Mallory") && says.contains("coming"),
+        "{says}"
+    );
+    // Something else gets into the field while the question stands. A yes to
+    // the old words sends no others.
+    stand.log();
+    let field = "Message @Mallory".to_owned();
+    stand
+        .room()
+        .texts
+        .insert(field.clone(), "you are fired".into());
+    let next = answer(&mut app, &came, true);
+    let says = asks(&next).to_owned();
+    assert!(
+        says.ends_with("“Message @Mallory” now has “you are fired”."),
+        "{says}"
+    );
+    assert!(stand.log().is_empty());
+    assert!(is_done(&answer(&mut app, &next, true)));
+    assert_eq!(stand.log(), ["Press Send"]);
+
+    // Written in one request and sent in the next, by another list.
+    let list = |stand: &Stand| stand.room().list;
+    ask(&mut app, &[look(None)]);
+    let wrote = steps(list(&stand), &[(2, write("see you at 9"))]);
+    assert!(is_done(&ask(&mut app, &[wrote])[0]));
+    app.ask_opens();
+    ask(&mut app, &[look(None)]);
+    let send = steps(list(&stand), &[(3, Work::Press)]);
+    let came = ask(&mut app, std::slice::from_ref(&send)).remove(0);
+    assert!(asks(&came).ends_with("“Message @Mallory” has “see you at 9”."));
+    // The field has gone, and nobody can tell what would be sent.
+    stand.room().controls.remove(1);
+    let next = answer(&mut app, &came, true);
+    assert!(asks(&next).ends_with("Sable can’t read “Message @Mallory” now."));
+    assert_eq!(stand.log(), ["type \"see you at 9\" into Message @Mallory"]);
+    app.bar.writable = false;
+}
+/// Law: letters that stand in a field are told, whoever ended it.
+#[test]
+fn what_was_begun_is_told_with_its_letters() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    stand.room().touch = Some(3);
+    let act = steps(1, &[(1, Work::Switch(true)), (2, write("hello"))]);
+    let came = ask(&mut app, &[look(None), act]).remove(1);
+    let says = "You took over, so Sable stopped. 3 of 5 letters are in “Message”. \
+                Say “go on” to continue";
+    assert_eq!(self::says(&came), says);
+
+    // The stop of the person comes in the middle of the letters.
+    let here = || {
+        let mut here = inside_of(&stand);
+        here.viewed = app.acts.viewed.clone();
+        here
+    };
+    let list = stand.room().list;
+    let both = |list| {
+        let work = [(1, Work::Switch(false)), (2, write("hello"))];
+        steps(list, &work)
+    };
+    stand.room().touch = Some(4);
+    let now = here();
+    let stop = now.stop.clone();
+    // The stand stops when it is asked for the letters.
+    stand.room().stops = Some(stop);
+    let worked = work::work(&now, &both(list));
+    assert_eq!(worked.outcome, Outcome::Stopped);
+    let left = worked.left.as_deref();
+    assert_eq!(left, Some("“Mute” is off. 4 of 5 letters are in “Message”"));
+
+    // What fails after a step that was done says both.
+    let now = here();
+    let gone = steps(list, &[(1, Work::Switch(true)), (9, Work::Press)]);
+    let worked = work::work(&now, &gone);
+    let says = "“Mute” is on. That control isn’t there anymore";
+    assert_eq!(worked.outcome, not(says));
+    app.bar.writable = false;
 }
 /// An app that Windows has put to sleep is opened, as reading it was asked.
 /// One without a window is offered to be.

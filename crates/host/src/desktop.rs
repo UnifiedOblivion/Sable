@@ -1,5 +1,5 @@
-//! How Ask ends an app, looks for something in one and keeps what the person
-//! asked to have kept: the parts of `acts` that existed before it.
+//! How Ask ends an app and keeps what the person asked to have kept: the
+//! parts of `acts` that existed before it.
 use super::*;
 use crate::acts::{already, not};
 use discovery::{Application, Ending, ProcessKey};
@@ -12,7 +12,6 @@ use voice::{
     },
     desktop::app_key as key,
 };
-use windows::Win32::UI::Accessibility::*;
 
 /// The app the person is asked about before it is ended by force. What was
 /// shown to them is what is ended.
@@ -750,108 +749,6 @@ pub fn holds(settings: &serde_json::Value, patch: &serde_json::Value) -> bool {
         .is_some_and(|changes| changes.iter().all(|(k, v)| settings.get(k) == Some(v)))
 }
 
-/// Brings the window forward and fills its Find box.
-pub fn find_in(h: HWND, text: &str) -> Outcome {
-    let filled = unsafe {
-        if IsIconic(h).as_bool() {
-            let _ = ShowWindowAsync(h, SW_RESTORE);
-        }
-        let _ = SetForegroundWindow(h);
-        find_in_app(h, text)
-    };
-    if filled {
-        done("Filled the app’s Find box".into())
-    } else {
-        not("Couldn’t find the app’s Find box, so nothing was typed")
-    }
-}
-// Only fill an explicitly identified Find field. Never type into an arbitrary
-// application when Ctrl+F was intercepted or the foreground changed.
-unsafe fn find_in_app(h: HWND, query: &str) -> bool {
-    let fallback = false;
-    if query.len() > 400
-        || query.contains(char::is_control)
-        || CoInitializeEx(None, COINIT_MULTITHREADED).is_err()
-    {
-        return fallback;
-    }
-    struct Apartment;
-    impl Drop for Apartment {
-        fn drop(&mut self) {
-            unsafe { CoUninitialize() }
-        }
-    }
-    let _apt = Apartment;
-    let Ok(a): Result<IUIAutomation> = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
-    else {
-        return fallback;
-    };
-    // The box has the keyboard already, or nothing is written into it. With
-    // this on, as it is by default, writing could move the focus.
-    if let Ok(a) = windows::core::Interface::cast::<IUIAutomation2>(&a) {
-        let _ = a.SetAutoSetFocus(false);
-    }
-    if GetForegroundWindow() != h
-        || [VK_MENU, VK_SHIFT, VK_CONTROL, VK_LWIN, VK_RWIN]
-            .iter()
-            .any(|k| GetAsyncKeyState(k.0 as i32) < 0)
-    {
-        return fallback;
-    }
-    let inputs = [
-        (VK_CONTROL, false),
-        (VK_F, false),
-        (VK_F, true),
-        (VK_CONTROL, true),
-    ]
-    .map(|(vk, up)| INPUT {
-        r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 {
-            ki: KEYBDINPUT {
-                wVk: vk,
-                dwFlags: if up {
-                    KEYEVENTF_KEYUP
-                } else {
-                    KEYBD_EVENT_FLAGS(0)
-                },
-                ..Default::default()
-            },
-        },
-    });
-    if SendInput(&inputs, size_of::<INPUT>() as i32) != 4 {
-        return fallback;
-    }
-    for _ in 0..10 {
-        std::thread::sleep(Duration::from_millis(45));
-        if GetForegroundWindow() != h {
-            return fallback;
-        }
-        let Ok(f) = a.GetFocusedElement() else {
-            continue;
-        };
-        let name = f
-            .CurrentName()
-            .map(|n| n.to_string().to_lowercase())
-            .unwrap_or_default();
-        if f.CurrentControlType() != Ok(UIA_EditControlTypeId)
-            || !f.CurrentIsPassword().is_ok_and(|v| !v.as_bool())
-            || !(name.starts_with("find") || name.starts_with("search"))
-        {
-            continue;
-        }
-        let Ok(pattern) = f.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-        else {
-            continue;
-        };
-        if GetForegroundWindow() == h
-            && f.CurrentHasKeyboardFocus().is_ok_and(|v| v.as_bool())
-            && pattern.SetValue(&windows::core::BSTR::from(query)).is_ok()
-        {
-            return true;
-        }
-    }
-    fallback
-}
 fn media_matches(words: &[String], name: &str, tags: impl FnOnce() -> String) -> bool {
     let normalize = |s: &str| {
         s.to_lowercase()
