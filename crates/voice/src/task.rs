@@ -75,7 +75,22 @@ pub struct Record {
     pub says: String,
     /// Everything that was tried is done, and there is nothing to read out.
     pub quiet: bool,
+    /// How it ended, where `says` tells of acts alone. With something to read
+    /// in it, out of a window or from the model, it is shown as an answer is.
+    pub how: Option<Ended>,
     pub instead: Option<Instead>,
+}
+
+/// How a run of acts ended, by the worst that came of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    Done,
+    /// Tried, and the outcome could not be read back.
+    Unseen,
+    Failed,
+    /// The person said no, or nothing.
+    Declined,
+    Stopped,
 }
 
 /// What can be done where a run did not get there.
@@ -694,12 +709,19 @@ impl Run<'_> {
     }
 
     /// The number of the answer, or nothing where there was none in time.
-    fn ask(&mut self, asks: String, answers: Vec<String>, clock: &Clock) -> Option<usize> {
+    fn ask(
+        &mut self,
+        asks: String,
+        answers: Vec<String>,
+        may: bool,
+        clock: &Clock,
+    ) -> Option<usize> {
         let (reply, rx) = mpsc::channel();
         let count = answers.len();
         (self.emit)(VoiceEvent::Question {
             asks,
             answers,
+            may,
             reply,
         });
         let stop = &self.config.stop;
@@ -725,6 +747,7 @@ impl Run<'_> {
         let answer = self.ask(
             asks.into(),
             vec!["Allow".into(), "Don’t allow".into()],
+            true,
             clock,
         );
         let yes = answer == Some(0);
@@ -761,7 +784,7 @@ impl Run<'_> {
             self.told = Some(question);
             return Next::End(Over::Run);
         }
-        match self.ask(question, answers.clone(), clock) {
+        match self.ask(question, answers.clone(), false, clock) {
             Some(n) => {
                 self.frame.chose(&answers[n]);
                 Next::Back(format!("The person chose: {}", answers[n]))
@@ -830,7 +853,7 @@ impl Run<'_> {
         }
         if let Verdict::Ask(controls) = verdict {
             let (asks, yes) = question(&act, &controls, self.view.as_ref());
-            if self.ask(asks, vec![yes.into(), "Don’t".into()], clock) != Some(0) {
+            if self.ask(asks, vec![yes.into(), "Don’t".into()], true, clock) != Some(0) {
                 if self.config.stop.stopped() {
                     return Next::End(Over::Stopped);
                 }
@@ -881,21 +904,23 @@ impl Run<'_> {
         // its own.
         for _ in 0..3 {
             outcome = match outcome {
-                Outcome::Which { asks, answers } => match self.ask(asks, answers.clone(), clock) {
-                    Some(n) => {
-                        act = choose(act, answers[n].clone());
-                        self.host(act.clone())
+                Outcome::Which { asks, answers } => {
+                    match self.ask(asks, answers.clone(), false, clock) {
+                        Some(n) => {
+                            act = choose(act, answers[n].clone());
+                            self.host(act.clone())
+                        }
+                        None if self.config.stop.stopped() => Outcome::Stopped,
+                        None => return self.refused_by_person(),
                     }
-                    None if self.config.stop.stopped() => Outcome::Stopped,
-                    None => return self.refused_by_person(),
-                },
+                }
                 Outcome::Confirm {
                     asks,
                     yes,
                     no,
                     held,
                 } => {
-                    let yes = self.ask(asks, vec![yes, no], clock) == Some(0);
+                    let yes = self.ask(asks, vec![yes, no], true, clock) == Some(0);
                     let (reply, rx) = mpsc::channel();
                     let stop = self.config.stop.clone();
                     (self.emit)(VoiceEvent::Held {
@@ -1010,10 +1035,17 @@ impl Run<'_> {
                 says.push(line.says.clone())
             }
         }
+        // There is more to read than what was done.
+        let mut answers = self.told.is_some();
         says.extend(self.told.take());
         let mut failure = failed.is_some();
         let mut worth_more = failure && good == 0;
         const NOTHING: &str = "Nothing was changed on this PC";
+        let over = match &end {
+            Ok(End::Ended(Over::Stopped) | End::Stopped) => Some(Ended::Stopped),
+            Ok(End::Ended(Over::No)) => Some(Ended::Declined),
+            _ => None,
+        };
         match end {
             Ok(End::Said(reply)) => {
                 let answer = http::parse_ask_response(&reply);
@@ -1023,6 +1055,7 @@ impl Run<'_> {
                     // What stood in a window is told and then forgotten: it
                     // is not kept, and no voice service hears it.
                     says.push(text.to_owned());
+                    answers = true
                 } else if asked && !claims_an_act(text, &self.frame) {
                     let mut answer = answer;
                     if let Some(note) = left_out {
@@ -1038,7 +1071,8 @@ impl Run<'_> {
                     // What was read out of a window is an answer. That
                     // something was done is not for the model to say.
                     if !text.is_empty() && !claims(text) && (good == 0 || self.frame.read()) {
-                        says.push(text.to_owned())
+                        says.push(text.to_owned());
+                        answers = true
                     }
                 }
             }
@@ -1083,6 +1117,13 @@ impl Run<'_> {
             }
         }
         says.extend(left_out);
+        let how = over.unwrap_or(if failure {
+            Ended::Failed
+        } else if self.lines.iter().any(|l| l.at == At::Unseen) {
+            Ended::Unseen
+        } else {
+            Ended::Done
+        });
         let instead = match (self.nearest.take(), stronger) {
             (Some(offer), _) => Some(Instead::Act(offer)),
             (None, Some(model)) if worth_more => Some(Instead::Stronger {
@@ -1108,6 +1149,7 @@ impl Run<'_> {
             lines: self.lines,
             quiet: !failure && good > 0 && !self.frame.read(),
             says,
+            how: (!answers).then_some(how),
             instead,
         })
     }
