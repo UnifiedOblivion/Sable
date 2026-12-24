@@ -64,7 +64,10 @@ pub enum Hear {
     OnDrive = 12 (numbers: Vec<u128>),
     /// Files that a damaged journal still named, for the user to look at.
     Lost = 13 (files: Vec<PathBuf>),
-    Never = 14 (drives: Vec<VolumeId>),
+    /// The drives that are never changed. `known` is false when that list was
+    /// damaged, and then it also comes without being asked for. Nothing at all
+    /// is changed before the user has said it again.
+    Never = 14 (drives: Vec<VolumeId>, known: bool),
     /// The worker did not understand. It is older than this window.
     Unknown = 15,
     /// Never sent: the client says it when there is no worker to be had. What

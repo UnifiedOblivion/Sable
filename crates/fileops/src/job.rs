@@ -283,6 +283,9 @@ pub enum Trouble {
     Unknown = 26,
     /// Something is written on it, beside its content, that would be lost.
     Streams = 27,
+    /// The list of drives that are never changed cannot be read. Nothing at
+    /// all is changed before the user has said it once more.
+    Unconfirmed = 28,
 }
 }
 impl Trouble {
@@ -397,8 +400,9 @@ pub enum Record {
     Lost = 18 (files: Vec<PathBuf>),
     /// The source of a move that could not be proven lies here.
     SourceBinned = 19 (items: Vec<(u32, Binned)>),
-    /// Drives the user has said must never be changed. Not about a job.
-    Never = 20 (drives: Vec<VolumeId>),
+    /// Drives the user has said must never be changed. Not about a job. Of two
+    /// lists the one with the higher number is the newer one.
+    Never = 20 (number: u64, drives: Vec<VolumeId>),
     /// Something under the temporary name could not be removed just then.
     Stray = 21 (items: Vec<u32>),
 }
@@ -465,7 +469,7 @@ impl Job {
         }
         let alone = |items: Vec<u32>| items.into_iter().map(|n| (n, ()));
         match record {
-            Record::Plan(_) | Record::Lost(_) | Record::Never(_) => return false,
+            Record::Plan(_) | Record::Lost(_) | Record::Never(..) => return false,
             Record::Safe(i) => each!(i, |s, stamp| s.safe = Some(stamp)),
             Record::Proven(i) => each!(alone(i), |s, ()| s.proven = true),
             Record::ToBin(i) => each!(alone(i), |s, ()| s.to_bin = true),

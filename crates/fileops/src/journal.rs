@@ -1,9 +1,14 @@
 //! What was planned and how far it came, on the disk before the next step.
 //!
-//! One file. Each record has a mark, a length, a checksum, a version and the
-//! number of its job, so one that was cut can be told, and one of a newer
-//! Sable is kept without being understood. Room for a job is reserved when it
-//! begins, as zeros, which are the end and not damage.
+//! One file. What is written at once has one mark, length, checksum, version
+//! and number of its job, whatever records it holds. So it is there as a whole
+//! or not at all, in whatever order a disk writes its pages, and what a newer
+//! Sable wrote is kept without being understood. Room for a job is reserved
+//! when it begins, as zeros, which are the end and not damage.
+//!
+//! The list of drives that are never changed is also in a second file. Both
+//! have it from the first moment on, so where it is missing it was lost, and
+//! that is not the same as empty.
 use crate::{job::*, names::*, sys::*, wire};
 use std::{
     path::{Path, PathBuf},
@@ -17,12 +22,24 @@ const VERSION: u16 = 1;
 const FRAME: usize = 4 + 4 + 4 + 2 + 16;
 /// Settled jobs that Undo still knows.
 pub const KEPT: usize = 50;
+/// Kept free beyond what the open jobs may need. With a drive that is full,
+/// something can still be deleted to make room.
+const SPARE: u64 = 1024 * 1024;
 
 fn file() -> Name {
     Name::text("journal").unwrap()
 }
-fn fresh() -> Name {
-    Name::text("journal.new").unwrap()
+fn second() -> Name {
+    Name::text("never").unwrap()
+}
+/// What becomes the file of this name when it is whole.
+fn fresh(name: &Name) -> Name {
+    Name::text(&format!("{name}.new")).unwrap()
+}
+/// Room for every record of a job, once more than it can come and with the
+/// longest places.
+fn room(plan: &Plan) -> u64 {
+    plan.items.len() as u64 * 1200 + 16 * 1024
 }
 
 fn checksum(parts: &[&[u8]]) -> u32 {
@@ -65,14 +82,26 @@ fn framed(job: JobId, version: u16, body: &[u8]) -> Vec<u8> {
     ]
     .concat()
 }
-/// One record as it lies in the file.
+/// Records of one job that are written at once.
+fn together(job: JobId, records: &[Record]) -> Vec<u8> {
+    framed(job, VERSION, &wire::bytes(&records.to_vec()))
+}
+/// What was written at once, as it lies in the file.
 struct Raw<'a> {
     job: JobId,
     version: u16,
     body: &'a [u8],
     whole: &'a [u8],
 }
-/// The record that starts here, if a whole one does.
+impl Raw<'_> {
+    /// Nothing when this version does not know all of it.
+    fn records(&self) -> Option<Vec<Record>> {
+        (self.version == VERSION)
+            .then(|| wire::whole(self.body))
+            .flatten()
+    }
+}
+/// What starts here, if it is whole.
 fn raw(from: &[u8]) -> Option<Raw<'_>> {
     let four = |at: usize| Some(u32::from_le_bytes(from.get(at..at + 4)?.try_into().ok()?));
     if four(0)? != MARK {
@@ -98,7 +127,7 @@ struct Read {
     /// Jobs with a record this version does not know. Left alone.
     foreign: Vec<JobId>,
     lost: Vec<PathBuf>,
-    never: Vec<VolumeId>,
+    never: Option<(u64, Vec<VolumeId>)>,
     /// Which bytes belong to which job, in order.
     bytes: Vec<(JobId, Vec<u8>)>,
     /// Where the next record goes.
@@ -158,30 +187,29 @@ fn read(all: &[u8]) -> Read {
 }
 impl Read {
     fn take(&mut self, r: &Raw) {
-        let record = (r.version == VERSION)
-            .then(|| wire::whole::<Record>(r.body))
-            .flatten();
+        let records = r.records();
         // These two are not about a job, and are written anew each time.
-        match record {
-            Some(Record::Lost(files)) => return self.lost = files,
-            Some(Record::Never(drives)) => return self.never = drives,
+        match records.as_deref() {
+            Some([Record::Lost(files)]) => return self.lost = files.clone(),
+            Some([Record::Never(number, drives)]) => {
+                return self.never = Some((*number, drives.clone()))
+            }
             _ => self.bytes.push((r.job, r.whole.to_vec())),
         }
-        let known = match record {
-            Some(Record::Plan(plan)) => {
-                let new = self.jobs.iter().all(|j| j.id != r.job);
-                self.jobs.push(Job::new(r.job, *plan));
-                new
-            }
-            Some(record) => self
-                .jobs
-                .iter_mut()
-                .find(|j| j.id == r.job)
-                .is_some_and(|j| j.take(record)),
-            None => false,
-        };
+        let known = records.is_some_and(|all| all.into_iter().all(|r1| self.record(r.job, r1)));
         if !known && !self.foreign.contains(&r.job) {
             self.foreign.push(r.job)
+        }
+    }
+    fn record(&mut self, id: JobId, record: Record) -> bool {
+        let job = self.jobs.iter_mut().find(|j| j.id == id);
+        match (record, job) {
+            (Record::Plan(plan), None) => {
+                self.jobs.push(Job::new(id, *plan));
+                true
+            }
+            (Record::Plan(_), _) | (_, None) => false,
+            (record, Some(job)) => job.take(record),
         }
     }
     /// Files that wait under a name of ours, for a user who has to be told.
@@ -230,7 +258,8 @@ pub fn has_open_jobs(home: &Path) -> bool {
 pub fn said(mut bytes: &[u8]) -> Vec<(JobId, Record)> {
     let mut out = vec![];
     while let Some(r) = raw(bytes) {
-        out.extend(wire::whole(r.body).map(|record| (r.job, record)));
+        let records = r.records().unwrap_or_default();
+        out.extend(records.into_iter().map(|record| (r.job, record)));
         bytes = &bytes[r.whole.len()..]
     }
     out
@@ -256,7 +285,10 @@ pub struct Journal {
     pub lost: Vec<PathBuf>,
     /// "Never change this drive." Here because whoever changes files reads
     /// this file first, and because it is flushed and swapped in whole.
-    pub never: Vec<VolumeId>,
+    /// Nothing when it was lost: then no file is changed.
+    pub never: Option<Vec<VolumeId>>,
+    /// How often the user has changed it.
+    number: u64,
 }
 impl Journal {
     /// Only for whoever holds the lock.
@@ -273,30 +305,33 @@ impl Journal {
             foreign: vec![],
             bytes: vec![],
             lost: vec![],
-            never: vec![],
+            never: None,
+            number: 0,
         };
-        // Half a new journal is nothing: the old one is still in its place.
-        if let Ok(half) = journal.sys.open(&journal.home, &fresh(), How::Remove) {
-            journal.sys.remove(half, None)?;
-        }
-        let file = match journal.sys.open(&journal.home, &file(), How::Ours) {
-            Ok(file) => file,
-            Err(f) if f.why() == Why::Missing => {
-                journal.rewrite()?;
-                return Ok(journal);
-            }
-            Err(f) => return Err(f),
+        // What cannot be read is no list. What is not there may never have been.
+        let other = match journal.all_of(&second()) {
+            Ok(None) => None,
+            Ok(Some((_, all))) => Some(read(&all).never),
+            Err(_) => Some(None),
         };
-        let mut all = vec![0; file.look.stamp.size as usize];
-        let mut at = 0;
-        while at < all.len() {
-            match journal.sys.read(&file, at as u64, &mut all[at..])? {
-                0 => break,
-                n => at += n,
-            }
+        let found = journal.all_of(&file())?;
+        let all = found.as_ref().map_or(&[][..], |f| &f.1);
+        let read = read(all);
+        // Not there, or cut before it held anything: there was no list yet,
+        // unless the other file says that there was.
+        let first = found.is_none() || (read.end == 0 && read.damage == Damage::End);
+        let mine = read.never.clone();
+        let list = match other.clone() {
+            None if first => Some((0, vec![])),
+            other => match (mine.clone(), other.flatten()) {
+                (Some(a), Some(b)) => Some(if b.0 > a.0 { b } else { a }),
+                (a, b) => a.or(b),
+            },
+        };
+        if let Some((number, drives)) = list.clone() {
+            (journal.number, journal.never) = (number, Some(drives))
         }
-        let read = read(&all[..at]);
-        (journal.lost, journal.never) = (read.lost.clone(), read.never.clone());
+        journal.lost = read.lost.clone();
         if read.damage == Damage::Middle {
             // Kept beside the new one, whole, before anything replaces it.
             journal.lost = read.waiting();
@@ -306,23 +341,51 @@ impl Journal {
             ))
             .unwrap();
             let copy = journal.sys.open(&journal.home, &name, How::New)?;
-            journal.sys.write(&copy, 0, &all[..at])?;
+            journal.sys.write(&copy, 0, all)?;
             journal.sys.flush(&copy, Flush::Disk)?;
-            drop(file);
+            drop(found);
             journal.rewrite()?;
-            return Ok(journal);
+        } else if first {
+            drop(found);
+            journal.rewrite()?;
+        } else {
+            journal.torn = read.damage == Damage::End;
+            journal.end = read.end as u64;
+            journal.reserved = all.len() as u64;
+            (journal.jobs, journal.foreign, journal.bytes) = (read.jobs, read.foreign, read.bytes);
+            journal.file = found.map(|f| f.0);
+            if mine != list {
+                journal.rewrite()?
+            }
         }
-        journal.torn = read.damage == Damage::End;
-        journal.end = read.end as u64;
-        journal.reserved = at as u64;
-        (journal.jobs, journal.foreign, journal.bytes) = (read.jobs, read.foreign, read.bytes);
-        journal.file = Some(file);
-        if journal.end == 0 {
-            // It was cut before it held anything.
-            journal.file = None;
-            journal.rewrite()?;
+        if list.is_some() && other != Some(list) {
+            // Should this fail, one of them has it, and the next start tries
+            // again.
+            let _ = journal.write_second();
         }
         Ok(journal)
+    }
+    /// A file of ours, and all that is in it. Half a new one beside it is
+    /// nothing: the old one is still in its place.
+    fn all_of(&self, name: &Name) -> Res<Option<(File, Vec<u8>)>> {
+        if let Ok(half) = self.sys.open(&self.home, &fresh(name), How::Remove) {
+            self.sys.remove(half, None)?;
+        }
+        let file = match self.sys.open(&self.home, name, How::Ours) {
+            Ok(file) => file,
+            Err(f) if f.why() == Why::Missing => return Ok(None),
+            Err(f) => return Err(f),
+        };
+        let mut all = vec![0; file.look.stamp.size as usize];
+        let mut at = 0;
+        while at < all.len() {
+            match self.sys.read(&file, at as u64, &mut all[at..])? {
+                0 => break,
+                n => at += n,
+            }
+        }
+        all.truncate(at);
+        Ok(Some((file, all)))
     }
     pub fn job(&self, id: JobId) -> Option<&Job> {
         self.jobs.iter().find(|j| j.id == id)
@@ -337,29 +400,32 @@ impl Journal {
     }
     /// Write a plan down and keep room for all that its job may have to say.
     pub fn begin(&mut self, id: JobId, plan: &Plan) -> Res<()> {
-        let body = wire::bytes(&Record::Plan(Box::new(plan.clone())));
-        // Every record once more than it can come, with the longest places.
-        let room = body.len() as u64 + plan.items.len() as u64 * 1200 + 16 * 1024;
+        let all = together(id, &[Record::Plan(Box::new(plan.clone()))]);
         self.whole_again()?;
-        let file = self.file.as_ref().expect("a journal that is open");
-        if self.end + room > self.reserved {
-            self.sys.reserve(file, self.end + room)?;
-            self.reserved = self.end + room;
+        let need = self.end + all.len() as u64 + self.rooms() + room(plan);
+        if need + SPARE / 2 > self.reserved {
+            let file = self.file.as_ref().expect("a journal that is open");
+            match self.sys.reserve(file, need + SPARE) {
+                Ok(()) => self.reserved = need + SPARE,
+                Err(f) if need > self.reserved => return Err(f),
+                // The drive is full, and this one fits all the same.
+                Err(_) => {}
+            }
         }
-        self.write(id, vec![framed(id, VERSION, &body)])?;
+        self.write(id, all)?;
         self.jobs.push(Job::new(id, plan.clone()));
         Ok(())
     }
-    /// On the disk when this returns. If it fails, the job goes no further.
+    /// What the open jobs may still have to say.
+    fn rooms(&self) -> u64 {
+        let open = self.jobs.iter().filter(|j| !j.closed());
+        open.map(|j| room(&j.plan)).sum()
+    }
+    /// On the disk when this returns, all of them or none. If it fails, the
+    /// job goes no further.
     pub fn put(&mut self, id: JobId, records: &[Record]) -> Res<()> {
         self.whole_again()?;
-        self.write(
-            id,
-            records
-                .iter()
-                .map(|r| framed(id, VERSION, &wire::bytes(r)))
-                .collect(),
-        )?;
+        self.write(id, together(id, records))?;
         if let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) {
             for r in records {
                 let fits = job.take(r.clone());
@@ -368,9 +434,8 @@ impl Journal {
         }
         Ok(())
     }
-    fn write(&mut self, id: JobId, records: Vec<Vec<u8>>) -> Res<()> {
+    fn write(&mut self, id: JobId, all: Vec<u8>) -> Res<()> {
         let file = self.file.as_ref().ok_or(Fault::new(Call::Write, 6))?;
-        let all = records.concat();
         let r = self
             .sys
             .write(file, self.end, &all)
@@ -381,7 +446,7 @@ impl Journal {
         }
         self.end += all.len() as u64;
         self.reserved = self.reserved.max(self.end);
-        self.bytes.extend(records.into_iter().map(|b| (id, b)));
+        self.bytes.push((id, all));
         Ok(())
     }
     fn flush(&self, step: Step, file: &File) -> Res<()> {
@@ -410,10 +475,26 @@ impl Journal {
         self.lost.clear();
         self.rewrite()
     }
-    /// The whole list, in place of the last one.
+    /// The whole list, in place of the last one. When it cannot be written,
+    /// the last one holds as well, whichever of them the disk has.
     pub fn set_never(&mut self, drives: Vec<VolumeId>) -> Res<()> {
-        self.never = drives;
-        self.rewrite()
+        let old = self.never.replace(drives.clone());
+        self.number += 1;
+        let r = self.rewrite().and_then(|()| self.write_second());
+        if r.is_err() {
+            self.never = old.map(|old| both(&old, &drives))
+        }
+        r
+    }
+    fn list(&self) -> Vec<u8> {
+        let record = |drives: &Vec<_>| Record::Never(self.number, drives.clone());
+        let list = self.never.as_ref().map(record);
+        list.map_or(vec![], |r| together(0, &[r]))
+    }
+    fn write_second(&self) -> Res<()> {
+        let all = [&HEAD[..], &self.list()].concat();
+        let new = self.new_file(&second(), &all, 0)?;
+        self.in_place(&new, &second())
     }
     /// Smaller, when it has grown: open jobs, jobs of a newer Sable, and the
     /// last settled ones stay. Between jobs only.
@@ -421,11 +502,13 @@ impl Journal {
         let foreign = self.foreign.clone();
         let done = |j: &&Job| j.closed() && !foreign.contains(&j.id);
         let settled = self.jobs.iter().filter(done).count();
-        if settled <= KEPT && self.reserved < 4 * 1024 * 1024 {
-            return Ok(());
-        }
         let too_many = settled.saturating_sub(KEPT);
-        if too_many < 10 && self.reserved < self.end * 2 && self.end < 64 * 1024 * 1024 {
+        // Room that was kept for jobs that are over.
+        let empty = self
+            .reserved
+            .saturating_sub(self.end + self.rooms() + SPARE);
+        let large = too_many > 0 && self.end > 64 * 1024 * 1024;
+        if too_many < 10 && !large && empty < self.end.max(4 * 1024 * 1024) {
             return Ok(());
         }
         let old: Vec<JobId> = self
@@ -441,39 +524,46 @@ impl Journal {
     }
     /// A new file, flushed, and then swapped in with one rename.
     fn rewrite(&mut self) -> Res<()> {
-        let mut all = HEAD.to_vec();
+        let mut all = [&HEAD[..], &self.list()].concat();
         if !self.lost.is_empty() {
-            all.extend(framed(
-                0,
-                VERSION,
-                &wire::bytes(&Record::Lost(self.lost.clone())),
-            ))
-        }
-        if !self.never.is_empty() {
-            all.extend(framed(
-                0,
-                VERSION,
-                &wire::bytes(&Record::Never(self.never.clone())),
-            ))
+            all.extend(together(0, &[Record::Lost(self.lost.clone())]))
         }
         self.bytes.iter().for_each(|b| all.extend(&b.1));
-        if let Ok(half) = self.sys.open(&self.home, &fresh(), How::Remove) {
-            self.sys.remove(half, None)?;
-        }
-        let new = self.sys.open(&self.home, &fresh(), How::New)?;
-        self.sys.write(&new, 0, &all)?;
-        self.flush(Step::FlushJournal, &new)?;
+        let end = all.len() as u64;
+        let new = self.new_file(&file(), &all, end + self.rooms() + SPARE)?;
         // Nobody else has it open: this is the one who holds the lock.
         self.file = None;
-        // Whichever of the two is in its place after this is whole.
-        self.sys.swap(&new, &self.home, &file())?;
-        self.flush(Step::FlushSwap, &new)?;
-        self.end = all.len() as u64;
-        self.reserved = self.end;
-        self.torn = false;
+        self.in_place(&new, &file())?;
+        (self.end, self.torn) = (end, false);
+        self.reserved = self.sys.look(&new)?.stamp.size;
         self.file = Some(new);
         Ok(())
     }
+    /// All of a new file, on the disk and beside the old one. The room is only
+    /// asked for: on a full drive the file is whole without it.
+    fn new_file(&self, name: &Name, all: &[u8], room: u64) -> Res<File> {
+        let name = fresh(name);
+        if let Ok(half) = self.sys.open(&self.home, &name, How::Remove) {
+            self.sys.remove(half, None)?;
+        }
+        let new = self.sys.open(&self.home, &name, How::New)?;
+        self.sys.write(&new, 0, all)?;
+        if room > 0 {
+            let _ = self.sys.reserve(&new, room);
+        }
+        self.flush(Step::FlushJournal, &new)?;
+        Ok(new)
+    }
+    /// Whichever of the two is in its place after this is whole.
+    fn in_place(&self, new: &File, name: &Name) -> Res<()> {
+        self.sys.swap(new, &self.home, name)?;
+        self.flush(Step::FlushSwap, new)
+    }
+}
+/// Every drive that is on one of the lists.
+pub fn both(a: &[VolumeId], b: &[VolumeId]) -> Vec<VolumeId> {
+    let more = b.iter().filter(|v| !a.contains(v));
+    a.iter().chain(more).copied().collect()
 }
 
 #[cfg(test)]
@@ -650,7 +740,7 @@ mod tests {
         }
         // One of a Sable to come.
         let odd = framed(5, 2, b"whatever it says");
-        j.write(5, vec![odd]).unwrap();
+        j.write(5, odd).unwrap();
         let before = j.end;
         // Cut at every call on the way.
         let copy = std::fs::read(room.at("journal")).unwrap();

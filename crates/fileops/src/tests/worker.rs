@@ -85,9 +85,14 @@ impl Window {
                     let answers = questions.iter().map(|q| (q.id, answer(q))).collect();
                     self.client.answer(number, round, answers)
                 }
-                // A worker that was stopped in the lab can still say so. A real
-                // one is gone, and the next one goes on with the job.
-                Hear::Begun(..) | Hear::Halted(Trouble::Journal(STOPPED)) => {}
+                Hear::Begun(..) => {}
+                // A worker that was stopped in the lab can still say so, and
+                // the window believes that its job waits. A real one is gone
+                // without a word. This one has hung up after that time.
+                Hear::Halted(Trouble::Journal(STOPPED)) => {
+                    std::thread::sleep(Duration::from_secs(1));
+                    self.client.resume()
+                }
                 hear => return hear,
             }
         }
@@ -449,7 +454,7 @@ fn never_change_this_drive() {
             let all = vec![drive(2, Fs::Ntfs).id];
             assert_eq!(
                 window.next(window.client.never(Some(all.clone()))),
-                Hear::Never(all)
+                Hear::Never(all, true)
             );
         }
         let Hear::Refused(why) = window.end(
@@ -470,7 +475,7 @@ fn never_change_this_drive() {
         if round == 1 {
             assert_eq!(
                 window.next(window.client.never(Some(vec![]))),
-                Hear::Never(vec![])
+                Hear::Never(vec![], true)
             );
             assert_eq!(
                 report(window.end(

@@ -393,27 +393,11 @@ impl Worker {
         }
     }
     /// One job, from the request to its last word. On a thread of its own.
-    fn job(&self, number: u128, what: What) {
+    fn job(&self, number: u128, what: What, claim: Claim) {
         let mut rest = vec![];
-        let (id, claim, mut turn, mut resumed) = match what {
-            What::Repair(id) => {
-                let claim = self
-                    .engine
-                    .job(id)
-                    .map(|j| Claim::of_plan(&j.plan))
-                    .unwrap_or_default();
-                let turn = self.turn(number, &claim, true);
-                (id, claim, turn, true)
-            }
+        let (id, mut turn, mut resumed) = match what {
+            What::Repair(id) => (id, self.turn(number, &claim, true), true),
             what => {
-                let claim = match &what {
-                    What::Ask(ask) => Claim::of_ask(ask),
-                    What::Turn(_, id) | What::Repair(id) => self
-                        .engine
-                        .job(*id)
-                        .map(|j| Claim::of_plan(&j.plan))
-                        .unwrap_or_default(),
-                };
                 let Some(mut turn) = self.turn(number, &claim, false) else {
                     return self.over(number, Hear::Dropped);
                 };
@@ -451,7 +435,7 @@ impl Worker {
                     e.begun = true
                 }
                 self.say(number, Hear::Begun(id, kind, told));
-                (id, claim, Some(turn), false)
+                (id, Some(turn), false)
             }
         };
         let kind = self.engine.job(id).map_or(Kind::Copy, |j| j.plan.kind);
@@ -521,9 +505,20 @@ impl Worker {
             state = self.news.wait(state).unwrap()
         }
     }
+    /// It stands in line from here on, in the order in which the requests came
+    /// and not in that of the threads.
     fn start(&self, number: u128, what: What) {
+        let claim = match &what {
+            What::Ask(ask) => Claim::of_ask(ask),
+            What::Turn(_, id) | What::Repair(id) => self
+                .engine
+                .job(*id)
+                .map(|j| Claim::of_plan(&j.plan))
+                .unwrap_or_default(),
+        };
+        self.state().claims.push((number, claim.clone()));
         let me = self.me.upgrade().expect("somebody is calling");
-        std::thread::spawn(move || me.job(number, what));
+        std::thread::spawn(move || me.job(number, what, claim));
     }
 
     // --- what windows say ------------------------------------------------
@@ -584,9 +579,24 @@ impl Worker {
                 }
             }
             Say::Cancel => {
-                if let Some(e) = self.state().jobs.get_mut(&number) {
-                    e.cancel.store(true, Relaxed);
-                    (e.again, e.left_out) = (true, false)
+                let mut state = self.state();
+                let said = match state.jobs.get_mut(&number) {
+                    Some(e) if e.phase != Phase::Over => {
+                        e.cancel.store(true, Relaxed);
+                        (e.again, e.left_out) = (true, false);
+                        None
+                    }
+                    // It was over before, or no worker has ever begun it.
+                    Some(e) => e.said.clone(),
+                    None => {
+                        let id = self.engine.numbered(number);
+                        let report = id.and_then(|id| self.engine.report(id));
+                        Some(report.map_or(Hear::Dropped, Hear::Ended))
+                    }
+                };
+                drop(state);
+                if let Some(said) = said {
+                    window.tell(number, &said)
                 }
             }
             Say::Resume => self.state().jobs.values_mut().for_each(|e| e.again = true),
@@ -595,12 +605,19 @@ impl Worker {
                 let _ = self.engine.seen_lost();
             }
             Say::Never(drives) => {
+                let new = drives.is_some();
                 let failed = drives.and_then(|d| self.engine.set_never(d).err());
+                if new && failed.is_none() {
+                    // Jobs may have waited for that.
+                    let mut state = self.state();
+                    state.jobs.values_mut().for_each(|e| e.again = true)
+                }
+                // A last word: the window asks once more if the user wants to.
                 window.tell(
                     number,
                     &failed.map_or_else(
-                        || Hear::Never(self.engine.never()),
-                        |f| Hear::Halted(f.into()),
+                        || self.never(),
+                        |f| Hear::Refused(vec![(PathBuf::new(), f.into())]),
                     ),
                 )
             }
@@ -616,6 +633,11 @@ impl Worker {
             Say::Ask(_) | Say::Undo(_) | Say::Redo(_) => unreachable!("those are jobs"),
         }
         self.news.notify_all()
+    }
+    fn never(&self) -> Hear {
+        let list = self.engine.never();
+        let known = list.is_some();
+        Hear::Never(list.unwrap_or_default(), known)
     }
     fn aside(
         &self,
@@ -658,6 +680,9 @@ impl Worker {
         let lost = self.engine.lost();
         if !lost.is_empty() {
             window.tell(0, &Hear::Lost(lost))
+        }
+        if self.engine.never().is_none() {
+            window.tell(0, &self.never())
         }
         self.state().windows.insert(id, window.clone());
         let writer = window.clone();

@@ -3,7 +3,7 @@
 use crate::{
     guard::Will,
     job::*,
-    journal::{Journal, KEPT},
+    journal::{both, Journal, KEPT},
     names::*,
     plan::*,
     run::*,
@@ -46,22 +46,27 @@ pub struct Engine {
 impl Engine {
     pub fn open(sys: Arc<dyn Sys>, home: &Path) -> Res<Self> {
         let journal = Journal::open(sys.clone(), home)?;
-        sys.never(journal.never.clone());
+        sys.never(journal.never.clone().unwrap_or_default());
         Ok(Self {
             sys,
             journal: Mutex::new(journal),
             waiting: Mutex::default(),
         })
     }
-    /// Drives that the user has said must never be changed.
-    pub fn never(&self) -> Vec<VolumeId> {
+    /// Drives that the user has said must never be changed. Nothing when that
+    /// list was lost: until it is set again, nothing at all is changed.
+    pub fn never(&self) -> Option<Vec<VolumeId>> {
         self.journal.lock().unwrap().never.clone()
     }
     /// The whole list. It holds from the next folder that is opened, and on
-    /// the disk when this returns.
+    /// the disk when this returns. If it fails, the last one holds as well.
     pub fn set_never(&self, drives: Vec<VolumeId>) -> Res<()> {
-        self.sys.never(drives.clone());
-        self.journal.lock().unwrap().set_never(drives)
+        let mut journal = self.journal.lock().unwrap();
+        let old = journal.never.clone().unwrap_or_default();
+        self.sys.never(both(&old, &drives));
+        journal.set_never(drives.clone())?;
+        self.sys.never(drives);
+        Ok(())
     }
     /// Look at everything. Changes nothing, and may take a while.
     pub fn plan(&self, number: u128, ask: &Ask) -> Draft {
@@ -72,6 +77,9 @@ impl Engine {
     pub fn begin(&self, draft: Draft) -> Result<(JobId, Vec<(PathBuf, Ended)>), Trouble> {
         if let Some(why) = draft.refused {
             return Err(why);
+        }
+        if self.never().is_none() {
+            return Err(Trouble::Unconfirmed);
         }
         assert!(
             draft.questions.is_empty(),
@@ -90,6 +98,9 @@ impl Engine {
     /// Carry a job on from where it is. `resumed` when it was found in the
     /// journal and this process did not begin it.
     pub fn run(&self, id: JobId, watch: &dyn Watch, resumed: bool) -> Outcome {
+        if self.never().is_none() {
+            return Outcome::Halted(Trouble::Unconfirmed);
+        }
         let sofar = self.waiting.lock().unwrap().remove(&id).map(|w| w.0);
         // After a stop in the middle the disk has to be asked again.
         let Some(run) = Run::new(&*self.sys, &self.journal, watch, id, sofar, resumed) else {

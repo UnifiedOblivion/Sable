@@ -132,7 +132,7 @@ fn w5_a_list_that_cannot_be_written() {
         "{hear:?}"
     );
     // What the user has said holds in this worker all the same.
-    let Hear::Never(now) = window.next(window.client.never(None)) else {
+    let Hear::Never(now, true) = window.next(window.client.never(None)) else {
         panic!()
     };
     assert_eq!(now, all);
