@@ -81,7 +81,12 @@ impl App {
             return;
         }
         self.preview_wheel = Some((time, raw, delta));
-        self.screens[s].island_mut().scroll_preview(delta);
+        let island = self.screens[s].island_mut();
+        if island.state == State::Steps {
+            island.scroll_steps(delta)
+        } else {
+            island.scroll_preview(delta)
+        }
         self.screens[s].notch_surface_mut().dirty = true;
         self.hold_answer();
     }
@@ -92,7 +97,7 @@ impl App {
         self.hover_open = None;
         self.hover_panel = None;
         let at = self.notch_at;
-        if matches!(state, State::Active | State::Expanded) {
+        if matches!(state, State::Active | State::Expanded | State::Steps) {
             for (s, screen) in self.screens.iter_mut().enumerate() {
                 if let Some((surface, island)) = screen.notch.as_mut().filter(|_| s != at) {
                     if matches!(island.state, State::Active | State::Expanded) {
@@ -973,6 +978,12 @@ impl App {
     }
     pub(super) fn island_click(&mut self, k: Control) -> Result<()> {
         match k {
+            Control::Steps
+            | Control::StopRun
+            | Control::Undo
+            | Control::Offer
+            | Control::Answer(_)
+            | Control::Dismiss => self.deed_press(k),
             Control::FollowUp => self.follow_up(),
             Control::AskHistory => return self.show_settings_tab(Some(answers::PAGE)),
             Control::Source(i) => {
@@ -1809,6 +1820,8 @@ impl App {
                     .map_or(b'D' as u16, |s| s.vk);
                 self.toggle_voice_hotkey(voice::pipeline::Mode::Dictate, vk);
             }
+            // What Ask is doing ends before it listens again.
+            HotkeyAction::Ask if self.deed_key() => {}
             HotkeyAction::Ask => {
                 let vk = self
                     .hotkeys
@@ -1921,6 +1934,7 @@ impl App {
                     self.keys_leave(true);
                     self.voice_chord_down(HotkeyAction::Dictate, voice::pipeline::Mode::Dictate);
                 }
+                HotkeyAction::Ask if self.deed_key() => {}
                 HotkeyAction::Ask => {
                     self.keys_leave(true);
                     self.voice_chord_down(
@@ -2134,6 +2148,7 @@ impl App {
                                 self.decide_write(false)
                             }
                         }
+                        WM_HOTKEY if msg.wParam.0 == steps::ESCAPE as usize => self.deed_escaped(),
                         WM_HOTKEY => {
                             let action =
                                 HotkeyAction::from_id(msg.wParam.0).unwrap_or(HotkeyAction::Search);
@@ -2489,6 +2504,7 @@ impl App {
         self.hover_tick(t);
         self.shelf_tick(t)?;
         self.voice_tick(t);
+        self.deed_tick(t);
         self.record_messages();
         self.editor_messages()?;
         if let Some(s) = self.listener().filter(|_| self.reduce) {
@@ -2619,6 +2635,7 @@ impl App {
             timeout
         };
         let timeout = cockpit.map_or(timeout, |s| timeout.min(s));
+        let timeout = self.deed_due().map_or(timeout, |s| timeout.min(s));
         let joined = self
             .next_step(next)
             .zip(self.side_light(next))

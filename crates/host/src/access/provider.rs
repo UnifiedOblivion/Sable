@@ -500,20 +500,66 @@ pub fn raise(win: &Arc<Win>, old: Option<&Tree>, new: &Tree) {
         focused(id)
     }
 }
-/// Have a screen reader say something.
-pub fn notify(win: &Arc<Win>, text: &str, urgent: bool) {
-    let how = if urgent {
-        NotificationProcessing_ImportantAll
-    } else {
-        NotificationProcessing_All
+/// What a screen reader is told, for it to know what may be passed over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Say {
+    News,
+    Urgent,
+    /// A step of a run. Only the newest is worth hearing, and it never talks
+    /// over anything else.
+    Step,
+    /// How a run or an act came out, well or not. It takes the place of the
+    /// steps that have not been read yet.
+    End(bool),
+    /// A question to the person. Nothing goes on without the answer.
+    Ask,
+}
+/// The kind of a notice, how it stands to others, and whose it is. Those of
+/// one id replace each other.
+fn manner(say: Say) -> (NotificationKind, NotificationProcessing, &'static str) {
+    let (kind, how) = match say {
+        Say::News => (NotificationKind_Other, NotificationProcessing_All),
+        Say::Urgent => (NotificationKind_Other, NotificationProcessing_ImportantAll),
+        Say::Step => (NotificationKind_Other, NotificationProcessing_MostRecent),
+        Say::End(good) => (
+            if good {
+                NotificationKind_ActionCompleted
+            } else {
+                NotificationKind_ActionAborted
+            },
+            NotificationProcessing_ImportantMostRecent,
+        ),
+        Say::Ask => (NotificationKind_Other, NotificationProcessing_ImportantAll),
     };
+    let whose = match say {
+        Say::News | Say::Urgent => "sable",
+        Say::Step | Say::End(_) => "sable.steps",
+        Say::Ask => "sable.question",
+    };
+    (kind, how, whose)
+}
+/// Have a screen reader say something.
+pub fn notify(win: &Arc<Win>, text: &str, say: Say) {
+    let (kind, how, whose) = manner(say);
     unsafe {
         let _ = UiaRaiseNotificationEvent(
             &root(win.clone()),
-            NotificationKind_Other,
+            kind,
             how,
             &BSTR::from(text),
-            &BSTR::from("sable"),
+            &BSTR::from(whose),
         );
     }
+}
+#[cfg(test)]
+#[test]
+fn only_the_newest_step_is_read_and_a_question_always() {
+    let (step, end, ask) = (manner(Say::Step), manner(Say::End(true)), manner(Say::Ask));
+    assert_eq!(step.1, NotificationProcessing_MostRecent);
+    // An end takes the place of the steps, and nothing takes a question's.
+    assert_eq!(step.2, end.2);
+    assert_eq!(end.1, NotificationProcessing_ImportantMostRecent);
+    assert_eq!(ask.1, NotificationProcessing_ImportantAll);
+    assert!(ask.2 != step.2 && ask.2 != manner(Say::News).2);
+    assert_ne!(end.0, manner(Say::End(false)).0);
 }

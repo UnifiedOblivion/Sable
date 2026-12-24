@@ -25,6 +25,7 @@ pub mod tests;
 
 pub use keys::{Keys, Place};
 pub use lists::agent_name;
+pub use provider::Say;
 pub use ring::{draw_ring, notch_shape, Ring};
 
 /// Asks the thread of a window for its list, or for something to be done.
@@ -449,11 +450,14 @@ impl App {
     /// Say something that no key press asked for. Once, and politely unless
     /// it needs an answer.
     pub fn announce(&mut self, text: &str, urgent: bool) {
+        self.announce_as(text, if urgent { Say::Urgent } else { Say::News })
+    }
+    pub fn announce_as(&mut self, text: &str, say: Say) {
         if !self.bar.writable || !self.bar.prefs.announce || text.is_empty() || !listening() {
             return;
         }
         // It comes from Search's window, which is never unplugged or closed.
-        provider::notify(&record(self.search.hwnd()), text, urgent)
+        provider::notify(&record(self.search.hwnd()), text, say)
     }
     /// The voice views went from one state to the next.
     fn voice_news(&mut self) {
@@ -506,7 +510,7 @@ impl App {
         }
     }
     /// How to get to what waits in the Notch, in words.
-    fn way_in(&self) -> String {
+    pub fn way_in(&self) -> String {
         match self.hotkeys.key(HotkeyAction::Reach) {
             Some(keys) => format!("{keys} twice to choose"),
             None => "Choose in the Notch".into(),

@@ -12,6 +12,10 @@ pub fn notch_list(n: &Island, frame: Frame) -> Tree {
     // what can be done, and last the way out.
     let rank = |k: Control| match k {
         Control::Tab(_) => 0,
+        // What can be done about the line comes first on it. Under a
+        // question or a list it is the way out, and the safe answer leads.
+        Control::StopRun | Control::Undo | Control::Offer if n.state != State::Steps => 0,
+        Control::StopRun | Control::Dismiss | Control::Steps if n.state == State::Steps => 2,
         Control::Settings | Control::Close if n.state == State::Expanded => 2,
         _ => 1,
     };
@@ -48,9 +52,10 @@ fn resting(n: &Island) -> String {
         Some(Errand::LowBattery(left)) => format!("Battery low, {left}%"),
         None => String::new(),
     };
+    let deed = n.steps.words();
     joined([
         "Notch",
-        n.notice.as_deref().unwrap_or_default(),
+        n.notice.as_deref().unwrap_or(&deed),
         &r.time,
         &r.date,
         &r.temp,
@@ -71,6 +76,20 @@ fn words(list: &mut List, n: &Island) {
     let left = 250. - w / 2.;
     match n.state {
         State::Rest => {}
+        State::Steps => {
+            let head = n.bar.x;
+            list.text(0, "deed", &n.steps.words(), (left, 0., w, head));
+            if n.steps.hears() {
+                list.text(0, "hears", "Listening for your answer", (left, 0., w, head))
+            }
+            if n.steps.asks() {
+                return;
+            }
+            for (i, (step, at)) in n.listed_steps().enumerate() {
+                let said = joined([step.says.as_str(), step.mark.word()]);
+                list.text(0, &format!("step {i}"), &said, at)
+            }
+        }
         State::Glance => {
             let notice = n.notice.as_deref().unwrap_or_default();
             list.text(0, "notice", notice, (left, 0., w, h));
@@ -147,6 +166,52 @@ fn add(list: &mut List, n: &Island, s: &Spot<Control>) {
         Expand => {
             let i = button(None, &resting(n));
             list.items[i].open = Some(false)
+        }
+        Steps => {
+            let open = n.state == State::Steps;
+            let name = if open {
+                "Close steps".into()
+            } else {
+                resting(n)
+            };
+            let i = button(None, &name);
+            list.items[i].open = Some(open)
+        }
+        StopRun => {
+            let i = button(None, "Stop");
+            list.items[i].keys = "Esc".into()
+        }
+        Undo => {
+            button(None, "Undo");
+        }
+        Offer => {
+            let Some(island::steps::Key::Offer(name)) = n.steps.key() else {
+                return;
+            };
+            button(None, name);
+        }
+        Answer(i) => match &n.steps.ask {
+            Some(island::steps::Ask::May { no, yes }) => {
+                let at = button(None, if i == 0 { no } else { yes });
+                if i == 0 {
+                    list.items[at].help = "Chosen when there is no answer".into();
+                    list.items[at].keys = "Esc".into()
+                }
+            }
+            Some(island::steps::Ask::Which(answers)) => {
+                let Some(answer) = answers.get(i) else {
+                    return;
+                };
+                let all = answers.len() as i32;
+                let at = button(None, &answer.name);
+                list.items[at].place = Some((i as i32 + 1, all));
+                list.items[at].keys = (i + 1).to_string()
+            }
+            None => {}
+        },
+        Dismiss => {
+            let i = button(None, "None of these");
+            list.items[i].keys = "Esc".into()
         }
         StopTimer(_) => {
             let i = button(None, "Stop timer");

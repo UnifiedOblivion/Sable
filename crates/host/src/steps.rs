@@ -1,0 +1,755 @@
+//! Ask at work, on the Notch: each step of a run, what came of an act, and
+//! what the person has to be asked.
+//!
+//! What acts hands over a [`Line`] or an [`Outcome`] and hears in
+//! [`App::chose`] what the person chose. Here is where it is shown, for how
+//! long, and what a key, a click or the time makes of it. Nothing in here
+//! changes anything on the PC.
+use super::*;
+use crate::access::Say;
+use island::steps::{Answer, Ask, At, End, Face, Key, Span, Step, Steps};
+use island::Control;
+use render::Glyph;
+use serde::Serialize;
+use std::{sync::Arc, time::Instant};
+use voice::acts::{self, Act, Line, Of, Outcome, Power};
+use voice::tts::Cue;
+
+/// Seconds a finished act has the line, seconds it can be taken back, and
+/// seconds a question waits before the answer is no.
+const TOLD: f64 = 2.;
+const BACK: f32 = 10.;
+const WAIT: f32 = 30.;
+/// Seconds the pointer can keep a line there, all in all: one that was left
+/// lying on the Notch keeps nothing for good.
+const HELD: f64 = 30.;
+/// Seconds a list of steps stays open once the pointer has gone.
+const AWAY: f64 = 4.;
+/// Seconds after which a step nobody ends is no longer shown. Every act has a
+/// limit of its own far below this.
+const LOST: f64 = 180.;
+/// The acts that Settings lists, the newest first.
+pub const KEPT: usize = 50;
+pub const ESCAPE: i32 = 0x51c;
+
+/// What the person chose, or the time chose for them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Chosen {
+    /// To the question whose target the host holds under this number.
+    Yes(u64),
+    No(u64),
+    /// One of the answers, counted from nought, or none of them.
+    Which(Option<usize>),
+    Undo(acts::Undo),
+    Offer(Act),
+    Stop,
+}
+/// What left this PC for an act.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sent {
+    #[default]
+    Nothing,
+    /// What was said or typed.
+    Words,
+    /// That, and the short list of the controls of one window.
+    Controls,
+    /// That, and a picture of one window.
+    Picture,
+}
+/// How an act ended, as Settings lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    Done,
+    Unseen,
+    Failed,
+    Stopped,
+    Declined,
+}
+/// One act that was asked for, and what came of it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Record {
+    /// In milliseconds since 1970.
+    pub at: u64,
+    pub says: String,
+    pub how: How,
+    pub sent: Sent,
+}
+/// What an answer is to.
+enum Asked {
+    May(u64),
+    Which,
+}
+#[derive(Default)]
+pub struct Deeds {
+    /// The display whose Notch has the line. Without one the line is in the
+    /// Side Notch, or nowhere.
+    on: Option<usize>,
+    /// The line where no display has a Notch.
+    pub apart: Steps,
+    asked: Option<Asked>,
+    undo: Option<acts::Undo>,
+    offer: Option<Act>,
+    /// Seconds the words still have where they can be read, and when that was
+    /// last counted.
+    words: f64,
+    at: f64,
+    /// Seconds the pointer has kept the line, and seconds it has been gone.
+    held: f64,
+    away: f64,
+    /// The app the line is about, while its picture is on its way.
+    app: String,
+    /// How much of the time that is left was last drawn.
+    parts: u32,
+    /// Esc is Ask's as long as there is something to stop or to answer.
+    escape: bool,
+    pub records: std::collections::VecDeque<Record>,
+    /// What was last chosen, until what acts takes it.
+    pub chosen: Option<Chosen>,
+    /// The newest record is of a run that was stopped here, before what acts
+    /// said so.
+    stopped: bool,
+}
+
+fn at(at: acts::At) -> At {
+    match at {
+        acts::At::Doing => At::Doing,
+        acts::At::Seen => At::Seen,
+        acts::At::Unseen => At::Unseen,
+        acts::At::Failed => At::Failed,
+    }
+}
+/// The app an act is about, by the name it was given.
+fn app_of(act: &Act) -> Option<&str> {
+    match act {
+        Act::Open { app } | Act::Look { app, .. } => Some(app),
+        Act::Close { app } | Act::Quit { app, .. } | Act::Place { app, .. } => app.as_deref(),
+        Act::Find { app, .. } => app.as_deref(),
+        Act::Media { player, .. } | Act::Music { player, .. } => player.as_deref(),
+        Act::Level { of, .. } | Act::Mute { of, .. } => match of {
+            Of::App(app) => Some(app),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+/// The sign of an act that has no app, or one without a picture.
+fn sign_of(act: &Act) -> Option<Glyph> {
+    Some(match act {
+        Act::Level { of, .. } | Act::Mute { of, .. } => match of {
+            Of::Microphone => Glyph::Mic,
+            Of::Screen => Glyph::Sun,
+            _ => Glyph::Volume,
+        },
+        Act::Media { .. } | Act::Music { .. } => Glyph::Music,
+        Act::Setting { .. } | Act::Page { .. } | Act::Sable { .. } => Glyph::Sliders,
+        Act::Power { kind } => match kind {
+            Power::Lock => Glyph::Lock,
+            Power::ScreenOff => Glyph::DisplayOff,
+            Power::Sleep => Glyph::Moon,
+            Power::Restart => Glyph::Restart,
+            Power::ShutDown => Glyph::Power,
+            Power::SignOut => Glyph::SignOut,
+            Power::EmptyBin => Glyph::Trash,
+        },
+        Act::Link { .. } => Glyph::External,
+        Act::Find { .. } | Act::Photos { .. } => Glyph::Search,
+        Act::Note { .. } | Act::Notebook => Glyph::Memo,
+        Act::Remind { .. } | Act::Alarm { .. } => Glyph::Alarm,
+        Act::Timer { .. } | Act::StopTimer => Glyph::Timer,
+        Act::Open { .. } | Act::Close { .. } | Act::Quit { .. } | Act::Place { .. } => {
+            Glyph::Window
+        }
+        _ => return None,
+    })
+}
+/// Whether Sable may take a key from every other app. A test never does.
+fn armed(app: &App) -> bool {
+    app.items.live && app.bar.writable
+}
+
+impl App {
+    /// The display whose Notch has the line, as long as there is one.
+    fn deed_home(&self) -> Option<usize> {
+        let has = |s: &usize| {
+            let screen = self.screens.get(*s);
+            screen.is_some_and(|s| s.connected && s.notch_wanted && s.notch.is_some())
+        };
+        self.deeds.on.filter(has)
+    }
+    fn deed_island(&self) -> Option<&Island> {
+        self.deed_home().map(|s| self.screens[s].island())
+    }
+    /// The line of Ask, wherever it is.
+    pub fn deed_steps(&self) -> &Steps {
+        self.deed_island().map_or(&self.deeds.apart, |n| &n.steps)
+    }
+    fn deed_steps_mut(&mut self) -> &mut Steps {
+        match self.deed_home() {
+            Some(s) => &mut self.screens[s].island_mut().steps,
+            None => &mut self.deeds.apart,
+        }
+    }
+    /// It is drawn again.
+    fn deed_dirty(&mut self) {
+        match self.deed_home() {
+            Some(s) => self.screens[s].notch_surface_mut().dirty = true,
+            None => self.side.dirty = true,
+        }
+    }
+    /// Set the state of the Notch that has the line. The one the handlers
+    /// speak of stays as it was.
+    fn deed_state(&mut self, state: State) {
+        if let Some(s) = self.deed_home() {
+            let at = std::mem::replace(&mut self.notch_at, s);
+            self.island_state(state);
+            self.notch_at = at
+        }
+    }
+    /// The display for the next line: the one that has the line now, else the
+    /// one that listened, else the one the pointer is on.
+    fn deed_place(&self) -> Option<usize> {
+        let has = |s: &usize| {
+            let screen = self.screens.get(*s);
+            screen.is_some_and(|s| s.connected && s.notch_wanted && s.notch.is_some())
+        };
+        let now = self.deed_home().filter(|_| self.deed_steps().shows());
+        now.or_else(|| self.listener())
+            .into_iter()
+            .chain([self.notice_screen()])
+            .chain(0..self.screens.len())
+            .find(has)
+    }
+    /// Make the Notch ready to say it. False where nothing can show it.
+    fn deed_ready(&mut self) -> bool {
+        let to = self.deed_place();
+        if self.deeds.on != to {
+            self.deed_steps_mut().clear();
+            self.deeds.on = to
+        }
+        // The time before the line was there does not count.
+        self.deeds.at = now();
+        self.deeds.held = 0.;
+        self.deeds.away = 0.;
+        let Some(s) = to else {
+            return self.bar.prefs.side_notch;
+        };
+        if self.bar.shelf.notice_on.is_some_and(|on| on.0 == s) {
+            self.end_notice()
+        }
+        let recording = self.voice_engine.is_recording();
+        let island = self.screens[s].island_mut();
+        // The question has been heard. What thinks about it now says so here.
+        if island.state == State::Active && !island.recording && !recording {
+            island.hover.target = None;
+            island.state = State::Rest
+        }
+        true
+    }
+    /// The line has changed: show it, and see that Esc is Ask's only while
+    /// there is something for it to stop.
+    fn deed_shown(&mut self) {
+        let steps = self.deed_steps();
+        let (asks, runs) = (steps.asks(), steps.running());
+        // A list stays open for as long as it has something in it.
+        let lists = steps.speaks() && steps.listed() > 0;
+        self.deeds.parts = steps.parts();
+        if let Some(s) = self.deed_home() {
+            let state = self.screens[s].island().state;
+            let to = match state {
+                State::Steps if asks || lists => State::Steps,
+                State::Steps => State::Rest,
+                State::Rest | State::Glance | State::Expanded if asks => State::Steps,
+                other => other,
+            };
+            if to != state {
+                self.deed_state(to)
+            }
+            // Behind a full-screen app the Notch comes out to say it.
+            let _ = self.reveal(s);
+        } else {
+            self.sync_side()
+        }
+        self.deed_dirty();
+        self.deed_escape(asks || runs)
+    }
+    fn deed_escape(&mut self, on: bool) {
+        if self.deeds.escape == on || !armed(self) {
+            return;
+        }
+        unsafe {
+            if on {
+                // Another app may have it. The Notch has the stop all the same.
+                self.deeds.escape =
+                    RegisterHotKey(None, ESCAPE, MOD_NOREPEAT, VK_ESCAPE.0 as u32).is_ok()
+            } else {
+                self.deeds.escape = false;
+                let _ = UnregisterHotKey(None, ESCAPE);
+            }
+        }
+    }
+    /// The picture of an app as the Dock has it, by the name that was said.
+    fn deed_picture(&mut self, name: &str) -> Option<Arc<Image>> {
+        let key = voice::desktop::app_key(name);
+        let apps = &self.bar.inventory.apps;
+        let app = apps
+            .iter()
+            .find(|a| !key.is_empty() && voice::desktop::app_key(&a.name) == key)?;
+        let cache = self.bar.icons.as_mut()?;
+        cache.request(app, true);
+        cache.images.get(&app.id).cloned()
+    }
+    fn deed_face(&mut self, name: Option<&str>, sign: Option<Glyph>) -> Option<Face> {
+        self.deeds.app.clear();
+        let Some(name) = name else {
+            return sign.map(Face::Glyph);
+        };
+        let picture = self.deed_picture(name);
+        if picture.is_none() {
+            self.deeds.app = name.into()
+        }
+        picture.map(Face::Image)
+    }
+    /// Pictures have been read. The line may have waited for one.
+    pub fn deed_pictures(&mut self) {
+        if self.deeds.app.is_empty() || !self.deed_steps().shows() {
+            return;
+        }
+        let name = self.deeds.app.clone();
+        if let Some(picture) = self.deed_picture(&name) {
+            self.deeds.app.clear();
+            self.deed_steps_mut().picture(Face::Image(picture));
+            self.deed_dirty()
+        }
+    }
+    fn deed_record(&mut self, says: &str, how: How, sent: Sent) {
+        let at = artifacts::now_ms();
+        self.deeds.records.push_front(Record {
+            at,
+            says: says.into(),
+            how,
+            sent,
+        });
+        self.deeds.records.truncate(KEPT);
+        self.deeds.stopped = false;
+        self.ui.dirty = true
+    }
+
+    // ---- What acts tells the person ----
+
+    /// A step of a run began, or came to an end.
+    pub fn deed_line(&mut self, line: Line) {
+        let face = self.deed_face(line.app.as_deref(), None);
+        self.deed_ready();
+        let mark = at(line.at);
+        let said = match mark {
+            At::Doing | At::Seen => line.says.clone(),
+            other => format!("{}. {}", line.says.trim_end_matches('.'), other.word()),
+        };
+        (self.deeds.asked, self.deeds.undo, self.deeds.offer) = (None, None, None);
+        self.deeds.words = LOST;
+        self.deed_steps_mut().step(Step {
+            says: line.says,
+            face,
+            mark,
+        });
+        self.deed_shown();
+        // What was seen to is said with the step that follows it.
+        if mark != At::Seen {
+            self.announce_as(&said, Say::Step)
+        }
+    }
+    /// What came of an act or of a run. False where the person has to be
+    /// asked and nothing can show the question: then the answer is no.
+    pub fn deed_outcome(&mut self, act: &Act, outcome: Outcome, sent: Sent) -> bool {
+        let (mark, how) = match &outcome {
+            Outcome::Done { .. } | Outcome::Already { .. } => (At::Seen, How::Done),
+            Outcome::Unseen { .. } => (At::Unseen, How::Unseen),
+            Outcome::Not { .. } => (At::Failed, How::Failed),
+            _ => (At::Doing, How::Stopped),
+        };
+        match outcome {
+            Outcome::Done { says, undo } => {
+                self.deeds.undo = undo;
+                self.deed_end(act, says, mark, undo.map(|_| Key::Undo));
+            }
+            Outcome::Already { says } | Outcome::Unseen { says } => {
+                self.deed_end(act, says, mark, None);
+            }
+            Outcome::Not { says, offer } => {
+                let key = offer.as_ref().map(|o| Key::Offer(o.label.clone()));
+                self.deed_end(act, says, mark, key);
+                self.deeds.offer = offer.map(|o| *o.act)
+            }
+            // The person stopped it here, and has been told. What had been
+            // sent by then is known only now.
+            Outcome::Stopped if !self.deed_steps().running() => {
+                if std::mem::take(&mut self.deeds.stopped) {
+                    if let Some(record) = self.deeds.records.front_mut() {
+                        record.sent = sent
+                    }
+                }
+                return true;
+            }
+            Outcome::Stopped => self.deed_stopped(),
+            // An answer is shown as every other answer is.
+            Outcome::Read { .. } => {
+                self.deed_steps_mut().clear();
+                self.deed_shown();
+                return true;
+            }
+            Outcome::Which { asks, answers } => {
+                let face = self.deed_face(app_of(act), None);
+                let answers = answers.into_iter().take(island::steps::ANSWERS);
+                let answers = answers.map(|name| {
+                    let face = self.deed_picture(&name);
+                    Answer { name, face }
+                });
+                let ask = Ask::Which(answers.collect());
+                return self.deed_ask(asks, face, ask, Asked::Which);
+            }
+            Outcome::Confirm {
+                asks,
+                yes,
+                no,
+                held,
+            } => {
+                let face = self.deed_face(app_of(act), sign_of(act));
+                let asked = Asked::May(held);
+                return self.deed_ask(asks, face, Ask::May { no, yes }, asked);
+            }
+        }
+        let says = self.deed_steps().words();
+        self.deed_record(&says, how, sent);
+        true
+    }
+    fn deed_end(&mut self, act: &Act, says: String, mark: At, key: Option<Key>) {
+        let mut face = self.deed_face(app_of(act), sign_of(act));
+        if face.is_none() && self.deed_steps().running() {
+            face = self.deed_steps().face().cloned()
+        }
+        self.deed_ready();
+        let back = if key.is_some() { BACK } else { 0. };
+        // What went as asked is read at a glance. Anything else is news.
+        self.deeds.words = match (&key, mark) {
+            (Some(Key::Offer(_)), _) => BACK as f64,
+            (_, At::Seen) if !says.contains(". ") => TOLD,
+            _ => island::notice::seconds(&says) + 1.,
+        };
+        (self.deeds.asked, self.deeds.offer) = (None, None);
+        let end = End {
+            says,
+            face,
+            mark,
+            key,
+            ..Default::default()
+        };
+        self.deed_steps_mut().end(end, Instant::now(), back);
+        self.deed_shown();
+        let steps = self.deed_steps();
+        let mut said = steps.words();
+        if let Some(key) = steps.key() {
+            let name = match key {
+                Key::Undo => "Undo",
+                Key::Offer(name) => name,
+            };
+            said = format!("{}. {name}: {}", said.trim_end_matches('.'), self.way_in())
+        }
+        match mark {
+            At::Seen => self.cue(Cue::Done),
+            At::Unseen | At::Failed => self.cue(Cue::NotDone),
+            At::Doing => {}
+        }
+        let good = mark == At::Seen;
+        self.announce_as(&said, Say::End(good))
+    }
+    /// The run was stopped: say how far it came.
+    fn deed_stopped(&mut self) {
+        let steps = self.deed_steps();
+        if !steps.running() {
+            return;
+        }
+        let done = steps.run.iter().filter(|s| s.mark == At::Seen).count();
+        let next = match done {
+            0 => "Nothing was done.".to_owned(),
+            1 => "One step was done.".to_owned(),
+            n => format!("{n} steps were done."),
+        };
+        let says = format!("Stopped. {next}");
+        self.deed_end(&Act::Undo, says, At::Doing, None)
+    }
+    fn deed_ask(&mut self, asks: String, face: Option<Face>, ask: Ask, asked: Asked) -> bool {
+        (self.deeds.undo, self.deeds.offer) = (None, None);
+        if !self.deed_ready() {
+            return false;
+        }
+        self.deeds.asked = Some(asked);
+        let names = match &ask {
+            Ask::May { .. } => String::new(),
+            Ask::Which(answers) => {
+                let names: Vec<_> = answers.iter().map(|a| a.name.as_str()).collect();
+                format!("{}. ", names.join(", "))
+            }
+        };
+        let said = format!("{asks} {names}{}", self.way_in());
+        self.deed_steps_mut()
+            .ask(asks, face, ask, Instant::now(), WAIT);
+        self.deed_shown();
+        self.cue(Cue::Asks);
+        self.announce_as(&said, Say::Ask);
+        true
+    }
+    /// The microphone is open for an answer in words, or no longer is.
+    pub fn deed_hears(&mut self, open: bool) {
+        self.deed_steps_mut().hear(open);
+        self.deed_shown()
+    }
+
+    // ---- What the person chooses ----
+
+    /// The one place where a choice reaches what acts. Until that is joined
+    /// here, the last one is kept.
+    fn chose(&mut self, chosen: Chosen) {
+        self.deeds.chosen = Some(chosen)
+    }
+    /// End the run. The Ask key, the Notch and Esc all come here. False
+    /// where there is none.
+    pub fn deed_stop(&mut self) -> bool {
+        if !self.deed_steps().running() {
+            return false;
+        }
+        if let Some(Asked::May(held)) = self.deeds.asked.take() {
+            self.chose(Chosen::No(held))
+        }
+        self.chose(Chosen::Stop);
+        // It is off the screen at once, whatever the step still needs.
+        self.deed_stopped();
+        let says = self.deed_steps().words();
+        self.deed_record(&says, How::Stopped, Sent::Nothing);
+        self.deeds.stopped = true;
+        true
+    }
+    /// The Ask key while a run is under way. While a question waits it is the
+    /// way to answer that in words.
+    pub fn deed_key(&mut self) -> bool {
+        !self.deed_steps().asks() && self.deed_stop()
+    }
+    /// Answer the question. `None` is no, and none of them.
+    pub fn deed_answer(&mut self, which: Option<usize>) {
+        if !self.deed_steps().asks() {
+            return;
+        }
+        let Some(asked) = self.deeds.asked.take() else {
+            return;
+        };
+        let chosen = match (asked, which) {
+            (Asked::May(held), Some(1)) => Chosen::Yes(held),
+            (Asked::May(held), _) => {
+                let asks = self.deed_steps().words();
+                self.deed_record(&asks, How::Declined, Sent::Nothing);
+                Chosen::No(held)
+            }
+            (Asked::Which, which) => Chosen::Which(which),
+        };
+        self.deed_steps_mut().answered();
+        self.deeds.words = LOST;
+        self.deed_shown();
+        self.chose(chosen)
+    }
+    /// Esc is no to a question, and the stop of a run.
+    pub fn deed_escaped(&mut self) {
+        if self
+            .deed_home()
+            .is_some_and(|s| self.keyed(access::Place::Notch(s)))
+        {
+            self.keys_leave(true)
+        }
+        if self.deed_steps().asks() {
+            self.deed_answer(None)
+        } else {
+            self.deed_stop();
+        }
+    }
+    /// Something of Ask's was pressed.
+    pub fn deed_press(&mut self, k: Control) {
+        match k {
+            Control::Steps => {
+                let open = self.deed_island().is_some_and(|n| n.state == State::Steps);
+                let list = self.deed_steps().listed() > 0;
+                self.deeds.away = 0.;
+                self.deed_state(if open || !list {
+                    State::Rest
+                } else {
+                    State::Steps
+                })
+            }
+            Control::StopRun => {
+                self.deed_stop();
+            }
+            // What was already on its way when the question came was meant
+            // for something else.
+            Control::Answer(i) if self.deed_steps().settled() => self.deed_answer(Some(i)),
+            Control::Dismiss => self.deed_answer(None),
+            Control::Undo => {
+                if let Some(undo) = self.deeds.undo.take() {
+                    self.deed_steps_mut().clear();
+                    self.deed_shown();
+                    self.chose(Chosen::Undo(undo))
+                }
+            }
+            Control::Offer => {
+                if let Some(act) = self.deeds.offer.take() {
+                    self.deed_steps_mut().clear();
+                    self.deed_shown();
+                    self.chose(Chosen::Offer(act))
+                }
+            }
+            _ => {}
+        }
+    }
+    /// The answer a digit stands for while the keyboard is on them.
+    pub fn deed_digit(&self, key: VIRTUAL_KEY) -> Option<usize> {
+        let i = match key.0 {
+            n @ 0x31..=0x39 => n - 0x31,
+            n @ 0x61..=0x69 => n - 0x61,
+            _ => return None,
+        } as usize;
+        let steps = self.deed_steps();
+        match &steps.ask {
+            Some(Ask::Which(answers)) if steps.asks() && i < answers.len() => Some(i),
+            _ => None,
+        }
+    }
+
+    // ---- What the time does ----
+
+    /// Count what is left, for as long as it can be seen.
+    pub fn deed_tick(&mut self, t: f64) {
+        let dt = (t - std::mem::replace(&mut self.deeds.at, t)).max(0.);
+        if self.deeds.on.is_some() && self.deed_home().is_none() {
+            // Its Notch has gone. A question nobody can see is a no.
+            let gone = self.deeds.on.take().and_then(|s| self.screens.get_mut(s));
+            if let Some((_, island)) = gone.and_then(|s| s.notch.as_mut()) {
+                island.steps.clear();
+                if island.state == State::Steps {
+                    island.state = State::Rest
+                }
+            }
+            match self.deeds.asked.take() {
+                Some(Asked::May(held)) => self.chose(Chosen::No(held)),
+                Some(Asked::Which) => self.chose(Chosen::Which(None)),
+                None => {}
+            }
+            self.deed_escape(false)
+        }
+        if !self.deed_steps().shows() {
+            return;
+        }
+        let (seen, over) = match self.deed_home().map(|s| (s, &self.screens[s])) {
+            Some((s, screen)) => {
+                let island = screen.island();
+                (
+                    screen.notch_surface().shown
+                        && matches!(island.state, State::Rest | State::Steps),
+                    island.hover.target.is_some() || self.keyed(access::Place::Notch(s)),
+                )
+            }
+            None => (!self.side_notch.away, false),
+        };
+        let steps = self.deed_steps();
+        if steps.asks() {
+            if steps.span.gone() >= steps.span.long {
+                self.deed_answer(None);
+                if !self.deed_steps().running() {
+                    let says = "No answer. Nothing was done.";
+                    self.deed_end(&Act::Undo, says.into(), At::Doing, None)
+                }
+                return;
+            }
+            // It stepped aside for something else, which is over.
+            let state = self.deed_island().map(|n| n.state);
+            if matches!(state, Some(State::Rest | State::Glance)) {
+                return self.deed_shown();
+            }
+        } else {
+            self.deed_wait(dt, seen, over)
+        }
+        let parts = self.deed_steps().parts();
+        if parts != std::mem::replace(&mut self.deeds.parts, parts) {
+            self.deed_dirty()
+        }
+    }
+    /// The words go once they have been read, and the way back once its time
+    /// is up. The pointer on them keeps both.
+    fn deed_wait(&mut self, dt: f64, seen: bool, over: bool) {
+        let d = &mut self.deeds;
+        let keeps = over && d.held < HELD;
+        if over {
+            d.held += dt;
+            d.away = 0.
+        } else {
+            d.away += dt
+        }
+        if seen && !keeps {
+            d.words -= dt
+        }
+        let (words, away) = (d.words, d.away);
+        let open = self.deed_island().is_some_and(|n| n.state == State::Steps);
+        let steps = self.deed_steps_mut();
+        let span = &mut steps.span;
+        match (keeps, span.at) {
+            (true, Some(_)) => {
+                *span = Span {
+                    at: None,
+                    gone: span.gone(),
+                    ..*span
+                }
+            }
+            (false, None) => span.at = Some(Instant::now()),
+            _ => {}
+        }
+        let gone = steps.key() == Some(&Key::Undo) && steps.span.gone() >= steps.span.long;
+        let speaks = steps.speaks();
+        if gone && !speaks || words <= 0. && speaks {
+            if gone {
+                steps.clear()
+            } else {
+                steps.fold()
+            }
+            if !steps.shows() {
+                (self.deeds.undo, self.deeds.offer) = (None, None)
+            }
+            return self.deed_shown();
+        }
+        // A list that was opened to look at closes behind the reader.
+        if open && !over && away > AWAY {
+            self.deed_state(State::Rest)
+        }
+    }
+    /// Seconds from now until the line has to change by itself.
+    pub fn deed_due(&self) -> Option<f64> {
+        let steps = self.deed_steps();
+        if !steps.shows() {
+            return None;
+        }
+        let left = steps.next().map(f64::from);
+        if steps.asks() {
+            let end = (steps.span.long - steps.span.gone()).max(0.);
+            return Some(left.unwrap_or(f64::MAX).min(end as f64 + 0.01));
+        }
+        let open = self.deed_island().is_some_and(|n| n.state == State::Steps);
+        let words = steps.speaks().then_some(self.deeds.words.max(0.) + 0.01);
+        let list = open.then_some((AWAY - self.deeds.away).max(0.) + 0.05);
+        // While the pointer keeps it, that is what ends the wait.
+        let keeps = steps.span.at.is_none() && steps.span.long > 0.;
+        let held = keeps.then_some((HELD - self.deeds.held).max(0.) + 0.05);
+        [left.filter(|_| !keeps), words, list, held]
+            .into_iter()
+            .flatten()
+            .reduce(f64::min)
+    }
+}
+
+#[cfg(test)]
+mod tests;
