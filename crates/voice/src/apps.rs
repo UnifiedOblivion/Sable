@@ -444,7 +444,9 @@ impl Apps {
             // "Дискорд" and "디스코드", and "хром" for Google Chrome.
             self.pick(|k| {
                 let word = |w: &String| w.len() > 3 && telling(w) && sounds_like(&plain, w);
-                fits(&k) && foreign(&plain) && (sounds_like(&plain, &k.plain) || k.words.iter().any(word))
+                fits(&k)
+                    && foreign(&plain)
+                    && (sounds_like(&plain, &k.plain) || k.words.iter().any(word))
             }),
         ] {
             if !guess.is_empty() {

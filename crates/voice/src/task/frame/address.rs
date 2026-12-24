@@ -30,7 +30,10 @@ fn same(address: &str) -> String {
     };
     let at = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let host = rest[..at].to_lowercase();
-    let host = host.strip_prefix("www.").unwrap_or(&host).trim_end_matches('.');
+    let host = host
+        .strip_prefix("www.")
+        .unwrap_or(&host)
+        .trim_end_matches('.');
     format!("{host}{}", rest[at..].trim_end_matches('/'))
 }
 /// What they said that has a dot in it. The words have lost the signs of a

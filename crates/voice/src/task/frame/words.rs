@@ -75,7 +75,12 @@ pub fn says(words: &[String], text: &str, list: &[&str]) -> bool {
             return words.join(" ") == whole;
         }
         if let Some(word) = p.strip_prefix('~') {
-            return words.iter().skip(1).take(1).chain(words.last()).any(|w| w == word);
+            return words
+                .iter()
+                .skip(1)
+                .take(1)
+                .chain(words.last())
+                .any(|w| w == word);
         }
         if spaceless(p) {
             return text.contains(p);
@@ -143,7 +148,10 @@ const SOUNDS: &[(char, &str)] = &[
     ('k', "ckqgкгхґκγχカキクケコガギグゲゴㄱㅋㄲכקגكقغخگकखगघ"),
     ('t', "tdтдτδθタチツテトダヂヅデドㄷㅌㄸטדתتدطض"),
     ('p', "pbfvпбвфπβφパピプペポバビブベボフヴㅂㅍㅃפבبفپ"),
-    ('s', "szjсзцчшщжџσςζξサシスセソザジズゼゾㅅㅈㅊㅆㅉסצזשسزصشجज"),
+    (
+        's',
+        "szjсзцчшщжџσςζξサシスセソザジズゼゾㅅㅈㅊㅆㅉסצזשسزصشجज",
+    ),
     ('m', "mмμマミムメモㅁמم"),
     ('n', "nнνナニヌネノンㄴㅇנن"),
     ('l', "lлλㄹלل"),
@@ -227,9 +235,9 @@ fn price(name: &str, words: &[String]) -> bool {
     words.iter().any(digit)
         && (name.contains(sign)
             || name.contains(['円', '元', '원'])
-            || words
-                .windows(2)
-                .any(|w| digit(&w[0]) && MONEY.contains(&&*w[1]) || digit(&w[1]) && MONEY.contains(&&*w[0])))
+            || words.windows(2).any(|w| {
+                digit(&w[0]) && MONEY.contains(&&*w[1]) || digit(&w[1]) && MONEY.contains(&&*w[0])
+            }))
 }
 const MONEY: &[&str] = &[
     "usd", "eur", "gbp", "chf", "euro", "euros", "dollar", "dollars", "zl", "pln", "kr", "sek",
@@ -396,18 +404,15 @@ pub const DOWN: &[&str] = &[
     "~down|quieter|quiet|softer|dimmer|dim|darker|dark|less|lower|reduce|decrease|leiser|leise|dunkler|weniger|runter|niedriger|moins|baisse|baja|menos|abbassa|meno|abaixa|abaixe|diminui|diminua",
     "zachter|lager|donkerder|ciszej|ciemniej|zmniejsz*|тише|темнее|уменьш*|меньше|kis|azalt|下げ|小さく|暗く|小声|调低|調低|小一点|暗一点|내려|작게|줄여|어둡게",
 ];
-pub const MUTE: &[&str] = &[
-    "mute|mutes|silen*|stumm*|muet|mudo|muto|dempen|wycisz*|sessiz*|静音|靜音|ミュート|음소거",
-];
-pub const UNMUTE: &[&str] = &[
-    "unmute*|stummschaltung aufheben|取消静音|取消靜音|ミュート解除|ミュートを解除|음소거 해제",
-];
+pub const MUTE: &[&str] =
+    &["mute|mutes|silen*|stumm*|muet|mudo|muto|dempen|wycisz*|sessiz*|静音|靜音|ミュート|음소거"];
+pub const UNMUTE: &[&str] =
+    &["unmute*|stummschaltung aufheben|取消静音|取消靜音|ミュート解除|ミュートを解除|음소거 해제"];
 pub const HALF: &[&str] = &[
     "half|halfway|halb*|halft*|mitte|moitie|mitad|meta|metade|helft|polow*|половин*|半分|一半|절반",
 ];
-pub const FULL: &[&str] = &[
-    "full|max|maximum|all the way|a fond|voll*|ganz|maxim*|tope|massimo|最大|最高|최대",
-];
+pub const FULL: &[&str] =
+    &["full|max|maximum|all the way|a fond|voll*|ganz|maxim*|tope|massimo|最大|最高|최대"];
 pub const NONE: &[&str] = &["zero|null|silent|off|nothing|aus|cero|nul"];
 /// Points at something that was there before: the app of the last act.
 pub const IT: &[&str] = &[
@@ -478,7 +483,10 @@ mod tests {
             ("ユーチューブ", "YouTube"),
         ] {
             let sounds = (sound(word), sound(name));
-            assert!(foreign(word) && sounds_like(word, name), "{word} {sounds:?}");
+            assert!(
+                foreign(word) && sounds_like(word, name),
+                "{word} {sounds:?}"
+            );
         }
         for (word, name) in [
             ("дискорд", "Steam"),

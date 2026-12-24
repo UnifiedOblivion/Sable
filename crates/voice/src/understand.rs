@@ -90,7 +90,10 @@ pub fn understand(said: &str, cx: &Context) -> Option<Vec<Act>> {
         matches!(
             act,
             Act::Note { .. } | Act::Remind { .. } | Act::Find { .. } | Act::Link { .. }
-        ) || matches!(act, Act::Music { .. } | Act::Photos { .. } | Act::Songs { .. })
+        ) || matches!(
+            act,
+            Act::Music { .. } | Act::Photos { .. } | Act::Songs { .. }
+        )
     };
     (!turns(called) || called.is(OTHER) || acts.iter().all(quotes)).then_some(acts)
 }
@@ -147,10 +150,12 @@ pub fn orders(said: &str, cx: &Context) -> Orders {
     let words = tokens(said);
     let whole = addressed(Part::new(said, &words));
     let parts = whole.parts();
-    if words.is_empty() || words.len() > LONGEST || parts.len() > 2 * MOST {
+    // Which half of a change of mind is meant is for a model to read.
+    let odd = words.is_empty() || words.len() > LONGEST || parts.len() > 2 * MOST;
+    if odd || turns(whole) {
         return found;
     }
-    found.all = !turns(whole);
+    found.all = true;
     let reads: Vec<bool> = parts.iter().map(|p| reads(p.1, cx)).collect();
     let named: Vec<Option<String>> = parts.iter().map(|p| names(p.1, cx)).collect();
     // "It" is the app that was named last before it.
@@ -177,8 +182,8 @@ pub fn orders(said: &str, cx: &Context) -> Orders {
             // Not all of it is known. What is still tells where a model turns
             // round what was said.
             found.all = false;
-            for k in n..to {
-                found.acts.extend(orders(parts[k].1, k).unwrap_or_default())
+            for (k, part) in parts.iter().enumerate().take(to).skip(n) {
+                found.acts.extend(orders(part.1, k).unwrap_or_default())
             }
         }
         n = to
@@ -207,16 +212,71 @@ fn part_end(whole: Part, part: Part) -> usize {
 /// behind a "from".
 fn reads(p: Part, cx: &Context) -> bool {
     const VERBS: &[&str] = &[
-        "read out", "read me", "read", "show me", "show", "tell me", "check", "look at",
-        "look in", "look into", "what does", "what do", "what did", "what's", "what is", "whats",
-        "who", "summarize",
+        "read out",
+        "read me",
+        "read",
+        "show me",
+        "show",
+        "tell me",
+        "check",
+        "look at",
+        "look in",
+        "look into",
+        "what does",
+        "what do",
+        "what did",
+        "what's",
+        "what is",
+        "whats",
+        "who",
+        "summarize",
     ];
     const WORDS: &[&str] = &[
-        "the", "a", "my", "me", "last", "latest", "newest", "new", "first", "next", "unread",
-        "recent", "message", "messages", "mail", "mails", "email", "emails", "chat", "chats",
-        "channel", "post", "posts", "conversation", "in", "on", "from", "by", "of", "to", "what",
-        "it", "is", "says", "say", "said", "wrote", "write", "there", "here", "window", "today",
-        "aloud", "out", "loud",
+        "the",
+        "a",
+        "my",
+        "me",
+        "last",
+        "latest",
+        "newest",
+        "new",
+        "first",
+        "next",
+        "unread",
+        "recent",
+        "message",
+        "messages",
+        "mail",
+        "mails",
+        "email",
+        "emails",
+        "chat",
+        "chats",
+        "channel",
+        "post",
+        "posts",
+        "conversation",
+        "in",
+        "on",
+        "from",
+        "by",
+        "of",
+        "to",
+        "what",
+        "it",
+        "is",
+        "says",
+        "say",
+        "said",
+        "wrote",
+        "write",
+        "there",
+        "here",
+        "window",
+        "today",
+        "aloud",
+        "out",
+        "loud",
     ];
     let p = peeled(p).unwrap_or(p);
     let Some(mut rest) = p.after(VERBS) else {
@@ -249,8 +309,10 @@ impl Orders {
             && any(&|a| matches!(a, Act::Close { .. }) && same_app(a, act, cx));
         // The words of a note may be put another way.
         let kind = std::mem::discriminant(act);
-        let words = matches!(act, Act::Note { .. } | Act::Remind { .. } | Act::Music { .. })
-            && any(&|a| std::mem::discriminant(a) == kind);
+        let words = matches!(
+            act,
+            Act::Note { .. } | Act::Remind { .. } | Act::Music { .. }
+        ) && any(&|a| std::mem::discriminant(a) == kind);
         if same && (self.all || !read) || quits && !read {
             Reader::Same
         } else if !same && any(&|a| rivals(a, act, cx)) {
@@ -286,7 +348,8 @@ fn same(ours: &Act, act: &Act, cx: &Context) -> bool {
         // To close less than was asked for loses nothing.
         (Act::Quit { .. }, Act::Close { .. }) => same_app(ours, act, cx),
         (Act::Level { of: a, to: x }, Act::Level { of: b, to: y }) => {
-            let of = a == b || matches!((a, b), (Of::App(_), Of::App(_))) && same_app(ours, act, cx);
+            let of =
+                a == b || matches!((a, b), (Of::App(_), Of::App(_))) && same_app(ours, act, cx);
             let step = |a: i8, b: i8| a.signum() == b.signum() && b.unsigned_abs() <= 20;
             of && (x == y || matches!((x, y), (Level::By(a), Level::By(b)) if step(*a, *b)))
         }
@@ -345,7 +408,10 @@ fn rivals(ours: &Act, act: &Act, cx: &Context) -> bool {
             let id = |n: &str, to: &str| tune::resolve(n, to).map(|w| w.setting.id);
             id(a, x).is_some() && id(a, x) == id(b, y)
         }
-        (Act::Level { of: a, .. } | Act::Mute { of: a, .. }, Act::Level { of: b, .. } | Act::Mute { of: b, .. }) => a == b,
+        (
+            Act::Level { of: a, .. } | Act::Mute { of: a, .. },
+            Act::Level { of: b, .. } | Act::Mute { of: b, .. },
+        ) => a == b,
         _ => false,
     }
 }
@@ -1714,7 +1780,9 @@ fn tells(p: Part) -> bool {
         "is", "are", "was", "were", "isn't", "aren't", "wasn't", "keeps", "turns", "goes", "stays",
         "stopped", "won't", "doesn't",
     ];
-    const ORDERS: &[&str] = &["make", "keep", "set", "turn", "let", "check", "be", "don't", "never"];
+    const ORDERS: &[&str] = &[
+        "make", "keep", "set", "turn", "let", "check", "be", "don't", "never",
+    ];
     const HERE: &[&str] = &[
         "pc", "computer", "laptop", "machine", "screen", "display", "monitor", "device",
     ];

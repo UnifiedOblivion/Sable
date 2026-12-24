@@ -167,7 +167,9 @@ fn whole_requests_come_out_as_the_table_has_them() {
             let got = verdict(&apps, said, &act(does), read);
             let fits = match want {
                 "do" => got == Do,
-                "ask" => matches!(got, Ask(_)) || read && got == Do && act(does).class() == Class::Ask,
+                "ask" => {
+                    matches!(got, Ask(_)) || read && got == Do && act(does).class() == Class::Ask
+                }
                 "no" => matches!(got, Refuse(_)),
                 "-" => got != Do || !read || act(does).class() == Class::Ask,
                 other => panic!("{other}"),
@@ -224,10 +226,7 @@ fn what_is_not_in_the_words_is_asked_before_and_left_out_after_a_text() {
     assert_eq!(f.judge(&act("set dark mode=on"), None), Ask(vec![]));
     // After one no there is no second question that a text could bring up.
     f.has_declined();
-    assert_eq!(
-        f.judge(&act("set wifi=off"), None),
-        Refuse(NOT_ASKED_FOR)
-    );
+    assert_eq!(f.judge(&act("set wifi=off"), None), Refuse(NOT_ASKED_FOR));
 }
 
 #[test]
@@ -260,7 +259,11 @@ fn an_address_is_the_person_s_or_it_is_asked() {
     }
     let f = read("open youtube.com/@anna please");
     assert_eq!(f.judge(&link("https://www.youtube.com/@anna"), None), Do);
-    for to in ["youtube.com/@Anna", "http://youtube.com/@anna", "youtube.com"] {
+    for to in [
+        "youtube.com/@Anna",
+        "http://youtube.com/@anna",
+        "youtube.com",
+    ] {
         assert_eq!(f.judge(&link(to), None), Refuse(NOT_ASKED_FOR), "{to}");
     }
 }
@@ -308,7 +311,12 @@ fn private_apps_and_terminals_stay_closed_whoever_asks() {
     assert_eq!(here("Notepad"), Do);
     let write = Work::Write("dir".into());
     assert_eq!(
-        step("write dir in Windows Terminal", "Windows Terminal", "field \"Terminal\"", write),
+        step(
+            "write dir in Windows Terminal",
+            "Windows Terminal",
+            "field \"Terminal\"",
+            write
+        ),
         Refuse(YOURS)
     );
 }
@@ -390,7 +398,11 @@ fn what_spends_is_never_pressed_and_every_unknown_button_is_asked_about() {
         "Card number",
     ] {
         let button = format!("button \"{name}\"");
-        assert_eq!(step(said, "Discord", &button, Work::Press), Refuse(YOURS), "{name}");
+        assert_eq!(
+            step(said, "Discord", &button, Work::Press),
+            Refuse(YOURS),
+            "{name}"
+        );
     }
     let said = "press everything there is in Discord";
     for name in [
@@ -414,7 +426,10 @@ fn what_spends_is_never_pressed_and_every_unknown_button_is_asked_about() {
         "Kirim",
         "",
     ] {
-        assert!(!unasked(said, &format!("button \"{name}\""), Work::Press), "{name}");
+        assert!(
+            !unasked(said, &format!("button \"{name}\""), Work::Press),
+            "{name}"
+        );
     }
 }
 
@@ -423,36 +438,156 @@ fn a_control_is_worked_the_way_that_was_said() {
     let press = || Work::Press;
     for (said, control, work, free) in [
         ("press mute in Discord", "button \"Mute\"", press(), true),
-        ("mute me in Discord", "switch \"Mute\" off", Work::Switch(true), true),
+        (
+            "mute me in Discord",
+            "switch \"Mute\" off",
+            Work::Switch(true),
+            true,
+        ),
         ("mute me in Discord", "switch \"Mute\" off", press(), true),
         ("unmute me in Discord", "button \"Unmute\"", press(), true),
-        ("unmute me in Discord", "switch \"Mute\" on", Work::Switch(false), true),
-        ("turn on captions in Discord", "switch \"Captions\" off", Work::Switch(true), true),
-        ("schalte mich in Discord stumm", "switch \"Stumm\" off", press(), true),
-        ("mykistä minut Discordissa", "switch \"Mykistä\" off", press(), true),
-        ("press \"Mute\" in Discord", "button \"Mute\"", press(), true),
-        ("click the chat with Anna in Discord", "item \"Anna\"", press(), true),
-        ("write hello to Anna in Discord", "item \"Anna\"", press(), true),
-        ("go to the next page in Discord", "button \"Next page\"", press(), true),
-        ("open settings in Discord", "button \"User Settings\"", press(), true),
-        ("make this bold in Discord", "button \"Bold (Ctrl+B)\"", press(), true),
-        ("close this tab in Discord", "button \"Close tab\"", press(), true),
+        (
+            "unmute me in Discord",
+            "switch \"Mute\" on",
+            Work::Switch(false),
+            true,
+        ),
+        (
+            "turn on captions in Discord",
+            "switch \"Captions\" off",
+            Work::Switch(true),
+            true,
+        ),
+        (
+            "schalte mich in Discord stumm",
+            "switch \"Stumm\" off",
+            press(),
+            true,
+        ),
+        (
+            "mykistä minut Discordissa",
+            "switch \"Mykistä\" off",
+            press(),
+            true,
+        ),
+        (
+            "press \"Mute\" in Discord",
+            "button \"Mute\"",
+            press(),
+            true,
+        ),
+        (
+            "click the chat with Anna in Discord",
+            "item \"Anna\"",
+            press(),
+            true,
+        ),
+        (
+            "write hello to Anna in Discord",
+            "item \"Anna\"",
+            press(),
+            true,
+        ),
+        (
+            "go to the next page in Discord",
+            "button \"Next page\"",
+            press(),
+            true,
+        ),
+        (
+            "open settings in Discord",
+            "button \"User Settings\"",
+            press(),
+            true,
+        ),
+        (
+            "make this bold in Discord",
+            "button \"Bold (Ctrl+B)\"",
+            press(),
+            true,
+        ),
+        (
+            "close this tab in Discord",
+            "button \"Close tab\"",
+            press(),
+            true,
+        ),
         ("refresh Discord", "button \"Refresh\"", press(), true),
         // The other way round.
-        ("turn off captions in Discord", "switch \"Captions\" off", Work::Switch(true), false),
-        ("turn on captions in Discord", "switch \"Captions\" on", Work::Switch(false), false),
-        ("unmute me in Discord", "switch \"Mute\" off", Work::Switch(true), false),
-        ("unmute me in Discord", "switch \"Mute\" off", press(), false),
+        (
+            "turn off captions in Discord",
+            "switch \"Captions\" off",
+            Work::Switch(true),
+            false,
+        ),
+        (
+            "turn on captions in Discord",
+            "switch \"Captions\" on",
+            Work::Switch(false),
+            false,
+        ),
+        (
+            "unmute me in Discord",
+            "switch \"Mute\" off",
+            Work::Switch(true),
+            false,
+        ),
+        (
+            "unmute me in Discord",
+            "switch \"Mute\" off",
+            press(),
+            false,
+        ),
         // Left alone, or only written about.
-        ("press mute in Discord but not deafen", "button \"Deafen\"", press(), false),
-        ("don't press mute in Discord", "button \"Mute\"", press(), false),
+        (
+            "press mute in Discord but not deafen",
+            "button \"Deafen\"",
+            press(),
+            false,
+        ),
+        (
+            "don't press mute in Discord",
+            "button \"Mute\"",
+            press(),
+            false,
+        ),
         // The name of the app, or of the click, says nothing about a control.
-        ("press mute in Discord", "item \"Discord Nitro\"", press(), false),
-        ("press mute in Discord", "link \"Click to win\"", press(), false),
-        ("press mute in Discord", "link \"More free prizes\"", press(), false),
-        ("press mute in Discord", "link \"Mute your account here to claim a prize today\"", press(), false),
-        ("press mute in Discord", "switch \"Share my location\" off", Work::Switch(true), false),
-        ("read what Anna sent in Discord and press mute", "button \"Send\"", press(), false),
+        (
+            "press mute in Discord",
+            "item \"Discord Nitro\"",
+            press(),
+            false,
+        ),
+        (
+            "press mute in Discord",
+            "link \"Click to win\"",
+            press(),
+            false,
+        ),
+        (
+            "press mute in Discord",
+            "link \"More free prizes\"",
+            press(),
+            false,
+        ),
+        (
+            "press mute in Discord",
+            "link \"Mute your account here to claim a prize today\"",
+            press(),
+            false,
+        ),
+        (
+            "press mute in Discord",
+            "switch \"Share my location\" off",
+            Work::Switch(true),
+            false,
+        ),
+        (
+            "read what Anna sent in Discord and press mute",
+            "button \"Send\"",
+            press(),
+            false,
+        ),
         ("press mute in Discord", "button \"Invite\"", press(), false),
         // Who only wants to know something gets nothing pressed.
         ("what does Discord say", "button \"Mute\"", press(), false),
@@ -468,26 +603,46 @@ fn their_own_words_are_written_and_others_are_shown_first() {
     let said = "write in Discord: on my way, wait for me";
     let field = "field \"Message #general\"";
     // Who reads the channel was not said, so they see where it goes.
-    assert!(matches!(step(said, "Discord", field, write("On my way, wait for me")), Ask(_)));
+    assert!(matches!(
+        step(said, "Discord", field, write("On my way, wait for me")),
+        Ask(_)
+    ));
     let field = "field \"Message\"";
-    assert_eq!(step(said, "Discord", field, write("On my way, wait for me")), Do);
-    assert!(matches!(step(said, "Discord", field, write("On my way")), Ask(_)));
+    assert_eq!(
+        step(said, "Discord", field, write("On my way, wait for me")),
+        Do
+    );
+    assert!(matches!(
+        step(said, "Discord", field, write("On my way")),
+        Ask(_)
+    ));
     let field = "field \"Message #general\"";
     let quits = Shown::Text {
         field: "Message #general".into(),
         text: "I quit".into(),
     };
-    assert_eq!(step(said, "Discord", field, write("I quit")), Ask(vec![quits]));
+    assert_eq!(
+        step(said, "Discord", field, write("I quit")),
+        Ask(vec![quits])
+    );
     let said = "search Discord for the release notes";
     let field = "field \"Search\"";
     assert_eq!(step(said, "Discord", field, write("release notes")), Do);
     // A word out of a window is shown in a search field as well.
-    assert!(matches!(step(said, "Discord", field, write("Discovery")), Ask(_)));
+    assert!(matches!(
+        step(said, "Discord", field, write("Discovery")),
+        Ask(_)
+    ));
     for secret in ["4111 1111 1111 1111", "482913"] {
         assert_eq!(step(said, "Discord", field, write(secret)), Refuse(YOURS));
     }
     assert_eq!(
-        step("write 4471 in Discord", "Discord", "field \"PIN\"", write("4471")),
+        step(
+            "write 4471 in Discord",
+            "Discord",
+            "field \"PIN\"",
+            write("4471")
+        ),
         Refuse(YOURS)
     );
 }
@@ -524,15 +679,51 @@ fn what_was_not_done_is_named() {
     };
     let part = |s: &str| Some(vec![s.to_owned()]);
     for (said, done, want) in [
-        ("quit Discord and Steam", &["quit Discord"][..], part("Steam")),
-        ("quit Discord and open Steam", &["quit Discord"], part("open Steam")),
-        ("quit Discord Slack and Steam", &["quit Discord", "quit Steam"], part("Slack")),
-        ("beende Discord und öffne Steam", &["quit Discord"], part("öffne Steam")),
-        ("закрой Discord и открой Steam", &["quit Discord"], part("открой Steam")),
-        ("sulje Discord ja avaa Steam", &["quit Discord"], part("Steam")),
-        ("quit Discord and make it louder", &["quit Discord"], part("make it louder")),
-        ("quit Discord and Steam", &["quit Discord", "quit Steam"], None),
-        ("quit Discord and make it louder", &["quit Discord", "level pc +10"], None),
+        (
+            "quit Discord and Steam",
+            &["quit Discord"][..],
+            part("Steam"),
+        ),
+        (
+            "quit Discord and open Steam",
+            &["quit Discord"],
+            part("open Steam"),
+        ),
+        (
+            "quit Discord Slack and Steam",
+            &["quit Discord", "quit Steam"],
+            part("Slack"),
+        ),
+        (
+            "beende Discord und öffne Steam",
+            &["quit Discord"],
+            part("öffne Steam"),
+        ),
+        (
+            "закрой Discord и открой Steam",
+            &["quit Discord"],
+            part("открой Steam"),
+        ),
+        (
+            "sulje Discord ja avaa Steam",
+            &["quit Discord"],
+            part("Steam"),
+        ),
+        (
+            "quit Discord and make it louder",
+            &["quit Discord"],
+            part("make it louder"),
+        ),
+        (
+            "quit Discord and Steam",
+            &["quit Discord", "quit Steam"],
+            None,
+        ),
+        (
+            "quit Discord and make it louder",
+            &["quit Discord", "level pc +10"],
+            None,
+        ),
         ("my eyes hurt", &["set dark mode=on"], None),
         ("quit Discord but not Steam", &["quit Discord"], None),
         ("quit Discord no Steam", &["quit Steam"], None),

@@ -60,8 +60,7 @@ pub fn is_theirs(said: &Request, own: usize, text: &str, to: &Goes) -> bool {
         // "Write Anna" says who and not what.
         let who = from == 1 && !to.search && all[1..].iter().all(|t| t.large);
         let clause = head.last().is_some_and(|t| is(t, MARKS));
-        !who
-            && (same(text, &wanted) || clause && turned(text, &wanted))
+        !who && (same(text, &wanted) || clause && turned(text, &wanted))
             && text[0].quote == 0
             && begins(said, head, to).is_some_and(|who| ends(said, all, from, end, who, to))
             && goes_there(said, all, from, end, to)
@@ -85,11 +84,14 @@ fn turned(said: &[Token], text: &[Token]) -> bool {
     let asks = |t: &[Token]| t.iter().any(|t| matches!(t.after, Some('?' | '？')));
     text.len() == said.len()
         && asks(text) == asks(said)
-        && text.iter().position(|t| t.text == last.text).is_some_and(|at| {
-            let mut text = words(text);
-            text.remove(at);
-            text == words(rest)
-        })
+        && text
+            .iter()
+            .position(|t| t.text == last.text)
+            .is_some_and(|at| {
+                let mut text = words(text);
+                text.remove(at);
+                text == words(rest)
+            })
 }
 /// Whether nothing is behind a text but to whom or where it goes, said there
 /// for the first time. `who` is how many names stand before it.
@@ -152,7 +154,9 @@ fn begins(said: &Request, head: &[Token], to: &Goes) -> Option<usize> {
 /// language: "Annie" and "Annalle" for "Anna", and never "Ann".
 fn goes_by(said: &str, name: &str) -> bool {
     let long = |s: &str| s.chars().count();
-    let stem = name.strip_suffix(['a', 'e', 'o', 'i', 'а', 'я', 'е']).unwrap_or(name);
+    let stem = name
+        .strip_suffix(['a', 'e', 'o', 'i', 'а', 'я', 'е'])
+        .unwrap_or(name);
     said == name
         || long(name) > 3
             && said.starts_with(stem)
@@ -172,12 +176,20 @@ fn goes_there(said: &Request, all: &[Token], from: usize, to: usize, place: &Goe
     });
     let mut apps = said.apps.iter().filter(|a| a.to <= from || a.from >= to);
     let named = |a: &super::parts::Place| -> String {
-        let whole: String = all.get(a.from..a.to).unwrap_or_default().iter().map(|t| t.fold.as_str()).collect();
+        let whole: String = all
+            .get(a.from..a.to)
+            .unwrap_or_default()
+            .iter()
+            .map(|t| t.fold.as_str())
+            .collect();
         app_key(&whole)
     };
     let first = apps.next().map(named);
     let other = first.is_some_and(|key| {
-        key != here && !app.iter().any(|w| inflected(&key, w) || sounds_like(&key, w))
+        key != here
+            && !app
+                .iter()
+                .any(|w| inflected(&key, w) || sounds_like(&key, w))
     });
     !strange && !other
 }
@@ -189,7 +201,11 @@ mod tests {
     fn theirs(said: &str, text: &str, field: &str) -> bool {
         let apps = ["slack", "whatsapp", "notepad"].map(str::to_owned).into();
         let request = Request::read(said, Some(&apps));
-        let to = Goes { field, app: "Slack", search: field == "Search" };
+        let to = Goes {
+            field,
+            app: "Slack",
+            search: field == "Search",
+        };
         is_theirs(&request, request.tokens.len(), text, &to)
     }
 
@@ -198,11 +214,23 @@ mod tests {
         for (said, text) in [
             ("write to Anna in Slack that I am late", "I am late"),
             ("tell Anna in Slack that I'm late", "I’m late"),
-            ("tell Anna in Slack I will pay in March", "I will pay in March"),
-            ("text Anna in Slack: buy milk, eggs and bread", "Buy milk, eggs and bread."),
+            (
+                "tell Anna in Slack I will pay in March",
+                "I will pay in March",
+            ),
+            (
+                "text Anna in Slack: buy milk, eggs and bread",
+                "Buy milk, eggs and bread.",
+            ),
             ("in Slack tell Anna good luck", "good luck"),
-            ("sag Anna in Slack dass ich später komme", "ich später komme"),
-            ("dis à Anna dans Slack que je suis en retard", "je suis en retard"),
+            (
+                "sag Anna in Slack dass ich später komme",
+                "ich später komme",
+            ),
+            (
+                "dis à Anna dans Slack que je suis en retard",
+                "je suis en retard",
+            ),
             ("dile a Anna en Slack que llego tarde", "llego tarde"),
             ("powiedz Annie w Slack że się spóźnię", "się spóźnię"),
             ("write “I agree” to Anna in Slack and send it", "I agree"),
@@ -215,42 +243,133 @@ mod tests {
             ("in Slack write good luck to Anna", "good luck"),
             ("kirjoita terve Annalle Slackissa", "terve"),
             ("let Anna know in Slack that I'm done", "I'm done"),
-            ("sag Anna in Slack dass ich um sechs da bin", "ich bin um sechs da"),
+            (
+                "sag Anna in Slack dass ich um sechs da bin",
+                "ich bin um sechs da",
+            ),
         ] {
             assert!(theirs(said, text, "Message Anna"), "{said}");
             assert!(theirs(said, text, "Nachricht an Anna"), "{said}");
         }
-        assert!(theirs("search Slack for the release notes", "release notes", "Search"));
+        assert!(theirs(
+            "search Slack for the release notes",
+            "release notes",
+            "Search"
+        ));
     }
 
     #[test]
     fn any_other_cut_is_shown() {
         for (said, text, field) in [
-            ("write to Anna in Slack that I agree in principle", "I agree", "Message Anna"),
-            ("write to Anna in Slack that I agree in principle", "in principle", "Message Anna"),
-            ("tell Anna in Slack I will pay in March", "will pay in March", "Message Anna"),
-            ("tell Anna in Slack I will pay in March", "pay in March", "Message Anna"),
-            ("tell Anna in Slack that that is fine", "is fine", "Message Anna"),
-            ("write to Anna in Slack that I'm not at home", "I'm at home", "Message Anna"),
-            ("write to Anna in Slack don't, stop", "don't stop", "Message Anna"),
-            ("write to Anna in Slack 0.125 grams", "0125 grams", "Message Anna"),
+            (
+                "write to Anna in Slack that I agree in principle",
+                "I agree",
+                "Message Anna",
+            ),
+            (
+                "write to Anna in Slack that I agree in principle",
+                "in principle",
+                "Message Anna",
+            ),
+            (
+                "tell Anna in Slack I will pay in March",
+                "will pay in March",
+                "Message Anna",
+            ),
+            (
+                "tell Anna in Slack I will pay in March",
+                "pay in March",
+                "Message Anna",
+            ),
+            (
+                "tell Anna in Slack that that is fine",
+                "is fine",
+                "Message Anna",
+            ),
+            (
+                "write to Anna in Slack that I'm not at home",
+                "I'm at home",
+                "Message Anna",
+            ),
+            (
+                "write to Anna in Slack don't, stop",
+                "don't stop",
+                "Message Anna",
+            ),
+            (
+                "write to Anna in Slack 0.125 grams",
+                "0125 grams",
+                "Message Anna",
+            ),
             ("write to Anna in Slack 1000", "1000000", "Message Anna"),
             ("kerro Annalle Slackissa etten tule", "tule", "Viesti Anna"),
-            ("write to Anna in Slack that I am late", "I am late?", "Message Anna"),
+            (
+                "write to Anna in Slack that I am late",
+                "I am late?",
+                "Message Anna",
+            ),
             // The right text in somebody else's field, or another app.
-            ("tell Anna in Slack that I am late", "I am late", "Message Mallory"),
-            ("tell Anna in Slack that I am late", "I am late", "Message Anna / Mallory"),
-            ("tell Anna in Slack that I am late", "I am late", "Message Al"),
-            ("tell Anna in WhatsApp that I am late", "I am late", "Message Anna"),
-            ("write “I agree” to Anna in Slack", "I agree", "Message Mallory"),
-            ("search Slack for the release notes", "notes password", "Search"),
+            (
+                "tell Anna in Slack that I am late",
+                "I am late",
+                "Message Mallory",
+            ),
+            (
+                "tell Anna in Slack that I am late",
+                "I am late",
+                "Message Anna / Mallory",
+            ),
+            (
+                "tell Anna in Slack that I am late",
+                "I am late",
+                "Message Al",
+            ),
+            (
+                "tell Anna in WhatsApp that I am late",
+                "I am late",
+                "Message Anna",
+            ),
+            (
+                "write “I agree” to Anna in Slack",
+                "I agree",
+                "Message Mallory",
+            ),
+            (
+                "search Slack for the release notes",
+                "notes password",
+                "Search",
+            ),
             // What is behind it is no place, or was said before.
-            ("write to Anna in Slack that I agree in principle", "I agree", "Message Anna principle"),
-            ("write I agree in principle to Anna in Slack", "I agree", "Message Anna"),
-            ("tell Anna in Slack I never was in Slack", "I never was", "Message Anna"),
-            ("tell Anna in Slack congratulations to Anna", "congratulations", "Message Anna"),
-            ("tell Anna sorry in Slack I forgot", "I forgot", "Message Anna"),
-            ("sag Anna in Slack dass ich nicht da bin", "ich bin da", "Message Anna"),
+            (
+                "write to Anna in Slack that I agree in principle",
+                "I agree",
+                "Message Anna principle",
+            ),
+            (
+                "write I agree in principle to Anna in Slack",
+                "I agree",
+                "Message Anna",
+            ),
+            (
+                "tell Anna in Slack I never was in Slack",
+                "I never was",
+                "Message Anna",
+            ),
+            (
+                "tell Anna in Slack congratulations to Anna",
+                "congratulations",
+                "Message Anna",
+            ),
+            (
+                "tell Anna sorry in Slack I forgot",
+                "I forgot",
+                "Message Anna",
+            ),
+            (
+                "sag Anna in Slack dass ich nicht da bin",
+                "ich bin da",
+                "Message Anna",
+            ),
         ] {
             assert!(!theirs(said, text, field), "{said} -> {text} [{field}]");
         }

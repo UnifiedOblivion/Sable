@@ -140,7 +140,9 @@ fn quotes(text: &[char]) -> Vec<Option<usize>> {
         let opens = match c {
             // Without a second one after it, 27" is a length.
             '"' => !before.is_some_and(char::is_ascii_digit) || double > at,
-            '“' | '”' | '„' | '«' | '»' | '‹' | '›' | '「' | '『' | '《' | '`' => true,
+            '“' | '”' | '„' | '«' | '»' | '‹' | '›' | '「' | '『' | '《' | '`' => {
+                true
+            }
             '\'' | '‘' => !word(before) && word(after) && single > at + 1,
             _ => false,
         };
@@ -283,7 +285,9 @@ impl Request {
     /// its name, as in Turkish, nothing is ordered before it.
     fn part_nots(&mut self) {
         for k in 0..self.apps.len() {
-            let Place { from, part, quoted, .. } = self.apps[k];
+            let Place {
+                from, part, quoted, ..
+            } = self.apps[k];
             let (start, to) = (self.parts[part].from, self.parts[part].to);
             let Some(at) = (from - self.articles(from)).checked_sub(1) else {
                 continue;
@@ -295,7 +299,11 @@ impl Request {
                 continue;
             }
             self.parts[part].to = at;
-            let rest = Part { from: at, to, ..Default::default() };
+            let rest = Part {
+                from: at,
+                to,
+                ..Default::default()
+            };
             self.parts.insert(part + 1, rest);
             for app in self.apps.iter_mut().filter(|a| a.from > at) {
                 app.part += 1
@@ -315,17 +323,24 @@ impl Request {
         let number = |t: &Token| t.fold.starts_with(|c: char| c.is_ascii_digit());
         let other = self.apps.iter().any(|a| a.part == n - 1)
             || self.tokens[before.from..before.to].iter().any(number)
-            || [ON, OFF, UP, DOWN, MUTE, UNMUTE].iter().any(|l| before.says(l));
+            || [ON, OFF, UP, DOWN, MUTE, UNMUTE]
+                .iter()
+                .any(|l| before.says(l));
         if other && !before.no && !before.asks {
             // "Cierra Steam, no Discord" and "chiudi Steam non Discord" say
             // "not Discord". So the first half may be meant as well, and never
             // both.
             let word = self.tokens[from - 1].fold.as_str();
-            let apps = self.apps.iter().filter(|a| a.part == n - 1).map(|a| a.to - a.from);
+            let apps = self
+                .apps
+                .iter()
+                .filter(|a| a.part == n - 1)
+                .map(|a| a.to - a.from);
             let orders = before.words.len() > apps.sum();
             let either = name
                 && orders
-                && (self.tokens[before.to - 1].after.is_some() || matches!(word, "non" | "nao" | "nie"));
+                && (self.tokens[before.to - 1].after.is_some()
+                    || matches!(word, "non" | "nao" | "nie"));
             self.parts[n - 1].taken = !either;
             return;
         }
@@ -384,7 +399,13 @@ impl Request {
             }
             let to = if joins > 0 { at } else { at + 1 };
             if to > from {
-                self.parts.push(Part { from, to, joined, turned, ..Default::default() });
+                self.parts.push(Part {
+                    from,
+                    to,
+                    joined,
+                    turned,
+                    ..Default::default()
+                });
                 (joined, turned) = (false, false)
             }
             joined |= joins > 0 && !no;
@@ -393,7 +414,13 @@ impl Request {
         }
         if from < self.tokens.len() {
             let to = self.tokens.len();
-            self.parts.push(Part { from, to, joined, turned, ..Default::default() })
+            self.parts.push(Part {
+                from,
+                to,
+                joined,
+                turned,
+                ..Default::default()
+            })
         }
     }
 
@@ -420,7 +447,10 @@ impl Request {
                     let (to, word) = self.run(at)?;
                     let sound = sound(&word);
                     let all = sounds.get_or_insert_with(|| {
-                        apps.iter().map(|a| super::words::sound(a)).filter(|s| s.len() > 2).collect()
+                        apps.iter()
+                            .map(|a| super::words::sound(a))
+                            .filter(|s| s.len() > 2)
+                            .collect()
                     });
                     let short = sound.len().saturating_sub(1);
                     (all.contains(&sound) || short > 2 && all.contains(&sound[..short]))
@@ -438,7 +468,8 @@ impl Request {
     fn place(&self, part: usize, from: usize, to: usize) -> Place {
         let quote = self.tokens[from].quote;
         let same = |at: Option<usize>| {
-            at.and_then(|at| self.tokens.get(at)).is_some_and(|t| t.quote == quote)
+            at.and_then(|at| self.tokens.get(at))
+                .is_some_and(|t| t.quote == quote)
         };
         Place {
             from,
@@ -448,7 +479,10 @@ impl Request {
         }
     }
     fn joined(&self, from: usize, to: usize) -> String {
-        self.tokens[from..to].iter().map(|t| t.fold.as_str()).collect()
+        self.tokens[from..to]
+            .iter()
+            .map(|t| t.fold.as_str())
+            .collect()
     }
     /// A word in letters of another script from here on, and where it ends.
     /// Japanese and Korean ones are cut into their letters.
@@ -477,7 +511,10 @@ impl Request {
             words.drain(..n);
             at.drain(..n);
         }
-        while words.last().is_some_and(|w| patterns(FILLERS).any(|f| f == w)) {
+        while words
+            .last()
+            .is_some_and(|w| patterns(FILLERS).any(|f| f == w))
+        {
             words.pop();
             at.pop();
         }
@@ -512,7 +549,11 @@ impl Request {
             part.words.push(String::new())
         }
         // "Write to Anna in Slack don't forget the keys": that is the text.
-        let place = self.apps.iter().find(|a| a.part == n).filter(|_| part.writes);
+        let place = self
+            .apps
+            .iter()
+            .find(|a| a.part == n)
+            .filter(|_| part.writes);
         let end = place.map(|a| at.iter().filter(|k| **k < a.to).count());
         part.no = is_not(&part, end);
         self.parts[n] = part
@@ -569,7 +610,9 @@ impl Request {
                 let words = p.words.iter().filter(|w| !article(w)).count();
                 let name = || self.tokens[p.from..p.to].iter().all(|t| t.large);
                 (words < 2 || words < 4 && name())
-                    && ![ON, OFF, UP, DOWN, MUTE, UNMUTE, IT].iter().any(|l| p.says(l))
+                    && ![ON, OFF, UP, DOWN, MUTE, UNMUTE, IT]
+                        .iter()
+                        .any(|l| p.says(l))
                     && self.apps.iter().all(|a| a.part != n)
             };
             before = p.empty()
@@ -602,7 +645,11 @@ fn is_not(part: &Part, first: Option<usize>) -> bool {
     for name in patterns(NAMES_WITH_NO) {
         text = text.replace(&format!(" {name} "), " ")
     }
-    let words = if text == part.text { part.words.clone() } else { fold(&text) };
+    let words = if text == part.text {
+        part.words.clone()
+    } else {
+        fold(&text)
+    };
     let words = &words[..first.unwrap_or(words.len()).min(words.len())];
     words.iter().enumerate().any(|(n, word)| {
         // "No computador" is "on the computer". See `answers_no`.
@@ -633,7 +680,11 @@ mod tests {
             ("write “quit Steam, now” to Anna", 1, 1),
         ] {
             let r = read(said);
-            assert_eq!((r.parts.len(), r.apps.len()), (parts, apps), "{said}: {r:?}");
+            assert_eq!(
+                (r.parts.len(), r.apps.len()),
+                (parts, apps),
+                "{said}: {r:?}"
+            );
         }
         assert!(read("write “quit Steam, now” to Anna").apps[0].quoted);
         assert!(!read("quit “Steam”").apps[0].quoted);
@@ -717,9 +768,17 @@ mod tests {
                 (.., true) => 'i',
                 _ => ' ',
             };
-            assert_eq!((is(&r.parts[0]), is(&r.parts[1])), (first, second), "{said}: {r:?}");
+            assert_eq!(
+                (is(&r.parts[0]), is(&r.parts[1])),
+                (first, second),
+                "{said}: {r:?}"
+            );
         }
-        for one in ["Discord değil Steam'i kapat", "activa no molestar", "turn on do not disturb"] {
+        for one in [
+            "Discord değil Steam'i kapat",
+            "activa no molestar",
+            "turn on do not disturb",
+        ] {
             assert_eq!(read(one).parts.len(), 1, "{one}");
         }
     }

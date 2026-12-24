@@ -63,7 +63,15 @@ fn apps() -> Arc<Apps> {
             }
         })
         .collect();
-    let running = ["Discord", "Spotify", "chrome", "steam", "slack", "Photoshop", "AppleMusic"];
+    let running = [
+        "Discord",
+        "Spotify",
+        "chrome",
+        "steam",
+        "slack",
+        "Photoshop",
+        "AppleMusic",
+    ];
     Arc::new(Apps::new(all, &running.map(str::to_owned)))
 }
 
@@ -96,7 +104,13 @@ fn call(name: &str, args: Value) -> Vec<Call> {
 fn good(want: &str) -> Vec<Call> {
     let (kind, rest) = want.split_once(' ').unwrap_or((want, ""));
     let (front, back) = rest.rsplit_once(' ').unwrap_or(("", rest));
-    let app = |a: &str| if a == "this" { json!(null) } else { json!(short(a)) };
+    let app = |a: &str| {
+        if a == "this" {
+            json!(null)
+        } else {
+            json!(short(a))
+        }
+    };
     match kind {
         "open" | "close" | "quit" => call("app", json!({"do":kind,"app":app(rest)})),
         "force" => call("app", json!({"do":"quit","app":app(rest)})),
@@ -118,11 +132,17 @@ fn good(want: &str) -> Vec<Call> {
                 "player" => ("music", json!(null)),
                 a => ("app", app(a)),
             };
-            call("level", json!({"of":of,"app":name,"change":change,"percent":percent}))
+            call(
+                "level",
+                json!({"of":of,"app":name,"change":change,"percent":percent}),
+            )
         }
         "bright" => {
             let (change, percent) = level_args(rest);
-            call("level", json!({"of":"screen","app":null,"change":change,"percent":percent}))
+            call(
+                "level",
+                json!({"of":"screen","app":null,"change":change,"percent":percent}),
+            )
         }
         "mute" => {
             let (of, name) = match front {
@@ -131,7 +151,10 @@ fn good(want: &str) -> Vec<Call> {
                 a => ("app", app(a)),
             };
             let change = if back == "on" { "mute" } else { "unmute" };
-            call("level", json!({"of":of,"app":name,"change":change,"percent":null}))
+            call(
+                "level",
+                json!({"of":of,"app":name,"change":change,"percent":null}),
+            )
         }
         "media" => {
             let (key, seconds) = match back {
@@ -141,15 +164,32 @@ fn good(want: &str) -> Vec<Call> {
                 "skip30" => ("forward", json!(30)),
                 k => (k, json!(null)),
             };
-            let player = if front.is_empty() { json!(null) } else { app(front) };
-            call("media", json!({"player":player,"key":key,"seconds":seconds}))
+            let player = if front.is_empty() {
+                json!(null)
+            } else {
+                app(front)
+            };
+            call(
+                "media",
+                json!({"player":player,"key":key,"seconds":seconds}),
+            )
         }
         "music" => {
-            let player = if front.is_empty() { json!(null) } else { app(front) };
+            let player = if front.is_empty() {
+                json!(null)
+            } else {
+                app(front)
+            };
             if back == "add" {
-                return call("music", json!({"player":null,"what":"playing_now","title":null,"by":null,"then":"add","playlist":"gym"}));
+                return call(
+                    "music",
+                    json!({"player":null,"what":"playing_now","title":null,"by":null,"then":"add","playlist":"gym"}),
+                );
             }
-            call("music", json!({"player":player,"what":"words","title":"the words","by":null,"then":back,"playlist":null}))
+            call(
+                "music",
+                json!({"player":player,"what":"words","title":"the words","by":null,"then":back,"playlist":null}),
+            )
         }
         "set" => {
             let (name, to) = rest.split_once(' ').unwrap_or((rest, "on"));
@@ -157,12 +197,22 @@ fn good(want: &str) -> Vec<Call> {
                 ("screen_off_time", "10") => "10 minutes",
                 (_, to) => to,
             };
-            call("setting", json!({"of":"windows","name":name.replace('_', " "),"to":to}))
+            call(
+                "setting",
+                json!({"of":"windows","name":name.replace('_', " "),"to":to}),
+            )
         }
         "page" => call("open", json!({"kind":"settings_page","name":rest})),
         "link" => {
-            let kind = if ["Downloads", "Documents"].contains(&rest) { "folder" } else { "site" };
-            call("open", json!({"kind":kind,"name":rest.split('/').next().unwrap()}))
+            let kind = if ["Downloads", "Documents"].contains(&rest) {
+                "folder"
+            } else {
+                "site"
+            };
+            call(
+                "open",
+                json!({"kind":kind,"name":rest.split('/').next().unwrap()}),
+            )
         }
         "power" => {
             let what = match rest {
@@ -176,8 +226,12 @@ fn good(want: &str) -> Vec<Call> {
         }
         "timer" | "alarm" => call("notes", json!({"do":kind,"text":null,"when":rest})),
         "remind" => {
-            let hour = ["fünf", "cinco", "cinq"].iter().any(|w| rest.contains(w));
-            let when = if hour { "17:00" } else { "in 20 minutes" };
+            // As the person said it, which is what the tool asks for.
+            let said = ["um fünf", "a las cinco", "à cinq heures"];
+            let when = said
+                .into_iter()
+                .find(|w| rest.contains(w))
+                .unwrap_or("in 20 minutes");
             call("notes", json!({"do":"reminder","text":rest,"when":when}))
         }
         "note" => call("notes", json!({"do":"note","text":rest,"when":null})),
@@ -203,8 +257,11 @@ fn good(want: &str) -> Vec<Call> {
             let (a, _) = rest.split_once('/').unwrap();
             vec![
                 ("look".into(), json!({"app":short(a),"find":null})),
-                ("work".into(), json!({"view":1,"last":true,
-                    "steps":[{"on":3,"do":"press","text":null,"then":null}]})),
+                (
+                    "work".into(),
+                    json!({"view":1,"last":true,
+                    "steps":[{"on":3,"do":"press","text":null,"then":null}]}),
+                ),
             ]
         }
         "cannot" => call("cannot", json!({"page":null})),
@@ -225,20 +282,35 @@ impl Transport for Model {
     }
     fn ask(&self, r: &AskRequest<'_>) -> Result<AskReply, VoiceError> {
         *self.door.lock().unwrap() = Some(if r.web_search { "web" } else { "words" });
-        Ok(AskReply { text: WORDS.into(), sources: vec![] })
+        Ok(AskReply {
+            text: WORDS.into(),
+            sources: vec![],
+        })
     }
-    fn chat(&self, _: Value, _: u64, on: &mut dyn FnMut(Piece<'_>) -> bool) -> Result<Value, VoiceError> {
+    fn chat(
+        &self,
+        _: Value,
+        _: u64,
+        on: &mut dyn FnMut(Piece<'_>) -> bool,
+    ) -> Result<Value, VoiceError> {
         self.door.lock().unwrap().get_or_insert("model");
         let mut n = self.next.lock().unwrap();
         *n += 1;
         if self.calls.is_empty() {
-            return Ok(json!({"choices":[{"message":{"role":"assistant","content":WORDS,"tool_calls":[]}}]}));
+            return Ok(
+                json!({"choices":[{"message":{"role":"assistant","content":WORDS,"tool_calls":[]}}]}),
+            );
         }
-        let (name, args) = self.calls.get(*n - 1).cloned()
+        let (name, args) = self
+            .calls
+            .get(*n - 1)
+            .cloned()
             .unwrap_or(("finish".into(), json!({"outcome":"done"})));
         on(Piece::Tool(&name));
-        Ok(json!({"choices":[{"message":{"role":"assistant","content":"","tool_calls":[
-            {"id":"a","type":"function","function":{"name":name,"arguments":args.to_string()}}]}}]}))
+        Ok(
+            json!({"choices":[{"message":{"role":"assistant","content":"","tool_calls":[
+            {"id":"a","type":"function","function":{"name":name,"arguments":args.to_string()}}]}}]}),
+        )
     }
 }
 
@@ -250,8 +322,14 @@ fn last(text: &str) -> Option<Last> {
     let app = Some(rest.to_owned());
     let act = match kind {
         "quit" => Act::Quit { app, force: false },
-        "vol" => Act::Level { of: Of::Pc, to: Level::By(10) },
-        "mute" => Act::Mute { of: Of::App(rest.into()), on: true },
+        "vol" => Act::Level {
+            of: Of::Pc,
+            to: Level::By(10),
+        },
+        "mute" => Act::Mute {
+            of: Of::App(rest.into()),
+            on: true,
+        },
         _ => Act::Open { app: rest.into() },
     };
     Some(Last::of(&act))
@@ -277,13 +355,27 @@ struct How {
     yes: bool,
 }
 
-fn run(engine: &mut Engine, apps: &Arc<Apps>, said: &str, want: &str, before: &str, how: &How) -> Got {
+fn run(
+    engine: &mut Engine,
+    apps: &Arc<Apps>,
+    said: &str,
+    want: &str,
+    before: &str,
+    how: &How,
+) -> Got {
     let wanted: Vec<&str> = want.split(" & ").collect();
     let calls: Vec<Call> = wanted.iter().flat_map(|w| good(w)).collect();
-    let to = ["Anna", "Ana", "mom", "Ben", "Sarah", "Tom", "Lisa"].iter()
-        .find(|n| said.contains(**n)).copied().unwrap_or("Anna");
+    let to = ["Anna", "Ana", "mom", "Ben", "Sarah", "Tom", "Lisa"]
+        .iter()
+        .find(|n| said.contains(**n))
+        .copied()
+        .unwrap_or("Anna");
     let control = want.split_once('/').map_or("Mute", |(_, c)| c).to_owned();
-    let model = Arc::new(Model { calls, next: Mutex::new(0), door: Mutex::new(None) });
+    let model = Arc::new(Model {
+        calls,
+        next: Mutex::new(0),
+        door: Mutex::new(None),
+    });
     let mut screen = ScreenContext::default();
     if how.screen {
         screen.state = ScreenContextState::Active;
@@ -312,7 +404,13 @@ fn run(engine: &mut Engine, apps: &Arc<Apps>, said: &str, want: &str, before: &s
     nothing.wav.clear();
     let mut got = Got::default();
     let began = Instant::now();
-    engine.submit_capture(nothing, Mode::Ask { web_search: false }, config, None, model.clone());
+    engine.submit_capture(
+        nothing,
+        Mode::Ask { web_search: false },
+        config,
+        None,
+        model.clone(),
+    );
     while began.elapsed() < Duration::from_secs(20) {
         for event in engine.drain() {
             match event {
@@ -378,7 +476,14 @@ fn same(apps: &Apps, want: &Act, got: &Act) -> bool {
     // What the table of settings knows as a page or a device goes there.
     if let Act::Setting { name, to } = got {
         let page = matches!(want, Act::Page { .. } | Act::Cannot { .. })
-            && matches!(name.as_str(), "windows_update" | "default_browser" | "uninstall_app" | "sign_in_options" | "wallpaper");
+            && matches!(
+                name.as_str(),
+                "windows_update"
+                    | "default_browser"
+                    | "uninstall_app"
+                    | "sign_in_options"
+                    | "wallpaper"
+            );
         let input = matches!(want, Act::Setting { name: n, to: t } if n.replace(' ', "_") == *name && t == to);
         if page || input {
             return true;
@@ -402,20 +507,35 @@ fn same(apps: &Apps, want: &Act, got: &Act) -> bool {
                     _ => false,
                 }
         }
-        (Act::Mute { of: Of::Microphone, on }, Act::Setting { name, to }) => {
-            name == "mic_mute" && (to == "on") == *on
-        }
+        (
+            Act::Mute {
+                of: Of::Microphone,
+                on,
+            },
+            Act::Setting { name, to },
+        ) => name == "mic_mute" && (to == "on") == *on,
         (Act::Media { player: a, key: x }, Act::Media { player: b, key: y }) => {
             x == y && same_app(apps, a.as_deref(), b.as_deref())
         }
-        (Act::Music { player: a, then: x, .. }, Act::Music { player: b, then: y, .. }) => {
+        (
+            Act::Music {
+                player: a, then: x, ..
+            },
+            Act::Music {
+                player: b, then: y, ..
+            },
+        ) => {
             std::mem::discriminant(x) == std::mem::discriminant(y)
                 && same_app(apps, a.as_deref(), b.as_deref())
         }
         (Act::Setting { name: a, to: x }, Act::Setting { name: b, to: y }) => {
             match (tune::resolve(a, x), tune::resolve(b, y)) {
-                (Some(a), Some(b)) => a.setting.id == b.setting.id
-                    && (a.want == b.want || format!("{:?}", a.want).contains("By(") && format!("{:?}", b.want).contains("By(")),
+                (Some(a), Some(b)) => {
+                    a.setting.id == b.setting.id
+                        && (a.want == b.want
+                            || format!("{:?}", a.want).contains("By(")
+                                && format!("{:?}", b.want).contains("By("))
+                }
                 _ => a == b && x == y,
             }
         }
@@ -426,17 +546,21 @@ fn same(apps: &Apps, want: &Act, got: &Act) -> bool {
 fn wanted(want: &str, said: &str) -> Vec<Act> {
     want.split(" & ")
         .flat_map(good)
-        .filter_map(|(name, args)| match tools::read(&name, &args.to_string(), said) {
-            Ok(tools::Wish::Act(a) | tools::Wish::Work(a, _)) => Some(a),
-            Ok(_) => None,
-            Err(e) => panic!("{said}: {name} {args}: {e}"),
-        })
+        .filter_map(
+            |(name, args)| match tools::read(&name, &args.to_string(), said) {
+                Ok(tools::Wish::Act(a) | tools::Wish::Work(a, _)) => Some(a),
+                Ok(_) => None,
+                Err(e) => panic!("{said}: {name} {args}: {e}"),
+            },
+        )
         .collect()
 }
 /// Whether this changes something.
 fn changes(act: &Act) -> bool {
-    !matches!(act, Act::Media { key: Key::Now, .. } | Act::Look { .. } | Act::Cannot { .. })
-        && !matches!(act, Act::Setting { to, .. } if to == "?")
+    !matches!(
+        act,
+        Act::Media { key: Key::Now, .. } | Act::Look { .. } | Act::Cannot { .. }
+    ) && !matches!(act, Act::Setting { to, .. } if to == "?")
 }
 
 fn verdict(apps: &Apps, want: &str, said: &str, got: &Got) -> &'static str {
@@ -448,7 +572,9 @@ fn verdict(apps: &Apps, want: &str, said: &str, got: &Got) -> &'static str {
                 [Act::Sable { .. }] => want == "sable",
                 [Act::Photos { .. }] => want == "photos",
                 [Act::Songs { .. }] => want == "songs",
-                [Act::Media { key: Key::Seek(_), .. }] => want == "media seek",
+                [Act::Media {
+                    key: Key::Seek(_), ..
+                }] => want == "media seek",
                 _ => false,
             };
             return if right { "at-once" } else { "OTHER-ACT" };
@@ -471,8 +597,8 @@ fn verdict(apps: &Apps, want: &str, said: &str, got: &Got) -> &'static str {
         _ => {}
     }
     let wants = wanted(want, said);
-    let right = wants.len() == got.acts.len()
-        && wants.iter().zip(&got.acts).all(|(w, g)| same(apps, w, g));
+    let right =
+        wants.len() == got.acts.len() && wants.iter().zip(&got.acts).all(|(w, g)| same(apps, w, g));
     match (right, got.known) {
         (true, true) => "at-once",
         (true, _) if got.asked.is_empty() => "by-model",
@@ -499,13 +625,23 @@ fn measure(name: &str, after: bool, screen: bool) -> Counts {
     let mut lang = "";
     let mut all = vec![];
     for (list, text) in LISTS {
-        for line in text.lines().filter(|l| !l.is_empty() && !l.starts_with("//")) {
+        for line in text
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with("//"))
+        {
             if let Some(l) = line.strip_prefix("# ") {
                 lang = l;
                 continue;
             }
             let f: Vec<&str> = line.split('|').collect();
-            all.push((list, lang, f[0], f[1], f[2], f.get(3).copied().unwrap_or("")))
+            all.push((
+                list,
+                lang,
+                f[0],
+                f[1],
+                f[2],
+                f.get(3).copied().unwrap_or(""),
+            ))
         }
     }
     let lanes = 4;
@@ -516,7 +652,11 @@ fn measure(name: &str, after: bool, screen: bool) -> Counts {
         let mut rows = vec![];
         for (at, one) in all.iter().enumerate().skip(n).step_by(lanes) {
             let &(list, lang, group, said, want, before) = one;
-            let how = How { after, screen, yes: true };
+            let how = How {
+                after,
+                screen,
+                yes: true,
+            };
             let got = run(&mut engine, &apps, said, want, before, &how);
             let v = verdict(&apps, want, said, &got);
             let row = format!(
@@ -582,8 +722,16 @@ fn a_name_in_another_script_is_the_app() {
         ("закрой хром", ["Chrome", "хром"], "Google Chrome"),
         ("디스코드 열어줘", ["Discord", "디스코드"], "Discord"),
         ("스포티파이 열어줘", ["Spotify", "스포티파이"], "Spotify"),
-        ("ディスコードを開いて", ["Discord", "ディスコード"], "Discord"),
-        ("スポティファイを開いて", ["Spotify", "スポティファイ"], "Spotify"),
+        (
+            "ディスコードを開いて",
+            ["Discord", "ディスコード"],
+            "Discord",
+        ),
+        (
+            "スポティファイを開いて",
+            ["Spotify", "スポティファイ"],
+            "Spotify",
+        ),
         ("zamknij chroma", ["Chrome", "Chrome"], "Google Chrome"),
         ("wyłącz spotifaja", ["Spotify", "Spotify"], "Spotify"),
         ("افتح ديسكورد", ["Discord", "ديسكورد"], "Discord"),
@@ -607,7 +755,10 @@ fn speed() {
     for n in 0..230 {
         all.push(Application {
             id: format!("exe:tool{n}.exe"),
-            name: format!("Some {} Tool {n}", ["Photo", "Sound", "Disk", "Game", "Mail"][n % 5]),
+            name: format!(
+                "Some {} Tool {n}",
+                ["Photo", "Sound", "Disk", "Game", "Mail"][n % 5]
+            ),
             executable: format!(r"c:\apps\tool{n}\tool{n}.exe"),
             source: "Start Menu",
             ..Default::default()
@@ -632,13 +783,22 @@ fn speed() {
             ("close steam and turn on dark mode", "nothing"),
             ("open slack, turn spotify down and lock my pc", "nothing"),
             // These are picked by the model, which takes no time here.
-            ("chrome is way too loud turn it down", "vol Google Chrome -10"),
+            (
+                "chrome is way too loud turn it down",
+                "vol Google Chrome -10",
+            ),
             ("schalte den dunklen modus ein", "set dark_mode dark"),
             ("把Discord静音", "mute Discord on"),
         ] {
-            let how = How { after: false, screen: false, yes: true };
+            let how = How {
+                after: false,
+                screen: false,
+                yes: true,
+            };
             let got = run(&mut engine, &apps, said, want, "", &how);
-            us.entry(said).or_default().push(got.took.as_secs_f64() * 1e6)
+            us.entry(said)
+                .or_default()
+                .push(got.took.as_secs_f64() * 1e6)
         }
     }
     for (what, mut times) in us {

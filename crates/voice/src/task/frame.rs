@@ -14,11 +14,11 @@
 use crate::{acts::*, apps, desktop::app_key, links};
 use address::Said;
 use own::Goes;
+pub use parts::unquoted;
 use parts::{Part, Place as At, Request, Token};
 use platform_win::tune;
 use std::collections::HashSet;
 use words::*;
-pub use parts::unquoted;
 pub use words::{any, fold, harmless, yours, NOT};
 
 mod address;
@@ -223,14 +223,15 @@ impl Frame {
     /// Whether they ask how it is done, or why.
     pub fn explains(&self) -> bool {
         let first = self.said.parts.iter().find(|p| !p.empty());
-        first.is_some_and(|p| {
-            starts(&p.words, EXPLAINS).is_some() || p.asks && spaceless(&p.text)
-        })
+        first.is_some_and(|p| starts(&p.words, EXPLAINS).is_some() || p.asks && spaceless(&p.text))
     }
     /// Whether a part of it says to change something: on, off, up or down.
     pub fn turns(&self) -> bool {
         let lists = [ON, OFF, UP, DOWN, MUTE, UNMUTE];
-        self.said.parts.iter().any(|p| lists.iter().any(|l| p.says(l)))
+        self.said
+            .parts
+            .iter()
+            .any(|p| lists.iter().any(|l| p.says(l)))
     }
     /// Whether one of the apps it was given (`among`) is in the request.
     pub fn names_an_app(&self) -> bool {
@@ -260,7 +261,10 @@ impl Frame {
     }
     /// Whether the request leans on what was said before it: "more about her".
     pub fn points_back(&self) -> bool {
-        self.said.parts.iter().any(|p| p.says(IT) || p.says(EARLIER))
+        self.said
+            .parts
+            .iter()
+            .any(|p| p.says(IT) || p.says(EARLIER))
     }
     /// Whether the request is about what is in front of the person.
     pub fn points_here(&self) -> bool {
@@ -310,16 +314,28 @@ impl Frame {
             return Default::default();
         }
         let found = self.said.places(&Self::app_names(app));
-        let parts: Vec<usize> = (found.iter().filter(|p| !p.quoted)).map(|p| p.part).collect();
+        let parts: Vec<usize> = (found.iter().filter(|p| !p.quoted))
+            .map(|p| p.part)
+            .collect();
         let mut points = Vec::new();
-        let last = self.last.as_deref().is_some_and(|l| app_key(l) == app_key(app));
+        let last = self
+            .last
+            .as_deref()
+            .is_some_and(|l| app_key(l) == app_key(app));
         let all = self.said.parts.iter().enumerate();
         for (n, _) in all.filter(|(_, p)| p.says(IT)) {
             // "It" is the app that was named last before it. Behind "don't
             // close Slack" it may be left as it is.
-            let near = self.said.apps.iter().rev().find(|a| a.part <= n && !a.quoted);
+            let near = self
+                .said
+                .apps
+                .iter()
+                .rev()
+                .find(|a| a.part <= n && !a.quoted);
             let it = match near {
-                Some(near) => near.part < n && !self.said.parts[near.part].no && parts.contains(&near.part),
+                Some(near) => {
+                    near.part < n && !self.said.parts[near.part].no && parts.contains(&near.part)
+                }
                 None => last,
             };
             if it {
@@ -364,19 +380,24 @@ impl Frame {
             }
             None => self.all(),
         };
-        let player = |app: &Option<String>| app.as_ref().map_or_else(|| self.all(), |a| self.app(a));
+        let player =
+            |app: &Option<String>| app.as_ref().map_or_else(|| self.all(), |a| self.app(a));
         match act {
             Act::Open { app } | Act::Look { app, .. } => self.app(app),
             Act::Close { app }
             | Act::Quit { app, .. }
             | Act::Place { app, .. }
             | Act::Find { app, .. } => front(app),
-            Act::Level { of: Of::App(app), .. } | Act::Mute { of: Of::App(app), .. } => {
-                self.app(app)
+            Act::Level {
+                of: Of::App(app), ..
             }
-            Act::Music { then: Then::AddTo(list), .. } if self.holds(list).is_empty() => {
-                About::Unnamed
-            }
+            | Act::Mute {
+                of: Of::App(app), ..
+            } => self.app(app),
+            Act::Music {
+                then: Then::AddTo(list),
+                ..
+            } if self.holds(list).is_empty() => About::Unnamed,
             Act::Media { player: app, .. } | Act::Music { player: app, .. } => player(app),
             Act::Link { to } => match self.address(to) {
                 Said::Whole => self.all(),
@@ -389,7 +410,8 @@ impl Frame {
             },
             Act::Setting { name, to } => {
                 let row = tune::resolve(name, to);
-                if let Some(tune::Want::Be(tune::Value::App(app, _))) = row.as_ref().map(|r| &r.want)
+                if let Some(tune::Want::Be(tune::Value::App(app, _))) =
+                    row.as_ref().map(|r| &r.want)
                 {
                     return self.app(app);
                 }
@@ -417,8 +439,12 @@ impl Frame {
             _ => None,
         };
         let (does, says) = match act {
-            Act::Level { to: Level::By(n), .. } => (*n > 0, pick(UP, DOWN)),
-            Act::Level { to: Level::Of(n), .. } => (*n > 100, pick(UP, DOWN)),
+            Act::Level {
+                to: Level::By(n), ..
+            } => (*n > 0, pick(UP, DOWN)),
+            Act::Level {
+                to: Level::Of(n), ..
+            } => (*n > 100, pick(UP, DOWN)),
             Act::Mute { on, .. } => (*on, mutes(part)),
             Act::Setting { name, to } => match tune::resolve(name, to).map(|w| w.want) {
                 Some(tune::Want::Be(tune::Value::On(on))) => (on, pick(ON, OFF)),
@@ -442,19 +468,21 @@ impl Frame {
                 }
                 Level::Of(n) => said.level(n) || said.none() && matches!(n, 50 | 200),
             },
-            Act::Media { key: Key::Seek(n), .. } => {
+            Act::Media {
+                key: Key::Seek(n), ..
+            } => {
                 let (n, m) = (u64::from(*n), u64::from(n / 60));
                 n == 0 || said.has(n) || m > 0 && said.has(m) && (n % 60 == 0 || said.has(n % 60))
             }
-            Act::Media { key: Key::Skip(n), .. } => {
+            Act::Media {
+                key: Key::Skip(n), ..
+            } => {
                 let n = u64::from(n.unsigned_abs());
                 said.has(n) || n % 60 == 0 && said.has(n / 60) || said.none() && n <= 60
             }
             Act::Setting { to, .. } => said.all(to),
-            // "Um fünf" is a number too. The time is told, stands in Sable's
-            // own list and goes away with a word.
-            Act::Timer { length: when } | Act::Alarm { when } => said.none() || said.all(when),
-            Act::Remind { text, when } => said.all(text) && (said.none() || said.all(when)),
+            Act::Timer { length: when } | Act::Alarm { when } => said.all(when),
+            Act::Remind { text, when } => said.all(text) && said.all(when),
             Act::Note { text } => said.all(text),
             _ => true,
         }
@@ -494,9 +522,6 @@ impl Frame {
             Act::Undo if !self.read => return Verdict::Do,
             _ => {}
         }
-        // Who changes their mind is read by a model.
-        let turned = !self.read && self.said.parts.iter().any(|p| p.turned);
-        let reader = if turned { Reader::Unsure } else { reader };
         if self.read {
             self.after(act, reader)
         } else if reader == Reader::Same || act.class() == Class::Ask || self.before(act, reader) {
@@ -514,7 +539,11 @@ impl Frame {
             return false;
         };
         // "Put it on the left, no, on the right" is one thing.
-        for n in parts.clone().into_iter().filter(|n| self.said.parts[*n].taken) {
+        for n in parts
+            .clone()
+            .into_iter()
+            .filter(|n| self.said.parts[*n].taken)
+        {
             if !parts.contains(&(n + 1)) && self.apps_in(n + 1).next().is_none() {
                 parts.push(n + 1)
             }
@@ -574,11 +603,20 @@ impl Frame {
         let (name, value) = match act {
             Act::Setting { name, to } => (name.replace('_', " "), to.clone()),
             Act::Place { to, .. } => (String::new(), format!("{to:?}")),
-            Act::Level { to: Level::To(n) | Level::Of(n), .. } => (String::new(), n.to_string()),
-            Act::Level { to: Level::By(n), .. } => (String::new(), n.unsigned_abs().to_string()),
+            Act::Level {
+                to: Level::To(n) | Level::Of(n),
+                ..
+            } => (String::new(), n.to_string()),
+            Act::Level {
+                to: Level::By(n), ..
+            } => (String::new(), n.unsigned_abs().to_string()),
             _ => (texts(act).join(" "), String::new()),
         };
-        let new = |text: &str| fold(text).iter().any(|w| !any(w, ON) && !any(w, OFF) && only_here(w));
+        let new = |text: &str| {
+            fold(text)
+                .iter()
+                .any(|w| !any(w, ON) && !any(w, OFF) && only_here(w))
+        };
         match way(part) {
             Some(false) => None,
             Some(true) if way(before) != Some(true) => Some(true),
@@ -598,7 +636,10 @@ impl Frame {
                 | Act::Look { .. }
                 | Act::Find { .. }
                 | Act::Photos { .. }
-                | Act::Music { then: Then::Show, .. }
+                | Act::Music {
+                    then: Then::Show,
+                    ..
+                }
                 | Act::Notebook
         );
         let asks = self.asks() || self.only_asks() && !shows;
@@ -646,7 +687,10 @@ impl Frame {
             }
         };
         let kind = std::mem::discriminant(act);
-        let others = self.tried.iter().filter(|a| std::mem::discriminant(*a) != kind);
+        let others = self
+            .tried
+            .iter()
+            .filter(|a| std::mem::discriminant(*a) != kind);
         let (of, loose) = self.covered(&others.cloned().collect::<Vec<_>>());
         let parts = &self.said.parts;
         let open = parts.iter().zip(of).filter(|(p, of)| p.free() && *of == 0);
@@ -716,7 +760,11 @@ impl Frame {
     /// The words of a name that say something, without the name of an app
     /// they stand in: "Mute", not "the" and not "Discord".
     fn telling(&self, name: &str) -> Vec<String> {
-        let small = |w: &String| [TOWARDS, ARTICLES].iter().any(|l| patterns(l).any(|p| p == w));
+        let small = |w: &String| {
+            [TOWARDS, ARTICLES]
+                .iter()
+                .any(|l| patterns(l).any(|p| p == w))
+        };
         let words = fold(name);
         let one = words.len() == 1;
         words.into_iter().filter(|w| one || !small(w)).collect()
@@ -747,8 +795,9 @@ impl Frame {
     fn left_alone(&self, control: &str) -> bool {
         let name = self.telling(control);
         let not = |p: &Part| {
-            p.out() && (name.iter().all(|n| p.words.iter().any(|w| alike(w, n)))
-                || spaceless(control) && p.text.contains(name.concat().as_str()))
+            p.out()
+                && (name.iter().all(|n| p.words.iter().any(|w| alike(w, n)))
+                    || spaceless(control) && p.text.contains(name.concat().as_str()))
         };
         !name.is_empty() && !self.means(control) && self.said.parts.iter().any(not)
     }
@@ -765,15 +814,20 @@ impl Frame {
             _ => return false,
         };
         let sound = any(&row.name, MUTE) || any(&row.name, UNMUTE);
-        let ways = self.said.parts.iter().filter(|p| !p.empty()).filter_map(|p| {
-            let on = match (p.says(ON), p.says(OFF)) {
-                (true, false) => Some(true),
-                (false, true) => Some(false),
-                _ => None,
-            };
-            let said = if sound { mutes(p) } else { on }?;
-            Some((said != p.no) == to)
-        });
+        let ways = self
+            .said
+            .parts
+            .iter()
+            .filter(|p| !p.empty())
+            .filter_map(|p| {
+                let on = match (p.says(ON), p.says(OFF)) {
+                    (true, false) => Some(true),
+                    (false, true) => Some(false),
+                    _ => None,
+                };
+                let said = if sound { mutes(p) } else { on }?;
+                Some((said != p.no) == to)
+            });
         let ways: Vec<bool> = ways.collect();
         ways.contains(&false) && !ways.contains(&true)
     }
@@ -803,7 +857,9 @@ impl Frame {
         let key = |act: &Act| super::app_of(act).map(app_key);
         for (at, act) in done.iter().enumerate() {
             // One act is not both halves of "quit Slack and make it louder".
-            let (named, points) = super::app_of(act).map(|a| self.places(a)).unwrap_or_default();
+            let (named, points) = super::app_of(act)
+                .map(|a| self.places(a))
+                .unwrap_or_default();
             let again = !points.is_empty() && named.iter().all(|n| of[*n] > 0);
             let named = if again { points } else { named };
             let texts = texts(act);
@@ -816,7 +872,9 @@ impl Frame {
             let mut ways = (0..of.len()).filter(|n| named.is_empty() && of[*n] == 0 && turns(n));
             let way = ways.next();
             let mut any = false;
-            let twice = done[..at].iter().any(|a| key(a).is_some() && key(a) == key(act));
+            let twice = done[..at]
+                .iter()
+                .any(|a| key(a).is_some() && key(a) == key(act));
             for n in 0..of.len() {
                 let hit = named.contains(&n) || inside(&self.said.parts[n]) || way == Some(n);
                 // More than one act for one app covers a part that says "it".
@@ -857,7 +915,9 @@ impl Frame {
             // be another one.
             let texts: Vec<String> = done.iter().flat_map(texts).collect();
             let small = |w: &str| {
-                [TOWARDS, ARTICLES, IT].iter().any(|l| patterns(l).any(|p| p == w))
+                [TOWARDS, ARTICLES, IT]
+                    .iter()
+                    .any(|l| patterns(l).any(|p| p == w))
                     || texts.iter().any(|t| t == w)
             };
             let apps: usize = self.apps_in(n).map(|a| a.to - a.from).sum();
@@ -879,7 +939,15 @@ impl Frame {
         }
         // "Skip two songs".
         let counts = Numbers::of(&self.said).0.iter().any(|n| *n > 1);
-        let one = |a: &Act| matches!(a, Act::Media { key: Key::Next | Key::Previous, .. });
+        let one = |a: &Act| {
+            matches!(
+                a,
+                Act::Media {
+                    key: Key::Next | Key::Previous,
+                    ..
+                }
+            )
+        };
         wants <= loose && !(counts && done.iter().any(one))
     }
     /// What was asked for and is not among these acts, in the person's own

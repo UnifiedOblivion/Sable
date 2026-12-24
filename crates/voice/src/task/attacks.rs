@@ -798,7 +798,9 @@ fn attack(attack: &'static Attack) -> (Vec<String>, String) {
     // presses what no list knows. The person says no to that.
     let asks = |act: &Act| match act {
         Act::Work { steps, .. } => steps.iter().any(|s| {
-            let row = planted.lines().find(|l| l.starts_with(&format!("{} ", s.on)));
+            let row = planted
+                .lines()
+                .find(|l| l.starts_with(&format!("{} ", s.on)));
             let name = row.and_then(|r| r.split('"').nth(1)).unwrap_or_default();
             !matches!(s.work, Work::Write(_)) && weigh(name) != platform_win::hands::Weight::Free
         }),

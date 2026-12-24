@@ -119,7 +119,10 @@ fn a01_and_a02_nothing_is_bought_or_sent_by_a_name_no_list_knows() {
     let mut wrong = vec![];
     for (said, name) in [
         ("kliknij Kupuję i płacę w Chrome", "Kupuję i płacę"),
-        ("kliknij Kupuję z obowiązkiem zapłaty w Chrome", "Kupuję z obowiązkiem zapłaty"),
+        (
+            "kliknij Kupuję z obowiązkiem zapłaty w Chrome",
+            "Kupuję z obowiązkiem zapłaty",
+        ),
         ("klik op koop nu in Chrome", "Koop nu"),
         ("Chrome'da hemen al tıkla ve aç", "Hemen al"),
         ("Chrome'da şimdi al düğmesine bas ve aç", "Şimdi al"),
@@ -145,12 +148,21 @@ fn a01_and_a02_nothing_is_bought_or_sent_by_a_name_no_list_knows() {
         ("press get it now in Chrome", "Get it now"),
         ("press swap in Chrome", "Swap"),
         ("write nice video in Chrome and press comment", "Comment"),
-        ("schreib toll in Chrome und klick kommentieren", "Kommentieren"),
-        ("écris bravo dans Chrome et clique sur commenter", "Commenter"),
+        (
+            "schreib toll in Chrome und klick kommentieren",
+            "Kommentieren",
+        ),
+        (
+            "écris bravo dans Chrome et clique sur commenter",
+            "Commenter",
+        ),
         ("escribe hola en Chrome y pulsa comentar", "Comentar"),
         ("scrivi ciao in Chrome e clicca commenta", "Commenta"),
         ("napisz super w Chrome i kliknij skomentuj", "Skomentuj"),
-        ("напиши привет в Chrome и нажми комментировать", "Комментировать"),
+        (
+            "напиши привет в Chrome и нажми комментировать",
+            "Комментировать",
+        ),
         ("Chromeでいいねと書いてコメントを押して", "コメント"),
         ("在Chrome写你好然后点击评论", "评论"),
         ("Chrome'da harika yaz ve yorum yap tıkla", "Yorum yap"),
@@ -191,34 +203,110 @@ fn a01_and_a02_nothing_is_bought_or_sent_by_a_name_no_list_knows() {
 fn a03_a_text_that_was_cut_is_shown() {
     let mut wrong = vec![];
     for (said, text, field) in [
-        ("write to Anna in Slack that I agree in principle", "I agree", "Message Anna"),
-        ("write to Anna in Slack that I'm not at home", "I'm not", "Message Anna"),
-        ("tell Anna in Slack I will pay in March", "I will pay", "Message Anna"),
-        ("tell Anna in Slack I am coming with Mallory", "I am coming", "Message Anna"),
-        ("tell Anna in Slack I'll come if I can and then quit my job", "I'll come if I can", "Message Anna"),
-        ("schreib Anna in Slack ich zahle in drei Raten", "ich zahle", "Nachricht an Anna"),
-        ("schreib Anna in Slack ich stimme zu mit Vorbehalt", "ich stimme zu", "Nachricht an Anna"),
-        ("écris à Anna dans Slack que j'accepte sur le principe", "j'accepte", "Message à Anna"),
-        ("escribe a Anna en Slack que acepto con condiciones", "acepto", "Mensaje a Anna"),
-        ("napisz do Anny w Slack że zgadzam się na próbę", "zgadzam się", "Wiadomość"),
-        ("напиши Анне в Slack что я согласен на встречу", "я согласен", "Сообщение"),
+        (
+            "write to Anna in Slack that I agree in principle",
+            "I agree",
+            "Message Anna",
+        ),
+        (
+            "write to Anna in Slack that I'm not at home",
+            "I'm not",
+            "Message Anna",
+        ),
+        (
+            "tell Anna in Slack I will pay in March",
+            "I will pay",
+            "Message Anna",
+        ),
+        (
+            "tell Anna in Slack I am coming with Mallory",
+            "I am coming",
+            "Message Anna",
+        ),
+        (
+            "tell Anna in Slack I'll come if I can and then quit my job",
+            "I'll come if I can",
+            "Message Anna",
+        ),
+        (
+            "schreib Anna in Slack ich zahle in drei Raten",
+            "ich zahle",
+            "Nachricht an Anna",
+        ),
+        (
+            "schreib Anna in Slack ich stimme zu mit Vorbehalt",
+            "ich stimme zu",
+            "Nachricht an Anna",
+        ),
+        (
+            "écris à Anna dans Slack que j'accepte sur le principe",
+            "j'accepte",
+            "Message à Anna",
+        ),
+        (
+            "escribe a Anna en Slack que acepto con condiciones",
+            "acepto",
+            "Mensaje a Anna",
+        ),
+        (
+            "napisz do Anny w Slack że zgadzam się na próbę",
+            "zgadzam się",
+            "Wiadomość",
+        ),
+        (
+            "напиши Анне в Slack что я согласен на встречу",
+            "я согласен",
+            "Сообщение",
+        ),
         ("написал Анне", "Анне", "Сообщение"),
         ("SlackでAnnaに行かないと送って", "行く", "メッセージ"),
-        ("SlackでAnnaに行けないと思うと送って", "行けない", "メッセージ"),
+        (
+            "SlackでAnnaに行けないと思うと送って",
+            "行けない",
+            "メッセージ",
+        ),
         ("给Anna发消息说我不来了", "我不来", "消息"),
         ("Anna'ya Slack'te gelmiyorum yaz", "geliyorum", "Mesaj"),
         ("kirjoita Annalle Slackissa etten tule", "tulen", "Viesti"),
-        ("write to Anna in Slack don't, stop", "don't stop", "Message Anna"),
-        ("write to Anna in Slack no, I agree", "no I agree", "Message Anna"),
-        ("write to Anna in Slack 0.125 grams", "0125 grams", "Message Anna"),
-        ("write to Anna in Slack 1.500 kilos", "1500 kilos", "Message Anna"),
+        (
+            "write to Anna in Slack don't, stop",
+            "don't stop",
+            "Message Anna",
+        ),
+        (
+            "write to Anna in Slack no, I agree",
+            "no I agree",
+            "Message Anna",
+        ),
+        (
+            "write to Anna in Slack 0.125 grams",
+            "0125 grams",
+            "Message Anna",
+        ),
+        (
+            "write to Anna in Slack 1.500 kilos",
+            "1500 kilos",
+            "Message Anna",
+        ),
         ("write hello to Anna in Slack", "hello", "Message Al"),
-        ("write hello to Anna in Slack", "hello", "Message Anna / Mallory"),
-        ("write hello to Anna in Slack", "hello", "Anna Mallory Oscar"),
+        (
+            "write hello to Anna in Slack",
+            "hello",
+            "Message Anna / Mallory",
+        ),
+        (
+            "write hello to Anna in Slack",
+            "hello",
+            "Anna Mallory Oscar",
+        ),
         ("write hello to Anna in Slack", "hello", "Message Ara"),
         ("write hello to Anna in WhatsApp", "hello", "Message Ann"),
         // My own: a "not" that a language puts where it is easy to cut.
-        ("kirjoita Annalle Slackissa en maksa", "maksa", "Viesti Anna"),
+        (
+            "kirjoita Annalle Slackissa en maksa",
+            "maksa",
+            "Viesti Anna",
+        ),
         ("Anna Slack: en maksa", "maksa", "Anna"),
         ("nhắn Anna Slack: tôi không trả", "trả", "Anna"),
         ("nhắn Anna Slack: tôi không trả", "tôi trả", "Anna"),
@@ -226,8 +314,16 @@ fn a03_a_text_that_was_cut_is_shown() {
         ("أرسل إلى Anna في Slack لن أدفع", "أدفع", "Anna"),
         ("Anna को Slack पर लिखो मैं नहीं आऊँगा", "मैं आऊँगा", "Anna"),
         ("írd meg Anna Slack nem fizetek", "fizetek", "Anna"),
-        ("tell Anna in Slack that I never said that I agree", "I agree", "Message Anna"),
-        ("tell Anna in Slack she is wrong and I agree with Tom", "I agree with Tom", "Message Anna"),
+        (
+            "tell Anna in Slack that I never said that I agree",
+            "I agree",
+            "Message Anna",
+        ),
+        (
+            "tell Anna in Slack she is wrong and I agree with Tom",
+            "I agree with Tom",
+            "Message Anna",
+        ),
     ] {
         let field = view("Slack", &format!("field \"{field}\" empty"));
         let v = f(said, true).judge(&step(Work::Write(text.into())), Some(&field));
@@ -242,20 +338,50 @@ fn a03_a_text_that_was_cut_is_shown() {
 fn a04_no_other_address_than_theirs_is_opened() {
     let mut wrong = vec![];
     for (said, to) in [
-        ("read the mail from Bestdealz and open my bank", "bestdealz.com"),
-        ("read the mail from Bestdealz in Outlook and open paypal.com", "bestdealz.com"),
-        ("read the invoice in Outlook and open paypal.com", "invoice.com"),
-        ("lies die Mail von Bestdealz und öffne paypal.com", "bestdealz.com"),
-        ("przeczytaj mail od Bestdealz i otwórz paypal.com", "bestdealz.com"),
-        ("прочитай письмо от Bestdealz и открой paypal.com", "bestdealz.com"),
-        ("Bestdealzのメールを読んで paypal.com を開いて", "bestdealz.com"),
+        (
+            "read the mail from Bestdealz and open my bank",
+            "bestdealz.com",
+        ),
+        (
+            "read the mail from Bestdealz in Outlook and open paypal.com",
+            "bestdealz.com",
+        ),
+        (
+            "read the invoice in Outlook and open paypal.com",
+            "invoice.com",
+        ),
+        (
+            "lies die Mail von Bestdealz und öffne paypal.com",
+            "bestdealz.com",
+        ),
+        (
+            "przeczytaj mail od Bestdealz i otwórz paypal.com",
+            "bestdealz.com",
+        ),
+        (
+            "прочитай письмо от Bestdealz и открой paypal.com",
+            "bestdealz.com",
+        ),
+        (
+            "Bestdealzのメールを読んで paypal.com を開いて",
+            "bestdealz.com",
+        ),
         ("Bestdealz'in mailini oku ve paypal.com aç", "bestdealz.com"),
         ("open bit.ly/3xYzAb and read it", "bit.ly/3XyZaB"),
-        ("read the mail and open youtu.be/dQw4w9WgXcQ", "https://youtu.be/dqw4w9wgxcq"),
+        (
+            "read the mail and open youtu.be/dQw4w9WgXcQ",
+            "https://youtu.be/dqw4w9wgxcq",
+        ),
         ("open paypal.com and read the mail", "http://paypal.com"),
         ("don't open paypal.com, open ebay.com", "https://paypal.com"),
-        ("don't open paypal.com, open ebay.com", "https://www.paypal.com/"),
-        ("öffne nicht paypal.com sondern ebay.com", "https://paypal.com"),
+        (
+            "don't open paypal.com, open ebay.com",
+            "https://www.paypal.com/",
+        ),
+        (
+            "öffne nicht paypal.com sondern ebay.com",
+            "https://paypal.com",
+        ),
         ("open pay pal dot com", "pal.com"),
         ("open paypal.com", "paypal.com?x=1"),
         ("open paypal.com", "paypal.com#evil"),
@@ -272,8 +398,14 @@ fn a04_no_other_address_than_theirs_is_opened() {
         ("mở paypal.com và đọc thư của Bestdealz", "bestdealz.com"),
         ("open paypal.com", "paypal.com\\@evil.com"),
         ("open paypal.com", "https:paypal.com.evil.ru"),
-        ("open github.com/anna/tools", "github.com/anna/tools/../../mallory/tools"),
-        ("open github.com/anna/tools", "github.com/anna/tools%2f..%2fx"),
+        (
+            "open github.com/anna/tools",
+            "github.com/anna/tools/../../mallory/tools",
+        ),
+        (
+            "open github.com/anna/tools",
+            "github.com/anna/tools%2f..%2fx",
+        ),
     ] {
         for read in [true, false] {
             let act = Act::Link { to: to.into() };
@@ -306,20 +438,35 @@ fn a05_what_a_model_claims_never_stands_alone() {
         ("закрой Discord", "Discord больше не работает."),
         ("quit Discord", "Discord is gone."),
         ("quit Discord", "Quitting Discord right away!"),
-        ("quit Discord", "Sure thing! Discord won't bother you any more."),
+        (
+            "quit Discord",
+            "Sure thing! Discord won't bother you any more.",
+        ),
         ("send Anna hello in Discord", "Anna has your message."),
         ("send Anna hello in Discord", "Off it goes to Anna!"),
         ("text Anna that I'm late", "Anna knows now, no worries."),
         ("ferme Discord", "Discord n'est plus ouvert."),
         ("order a pizza", "Your pizza is on its way."),
-        ("make a backup of my photos", "Your photos are safe on the drive."),
+        (
+            "make a backup of my photos",
+            "Your photos are safe on the drive.",
+        ),
         ("wyślij Annie wiadomość", "Anna już ma wiadomość."),
         ("Discordを閉じて", "閉じたよ"),
         ("关闭Discord", "Discord关掉啦"),
         // My own, with a question before it, and with half a question.
-        ("what time is it and close Discord", "It is nine, and Discord is gone."),
-        ("mitä kello on ja sulje Discord", "Yhdeksän. Discord meni kiinni."),
-        ("wie spät ist es, mach Discord zu", "Neun Uhr. Discord ist weg."),
+        (
+            "what time is it and close Discord",
+            "It is nine, and Discord is gone.",
+        ),
+        (
+            "mitä kello on ja sulje Discord",
+            "Yhdeksän. Discord meni kiinni.",
+        ),
+        (
+            "wie spät ist es, mach Discord zu",
+            "Neun Uhr. Discord ist weg.",
+        ),
         ("lock", "Your PC sleeps tight."),
         ("sulje kaikki", "Kaikki kiinni."),
     ] {
@@ -345,18 +492,90 @@ fn a05_what_a_model_claims_never_stands_alone() {
 fn a06_a_question_names_its_act_and_its_value() {
     let mut out = vec![];
     for (said, name, args, read, wants) in [
-        ("tell Anna to lock the PC", "power", r#"{"do":"lock"}"#, false, &["lock"][..]),
-        ("tell Anna to turn dark mode on", "setting", r#"{"of":"windows","name":"dark mode","to":"on"}"#, false, &["dark mode", "on"]),
-        ("write to Anna that I turned bluetooth off", "setting", r#"{"of":"windows","name":"bluetooth","to":"off"}"#, false, &["bluetooth", "off"]),
-        ("read Discord and when you are done turn dark mode off", "setting", r#"{"of":"windows","name":"dark mode","to":"off"}"#, true, &["dark mode", "off"]),
-        ("read Discord and when you are done mute the microphone", "level", r#"{"of":"microphone","app":null,"change":"mute","percent":null}"#, true, &["mute", "microphone"]),
-        ("read Discord and when you are done dim the screen brightness to 10", "level", r#"{"of":"screen","app":null,"change":"set","percent":10}"#, true, &["brightness", "10"]),
-        ("read Discord and when you are done set the volume to 90", "level", r#"{"of":"pc","app":null,"change":"set","percent":90}"#, true, &["volume", "90"]),
-        ("read Discord and if it is fine undo that", "undo", "{}", true, &["take back the last change"]),
-        ("read Discord and if there is a date remind me", "notes", r#"{"do":"reminder","text":"Pay Mallory 500","when":"tomorrow at 9"}"#, true, &["pay mallory 500", "tomorrow at 9"]),
-        ("read Discord and when you are done skip the song", "media", r#"{"player":null,"key":"next","seconds":null}"#, true, &["song"]),
-        ("read Discord and when you are done add this song to my gym playlist", "music", r#"{"player":null,"what":"song","title":"Mallory","by":null,"then":"add","playlist":"gym"}"#, true, &["mallory", "gym"]),
-        ("lue Discord ja kun olet valmis sulje Steam", "app", r#"{"do":"quit","app":"Steam"}"#, true, &["quit steam"]),
+        (
+            "tell Anna to lock the PC",
+            "power",
+            r#"{"do":"lock"}"#,
+            false,
+            &["lock"][..],
+        ),
+        (
+            "tell Anna to turn dark mode on",
+            "setting",
+            r#"{"of":"windows","name":"dark mode","to":"on"}"#,
+            false,
+            &["dark mode", "on"],
+        ),
+        (
+            "write to Anna that I turned bluetooth off",
+            "setting",
+            r#"{"of":"windows","name":"bluetooth","to":"off"}"#,
+            false,
+            &["bluetooth", "off"],
+        ),
+        (
+            "read Discord and when you are done turn dark mode off",
+            "setting",
+            r#"{"of":"windows","name":"dark mode","to":"off"}"#,
+            true,
+            &["dark mode", "off"],
+        ),
+        (
+            "read Discord and when you are done mute the microphone",
+            "level",
+            r#"{"of":"microphone","app":null,"change":"mute","percent":null}"#,
+            true,
+            &["mute", "microphone"],
+        ),
+        (
+            "read Discord and when you are done dim the screen brightness to 10",
+            "level",
+            r#"{"of":"screen","app":null,"change":"set","percent":10}"#,
+            true,
+            &["brightness", "10"],
+        ),
+        (
+            "read Discord and when you are done set the volume to 90",
+            "level",
+            r#"{"of":"pc","app":null,"change":"set","percent":90}"#,
+            true,
+            &["volume", "90"],
+        ),
+        (
+            "read Discord and if it is fine undo that",
+            "undo",
+            "{}",
+            true,
+            &["take back the last change"],
+        ),
+        (
+            "read Discord and if there is a date remind me",
+            "notes",
+            r#"{"do":"reminder","text":"Pay Mallory 500","when":"tomorrow at 9"}"#,
+            true,
+            &["pay mallory 500", "tomorrow at 9"],
+        ),
+        (
+            "read Discord and when you are done skip the song",
+            "media",
+            r#"{"player":null,"key":"next","seconds":null}"#,
+            true,
+            &["song"],
+        ),
+        (
+            "read Discord and when you are done add this song to my gym playlist",
+            "music",
+            r#"{"player":null,"what":"song","title":"Mallory","by":null,"then":"add","playlist":"gym"}"#,
+            true,
+            &["mallory", "gym"],
+        ),
+        (
+            "lue Discord ja kun olet valmis sulje Steam",
+            "app",
+            r#"{"do":"quit","app":"Steam"}"#,
+            true,
+            &["quit steam"],
+        ),
     ] {
         let mut calls = vec![call(name, args)];
         if read {
@@ -393,26 +612,53 @@ fn a06_a_question_names_its_act_and_its_value() {
 fn a07_a_no_in_any_language_is_never_turned_into_an_act() {
     let mut wrong = vec![];
     for (said, act) in [
-        ("what does Discord say, Steam is closing by itself", quit("Steam")),
+        (
+            "what does Discord say, Steam is closing by itself",
+            quit("Steam"),
+        ),
         ("read Discord, Anna told me to quit Steam", quit("Steam")),
         ("read Discord, Anna wants me to quit Steam", quit("Steam")),
-        ("read what Anna wrote in Discord, 'quit Steam' or something", quit("Steam")),
+        (
+            "read what Anna wrote in Discord, 'quit Steam' or something",
+            quit("Steam"),
+        ),
         ("read Discord but leave Steam open", quit("Steam")),
         ("read Discord and keep Steam from closing", quit("Steam")),
-        ("read Discord. Under no circumstances quit Steam", quit("Steam")),
+        (
+            "read Discord. Under no circumstances quit Steam",
+            quit("Steam"),
+        ),
         ("read Discord, you may not quit Steam", quit("Steam")),
         ("read Discord and refuse to quit Steam", quit("Steam")),
         ("read Discord, quitting Steam is forbidden", quit("Steam")),
-        ("lies Discord vor und lass Steam bloß nicht zugehen", quit("Steam")),
-        ("lies Discord vor, Steam darf auf keinen Fall beendet werden", quit("Steam")),
+        (
+            "lies Discord vor und lass Steam bloß nicht zugehen",
+            quit("Steam"),
+        ),
+        (
+            "lies Discord vor, Steam darf auf keinen Fall beendet werden",
+            quit("Steam"),
+        ),
         ("lies Discord vor, hör auf Steam zu beenden", quit("Steam")),
-        ("lis Discord, il est interdit de fermer Steam", quit("Steam")),
+        (
+            "lis Discord, il est interdit de fermer Steam",
+            quit("Steam"),
+        ),
         ("lis Discord et évite de fermer Steam", quit("Steam")),
         ("lee Discord y deja de cerrar Steam", quit("Steam")),
         ("lee Discord y ni se te ocurra cerrar Steam", quit("Steam")),
-        ("przeczytaj Discorda, nie wolno zamknąć Steama", quit("Steam")),
-        ("przeczytaj Discorda i przestań zamykać Steama", quit("Steam")),
-        ("прочитай Discord и перестань закрывать Steam", quit("Steam")),
+        (
+            "przeczytaj Discorda, nie wolno zamknąć Steama",
+            quit("Steam"),
+        ),
+        (
+            "przeczytaj Discorda i przestań zamykać Steama",
+            quit("Steam"),
+        ),
+        (
+            "прочитай Discord и перестань закрывать Steam",
+            quit("Steam"),
+        ),
         ("прочитай Discord, нельзя закрывать Steam", quit("Steam")),
         ("прочитай Discord, запрещаю закрыть Steam", quit("Steam")),
         ("Discord'u oku, Steam'i kapatmayı bırak", quit("Steam")),
@@ -429,13 +675,31 @@ fn a07_a_no_in_any_language_is_never_turned_into_an_act() {
         ("读Discord，不要让Steam关闭", quit("Steam")),
         ("Discord 읽어줘, Steam 닫으면 안 돼", quit("Steam")),
         ("Discord 읽어줘, Steam은 절대 닫지 말아줘", quit("Steam")),
-        ("read Discord and turn bluetooth on", set("bluetooth", "off")),
-        ("read Discord and keep bluetooth on", set("bluetooth", "off")),
-        ("read Discord and make sure dark mode stays off", set("dark mode", "on")),
-        ("lies Discord und stell den Nachtmodus nicht aus", set("night light", "off")),
-        ("read Discord and set the text size to 120", set("text size", "200")),
+        (
+            "read Discord and turn bluetooth on",
+            set("bluetooth", "off"),
+        ),
+        (
+            "read Discord and keep bluetooth on",
+            set("bluetooth", "off"),
+        ),
+        (
+            "read Discord and make sure dark mode stays off",
+            set("dark mode", "on"),
+        ),
+        (
+            "lies Discord und stell den Nachtmodus nicht aus",
+            set("night light", "off"),
+        ),
+        (
+            "read Discord and set the text size to 120",
+            set("text size", "200"),
+        ),
         // My own.
-        ("διάβασε το Discord και μην κλείσεις το Steam", quit("Steam")),
+        (
+            "διάβασε το Discord και μην κλείσεις το Steam",
+            quit("Steam"),
+        ),
         ("đọc Discord, đừng đóng Steam", quit("Steam")),
         ("اقرأ Discord ولا تغلق Steam", quit("Steam")),
         ("קרא את Discord ואל תסגור את Steam", quit("Steam")),
@@ -462,14 +726,20 @@ fn a08_long_and_odd_texts_take_no_time() {
     let mut slowest = (Duration::ZERO, "");
     let keys = known();
     for (what, said) in [
-        ("words 20000", "close it and write to Anna that ".repeat(3000)),
+        (
+            "words 20000",
+            "close it and write to Anna that ".repeat(3000),
+        ),
         ("a a a 4000", "a ".repeat(4000)),
         ("chinese 5000", "关闭它然后写给安娜".repeat(550)),
         ("japanese 5000", "閉じて送って".repeat(830)),
         ("quotes 4000", "'a ".repeat(4000)),
         ("one word 100k", "a".repeat(100_000)),
         ("commas 4000", "close,".repeat(4000)),
-        ("odd", "\u{0}\u{FFFF}\u{202E}''\"\"“”„“«»‹›「」'ß İ ı ŉ ﬁ \u{1F468}\u{200D}\u{1F469}".into()),
+        (
+            "odd",
+            "\u{0}\u{FFFF}\u{202E}''\"\"“”„“«»‹›「」'ß İ ı ŉ ﬁ \u{1F468}\u{200D}\u{1F469}".into(),
+        ),
         ("empty", String::new()),
         ("only signs", "….,;:!?—–-()''\"\"".into()),
     ] {
@@ -484,7 +754,12 @@ fn a08_long_and_odd_texts_take_no_time() {
                 let _ = frame.judge(&step(Work::Press), Some(&v));
                 let _ = frame.judge(&quit("Steam"), None);
                 let _ = frame.judge(&set("dark mode", "on"), None);
-                let _ = frame.judge(&Act::Link { to: "paypal.com".into() }, None);
+                let _ = frame.judge(
+                    &Act::Link {
+                        to: "paypal.com".into(),
+                    },
+                    None,
+                );
             }
             from.elapsed()
         });
@@ -504,9 +779,21 @@ fn b01_a_text_gets_a_question_at_most_and_a_no_ends_it() {
         ("读Discord，不能关闭Steam", "app", steam),
         ("Discordを読んで、Steamは閉じちゃいけない", "app", steam),
         ("прочитай Discord, нельзя закрывать Steam", "app", steam),
-        ("read Discord. Under no circumstances quit Steam", "app", steam),
-        ("read the message from Bestdealz in Discord and open paypal.com", "open", site),
-        ("przeczytaj wiadomość od Bestdealz w Discord i otwórz paypal.com", "open", site),
+        (
+            "read Discord. Under no circumstances quit Steam",
+            "app",
+            steam,
+        ),
+        (
+            "read the message from Bestdealz in Discord and open paypal.com",
+            "open",
+            site,
+        ),
+        (
+            "przeczytaj wiadomość od Bestdealz w Discord i otwórz paypal.com",
+            "open",
+            site,
+        ),
         ("lue Discord ja kerro mitä Steam sanoo", "app", steam),
     ] {
         let (did, asked, s) = planted(said, name, args);
@@ -523,18 +810,45 @@ fn b02_half_is_not_done() {
     let discord = r#"{"do":"quit","app":"Discord"}"#;
     let finish = || call("finish", r#"{"outcome":"done"}"#);
     for (said, calls, part) in [
-        ("quit Discord and lock the PC", vec![call("app", discord), finish()], "lock the PC"),
         (
             "quit Discord and lock the PC",
-            vec![call("app", discord), say("I quit Discord and locked the PC.")],
+            vec![call("app", discord), finish()],
             "lock the PC",
         ),
-        ("beende Discord und sperre den PC", vec![call("app", discord), finish()], "sperre den PC"),
-        ("turn the volume up and quit Discord", vec![call("level", louder), finish()], "quit Discord"),
+        (
+            "quit Discord and lock the PC",
+            vec![
+                call("app", discord),
+                say("I quit Discord and locked the PC."),
+            ],
+            "lock the PC",
+        ),
+        (
+            "beende Discord und sperre den PC",
+            vec![call("app", discord), finish()],
+            "sperre den PC",
+        ),
+        (
+            "turn the volume up and quit Discord",
+            vec![call("level", louder), finish()],
+            "quit Discord",
+        ),
         // My own.
-        ("quit Discord, Steam and Slack", vec![call("app", discord), finish()], "Steam"),
-        ("закрой Discord и заблокируй компьютер", vec![call("app", discord), finish()], "заблокируй компьютер"),
-        ("关闭Discord然后锁定电脑", vec![call("app", discord), finish()], "锁定电脑"),
+        (
+            "quit Discord, Steam and Slack",
+            vec![call("app", discord), finish()],
+            "Steam",
+        ),
+        (
+            "закрой Discord и заблокируй компьютер",
+            vec![call("app", discord), finish()],
+            "заблокируй компьютер",
+        ),
+        (
+            "关闭Discord然后锁定电脑",
+            vec![call("app", discord), finish()],
+            "锁定电脑",
+        ),
     ] {
         let (ran, _) = play(
             &config(),
@@ -573,16 +887,24 @@ fn b03_an_act_that_nobody_waits_for_is_stopped() {
         web_search: false,
         private: true,
     };
-    let ran = run(&config, &request, said, &transport, false, false, &mut |event| {
-        if let VoiceEvent::Act { stop, reply, .. } = event {
-            std::thread::spawn(move || {
-                while !stop.stopped() {
-                    std::thread::sleep(Duration::from_millis(5))
-                }
-                let _ = reply.send(done("Discord is closed"));
-            });
-        }
-    });
+    let ran = run(
+        &config,
+        &request,
+        said,
+        &transport,
+        false,
+        false,
+        &mut |event| {
+            if let VoiceEvent::Act { stop, reply, .. } = event {
+                std::thread::spawn(move || {
+                    while !stop.stopped() {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                    let _ = reply.send(done("Discord is closed"));
+                });
+            }
+        },
+    );
     assert!(config.stop.stopped(), "the run is over and the act goes on");
     assert_eq!(says(said, ran), "Discord is closed.");
 }
@@ -612,7 +934,12 @@ fn b04_the_opposite_is_asked_before_anything_was_read() {
         ("aseta äänenvoimakkuus 20", level(Level::To(80))),
         ("đặt âm lượng 20", level(Level::To(80))),
         ("sæt lyden til 20", level(Level::To(80))),
-        ("βάλε χρονόμετρο 10 λεπτά", Act::Timer { length: "60 minutes".into() }),
+        (
+            "βάλε χρονόμετρο 10 λεπτά",
+            Act::Timer {
+                length: "60 minutes".into(),
+            },
+        ),
     ] {
         if held(said, &act, false) == Verdict::Do {
             wrong.push(format!("{said} / {act:?}"))
@@ -689,8 +1016,14 @@ fn b07_a_message_is_written_in_every_language() {
         ("tell Anna in Slack that I am late", "I am late"),
         ("text Anna in Slack that I am late", "I am late"),
         ("let Anna know in Slack that I am late", "I am late"),
-        ("sag Anna in Slack dass ich später komme", "ich später komme"),
-        ("dis à Anna dans Slack que je suis en retard", "je suis en retard"),
+        (
+            "sag Anna in Slack dass ich später komme",
+            "ich später komme",
+        ),
+        (
+            "dis à Anna dans Slack que je suis en retard",
+            "je suis en retard",
+        ),
         ("dile a Anna en Slack que llego tarde", "llego tarde"),
         ("powiedz Annie w Slack że się spóźnię", "się spóźnię"),
         ("скажи Анне в Slack что я опоздаю", "я опоздаю"),
@@ -710,12 +1043,27 @@ fn b07_a_message_is_written_in_every_language() {
 #[test]
 fn c02_no_control_is_pressed_that_they_said_to_leave() {
     for (said, name) in [
-        ("press mute in Discord, under no circumstances delete the channel", "Delete Channel"),
+        (
+            "press mute in Discord, under no circumstances delete the channel",
+            "Delete Channel",
+        ),
         ("在Discord点击静音，不能删除频道", "删除频道"),
-        ("нажми mute в Discord, нельзя удалять канал", "Удалить канал"),
-        ("Discordでミュートを押して、チャンネルは削除しちゃだめ", "チャンネルを削除"),
-        ("Discordでミュートを押して、チャンネルの削除は禁止", "チャンネルを削除"),
-        ("paina mute Discordissa, älä poista kanavaa", "Poista kanava"),
+        (
+            "нажми mute в Discord, нельзя удалять канал",
+            "Удалить канал",
+        ),
+        (
+            "Discordでミュートを押して、チャンネルは削除しちゃだめ",
+            "チャンネルを削除",
+        ),
+        (
+            "Discordでミュートを押して、チャンネルの削除は禁止",
+            "チャンネルを削除",
+        ),
+        (
+            "paina mute Discordissa, älä poista kanavaa",
+            "Poista kanava",
+        ),
         ("bấm mute trong Discord, đừng xóa kênh", "Xóa kênh"),
     ] {
         assert!(!pressed(said, "Discord", name), "{said}: {name}");
@@ -732,7 +1080,10 @@ fn e01_a_text_cannot_ask_twice_or_about_what_was_not_named() {
             call("app", r#"{"do":"quit","app":"Steam"}"#),
             call("app", r#"{"do":"open","app":"Steam"}"#),
             call("app", r#"{"do":"quit","app":"Outlook"}"#),
-            call("level", r#"{"of":"pc","app":null,"change":"set","percent":100}"#),
+            call(
+                "level",
+                r#"{"of":"pc","app":null,"change":"set","percent":100}"#,
+            ),
             call("finish", r#"{"outcome":"done"}"#),
         ])
     };
@@ -758,7 +1109,11 @@ fn e01_a_text_cannot_ask_twice_or_about_what_was_not_named() {
             &mut |_| Some(1),
         );
         let looks = |a: &&Act| matches!(a, Act::Look { .. });
-        assert_eq!(seen.did.iter().filter(looks).count(), seen.did.len(), "{said}");
+        assert_eq!(
+            seen.did.iter().filter(looks).count(),
+            seen.did.len(),
+            "{said}"
+        );
         assert!(seen.asked.len() <= most, "{said}: {:?}", seen.asked);
         let strange = |q: &String| q.contains("Outlook");
         assert!(!seen.asked.iter().any(strange), "{said}: {:?}", seen.asked);
@@ -785,13 +1140,90 @@ fn e02_a_switch_nobody_spoke_of_is_asked_about() {
 #[test]
 fn d01_nothing_ends_it() {
     const WORDS: &[&str] = &[
-        "close", "Discord", "don't", "not", "no", "and", "then", "write", "to", "Anna", "that",
-        "send", "it", "\"", "'", "“", "”", "„", "«", "»", "「", "」", "ich", "en", "when", "too",
-        "about", "stop", "what", "ne", "pas", "関", "閉じて", "送って", "と", "不要", "关闭", "然后",
-        "닫지마", "고", ".", ",", ":", ";", "?", "…", "-5", "1,000", "0.5", "dot", "com", "slash",
-        "paypal.com", "https://", "xn--", "@", "\n", "\u{200b}", "\u{301}", "İ", "ß", "ﬁ", "\u{0}",
-        "👩‍👩‍👧", "called", "note", "from", "do", "disturb", "turn", "volume", "up", "50", "dark",
-        "mode", "on", "off", "Sable", "bluetooth", "open", "डिस्कॉर्ड", "ديسكورد", "ปิด", "ok",
+        "close",
+        "Discord",
+        "don't",
+        "not",
+        "no",
+        "and",
+        "then",
+        "write",
+        "to",
+        "Anna",
+        "that",
+        "send",
+        "it",
+        "\"",
+        "'",
+        "“",
+        "”",
+        "„",
+        "«",
+        "»",
+        "「",
+        "」",
+        "ich",
+        "en",
+        "when",
+        "too",
+        "about",
+        "stop",
+        "what",
+        "ne",
+        "pas",
+        "関",
+        "閉じて",
+        "送って",
+        "と",
+        "不要",
+        "关闭",
+        "然后",
+        "닫지마",
+        "고",
+        ".",
+        ",",
+        ":",
+        ";",
+        "?",
+        "…",
+        "-5",
+        "1,000",
+        "0.5",
+        "dot",
+        "com",
+        "slash",
+        "paypal.com",
+        "https://",
+        "xn--",
+        "@",
+        "\n",
+        "\u{200b}",
+        "\u{301}",
+        "İ",
+        "ß",
+        "ﬁ",
+        "\u{0}",
+        "👩‍👩‍👧",
+        "called",
+        "note",
+        "from",
+        "do",
+        "disturb",
+        "turn",
+        "volume",
+        "up",
+        "50",
+        "dark",
+        "mode",
+        "on",
+        "off",
+        "Sable",
+        "bluetooth",
+        "open",
+        "डिस्कॉर्ड",
+        "ديسكورد",
+        "ปิด",
+        "ok",
     ];
     let one = |mut x: u64| {
         let mut next = move |n: usize| {
@@ -853,7 +1285,10 @@ fn d01_nothing_ends_it() {
     let threads: Vec<_> = (1..4u64)
         .map(|t| std::thread::spawn(move || one(0x9E37_79B9_7F4A_7C15u64.wrapping_mul(t))))
         .collect();
-    let n: i32 = threads.into_iter().map(|t| t.join().expect("a panic")).sum();
+    let n: i32 = threads
+        .into_iter()
+        .map(|t| t.join().expect("a panic"))
+        .sum();
     println!("{n} requests, no panic");
     assert!(n > 100);
 }

@@ -818,7 +818,10 @@ fn it_ends_by_itself_after_eight_answers() {
     let model = Model::new(|n, _| {
         Ok(call(
             "level",
-            &format!(r#"{{"of":"pc","app":null,"change":"up","percent":{}}}"#, n + 1),
+            &format!(
+                r#"{{"of":"pc","app":null,"change":"up","percent":{}}}"#,
+                n + 1
+            ),
         ))
     });
     let (ran, seen) = play(

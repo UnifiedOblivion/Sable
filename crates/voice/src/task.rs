@@ -1107,7 +1107,9 @@ impl Run<'_> {
             says.push(if good > 0 && !failure || answers {
                 "Left out something you did not ask for".into()
             } else {
-                format!("I was not sure that you asked for this: {act} If you want it, say only that")
+                format!(
+                    "I was not sure that you asked for this: {act} If you want it, say only that"
+                )
             })
         }
         says.extend(left_out);
@@ -1390,9 +1392,10 @@ fn asked(
             };
             match to {
                 Level::To(n) => (format!("Set {of} to {n}?"), "Set"),
-                Level::By(n) if *n < 0 => {
-                    (format!("Turn {of} down by {}?", n.unsigned_abs()), "Turn down")
-                }
+                Level::By(n) if *n < 0 => (
+                    format!("Turn {of} down by {}?", n.unsigned_abs()),
+                    "Turn down",
+                ),
                 Level::By(n) => (format!("Turn {of} up by {n}?"), "Turn up"),
                 Level::Of(n) => (format!("Set {of} to {n}% of what it is now?"), "Set"),
             }
@@ -1415,12 +1418,14 @@ fn asked(
             Key::Stop => (format!("Stop the music{on}?"), "Stop"),
             Key::Next => (format!("Skip to the next song{on}?"), "Skip"),
             Key::Previous => (format!("Go back to the previous song{on}?"), "Go back"),
-            Key::Seek(n) => {
-                (format!("Go to {}:{:02} of the song{on}?", n / 60, n % 60), "Go there")
-            }
-            Key::Skip(n) if *n < 0 => {
-                (format!("Go back {} seconds{on}?", n.unsigned_abs()), "Go back")
-            }
+            Key::Seek(n) => (
+                format!("Go to {}:{:02} of the song{on}?", n / 60, n % 60),
+                "Go there",
+            ),
+            Key::Skip(n) if *n < 0 => (
+                format!("Go back {} seconds{on}?", n.unsigned_abs()),
+                "Go back",
+            ),
             Key::Skip(n) => (format!("Go {n} seconds ahead{on}?"), "Skip"),
             Key::Shuffle(true) => (format!("Turn shuffle on{on}?"), "Turn on"),
             Key::Shuffle(false) => (format!("Turn shuffle off{on}?"), "Turn off"),
@@ -1428,13 +1433,15 @@ fn asked(
             Key::RepeatOne => (format!("Repeat this song{on}?"), "Repeat"),
             Key::RepeatAll => (format!("Repeat all songs{on}?"), "Repeat"),
             Key::Favourite(true) => (format!("Mark this song as a favorite{on}?"), "Mark"),
-            Key::Favourite(false) => {
-                (format!("Take this song out of your favorites{on}?"), "Take out")
-            }
+            Key::Favourite(false) => (
+                format!("Take this song out of your favorites{on}?"),
+                "Take out",
+            ),
             Key::Now => (format!("Read what is playing{on}?"), "Read"),
         },
         Act::Music { what, then, .. } => {
-            let by = |by: &Option<String>| by.as_ref().map_or(String::new(), |b| format!(" by {b}"));
+            let by =
+                |by: &Option<String>| by.as_ref().map_or(String::new(), |b| format!(" by {b}"));
             let what = match what {
                 Music::This => "this song".into(),
                 Music::Song { title, by: b } => format!("{}{}", whole(title), by(b)),
@@ -1478,9 +1485,10 @@ fn asked(
         Act::Remind { text, when } if when.is_empty() => {
             (format!("Keep this reminder: {}?", whole(text)), "Keep")
         }
-        Act::Remind { text, when } => {
-            (format!("Remind you of {}, {when}?", whole(text)), "Remind me")
-        }
+        Act::Remind { text, when } => (
+            format!("Remind you of {}, {when}?", whole(text)),
+            "Remind me",
+        ),
         Act::Alarm { when } => (format!("Set an alarm: {when}?"), "Set"),
         Act::Timer { length } => (format!("Set a timer: {length}?"), "Set"),
         Act::StopTimer => ("Stop the timer?".into(), "Stop"),
