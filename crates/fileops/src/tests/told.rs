@@ -91,6 +91,32 @@ fn a_report_comes_until_somebody_has_seen_it() {
     drop(window);
     w.join().unwrap().unwrap();
 }
+/// A job of another version is one word to the first window that comes, and
+/// none after that window has shown it.
+#[test]
+fn a_job_of_another_version_is_told_once() {
+    let room = Room::new("told-strange");
+    let home = room.at("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(home.join("journal"), journal::of_another_version(5)).unwrap();
+    let words = [Some(Hear::Strange(1)), Some(Hear::Strange(1)), None];
+    for (round, word) in words.into_iter().enumerate() {
+        assert_eq!(journal::has_news(&home), word.is_some());
+        let (_, w) = worker(&room, rules(), STAYS);
+        let window = Window::of(&room);
+        window.client.resume();
+        let mut all: Vec<_> = all_of(&window).into_iter().map(|h| h.1).collect();
+        all.retain(|h| !matches!(h, Hear::Hello(_)));
+        assert_eq!(all, word.into_iter().collect::<Vec<_>>());
+        // The first one went before it could show it.
+        if round == 1 {
+            window.client.seen_lost();
+            until("it is on record", || !journal::has_news(&home))
+        }
+        drop(window);
+        w.join().unwrap().unwrap();
+    }
+}
 /// Which name each thing has in the end that the request names, when that is
 /// not the one it was asked with: from the plan, from an answer, or from the
 /// last moment. Not of what lies in a folder.

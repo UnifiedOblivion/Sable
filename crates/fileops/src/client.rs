@@ -236,6 +236,7 @@ fn is_the_last_word(hear: &Hear) -> bool {
         hear,
         Hear::Hello(_)
             | Hear::Lost(_)
+            | Hear::Strange(_)
             | Hear::Queued
             | Hear::Waits(_)
             | Hear::Asked(..)

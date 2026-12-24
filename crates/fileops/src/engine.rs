@@ -336,6 +336,10 @@ impl Engine {
     pub fn lost(&self) -> Vec<PathBuf> {
         self.journal.lock().unwrap().lost.clone()
     }
+    /// So many jobs of another version may be open, and nobody has said so.
+    pub fn strange(&self) -> usize {
+        self.journal.lock().unwrap().strange()
+    }
     pub fn seen_lost(&self) -> Res<()> {
         self.journal.lock().unwrap().seen_lost()
     }

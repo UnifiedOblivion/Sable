@@ -516,6 +516,8 @@ pub enum Record {
     NotGone = 24 (items: Vec<u32>),
     /// A window has shown its report to the user.
     Seen = 25,
+    /// Jobs of another version that the user has heard of. Not about a job.
+    Told = 26 (jobs: Vec<JobId>),
 }
 }
 
@@ -588,7 +590,9 @@ impl Job {
         }
         let alone = |items: Vec<u32>| items.into_iter().map(|n| (n, ()));
         match record {
-            Record::Plan(_) | Record::Lost(_) | Record::Never(..) => return false,
+            Record::Plan(_) | Record::Lost(_) | Record::Never(..) | Record::Told(_) => {
+                return false
+            }
             Record::Safe(i) => each!(i, |s, stamp| s.safe = Some(stamp)),
             Record::Proven(i) => each!(alone(i), |s, ()| s.proven = true),
             Record::ToBin(i) => each!(alone(i), |s, ()| s.to_bin = true),
