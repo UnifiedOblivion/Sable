@@ -150,7 +150,7 @@ impl Launcher {
             look.view.show(None, now)
         }
         self.keep_wants(&mut look.view);
-        self.look = Some(look).filter(|_| !gone);
+        self.look = (!gone).then_some(look);
         fades || moves && !gone
     }
     pub(super) fn look_hit(&self, x: f32, y: f32) -> Option<Hit> {
