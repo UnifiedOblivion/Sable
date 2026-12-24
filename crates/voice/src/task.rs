@@ -14,6 +14,7 @@ use frame::{Frame, Verdict, View, NOT_ASKED_FOR};
 use platform_win::preferences::{Consent, VoiceMode};
 use serde_json::{json, Value};
 use std::{
+    collections::HashSet,
     sync::{
         mpsc::{self, Receiver, RecvTimeoutError},
         Arc,
@@ -90,9 +91,17 @@ pub enum Instead {
 
 /// Whether a request is one to give a model the acts for. A question, or a
 /// job with words, gets none: it cannot be answered by an act, and what
-/// cannot act cannot be led to.
-pub fn fits(said: &str, screen: bool) -> bool {
+/// cannot act cannot be led to. One that names an app of this PC may be about
+/// what is in its window: "what does Discord say", "write hello in Slack".
+/// `apps` are the keys of the known ones.
+pub fn fits(said: &str, screen: bool, apps: &HashSet<String>) -> bool {
     let words = frame::fold(said);
+    let named = (0..words.len()).any(|start| {
+        (1..=4.min(words.len() - start)).any(|len| {
+            let key = app_key(&words[start..start + len].join(" "));
+            key.chars().count() >= 3 && apps.contains(&key)
+        })
+    });
     let first = words
         .iter()
         .map(String::as_str)
@@ -131,11 +140,12 @@ pub fn fits(said: &str, screen: bool) -> bool {
             .any(|q| said.contains(q));
     // "What's playing" and "how loud is it" ask for the state of the PC, and
     // the reader of words knows them. Here they would only be guessed at.
-    if asks {
+    // Whoever asks how or why wants to be told.
+    if asks && (!named || EXPLAINS.contains(&first) || frame::spaceless(said)) {
         return false;
     }
     let act = Frame::of(said, None, &[]).wants_an_act();
-    if WRITES.contains(&first) && !act {
+    if WRITES.contains(&first) && !act && !named {
         return false;
     }
     // "Shorten this": it is about what is on the screen, which never travels
@@ -158,6 +168,33 @@ pub fn fits(said: &str, screen: bool) -> bool {
             )
         })
 }
+const EXPLAINS: &[&str] = &[
+    "how",
+    "hows",
+    "why",
+    "should",
+    "explain",
+    "define",
+    "wie",
+    "warum",
+    "wieso",
+    "erklare",
+    "comment",
+    "pourquoi",
+    "explique",
+    "como",
+    "por",
+    "explica",
+    "come",
+    "perche",
+    "spiega",
+    "hoe",
+    "waarom",
+    "jak",
+    "dlaczego",
+    "как",
+    "почему",
+];
 const ASKS: &[&str] = &[
     "what",
     "whats",
@@ -987,26 +1024,28 @@ impl Run<'_> {
             Ok(End::Said(reply)) => {
                 let answer = http::parse_ask_response(&reply);
                 let text = answer.text.trim();
-                if good == 0
-                    && failed.is_none()
-                    && !self.frame.wants_an_act()
-                    && !claims_an_act(text, &self.frame)
-                {
+                let asked = good == 0 && failed.is_none() && !self.frame.wants_an_act();
+                if asked && self.view.is_some() {
+                    // What stood in a window is told and then forgotten: it
+                    // is not kept, and no voice service hears it.
+                    says.push(text.to_owned());
+                } else if asked && !claims_an_act(text, &self.frame) {
                     let mut answer = answer;
                     if let Some(note) = left_out {
                         answer.text = format!("{}\n\n{note}", answer.text);
                     }
                     return Ran::Routed(Routed::Answer(answer));
-                }
-                if good == 0 && failed.is_none() {
-                    says.push(NOTHING.into());
-                    failure = true;
-                    worth_more = true;
-                }
-                // What was read out of a window is an answer. That something
-                // was done is not for the model to say.
-                if !text.is_empty() && !claims(text) && (good == 0 || self.frame.read()) {
-                    says.push(text.to_owned())
+                } else {
+                    if good == 0 && failed.is_none() {
+                        says.push(NOTHING.into());
+                        failure = true;
+                        worth_more = true;
+                    }
+                    // What was read out of a window is an answer. That
+                    // something was done is not for the model to say.
+                    if !text.is_empty() && !claims(text) && (good == 0 || self.frame.read()) {
+                        says.push(text.to_owned())
+                    }
                 }
             }
             Ok(End::Ended(Over::Stopped) | End::Stopped) => {
