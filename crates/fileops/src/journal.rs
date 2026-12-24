@@ -287,7 +287,15 @@ fn is_ended(name: &Name) -> Option<u128> {
 /// which the next worker takes in before anything else. On the disk when this
 /// returns.
 pub fn leave_cancel(home: &Path, number: u128) -> std::io::Result<()> {
-    std::fs::File::create(home.join(ended(number).os()))?.sync_all()
+    use std::{fs::File, os::windows::fs::OpenOptionsExt};
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    File::create(home.join(ended(number).os()))?.sync_all()?;
+    // The flush of a file promises nothing about its name.
+    let mut folder = File::options();
+    let folder = folder
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0);
+    folder.open(home)?.sync_all()
 }
 /// Whether somebody has left such a file. Asked again and again by a worker
 /// that is there after all.
