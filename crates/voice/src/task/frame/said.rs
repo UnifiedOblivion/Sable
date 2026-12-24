@@ -558,30 +558,63 @@ impl Said {
             .flat_map(|w| [Some(w.word.as_str()), w.plain])
             .flatten()
     }
-    /// Whether the request asks about something, beside what it orders.
-    pub fn wonders(&self) -> bool {
-        self.clauses.iter().any(|c| {
-            self.words[c.at.clone()]
+    /// How many things are to be done, beside what is to be read, found or
+    /// told to the person. Each part goes by its first verb.
+    pub fn wants(&self) -> usize {
+        let wants = self.clauses.iter().filter(|c| {
+            let words = &self.words[c.at.clone()];
+            // "Next song", "louder", "make it louder".
+            if [LEVEL, NEXT, SHUFFLE, TIMER, ALARM, REMIND, BIN, SIGN_OUT]
                 .iter()
-                .any(|w| w.role == Role::Asked)
-                || c.live.says(READS)
-        })
+                .any(|list| c.live.says(list))
+            {
+                return true;
+            }
+            let begins = words.iter().position(|w| {
+                let is = |l: &[&str]| l.contains(&w.word.as_str());
+                !is(JOINS) && !is(FILLERS) && !is(POLITE_START)
+            });
+            let verb = |(k, w): (usize, &Word)| {
+                // "My open issues", "the last message".
+                let thing = k > 0 && NOUN_AFTER.contains(&&*words[k - 1].word);
+                let noun = w.noun && Some(k) == begins && (one(w, TAKES) || w.word == "call");
+                w.quote.is_none()
+                    && w.role == Role::Free
+                    && w.no != No::Yes
+                    && !thing
+                    && (w.verb || noun)
+            };
+            let Some(at) = words.iter().enumerate().position(verb) else {
+                return false;
+            };
+            let verb = &words[at];
+            let next = words.get(at + 1).map_or("", |w| w.word.as_str());
+            let writes = super::super::WRITES.contains(&verb.word.as_str());
+            let informs = one(verb, READS) || one(verb, FIND) || one(verb, SHOWS);
+            // "Write a poem" is for the person, "write to Anna" is not.
+            let article = ["write", "draft", "compose"].contains(&verb.word.as_str())
+                && ["a", "an", "for"].contains(&next);
+            let to_whom = !self.apps.is_empty() || TOWARDS.contains(&next) && !article;
+            if TO_ME.contains(&next) && one(verb, TAKES) || writes && !to_whom {
+                return false;
+            }
+            let game = words
+                .iter()
+                .any(|w| ["game", "spiel", "jeu"].contains(&&*w.word));
+            let weak = one(verb, WEAK) || one(verb, PLAY) && game;
+            (!informs || one(verb, TELLS)) && (!weak || !self.apps.is_empty())
+        });
+        wants.count()
     }
-    /// Whether it begins with an order.
-    pub fn opens_with_an_order(&self) -> bool {
+    /// Whether the first word that says something is one of these.
+    pub fn begins_with(&self, list: &[&str]) -> bool {
         let skip = |w: &&Word| {
-            [JOINS, FILLERS, POLITE_START]
+            [JOINS, FILLERS, POLITE_START, FIRST]
                 .iter()
                 .any(|l| l.contains(&w.word.as_str()))
         };
-        let mut words = self.words.iter().skip_while(skip);
-        words.next().is_some_and(|w| {
-            let to_me = words.next().is_some_and(|w| TO_ME.contains(&&*w.word));
-            w.quote.is_none() && w.role == Role::Free && (w.verb || w.noun) && !to_me
-        })
-    }
-    pub fn names_an_app(&self) -> bool {
-        !self.apps.is_empty()
+        let first = self.words.iter().find(|w| !skip(w));
+        first.is_some_and(|w| w.quote.is_none() && w.role == Role::Free && one(w, list))
     }
 
     /// Whether the person named this app, and not only to say that it is to

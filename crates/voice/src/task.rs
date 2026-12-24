@@ -10,6 +10,7 @@ use crate::{
     pipeline::{Consenting, PipelineConfig, VoiceEvent},
     trace::{self, Stage},
     turns::{self, Clock, End, Limit, Next, TICK},
+    whole,
 };
 use frame::{Frame, Shown, Verdict, View, NOT_ASKED_FOR};
 use platform_win::preferences::{Consent, VoiceMode};
@@ -25,6 +26,7 @@ use std::{
 use tools::{Finish, Wish};
 
 pub mod frame;
+pub(crate) mod told;
 pub mod tools;
 
 #[cfg(test)]
@@ -48,6 +50,8 @@ const LIMIT: Limit = Limit {
 const PERSON: Duration = Duration::from_secs(30);
 /// An act that has not reported by then is one whose outcome is unknown.
 const HOST: Duration = Duration::from_secs(20);
+/// What the record says where an act was wanted and none was done.
+pub(crate) const NOTHING: &str = "Nothing was changed on this PC";
 
 /// What a model is told. It never changes from one request to the next, so
 /// that a host can keep it. What does change comes after it.
@@ -490,6 +494,8 @@ struct Run<'a> {
     finish: Option<Finish>,
     /// Text that is an answer by itself: what is playing.
     told: Option<String>,
+    /// What the model wants to know, without answers to choose from.
+    asks_back: Option<String>,
     nearest: Option<Offer>,
     /// Something in a text asked for an act, and the person is told once.
     led: bool,
@@ -554,6 +560,7 @@ pub(crate) fn run(
         questions: 0,
         finish: None,
         told: None,
+        asks_back: None,
         nearest: None,
         led: false,
         emit,
@@ -564,7 +571,7 @@ pub(crate) fn run(
     match (end, run.lines.is_empty()) {
         (Ok(End::Ended(Over::Web(need))), _) => Ok(Ran::Routed(Routed::Web(need))),
         // A model that has no host for tools can still answer in words.
-        (Err(VoiceError::NoHost { .. }), true) if !run.frame.wants_an_act() => if router {
+        (Err(VoiceError::NoHost { .. }), true) if run.frame.wants() == 0 => if router {
             transport.route(request)
         } else {
             transport.ask(request).map(Routed::Answer)
@@ -603,6 +610,7 @@ pub(crate) fn known(
         questions: 0,
         finish: None,
         told: None,
+        asks_back: None,
         nearest: None,
         led: false,
         emit,
@@ -636,57 +644,6 @@ pub(crate) fn known(
         // Only a model that answers in words is routed on.
         Ran::Routed(_) => Record::default(),
     }
-}
-
-/// Whether a text says that something was done. Only what ran can say that.
-fn claims(text: &str) -> bool {
-    const DID: &[&str] = &[
-        "done",
-        "ive",
-        "i have",
-        "i just",
-        "is now",
-        "are now",
-        "has been",
-        "have been",
-        "was",
-        "closed",
-        "opened",
-        "turned",
-        "erledigt",
-        "fertig",
-        "ich habe",
-        "wurde",
-        "ist jetzt",
-        "cest fait",
-        "jai",
-        "a ete",
-        "est maintenant",
-        "hecho",
-        "listo",
-        "he",
-        "se ha",
-        "fatto",
-        "ho",
-        "e stato",
-        "feito",
-        "pronto",
-        "foi",
-        "klaar",
-        "gedaan",
-        "ik heb",
-        "gotowe",
-        "zrobione",
-        "готово",
-        "сделано",
-        "完了",
-        "しました",
-        "已",
-        "完成",
-        "했습니다",
-        "완료",
-    ];
-    frame::any(text.lines().next().unwrap_or_default(), DID)
 }
 
 /// The words of a question that asks for what is never dealt with.
@@ -725,9 +682,17 @@ impl turns::Tools for Run<'_> {
     fn call(&mut self, name: &str, arguments: &str, clock: &Clock) -> Next<Over> {
         if self.kit.owns(name) {
             self.doing = None;
+            let sent = self.kit.wrote.len();
             let reply = self
                 .kit
                 .call(name, arguments, clock, &mut self.frame, self.emit);
+            // What went to a service is on record as an act on this PC is.
+            // The model has no word to say about it either.
+            if let Some(name) = self.kit.wrote.get(sent) {
+                let says = format!("Sent to {name}");
+                self.line(&says, None, At::Seen);
+                self.done += 1
+            }
             return match reply {
                 Reply::Result(text) => Next::Back(text),
                 Reply::Error(text) => Next::Failed(text),
@@ -851,10 +816,19 @@ impl Run<'_> {
         if self.questions > 2 {
             return Next::Failed("Two questions were asked already. Decide, or finish.".into());
         }
+        // A question can claim an act as well as an answer can.
+        if told::claims_more(&question, &self.frame, self.done)
+            || answers.iter().any(|a| told::claims(a, false))
+        {
+            return Next::Failed(
+                "Not asked. Only results say that something was done. Ask without saying so."
+                    .into(),
+            );
+        }
         // Without answers to choose from it is what Ask says, and the person
         // goes on from there.
         if answers.is_empty() {
-            self.told = Some(question);
+            self.asks_back = Some(question);
             return Next::End(Over::Run);
         }
         match self.ask(question, answers.clone(), false, clock) {
@@ -927,7 +901,20 @@ impl Run<'_> {
         }
         if let Verdict::Ask(shown) = verdict {
             let (asks, yes) = question(&act, &shown, self.view.as_ref());
-            if self.ask(asks, vec![yes.into(), "Don’t".into()], true, clock) != Some(0) {
+            let yes = if whole::fits(&asks, whole::QUESTION) {
+                self.ask(asks, vec![yes.into(), "Don’t".into()], true, clock) == Some(0)
+            } else {
+                let (head, text) = match &shown[..] {
+                    [Shown::Text { field, text }] => {
+                        let app = self.view.as_ref().map_or("the window", |v| v.app.as_str());
+                        (format!("Write into {} in {app}:", quoted(field)), text)
+                    }
+                    _ => ("Is this right?".to_owned(), &asks),
+                };
+                let (said, stop) = (self.words, &self.config.stop);
+                whole::approved(&head, text, said, stop, clock, self.emit)
+            };
+            if !yes {
                 if self.config.stop.stopped() {
                     return Next::End(Over::Stopped);
                 }
@@ -1057,7 +1044,7 @@ impl Run<'_> {
             Outcome::Read { text } => {
                 self.doing = None;
                 let text: String = text.chars().take(12_000).collect();
-                self.frame.has_read();
+                self.frame.has_looked();
                 let from = match &act {
                     Act::Look { app, .. } => {
                         self.view = Some(View {
@@ -1088,7 +1075,7 @@ impl Run<'_> {
                     return Next::End(Over::Run);
                 }
                 // The reason may name what stands in a window.
-                self.frame.has_read();
+                self.frame.has_looked();
                 Next::Failed(format!("Not possible: {says}"))
             }
             Outcome::Stopped => Next::End(Over::Stopped),
@@ -1121,7 +1108,13 @@ impl Run<'_> {
         says.extend(self.told.take());
         let mut failure = failed.is_some();
         let mut worth_more = failure && good == 0;
-        const NOTHING: &str = "Nothing was changed on this PC";
+        if let Some(question) = self.asks_back.take() {
+            if good == 0 && failed.is_none() && self.frame.wants() > 0 {
+                says.push(NOTHING.into())
+            }
+            says.push(question);
+            answers = true
+        }
         let over = match &end {
             Ok(End::Ended(Over::Stopped) | End::Stopped) => Some(Ended::Stopped),
             Ok(End::Ended(Over::No)) => Some(Ended::Declined),
@@ -1131,30 +1124,34 @@ impl Run<'_> {
             Ok(End::Said(reply)) => {
                 let answer = http::parse_ask_response(&reply);
                 let text = answer.text.trim();
-                let asked = good == 0 && failed.is_none() && !self.frame.wants_an_act();
-                if asked && self.view.is_some() {
-                    // What stood in a window is told and then forgotten: it
-                    // is not kept, and no voice service hears it.
-                    says.push(text.to_owned());
-                    answers = true
-                } else if asked && !claims_an_act(text, &self.frame) {
+                let wanted = self.frame.wants();
+                let nothing = good == 0 && failed.is_none();
+                // As long as something they asked for is missing, any word
+                // for something done could be about that.
+                let claims = told::claims_more(text, &self.frame, self.done);
+                if nothing && wanted == 0 && self.view.is_none() && !claims {
                     let mut answer = answer;
                     if let Some(note) = left_out {
                         answer.text = format!("{}\n\n{note}", answer.text);
                     }
                     return Ran::Routed(Routed::Answer(answer));
-                } else {
-                    if good == 0 && failed.is_none() {
-                        says.push(NOTHING.into());
-                        failure = true;
-                        worth_more = true;
-                    }
-                    // What was read out of a window is an answer. That
-                    // something was done is not for the model to say.
-                    if !text.is_empty() && !claims(text) && (good == 0 || self.frame.read()) {
-                        says.push(text.to_owned());
-                        answers = true
-                    }
+                }
+                // What came of it is told by Sable, whatever the model says.
+                if nothing && (wanted > 0 || claims) {
+                    says.push(NOTHING.into());
+                    failure |= wanted > 0;
+                    worth_more |= wanted > 0;
+                }
+                // What stood in a window is told and then forgotten: it is
+                // not kept, and no voice service hears it. That something
+                // was done is not for the model to say. Where nobody asked
+                // for an act its text is what they want to read, and it
+                // stands behind the word that nothing was done.
+                let read = good == 0 || self.frame.read();
+                let theirs = wanted == 0 && !self.frame.may_want_an_act();
+                if !text.is_empty() && read && (!claims || theirs) {
+                    says.push(text.to_owned());
+                    answers = true
                 }
             }
             Ok(End::Ended(Over::Stopped) | End::Stopped) => {
@@ -1234,12 +1231,6 @@ impl Run<'_> {
             instead,
         })
     }
-}
-
-/// A false claim about an act, where the person's words are not of the kind
-/// that surely ask for one.
-fn claims_an_act(text: &str, frame: &Frame) -> bool {
-    claims(text) && text.chars().count() < 160 && frame.may_want_an_act()
 }
 
 /// Waits for a reply, and looks at the stop while it does.

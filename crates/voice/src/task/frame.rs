@@ -14,6 +14,7 @@ use crate::{acts::*, desktop::app_key};
 use address::Addresses;
 use own::Own;
 use platform_win::tune;
+pub use said::unquoted;
 use said::{About, Said, Sure};
 use std::collections::HashSet;
 use words::*;
@@ -262,13 +263,33 @@ impl Frame {
         .iter()
         .any(|list| self.says(list))
     }
-    /// The same with the words that are often said otherwise: "open",
-    /// "play", "put".
+    /// The same with the verbs that are said of a text as often: "make a
+    /// list", "add five and seven".
     pub fn may_want_an_act(&self) -> bool {
-        self.wants_an_act()
-            || [OPEN, PLAY, ADD, PLACE, FIND, NOTE, SLEEP, UNDO]
+        self.said.says(grammar::WEAK)
+    }
+    /// How many things were to be done, however that was said: the answer then
+    /// says what came of it, and not only what a model writes. To read, to
+    /// find or to show something is a question.
+    pub fn wants(&self) -> usize {
+        self.said.wants()
+    }
+    /// Whether a connected service is to change something: "schedule",
+    /// "invite".
+    pub fn wants_a_change(&self) -> bool {
+        // "Open issues in GitHub" are to be read.
+        !self.said.begins_with(OPEN) && (self.said.wants() > 0 || self.said.begins_with(CHANGES))
+    }
+    /// Whether the request is about what is on the screen: "this", and not
+    /// "this week".
+    pub fn about_the_screen(&self) -> bool {
+        self.words.iter().enumerate().any(|(n, w)| {
+            let next = self.words.get(n + 1).map_or("", String::as_str);
+            grammar::ON_SCREEN.contains(&w.as_str()) && !any(next, grammar::TIMES)
+        }) || spaceless(&self.text)
+            && ["この", "これ", "这", "這", "이거", "이것"]
                 .iter()
-                .any(|list| self.says(list))
+                .any(|w| self.text.contains(w))
     }
     /// How many kinds of act their words name: "open Spotify play jazz".
     pub fn kinds(&self) -> usize {
@@ -281,6 +302,19 @@ impl Frame {
     }
     pub fn means(&self, name: &str) -> bool {
         self.meant(name)
+    }
+    /// The words of the person that can name something: none of a text they
+    /// want written, and none they said "not" to.
+    pub fn naming(&self) -> impl Iterator<Item = &str> {
+        self.said.naming()
+    }
+    /// The request as it was said.
+    pub fn whole(&self) -> &str {
+        &self.whole
+    }
+    /// Whether an address is the one they said.
+    pub fn goes_to(&self, to: &str) -> bool {
+        self.addresses.theirs(to, true)
     }
 
     /// How surely the words order this act, with this app and this value.

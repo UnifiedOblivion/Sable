@@ -70,6 +70,8 @@ fn words(text: &str) -> Value {
 pub(super) struct Seen {
     pub did: Vec<Act>,
     pub asked: Vec<String>,
+    /// The whole of what stood below a question.
+    pub whole: Vec<String>,
     /// Whether the first answer of each question was a yes.
     may: Vec<bool>,
     held: Vec<(u64, bool)>,
@@ -126,10 +128,32 @@ pub(super) fn play(
                 seen.asked.push(asks);
                 let _ = reply.send(answer);
             }
-            VoiceEvent::ConfirmWrite { summary, reply, .. } => {
+            VoiceEvent::ConfirmWrite {
+                name,
+                summary,
+                preview,
+                reply,
+                ..
+            } => {
                 let answer = person(&summary);
                 seen.asked.push(summary);
+                seen.whole.push(format!("{name}: {preview}"));
                 let _ = reply.send(answer == Some(0));
+            }
+            VoiceEvent::ReviewEdit {
+                instruction,
+                revision,
+                reply,
+                ..
+            } => {
+                let answer = person(&instruction);
+                seen.asked.push(instruction);
+                seen.whole.push(revision);
+                let _ = reply.send(if answer == Some(0) {
+                    crate::pipeline::EditChoice::Apply
+                } else {
+                    crate::pipeline::EditChoice::Cancel
+                });
             }
             VoiceEvent::Run(lines) => seen.shown.push(lines),
             VoiceEvent::Consented { what, yes } => seen.kept.push((what, yes)),

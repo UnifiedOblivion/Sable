@@ -43,3 +43,4 @@ pub mod pipeline;
 pub mod research;
 pub mod secrets;
 pub mod tts;
+mod whole;

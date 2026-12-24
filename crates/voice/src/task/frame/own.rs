@@ -507,11 +507,6 @@ const WRITES_AHEAD: &[&str] = &["写", "寫", "说", "說", "诉", "訴", "复",
 const AS: &[&str] = &[
     "to", "as", "in", "auf", "zu", "nach", "en", "a", "como", "naar", "na", "в",
 ];
-/// Before the one who gets it.
-const TOWARDS: &[&str] = &[
-    "to", "for", "an", "fur", "a", "au", "aux", "pour", "al", "para", "per", "ao", "aan", "voor",
-    "do", "dla", "для", "к",
-];
 const ARTICLES: &[&str] = &[
     "the", "a", "an", "my", "our", "der", "die", "das", "den", "dem", "meine", "meiner", "meinem",
     "unser", "le", "la", "les", "mon", "ma", "el", "los", "las", "mi", "il", "lo", "o", "os", "as",
