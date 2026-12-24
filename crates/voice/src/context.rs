@@ -1,5 +1,6 @@
 //! One foreground snapshot per utterance. Never persist pixels, window titles or UIA text.
 use platform_win::{
+    hands::sealed as blocked,
     preferences::{Preferences, ScreenContextMode},
     Bitmap, MemoryDc,
 };
@@ -134,40 +135,6 @@ impl ScreenContext {
             .take(600)
             .collect()
     }
-}
-
-fn blocked(exe: &str, title: &str, password: bool, excluded: &[String]) -> bool {
-    let stem = exe.to_lowercase();
-    let stem = stem.strip_suffix(".exe").unwrap_or(&stem);
-    let title = title.to_lowercase();
-    password
-        || stem.is_empty()
-        || matches!(
-            stem,
-            "sable"
-                | "1password"
-                | "bitwarden"
-                | "keepass"
-                | "keepassxc"
-                | "dashlane"
-                | "lastpass"
-                | "enpass"
-                | "nordpass"
-                | "roboform"
-                | "proton pass"
-                | "protonpass"
-        )
-        || excluded
-            .iter()
-            .any(|x| x.trim_end_matches(".exe").eq_ignore_ascii_case(stem))
-        || [
-            "inprivate",
-            "incognito",
-            "private browsing",
-            "private window",
-        ]
-        .iter()
-        .any(|s| title.contains(s))
 }
 
 fn friendly(exe: &str) -> (&str, AppStyle) {
