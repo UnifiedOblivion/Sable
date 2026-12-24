@@ -7,11 +7,13 @@ use std::{
 };
 
 /// A place that is not a folder on a drive.
+#[expect(dead_code, reason = "the pipe of the take-over track asks for these")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
     ThisPc,
     Bin,
 }
+#[expect(dead_code, reason = "the pipe of the take-over track asks for these")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ask {
     Folder(PathBuf),

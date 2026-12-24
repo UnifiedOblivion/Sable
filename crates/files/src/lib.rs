@@ -24,6 +24,7 @@ mod layout;
 mod mouse;
 mod pane;
 mod path;
+mod reach;
 #[cfg(test)]
 mod review;
 mod shared;
@@ -39,6 +40,7 @@ pub use layout::{Control, Layout, PaneLayout, Rect, Spot, CAPTION, TITLE};
 pub use mouse::Button;
 pub use pane::{Column, Columns, Pane};
 pub use path::{Address, Choice};
+pub use reach::Reach;
 pub use shared::{Known, Pin, Shared, View, Views};
 pub use tabs::Tab;
 

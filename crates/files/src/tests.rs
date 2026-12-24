@@ -413,8 +413,17 @@ fn columns_are_sorted_moved_sized_and_kept() {
     assert_eq!(s.f.moving_column(), Some((0, By::Size, By::Modified)));
     s.f.up(Button::Left, to, NONE);
     s.f.lay();
-    let order: Vec<By> = s.f.layout.panes[0].columns.iter().map(|c| c.0).collect();
-    assert_eq!(order, [By::Name, By::Size, By::Modified]);
+    let order = |s: &Stage| -> Vec<By> {
+        let columns = s.f.layout.panes[0].columns.iter();
+        columns.map(|c| c.0).collect()
+    };
+    assert_eq!(order(&s), [By::Name, By::Size, By::Modified, By::Kind]);
+    // Where there is no room for all, the names keep theirs.
+    s.f.size.0 = 760.;
+    s.f.lay();
+    assert_eq!(order(&s), [By::Name, By::Size, By::Modified]);
+    s.f.size.0 = 1180.;
+    s.f.lay();
     // The line before a column behind the name moves its left side.
     let edge = s.middle(Spot::Edge(0, By::Size));
     s.f.down(Button::Left, edge, 1, NONE);

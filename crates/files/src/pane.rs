@@ -24,7 +24,8 @@ impl Default for Columns {
         Self(vec![
             column(By::Name, 0., true),
             column(By::Modified, 148., true),
-            column(By::Kind, 148., false),
+            // It gives way first where there is no room for all.
+            column(By::Kind, 148., true),
             column(By::Size, 88., true),
         ])
     }

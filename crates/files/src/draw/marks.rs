@@ -290,9 +290,17 @@ pub fn paper(c: &Canvas, p: Palette, at: Rect, depth: f32) {
             return;
         }
         let edge = if p.light {
-            [(0., 0xffffff, 0.95), (0.2, 0xffffff, 0.7), (1., 0xffffff, 0.5)]
+            [
+                (0., 0xffffff, 0.95),
+                (0.2, 0xffffff, 0.7),
+                (1., 0xffffff, 0.5),
+            ]
         } else {
-            [(0., 0xffffff, 0.22), (0.12, 0xffffff, 0.09), (1., 0xffffff, 0.05)]
+            [
+                (0., 0xffffff, 0.22),
+                (0.12, 0xffffff, 0.09),
+                (1., 0xffffff, 0.05),
+            ]
         };
         c.ring_linear(x, y, w, h, R, &edge, 1., c.px)
     });
@@ -306,11 +314,24 @@ pub fn window(c: &Canvas, x: f32, y: f32, part: f32, on: bool, ink: u32) {
     c.stamp(k, (x, y), (16., 16.), |c| {
         let px = c.px;
         let line = (1.2 / px).round() * px;
-        let (l, t, w, h) = (px * (1. / px).round(), c.snap(2.5), c.snap(14.), c.snap(11.));
+        let (l, t, w, h) = (
+            px * (1. / px).round(),
+            c.snap(2.5),
+            c.snap(14.),
+            c.snap(11.),
+        );
         c.ring(l, t, w, h, 2.5, ink, 1., line);
         let at = c.snap(l + (w - line) * part);
         if on {
-            c.fill(l + line, t + line, at - l - line, h - 2. * line, 1., ink, 0.32)
+            c.fill(
+                l + line,
+                t + line,
+                at - l - line,
+                h - 2. * line,
+                1.,
+                ink,
+                0.32,
+            )
         }
         c.fill(at, t + line, line, h - 2. * line, 0., ink, 1.)
     })

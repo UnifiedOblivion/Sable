@@ -1,0 +1,122 @@
+//! What is asked of the window by someone who uses neither its keys nor the
+//! pointer: a screen reader, or a voice.
+use crate::{Files, Mods, Part, Spot};
+
+/// What to do with a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// Choose it alone.
+    Only,
+    /// Choose it beside the others, or no longer.
+    Add(bool),
+    /// Bring the keyboard there and choose nothing.
+    Go,
+    /// Scroll it into sight.
+    See,
+    Open,
+}
+impl Files {
+    pub fn reach_row(&mut self, pane: usize, row: usize, how: Reach) {
+        if pane >= self.panes().len() {
+            return;
+        }
+        let (high, view) = (self.row.height(), self.view(pane));
+        if how == Reach::See {
+            return self.panes_mut()[pane].reveal(row, high, view);
+        }
+        let tab = self.tab;
+        self.leave_address();
+        self.tabs[tab].pane = pane;
+        self.part = Part::List;
+        self.by_keys = true;
+        let p = self.pane_mut();
+        p.slide = None;
+        let Some(f) = &mut p.folder else { return };
+        let Some(entry) = f.entry(row) else { return };
+        match how {
+            Reach::Add(on) => {
+                if f.chosen.has(entry) != on {
+                    let ctrl = Mods {
+                        ctrl: true,
+                        ..Default::default()
+                    };
+                    f.press(row, ctrl)
+                }
+            }
+            Reach::Go => f.cursor = Some(entry),
+            _ => f.only(entry),
+        }
+        p.reveal(row, high, view);
+        if how == Reach::Open {
+            self.open_chosen(false)
+        }
+    }
+    /// Press a control.
+    pub fn reach_press(&mut self, spot: Spot) {
+        self.press(spot, Mods::default())
+    }
+    /// Bring the keyboard to a control.
+    pub fn reach(&mut self, spot: Spot) {
+        self.by_keys = true;
+        match spot {
+            Spot::Path(pane) | Spot::Filter(pane) => {
+                let tab = self.tab;
+                self.tabs[tab].pane = pane;
+                self.press(spot, Mods::default());
+                return;
+            }
+            Spot::Choice(i) => {
+                if let Some(a) = &mut self.address {
+                    a.at = Some(i)
+                }
+                return;
+            }
+            _ => {}
+        }
+        for part in [Part::Tabs, Part::Bar, Part::Side, Part::Header] {
+            let was = std::mem::replace(&mut self.part, part);
+            if let Some(at) = self.stops().iter().position(|s| *s == spot) {
+                self.place = at;
+                return;
+            }
+            self.part = was
+        }
+    }
+    /// Put a text in the path box or in a filter, in the place of what is
+    /// written there.
+    pub fn reach_write(&mut self, spot: Spot, text: &str) {
+        self.reach(spot);
+        match spot {
+            Spot::Path(_) => {
+                if let Some(a) = &mut self.address {
+                    a.field.all()
+                }
+            }
+            Spot::Filter(_) => self.pane_mut().filter.all(),
+            _ => return,
+        }
+        self.write(text)
+    }
+}
+
+#[test]
+fn a_voice_does_what_the_keys_do() {
+    use crate::tests::Stage;
+    let mut s = Stage::new();
+    let files = ["one", "two", "three", "four"].map(|n| (n, 1u64, 1i64, 0u32));
+    s.show(r"C:\a", &files);
+    s.f.reach_row(0, 1, Reach::Only);
+    s.f.reach_row(0, 3, Reach::Add(true));
+    assert_eq!(s.chosen(), ["one", "two"]);
+    s.f.reach_row(0, 1, Reach::Add(false));
+    s.f.reach_row(0, 1, Reach::Add(false));
+    s.f.reach_row(0, 0, Reach::Go);
+    assert_eq!(s.chosen(), ["two"]);
+    s.f.reach(Spot::Pin(1));
+    assert_eq!((s.f.part, s.f.stop_at()), (Part::Side, Some(Spot::Pin(1))));
+    s.f.reach_write(Spot::Filter(0), "t");
+    s.f.reach_write(Spot::Filter(0), "th");
+    assert_eq!(s.names(), ["three"]);
+    s.f.reach_write(Spot::Path(0), r"C:\b");
+    assert_eq!(s.f.address.as_ref().unwrap().field.text, r"C:\b")
+}

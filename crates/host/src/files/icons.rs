@@ -92,7 +92,10 @@ impl Icons {
             there.push((entry, icon));
             return false;
         }
-        self.ask(What::Own(list.clone(), entry, key.0, px), Some(send.clone()));
+        self.ask(
+            What::Own(list.clone(), entry, key.0, px),
+            Some(send.clone()),
+        );
         true
     }
     fn ask(self: &Arc<Self>, what: What, asker: Asker) {

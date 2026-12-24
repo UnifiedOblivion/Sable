@@ -23,6 +23,8 @@ pub enum News {
     Watching(PathBuf, Option<Watch>),
     /// Something changed in a folder.
     Changed(PathBuf),
+    /// Windows says from now on when a type gets another icon.
+    Listening(TypesWatch),
     /// Sable's settings are watched, and may have changed.
     Settling(Watch),
     Settled,
@@ -62,7 +64,20 @@ impl Manager {
     }
     fn hear(&mut self, news: News) {
         match news {
-            News::Card(card) => self.card = said(card),
+            News::Card(card) => {
+                self.calling = false;
+                let Some(card) = said(card) else {
+                    // This PC has none that works. The processor goes on.
+                    self.cards = false;
+                    return;
+                };
+                // Someone may have come back since it was called, or gone.
+                if card.warp == self.rested {
+                    self.card = Some(card)
+                } else {
+                    self.call(self.rested)
+                }
+            }
             News::Loaded(ticket, answer) => self.loaded(ticket, *answer),
             News::SoFar(ticket, n) => {
                 for w in self.windows.iter_mut().filter(|w| w.files.awaits(ticket)) {
@@ -122,6 +137,7 @@ impl Manager {
                 all.filter(|w| w.path == path).for_each(|w| w.due = true);
                 self.look_again()
             }
+            News::Listening(watch) => self.types = Some(watch),
             News::Settling(watch) => self.settings = Some(watch),
             News::Settled => self.work.settings(),
             News::Settings(prefs) => {

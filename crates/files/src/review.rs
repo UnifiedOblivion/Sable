@@ -21,7 +21,12 @@ pub(crate) fn project() -> Vec<(&'static str, u64, i64, u32)> {
         ("ui", 0, ago(26), DIR),
         (".gitattributes", 164, ago(24 * 200), 0),
         (".gitignore", 412, ago(24 * 60), 0),
-        ("Annual report 2025, final version with comments from everyone.docx", 2_483_112, ago(24 * 9), 0),
+        (
+            "Annual report 2025, final version with comments from everyone.docx",
+            2_483_112,
+            ago(24 * 9),
+            0,
+        ),
         ("Cargo.lock", 98_304, ago(5), 0),
         ("Cargo.toml", 2_214, ago(5), 0),
         ("CHANGELOG.md", 48_120, ago(28), 0),
@@ -32,7 +37,12 @@ pub(crate) fn project() -> Vec<(&'static str, u64, i64, u32)> {
         ("README.md", 9_310, ago(4), 0),
         ("rust-toolchain.toml", 88, ago(24 * 90), 0),
         ("Theme for strings.mp3", 8_412_990, ago(24 * 33), 0),
-        ("Zeichnung für Köln (überarbeitet).pdf", 1_204_331, ago(24 * 20), 0),
+        (
+            "Zeichnung für Köln (überarbeitet).pdf",
+            1_204_331,
+            ago(24 * 20),
+            0,
+        ),
         ("backup 2026-12-01.zip", 734_003_200, ago(24 * 22), 0),
         ("build.ps1", 1_902, ago(24 * 2), 0),
         ("notes.txt", 0, ago(0), 0),
@@ -54,12 +64,28 @@ const fn look(name: &'static str, style: InterfaceStyle, material: Material) -> 
 }
 pub(crate) const LOOKS: [Look; 7] = [
     look("sable-glass", InterfaceStyle::Sable, Material::LiquidGlass),
-    look("sable-dark-glass", InterfaceStyle::Sable, Material::DarkLiquidGlass),
-    look("sable-light", InterfaceStyle::Sable, Material::LightLiquidGlass),
+    look(
+        "sable-dark-glass",
+        InterfaceStyle::Sable,
+        Material::DarkLiquidGlass,
+    ),
+    look(
+        "sable-light",
+        InterfaceStyle::Sable,
+        Material::LightLiquidGlass,
+    ),
     look("dither", InterfaceStyle::Dither, Material::PureObsidian),
-    look("dither-light", InterfaceStyle::Dither, Material::LightLiquidGlass),
+    look(
+        "dither-light",
+        InterfaceStyle::Dither,
+        Material::LightLiquidGlass,
+    ),
     look("focus", InterfaceStyle::Focus, Material::PureObsidian),
-    look("focus-light", InterfaceStyle::Focus, Material::LightLiquidGlass),
+    look(
+        "focus-light",
+        InterfaceStyle::Focus,
+        Material::LightLiquidGlass,
+    ),
 ];
 pub(crate) fn skin(l: &Look) -> (Skin, Preferences) {
     let prefs = Preferences {
@@ -81,7 +107,11 @@ fn desktop(w: usize, h: usize, p: render::Palette) -> Image {
             let mix = |a: f32, b: f32| (a + (b - a) * hill).clamp(0., 255.) as u32;
             let sun = (1. - ((u - 0.75).powi(2) * 3. + (v - 0.2).powi(2) * 6.).sqrt()).max(0.);
             let add = (sun * 90.) as u32;
-            let (r, g, b) = (mix(38., 214.) + add, mix(44., 150.) + add, mix(74., 168.) + add);
+            let (r, g, b) = (
+                mix(38., 214.) + add,
+                mix(44., 150.) + add,
+                mix(74., 168.) + add,
+            );
             let n = p.seen(r.min(255) << 16 | g.min(255) << 8 | b.min(255));
             pixels.extend([n as u8, (n >> 8) as u8, (n >> 16) as u8, 255])
         }
@@ -98,8 +128,23 @@ pub(crate) fn stage(scale: f32) -> Stage {
     s.f.row = Row::Middle;
     let px = s.f.icon_px();
     let endings = [
-        "", "docx", "lock", "toml", "md", "jpg", "mp4", "xlsx", "mp3", "pdf", "zip", "ps1", "txt",
-        "exe", "svg", "gitattributes", "gitignore",
+        "",
+        "docx",
+        "lock",
+        "toml",
+        "md",
+        "jpg",
+        "mp4",
+        "xlsx",
+        "mp3",
+        "pdf",
+        "zip",
+        "ps1",
+        "txt",
+        "exe",
+        "svg",
+        "gitattributes",
+        "gitignore",
     ];
     // In the program a worker asks. Here nobody waits.
     let kinds = std::thread::spawn(move || {

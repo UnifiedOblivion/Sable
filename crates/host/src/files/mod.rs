@@ -10,7 +10,7 @@ use super::{
     *,
 };
 use ::files::{words, Files, Pin, Shared, Skin, Spot, Tab, Want, Whole};
-use platform_win::listing::{self, Home, Moment, Opened, Trouble, Watch, Whereabouts};
+use platform_win::listing::{self, Home, Moment, Opened, Trouble, TypesWatch, Watch, Whereabouts};
 use render::chain::{Card, Composer, Engine, Screen};
 use std::{
     cell::RefCell,
@@ -26,6 +26,9 @@ mod icons;
 mod input;
 mod kept;
 #[cfg(test)]
+mod lab;
+mod spoken;
+#[cfg(test)]
 mod stage;
 #[cfg(test)]
 mod tests;
@@ -39,8 +42,10 @@ use work::Work;
 const PATIENCE: f64 = 0.15;
 /// The graphics card takes over when nobody has done anything for this long.
 const QUIET: f64 = 0.5;
-/// After this long without a touch everything that can be let go is.
-const REST: f64 = 60.;
+/// After this long without a touch everything that can be let go is. The
+/// driver of the graphics card is most of it, so the processor takes over
+/// again. The card is called back by the first touch.
+const REST: f64 = 30.;
 /// The process ends this long after its last window. Until then the next one
 /// opens in a fraction of the time.
 const LINGER: f64 = 60.;
@@ -70,14 +75,22 @@ struct Win {
     dirty: bool,
     /// Something in it is on its way, so the next picture is due at once.
     moving: bool,
-    /// When it was last drawn.
+    /// When it was last drawn, and how long its display shows a picture.
     drawn: f64,
+    period: f64,
     /// It is not shown yet, and is at this moment, folder or not.
     waits: Option<f64>,
     /// The size its icons were asked for.
     px: u32,
     /// When it looks different although nothing happens.
     wakes: Option<f64>,
+    /// When screen readers hear what changed, and the folder and filter they
+    /// were told of last.
+    tells: Option<f64>,
+    said: Option<(PathBuf, String)>,
+    /// When each picture was begun and done, for the lab.
+    #[cfg(test)]
+    log: Vec<(f64, f64)>,
 }
 /// Every window of the process.
 struct Manager {
@@ -87,6 +100,10 @@ struct Manager {
     windows: Vec<Win>,
     /// A device that waits for a quiet moment to take over.
     card: Option<Card>,
+    /// One is being made.
+    calling: bool,
+    /// The graphics card may be used at all. Most tests do without.
+    cards: bool,
     glass: Option<Glass>,
     news: mpsc::Receiver<News>,
     post: Post,
@@ -100,6 +117,8 @@ struct Manager {
     watched: Vec<Watched>,
     /// Hears when Sable's settings change.
     settings: Option<Watch>,
+    /// Hears when a type of file gets another icon.
+    types: Option<TypesWatch>,
     /// When something was last pressed, moved or scrolled.
     touched: f64,
     rested: bool,
@@ -170,6 +189,8 @@ impl Manager {
             renderer,
             windows: vec![],
             card: None,
+            calling: false,
+            cards: true,
             glass: None,
             news,
             post,
@@ -182,6 +203,7 @@ impl Manager {
             kept: begin.kept,
             watched: vec![],
             settings: None,
+            types: None,
             touched: now(),
             rested: false,
             looping: false,
@@ -191,10 +213,18 @@ impl Manager {
         manager.dress(ContrastTheme::current());
         Ok(manager)
     }
-    /// Have the graphics card made ready behind the first picture.
-    fn call_card(&self) {
+    /// Have the graphics card, or the processor, made ready to take over.
+    /// That takes a tenth of a second, so nobody waits for it.
+    fn call(&mut self, warp: bool) {
+        // One of the other kind was for a moment that has passed.
+        self.card = self.card.take().filter(|c| c.warp == warp);
+        let there = self.engine.warp == warp || self.card.is_some();
+        if there || self.calling || !self.cards {
+            return;
+        }
+        self.calling = true;
         let post = self.post.clone();
-        std::thread::spawn(move || post.send(News::Card(Card::new(false))));
+        std::thread::spawn(move || post.send(News::Card(Card::new(warp))));
     }
     /// Take the look from Sable's settings and from Windows.
     fn dress(&mut self, theme: Option<ContrastTheme>) {
@@ -299,8 +329,13 @@ impl Manager {
             dirty: true,
             moving: false,
             drawn: 0.,
+            period: frame::period(hwnd),
             waits: Some(now() + PATIENCE),
             wakes: None,
+            tells: None,
+            said: None,
+            #[cfg(test)]
+            log: vec![],
         });
         self.dress_window(self.windows.len() - 1);
         Ok(hwnd)
@@ -343,7 +378,7 @@ impl Manager {
             f.forget_icons()
         }
         // What begins to move has moved by one refresh in its first picture.
-        let dt = if w.moving { at - w.drawn } else { 1. / 120. };
+        let dt = if w.moving { at - w.drawn } else { w.period };
         w.moving = f.step(dt.clamp(0., 0.05));
         w.drawn = at;
         f.lay();
@@ -361,7 +396,10 @@ impl Manager {
         }
         let (tools, skin) = ((&*self.renderer, &self.engine, &self.composer), self.skin);
         let drawn = w.screen.frame(tools, pixels, scale, |c| f.draw(c, &skin));
+        #[cfg(test)]
+        w.log.push((at, now()));
         self.find_icons();
+        self.drawn_for_access(i);
         if drawn.is_err() && self.engine.lost() {
             return self.start_over();
         }
@@ -393,7 +431,8 @@ impl Manager {
                 .renew((&self.engine, &self.composer), size, scale)?;
             w.dirty = true
         }
-        self.call_card();
+        // The next touch calls the card again.
+        self.card = None;
         Ok(())
     }
     /// Let the graphics card take over, once nobody is doing anything.
@@ -414,18 +453,27 @@ impl Manager {
     /// The windows whose next picture is due, by what tells that they may be
     /// drawn, and the moment something else is.
     fn plan(&self) -> (Vec<(HANDLE, HWND)>, Option<f64>) {
-        let due = self.windows.iter().filter(|w| w.waits.is_none());
-        let due = due
-            .filter(|w| w.dirty || w.moving)
-            .map(|w| (w.screen.ready(), w.hwnd))
-            .collect();
+        let at = now();
+        let due = |w: &&Win| w.waits.is_none() && (w.dirty || w.moving);
+        // Windows says when a picture may follow the last. A window nobody
+        // sees is told so at once, and is held to the display's rate here.
+        let next = |w: &Win| w.drawn + w.period * 0.6;
+        let all = self.windows.iter().filter(due);
+        let (soon, later): (Vec<&Win>, Vec<&Win>) = all.partition(|w| next(w) <= at);
+        let still = soon.is_empty() && later.is_empty();
+        let due = soon.iter().map(|w| (w.screen.ready(), w.hwnd)).collect();
+        let later = later.into_iter().map(next).min_by(f64::total_cmp);
         let resting = self.rested || self.windows.is_empty();
         let times = self
             .windows
             .iter()
-            .flat_map(|w| [w.waits, w.wakes])
+            .flat_map(|w| [w.waits, w.wakes, w.tells])
             .chain([
-                self.card.as_ref().map(|_| self.touched + QUIET),
+                later,
+                self.card
+                    .as_ref()
+                    .filter(|_| still)
+                    .map(|_| self.touched + QUIET),
                 (!resting).then_some(self.touched + REST),
                 self.empty.map(|e| e + LINGER),
                 self.next_look(),
@@ -448,6 +496,9 @@ impl Manager {
                 w.wakes = None;
                 w.dirty = true
             }
+            if w.tells.is_some_and(|t| t <= at) {
+                self.tell(i)
+            }
         }
         let quiet = self.card.is_some() && self.touched + QUIET <= at;
         if quiet && !self.windows.iter().any(|w| w.moving || w.dirty) {
@@ -456,13 +507,18 @@ impl Manager {
             }
         }
         if !self.rested && self.touched + REST <= at {
-            self.rested = true;
-            self.windows.iter_mut().for_each(|w| w.files.rest());
-            self.serve_all();
-            self.engine.trim()
+            self.go_to_rest()
         }
         self.look_again();
         true
+    }
+    fn go_to_rest(&mut self) {
+        self.rested = true;
+        self.windows.iter_mut().for_each(|w| w.files.rest());
+        self.serve_all();
+        self.engine.trim();
+        self.call(true);
+        let _ = release_free_heap();
     }
 }
 
@@ -515,7 +571,8 @@ pub fn role() -> AnyResult<()> {
     listing::waits::never_here();
     let mut manager = Manager::new(data.join().ok().flatten())?;
     manager.ask(asked())?;
-    manager.call_card();
+    manager.call(false);
+    manager.work.watch_types();
     MANAGER.set(Some(manager));
     while turn() {}
     if let Some(m) = MANAGER.take() {

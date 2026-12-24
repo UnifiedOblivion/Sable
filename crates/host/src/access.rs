@@ -47,6 +47,8 @@ const ATTENTION: Wait = Wait::from_secs(10);
 /// What an element is, in UI Automation's own vocabulary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
+    /// One that Windows gives a frame.
+    Window,
     Pane,
     Toolbar,
     Group,
@@ -84,6 +86,8 @@ pub enum What {
     Capture(capture::Act),
     /// On a card above the Dock or a widget on the desktop.
     Widget(widgets::Action),
+    /// In a window of Sable Files, which knows its own by their numbers.
+    Files,
 }
 /// One thing on a surface.
 #[derive(Clone, Debug)]
@@ -116,16 +120,47 @@ pub struct Element {
     /// Its place among how many. For a list that shows a part of itself.
     pub place: Option<(i32, i32)>,
 }
+/// A list too long to hand over whole, as it stood when it was read. The rows
+/// in sight are elements like all others. The rest can be asked for one at a
+/// time, on any thread, and each has a number of its own.
+pub trait Long: Send + Sync {
+    /// The number of the list they are in.
+    fn list(&self) -> i32;
+    /// A row by its number. One out of sight has no place on the screen.
+    fn row(&self, id: i32) -> Option<Element>;
+    /// The first row after one, or from the top, that is what is sought.
+    fn after(&self, id: Option<i32>, sought: &Sought) -> Option<i32>;
+    /// Every row that is chosen, up to so many.
+    fn chosen(&self, most: usize) -> Vec<i32>;
+}
+pub enum Sought {
+    Any,
+    Name(String),
+    Chosen(bool),
+}
 /// A surface as it stood when it was read.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct Tree {
     pub items: Vec<Element>,
     /// The element the keyboard is on.
     pub focus: Option<i32>,
+    /// Lists of which only the rows in sight are among the items.
+    pub long: Vec<Arc<dyn Long>>,
 }
 impl Tree {
     pub fn find(&self, id: i32) -> Option<usize> {
         self.items.iter().position(|e| e.id == id)
+    }
+    /// A row out of sight, with what it lies in and nothing else.
+    fn far(&self, id: i32) -> Option<Self> {
+        let (long, mut row) = self.long.iter().find_map(|l| Some((l, l.row(id)?)))?;
+        let mut list = self.items.get(self.find(long.list())?)?.clone();
+        (list.parent, row.parent) = (0, 1);
+        Some(Self {
+            items: vec![self.items.first()?.clone(), list, row],
+            focus: self.focus,
+            long: self.long.clone(),
+        })
     }
     pub fn children(&self, of: usize) -> impl DoubleEndedIterator<Item = usize> + '_ {
         (1..self.items.len()).filter(move |i| self.items[*i].parent == of)
@@ -152,8 +187,12 @@ pub enum Verb {
     /// Take a switch from one side to the other.
     Flip,
     Choose,
+    /// Choose it beside what is chosen already, or no longer.
+    Add(bool),
     /// Bring the keyboard here.
     Focus,
+    /// Scroll it into sight.
+    Reveal,
     Open(bool),
     Level(f64),
     Write(String),
@@ -320,6 +359,29 @@ pub fn gone(hwnd: HWND) {
     unsafe {
         // Windows' own rule for a window that has given out a provider.
         UiaReturnRawElementProvider(hwnd, WPARAM(0), LPARAM(0), None);
+    }
+}
+/// What clients left to be done in a window that is not the shell's.
+pub fn jobs(hwnd: HWND) -> Vec<(i32, Verb)> {
+    known(hwnd).map_or(vec![], |win| std::mem::take(&mut held(&win.state).jobs))
+}
+/// Hand over what such a window shows, and tell clients what changed in it.
+pub fn hand(hwnd: HWND, tree: Tree) {
+    let (win, tree) = (record(hwnd), Arc::new(tree));
+    let old = win.give(tree.clone());
+    if listening() {
+        provider::raise(&win, old.as_deref(), &tree)
+    }
+}
+/// Whether a client follows such a window: it has the keyboard, or it was
+/// read a moment ago.
+pub fn is_followed(hwnd: HWND, active: bool) -> bool {
+    listening() && (active || known(hwnd).is_some_and(|w| w.read_lately()))
+}
+/// Have a screen reader say something about such a window.
+pub fn say(hwnd: HWND, text: &str) {
+    if listening() {
+        provider::notify(&record(hwnd), text, false)
     }
 }
 /// Whether any client is there to hear of a change. Nothing below builds,

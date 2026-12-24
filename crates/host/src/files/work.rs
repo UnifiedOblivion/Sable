@@ -2,6 +2,7 @@
 //! Each question has a thread of its own, so a drive that does not answer
 //! holds up nobody but itself, and the answer goes into the inbox.
 use super::{
+    frame,
     icons::{Found, Icons},
     kept, News, Post,
 };
@@ -220,6 +221,16 @@ impl Work {
         away("settings", move || {
             let read = data.and_then(|d| settings(&d));
             post.send(News::Settings(read.map(Box::new)))
+        })
+    }
+    /// Hear when a type of file gets another icon.
+    pub fn watch_types(&self) {
+        let post = self.post.clone();
+        away("types", move || {
+            let hub = HWND(post.hub as _);
+            if let Some(watch) = TypesWatch::new(hub, frame::TYPES) {
+                post.send(News::Listening(watch))
+            }
         })
     }
     /// Hear when Sable's settings change.

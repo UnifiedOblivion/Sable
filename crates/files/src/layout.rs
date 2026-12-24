@@ -131,7 +131,7 @@ pub const DRIVE: f32 = 40.;
 pub const CHOICE: f32 = 32.;
 pub const TEXT: f32 = 13.;
 /// The least a name is shown in before another column gives way to it.
-const NAME: f32 = 180.;
+const NAME: f32 = 240.;
 
 impl Files {
     /// The side bar is down to its icons, by choice or for want of room.

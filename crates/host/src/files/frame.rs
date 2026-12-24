@@ -6,6 +6,7 @@
 //! So a message is written down and taken up when nothing else is going on,
 //! and what Windows wants to know at once is answered from a few numbers that
 //! are kept for it.
+use crate::access;
 use std::{cell::RefCell, collections::VecDeque};
 use windows::{
     core::{w, Result, PCWSTR},
@@ -25,6 +26,8 @@ use windows::{
 pub const CLASS: PCWSTR = w!("Sable.Files");
 /// Something a worker found lies in the inbox.
 pub const NEWS: u32 = WM_APP + 1;
+/// A type of file was given to another program.
+pub const TYPES: u32 = WM_APP + 2;
 /// The least a window can be, in units.
 const LEAST: (f32, f32) = (480., 320.);
 
@@ -68,8 +71,11 @@ pub enum Event {
     Look,
     /// A drive came or went.
     Drives,
+    Types,
     /// Windows moves or sizes the window in a loop of its own, or no longer.
     Loop(bool),
+    /// A screen reader asks what is in the window, or for something in it.
+    Asked,
     News,
     Close,
 }
@@ -137,6 +143,26 @@ pub fn maximized(hwnd: HWND) -> bool {
 }
 pub fn minimized(hwnd: HWND) -> bool {
     unsafe { IsIconic(hwnd).as_bool() }
+}
+/// How long the display a window is on shows one picture, in seconds.
+pub fn period(hwnd: HWND) -> f64 {
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    let mut mode = DEVMODEW {
+        dmSize: size_of::<DEVMODEW>() as u16,
+        ..Default::default()
+    };
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let _ = GetMonitorInfoW(monitor, &mut info.monitorInfo);
+        let name = PCWSTR(info.szDevice.as_ptr());
+        let _ = EnumDisplaySettingsW(name, ENUM_CURRENT_SETTINGS, &mut mode);
+    }
+    // One or nought stands for whatever the display does by itself.
+    match mode.dmDisplayFrequency {
+        hz @ 2.. => 1. / hz as f64,
+        _ => 1. / 60.,
+    }
 }
 pub fn is_full(hwnd: HWND) -> bool {
     frame(hwnd, |f| f.before.is_some()) == Some(true)
@@ -340,7 +366,9 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         }
         WM_ENTERSIZEMOVE | WM_ENTERMENULOOP => return tell(hwnd, Event::Loop(true)),
         WM_EXITSIZEMOVE | WM_EXITMENULOOP => return tell(hwnd, Event::Loop(false)),
-        WM_DEVICECHANGE if [DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE].contains(&(w.0 as u32)) => {
+        WM_DEVICECHANGE
+            if [DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE].contains(&(w.0 as u32)) =>
+        {
             tell(hwnd, Event::Drives);
         }
         // An input method writes beside the caret.
@@ -475,7 +503,17 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         }
         WM_CLOSE => return tell(hwnd, Event::Close),
         NEWS => return tell(hwnd, Event::News),
-        WM_DESTROY => FRAMES.with_borrow_mut(|all| all.retain(|f| f.hwnd != hwnd.0 as isize)),
+        TYPES => return tell(hwnd, Event::Types),
+        access::ASK => return tell(hwnd, Event::Asked),
+        WM_GETOBJECT => {
+            if let Some(answer) = access::object(hwnd, w, l) {
+                return answer;
+            }
+        }
+        WM_DESTROY => {
+            access::gone(hwnd);
+            FRAMES.with_borrow_mut(|all| all.retain(|f| f.hwnd != hwnd.0 as isize))
+        }
         _ => {}
     }
     DefWindowProcW(hwnd, msg, w, l)
@@ -529,11 +567,7 @@ pub fn on_screen(hwnd: HWND, (x, y): (i32, i32)) -> (i32, i32) {
 /// A window for folders, not yet shown. `size` is in units. `beside` is the
 /// window it was opened from: the new one stands a step down and to the
 /// right, or at the place a tab was let go.
-pub fn window(
-    size: (f32, f32),
-    beside: Option<HWND>,
-    place: Option<(i32, i32)>,
-) -> Result<HWND> {
+pub fn window(size: (f32, f32), beside: Option<HWND>, place: Option<(i32, i32)>) -> Result<HWND> {
     unsafe {
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP,

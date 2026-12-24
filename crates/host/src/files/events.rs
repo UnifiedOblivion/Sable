@@ -27,8 +27,14 @@ impl Manager {
             Event::News => return self.take_news(),
             Event::Look => return self.dress(ContrastTheme::current()),
             Event::Drives => return self.work.drives(),
+            Event::Types => return self.new_types(),
+            Event::Asked => return self.answer_access(hwnd),
             Event::Loop(on) => {
                 self.looping = on;
+                // It may stand on another display now.
+                if let Some(i) = self.at(hwnd) {
+                    self.windows[i].period = frame::period(hwnd)
+                }
                 return;
             }
             Event::Close => {
@@ -40,15 +46,23 @@ impl Manager {
             _ => {}
         }
         let Some(i) = self.at(hwnd) else { return };
-        self.touched = now();
-        self.rested = false;
+        // What nobody does to it, like being drawn anew, wakes nothing.
+        let quiet = matches!(
+            event,
+            Event::Paint | Event::Leave | Event::Over(None) | Event::Active(false) | Event::Lost
+        );
+        if !quiet {
+            self.touched = now();
+            self.rested = false;
+            self.call(false)
+        }
         let scale = frame::scale(hwnd);
         let unit = |x: i32, y: i32| (x as f32 / scale, y as f32 / scale);
         let m = input::mods();
         let light = self.skin.follows_pointer();
         let w = &mut self.windows[i];
         let f = &mut w.files;
-        f.now = self.touched;
+        f.now = now();
         let mut changed = true;
         match event {
             Event::Size => {
@@ -126,6 +140,14 @@ impl Manager {
         frame::set_pointer(hwnd, pointer);
         self.serve(hwnd)
     }
+    /// Files of some type have another icon now.
+    fn new_types(&mut self) {
+        self.work.icons.forget();
+        for w in &mut self.windows {
+            w.files.forget_icons();
+            w.dirty = true
+        }
+    }
     /// The size a window goes back to. It is not known while it fills the
     /// display.
     fn own_size(&self, hwnd: HWND, f: &Files) -> (f32, f32) {
@@ -152,7 +174,7 @@ impl Manager {
         self.watch();
         if self.windows.is_empty() {
             self.empty = Some(now());
-            self.engine.trim()
+            self.go_to_rest()
         }
     }
     pub fn serve_all(&mut self) {

@@ -35,7 +35,15 @@ impl Card {
                     D3D_DRIVER_TYPE_HARDWARE
                 },
                 HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                if warp {
+                    // Its threads draw while the window goes on.
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT
+                } else {
+                    // A card has little to do here. Without threads of its
+                    // own its driver takes some megabytes less.
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT
+                        | D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS
+                },
                 None,
                 D3D11_SDK_VERSION,
                 Some(&mut d3d),
@@ -292,7 +300,9 @@ impl Screen {
         }
         self.chain.resize(e, size)?;
         self.chain.paint(r, e, scale, draw)?;
-        self.chain.present(false)?;
+        // With the next refresh, and never two in one. Whoever waits for
+        // `ready` first is not held up here.
+        self.chain.present(true)?;
         unsafe { self.root.SetContent(&self.chain.swap)? };
         c.commit()
     }

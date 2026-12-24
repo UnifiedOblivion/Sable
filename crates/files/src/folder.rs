@@ -344,30 +344,68 @@ fn begins(name: &[u8], wanted: &[char]) -> bool {
 /// Whether each file matches a filter: every word of it somewhere in the
 /// name, or a pattern with `*` and `?` for the whole of it.
 fn matching(list: &Listing, filter: &str) -> Vec<bool> {
-    let words: Vec<String> = filter.split_whitespace().map(str::to_lowercase).collect();
+    let words = filter
+        .split_whitespace()
+        .map(|w| Word::new(&w.to_lowercase()));
+    let words: Vec<Word> = words.collect();
     let mut kept = vec![true; list.len()];
-    for word in &words {
-        let pattern = word.contains(['*', '?']);
-        if word.is_ascii() && !pattern {
-            let word = word.as_bytes();
-            for (i, kept) in kept.iter_mut().enumerate() {
-                *kept = *kept && holds(list.name(i), word)
-            }
-            continue;
-        }
-        let letters: Vec<char> = word.chars().collect();
+    if words.is_empty() {
+        return kept;
+    }
+    // A long folder is gone through by several hands, so that every letter
+    // is answered in the next picture.
+    let hands = match list.len() {
+        0..20_000 => 1,
+        _ => std::thread::available_parallelism().map_or(1, |n| n.get().min(8)),
+    };
+    let part = list.len().div_ceil(hands).max(1);
+    let look = |from: usize, kept: &mut [bool]| {
         for (i, kept) in kept.iter_mut().enumerate() {
-            if *kept {
-                let name = list.shown(i).to_lowercase();
-                *kept = if pattern {
-                    fits(&name.chars().collect::<Vec<_>>(), &letters)
-                } else {
-                    name.contains(word.as_str())
-                }
-            }
+            *kept = words.iter().all(|w| w.is_in(list, from + i))
+        }
+    };
+    if hands == 1 {
+        look(0, &mut kept);
+        return kept;
+    }
+    std::thread::scope(|s| {
+        for (hand, kept) in kept.chunks_mut(part).enumerate() {
+            s.spawn(move || look(hand * part, kept));
+        }
+    });
+    kept
+}
+/// One word of a filter, in small letters.
+struct Word {
+    text: String,
+    letters: Vec<char>,
+    pattern: bool,
+}
+impl Word {
+    fn new(text: &str) -> Self {
+        Self {
+            text: text.into(),
+            letters: text.chars().collect(),
+            pattern: text.contains(['*', '?']),
         }
     }
-    kept
+    fn is_in(&self, list: &Listing, i: usize) -> bool {
+        let name = list.name(i);
+        if name.is_ascii() {
+            // Most names are, and are compared where they lie.
+            return if self.pattern {
+                fits(name, &self.letters, |b| b.to_ascii_lowercase() as char)
+            } else {
+                self.text.is_ascii() && holds(name, self.text.as_bytes())
+            };
+        }
+        let name = list.shown(i).to_lowercase();
+        if self.pattern {
+            fits(&name.chars().collect::<Vec<_>>(), &self.letters, |c| *c)
+        } else {
+            name.contains(self.text.as_str())
+        }
+    }
 }
 /// Whether a name holds plain letters, in capitals or not.
 fn holds(name: &[u8], word: &[u8]) -> bool {
@@ -380,13 +418,13 @@ fn holds(name: &[u8], word: &[u8]) -> bool {
     let bit = if first.is_ascii_lowercase() { 0x20 } else { 0 };
     (0..=last).any(|i| name[i] | bit == first && name[i..i + word.len()].eq_ignore_ascii_case(word))
 }
-fn fits(name: &[char], pattern: &[char]) -> bool {
+fn fits<T>(name: &[T], pattern: &[char], letter: impl Fn(&T) -> char) -> bool {
     let (mut n, mut p, mut star) = (0, 0, None);
     while n < name.len() {
         if p < pattern.len() && pattern[p] == '*' {
             star = Some((p, n));
             p += 1
-        } else if p < pattern.len() && (pattern[p] == '?' || pattern[p] == name[n]) {
+        } else if p < pattern.len() && (pattern[p] == '?' || pattern[p] == letter(&name[n])) {
             n += 1;
             p += 1
         } else if let Some((at, from)) = star {
@@ -548,6 +586,20 @@ pub mod tests {
             ("  ", 5),
         ] {
             assert_eq!(count(filter), n, "{filter:?}")
+        }
+        // Several hands find in a long folder what one does.
+        let names: Vec<String> = (0..25_000).map(|i| format!("Übung {i}.txt")).collect();
+        let mut long: Vec<&str> = names.iter().map(String::as_str).collect();
+        long.extend(["plain 24999.txt", "the last"]);
+        let mut f = folder(&long);
+        for (filter, n) in [
+            ("24999", 2),
+            ("ÜBUNG 7.t", 2500),
+            ("*9999.txt", 2),
+            ("last", 1),
+        ] {
+            f.set_filter(filter);
+            assert_eq!(f.rows.len(), n, "{filter:?}")
         }
     }
     #[test]

@@ -63,6 +63,36 @@ pub fn known_kind(ending: &str, px: u32) -> Option<Kind> {
 pub fn forget_kinds() {
     *known() = None
 }
+/// Tells a window with a message when a type is given to another program.
+/// Until this is dropped. The shell reports it, so nothing is looked up.
+pub struct TypesWatch(u32);
+impl TypesWatch {
+    pub fn new(window: HWND, message: u32) -> Option<Self> {
+        let all = SHChangeNotifyEntry {
+            pidl: std::ptr::null_mut(),
+            fRecursive: true.into(),
+        };
+        // The old way of delivery: there is nothing in it to be taken.
+        let id = unsafe {
+            SHChangeNotifyRegister(
+                window,
+                SHCNRF_ShellLevel,
+                SHCNE_ASSOCCHANGED.0 as i32,
+                message,
+                1,
+                &all,
+            )
+        };
+        (id != 0).then_some(Self(id))
+    }
+}
+impl Drop for TypesWatch {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SHChangeNotifyDeregister(self.0);
+        }
+    }
+}
 fn ask(ending: &str, px: u32) -> Kind {
     waits::may();
     // Without one the shell answers for some types and not for others.
@@ -193,7 +223,9 @@ fn a_type_looks_like_a_file_of_it() {
     let _apartment = Apartment::enter();
     let dir = super::tests::Scratch::new("kinds");
     let mut seen = vec![];
-    for ending in ["jpg", "png", "mp4", "mp3", "docx", "pdf", "txt", "zip", "nosuch"] {
+    for ending in [
+        "jpg", "png", "mp4", "mp3", "docx", "pdf", "txt", "zip", "nosuch",
+    ] {
         let file = dir.file(&format!("file.{ending}"), 1);
         let (own, of_type) = (own_icon(&file, 32).unwrap(), kind(ending, 32).icon.unwrap());
         let same = own.pixels.iter().zip(&of_type.pixels);

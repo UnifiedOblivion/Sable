@@ -53,11 +53,30 @@ pub fn on_stage<T: Send>(work: impl FnOnce() -> T + Send) -> T {
         .unwrap()
     })
 }
+/// Run `work` on another thread of the same desktop, while the windows of
+/// this one live on. A screen reader stands there.
+pub fn beside<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    let desk = unsafe { GetThreadDesktop(GetCurrentThreadId()) }.unwrap().0 as isize;
+    std::thread::scope(|s| {
+        let other = s.spawn(move || unsafe {
+            SetThreadDesktop(HDESK(desk as _)).unwrap();
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+            let done = work();
+            CoUninitialize();
+            done
+        });
+        while !other.is_finished() {
+            settle(5)
+        }
+        other.join().unwrap()
+    })
+}
 /// The windows of this thread with the first of them, which shows a folder.
 /// Sable's settings on this PC are not read.
 pub fn open(folder: &Path, prefs: Preferences) -> HWND {
     let mut m = Manager::new(None).unwrap();
     m.show = SW_SHOWNA;
+    m.cards = false;
     m.prefs = prefs;
     m.dress(None);
     let hwnd = m.ask(Ask::Folder(folder.into())).unwrap();

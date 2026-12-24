@@ -86,6 +86,127 @@ fn a_window_opens_whole_and_hears_of_changes() {
     })
 }
 
+/// UI Automation itself, as Narrator uses it, on a folder longer than a
+/// window. Run it by hand:
+/// `cargo test -p sable a_screen_reader -- --ignored`
+#[test]
+#[ignore = "needs a desktop session"]
+fn a_screen_reader_reads_a_long_folder() {
+    use windows::{core::BSTR, Win32::System::Variant::VARIANT, Win32::UI::Accessibility::*};
+    let dir = Scratch::new("reader");
+    (0..3000).for_each(|i| drop(dir.file(&format!("file {i}.txt"))));
+    on_stage(|| {
+        let hwnd = open(&dir.0, Preferences::default()).0 as isize;
+        assert!(until(5000, is_there));
+        beside(|| unsafe {
+            let uia: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+            let window = uia.ElementFromHandle(HWND(hwnd as _)).unwrap();
+            assert_eq!(
+                window.CurrentControlType().unwrap(),
+                UIA_WindowControlTypeId
+            );
+            let by_type = |kind: UIA_CONTROLTYPE_ID| {
+                uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(kind.0))
+                    .unwrap()
+            };
+            let list = window
+                .FindFirst(TreeScope_Descendants, &by_type(UIA_ListControlTypeId))
+                .unwrap();
+            assert!(list
+                .CurrentName()
+                .unwrap()
+                .to_string()
+                .starts_with("Files in"));
+            // The rows in sight are there at once, and no others.
+            let rows = list
+                .FindAll(TreeScope_Children, &by_type(UIA_ListItemControlTypeId))
+                .unwrap();
+            let seen = rows.Length().unwrap();
+            assert!((10..60).contains(&seen), "{seen} rows");
+            let place = |e: &IUIAutomationElement| {
+                let ask = |what| e.GetCurrentPropertyValue(what).unwrap();
+                (
+                    i32::try_from(&ask(UIA_PositionInSetPropertyId)).unwrap(),
+                    i32::try_from(&ask(UIA_SizeOfSetPropertyId)).unwrap(),
+                )
+            };
+            let first = rows.GetElement(0).unwrap();
+            assert_eq!(first.CurrentName().unwrap(), BSTR::from("file 0.txt"));
+            assert_eq!(place(&first), (1, 3000));
+            assert!(first
+                .CurrentHelpText()
+                .unwrap()
+                .to_string()
+                .contains("Today"));
+            // One far below is found by its name, and read where it is.
+            let all: IUIAutomationItemContainerPattern = list
+                .GetCurrentPatternAs(UIA_ItemContainerPatternId)
+                .unwrap();
+            let name = VARIANT::from("file 2500.txt");
+            let far = all
+                .FindItemByProperty(None, UIA_NamePropertyId, &name)
+                .unwrap();
+            assert_eq!(place(&far), (2501, 3000));
+            assert!(far.CurrentIsOffscreen().unwrap().as_bool());
+            let next = all
+                .FindItemByProperty(&far, UIA_PROPERTY_ID(0), &VARIANT::default())
+                .unwrap();
+            assert_eq!(next.CurrentName().unwrap(), BSTR::from("file 2501.txt"));
+            // Asked into sight, it is a row like the others.
+            let real: IUIAutomationVirtualizedItemPattern = far
+                .GetCurrentPatternAs(UIA_VirtualizedItemPatternId)
+                .unwrap();
+            real.Realize().unwrap();
+            let wait = |what: &str, is: &dyn Fn() -> bool| {
+                let from = std::time::Instant::now();
+                while !is() {
+                    assert!(from.elapsed() < Duration::from_secs(3), "{what}");
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+            };
+            wait("it came into sight", &|| {
+                !far.CurrentIsOffscreen().unwrap().as_bool()
+            });
+            // Choose it, and another beside it.
+            for (row, add) in [(&far, false), (&next, true)] {
+                let item: IUIAutomationSelectionItemPattern =
+                    row.GetCurrentPatternAs(UIA_SelectionItemPatternId).unwrap();
+                if add {
+                    item.AddToSelection().unwrap()
+                } else {
+                    item.Select().unwrap()
+                }
+                wait("it was chosen", &|| {
+                    item.CurrentIsSelected().unwrap().as_bool()
+                });
+            }
+            let chosen: IUIAutomationSelectionPattern =
+                list.GetCurrentPatternAs(UIA_SelectionPatternId).unwrap();
+            assert!(chosen.CurrentCanSelectMultiple().unwrap().as_bool());
+            assert_eq!(chosen.GetCurrentSelection().unwrap().Length().unwrap(), 2);
+            // A name typed into the filter by voice.
+            let edits = window
+                .FindAll(TreeScope_Descendants, &by_type(UIA_EditControlTypeId))
+                .unwrap();
+            let filter = (0..edits.Length().unwrap())
+                .map(|i| edits.GetElement(i).unwrap())
+                .find(|e| e.CurrentName().unwrap() == BSTR::from(words::FILTER))
+                .unwrap();
+            let text: IUIAutomationValuePattern =
+                filter.GetCurrentPatternAs(UIA_ValuePatternId).unwrap();
+            text.SetValue(&BSTR::from("file 2999.txt")).unwrap();
+            wait("the filter left one file", &|| {
+                let rows = list
+                    .FindAll(TreeScope_Children, &by_type(UIA_ListItemControlTypeId))
+                    .unwrap();
+                rows.Length().unwrap() == 1
+            });
+        });
+        leave()
+    })
+}
+
 /// The handover, seen from outside. Pictures of the window are taken without
 /// a pause while the graphics card takes over. None may be empty, and none
 /// may differ from the one before by more than an eye can see.
@@ -123,14 +244,17 @@ fn nobody_sees_the_graphics_card_take_over() {
                     seen
                 });
                 settle(100);
-                let card = Card::new(false).unwrap();
-                manager(|m| {
-                    m.card = Some(card);
-                    let started = std::time::Instant::now();
-                    m.hand_over().unwrap();
-                    println!("{style:?}: this thread was held {:?}", started.elapsed());
-                });
-                settle(150);
+                // To the card, back to the processor at rest, and once more.
+                for warp in [false, true, false] {
+                    let card = Card::new(warp).unwrap();
+                    manager(|m| {
+                        m.card = Some(card);
+                        let started = std::time::Instant::now();
+                        m.hand_over().unwrap();
+                        println!("{style:?}: this thread was held {:?}", started.elapsed());
+                    });
+                    settle(150)
+                }
                 stop.send(()).unwrap();
                 // The last picture may still need an answer from the window.
                 while !eye.is_finished() {

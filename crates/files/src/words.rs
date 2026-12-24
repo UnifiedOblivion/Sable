@@ -43,6 +43,28 @@ pub fn column(by: By) -> &'static str {
         By::Size => "Size",
     }
 }
+/// What a screen reader calls the parts that have no words on them.
+pub const PLACES: &str = "Places";
+pub const SUGGESTIONS: &str = "Suggestions";
+pub const STATUS: &str = "Status";
+pub fn files_in(name: &str) -> String {
+    format!("Files in {name}")
+}
+/// What it adds to the column the files are sorted by.
+pub fn sorted(by: By, down: bool) -> &'static str {
+    match (by, down) {
+        (By::Name | By::Kind, false) => "sorted, A to Z",
+        (By::Name | By::Kind, true) => "sorted, Z to A",
+        (By::Modified, false) => "sorted, oldest first",
+        (By::Modified, true) => "sorted, newest first",
+        (By::Size, false) => "sorted, smallest first",
+        (By::Size, true) => "sorted, largest first",
+    }
+}
+/// What it says when a folder has come up.
+pub fn arrived(name: &str, status: &str) -> String {
+    format!("{name}, {status}")
+}
 /// The arrow behind a part of the path.
 pub fn inside(name: &str) -> String {
     format!("Folders in {name}")
