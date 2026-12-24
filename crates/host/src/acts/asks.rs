@@ -36,12 +36,18 @@ fn plain(words: &str) -> String {
         .trim()
         .to_owned()
 }
+/// Cut out of the middle: who a talk is with may stand at the end of a name as
+/// well as at its beginning.
 fn cut(words: &str, most: usize) -> String {
     let words = plain(words);
-    if words.chars().count() <= most {
+    let all = words.chars().count();
+    if all <= most {
         return words;
     }
-    words.chars().take(most - 1).chain(['…']).collect()
+    let end = (most - 1) / 2;
+    let begin: String = words.chars().take(most - 1 - end).collect();
+    let end: String = words.chars().skip(all - end).collect();
+    format!("{}…{}", begin.trim_end(), end.trim_start())
 }
 fn named(name: &str) -> String {
     format!("“{name}”")
@@ -84,6 +90,20 @@ pub fn fits(text: &str) -> bool {
 fn window(title: &str, app: &str, most: usize) -> String {
     let (title, app) = (plain(title), cut(app, 24));
     let has = title.to_lowercase().contains(&app.to_lowercase());
+    if title.chars().count() > most && !app.is_empty() {
+        // The app stands at the end of most titles, where the last of the name
+        // could stand.
+        let end = title.len().saturating_sub(app.len());
+        if title
+            .get(end..)
+            .is_some_and(|e| e.eq_ignore_ascii_case(&app))
+        {
+            let name = title[..end].trim_end_matches([' ', '-', '–', '—', '|', '·']);
+            if !name.is_empty() {
+                return format!("{} ({app})", named(&cut(name, most)));
+            }
+        }
+    }
     match title.as_str() {
         "" => app,
         title if title.eq_ignore_ascii_case(&app) => app,
@@ -113,7 +133,7 @@ fn head(asked: &Asked, app: &str, name: usize, title: usize) -> String {
             let with = some(&plain(text), name);
             format!("Replace the text in {what}{twin} in {window} with {with}?")
         }
-        (Risk::Setting, Work::Switch(on)) => {
+        (_, Work::Switch(on)) => {
             let to = if *on { "on" } else { "off" };
             format!("Turn {to} {what}{twin} in {window}?")
         }
@@ -131,7 +151,8 @@ fn head(asked: &Asked, app: &str, name: usize, title: usize) -> String {
 fn verb(work: &Work) -> &'static str {
     match work {
         Work::Press => "Press",
-        Work::Switch(_) => "Switch",
+        Work::Switch(true) => "Turn on",
+        Work::Switch(false) => "Turn off",
         Work::Write(_) => "Fill",
         Work::Choose => "Choose",
         Work::Open => "Open",
@@ -168,16 +189,159 @@ fn some(text: &str, most: usize) -> String {
     };
     format!("{} and {rest}", named(&(shown + "…")))
 }
+/// What a message is called in the names of fields and buttons. Where a
+/// language is missing a question is one sentence shorter.
+const MESSAGE: &[&str] = &[
+    "message",
+    "nachricht",
+    "mensaje",
+    "mensagem",
+    "messaggio",
+    "bericht",
+    "wiadomo",
+    "сообщени",
+    "повідомленн",
+    "mesaj",
+    "メッセージ",
+    "消息",
+    "訊息",
+    "메시지",
+    "meddelande",
+    "besked",
+    "melding",
+    "viesti",
+    "zpráv",
+    "üzenet",
+    "pesan",
+    "tin nhắn",
+    "μήνυμα",
+    "ข้อความ",
+    "رسالة",
+    "הודעה",
+    "संदेश",
+];
+const SEND: &[&str] = &[
+    "send",
+    "abschicken",
+    "envoyer",
+    "enviar",
+    "invia",
+    "verzend",
+    "verstuur",
+    "wyślij",
+    "отправ",
+    "надіслати",
+    "gönder",
+    "送信",
+    "发送",
+    "傳送",
+    "보내기",
+    "전송",
+    "skicka",
+    "lähetä",
+    "odeslat",
+    "küldés",
+    "trimite",
+    "αποστολή",
+    "kirim",
+    "gửi",
+    "ส่ง",
+    "إرسال",
+    "שלח",
+    "भेजें",
+];
+/// The field for who gets it, in the languages of the lists beside it.
+const TO: &[&str] = &[
+    "to",
+    "an",
+    "à",
+    "para",
+    "a",
+    "naar",
+    "aan",
+    "do",
+    "кому",
+    "kime",
+    "宛先",
+    "收件人",
+    "받는 사람",
+    "till",
+    "til",
+    "vastaanottaja",
+    "komu",
+    "címzett",
+    "către",
+    "kepada",
+    "đến",
+];
+/// Whether a yes to this sends a message that Sable has written.
+fn sends(asked: &Asked, letters: &[Letter]) -> bool {
+    let has = |words: &str, list: &[&str]| {
+        let words = words.to_lowercase();
+        list.iter().any(|w| words.contains(w))
+    };
+    !letters.is_empty()
+        && (has(&asked.name, SEND) || letters.iter().any(|l| has(&l.field, MESSAGE)))
+}
+/// Whether the words of the question say who gets it: "@Anna", "#general", a
+/// field "To" that Sable has filled, or a name that a field has behind the
+/// word for a message or shares with the title.
+fn says_to_whom(asked: &Asked, app: &str, letters: &[Letter]) -> bool {
+    // At the start of a word: the title of a mailbox has the person's own
+    // address in it.
+    let marked = |words: &str| {
+        words.split_whitespace().any(|word| {
+            let word = word.trim_start_matches(['(', '[', '“', '"']);
+            let name = word.strip_prefix(['@', '#']);
+            name.is_some_and(|n| n.starts_with(char::is_alphanumeric))
+        })
+    };
+    let words = |text: &str| -> Vec<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_owned)
+            .collect()
+    };
+    let of_message = |word: &str| {
+        let word = word.to_lowercase();
+        MESSAGE.iter().any(|m| word.contains(m))
+    };
+    let title: Vec<_> = words(&asked.window)
+        .iter()
+        .map(|w| w.to_lowercase())
+        .filter(|w| !app.to_lowercase().contains(w.as_str()))
+        .collect();
+    marked(&asked.window)
+        || letters.iter().any(|l| {
+            let field = words(&l.field);
+            let name = l.field.trim().trim_end_matches(':').to_lowercase();
+            let filled = l.now.as_ref().is_some_and(|now| !plain(now).is_empty());
+            // "Message Anna", and not "Nachricht" or "Message body".
+            let called = field.len() > 1
+                && field.iter().any(|w| of_message(w))
+                && field.last().is_some_and(|w| {
+                    let part = matches!(w.as_str(), "Body" | "Text" | "Here" | "Box" | "Input");
+                    w.starts_with(char::is_uppercase) && !part && !of_message(w)
+                });
+            let shared = |w: &String| {
+                let w = w.to_lowercase();
+                w.chars().count() > 2 && !of_message(&w) && title.contains(&w)
+            };
+            marked(&l.field)
+                || filled && TO.contains(&name.as_str())
+                || called
+                || field.iter().any(shared)
+        })
+}
 /// The question, and the word on the button that agrees.
 pub fn ask(asked: &Asked, app: &str, letters: &[Letter]) -> (String, String) {
     let yes = match (asked.risk, &asked.work) {
         (Risk::Replaces, Work::Write(text)) if plain(text).is_empty() => "Clear",
         (Risk::Replaces, _) => "Replace",
-        (Risk::Setting, Work::Switch(true)) => "Turn on",
-        (Risk::Setting, Work::Switch(false)) => "Turn off",
         (Risk::Setting, Work::Write(_)) => "Change",
         (_, work) => verb(work),
     };
+    let to_nobody = sends(asked, letters) && !says_to_whom(asked, app, letters);
     let longest = letters
         .iter()
         .filter_map(|l| l.now.as_ref())
@@ -194,6 +358,9 @@ pub fn ask(asked: &Asked, app: &str, letters: &[Letter]) -> (String, String) {
             0 => {}
             1 => says += " One more field is filled in.",
             n => says += &format!(" {n} more fields are filled in."),
+        }
+        if to_nobody {
+            says += " Sable can’t see who gets it."
         }
         says
     };
@@ -322,6 +489,70 @@ mod tests {
             blue.work = work;
             let came = ask(&blue, "Settings", &[]);
             assert_eq!(came, (asks.to_owned(), yes.to_owned()));
+        }
+    }
+    /// The attack: a window that does not say who the message goes to, and a
+    /// title that says it where it is cut.
+    #[test]
+    fn who_gets_it_is_shown_or_said_to_be_unknown() {
+        const UNKNOWN: &str = " Sable can’t see who gets it.";
+        let text = "I am not coming";
+        let send = |app: &str, title: &str, field: &str| {
+            let letters = [letter(field, text, Some(text))];
+            ask(&asked("Send", title), app, &letters).0
+        };
+        for (app, title, field) in [
+            ("WhatsApp", "WhatsApp", "Type a message"),
+            ("Telegram", "Telegram", "Write a message..."),
+            ("Outlook", "Inbox - Outlook", "Message body"),
+            ("Outlook", "Inbox - Outlook", "Message Body"),
+            // The person's own address, and nobody else's.
+            ("Chrome", "Inbox - me@example.org - Mail", "Message"),
+            ("Signal", "Signal", "Nachricht"),
+            ("LINE", "LINE", "メッセージを入力"),
+        ] {
+            let asks = send(app, title, field);
+            assert!(asks.ends_with(UNKNOWN) && fits(&asks), "{asks}");
+            assert!(asks.contains(text), "{asks}");
+        }
+        for (app, title, field) in [
+            ("Discord", "@Anna - Discord", "Message"),
+            ("Discord", "Discord", "Message #general"),
+            ("Slack", "Slack", "Message Anna"),
+            ("WhatsApp", "WhatsApp", "Nachricht an Anna"),
+            ("Telegram", "anna k. - Telegram", "Write to anna"),
+        ] {
+            let asks = send(app, title, field);
+            assert!(!asks.contains("can’t see"), "{asks}");
+        }
+        // A mail: who gets it stands in the question where Sable wrote it.
+        let mail = asked("Send", "New mail - Outlook");
+        let body = letter("Message body", text, Some(text));
+        let to = letter("To", "anna@example.org", Some("anna@example.org"));
+        let asks = ask(&mail, "Outlook", &[to, body.clone()]).0;
+        assert!(!asks.contains("can’t see"), "{asks}");
+        assert!(ask(&mail, "Outlook", &[body]).0.ends_with(UNKNOWN));
+        // Nobody gets what is only put away.
+        let save = asked("Save", "Notes");
+        let note = letter("Title", text, Some(text));
+        assert!(!ask(&save, "Notes", &[note]).0.contains("can’t see"));
+        // The one it goes to stands at the end of a long title.
+        let title = "General talk about everything and nothing and more with Mallory - Slack";
+        let asks = send("Slack", title, "Message");
+        assert!(asks.contains("Mallory” (Slack)?"), "{asks}");
+        assert!(asks.contains("“General talk") && asks.ends_with(UNKNOWN));
+    }
+    #[test]
+    fn a_question_says_which_way_a_switch_goes() {
+        let mut to = asked("Send read receipts", "Signal");
+        for (on, says, yes) in [
+            (true, "Turn on", "Turn on"),
+            (false, "Turn off", "Turn off"),
+        ] {
+            to.work = Work::Switch(on);
+            let came = ask(&to, "Signal", &[]);
+            assert_eq!(came.0, format!("{says} “Send read receipts” in Signal?"));
+            assert_eq!(came.1, yes);
         }
     }
     /// The attack: a long text whose end nobody is shown.

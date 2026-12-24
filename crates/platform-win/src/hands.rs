@@ -816,6 +816,8 @@ struct Hands {
     held: Option<Held>,
     /// Chromium windows whose page has answered.
     woken: Vec<App>,
+    /// Which of the last ones are a browser's.
+    browsers: RefCell<Vec<(App, bool)>>,
     /// What was worked in a window nobody sees, and not seen to change: it
     /// waits until the window can be seen.
     unsure: Vec<(App, Kind, String, String)>,
@@ -845,6 +847,7 @@ impl Hands {
                 slow: Default::default(),
                 held: None,
                 woken: Vec::new(),
+                browsers: Default::default(),
                 unsure: Vec::new(),
                 ways: ways::Ways::load(file),
                 languages: languages(),

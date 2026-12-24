@@ -505,7 +505,8 @@ pub fn control_back(here: &Here, control: &Control) -> Worked {
             ..unseen(format!("Tried {name}, but nothing changed yet")).into()
         },
         Ok(Came::Asks(asked)) => {
-            let asks = format!("Restore {name} to its previous value?");
+            // What is there now goes, and what comes in its place is said.
+            let (asks, _) = asks::ask(&asked, "", &[]);
             let control = Control {
                 asked: Some(*asked),
                 ..control.clone()

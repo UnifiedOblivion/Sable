@@ -545,16 +545,51 @@ impl Hands {
             let name = root.CurrentName()?.to_string();
             Ok((root, name))
         })?;
-        if sealed(&ward.exe, &name, false, &terms.excluded) {
+        if sealed(&ward.exe, &name, false, &terms.excluded)
+            || self.browses(ward, &root) && sealed::sealed_page(&name)
+        {
             return Err(Why::Sealed);
         }
         self.open_to_us(ward, &root)?;
         Ok(root)
     }
+    /// Whether a window is a browser's, also of one nobody here has heard of:
+    /// it is made of Chromium and has a field for addresses. Looked for once
+    /// in a window.
+    fn browses(&self, ward: &Ward, root: &IUIAutomationElement) -> bool {
+        const KNOWN: usize = 16;
+        if sealed::browser(&ward.exe) {
+            return true;
+        }
+        if ward.class != "Chrome_WidgetWin_1" {
+            return false;
+        }
+        let known = self
+            .browsers
+            .borrow()
+            .iter()
+            .find(|b| b.0 == ward.app)
+            .copied();
+        if let Some((_, is)) = known {
+            return is;
+        }
+        let bar = self
+            .is(
+                UIA_ClassNamePropertyId,
+                BSTR::from("OmniboxViewViews").into(),
+            )
+            .and_then(|bar| unsafe { root.FindFirst(TreeScope_Descendants, &bar) });
+        let mut all = self.browsers.borrow_mut();
+        if all.len() >= KNOWN {
+            all.remove(0);
+        }
+        all.push((ward.app, bar.is_ok()));
+        bar.is_ok()
+    }
     /// What no title says in every language: that the page in a browser is
     /// the one with the passwords or the cards.
     fn open_to_us(&self, ward: &Ward, root: &IUIAutomationElement) -> Done<()> {
-        if !sealed::browser(&ward.exe) {
+        if !self.browses(ward, root) {
             return Ok(());
         }
         match self.addresses(root, ward.hidden) {

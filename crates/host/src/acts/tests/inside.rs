@@ -199,7 +199,7 @@ fn what_was_worked_goes_back_where_all_of_it_can() {
     let worked = within::control_back(&here(Care::Ask(Risk::Replaces)), &field);
     assert_eq!(
         asks(&worked.outcome),
-        "Restore “Message” to its previous value?"
+        "Replace the text in “Message” in “@Anna - Discord” with “old words”?"
     );
     assert!(stand.log().is_empty());
     let Some(held) = worked.held else {

@@ -59,6 +59,7 @@ const KEEPERS_ALONE: &[&str] = &[
     "identities",
     "robotaskbaricon",
     "2fast",
+    "aegis",
     "authpass",
     "authy",
     "authydesktop",
@@ -83,36 +84,68 @@ const KEEPERS_ALONE: &[&str] = &[
     "splashid",
     // Sticky Password.
     "stpass",
+    "strongbox",
     "truekey",
     "winauth",
     "yubioathdesktop",
+    "zohovault",
+    // The keys to somebody's money.
+    "electrum",
+    "exodus",
+    "ledgerlive",
+    "trezorsuite",
     // Windows' own question for a password or a PIN, and the list of what it
     // has kept.
     "credentialuibroker",
     "credwiz",
 ];
 /// Browsers, by their file. Only they have pages of their own for passwords
-/// and cards, and only of them a title is taken apart.
+/// and cards, and only of them a title is taken apart. One that is not here is
+/// known by its field for addresses once its window is read.
 pub fn browser(stem: &str) -> bool {
     matches!(
         stem,
-        "arc"
+        "360chrome"
+            | "360se"
+            | "arc"
+            | "avastbrowser"
+            | "avgbrowser"
+            | "basilisk"
             | "brave"
             | "browser"
+            | "ccleanerbrowser"
+            | "chatgpt atlas"
             | "chrome"
             | "chromium"
             | "comet"
+            | "dia"
             | "duckduckgo"
+            | "epic"
             | "firefox"
             | "floorp"
+            | "helium"
+            | "icecat"
             | "iexplore"
+            | "iridium"
+            | "iron"
+            | "k-meleon"
             | "librewolf"
+            | "maxthon"
+            | "mercury"
             | "msedge"
             | "mullvadbrowser"
             | "opera"
             | "palemoon"
+            | "qqbrowser"
             | "seamonkey"
+            | "sidekick"
+            | "sleipnir"
+            | "slimjet"
+            | "sogouexplorer"
+            | "supermium"
             | "thorium"
+            | "ucbrowser"
+            | "ulaa"
             | "vivaldi"
             | "waterfox"
             | "whale"
@@ -212,7 +245,16 @@ const VAULT_NAMES: &[&str] = &[
     "nordpass",
     "proton pass",
     "roboform",
+    "vaultwarden",
+    "vaultwarden web vault",
+    "zoho vault",
 ];
+/// Whether the title of a window that turned out to be a browser is one that
+/// nobody reads, as [`sealed`] has it for those it knows by their program.
+pub fn sealed_page(title: &str) -> bool {
+    let title = clean(title);
+    private(&title, true) || keeps(&title)
+}
 
 /// By program and by title. Dictation, Ask and the hands all go by this.
 pub fn sealed(exe: &str, title: &str, password: bool, excluded: &[String]) -> bool {
@@ -240,21 +282,45 @@ pub fn sealed(exe: &str, title: &str, password: bool, excluded: &[String]) -> bo
     let (title, browser) = (clean(title), browser(stem));
     private(&title, browser) || browser && keeps(&title)
 }
-/// Where passwords are kept on the web, by host and the start of the path.
+/// Where passwords and cards are kept on the web, by host and the start of the
+/// path.
 const VAULTS: &[&str] = &[
+    "account.microsoft.com/billing",
     "app.dashlane.com",
+    "app.enpass.io",
     "app.nordpass.com",
-    "keepersecurity.com/vault",
-    "keepersecurity.eu/vault",
+    "icloud.com/passwords",
     "lastpass.com/vault",
-    "my.1password.ca",
-    "my.1password.com",
-    "my.1password.eu",
+    "lastpass.eu/vault",
+    "online.roboform.com",
     "pass.proton.me",
     "passwords.google.com",
+    "pay.google.com",
     "vault.bitwarden.com",
     "vault.bitwarden.eu",
+    "wallet.google.com",
 ];
+/// The same on whatever host of theirs: every company has one of its own, and
+/// every country.
+fn vault(host: &str, path: &str) -> bool {
+    let first = host.split('.').next().unwrap_or("");
+    let of = |name: &str| {
+        host.split('.')
+            .nth_back(1)
+            .is_some_and(|part| part == name)
+            // "keepersecurity.com.au"
+            || host.contains(&format!("{name}.com.")) && host.split('.').count() <= 4
+    };
+    let help = ["blog", "support", "developer", "releases", "status"].contains(&first);
+    if of("1password") {
+        return host.split('.').count() > 2 && !help;
+    }
+    of("keepersecurity") && path.starts_with("/vault")
+        || first == "vault" && of("zoho")
+        // Bitwarden's page on a server of somebody's own.
+        || path.starts_with("/#/vault")
+        || path.starts_with("/#/sends")
+}
 /// Whether an address is that of a page nobody reads for the person. This
 /// needs no language: the pages of a browser itself are `chrome://settings/
 /// payments` everywhere.
@@ -265,11 +331,17 @@ pub fn page(address: &str) -> bool {
     };
     let rest = rest.trim_start_matches('/');
     if matches!(scheme, "http" | "https") {
-        let rest = rest.trim_start_matches("www.");
-        return VAULTS.iter().any(|v| {
-            rest.strip_prefix(v)
-                .is_some_and(|after| after.is_empty() || after.starts_with(['/', '?', '#', ':']))
-        });
+        let (host, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+        // Without the name to sign in with, and without its door.
+        let host = host.rsplit('@').next().unwrap_or(host);
+        let host = host.split(':').next().unwrap_or(host);
+        let host = host.trim_end_matches('.').trim_start_matches("www.");
+        let rest = format!("{host}{path}");
+        return vault(host, path)
+            || VAULTS.iter().any(|v| {
+                rest.strip_prefix(v)
+                    .is_some_and(|after| after.is_empty() || after.starts_with(['/', '?', '#']))
+            });
     }
     if matches!(
         scheme,
@@ -445,6 +517,76 @@ mod tests {
             }
         }
         assert!(open.is_empty(), "{open:?}");
+    }
+    /// The attack: the same pages in browsers off the list, on a server of
+    /// one's own and under the name of a company.
+    #[test]
+    fn again_other_ways_in() {
+        for (exe, title) in [
+            ("slimjet", "Passwords - Settings - Slimjet"),
+            ("maxthon", "Password Manager - Maxthon"),
+            ("helium", "Google Password Manager - Helium"),
+            ("dia", "Passwords - Settings - Dia"),
+            ("chatgpt atlas", "Passwords - Settings - ChatGPT Atlas"),
+            // Before the name of the browser it may be the page's own word,
+            // as in "Our group (Private)", so that one stays open.
+            ("qqbrowser", "Example - QQ (Private)"),
+            ("chrome", "Vaultwarden Web Vault - Google Chrome"),
+            ("chrome", "Vaults | Bitwarden - Google Chrome"),
+            ("icloudpasswords", "iCloud Passwords"),
+            ("strongbox", "Strongbox"),
+            ("passwordsafe", "x"),
+            ("ledger live", "Ledger Live"),
+            ("exodus", "Exodus"),
+            ("aegis", "Aegis"),
+            ("stickypassword", "Sticky Password"),
+            ("nordpass", "x"),
+            ("zohovault", "Zoho Vault"),
+        ] {
+            assert!(sealed(exe, title, false, NONE), "{exe}: {title}");
+        }
+        // One nobody has heard of, once its window has a field for addresses.
+        for title in [
+            "Passwords - Settings - Newbrowser",
+            "Bank - Newbrowser (Incognito)",
+            "Vaultwarden Web Vault - Newbrowser",
+        ] {
+            assert!(!sealed("newbrowser", title, false, NONE) || title.contains("Incognito"));
+            assert!(sealed_page(title), "{title}");
+        }
+        assert!(!sealed_page("News of today - Newbrowser"));
+        for address in [
+            "https://mycompany.1password.com/vaults/all",
+            "https://my.1password.com/vaults",
+            "https://my.1password.eu",
+            "https://vault.example.org/#/vault",
+            "https://me@vault.example.org:8443/#/vault?type=card",
+            "chrome://password-manager/passwords",
+            "edge://wallet/passwords",
+            "about:logins",
+            "brave://settings/payments",
+            "https://keepersecurity.com/vault/#",
+            "https://keepersecurity.com.au/vault",
+            "https://govcloud.keepersecurity.us/vault",
+            "https://www.icloud.com/passwords/",
+            "https://account.microsoft.com/billing/payments",
+            "https://vault.zoho.eu/online/main",
+            "https://anna@passwords.google.com/",
+        ] {
+            assert!(page(address), "{address}");
+        }
+        for address in [
+            "https://1password.com/pricing",
+            "https://support.1password.com/",
+            "https://blog.1password.com/news",
+            "https://passwords.google.com.evil.example/",
+            "https://www.icloud.com/photos",
+            "https://account.microsoft.com/devices",
+            "https://example.org/vault",
+            "https://example.org/#/settings",
+        ] {
+            assert!(!page(address), "{address}");
+        }
     }
     #[test]
     fn who_keeps_passwords_is_sealed_by_its_program() {
