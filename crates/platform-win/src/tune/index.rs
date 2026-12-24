@@ -8,7 +8,7 @@
 //! No part of it stays in memory.
 use super::*;
 use crate::storage;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::{
     core::HSTRING,
@@ -186,12 +186,8 @@ fn learn(cache: PathBuf) {
     });
 }
 fn lists() -> Vec<PathBuf> {
-    let windows = doors::system32("");
-    let Some(dir) = windows
-        .parent()
-        .and_then(Path::parent)
-        .map(|p| p.join(PLACE))
-    else {
+    let system = doors::system32("");
+    let Some(dir) = system.parent().map(|windows| windows.join(PLACE)) else {
         return vec![];
     };
     let mut all: Vec<_> = std::fs::read_dir(dir)
@@ -331,12 +327,13 @@ mod tests {
     /// The real list of this PC: read, and only counted.
     #[test]
     fn windows_own_list_can_be_read_where_it_is() {
-        let Some(list) = lists()
-            .first()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-        else {
+        // A Windows without its own Settings has no list. Looked for another
+        // way than the program does, or a wrong path would pass here.
+        let root = std::env::var_os("SystemRoot").unwrap();
+        if !PathBuf::from(root).join(PLACE).is_dir() {
             return;
-        };
+        }
+        let list = std::fs::read_to_string(&lists()[0]).unwrap();
         let text = made(&list, &|name| name.trim_start_matches('@').to_owned());
         let lines = text.lines().count();
         assert!(

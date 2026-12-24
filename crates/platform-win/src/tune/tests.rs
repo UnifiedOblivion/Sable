@@ -201,6 +201,7 @@ fn no_door_changes_anything_for_a_test() {
 #[test]
 fn a_whole_change_is_refused_for_a_test() {
     let _own = journal::tests::Own::new("refused");
+    let mut tried = 0;
     for id in [
         "clock_seconds",
         "mouse_speed",
@@ -216,7 +217,9 @@ fn a_whole_change_is_refused_for_a_test() {
         let done = change(s, &other, true, &patient);
         assert!(matches!(done, Outcome::Not { .. }), "{id}: {done:?}");
         assert_eq!(state(s).unwrap().1, was, "{id}");
+        tried += 1
     }
+    assert!(tried > 2, "{tried}");
     assert!(
         last().is_empty(),
         "a change that never was is in the journal"
