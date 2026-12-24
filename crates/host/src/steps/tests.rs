@@ -303,6 +303,34 @@ fn review_a_stop_does_not_say_that_nothing_was_done() {
     app.deed_stop();
     assert_eq!(app.deed_steps().words(), "Stopped. Nothing changed.");
 }
+/// The offer after an answer stands under what the run has done, or under
+/// that it has done nothing.
+#[test]
+fn an_offer_after_the_answer_tells_what_was_done() {
+    let (_com, mut app) = shell();
+    let done = Outcome::Done {
+        says: "Discord is closed".into(),
+        undo: None,
+    };
+    for (acts, says) in [
+        (0, "Nothing changed on this PC"),
+        (1, "1 step completed"),
+        (2, "2 steps completed"),
+    ] {
+        for _ in 0..acts {
+            app.deed_did(&quit(), &done)
+        }
+        app.deed_instead(voice::task::Instead::Act(acts::Offer {
+            label: "Open".into(),
+            act: Box::new(quit()),
+        }));
+        app.deed_over();
+        app.deed_later();
+        assert!(app.deed_steps().words().starts_with(says), "{says}");
+        app.deed_steps_mut().clear();
+        app.deed_over();
+    }
+}
 #[test]
 fn a_question_in_a_run_goes_back_to_the_run() {
     let (_com, mut app) = shell();

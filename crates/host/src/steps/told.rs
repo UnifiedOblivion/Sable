@@ -26,8 +26,9 @@ pub struct Told {
     known: Option<Sent>,
     /// The end is on the line. What is spoken after it opens nothing.
     pub ended: bool,
-    /// What to offer once the answer on the card has been read.
-    later: Option<Instead>,
+    /// What to offer once the answer on the card has been read, and how many
+    /// acts had been done by then.
+    later: Option<(Instead, usize)>,
 }
 
 impl App {
@@ -180,7 +181,7 @@ impl App {
     pub fn deed_instead(&mut self, instead: Instead) {
         if !self.deeds.told.ended {
             // The answer is on the card, and is read first.
-            self.deeds.told.later = Some(instead);
+            self.deeds.told.later = Some((instead, self.deeds.told.did));
             return;
         }
         let name = match &instead {
@@ -208,9 +209,13 @@ impl App {
         {
             return;
         }
-        if let Some(instead) = self.deeds.told.later.take() {
-            let says = "Nothing changed on this PC";
-            self.deed_end(&Act::Undo, says.into(), At::Left, None);
+        if let Some((instead, did)) = self.deeds.told.later.take() {
+            let says = match did {
+                0 => "Nothing changed on this PC".to_owned(),
+                1 => "1 step completed".to_owned(),
+                n => format!("{n} steps completed"),
+            };
+            self.deed_end(&Act::Undo, says, At::Left, None);
             self.deeds.told.ended = true;
             self.deed_instead(instead)
         }

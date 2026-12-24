@@ -870,7 +870,7 @@ fn unarmed_no_act_changes_the_pc() {
     }
     assert_eq!(
         one(&mut app, |a, to| a.held(1, true, Stop::default(), to)),
-        { not("That question closed, so nothing changed") }
+        { not("That question closed, so Sable didn’t do that") }
     );
     assert!(app.acts.under_way.is_empty() && app.acts.changes.is_empty());
     app.bar.writable = false;

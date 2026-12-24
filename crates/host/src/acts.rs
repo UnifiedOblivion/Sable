@@ -363,7 +363,8 @@ impl App {
     pub fn held(&mut self, number: u64, yes: bool, stop: Stop, to: To) {
         let held = self.acts.held.take_if(|(n, ..)| *n == number);
         let Some((_, held, act)) = held else {
-            let says = "That question closed, so nothing changed";
+            // What was done before it stays done.
+            let says = "That question closed, so Sable didn’t do that";
             return self.answer_act(&Act::Undo, not(says), to);
         };
         let may = self.may_act();
