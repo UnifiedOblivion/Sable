@@ -29,6 +29,8 @@ mod installed;
 mod instruments;
 mod items;
 mod launcher;
+#[cfg(test)]
+mod linked;
 mod live;
 mod media;
 mod memory;
