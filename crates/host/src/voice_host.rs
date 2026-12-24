@@ -130,7 +130,7 @@ impl App {
         self.mark_notches();
     }
     /// The names an app can be asked for by, where Ask may act on apps.
-    fn known_apps(&self) -> std::collections::HashSet<String> {
+    pub fn known_apps(&self) -> std::collections::HashSet<String> {
         if !self.bar.prefs.desktop_actions {
             return Default::default();
         }
