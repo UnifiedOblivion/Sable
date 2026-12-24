@@ -18,6 +18,7 @@ pub mod screens;
 pub mod seen;
 pub mod settings;
 pub mod shortcuts;
+pub mod sound;
 pub mod storage;
 pub mod taskbar;
 pub mod vitals;

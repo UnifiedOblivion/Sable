@@ -6,7 +6,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use windows::{
-    core::{w, Interface, GUID, HSTRING, PCWSTR, PWSTR},
+    core::{w, Interface, HSTRING, PCWSTR, PWSTR},
     Win32::{
         Devices::{Display::*, FunctionDiscovery::PKEY_Device_FriendlyName},
         Media::Audio::{Endpoints::*, *},
@@ -204,13 +204,13 @@ impl Hardware {
 fn wide(s: &[u16]) -> String {
     String::from_utf16_lossy(s.split(|v| *v == 0).next().unwrap_or_default())
 }
-fn devices() -> Result<IMMDeviceEnumerator> {
+pub(crate) fn devices() -> Result<IMMDeviceEnumerator> {
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
 }
-fn device_id(d: &IMMDevice) -> Option<String> {
+pub(crate) fn device_id(d: &IMMDevice) -> Option<String> {
     unsafe { d.GetId().ok().map(discovery::take) }
 }
-fn device_name(d: &IMMDevice) -> String {
+pub(crate) fn device_name(d: &IMMDevice) -> String {
     unsafe {
         let Ok(mut v) = d
             .OpenPropertyStore(STGM_READ)
@@ -225,7 +225,10 @@ fn device_name(d: &IMMDevice) -> String {
         name
     }
 }
-fn each_endpoint(flow: EDataFlow, mut f: impl FnMut(&IMMDevice, &str)) -> Option<String> {
+pub(crate) fn each_endpoint(
+    flow: EDataFlow,
+    mut f: impl FnMut(&IMMDevice, &str),
+) -> Option<String> {
     unsafe {
         let all = devices().ok()?;
         let default = all
@@ -271,7 +274,7 @@ fn endpoint_volume(flow: EDataFlow) -> Result<IAudioEndpointVolume> {
             .Activate(CLSCTX_ALL, None)
     }
 }
-fn process_image(pid: u32) -> String {
+pub(crate) fn process_image(pid: u32) -> String {
     unsafe {
         let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map(Process) else {
             return String::new();
@@ -303,7 +306,7 @@ fn session_name(display: &str, image: &str) -> String {
         None => "Unknown app".into(),
     }
 }
-fn collect_device_sessions(
+pub(crate) fn collect_device_sessions(
     d: &IMMDevice,
     name: &str,
     mut f: impl FnMut(&str, u32, &IAudioSessionControl2, &ISimpleAudioVolume),
@@ -685,45 +688,6 @@ pub fn read(ethernet: Option<&str>) -> Hardware {
     hw
 }
 
-/// CPolicyConfigClient and IPolicyConfig, the interface the Windows sound
-/// page uses to choose the default device.
-const POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
-const IPOLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
-/// Slot of SetDefaultEndpoint: IUnknown's three, then GetMixFormat,
-/// GetDeviceFormat, ResetDeviceFormat, SetDeviceFormat, GetProcessingPeriod,
-/// SetProcessingPeriod, GetShareMode, SetShareMode, GetPropertyValue and
-/// SetPropertyValue.
-const SET_DEFAULT_ENDPOINT: usize = 13;
-fn set_default(id: &str) -> Result<()> {
-    unsafe {
-        let unknown: windows::core::IUnknown = CoCreateInstance(&POLICY_CONFIG, None, CLSCTX_ALL)?;
-        let mut raw = std::ptr::null_mut();
-        unknown.query(&IPOLICY_CONFIG, &mut raw).ok()?;
-        if raw.is_null() {
-            return Err(E_NOINTERFACE.into());
-        }
-        let table = *(raw as *const *const usize);
-        type Set = unsafe extern "system" fn(
-            *mut core::ffi::c_void,
-            PCWSTR,
-            i32,
-        ) -> windows::core::HRESULT;
-        type Release = unsafe extern "system" fn(*mut core::ffi::c_void) -> u32;
-        let set: Set = std::mem::transmute(*table.add(SET_DEFAULT_ENDPOINT));
-        let release: Release = std::mem::transmute(*table.add(2));
-        let id = HSTRING::from(id);
-        let mut result = Ok(());
-        // Every role, as the sound page does.
-        for role in [eConsole, eMultimedia, eCommunications] {
-            let hr = set(raw, PCWSTR(id.as_ptr()), role.0);
-            if hr.is_err() {
-                result = Err(hr.into())
-            }
-        }
-        release(raw);
-        result
-    }
-}
 fn set_dark(scope: Scope, dark: bool) -> bool {
     let mut ok = true;
     for (name, value) in dark_writes(scope, dark) {
@@ -855,39 +819,46 @@ pub fn apply(action: &Action, known: &Hardware) -> bool {
     if !armed() || action.check(known).is_err() {
         return false;
     }
+    // A slider names its value. It is read back from the volume it was set on,
+    // and counts as done only where every one of them follows.
+    let near = |now: Result<f32>, level: u32| {
+        now.is_ok_and(|now| (now - level as f32 / 100.).abs() <= sound::DEVICE_STEP)
+    };
+    let muted = |flow, on: bool| unsafe {
+        endpoint_volume(flow).is_ok_and(|v| {
+            v.SetMute(on, std::ptr::null()).is_ok() && v.GetMute().is_ok_and(|m| m.as_bool() == on)
+        })
+    };
+    let every = |pid: u32, set: &dyn Fn(&ISimpleAudioVolume) -> bool| {
+        let (mut some, mut all) = (false, true);
+        each_session(|_, id, _, volume| {
+            if id == pid {
+                some = true;
+                all &= set(volume)
+            }
+        });
+        some && all
+    };
     unsafe {
         match action {
-            Action::OutputDevice { id } | Action::InputDevice { id } => set_default(id).is_ok(),
+            Action::OutputDevice { id } => sound::set_device(sound::Flow::Output, id).is_ok(),
+            Action::InputDevice { id } => sound::set_device(sound::Flow::Input, id).is_ok(),
             Action::Volume { level } => endpoint_volume(eRender).is_ok_and(|v| {
                 v.SetMasterVolumeLevelScalar(*level as f32 / 100., std::ptr::null())
                     .is_ok()
+                    && near(v.GetMasterVolumeLevelScalar(), *level)
             }),
-            Action::Mute { on } => {
-                endpoint_volume(eRender).is_ok_and(|v| v.SetMute(*on, std::ptr::null()).is_ok())
-            }
-            Action::MicMute { on } => {
-                endpoint_volume(eCapture).is_ok_and(|v| v.SetMute(*on, std::ptr::null()).is_ok())
-            }
-            Action::AppVolume { pid, level } => {
-                let mut done = false;
-                each_session(|_, id, _, volume| {
-                    if id == *pid {
-                        done |= volume
-                            .SetMasterVolume(*level as f32 / 100., std::ptr::null())
-                            .is_ok()
-                    }
-                });
-                done
-            }
-            Action::AppMute { pid, on } => {
-                let mut done = false;
-                each_session(|_, id, _, volume| {
-                    if id == *pid {
-                        done |= volume.SetMute(*on, std::ptr::null()).is_ok()
-                    }
-                });
-                done
-            }
+            Action::Mute { on } => muted(eRender, *on),
+            Action::MicMute { on } => muted(eCapture, *on),
+            Action::AppVolume { pid, level } => every(*pid, &|v| {
+                v.SetMasterVolume(*level as f32 / 100., std::ptr::null())
+                    .is_ok()
+                    && near(v.GetMasterVolume(), *level)
+            }),
+            Action::AppMute { pid, on } => every(*pid, &|v| {
+                v.SetMute(*on, std::ptr::null()).is_ok()
+                    && v.GetMute().is_ok_and(|m| m.as_bool() == *on)
+            }),
             Action::Brightness { monitor, level } => set_brightness(monitor, *level),
             Action::DarkMode { scope, dark } => set_dark(*scope, *dark),
             Action::Power { kind, .. } => power(*kind),
