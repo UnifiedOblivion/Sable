@@ -84,7 +84,7 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   if not CloseSable then
-    Result := 'Sable is still working. Let it finish what it is copying, then run Setup again.'
+    Result := 'Sable is still running. Let it finish if it is copying files, or end sable.exe in Task Manager. Then run Setup again.'
   // sable.exe is missing for a moment while it is replaced. Until the new
   // one has started, folders open as they did before Sable.
   else if not LendFoldersBack then
@@ -98,9 +98,13 @@ begin
   if CurUninstallStep <> usAppMutexCheck then
     exit;
   while not CloseSable do
-    if SuppressibleMsgBox('Sable is still working. Let it finish what it is copying, then try again.', mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
+    if SuppressibleMsgBox('Sable is still running. Let it finish if it is copying files, or end sable.exe in Task Manager. Then try again.', mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
       Abort;
   while not GiveFoldersBack do
     if SuppressibleMsgBox('Windows couldn''t give your folders back, so Sable was not removed. Without Sable they would not open.', mbError, MB_RETRYCANCEL, IDCANCEL) <> IDRETRY then
       Abort;
+  // [UninstallRun] waits for the program, and would never go on. It only
+  // makes a note of one that is not there.
+  if SableHangs then
+    DeleteFile(SableExe);
 end;

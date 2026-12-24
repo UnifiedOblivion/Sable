@@ -20,8 +20,26 @@
 #ifndef GivesBackSince
   #define GivesBackSince "0, 9, 0, 0"
 #endif
+; How long sable.exe may take for one answer, in milliseconds. It takes a
+; tenth of a second, and up to ten where another Sable is writing.
+#ifndef Patience
+  #define Patience "20000"
+#endif
 
 [Code]
+type
+  // As Windows has them for a 32-bit program, which Setup is.
+  TStartupInfo = record
+    Size, Reserved, Desktop, Title: DWORD;
+    Left, Top, Width, Height, Columns, Rows, Colors, Flags: DWORD;
+    Show, More: Word;
+    Rest, Input, Output, Errors: DWORD;
+  end;
+  TProcessInformation = record
+    Process, Thread: THandle;
+    ProcessId, ThreadId: DWORD;
+  end;
+
 function CreateEvent(Attributes: Integer; Manual, Initial: BOOL; Name: String): THandle;
   external 'CreateEventW@kernel32.dll stdcall';
 function SetEvent(Event: THandle): BOOL;
@@ -30,6 +48,26 @@ function ResetEvent(Event: THandle): BOOL;
   external 'ResetEvent@kernel32.dll stdcall';
 function CloseHandle(Handle: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
+function CreateProcess(Exe, Line: String; Rights, ThreadRights: DWORD; Inherit: BOOL; Flags, Around: DWORD; Folder: String; var Start: TStartupInfo; var Made: TProcessInformation): BOOL;
+  external 'CreateProcessW@kernel32.dll stdcall';
+function OpenProcess(Access: DWORD; Inherit: BOOL; Id: DWORD): THandle;
+  external 'OpenProcess@kernel32.dll stdcall';
+function QueryFullProcessImageName(Process: THandle; Flags: DWORD; Name: String; var Size: DWORD): BOOL;
+  external 'QueryFullProcessImageNameW@kernel32.dll stdcall';
+function WaitForSingleObject(Handle: THandle; Milliseconds: DWORD): DWORD;
+  external 'WaitForSingleObject@kernel32.dll stdcall';
+function GetExitCodeProcess(Process: THandle; var Code: DWORD): BOOL;
+  external 'GetExitCodeProcess@kernel32.dll stdcall';
+function TerminateProcess(Process: THandle; Code: DWORD): BOOL;
+  external 'TerminateProcess@kernel32.dll stdcall';
+function FindWindowEx(Above, After: HWND; ClassName, Title: DWORD): HWND;
+  external 'FindWindowExW@user32.dll stdcall';
+function GetClassName(Window: HWND; Name: String; Size: Integer): Integer;
+  external 'GetClassNameW@user32.dll stdcall';
+function GetWindowThreadProcessId(Window: HWND; var Process: DWORD): DWORD;
+  external 'GetWindowThreadProcessId@user32.dll stdcall';
+function SendMessageTimeout(Window: HWND; Msg: DWORD; W, L: Longint; Flags, Timeout, Answer: DWORD): Longint;
+  external 'SendMessageTimeoutW@user32.dll stdcall';
 
 function SableExe: String;
 begin
@@ -63,6 +101,78 @@ begin
   end;
 end;
 
+// The process of a window, where that is this copy of Sable. 0 for others.
+function SableOf(Window: HWND): THandle;
+var
+  Id, Size: DWORD;
+  Name: String;
+begin
+  GetWindowThreadProcessId(Window, Id);
+  // To end it, to ask for its name, and to wait for its end.
+  Result := OpenProcess($101001, False, Id);
+  if Result = 0 then
+    exit;
+  Size := 1024;
+  SetLength(Name, Size);
+  if QueryFullProcessImageName(Result, 0, Name, Size) then
+    if CompareText(Copy(Name, 1, Size), SableExe) = 0 then
+      exit;
+  CloseHandle(Result);
+  Result := 0;
+end;
+
+// A Sable with a window that does not answer for three seconds. The windows
+// that are Sable's own have a class like "Sable.Native". One that copies
+// files has none of those, and is not meant.
+function HungSable: THandle;
+var
+  Window: HWND;
+  Name: String;
+  Number, Size: Integer;
+begin
+  Result := 0;
+  Window := 0;
+  // Windows that come and go could make this start over again and again.
+  for Number := 1 to 10000 do
+  begin
+    Window := FindWindowEx(0, Window, 0, 0);
+    if Window = 0 then
+      exit;
+    SetLength(Name, 256);
+    Size := GetClassName(Window, Name, 256);
+    if Pos('Sable.', Copy(Name, 1, Size)) = 1 then
+      // WM_NULL, and SMTO_ABORTIFHUNG.
+      if SendMessageTimeout(Window, 0, 0, 0, 2, 3000, 0) = 0 then
+      begin
+        Result := SableOf(Window);
+        if Result <> 0 then
+          exit;
+      end;
+  end;
+end;
+
+// End a Sable that hangs, where the person agrees. A Setup that shows nothing
+// does it, for it could never go on. The Windows taskbar, where Sable has put
+// it away, is given back by the next Sable or by --remove-agent-hooks.
+function EndHungSable: Boolean;
+var
+  Sable: THandle;
+begin
+  Result := False;
+  Sable := HungSable;
+  if Sable = 0 then
+    exit;
+  Log('Folders: Sable does not answer.');
+  if SuppressibleMsgBox('Sable isn''t responding. End it now?', mbConfirmation, MB_YESNO, IDYES) = IDYES then
+  begin
+    TerminateProcess(Sable, 1);
+    Result := WaitForSingleObject(Sable, 5000) = 0;
+    if Result then
+      Log('Folders: it was ended.');
+  end;
+  CloseHandle(Sable);
+end;
+
 // Ask every running Sable to close, as its own Quit does, and give it a
 // moment to put the Windows taskbar back. Sable runs one copy at a time.
 // taskkill only reaches a process that has a window. The event asks the
@@ -87,6 +197,13 @@ begin
     Sleep(150);
   end;
   Result := IsFree(SableExe);
+  // Settings is a process of its own, and may hang beside the other.
+  while not Result do
+  begin
+    if not EndHungSable then
+      break;
+    Result := IsFree(SableExe);
+  end;
   ResetEvent(Leaving);
   CloseHandle(Leaving);
   if Result then
@@ -181,9 +298,12 @@ begin
       if (Verb = 'open') and RegQueryStringValue(HKCU, Shell, '', Chosen) and (CompareText(Chosen, Verb) = 0) then
         RegDeleteValue(HKCU, Shell, '');
       RegDeleteKeyIncludingSubkeys(HKCU, Shell + '\' + Verb);
+      RegDeleteKeyIfEmpty(HKCU, Shell);
+      RegDeleteKeyIfEmpty(HKCU, RemoveBackslash(ExtractFilePath(Shell)));
     end;
     Number := Number + 1;
   end;
+  RegDeleteKeyIfEmpty(HKCU, SableKey('Classes\CLSID'));
   if IsKeptFor('Sable\Before') or IsKeptFor('Sable\Resting') then
   begin
     RegDeleteKeyIncludingSubkeys(HKCU, SableKey('Sable\Before'));
@@ -197,14 +317,42 @@ const
   // What sable.exe ends with: `End` in crates/host/src/files/take.rs.
   Done = 0;
   Failed = 3;
-  // It could not be asked.
+  // It could not be asked, or did not answer.
   Silent = -1;
 
+var
+  // It did not end by itself, so nothing should wait for it again.
+  SableHangs: Boolean;
+
 function AskSable(const Params: String): Integer;
+var
+  Start: TStartupInfo;
+  Made: TProcessInformation;
+  Code: DWORD;
+  Runs: Boolean;
 begin
-  if not FileExists(SableExe) or not KnowsFolders or
-    not Exec(SableExe, Params, '', SW_HIDE, ewWaitUntilTerminated, Result) then
-    Result := Silent;
+  Result := Silent;
+  Start.Size := 68;
+  // STARTF_USESHOWWINDOW
+  Start.Flags := 1;
+  Start.Show := SW_HIDE;
+  Runs := FileExists(SableExe) and KnowsFolders;
+  if Runs then
+    Runs := CreateProcess(SableExe, '"' + SableExe + '" ' + Params, 0, 0, False, 0, 0, ExtractFilePath(SableExe), Start, Made);
+  if Runs then
+  begin
+    if WaitForSingleObject(Made.Process, {#Patience}) <> 0 then
+    begin
+      Log('Folders: sable.exe does not answer, and is ended.');
+      SableHangs := True;
+      TerminateProcess(Made.Process, 1);
+      WaitForSingleObject(Made.Process, 5000);
+    end
+    else if GetExitCodeProcess(Made.Process, Code) then
+      Result := Code;
+    CloseHandle(Made.Thread);
+    CloseHandle(Made.Process);
+  end;
   Log('Folders: sable.exe ' + Params + ' ended with ' + IntToStr(Result));
 end;
 
@@ -226,10 +374,12 @@ begin
 end;
 
 // Until the next start, while the program is being replaced. A copy that is
-// missing or too old is made good by what Setup is about to do.
+// missing, too old or broken is made good by what Setup is about to do, and
+// that is all that helps a person whose folders ask for such a one. So only
+// one that runs, and says that Windows refused, stops Setup.
 function LendFoldersBack: Boolean;
 begin
   Result := True;
   if FileExists(SableExe) and KnowsFolders and SableHasFolders then
-    Result := (AskSable('--give-back for-now') = Done) and not SableOpensFolders;
+    Result := AskSable('--give-back for-now') <> Failed;
 end;

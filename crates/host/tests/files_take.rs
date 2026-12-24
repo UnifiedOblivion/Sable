@@ -17,7 +17,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Security::{Authorization::*, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR},
-        System::{Registry::*, Threading::*},
+        System::{Registry::*, StationsAndDesktops::*, Threading::*},
         UI::WindowsAndMessaging::*,
     },
 };
@@ -49,6 +49,51 @@ fn a_sable_that_runs() {
     });
     let _ = std::io::stdin().read(&mut [0]);
     drop(pipe);
+}
+
+/// How a copy of this program stands in for a `sable.exe` that is broken.
+const STANDS_IN: &str = "SABLE_TEST_STANDS_IN";
+/// It has to come before anybody reads what the program was started with, so
+/// Windows' own start of a program calls it.
+#[used]
+#[link_section = ".CRT$XCU"]
+static BEFORE_ANYTHING: extern "C" fn() = stands_in;
+extern "C" fn stands_in() {
+    let exe = std::env::current_exe().unwrap_or_default();
+    let Ok(way) = std::env::var(STANDS_IN) else {
+        return;
+    };
+    // Everything that Setup starts is given the same.
+    if !exe.ends_with("sable.exe") {
+        return;
+    }
+    if way == "crashes" {
+        // As Windows ends one, but without a report of it.
+        unsafe { TerminateProcess(GetCurrentProcess(), 0xc000_0005) }.unwrap()
+    }
+    // With a window of this class that never answers, or without any.
+    if let Some(class) = way.strip_prefix("hangs as ") {
+        let class = HSTRING::from(class);
+        unsafe {
+            let made = WNDCLASSW {
+                lpfnWndProc: Some(answers),
+                lpszClassName: PCWSTR(class.as_ptr()),
+                ..Default::default()
+            };
+            RegisterClassW(&made);
+            let (quiet, style) = (WS_EX_NOACTIVATE, WS_POPUP);
+            CreateWindowExW(
+                quiet, &class, None, style, 0, 0, 1, 1, None, None, None, None,
+            )
+            .unwrap();
+        }
+        fs::write(exe.with_file_name("hangs"), "").unwrap()
+    }
+    std::thread::sleep(Duration::from_secs(80));
+    std::process::exit(1)
+}
+unsafe extern "system" fn answers(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    DefWindowProcW(h, msg, w, l)
 }
 
 /// What Setup sets while everybody should leave: `files/leaving.rs`.
@@ -409,6 +454,40 @@ fn one_process_watches_over_one_sable() {
     assert!(ended && !first_ended);
     assert!(!pc.asks_a_sable());
 }
+/// Setup 0.8.0 knows nothing of folders, and what it installs ends with
+/// "Usage" when it is asked for one. It asks every window of Sable's to close,
+/// waits until no Sable runs, and puts its own program there.
+#[test]
+fn an_older_sable_never_finds_folders_with_this_one() {
+    let pc = Pc::new();
+    pc.rival();
+    let (before, sable) = (pc.classes(), pc.exe());
+    // Without the process that watches, as it was for installed copies.
+    for watched in [false, true] {
+        assert_eq!(pc.run(&sable, &["--take-folders"]), DONE);
+        let mut runs = pc.runs("waits");
+        let mut holds = watched.then(|| {
+            let args = ["--hold-folders", &runs.id().to_string()];
+            pc.command(&sable, &args).spawn().unwrap()
+        });
+        if let Some(holds) = &mut holds {
+            let id = holds.id();
+            assert!(within(5, || window_of(id).is_some()));
+            // Its `taskkill /IM sable.exe`, for this one alone.
+            let kill = Path::new(r"C:\Windows\System32\taskkill.exe");
+            let args = ["/PID", &id.to_string()];
+            let asked = Command::new(kill).args(args).stdout(Stdio::null()).status();
+            assert!(asked.unwrap().success());
+            assert!(within(6, || holds.try_wait().unwrap().is_some()));
+        }
+        runs.kill().unwrap();
+        runs.wait().unwrap();
+        fs::write(&sable, "0.8.0").unwrap();
+        assert_eq!(pc.asks_a_sable(), !watched, "{:?}", pc.texts("Classes"));
+        pc.put_sable(&sable);
+    }
+    assert_eq!(pc.classes(), before);
+}
 /// Somebody else takes folders while a portable Sable is closed.
 #[test]
 fn a_newer_program_keeps_what_it_took() {
@@ -529,6 +608,7 @@ impl Setup {
 #define SableImage "sable-holds.exe"
 #define WayBack "{folder}\Sable\Give folders back.reg"
 #define GivesBackSince "{since}"
+#define Patience "3000"
 [Setup]
 AppName=Sable test
 AppVersion=1
@@ -572,17 +652,20 @@ end;
     }
     /// Whether the step went well, by the log of Setup.
     fn does(&self, pc: &Pc, step: &str) -> bool {
+        self.does_with(pc, step, "")
+    }
+    /// The same where `sable.exe` is a stand-in that does this.
+    fn does_with(&self, pc: &Pc, step: &str, way: &str) -> bool {
         let log = pc.folder.join("setup.log");
         let _ = fs::remove_file(&log);
         let from = Instant::now();
-        apart(
-            &format!(
-                "\"{}\" /VERYSILENT /SUPPRESSMSGBOXES /SP- /step={step} \"/LOG={}\"",
-                self.0.display(),
-                log.display()
-            ),
-            &pc.name,
+        let line = format!(
+            "\"{}\" /VERYSILENT /SUPPRESSMSGBOXES /SP- /step={step} \"/LOG={}\"",
+            self.0.display(),
+            log.display()
         );
+        let runs = Apart::start(&line, &pc.name, way);
+        assert!(runs.ends_within(60), "Setup did not end: {step} {way}");
         let said = fs::read_to_string(log).unwrap();
         println!("-- {step}, {:?}", from.elapsed());
         for line in said.lines() {
@@ -595,54 +678,67 @@ end;
         said.contains("Result: good")
     }
 }
-/// Run it to its end on a desktop of its own, so that nothing it shows is
-/// ever in front of anybody.
-fn apart(line: &str, root: &str) {
-    let mut around: Vec<u16> = std::env::vars()
-        .filter(|(name, _)| name != TEST_ROOT)
-        .chain([(TEST_ROOT.into(), root.into())])
-        .flat_map(|(name, value)| {
-            format!("{name}={value}\0")
-                .encode_utf16()
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    around.push(0);
-    let name = HSTRING::from(format!("SableTest-{root}"));
-    let mut line: Vec<u16> = line.encode_utf16().chain([0]).collect();
-    let mut place = name.to_vec();
-    place.push(0);
-    unsafe {
-        use windows::Win32::System::StationsAndDesktops::*;
-        let all = GENERIC_ALL.0;
-        let own = CreateDesktopW(&name, None, None, DESKTOP_CONTROL_FLAGS(0), all, None).unwrap();
-        let mut made = PROCESS_INFORMATION::default();
-        let start = STARTUPINFOW {
-            cb: size_of::<STARTUPINFOW>() as u32,
-            lpDesktop: windows::core::PWSTR(place.as_mut_ptr()),
-            ..Default::default()
-        };
-        CreateProcessW(
-            None,
-            Some(windows::core::PWSTR(line.as_mut_ptr())),
-            None,
-            None,
-            false,
-            CREATE_UNICODE_ENVIRONMENT,
-            Some(around.as_ptr().cast()),
-            None,
-            &start,
-            &mut made,
-        )
-        .unwrap();
-        let ended = WaitForSingleObject(made.hProcess, 60_000);
-        if ended != WAIT_OBJECT_0 {
-            let _ = TerminateProcess(made.hProcess, 1);
+/// A program on a desktop of its own, so that nothing it shows is ever in
+/// front of anybody. It is ended when this is dropped. Those of one test are
+/// on one desktop.
+struct Apart(HANDLE, HDESK);
+impl Apart {
+    fn start(line: &str, root: &str, way: &str) -> Self {
+        let own = [(TEST_ROOT, root), (STANDS_IN, way)];
+        let own = own.map(|(name, value)| (name.to_string(), value.to_string()));
+        let mut around: Vec<u16> = std::env::vars()
+            .filter(|(name, _)| own.iter().all(|one| one.0 != *name))
+            .chain(own.iter().filter(|one| !one.1.is_empty()).cloned())
+            .flat_map(|(name, value)| {
+                format!("{name}={value}\0")
+                    .encode_utf16()
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        around.push(0);
+        let name = HSTRING::from(format!("SableTest-{root}"));
+        let mut line: Vec<u16> = line.encode_utf16().chain([0]).collect();
+        let mut place = name.to_vec();
+        place.push(0);
+        unsafe {
+            let all = GENERIC_ALL.0;
+            let own =
+                CreateDesktopW(&name, None, None, DESKTOP_CONTROL_FLAGS(0), all, None).unwrap();
+            let mut made = PROCESS_INFORMATION::default();
+            let start = STARTUPINFOW {
+                cb: size_of::<STARTUPINFOW>() as u32,
+                lpDesktop: windows::core::PWSTR(place.as_mut_ptr()),
+                ..Default::default()
+            };
+            CreateProcessW(
+                None,
+                Some(windows::core::PWSTR(line.as_mut_ptr())),
+                None,
+                None,
+                false,
+                CREATE_UNICODE_ENVIRONMENT,
+                Some(around.as_ptr().cast()),
+                None,
+                &start,
+                &mut made,
+            )
+            .unwrap();
+            let _ = CloseHandle(made.hThread);
+            Self(made.hProcess, own)
         }
-        let _ = CloseHandle(made.hThread);
-        let _ = CloseHandle(made.hProcess);
-        let _ = CloseDesktop(own);
-        assert_eq!(ended, WAIT_OBJECT_0, "Setup did not end");
+    }
+    fn ends_within(&self, seconds: u32) -> bool {
+        unsafe { WaitForSingleObject(self.0, seconds * 1000) == WAIT_OBJECT_0 }
+    }
+}
+impl Drop for Apart {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = TerminateProcess(self.0, 1);
+            WaitForSingleObject(self.0, 5000);
+            let _ = CloseHandle(self.0);
+            let _ = CloseDesktop(self.1);
+        }
     }
 }
 /// Who may do what with a key, in Windows' own short form.
@@ -731,14 +827,7 @@ fn setup_gives_folders_back() {
     assert!(pc.read("Sable").is_none() && !pc.has_way_back());
 
     // The program is gone, or is none any more: File Explorer opens folders.
-    let no_verb_of_ours = || {
-        let all = format!("{:?}", pc.classes()).to_lowercase();
-        let left = ["Directory", "Drive"].map(|class| {
-            let shell = pc.read(&format!(r"Classes\{class}\shell"));
-            shell.is_some_and(|s| s.text("").is_some())
-        });
-        !all.contains("sable.exe") && left == [false; 2]
-    };
+    let no_verb_of_ours = || pc.texts("Classes").is_empty();
     for broken in [false, true] {
         pc.rival();
         take(&["--take-folders"]);
@@ -776,4 +865,63 @@ fn setup_gives_folders_back() {
     assert!(setup.does(&pc, "give"));
     assert_eq!(pc.classes(), before);
     assert!(pc.read("Sable").is_none() && !pc.has_way_back());
+}
+/// Every folder is dead by then, and Setup is how a person repairs that.
+#[test]
+#[ignore = "Needs Inno Setup 6. Installs nothing"]
+fn setup_goes_on_past_a_sable_that_does_not_run() {
+    let pc = Pc::new();
+    let (sable, me) = (pc.exe(), std::env::current_exe().unwrap());
+    let setup = Setup::new(&pc, "setup", "0, 0, 1, 0");
+    let mut wrong = vec![];
+    for way in ["crashes", "hangs", "is for another processor"] {
+        pc.rival();
+        pc.put_sable(&sable);
+        assert_eq!(pc.run(&sable, &["--take-folders"]), DONE);
+        let mut program = fs::read(&me).unwrap();
+        if way.starts_with("is") {
+            let head = u32::from_le_bytes(program[0x3c..0x40].try_into().unwrap()) as usize;
+            assert_eq!(program[head..head + 6], *b"PE\0\0\x64\x86");
+            program[head + 4..head + 6].copy_from_slice(&0xaa64u16.to_le_bytes())
+        }
+        fs::write(&sable, program).unwrap();
+        // The next program is put there, and starts with folders again.
+        if !setup.does_with(&pc, "lend", way) {
+            wrong.push(format!("an update stops where it {way}"))
+        }
+        if !setup.does_with(&pc, "give", way) {
+            wrong.push(format!("the uninstaller stops where it {way}"))
+        }
+        assert_eq!(pc.texts("Classes"), [""; 0], "{way}");
+        assert!(pc.read("Sable").is_none() && !pc.has_way_back());
+        // And nothing that Setup has started is still there.
+        assert!(within(5, || fs::remove_file(&sable).is_ok()), "{way}");
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+/// It does not close when it is asked to, however often.
+#[test]
+#[ignore = "Needs Inno Setup 6. Installs nothing"]
+fn setup_ends_a_sable_that_hangs_and_none_that_works() {
+    let pc = Pc::new();
+    let sable = pc.exe();
+    fs::remove_file(&sable).unwrap();
+    fs::copy(std::env::current_exe().unwrap(), &sable).unwrap();
+    let setup = Setup::new(&pc, "setup", "0, 0, 1, 0");
+    let hangs = sable.with_file_name("hangs");
+    let start = |class: &str| {
+        let _ = fs::remove_file(&hangs);
+        let line = format!("\"{}\"", sable.display());
+        let runs = Apart::start(&line, &pc.name, &format!("hangs as {class}"));
+        assert!(within(5, || hangs.exists()));
+        runs
+    };
+    // One that copies files has windows of Windows' own at the most.
+    let works = start("OleMainThreadWndClass");
+    assert!(!setup.does(&pc, "close"), "it is there still");
+    assert!(!works.ends_within(0), "it was in the middle of something");
+    drop(works);
+    let shell = start("Sable.Native");
+    assert!(setup.does(&pc, "close"), "it can never be removed");
+    assert!(shell.ends_within(0));
 }
