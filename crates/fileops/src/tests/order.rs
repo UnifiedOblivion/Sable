@@ -118,10 +118,19 @@ impl Reader {
     fn journal(&mut self, l: &Line) -> Result<(), String> {
         match l.call {
             Call::Write => {
+                let at = key(&l.at);
+                if at.ends_with(".new") {
+                    self.contents.insert(at, (l.volume.unwrap(), false));
+                }
                 self.said.extend(journal::said(&l.said));
                 self.claims()
             }
+            Call::Swap if !self.on_disk(&key(&l.at)) => Err(format!(
+                "{:?} takes the place of the last one, and was not flushed",
+                l.at
+            )),
             Call::Flush => {
+                self.contents.remove(&key(&l.at));
                 self.flushed(l.volume.unwrap(), true);
                 // The other file there holds no job.
                 self.doubted &= key(&l.at).contains("\\never");

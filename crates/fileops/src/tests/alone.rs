@@ -278,7 +278,9 @@ fn a_list_and_a_power_cut(without: Option<Step>) -> Result<(), String> {
                     let jobs = w.engine.jobs().len();
                     format!("after {n}, seed {seed}, set {set}: {list:?} and {jobs} jobs")
                 },
-            )?
+            )?;
+            // Whatever the dice say.
+            order::check(&lab.log(), vec![], false)?;
         }
         if done {
             break;
