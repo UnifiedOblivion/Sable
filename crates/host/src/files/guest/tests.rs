@@ -12,6 +12,8 @@ use super::{
 };
 use files::menu::Their;
 use std::{
+    fs::File,
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::mpsc,
     time::{Duration, Instant},
@@ -20,6 +22,7 @@ use windows::{
     core::{HSTRING, PCWSTR},
     Win32::{
         Foundation::*,
+        Storage::FileSystem::{DELETE, FILE_FLAG_DELETE_ON_CLOSE},
         System::{Registry::*, StationsAndDesktops::*},
     },
 };
@@ -142,9 +145,32 @@ fn remove(path: &str) {
 pub const TYPE: &str = ".sable-odd-menu";
 const PROGID: &str = "SableOddMenu";
 /// The type of file with these extensions, for as long as it lives.
-pub struct Odd;
+pub struct Odd {
+    /// Given back once all of it is out of the registry again.
+    _turn: File,
+}
+/// The registry has room for one of them, and the programs of the tests run
+/// side by side. Whoever comes second waits for the first.
+fn turn() -> File {
+    let path = std::env::temp_dir().join("sable-odd-menu.lock");
+    let from = Instant::now();
+    loop {
+        let mut how = File::options();
+        // Windows takes the file away with its last handle, also when the
+        // process that has it falls.
+        how.access_mode(DELETE.0 | GENERIC_WRITE.0)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE.0);
+        match how.write(true).create(true).truncate(true).open(&path) {
+            Ok(file) => return file,
+            Err(e) => assert!(from.elapsed() < Duration::from_secs(90), "{e}"),
+        }
+        std::thread::sleep(Duration::from_millis(1))
+    }
+}
 impl Odd {
     pub fn new(manners: &[u8]) -> Self {
+        let _turn = turn();
         Self::clear();
         let me = std::env::current_exe().unwrap();
         let there = |d: &Path| Some(d.join(r"examples\odd_menu.dll")).filter(|f| f.exists());
@@ -165,7 +191,7 @@ impl Odd {
             }
         }
         set(TYPE, "", PROGID);
-        Self
+        Self { _turn }
     }
     /// In every other place, too, from which Windows loads one for a type:
     /// icons, pictures, hints, drops, properties.
