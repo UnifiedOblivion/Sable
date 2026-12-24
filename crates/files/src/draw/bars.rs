@@ -249,7 +249,11 @@ impl Files {
             };
             let chosen = a.at == Some(i);
             if chosen {
-                marks::chosen(c, s, row, row.h, None, true)
+                let words = match choice {
+                    Choice::Folder { .. } => 32.,
+                    Choice::Deed(_) => 8.,
+                };
+                marks::chosen(c, s, row, (row.h, words), None, true)
             } else if self.over == Some(Spot::Choice(i)) {
                 c.fill(
                     row.x,
@@ -267,7 +271,11 @@ impl Files {
             let quiet = theme.map_or(s.quiet(), |t| t.chosen);
             match choice {
                 Choice::Folder { name, text } => {
-                    marks::folder(c, s, row.x + 8., row.mid() - 8., 16., 1.);
+                    let (x, y) = (row.x + 8., row.mid() - 8.);
+                    match theme {
+                        Some(_) => c.glyph_stamp(Glyph::Folder, x, y, 16., ink),
+                        None => marks::folder(c, s, x, y, 16., 1.),
+                    }
                     let w = c.renderer().line_width(name, TEXT, 0).min(row.w - 48.);
                     c.line_of(line(name, row.x + 32., row.mid(), row.w - 40., TEXT, ink));
                     // Where it is, if its name does not say it.

@@ -137,8 +137,10 @@ fn line(text: &str, x: f32, y: f32, w: f32, size: f32, ink: u32) -> Line<'_> {
 impl Files {
     /// Draw the whole window. `lay` has put everything in its place.
     pub fn draw(&self, c: &Canvas, s: &Skin) {
+        // The sheet itself is no ink, so it does not turn with it.
+        c.surface(0., 0., self.size.0, self.size.1, 0., s.body);
         let _ink = c.pale_scope(s.body.light);
-        self.draw_body(c, s);
+        self.draw_grid(c, s);
         self.draw_title(c, s);
         self.draw_bar(c, s);
         self.draw_side(c, s);
@@ -149,9 +151,9 @@ impl Files {
         self.draw_choices(c, s);
         self.draw_focus(c, s)
     }
-    fn draw_body(&self, c: &Canvas, s: &Skin) {
-        let ((w, h), l) = (self.size, &self.layout);
-        c.surface(0., 0., w, h, 0., s.body);
+    /// What Dither has behind the places.
+    fn draw_grid(&self, c: &Canvas, s: &Skin) {
+        let (h, l) = (self.size.1, &self.layout);
         if s.is(InterfaceStyle::Dither) && c.theme().is_none() {
             // The one line of the style, and the grid that fades below the
             // places at the side.
@@ -207,13 +209,17 @@ impl Files {
         if on {
             self.draw_face(c, s, spot)
         }
-        c.glyph_stamp(
-            g,
-            at.x + (at.w - 16.) / 2.,
-            at.y + (at.h - 16.) / 2.,
-            16.,
-            ink,
-        )
+        // A theme has one ink, so what cannot be pressed is a faint one there.
+        let there = if on || c.theme().is_none() { 1. } else { 0.4 };
+        c.fade(there, || {
+            c.glyph_stamp(
+                g,
+                at.x + (at.w - 16.) / 2.,
+                at.y + (at.h - 16.) / 2.,
+                16.,
+                ink,
+            )
+        })
     }
     /// A small window with a line in it, for the side bar and the panes.
     fn draw_window(&self, c: &Canvas, s: &Skin, spot: Spot, line: f32, on: bool) {

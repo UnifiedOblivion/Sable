@@ -44,7 +44,7 @@ impl Files {
         if let Some((pane, band)) = self.band() {
             if pane == i {
                 let r = if s.is(InterfaceStyle::Dither) { 0. } else { 3. };
-                let hue = if s.is(InterfaceStyle::Focus) {
+                let hue = if s.is(InterfaceStyle::Focus) || c.theme().is_some() {
                     WHITE
                 } else {
                     s.hue
@@ -209,7 +209,7 @@ impl Files {
                 at.y += (pane.slid(y, self.now) - y) as f32
             }
             let lit = light.filter(|p| at.grown(40.).has(*p) && !self.by_keys);
-            marks::chosen(c, s, at, high, lit, active)
+            marks::chosen(c, s, at, (high, 32.), lit, active)
         }
         let row = f.cursor_row().filter(|r| l.rows.contains(r));
         if let Some(row) = row.filter(|_| self.by_keys && self.part == Part::List && active) {
@@ -300,7 +300,10 @@ impl Files {
         let (e, size) = (entry as usize, self.row.icon());
         let from = x + INSET - 8.;
         let top = y - size / 2.;
-        if f.list.is(e, FOLDER) {
+        if f.list.is(e, FOLDER) && c.theme().is_some() {
+            // In the colour of its name, on the highlight too.
+            c.glyph_stamp(Glyph::Folder, from, top, size, ink)
+        } else if f.list.is(e, FOLDER) {
             marks::folder(c, s, from, top, size, alpha)
         } else {
             let shared = self.shared.borrow();
@@ -308,7 +311,12 @@ impl Files {
             let own = f.icons.get(&entry).and_then(Option::as_ref);
             let kind = || shared.kinds.of(ending, self.icon_px())?.icon.as_ref();
             if let Some(icon) = own.or_else(kind) {
+                let pale = c.is_pale();
                 let _own = c.own_colours();
+                if pale && marks::is_white(icon) {
+                    // Made for a dark taskbar. It gets one to stand on.
+                    c.fill(from, top, size, size, 4., 0x3a3a44, alpha)
+                }
                 c.fade(alpha, || c.put(icon, (from, top)))
             }
         }

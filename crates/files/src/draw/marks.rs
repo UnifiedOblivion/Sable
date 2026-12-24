@@ -3,7 +3,8 @@
 use super::{line, Skin};
 use crate::{Rect, Spot};
 use render::{
-    mix, Canvas, Glyph, InterfaceStyle, Line, Palette, Path, RingGauge, Tone, INK, TABULAR, WHITE,
+    mix, Canvas, Glyph, Image, InterfaceStyle, Line, Palette, Path, RingGauge, Tone, INK, TABULAR,
+    WHITE,
 };
 
 fn key(kind: u64, a: u32, b: u32) -> u64 {
@@ -28,8 +29,9 @@ pub fn face(c: &Canvas, s: &Skin, at: Rect, a: f32) {
 /// Where the keyboard is.
 pub fn ring(c: &Canvas, s: &Skin, at: Rect) {
     let r = c.pill(at.h);
+    // A theme turns this ink into its own for words.
     let (hue, a) = match c.theme() {
-        Some(t) => (t.text, 1.),
+        Some(_) => (WHITE, 1.),
         None => (mix(s.hue, WHITE, 0.35), 0.95),
     };
     let at = at.grown(-1.);
@@ -39,7 +41,7 @@ pub fn ring(c: &Canvas, s: &Skin, at: Rect) {
 /// chosen.
 pub fn cursor(c: &Canvas, s: &Skin, at: Rect, active: bool) {
     let r = corner(c, s, at.h);
-    let hue = c.theme().map_or(s.hue, |t| t.text);
+    let hue = c.theme().map_or(s.hue, |_| WHITE);
     let a = if active { 0.9 } else { 0.45 };
     if s.is(InterfaceStyle::Dither) || c.theme().is_some() {
         // Dashes on whole pixels.
@@ -49,9 +51,17 @@ pub fn cursor(c: &Canvas, s: &Skin, at: Rect, active: bool) {
         c.ring(at.x + 0.5, at.y + 0.5, at.w - 1., at.h - 1., r, hue, a, 1.)
     }
 }
-/// What a run of chosen rows lies on. `light` is where the pointer is, for
-/// the lens that has light in it.
-pub fn chosen(c: &Canvas, s: &Skin, at: Rect, row: f32, light: Option<(f32, f32)>, active: bool) {
+/// What a run of chosen rows lies on. They are `row` high, and `words` is how
+/// far in their names begin. `light` is where the pointer is, for the lens
+/// that has light in it.
+pub fn chosen(
+    c: &Canvas,
+    s: &Skin,
+    at: Rect,
+    (row, words): (f32, f32),
+    light: Option<(f32, f32)>,
+    active: bool,
+) {
     if let Some(theme) = c.theme() {
         return c.inked(false, || {
             c.fill(at.x, at.y, at.w, at.h, 0., theme.highlight, 1.)
@@ -80,7 +90,8 @@ pub fn chosen(c: &Canvas, s: &Skin, at: Rect, row: f32, light: Option<(f32, f32)
             c.fill(at.x, at.y, at.w, at.h, 0., WHITE, a * strength);
             let rows = (at.h / row).round() as usize;
             for i in 0..rows {
-                printed_edge(c, s, at.x, at.y + i as f32 * row, row, active)
+                let at = Rect::new(at.x, at.y + i as f32 * row, words, row);
+                printed_edge(c, s, at, active)
             }
         }
         InterfaceStyle::Focus => {
@@ -93,17 +104,17 @@ pub fn chosen(c: &Canvas, s: &Skin, at: Rect, row: f32, light: Option<(f32, f32)
     }
 }
 /// A column of dots at the left edge of a row, and the print that fades from
-/// it into the flat fill.
-fn printed_edge(c: &Canvas, s: &Skin, x: f32, y: f32, row: f32, active: bool) {
-    // It ends where the name begins: nothing lies behind words.
-    const WIDE: f32 = 32.;
+/// it into the flat fill. It ends where the name begins: nothing lies behind
+/// words.
+fn printed_edge(c: &Canvas, s: &Skin, at: Rect, active: bool) {
+    let (wide, row) = (at.w, at.h);
     let hue = if active { s.hue } else { s.quiet() };
     let k = key(1, hue, row as u32 | (s.body.pattern as u32) << 8);
-    c.stamp(k, (x, y), (WIDE, row), |c| {
+    c.stamp(k, (at.x, at.y), (wide, row), |c| {
         // Cells that meet the next row's without a seam.
         let pitch = row / (row / 4.).round();
         let cell = c.grid(pitch);
-        let size = ((WIDE / cell) as usize, (row / cell).round() as usize);
+        let size = ((wide / cell) as usize, (row / cell).round() as usize);
         // The edge is full. What follows is faint, and its dots drop out one
         // by one on their way.
         let light = |i: usize, j: usize| {
@@ -149,11 +160,17 @@ pub fn grid(c: &Canvas, s: &Skin, at: Rect) {
         })
     })
 }
+/// An icon with nothing in it that shows on a pale sheet. Most are known by
+/// their first pixels not to be one.
+pub fn is_white(icon: &Image) -> bool {
+    let (pixels, _) = icon.pixels.as_chunks::<4>();
+    let mut solid = pixels.iter().filter(|p| p[3] > 160);
+    solid.all(|p| p[..3].iter().all(|c| *c as u32 * 255 > 215 * p[3] as u32))
+}
 /// The folder of the style, `size` high and wide.
 pub fn folder(c: &Canvas, s: &Skin, x: f32, y: f32, size: f32, alpha: f32) {
     if c.theme().is_some() {
-        let ink = c.theme().map_or(WHITE, |t| t.text);
-        return c.glyph_stamp(Glyph::Folder, x, y, size, ink);
+        return c.glyph_stamp(Glyph::Folder, x, y, size, WHITE);
     }
     c.fade(alpha, || match s.body.style {
         InterfaceStyle::Focus => c.glyph_stamp(Glyph::Folder, x, y, size, s.quiet()),

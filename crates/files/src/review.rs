@@ -1,7 +1,10 @@
 //! Pictures of the whole window to look at, in every style, on a drawn
 //! desktop. They are made from a folder that exists nowhere.
 use crate::{tests::*, *};
-use platform_win::listing::{kind, now_ticks, Drive, DriveKind, Home};
+use platform_win::{
+    contrast::ContrastTheme,
+    listing::{kind, now_ticks, Drive, DriveKind, Home},
+};
 use render::{InterfaceStyle, Material, Preferences, SurfaceId};
 
 const HOUR: i64 = 36_000_000_000;
@@ -54,15 +57,31 @@ pub(crate) struct Look {
     pub name: &'static str,
     pub style: InterfaceStyle,
     pub material: Material,
+    /// One of Windows' contrast themes.
+    pub theme: Option<ContrastTheme>,
 }
 const fn look(name: &'static str, style: InterfaceStyle, material: Material) -> Look {
     Look {
         name,
         style,
         material,
+        theme: None,
     }
 }
-pub(crate) const LOOKS: [Look; 7] = [
+/// Two of the themes Windows comes with, one dark and one pale.
+const NIGHT: ContrastTheme = ContrastTheme {
+    window: 0x000000,
+    text: 0xffffff,
+    highlight: 0xd6b4fd,
+    chosen: 0x2b2b2b,
+};
+const DESERT: ContrastTheme = ContrastTheme {
+    window: 0xfffaef,
+    text: 0x3d3d3d,
+    highlight: 0x903909,
+    chosen: 0xfff5e3,
+};
+pub(crate) const LOOKS: [Look; 11] = [
     look("sable-glass", InterfaceStyle::Sable, Material::LiquidGlass),
     look(
         "sable-dark-glass",
@@ -86,6 +105,16 @@ pub(crate) const LOOKS: [Look; 7] = [
         InterfaceStyle::Focus,
         Material::LightLiquidGlass,
     ),
+    look("sable-solid", InterfaceStyle::Sable, Material::PureObsidian),
+    look("sable-graphite", InterfaceStyle::Sable, Material::Graphite),
+    Look {
+        theme: Some(NIGHT),
+        ..look("night", InterfaceStyle::Sable, Material::LiquidGlass)
+    },
+    Look {
+        theme: Some(DESERT),
+        ..look("desert", InterfaceStyle::Dither, Material::PureObsidian)
+    },
 ];
 pub(crate) fn skin(l: &Look) -> (Skin, Preferences) {
     let prefs = Preferences {
@@ -94,7 +123,7 @@ pub(crate) fn skin(l: &Look) -> (Skin, Preferences) {
         ..Default::default()
     };
     let look = prefs.look(SurfaceId::Search);
-    (Skin::of(look, true, &prefs, None), prefs)
+    (Skin::of(look, l.theme.is_none(), &prefs, l.theme), prefs)
 }
 /// Something with light and dark in it, for a glass to lie over. It stands
 /// in for the compositor: blurred, and toned as the palette asks.
@@ -188,6 +217,7 @@ pub(crate) fn picture(s: &mut Stage, l: &Look, name: &str) {
     s.f.lay();
     let (size, scale) = (s.f.size, s.f.scale);
     let r = s.f.renderer.clone();
+    r.set_theme(l.theme);
     let behind = skin.body.glass.then(|| {
         let (w, h) = ((size.0 * scale) as usize, (size.1 * scale) as usize);
         desktop(w, h, skin.body)
@@ -306,5 +336,6 @@ macro_rules! looks {
 // Each on a thread of its own.
 looks! {
     look_sable_glass: 0, look_sable_dark: 1, look_sable_light: 2, look_dither: 3,
-    look_dither_light: 4, look_focus: 5, look_focus_light: 6
+    look_dither_light: 4, look_focus: 5, look_focus_light: 6, look_sable_solid: 7,
+    look_sable_graphite: 8, look_night: 9, look_desert: 10
 }
