@@ -551,6 +551,8 @@ pub struct CleanupRequest<'a> {
     pub style: CleanupStyle,
     pub strength: CleanupStrength,
     pub instructions: &'a str,
+    /// Only hosts that keep nothing of a take may clean it up.
+    pub private: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -897,14 +899,12 @@ impl CleanupRequest<'_> {
             system.push_str("\nThe text before the cursor stops in the middle of a sentence. The transcript carries it on: start in small letters unless the word needs a capital, and do not repeat what is already there.");
         }
         body["messages"][0]["content"] = system.into();
-        // Cleaning up a sentence needs no long thought, and a model left to
-        // its default can think for longer than the take lasted, or spend its
-        // whole limit on it. The DeepSeek models can skip it. Others may
-        // refuse to, so they are asked for little.
-        let thinks = !model.starts_with("deepseek/deepseek-v4");
-        body["reasoning"] = json!({"effort": if thinks { "low" } else { "none" }});
-        let room = (self.raw.chars().count() + 300).clamp(600, 16384);
-        body["max_tokens"] = json!(room + if thinks { 1024 } else { 0 });
+        // Cleaning up a sentence needs no thought, and a model left to its
+        // default can think for longer than the take lasted, or spend its
+        // whole limit on it.
+        body["max_tokens"] = json!((self.raw.chars().count() + 300).clamp(600, 16384));
+        thinking(&mut body, Think::Not);
+        settle(&mut body, self.private);
         body
     }
 
@@ -947,6 +947,7 @@ fn a_style_instruction_is_separate_from_transcript_and_skips_raw() {
         style: CleanupStyle::Code,
         strength: Default::default(),
         instructions: "Preserve all source paths.",
+        private: true,
     };
     let body = r.payload("fixture");
     assert!(body["messages"][0]["content"]
@@ -968,17 +969,31 @@ fn a_cleanup_request_is_quick_and_opens_the_same_way_every_time() {
         style,
         strength,
         instructions: "",
+        private: true,
     };
-    let system = |body: &Value| body["messages"][0]["content"].as_str().unwrap().to_owned();
+    let system =|body: &Value| body["messages"][0]["content"].as_str().unwrap().to_owned();
     let default = request(CleanupStyle::Clean, CleanupStrength::Balanced);
     let body = default.payload(DEFAULT_ASK_MODEL);
     // The default model thinks hard unless it is told not to.
     assert_eq!(body["reasoning"]["effort"], "none");
     assert_eq!(body["max_tokens"], 600);
     assert_eq!(body["temperature"], 0);
+    assert_eq!(
+        default.payload("google/gemma-4-31b-it")["reasoning"]["effort"],
+        "none"
+    );
+    // One that cannot do without is asked for little, and given room for it.
     let other = default.payload("google/gemini-4-neon");
     assert_eq!(other["reasoning"]["effort"], "low");
-    assert_eq!(other["max_tokens"], 1624);
+    assert_eq!(other["max_tokens"], 1200);
+    // The hosts follow the rule of every other text request.
+    assert_eq!(body["provider"]["zdr"], true);
+    assert!(body["provider"].get("sort").is_none());
+    let open = CleanupRequest {
+        private: false,
+        ..request(CleanupStyle::Clean, CleanupStrength::Balanced)
+    };
+    assert!(open.payload("m")["provider"].get("zdr").is_none());
     let local = local_body(body.clone(), &blank, true);
     assert!(local.get("reasoning").is_none() && local.get("provider").is_none());
     // Every style and strength shares the opening a provider can cache.

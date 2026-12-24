@@ -1001,6 +1001,7 @@ fn clean_dictation(
                 raw,
                 style,
                 strength: prefs.cleanup_strength,
+                private: prefs.ask_private_hosts,
             })
             .ok()
     };
