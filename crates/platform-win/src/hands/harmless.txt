@@ -37,6 +37,7 @@ adatta in larghezza
 adelante
 adreces dinterès
 advertentie overslaan
+affichage
 afficher
 afficher moins
 afficher plus
@@ -105,6 +106,7 @@ alles auswählen
 alles bekijken
 alles selecteren
 alleviivaa
+alleviivaus
 alloñar
 alternativ
 alternativer
@@ -150,6 +152,7 @@ anong bago
 anpassa sida
 anpassa till fönstrets bredd
 anpassa till sida
+ansicht
 antaŭa paĝo
 antaŭen>
 anterior
@@ -255,6 +258,7 @@ barré
 batal
 bearbeiten
 bebbeerandi
+beeld
 bekyk
 belépés a kép a képben funkcióba
 belépés a kép a képben módba
@@ -273,6 +277,12 @@ beállítások megnyitása
 bhekelisela kudana
 bi ci topp>
 bi jiitu
+biblioteca
+bibliotek
+biblioteka
+bibliotheek
+bibliothek
+bibliothèque
 bild i bild
 bild im bild
 bild im bild aktivieren
@@ -305,6 +315,7 @@ bočna ploča
 boční panel
 bočný panel
 bralni seznam
+brano precedente
 brano successivo>
 brugerindstillinger
 brukerinnstillinger
@@ -364,7 +375,6 @@ chirar enta la zurda
 chiudi
 chiudi menu
 chiudi scheda
-chuyển tiếp
 chwelañ gant roud ar bizied
 chwelañ gant roud gin ar bizied
 chỉnh cho vừa với trang
@@ -391,6 +401,7 @@ close popup
 close search
 close sidebar
 close tab
+close window
 closed captions
 co je nového
 cofnij
@@ -572,8 +583,6 @@ e mëparshmja
 ecran complet
 ecrã inteiro
 ecrã no ecrã
-edasi
-edasta
 edellinen
 edellinen kappale
 edellinen sivu
@@ -670,15 +679,21 @@ fechar separador
 fed
 felhasználói beállítások
 feliratok
+fenster schließen
 fereastră nouă
 fermer
 fermer le menu
 fermer longlet
+fetstil
 fett
 ffit tudalen
 fifiza
 file
 file dattente
+filter
+filtern
+filtrar
+filtrer
 filă nouă
 find
 finestra nova
@@ -693,6 +708,7 @@ fler verktyg
 fler åtgärder
 flere alternativer
 flere handlinger
+flere indstillinger
 flere oplysninger
 flere valgmuligheder
 flere verktøy
@@ -711,7 +727,6 @@ forrige nummer
 forrige side
 forrige spor
 fortryd
-forward
 framåt
 freagair ri meud na duilleige
 frem
@@ -812,6 +827,7 @@ gå till sista sidan
 görgetés felfelé
 görgetés lefelé
 görüntüle
+görünüm
 głośność
 gạch dưới
 gạch ngang chữ
@@ -1103,6 +1119,7 @@ kilépés a teljes képernyős módból
 kilépés a teljes képernyős nézetből
 kipengele cha orodha ya kusoma
 kirjanmerkit
+kirjasto
 kis méret
 kitas>
 kitas puslapis
@@ -1113,6 +1130,7 @@ klávesa pagedown
 klávesa pageup
 klávesové skratky
 klávesové zkratky
+knihovna
 kodu
 koko
 koko näyttö
@@ -1155,6 +1173,7 @@ kunja
 kursief
 kursiiv
 kursiv
+kursivointi
 kursivoitu
 kursyvas
 kursywa
@@ -1179,6 +1198,7 @@ käännä vastapäivään
 kép a képben
 kích thước thực
 könyvjelzők
+könyvtár
 következő>
 következő oldal
 következő szám
@@ -1192,6 +1212,7 @@ laajennukset
 laat wag
 labot
 lac me iye pot buk
+ladda om
 ladezza da la pagina
 laghdaigh go dtí an leathanach
 lagi
@@ -1258,11 +1279,14 @@ letöltések
 leud na duilleige
 lewati iklan
 ležeče
+library
+libreria
 liedtext
 lihat
 lihat lagi
 lihat lainnya
 lihat lebih banyak
+lihavointi
 lihavoitu
 linksom draaie
 linksom draaien
@@ -1297,6 +1321,7 @@ losowo
 luaskan
 lugemisloend
 luk
+luk fane
 luk fanen
 lukk
 lukk fanen
@@ -1349,7 +1374,6 @@ mais ações
 mais ferramentas
 mais opções
 maju
-majukan
 maksimalkan
 maksimeer
 maksimeeri
@@ -1714,8 +1738,10 @@ nächste seite
 nächster>
 nächster tab
 nächster titel>
+nächstes lied
 nächstes video
 nästa>
+nästa låt
 nästa sida
 nästa spår
 näytä
@@ -1979,7 +2005,6 @@ pergi ke halaman pertama
 pergi ke halaman terakhir
 perkara baharu
 perkecil
-persiųsti
 peru
 peru mykistys
 peruuta
@@ -2041,6 +2066,7 @@ podle stránky
 podle šířky
 podrobnosti
 podtržené
+podtržení
 podčiarknuté
 podčrtano
 pogledajte više
@@ -2091,7 +2117,6 @@ poredaj
 poredaj po
 porre me pot buk
 posa en pausa
-posreduj
 postavke
 posunout dolů
 posunout nahoru
@@ -2196,7 +2221,6 @@ pritaikyti pagal puslapį
 pritaikyti prie lapo dydžio
 privat
 procurar
-proslijedi
 prossime pagjine
 proxima pagina
 proširenja
@@ -2256,7 +2280,6 @@ pööra vastupäeva
 pāratsaukt
 pārlādēt
 pārsvītrojums
-pārsūtīt
 pītuvynuot
 předchadna strona
 předchozí
@@ -2605,6 +2628,7 @@ siglir a la davosa pagina
 siglir a lemprima pagina
 siguient>
 siguiente>
+siguiente canción
 siguiente pista
 siirry ensimmäiselle sivulle
 siirry koko näytön tilaan
@@ -3055,6 +3079,7 @@ unmute mic
 unmute microphone
 unmute my microphone
 unterstreichen
+unterstrichen
 untertitel
 upeigua>
 upozornenia
@@ -3187,6 +3212,7 @@ voir plus
 volgend nummer
 volgende>
 volgende bladsy
+volgende nummer
 volgende pagina
 volgende snit
 vollbild
@@ -3213,6 +3239,7 @@ vorentoe
 vorherige seite
 vorheriger
 vorheriger titel
+vorheriges lied
 vorig nummer
 vorige
 vorige bladsy
@@ -3266,6 +3293,7 @@ werkelijke grootte
 werklike grootte
 werklike grutte
 whats new
+widok
 wiedergabe
 wiedergabegeschwindigkeit
 wiedergeben
@@ -3586,7 +3614,6 @@ záložky
 προηγούμενο κομμάτι
 προσαρμογή στη σελίδα
 προσαρμογή στο πλάτος
-προώθηση
 ρυθμίσεις
 σίγαση
 σίγαση καρτέλας
@@ -3622,6 +3649,8 @@ záložky
 вверх
 вибрати все
 вибрати всі
+вигляд
+вид
 вижте още
 вийти з повноекранного режиму
 вийти з режиму картинка в картинці
@@ -3636,6 +3665,7 @@ záložky
 включить режим картинка в картинке
 вместване в страницата
 вмістити
+во весь экран
 воспроизведение
 воспроизвести
 вперед
@@ -3890,7 +3920,6 @@ záložky
 предыдущий трек
 презареждане
 преминаване в режим картина в картината
-препращане
 прескочи оглас
 претражи
 претражите
@@ -4039,6 +4068,7 @@ záložky
 ширина странице
 шта је ново
 шырыня старонкі
+ще
 що нового
 інші опції
 інші параметри
@@ -4186,7 +4216,6 @@ záložky
 إعادة التحميل
 إعادة الصوت
 إعادة تحميل
-إعادة توجيه
 إغلاق
 إغلاق علامة التبويب
 إلغاء
@@ -4200,7 +4229,6 @@ záložky
 اختصارات لوحة المفاتيح
 اختيار الكل
 اختیارات
-ارسال کردن
 ازنو انجام دادن
 اشتہار کو نظر انداز کریں
 اصل سائز
@@ -4386,7 +4414,6 @@ záložky
 علامة تبويب جديدة
 عمليات التنزيل
 غامق
-فارورڈ کریں
 فایلهای بارگیریشده
 فهرست خواندن
 قائمة
@@ -4517,7 +4544,6 @@ záložky
 अगला>
 अगला ट्रैक
 अगला पृष्ठ
-अग्रेषित करें
 अघिल्लो
 अघिल्लो पृष्ठ
 अधिक
@@ -4945,7 +4971,6 @@ záložky
 ફરી કરો
 ફરીથી લોડ કરો
 ફેરફાર કરો
-ફોર્વર્ડ કરો
 બંધ કરો
 બધા પસંદ કરો
 બધું બતાવો
@@ -5135,8 +5160,6 @@ záložky
 ప్రకటనను దాటవేయి
 ప్లే చేయి
 ప్లేబ్యాక్ వేగం
-ఫార్వర్డ్
-ఫార్వార్డ్ చేయి
 ఫుల్ స్క్రీన్
 ఫుల్ స్క్రీన్ నుండి నిష్క్రమించండి
 బుక్మార్క్లు
@@ -5250,7 +5273,6 @@ záložky
 ಪ್ಲೇ ಮಾಡಿ
 ಪ್ಲೇ ಮಾಡು
 ಪ್ಲೇಬ್ಯಾಕ್ ವೇಗ
-ಫಾರ್ವರ್ಡ್
 ಫುಲ್ ಸ್ಕ್ರೀನ್ ನಮೂದಿಸು
 ಬುಕ್ಮಾರ್ಕ್ಗಳು
 ಬೋಲ್ಡ್
@@ -5472,7 +5494,6 @@ záložky
 รายละเอียด
 รีเฟรช
 วนกลับ
-ส่งต่อ
 ส่วนขยาย
 หน้าก่อนหน้า
 หน้าต่างใหม่
@@ -5681,6 +5702,7 @@ záložky
 さらに表示
 すべて表示
 すべて選択
+その他
 その他のオプション
 その他のツール
 その他の操作
@@ -5719,6 +5741,7 @@ záložky
 メニューを閉じる
 メニューを開く
 ユーザー設定
+ライブラリ
 リピート
 リーディング リスト
 ループ
@@ -5742,6 +5765,7 @@ záložky
 下一首>
 下一首曲目
 下划线
+下線
 下線付き
 下载内容
 並べ替え
@@ -5757,6 +5781,7 @@ záložky
 側邊面板
 元に戻す
 全屏
+全画面
 全画面表示
 全画面表示を終了
 全螢幕
@@ -5780,6 +5805,7 @@ záložky
 前の曲
 前へ
 前进
+加粗
 历史记录
 反時計回りに回転
 取り消し線
@@ -5788,6 +5814,7 @@ záložky
 取消靜音
 取消麥克風靜音
 取消麦克风静音
+后退
 向上捲動
 向上滚动
 向上翻頁
@@ -5826,6 +5853,7 @@ záložky
 打开设置
 扩展程序
 折りたたむ
+拡大
 拡大する
 拡張機能
 排序
@@ -5985,8 +6013,6 @@ záložky
 글꼴 크기
 기울임꼴
 너비에 맞춤
-다시 실행
-다시실행
 다음>
 다음 곡
 다음 트랙
@@ -5999,6 +6025,7 @@ záložky
 도움말
 뒤로
 뒤로 이동
+라이브러리
 마이크 음소거
 마이크 음소거 해제
 마지막 페이지로 이동
@@ -6057,6 +6084,7 @@ záložky
 재생
 재생 속도
 전체 선택
+전체 화면
 전체화면
 전체화면 닫기
 전체화면 열기
