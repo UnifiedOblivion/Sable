@@ -266,7 +266,12 @@ fn what_could_not_be_read_in_the_bin_is_said() {
     let r = w.job(&Ask::EmptyBin(None), replace).unwrap();
     let report = w.engine.report(r.id).unwrap();
     assert_eq!(w.lab.in_bin().len(), 1);
-    assert!(!report.rest.is_empty(), "{report:?}")
+    assert!(!report.rest.is_empty(), "{report:?}");
+    // By its place in the bin, and the reason is not that it has no note.
+    let (at, ended) = &report.rest[0];
+    assert_eq!(*at, lies(&room, "", "2.txt"));
+    let busy = matches!(ended.end, End::Failed(Trouble::Busy(_)));
+    assert!(busy, "{report:?}")
 }
 
 /// The bin of one drive is a link to that of another. The question was about

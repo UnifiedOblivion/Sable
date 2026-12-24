@@ -1251,18 +1251,22 @@ impl Maker<'_> {
         let whole = verbatim(&root.join(rest)).filter(|_| from.is_absolute());
         whole.map(|p| plain(&p)).ok_or(Trouble::NoNote)
     }
-    /// Whether this folder is the bin of this user on its drive.
-    fn is_bin(&self, at: &Folder) -> bool {
-        let bins = self.sys.bins(Some(&at.dos));
-        bins.iter().any(|b| same_path(b, &plain(&at.dos)))
+    /// Whether this folder is the bin of this user that was asked for. A link in
+    /// its place leads to something else, and be it the bin of another drive.
+    fn is_bin(&self, asked: &Path, at: &Folder) -> bool {
+        let asked = plain(asked);
+        let bins = self.sys.bins(Some(&asked));
+        same_path(&asked, &plain(&at.dos)) && bins.iter().any(|b| same_path(b, &asked))
     }
     fn restore(&mut self, what: &[PathBuf]) -> Res<()> {
         let mut all = vec![];
-        let mut bins: HashMap<u32, bool> = HashMap::new();
+        let mut bins: HashMap<PathBuf, bool> = HashMap::new();
         for (path, src, name, look) in self.tops(what, Will::Take, false) {
-            let is_bin = *bins
-                .entry(src.n)
-                .or_insert_with(|| self.is_bin(&src.folder));
+            let asked = verbatim(&path).and_then(|p| Some(p.parent()?.to_owned()));
+            let asked = asked.unwrap_or_default();
+            let is_bin = bins.get(&asked).copied();
+            let is_bin = is_bin.unwrap_or_else(|| self.is_bin(&asked, &src.folder));
+            bins.insert(asked, is_bin);
             let from = if is_bin {
                 self.was_at(&src.folder, &name)
             } else {
@@ -1419,8 +1423,7 @@ impl Maker<'_> {
             let root = bin.parent().and_then(Path::parent).unwrap_or(&bin);
             let folder = self.sys.folder(&bin, Will::Take);
             let listed = folder.and_then(|f| {
-                // A link in its place leads to something that is no bin.
-                if !self.is_bin(&f) {
+                if !self.is_bin(&bin, &f) {
                     return Err(Fault::new(Call::Folder, CHANGED));
                 }
                 Ok((self.sys.list(&f)?, f))
@@ -1439,8 +1442,15 @@ impl Maker<'_> {
                 folder: Arc::new(folder),
             };
             for e in list {
-                let Ok(from) = self.was_at(&src.folder, &e.name) else {
-                    continue;
+                let from = match self.was_at(&src.folder, &e.name) {
+                    Ok(from) => from,
+                    Err(Trouble::NotInBin | Trouble::NoNote) => continue,
+                    // It is one of those the user means, and it stays. Where it
+                    // was, nobody can say just now.
+                    Err(why) => {
+                        self.fail(plain(&src.folder.dos.join(e.name.os())), why);
+                        continue;
+                    }
                 };
                 match self.one_for_good(&src, &e, &from) {
                     Ok(top) => tops.push(top),
