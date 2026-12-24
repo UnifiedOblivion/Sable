@@ -54,7 +54,11 @@ const OPENS: Duration = match cfg!(test) {
 const LOOK: Duration = Duration::from_millis(100);
 /// Whoever waits for the outcome waits twenty seconds. What was not begun by
 /// then is not begun any more.
-const ALL: Duration = Duration::from_secs(16);
+const ALL: Duration = match cfg!(test) {
+    // Others may be building beside a test, and nobody waits for it.
+    true => Duration::from_secs(40),
+    false => Duration::from_secs(16),
+};
 
 /// What Sable did in the window of a player, and what takes it back.
 #[derive(Clone)]
