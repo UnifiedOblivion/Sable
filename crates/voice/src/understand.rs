@@ -1091,8 +1091,11 @@ fn media(p: Part, cx: &Context) -> Option<Act> {
 /// A song, an album or a playlist, only where the words leave no doubt that it
 /// is one. "Play something relaxing" is for the model.
 fn music(p: Part, cx: &Context) -> Option<Act> {
-    let player =
-        |p: Part, cx: &Context| app(p, Among::Exactly, cx).filter(|name| task::is_player(name));
+    let player = |p: Part, cx: &Context| {
+        let here = app(p, Among::Exactly, cx).filter(|name| task::is_player(name));
+        // One that is not here may have a site.
+        here.or_else(|| Some(platform_win::players::called(&p.said())?.name.to_owned()))
+    };
     // The player at the end, where one is named.
     let (body, on) = match p.parted(&["on", "in", "from"]) {
         Some((body, name)) => match player(name, cx) {
@@ -1139,6 +1142,14 @@ fn music(p: Part, cx: &Context) -> Option<Act> {
             .is_some()
             .then(|| act(Music::Words(what.said())))
             .flatten();
+    }
+    let shows = ["search for", "look for", "find", "show me", "show", "open"];
+    if let Some(what) = body.after(&shows).and_then(kind) {
+        return Some(Act::Music {
+            player: on,
+            what,
+            then: Then::Show,
+        });
     }
     if let Some(name) = artist_elsewhere(body) {
         return Some(Act::Music {
@@ -1189,6 +1200,23 @@ fn music(p: Part, cx: &Context) -> Option<Act> {
     })
 }
 
+/// A playlist or a song that is to be shown, where it is called that.
+fn kind(what: Part) -> Option<Music> {
+    let mine = what.after(&["my", "the"]);
+    let list = mine
+        .and_then(|p| p.before(&["playlist"]))
+        .or_else(|| what.after(&["a playlist called", "a playlist named"]))
+        .or_else(|| mine?.after(&["playlist called", "playlist named", "playlist"]));
+    if let Some(list) = list {
+        return Some(Music::Playlist(list.said()));
+    }
+    let song = what.after(&["the song", "a song called", "a song named"])?;
+    let (title, by) = match song.parted(&["by"]) {
+        Some((title, by)) => (title.said(), Some(by.said())),
+        None => (song.said(), None),
+    };
+    Some(Music::Song { title, by })
+}
 /// Whose music it is to be, where no song is named: "something by Nina
 /// Simone", "some Billie Holiday".
 fn artist(p: Part) -> Option<String> {
@@ -1362,17 +1390,9 @@ fn searches(p: Part, cx: &Context) -> Option<Act> {
             to: links::search(site, &text)?,
         },
         Whom::App(name) if task::is_player(&name) => {
-            let what = what
-                .after(&[
-                    "a playlist called",
-                    "the playlist",
-                    "the song",
-                    "a song called",
-                ])
-                .unwrap_or(what);
             Act::Music {
                 player: Some(name),
-                what: Music::Words(what.said()),
+                what: kind(what).unwrap_or(Music::Words(text)),
                 then: Then::Show,
             }
         }

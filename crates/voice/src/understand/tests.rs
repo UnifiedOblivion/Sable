@@ -560,6 +560,80 @@ fn what_a_model_got_wrong_about_music_is_known_here() {
         assert_eq!(hear(said), None, "{said}");
     }
 }
+/// A playlist or a song is shown where it is called that, in the player that
+/// is named, and one that is not here may still have a site.
+#[test]
+fn music_that_is_to_be_found_is_known_here() {
+    let show = |player: Option<&str>, what| {
+        Some(vec![Act::Music {
+            player: player.map(str::to_owned),
+            what,
+            then: Then::Show,
+        }])
+    };
+    let play = |player: &str, what| {
+        Some(vec![Act::Music {
+            player: Some(player.into()),
+            what,
+            then: Then::Play,
+        }])
+    };
+    let list = |name: &str| Music::Playlist(name.into());
+    let song = |title: &str, by: Option<&str>| Music::Song {
+        title: title.into(),
+        by: by.map(str::to_owned),
+    };
+    let words = |words: &str| Music::Words(words.into());
+    for (said, want) in [
+        ("Search for my gym playlist", show(None, list("gym"))),
+        ("Show me my Road Trip playlist", show(None, list("Road Trip"))),
+        ("Open my gym playlist on Spotify", show(Some("Spotify"), list("gym"))),
+        ("Find the song Blue Harbour", show(None, song("Blue Harbour", None))),
+        (
+            "search for a song called Blue Harbour by the Lanterns",
+            show(None, song("Blue Harbour", Some("the Lanterns"))),
+        ),
+        ("Search Spotify for Queen", show(Some("Spotify"), words("Queen"))),
+        (
+            "Search Spotify for my gym playlist",
+            show(Some("Spotify"), list("gym")),
+        ),
+        ("Search for Queen in Spotify", show(Some("Spotify"), words("Queen"))),
+        (
+            "Play Blue Harbour on YouTube Music",
+            play("YouTube Music", words("Blue Harbour")),
+        ),
+        (
+            "Play my gym playlist in TIDAL",
+            play("TIDAL", list("gym")),
+        ),
+    ] {
+        assert_eq!(hear(said), want, "{said}");
+    }
+    // No player, no list, or no saying which.
+    for said in [
+        "Search for my playlist",
+        "Find a good playlist for running",
+        "Show me the song",
+        "Play Blue Harbour on the radio",
+        "Find my gym clothes",
+    ] {
+        assert_eq!(hear(said), None, "{said}");
+    }
+}
+/// The name somebody chose stands where the question was about it.
+#[test]
+fn what_was_chosen_stands_in_the_music_that_was_asked_for() {
+    let act = |player: Option<&str>, what| Act::Music {
+        player: player.map(str::to_owned),
+        what,
+        then: Then::Play,
+    };
+    let chosen = |what| task::choose(act(None, what), "Apple Music".into());
+    let words = Music::Words("Apple Music".into());
+    assert_eq!(chosen(Music::Words("queen".into())), act(None, words));
+    assert_eq!(chosen(Music::This), act(Some("Apple Music"), Music::This));
+}
 /// A setting inside an app is not one of Windows, and the app is not what was
 /// asked for either.
 #[test]

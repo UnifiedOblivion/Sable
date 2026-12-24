@@ -427,7 +427,7 @@ fn sort_of(app: &str) -> &'static str {
 
 /// Whether an app of this name plays music.
 pub fn is_player(app: &str) -> bool {
-    sort_of(app) == "a music player"
+    sort_of(app) == "a music player" || platform_win::players::called(app).is_some()
 }
 
 /// The request of a run. The rules and the tools come first and never change.
@@ -1401,7 +1401,17 @@ pub fn choose(act: Act, name: String) -> Act {
                 what: Music::Playlist(name),
                 then,
             },
-            (what, then) => Act::Music { player, what, then },
+            (Music::Words(_), then) => Act::Music {
+                player,
+                what: Music::Words(name),
+                then,
+            },
+            // Of what plays now nothing can be asked but in which player.
+            (Music::This, then) => Act::Music {
+                player: Some(name),
+                what: Music::This,
+                then,
+            },
         },
         other => with_app(other, name),
     }
