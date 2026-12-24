@@ -1,0 +1,593 @@
+//! What the pointer does. A press is taken by what lies under it and stays
+//! with that until the button is let go.
+use crate::{
+    folder::Band,
+    layout::{INSET, TEXT, TITLE},
+    Chosen, Deed, Files, Mods, Part, Rect, Spot, Want, Whole,
+};
+use platform_win::listing::{By, FOLDER};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+}
+/// The pointer may shake this far, in units, and it is still a click.
+const SHAKE: f32 = 4.;
+/// A tab pulled this far from the title bar comes out of the window.
+const OUT: f32 = 28.;
+
+#[derive(Default)]
+enum Hold {
+    #[default]
+    Nothing,
+    /// A button. It acts when it is let go where it was pressed.
+    Spot(Spot),
+    /// A file among several chosen ones. It alone is chosen on release, so
+    /// that all of them can be dragged. That drag begins here once it is
+    /// built.
+    File(usize),
+    Band {
+        pane: usize,
+        before: Chosen,
+        how: Band,
+        /// Where it began: across the window, and down the folder.
+        from: (f32, f64),
+    },
+    Thumb {
+        pane: usize,
+        grip: f32,
+    },
+    Edge {
+        pane: usize,
+        by: By,
+        width: f32,
+        /// The column is to the right of the line, and grows to the left.
+        after: bool,
+    },
+    Column(usize, By),
+    Tab(usize),
+    /// Marking text in the path box, or else in the filter.
+    Text(bool),
+    Middle,
+}
+#[derive(Default)]
+pub(crate) struct Held {
+    what: Hold,
+    from: (f32, f32),
+    moved: bool,
+}
+impl Held {
+    pub fn is_busy(&self) -> bool {
+        self.moved && !matches!(self.what, Hold::Nothing | Hold::Spot(_))
+    }
+}
+impl Files {
+    /// The spot a button is held down on.
+    pub fn pressed(&self) -> Option<Spot> {
+        match self.held.what {
+            Hold::Spot(s) if self.over == Some(s) => Some(s),
+            _ => None,
+        }
+    }
+    /// The rectangle that is being drawn over the rows of a pane.
+    pub fn band(&self) -> Option<(usize, Rect)> {
+        let (Hold::Band { pane, from, .. }, true, Some(at)) =
+            (&self.held.what, self.held.moved, self.pointer)
+        else {
+            return None;
+        };
+        let list = self.layout.panes.get(*pane)?.list;
+        let top = self.panes()[*pane].folder.as_ref()?.top;
+        let y = list.y + (from.1 - top) as f32;
+        let (x0, x1) = (from.0.min(at.0), from.0.max(at.0));
+        let (y0, y1) = (y.min(at.1), y.max(at.1));
+        let (x0, x1) = (x0.max(list.x), x1.min(list.right()));
+        let (y0, y1) = (y0.max(list.y), y1.min(list.foot()));
+        Some((
+            *pane,
+            Rect::new(x0, y0, (x1 - x0).max(1.), (y1 - y0).max(1.)),
+        ))
+    }
+    /// The column that is being moved, and the one whose place it would take.
+    pub fn moving_column(&self) -> Option<(usize, By, By)> {
+        let (Hold::Column(pane, by), true, Some((x, _))) =
+            (&self.held.what, self.held.moved, self.pointer)
+        else {
+            return None;
+        };
+        let columns = &self.layout.panes.get(*pane)?.columns;
+        let to = columns
+            .iter()
+            .find(|(_, left, w)| x < left + w)
+            .or(columns.last())?;
+        Some((*pane, *by, to.0))
+    }
+    /// The pointer would size something across.
+    pub fn sizes(&self) -> bool {
+        match self.held.what {
+            Hold::Edge { .. } | Hold::Middle => true,
+            Hold::Nothing => matches!(self.over, Some(Spot::Edge(..) | Spot::Middle)),
+            _ => false,
+        }
+    }
+    /// The pointer would write.
+    pub fn writes(&self) -> bool {
+        match (&self.held.what, self.over) {
+            (Hold::Text(_), _) => true,
+            (Hold::Nothing, Some(Spot::Path(i))) => self
+                .address
+                .as_ref()
+                .is_some_and(|a| a.pane == i && a.under.is_none()),
+            (Hold::Nothing, Some(Spot::Filter(_))) => true,
+            _ => false,
+        }
+    }
+
+    pub fn down(&mut self, b: Button, at: (f32, f32), clicks: u8, m: Mods) {
+        self.by_keys = false;
+        self.note = None;
+        self.asking = None;
+        self.pointer = Some(at);
+        self.over = self.spot(at);
+        self.held = Held {
+            from: at,
+            ..Default::default()
+        };
+        let over = self.over;
+        if let Some(a) = &self.address {
+            let own = match over {
+                Some(Spot::Choice(_)) => true,
+                Some(Spot::Path(i)) => i == a.pane && a.under.is_none(),
+                // A second press on the arrow closes the list it opened.
+                Some(Spot::Inside(..)) if a.under.is_some() => {
+                    self.address = None;
+                    return;
+                }
+                _ => false,
+            };
+            if !own {
+                self.leave_address()
+            }
+        }
+        if let Some(i) = over.and_then(pane_of) {
+            self.tabs[self.tab].pane = i;
+            if self.part != Part::Filter || !matches!(over, Some(Spot::Filter(_))) {
+                self.part = Part::List
+            }
+        }
+        match b {
+            Button::Left => self.left(over, at, clicks, m),
+            Button::Right => {
+                if let Some(Spot::Row(_, row) | Spot::Beside(_, row)) = over {
+                    let chosen = |f: &crate::Folder| f.entry(row).is_some_and(|e| f.chosen.has(e));
+                    if !self.pane().folder.as_ref().is_some_and(chosen) {
+                        self.press_row(row, Mods::default())
+                    }
+                } else if let Some(Spot::Blank(_)) = over {
+                    self.clear_choice()
+                }
+            }
+            Button::Middle => {
+                if let Some(s) = over {
+                    self.held.what = Hold::Spot(s)
+                }
+            }
+            Button::Back => self.turn_back(false),
+            Button::Forward => self.turn_back(true),
+        }
+    }
+    fn clear_choice(&mut self) {
+        let pane = self.pane_mut();
+        pane.slide = None;
+        if let Some(f) = &mut pane.folder {
+            f.chosen.clear()
+        }
+    }
+    fn left(&mut self, over: Option<Spot>, at: (f32, f32), clicks: u8, m: Mods) {
+        let Some(spot) = over else { return };
+        self.held.what = match spot {
+            Spot::Row(..) | Spot::Beside(..) if clicks > 1 && !m.ctrl && !m.shift => {
+                return self.open_chosen(false)
+            }
+            Spot::Row(_, row) => {
+                let f = self.pane().folder.as_ref();
+                let many = f.is_some_and(|f| {
+                    f.chosen.count() > 1 && f.entry(row).is_some_and(|e| f.chosen.has(e))
+                });
+                if many && !m.ctrl && !m.shift {
+                    Hold::File(row)
+                } else {
+                    self.press_row(row, m);
+                    Hold::Nothing
+                }
+            }
+            Spot::Beside(i, _) | Spot::Blank(i) => {
+                let Some(f) = &self.pane().folder else { return };
+                let list = self.layout.panes[i].list;
+                let hold = Hold::Band {
+                    pane: i,
+                    before: f.chosen.clone(),
+                    how: match (m.ctrl, m.shift) {
+                        (true, _) => Band::Toggle,
+                        (_, true) => Band::Add,
+                        _ => Band::Alone,
+                    },
+                    from: (at.0, (at.1 - list.y) as f64 + f.top),
+                };
+                match spot {
+                    Spot::Beside(_, row) => self.press_row(row, m),
+                    _ if !m.ctrl && !m.shift => self.clear_choice(),
+                    _ => {}
+                }
+                hold
+            }
+            Spot::Thumb(i) => Hold::Thumb {
+                pane: i,
+                grip: at.1 - self.layout.panes[i].thumb.map_or(0., |t| t.y),
+            },
+            Spot::Track(i, down) => {
+                let (row, view) = (self.row.height(), self.view(i));
+                let page = (view - row) as f64 * if down { 1. } else { -1. };
+                let whole = self.motion;
+                self.panes_mut()[i].wheel(page, whole, row, view);
+                Hold::Nothing
+            }
+            Spot::Edge(i, by) if clicks > 1 => return self.fit(i, by),
+            Spot::Edge(i, by) => {
+                let columns = &self.layout.panes[i].columns;
+                let place = |by| columns.iter().position(|c| c.0 == by);
+                Hold::Edge {
+                    pane: i,
+                    by,
+                    width: columns.iter().find(|c| c.0 == by).map_or(0., |c| c.2),
+                    after: place(by) > place(By::Name),
+                }
+            }
+            Spot::Column(i, by) => Hold::Column(i, by),
+            Spot::Tab(i) => {
+                self.choose_tab(i);
+                Hold::Tab(i)
+            }
+            Spot::Path(i) => match &mut self.address {
+                Some(a) if a.pane == i => {
+                    self.mark_text(true, at.0, m.shift, clicks);
+                    Hold::Text(true)
+                }
+                _ => Hold::Spot(spot),
+            },
+            Spot::Filter(_) => {
+                self.part = Part::Filter;
+                self.mark_text(false, at.0, m.shift, clicks);
+                Hold::Text(false)
+            }
+            Spot::Middle if clicks > 1 => {
+                self.tabs[self.tab].share = 0.5;
+                return;
+            }
+            Spot::Middle => Hold::Middle,
+            spot => Hold::Spot(spot),
+        }
+    }
+    /// Put the caret at a place, or mark from where it was to there.
+    fn mark_text(&mut self, path: bool, x: f32, keep: bool, clicks: u8) {
+        let r = self.renderer.clone();
+        let pane = self.at_pane();
+        let Some(l) = self.layout.panes.get(pane) else {
+            return;
+        };
+        let from = if path {
+            l.path.x + INSET
+        } else {
+            l.filter.x + FILTER_TEXT
+        };
+        let field = if path {
+            match &mut self.address {
+                Some(a) => &mut a.field,
+                None => return,
+            }
+        } else {
+            &mut self.pane_mut().filter
+        };
+        let to = r.nearest(&field.text, x - from + field.shift, TEXT, 0);
+        if clicks > 1 {
+            return field.word(to);
+        }
+        field.caret = to;
+        if !keep {
+            field.mark = to
+        }
+    }
+    pub fn moved(&mut self, at: (f32, f32), m: Mods) {
+        self.pointer = Some(at);
+        self.over = self.spot(at);
+        let from = self.held.from;
+        if (at.0 - from.0).abs().max((at.1 - from.1).abs()) > SHAKE {
+            self.held.moved = true
+        }
+        if !self.held.moved {
+            return;
+        }
+        match self.held.what {
+            Hold::Band { .. } => self.draw_band(),
+            Hold::Thumb { pane, grip } => {
+                let (row, view) = (self.row.height(), self.view(pane));
+                let l = &self.layout.panes[pane];
+                let room = l.list.h - 8. - l.thumb.map_or(0., |t| t.h);
+                let part = ((at.1 - grip - l.list.y - 4.) / room.max(1.)).clamp(0., 1.);
+                let p = &mut self.panes_mut()[pane];
+                let most = p.folder.as_ref().map_or(0., |f| f.most(row, view));
+                p.scroll_to((part as f64 * most).round(), row, view)
+            }
+            Hold::Edge {
+                pane,
+                by,
+                width,
+                after,
+            } => {
+                let by_much = (at.0 - from.0) * if after { -1. } else { 1. };
+                if let Some(c) = self.panes_mut()[pane].columns.get_mut(by) {
+                    c.width = (width + by_much).clamp(48., 480.)
+                }
+            }
+            Hold::Tab(i) => self.drag_tab(i, at),
+            Hold::Text(path) => self.mark_text(path, at.0, true, 1),
+            Hold::Middle => {
+                let (left, right) = (self.layout.side.right(), self.size.0);
+                let share = (at.0 - left) / (right - left).max(1.);
+                self.tabs[self.tab].share = share.clamp(0.25, 0.75)
+            }
+            _ => {}
+        }
+        let _ = m;
+    }
+    /// Choose what the rectangle touches, again and again while it changes.
+    fn draw_band(&mut self) {
+        let Some(at) = self.pointer else { return };
+        let row = self.row.height() as f64;
+        let held = std::mem::take(&mut self.held);
+        if let Hold::Band {
+            pane,
+            before,
+            how,
+            from,
+        } = &held.what
+        {
+            let list = self.layout.panes[*pane].list;
+            let p = &mut self.panes_mut()[*pane];
+            p.slide = None;
+            if let Some(f) = &mut p.folder {
+                let y = (at.1.clamp(list.y, list.foot()) - list.y) as f64 + f.top;
+                let (a, b) = (from.1.min(y).max(0.), from.1.max(y).max(0.));
+                let rows = (a / row) as usize..(b / row).ceil() as usize;
+                f.band(before, rows, *how);
+                f.band_from((from.1 / row) as usize)
+            }
+        }
+        self.held = held
+    }
+    fn drag_tab(&mut self, tab: usize, (x, y): (f32, f32)) {
+        if y > TITLE + OUT || y < -OUT {
+            return;
+        }
+        let first = self.layout.first_tab;
+        let wide = self
+            .control(Spot::Tab(first))
+            .map_or(1., |c| c.at.w + 2.)
+            .max(1.);
+        let to = first + ((x - 8.) / wide).max(0.) as usize;
+        let to = to.min(self.tabs.len() - 1);
+        if to != tab {
+            let moved = self.tabs.remove(tab);
+            self.tabs.insert(to, moved);
+            self.tab = to;
+            self.held.what = Hold::Tab(to)
+        }
+    }
+    pub fn up(&mut self, b: Button, at: (f32, f32), m: Mods) {
+        self.pointer = Some(at);
+        self.over = self.spot(at);
+        let held = std::mem::take(&mut self.held);
+        let same = |s: Spot| self.over == Some(s);
+        match (b, held.what) {
+            (Button::Left, Hold::Spot(s)) if same(s) => self.press(s, m),
+            (Button::Middle, Hold::Spot(s)) if same(s) => self.open_behind(s),
+            (Button::Left, Hold::File(row)) if !held.moved => self.press_row(row, Mods::default()),
+            (Button::Left, Hold::Column(i, by)) if !held.moved => self.sort(i, by),
+            (Button::Left, Hold::Column(i, by)) => {
+                self.held = Held {
+                    what: Hold::Column(i, by),
+                    from: held.from,
+                    moved: true,
+                };
+                let to = self.moving_column();
+                self.held = Held::default();
+                if let Some((_, by, to)) = to.filter(|(_, by, to)| by != to) {
+                    let columns = &mut self.panes_mut()[i].columns;
+                    if let Some(at) = columns.0.iter().position(|c| c.by == to) {
+                        columns.move_to(by, at)
+                    }
+                    self.keep_view()
+                }
+            }
+            (Button::Left, Hold::Edge { .. }) if held.moved => self.keep_view(),
+            (Button::Left, Hold::Tab(i)) if held.moved && (at.1 > TITLE + OUT || at.1 < -OUT) => {
+                if let Some(tab) = self.take_tab(i) {
+                    self.want(Want::Window(Whole::Out(Box::new(tab), at.0, at.1)))
+                }
+            }
+            (Button::Right, _) => {
+                let on_files = matches!(
+                    self.over,
+                    Some(Spot::Row(..) | Spot::Beside(..) | Spot::Blank(_))
+                );
+                if on_files {
+                    self.want(Want::Menu(at.0, at.1))
+                }
+            }
+            _ => {}
+        }
+    }
+    /// Something was pressed, by the pointer or by the keyboard.
+    pub(crate) fn press(&mut self, spot: Spot, m: Mods) {
+        match spot {
+            Spot::Tab(i) => self.choose_tab(i),
+            Spot::CloseTab(i) => self.close_tab(i),
+            Spot::NewTab => self.act(Deed::NewTab),
+            Spot::Least => self.want(Want::Window(Whole::Least)),
+            Spot::Most => self.want(Want::Window(Whole::Most)),
+            Spot::Close => self.want(Want::Window(Whole::Close)),
+            Spot::Back => self.act(Deed::Back),
+            Spot::Forward => self.act(Deed::Forward),
+            Spot::Up => self.act(Deed::Up),
+            Spot::Path(_) => self.act(Deed::EditPath),
+            Spot::Inside(i, k) => self.list_inside(i, k),
+            Spot::ClearFilter(_) => self.clear_filter(),
+            Spot::Filter(_) => self.act(Deed::Filter),
+            Spot::Split => self.act(Deed::Split),
+            Spot::Fold => self.act(Deed::Side),
+            Spot::Column(i, by) => self.sort(i, by),
+            Spot::Step(i) => self.next_step(i),
+            Spot::Choice(i) => self.take_choice(i),
+            Spot::Crumb(..) | Spot::Pin(_) | Spot::Drive(_) => {
+                if let Some(path) = self.leads_to(spot) {
+                    if m.ctrl {
+                        self.open_tab(&path, true)
+                    } else {
+                        self.show(&path, vec![])
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    /// The folder a spot leads to.
+    pub fn leads_to(&self, spot: Spot) -> Option<std::path::PathBuf> {
+        match spot {
+            Spot::Crumb(i, k) => Some(self.layout.panes.get(i)?.crumbs.get(k)?.path.clone()),
+            Spot::Pin(i) => Some(self.shared.borrow().pins.get(i)?.path.clone()),
+            Spot::Drive(i) => Some(self.shared.borrow().drives.get(i)?.root.clone()),
+            Spot::Row(i, row) | Spot::Beside(i, row) => {
+                let f = self.panes().get(i)?.folder.as_ref()?;
+                let entry = f.entry(row)?;
+                f.list.is(entry as usize, FOLDER).then(|| f.path_of(entry))
+            }
+            _ => None,
+        }
+    }
+    fn open_behind(&mut self, spot: Spot) {
+        if let Spot::Tab(i) | Spot::CloseTab(i) = spot {
+            return self.close_tab(i);
+        }
+        if let Some(path) = self.leads_to(spot) {
+            self.open_tab(&path, true)
+        }
+    }
+    pub fn leave(&mut self) {
+        self.pointer = None;
+        self.over = None
+    }
+    /// The button was taken from it: another window came up, or Escape.
+    pub fn let_loose(&mut self) {
+        let held = std::mem::take(&mut self.held);
+        if let (Hold::Band { pane, before, .. }, true) = (held.what, held.moved) {
+            if let Some(f) = &mut self.panes_mut()[pane].folder {
+                f.chosen = before
+            }
+        }
+    }
+    /// A turn of the wheel in notches, `lines` rows each.
+    pub fn wheel(&mut self, turn: f32, lines: f32, m: Mods) {
+        let over = self.pointer.and_then(|at| {
+            let mut panes = self.layout.panes.iter();
+            panes.position(|p| p.sheet.has(at))
+        });
+        let i = over.unwrap_or(self.at_pane());
+        if i >= self.panes().len() {
+            return;
+        }
+        // The path box shows what is under it, so its list goes.
+        self.leave_address();
+        if m.ctrl {
+            return self.act(if turn < 0. {
+                Deed::Looser
+            } else {
+                Deed::Denser
+            });
+        }
+        let (row, view) = (self.row.height(), self.view(i));
+        let by = turn * lines * row;
+        let whole = self.motion && turn.abs() >= 0.99;
+        // Following a pixel at a time keeps letters sharp.
+        let by = if whole {
+            by
+        } else {
+            (by * self.scale).round() / self.scale
+        };
+        self.panes_mut()[i].wheel(by as f64, whole, row, view);
+        if matches!(self.held.what, Hold::Band { .. }) && self.held.moved {
+            self.draw_band()
+        }
+    }
+    /// Move what is on its way for the next picture. True while there is
+    /// more to come.
+    pub fn step(&mut self, dt: f64) -> bool {
+        let (now, px) = (self.now, 1. / self.scale as f64);
+        let mut more = false;
+        for pane in self.panes_mut() {
+            more |= pane.step(now, dt, px)
+        }
+        more | self.pull(dt)
+    }
+    /// A rectangle held past an edge draws the rows along.
+    fn pull(&mut self, dt: f64) -> bool {
+        let (Hold::Band { pane, .. }, true, Some(at)) =
+            (&self.held.what, self.held.moved, self.pointer)
+        else {
+            return false;
+        };
+        let pane = *pane;
+        let list = self.layout.panes[pane].list;
+        let past = (at.1 - list.foot()).max(0.) + (at.1 - list.y).min(0.);
+        if past == 0. {
+            return false;
+        }
+        let row = self.row.height();
+        let p = &mut self.panes_mut()[pane];
+        let Some(top) = p.folder.as_ref().map(|f| f.top) else {
+            return false;
+        };
+        p.scroll_to(top + past as f64 * 14. * dt, row, list.h);
+        let moved = p.folder.as_ref().map(|f| f.top) != Some(top);
+        self.draw_band();
+        moved
+    }
+    /// When it has to be drawn again although nothing happens.
+    pub fn wake_at(&self) -> Option<f64> {
+        let at = self.panes().iter().filter_map(|p| p.wake_at(self.now));
+        at.min_by(f64::total_cmp)
+    }
+}
+/// From the edge of the filter to its text.
+pub(crate) const FILTER_TEXT: f32 = 28.;
+fn pane_of(spot: Spot) -> Option<usize> {
+    match spot {
+        Spot::Path(i)
+        | Spot::Filter(i)
+        | Spot::ClearFilter(i)
+        | Spot::Blank(i)
+        | Spot::Thumb(i)
+        | Spot::Track(i, _)
+        | Spot::Step(i)
+        | Spot::Crumb(i, _)
+        | Spot::Inside(i, _)
+        | Spot::Column(i, _)
+        | Spot::Edge(i, _)
+        | Spot::Row(i, _)
+        | Spot::Beside(i, _) => Some(i),
+        _ => None,
+    }
+}

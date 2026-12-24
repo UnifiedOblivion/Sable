@@ -1,0 +1,714 @@
+//! What each key does. The keys are Windows' own wherever it has one.
+use crate::{field::Did, pane::Slide, words, Deed, Files, Key, Mods, Part, Row, Spot, Want, Whole};
+use platform_win::listing::{By, Sort, FOLDER};
+
+impl Deed {
+    /// Those that can be found behind `>`, in the order they are listed.
+    pub(crate) const LISTED: [Self; 37] = [
+        Self::NewTab,
+        Self::NewWindow,
+        Self::CloseTab,
+        Self::ReopenTab,
+        Self::Split,
+        Self::OtherPane,
+        Self::Terminal,
+        Self::CopyPath,
+        Self::Filter,
+        Self::Refresh,
+        Self::Hidden,
+        Self::Sort(By::Name),
+        Self::Sort(By::Modified),
+        Self::Sort(By::Kind),
+        Self::Sort(By::Size),
+        Self::Show(By::Modified),
+        Self::Show(By::Kind),
+        Self::Show(By::Size),
+        Self::Fit,
+        Self::SelectAll,
+        Self::SelectNone,
+        Self::Invert,
+        Self::Side,
+        Self::Denser,
+        Self::Looser,
+        Self::FullScreen,
+        Self::Back,
+        Self::Forward,
+        Self::Up,
+        Self::EditPath,
+        Self::Commands,
+        Self::NextTab,
+        Self::PreviousTab,
+        Self::NextPart,
+        Self::PreviousPart,
+        Self::Tab(1),
+        Self::Tab(9),
+    ];
+    /// What a key does wherever the keyboard is.
+    pub fn of(key: Key, m: Mods) -> Option<Self> {
+        let Mods { ctrl, shift, alt } = m;
+        Some(match (key, ctrl, shift, alt) {
+            (Key::Left, false, false, true) => Self::Back,
+            (Key::Right, false, false, true) => Self::Forward,
+            (Key::Up, false, false, true) => Self::Up,
+            (Key::F(5), ..) | (Key::Letter('R'), true, false, false) => Self::Refresh,
+            (Key::Letter('T'), true, false, false) => Self::NewTab,
+            (Key::Letter('W'), true, false, false) | (Key::F(4), true, false, false) => {
+                Self::CloseTab
+            }
+            (Key::Letter('T'), true, true, false) => Self::ReopenTab,
+            (Key::Tab, true, false, false) | (Key::PageDown, true, false, false) => Self::NextTab,
+            (Key::Tab, true, true, false) | (Key::PageUp, true, false, false) => Self::PreviousTab,
+            (Key::Letter(c @ '1'..='9'), true, false, false) => Self::Tab(c as u8 - b'0'),
+            (Key::Letter('N'), true, false, false) => Self::NewWindow,
+            (Key::Letter('L'), true, false, false)
+            | (Key::Letter('D'), false, false, true)
+            | (Key::F(4), false, false, false) => Self::EditPath,
+            (Key::Letter('P'), true, true, false) => Self::Commands,
+            (Key::Letter('F'), true, false, false) | (Key::F(3), false, false, false) => {
+                Self::Filter
+            }
+            (Key::Letter('A'), true, false, false) => Self::SelectAll,
+            (Key::Letter('H'), true, false, false) => Self::Hidden,
+            (Key::Letter('C'), true, true, false) => Self::CopyPath,
+            (Key::Letter('B'), true, false, false) => Self::Side,
+            (Key::Letter('\\'), true, _, false) => Self::Split,
+            (Key::Left | Key::Right, true, false, true) => Self::OtherPane,
+            (Key::Letter('-'), true, false, false) => Self::Denser,
+            (Key::Letter('='), true, _, false) => Self::Looser,
+            (Key::Plus, true, false, false) => Self::Fit,
+            (Key::F(11), ..) => Self::FullScreen,
+            (Key::F(6), false, false, false) => Self::NextPart,
+            (Key::F(6), false, true, false) => Self::PreviousPart,
+            // The keys that change files come in here, and nowhere else: F2,
+            // Delete, Shift+Delete, Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+Z, Ctrl+Y
+            // and Ctrl+Shift+N. Space opens the preview, Alt+Enter what is
+            // known of a file. None of them does anything yet.
+            _ => return None,
+        })
+    }
+}
+impl Files {
+    /// A key went down. `again` says it is held.
+    pub fn key(&mut self, key: Key, m: Mods, again: bool) {
+        self.by_keys = true;
+        self.note = None;
+        if let Some(paths) = self.asking.take() {
+            // The question is about these files only while it is in sight.
+            match key {
+                Key::Enter if !again => return self.want(Want::Open(paths)),
+                Key::Escape => return,
+                _ => {}
+            }
+        }
+        if self.held.is_busy() && key == Key::Escape {
+            return self.let_loose();
+        }
+        if self.address.is_some() && self.address_key(key, m) {
+            return;
+        }
+        if self.part == Part::Filter && self.filter_key(key, m) {
+            return;
+        }
+        if let Some(deed) = Deed::of(key, m) {
+            return self.act(deed);
+        }
+        match self.part {
+            Part::List | Part::Filter => self.list_key(key, m, again),
+            _ => self.part_key(key, m, again),
+        }
+    }
+    /// A letter, after the keyboard and the input method have made one.
+    pub fn letter(&mut self, c: char) {
+        if c.is_control() {
+            return;
+        }
+        let text = &mut [0; 4];
+        if self.address.as_ref().is_some_and(|a| a.under.is_none()) {
+            self.write(c.encode_utf8(text))
+        } else if self.part == Part::Filter {
+            self.write(c.encode_utf8(text))
+        } else if self.part == Part::List {
+            let now = self.now;
+            // A space by itself is kept for the preview.
+            if c == ' ' && !self.pane().is_finding(now) {
+                return;
+            }
+            if let Some(row) = self.pane_mut().find(c, now) {
+                self.go_to(row, Mods::default())
+            }
+        }
+    }
+    /// Text for the field that is written in, typed or pasted.
+    pub fn write(&mut self, text: &str) {
+        if let Some(a) = self.address.as_mut().filter(|a| a.under.is_none()) {
+            a.field.write(text);
+            self.suggest()
+        } else if self.part == Part::Filter {
+            self.pane_mut().filter.write(text);
+            self.refilter()
+        }
+    }
+    fn filter_key(&mut self, key: Key, m: Mods) -> bool {
+        match key {
+            Key::Escape => {
+                self.clear_filter();
+                return true;
+            }
+            // From the filter on to what it has left.
+            Key::Enter | Key::Down | Key::Tab if !m.ctrl && !m.alt => {
+                self.part = Part::List;
+                if self
+                    .pane()
+                    .folder
+                    .as_ref()
+                    .is_some_and(|f| f.chosen.count() == 0)
+                {
+                    self.go_to(0, Mods::default())
+                }
+                return true;
+            }
+            _ => {}
+        }
+        let field = &mut self.pane_mut().filter;
+        let did = field.key(key, m);
+        let chosen = field.chosen().to_owned();
+        match did {
+            Did::Nothing => return false,
+            Did::Moved => {}
+            Did::Changed => self.refilter(),
+            Did::Copy | Did::Cut if !chosen.is_empty() => {
+                self.want(Want::Copy(chosen));
+                if did == Did::Cut {
+                    self.write("")
+                }
+            }
+            Did::Copy | Did::Cut => {}
+            Did::Paste => self.want(Want::Paste),
+        }
+        true
+    }
+    fn refilter(&mut self) {
+        let row = self.row.height();
+        let view = self.view(self.at_pane());
+        let pane = self.pane_mut();
+        pane.slide = None;
+        if let Some(f) = &mut pane.folder {
+            f.set_filter(&pane.filter.text);
+            f.top = f.top.min(f.most(row, view))
+        }
+    }
+    pub(crate) fn clear_filter(&mut self) {
+        self.pane_mut().filter = Default::default();
+        self.part = Part::List;
+        self.refilter();
+        // The chosen file is where the eye was.
+        if let Some(at) = self.pane().folder.as_ref().and_then(|f| f.cursor_row()) {
+            let (row, view) = (self.row.height(), self.view(self.at_pane()));
+            self.pane_mut().reveal(at, row, view)
+        }
+    }
+    /// Move to a row, and keep it in sight.
+    pub(crate) fn go_to(&mut self, at: usize, m: Mods) {
+        let (row, view) = (self.row.height(), self.view(self.at_pane()));
+        let pane = self.pane_mut();
+        pane.slide = None;
+        if let Some(f) = &mut pane.folder {
+            if f.rows.is_empty() {
+                return;
+            }
+            let at = at.min(f.rows.len() - 1);
+            f.go(at, m);
+            pane.reveal(at, row, view)
+        }
+    }
+    fn list_key(&mut self, key: Key, m: Mods, again: bool) {
+        let (row, view) = (self.row.height(), self.view(self.at_pane()));
+        let Some(f) = self.pane().folder.as_ref() else {
+            // A state offers its next step to the keyboard too.
+            return match key {
+                Key::Enter if !again => self.next_step(self.at_pane()),
+                Key::Backspace => self.turn_back(false),
+                Key::Escape if self.pane().is_slow(self.now) => self.stop(),
+                Key::Tab => self.next_part(m.shift),
+                _ => {}
+            };
+        };
+        let n = f.rows.len();
+        let at = f.cursor_row();
+        let last = n.saturating_sub(1);
+        // A page is what fits, less one row to hold on to.
+        let page = ((view / row) as usize).max(2) - 1;
+        let top = (f.top / row as f64).ceil() as usize;
+        let foot = (((f.top + view as f64) / row as f64) as usize).saturating_sub(1);
+        match key {
+            // Nothing is chosen yet: the first key goes to a row in sight.
+            Key::Down => self.go_to(at.map_or(top, |r| (r + 1).min(last)), m),
+            Key::Up => self.go_to(at.map_or(foot.min(last), |r| r.saturating_sub(1)), m),
+            Key::Home => self.go_to(0, m),
+            Key::End => self.go_to(last, m),
+            Key::PageDown => {
+                let to = match at {
+                    Some(r) if (top..foot).contains(&r) => foot,
+                    Some(r) => r + page,
+                    None => foot,
+                };
+                self.go_to(to.min(last), m)
+            }
+            Key::PageUp => {
+                let to = match at {
+                    Some(r) if r > top && r <= foot => top,
+                    Some(r) => r.saturating_sub(page),
+                    None => top,
+                };
+                self.go_to(to, m)
+            }
+            Key::Space if m.ctrl => {
+                if let Some(r) = at {
+                    let m = Mods { alt: false, ..m };
+                    self.press_row(r, m)
+                }
+            }
+            Key::Enter if n == 0 && !again => self.next_step(self.at_pane()),
+            Key::Enter if !again && !m.alt => self.open_chosen(m.ctrl),
+            Key::Backspace => self.turn_back(false),
+            Key::Escape => self.step_back(),
+            // Between two panes, or else through the parts of the window.
+            Key::Tab if self.panes().len() > 1 => self.act(Deed::OtherPane),
+            Key::Tab => self.next_part(m.shift),
+            _ => {}
+        }
+    }
+    /// Escape: first the filter goes, then the choice.
+    fn step_back(&mut self) {
+        if self.pane().is_slow(self.now) {
+            return self.stop();
+        }
+        if !self.pane().filter.text.is_empty() {
+            return self.clear_filter();
+        }
+        if let Some(f) = &mut self.pane_mut().folder {
+            f.chosen.clear()
+        }
+    }
+    pub(crate) fn stop(&mut self) {
+        let wants = self.pane_mut().stop();
+        self.wants.extend(wants)
+    }
+    /// The one thing a state offers.
+    pub(crate) fn next_step(&mut self, pane: usize) {
+        use platform_win::listing::Trouble::*;
+        let now = self.now;
+        self.tabs[self.tab].pane = pane;
+        self.part = Part::List;
+        let p = self.pane();
+        if p.is_slow(now) {
+            return self.stop();
+        }
+        match &p.trouble {
+            Some(Gone(near)) => {
+                let near = near.clone();
+                self.show(&near, vec![])
+            }
+            Some(Refused | NotFolder | KeptOut) if !p.back.is_empty() => self.turn_back(false),
+            Some(Refused | NotFolder | KeptOut) => self.go_up(),
+            Some(_) => {
+                let path = p.path.clone();
+                self.show(&path, vec![])
+            }
+            None if !p.filter.text.is_empty() => self.clear_filter(),
+            None => self.go_up(),
+        }
+    }
+    /// What a pane without rows says.
+    pub fn state(&self, pane: usize) -> Option<words::State> {
+        let p = &self.panes()[pane];
+        if p.is_slow(self.now) {
+            let going = p.going.as_ref()?;
+            return Some(words::slow(&self.name_of(&going.path), going.so_far));
+        }
+        if let Some(trouble) = &p.trouble {
+            let mut state = words::trouble(trouble, &self.name_of(&p.path));
+            if state.step == words::GO_BACK && p.back.is_empty() {
+                state.step = words::GO_UP
+            }
+            return Some(state);
+        }
+        let f = p.folder.as_ref()?;
+        if !f.rows.is_empty() {
+            return None;
+        }
+        Some(if f.filter.trim().is_empty() {
+            words::empty(f.list.len())
+        } else {
+            words::no_match(&f.filter)
+        })
+    }
+
+    /// Open what is chosen, or the file the keyboard is on.
+    pub(crate) fn open_chosen(&mut self, new_tab: bool) {
+        let Some(f) = self.pane().folder.as_ref() else {
+            return;
+        };
+        let mut picked = f.picked();
+        if picked.is_empty() {
+            picked.extend(f.cursor)
+        }
+        let is_folder = |i: &u32| f.list.is(*i as usize, FOLDER);
+        let (folders, files): (Vec<u32>, Vec<u32>) = picked.iter().partition(|i| is_folder(i));
+        let folders: Vec<_> = folders.into_iter().map(|i| f.path_of(i)).collect();
+        let files: Vec<_> = files.into_iter().map(|i| f.path_of(i)).collect();
+        if folders.len() + files.len() > crate::MANY {
+            let mut all = folders;
+            all.extend(files);
+            self.asking = Some(all);
+            return;
+        }
+        match &folders[..] {
+            [one] if files.is_empty() && !new_tab => self.show(one, vec![]),
+            all => {
+                for path in all {
+                    self.open_tab(path, true)
+                }
+                if !files.is_empty() {
+                    self.want(Want::Open(files))
+                }
+            }
+        }
+    }
+    /// The question in the status line, if there is one.
+    pub fn question(&self) -> Option<String> {
+        self.asking.as_ref().map(|a| words::open_many(a.len()))
+    }
+
+    pub fn act(&mut self, deed: Deed) {
+        match deed {
+            Deed::Back => self.turn_back(false),
+            Deed::Forward => self.turn_back(true),
+            Deed::Up => self.go_up(),
+            Deed::Refresh => self.refresh(),
+            Deed::NewTab => {
+                let path = self.pane().shown_path(self.now).to_owned();
+                self.open_tab(&path, false)
+            }
+            Deed::CloseTab => self.close_tab(self.tab),
+            Deed::ReopenTab => self.reopen_tab(),
+            Deed::NextTab => self.choose_tab((self.tab + 1) % self.tabs.len()),
+            Deed::PreviousTab => {
+                let n = self.tabs.len();
+                self.choose_tab((self.tab + n - 1) % n)
+            }
+            // The ninth is the last, however many there are.
+            Deed::Tab(9) => self.choose_tab(self.tabs.len() - 1),
+            Deed::Tab(n) => self.choose_tab(n as usize - 1),
+            Deed::NewWindow => {
+                let path = self.pane().shown_path(self.now).to_owned();
+                self.want(Want::Window(Whole::New(Some(path))))
+            }
+            Deed::EditPath => self.write_path(None),
+            Deed::Commands => self.write_path(Some(">")),
+            Deed::Filter => {
+                self.leave_address();
+                self.part = Part::Filter;
+                self.pane_mut().filter.all()
+            }
+            Deed::SelectAll => self.choose(|f| f.choose_all()),
+            Deed::SelectNone => self.choose(|f| f.chosen.clear()),
+            Deed::Invert => self.choose(|f| f.invert()),
+            Deed::Hidden => {
+                let show = !self.shared.borrow().hidden;
+                self.shared.borrow_mut().hidden = show;
+                self.show_hidden();
+                self.want(Want::Keep)
+            }
+            Deed::CopyPath => self.copy_path(),
+            Deed::Side => {
+                self.folded = !self.folded;
+                self.want(Want::Keep)
+            }
+            Deed::Split => self.split(),
+            Deed::OtherPane => {
+                if self.panes().len() > 1 {
+                    self.leave_address();
+                    self.tabs[self.tab].pane ^= 1;
+                    self.part = Part::List
+                }
+            }
+            Deed::Denser => self.set_row(match self.row {
+                Row::High => Row::Middle,
+                _ => Row::Low,
+            }),
+            Deed::Looser => self.set_row(match self.row {
+                Row::Low => Row::Middle,
+                _ => Row::High,
+            }),
+            Deed::Fit => {
+                for by in [By::Modified, By::Kind, By::Size] {
+                    self.fit(self.at_pane(), by)
+                }
+            }
+            Deed::FullScreen => self.want(Want::Window(Whole::Full)),
+            Deed::NextPart => self.next_part(false),
+            Deed::PreviousPart => self.next_part(true),
+            Deed::Terminal => {
+                let here = self.pane().path.clone();
+                self.want(Want::Start("wt", here))
+            }
+            Deed::Sort(by) => self.sort(self.at_pane(), by),
+            Deed::Show(by) => {
+                if let Some(c) = self.pane_mut().columns.get_mut(by) {
+                    c.on = !c.on
+                }
+                self.keep_view()
+            }
+        }
+    }
+    fn choose(&mut self, how: impl FnOnce(&mut crate::Folder)) {
+        self.part = Part::List;
+        let pane = self.pane_mut();
+        pane.slide = None;
+        if let Some(f) = &mut pane.folder {
+            how(f)
+        }
+    }
+    /// Hidden files came or went in every window.
+    pub fn show_hidden(&mut self) {
+        let show = self.shared.borrow().hidden;
+        let row = self.row.height();
+        let view = self.view(0);
+        for pane in self.tabs.iter_mut().flat_map(|t| &mut t.panes) {
+            pane.slide = None;
+            if let Some(f) = &mut pane.folder {
+                f.set_hidden(show);
+                f.top = f.top.min(f.most(row, view))
+            }
+        }
+    }
+    pub fn refresh(&mut self) {
+        let now = self.now;
+        if self.pane().trouble.is_some() {
+            let path = self.pane().path.clone();
+            return self.show(&path, vec![]);
+        }
+        let wants = self.pane_mut().again(now);
+        self.wants.extend(wants)
+    }
+    fn copy_path(&mut self) {
+        let pane = self.pane();
+        let picked = pane.folder.as_ref().map_or(vec![], |f| {
+            f.picked().into_iter().map(|i| f.path_of(i)).collect()
+        });
+        let quoted = |p: &std::path::Path| format!("\"{}\"", p.display());
+        let text = if picked.is_empty() {
+            quoted(&pane.path)
+        } else {
+            let all: Vec<_> = picked.iter().map(|p| quoted(p)).collect();
+            all.join("\r\n")
+        };
+        self.want(Want::Copy(text));
+        self.note = Some(words::copied(picked.len()))
+    }
+    fn set_row(&mut self, row: Row) {
+        let old = self.row.height() as f64;
+        self.row = row;
+        let new = row.height();
+        for (i, pane) in self.tabs.iter_mut().flat_map(|t| &mut t.panes).enumerate() {
+            let list = self.layout.panes.get(i.min(1));
+            let view = list.map_or(600., |p| p.list.h);
+            pane.slide = None;
+            // The row at the top edge stays there.
+            if let Some(f) = &mut pane.folder {
+                f.top = (f.top / old * new as f64).clamp(0., f.most(new, view))
+            }
+        }
+        self.want(Want::Keep)
+    }
+    /// Sort by a column, or the other way round where it is that already.
+    /// Names begin at A. Dates and sizes begin with the most.
+    pub(crate) fn sort(&mut self, pane: usize, by: By) {
+        let (row, view) = (self.row.height(), self.view(pane));
+        let p = &mut self.panes_mut()[pane];
+        let old = p.sort();
+        let down = if old.by == by {
+            !old.down
+        } else {
+            matches!(by, By::Modified | By::Size)
+        };
+        let want = p.sort_by(Sort { by, down }, row, view);
+        self.wants.extend(want);
+        self.tabs[self.tab].pane = pane;
+        self.keep_view()
+    }
+    /// The folder is looked at in this way from now on.
+    pub(crate) fn keep_view(&mut self) {
+        let p = self.pane();
+        let view = crate::View {
+            sort: p.sort(),
+            columns: p.columns.clone(),
+        };
+        let path = p.path.clone();
+        self.shared.borrow_mut().views.set(&path, view);
+        self.want(Want::Keep)
+    }
+    /// Give a column the width its widest text wants.
+    pub(crate) fn fit(&mut self, pane: usize, by: By) {
+        let wide = self.widest(pane, by);
+        if let Some(c) = self.panes_mut()[pane].columns.get_mut(by) {
+            c.width = (wide + 24.).clamp(48., 400.)
+        }
+        self.keep_view()
+    }
+
+    /// The controls of the part the keyboard is in, in their order.
+    pub fn stops(&self) -> Vec<Spot> {
+        let pane = self.at_pane();
+        let mine = |s: &Spot| match (self.part, *s) {
+            (Part::Tabs, Spot::Tab(_) | Spot::NewTab) => true,
+            (Part::Bar, Spot::Back) => self.can(Deed::Back),
+            (Part::Bar, Spot::Forward) => self.can(Deed::Forward),
+            (Part::Bar, Spot::Up) => self.can(Deed::Up),
+            (Part::Bar, Spot::Crumb(i, _) | Spot::Inside(i, _)) => i == pane,
+            (Part::Bar, Spot::Split) => true,
+            (Part::Side, Spot::Pin(_) | Spot::Drive(_) | Spot::Fold) => true,
+            (Part::Header, Spot::Column(i, _)) => i == pane,
+            _ => false,
+        };
+        let all = self.layout.controls.iter().map(|c| c.spot);
+        all.filter(mine).collect()
+    }
+    /// The control the keyboard is on, where that is not the list.
+    pub fn stop_at(&self) -> Option<Spot> {
+        let stops = self.stops();
+        stops
+            .get(self.place.min(stops.len().saturating_sub(1)))
+            .copied()
+    }
+    fn next_part(&mut self, back: bool) {
+        const ROUND: [Part; 6] = [
+            Part::List,
+            Part::Side,
+            Part::Tabs,
+            Part::Bar,
+            Part::Filter,
+            Part::Header,
+        ];
+        self.leave_address();
+        let mut at = ROUND.iter().position(|p| *p == self.part).unwrap_or(0);
+        for _ in ROUND {
+            at = (at + if back { ROUND.len() - 1 } else { 1 }) % ROUND.len();
+            self.part = ROUND[at];
+            if matches!(self.part, Part::List | Part::Filter) || !self.stops().is_empty() {
+                break;
+            }
+        }
+        self.place = match self.part {
+            Part::Tabs => self.tab,
+            // At the folder one is in, and not at the way back.
+            Part::Bar => {
+                let stops = self.stops();
+                let last = stops.iter().rposition(|s| matches!(s, Spot::Crumb(..)));
+                last.unwrap_or(0)
+            }
+            _ => 0,
+        }
+    }
+    fn part_key(&mut self, key: Key, m: Mods, again: bool) {
+        let n = self.stops().len();
+        let at = self.place.min(n.saturating_sub(1));
+        match key {
+            Key::Left | Key::Up => self.place = at.saturating_sub(1),
+            Key::Right | Key::Down => self.place = (at + 1).min(n.saturating_sub(1)),
+            Key::Home => self.place = 0,
+            Key::End => self.place = n.saturating_sub(1),
+            Key::Escape => self.part = Part::List,
+            Key::Tab => self.next_part(m.shift),
+            Key::Enter | Key::Space if !again => {
+                if let Some(spot) = self.stop_at() {
+                    self.press(spot, m)
+                }
+            }
+            _ => {}
+        }
+        if self.part == Part::Tabs && matches!(key, Key::Left | Key::Right | Key::Home | Key::End) {
+            // A tab is shown as the keyboard comes to it, as in Windows.
+            if let Some(Spot::Tab(i)) = self.stop_at() {
+                self.choose_tab(i);
+                self.part = Part::Tabs
+            }
+        }
+    }
+    /// Choose a row by the pointer or by Ctrl+Space. The light of a single
+    /// choice slides there from where it was.
+    pub(crate) fn press_row(&mut self, at: usize, m: Mods) {
+        let row = self.row.height() as f64;
+        let (now, motion) = (self.now, self.motion);
+        let view = self.view(self.at_pane()) as f64;
+        let pane = self.pane_mut();
+        let Some(f) = &mut pane.folder else { return };
+        let old = (f.chosen.count() == 1)
+            .then(|| f.chosen.each().next().and_then(|i| f.row_of(i)))
+            .flatten();
+        f.press(at, m);
+        let alone = !m.ctrl && !m.shift;
+        pane.slide = old
+            .filter(|old| motion && alone && *old != at)
+            // From out of sight it would only fly past.
+            .filter(|old| (*old as f64 - at as f64).abs() * row < view)
+            .map(|old| Slide {
+                from: old as f64 * row,
+                since: now,
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The keys as the list of commands writes them.
+    fn read(text: &str) -> Option<(Key, Mods)> {
+        let mut m = Mods::default();
+        let mut key = None;
+        for part in text.replace("Num +", "Plus").split('+') {
+            match part {
+                "Ctrl" => m.ctrl = true,
+                "Shift" => m.shift = true,
+                "Alt" => m.alt = true,
+                "Left" => key = Some(Key::Left),
+                "Right" => key = Some(Key::Right),
+                "Up" => key = Some(Key::Up),
+                "Tab" => key = Some(Key::Tab),
+                "Plus" => key = Some(Key::Plus),
+                f if f.len() > 1 && f.starts_with('F') => key = f[1..].parse().ok().map(Key::F),
+                one => key = one.chars().next().map(Key::Letter),
+            }
+        }
+        key.map(|k| (k, m))
+    }
+    #[test]
+    fn every_command_has_the_keys_it_says() {
+        for deed in Deed::LISTED {
+            let (name, keys) = words::deed(deed);
+            assert!(!name.is_empty());
+            if keys.is_empty() {
+                continue;
+            }
+            let (key, m) = read(keys.split(" to ").next().unwrap()).unwrap();
+            if deed != Deed::Tab(9) {
+                assert_eq!(Deed::of(key, m), Some(deed), "{keys}")
+            }
+        }
+    }
+    #[test]
+    fn no_key_that_changes_a_file_does_anything_yet() {
+        let ctrl = Mods {
+            ctrl: true,
+            ..Default::default()
+        };
+        for c in "CXVZY".chars() {
+            assert_eq!(Deed::of(Key::Letter(c), ctrl), None)
+        }
+        for key in [Key::F(2), Key::Delete] {
+            assert_eq!(Deed::of(key, Mods::default()), None)
+        }
+    }
+}

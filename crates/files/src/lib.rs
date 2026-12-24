@@ -1,0 +1,407 @@
+//! One window of Sable Files: what it shows, what a key or the pointer does
+//! to that, and how it is drawn. It knows no window of Windows' and asks
+//! nothing of a drive. What it wants done goes out as a [`Want`], and the
+//! answer comes back by its ticket, whenever that is.
+use platform_win::listing::{By, Listing, Moment, Sort, Trouble};
+use render::{Image, Renderer};
+use std::{
+    cell::RefCell,
+    ffi::OsString,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+};
+
+mod chosen;
+mod draw;
+mod field;
+mod folder;
+mod keys;
+mod layout;
+mod mouse;
+mod pane;
+mod path;
+mod shared;
+mod tabs;
+#[cfg(test)]
+mod tests;
+pub mod words;
+pub use chosen::Chosen;
+pub use draw::Skin;
+pub use field::Field;
+pub use folder::{Folder, Loaded};
+pub use layout::{Control, Layout, PaneLayout, Rect, Spot, CAPTION, TITLE};
+pub use mouse::Button;
+pub use pane::{Column, Columns, Pane};
+pub use path::{Address, Choice};
+pub use shared::{Known, Pin, Shared, View, Views};
+pub use tabs::Tab;
+
+/// The keys held down with another, or with a button.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Enter,
+    Escape,
+    Tab,
+    Space,
+    Backspace,
+    Delete,
+    F(u8),
+    /// A letter in capitals, a figure or a sign, as the keyboard has it.
+    Letter(char),
+    /// Plus among the figures at the side of the keyboard.
+    Plus,
+}
+/// Everything that can be done by a key or from the list behind `>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Deed {
+    Back,
+    Forward,
+    Up,
+    Refresh,
+    NewTab,
+    CloseTab,
+    ReopenTab,
+    NextTab,
+    PreviousTab,
+    Tab(u8),
+    NewWindow,
+    EditPath,
+    Commands,
+    Filter,
+    SelectAll,
+    SelectNone,
+    Invert,
+    Hidden,
+    CopyPath,
+    Side,
+    Split,
+    OtherPane,
+    Denser,
+    Looser,
+    Fit,
+    FullScreen,
+    NextPart,
+    PreviousPart,
+    Terminal,
+    Sort(By),
+    Show(By),
+}
+/// The part of the window the keyboard is in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Part {
+    #[default]
+    List,
+    /// The buttons before the path, the path and those after it.
+    Bar,
+    Filter,
+    Header,
+    Side,
+    Tabs,
+}
+/// What the window wants done by someone who may wait.
+pub enum Want {
+    /// Read a folder. It will be seen from `top` on, in units.
+    Read {
+        ticket: u64,
+        path: PathBuf,
+        sort: Sort,
+        top: f64,
+    },
+    /// Nobody waits for a ticket any more.
+    Stop(u64),
+    Order {
+        ticket: u64,
+        list: Arc<Listing>,
+        names: Arc<Vec<u32>>,
+        sort: Sort,
+    },
+    /// Find out where typed text leads.
+    Follow {
+        ticket: u64,
+        text: String,
+        here: PathBuf,
+    },
+    Complete {
+        ticket: u64,
+        text: String,
+        here: PathBuf,
+    },
+    Open(Vec<PathBuf>),
+    /// Start a program where a folder is.
+    Start(&'static str, PathBuf),
+    Copy(String),
+    /// The text to paste into the field that is written in.
+    Paste,
+    /// A right click on files. Their menu is not built yet.
+    Menu(f32, f32),
+    Window(Whole),
+    /// Columns, order or rows changed and should be kept.
+    Keep,
+}
+/// What is asked of the window as a whole.
+pub enum Whole {
+    Least,
+    Most,
+    Close,
+    Full,
+    New(Option<PathBuf>),
+    /// A tab was pulled out, and let go at a place in this window.
+    Out(Box<Tab>, f32, f32),
+}
+static TICKET: AtomicU64 = AtomicU64::new(1);
+/// A number no other question of this process has.
+fn ticket() -> u64 {
+    TICKET.fetch_add(1, Ordering::Relaxed)
+}
+/// How high a row is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Row {
+    Low,
+    #[default]
+    Middle,
+    High,
+}
+impl Row {
+    pub fn height(self) -> f32 {
+        match self {
+            Self::Low => 24.,
+            Self::Middle => 28.,
+            Self::High => 36.,
+        }
+    }
+    pub fn icon(self) -> f32 {
+        if self == Self::High {
+            24.
+        } else {
+            16.
+        }
+    }
+}
+/// A pane shows a state in the place of its rows after this long.
+pub const PATIENCE: f64 = 0.3;
+/// More files than this are not opened without a question.
+const MANY: usize = 15;
+
+pub struct Files {
+    pub shared: Rc<RefCell<Shared>>,
+    pub renderer: Rc<Renderer>,
+    pub tabs: Vec<Tab>,
+    pub tab: usize,
+    shut: Vec<Tab>,
+    /// Where the next tab opened behind this one goes.
+    grown: Option<usize>,
+    /// In units, without the frame Windows draws.
+    pub size: (f32, f32),
+    pub scale: f32,
+    pub row: Row,
+    /// The side bar shows icons only.
+    pub folded: bool,
+    pub part: Part,
+    /// Which of the part's controls the keyboard is on.
+    pub place: usize,
+    /// The keyboard was used last, so its place is shown.
+    pub by_keys: bool,
+    pub active: bool,
+    pub maximized: bool,
+    pub over: Option<Spot>,
+    pub pointer: Option<(f32, f32)>,
+    held: mouse::Held,
+    pub address: Option<Address>,
+    /// One line about what went wrong, until the next thing is done.
+    pub note: Option<String>,
+    /// Files that wait for a yes before they are opened.
+    asking: Option<Vec<PathBuf>>,
+    pub layout: Layout,
+    /// Seconds by the clock of whoever owns the window.
+    pub now: f64,
+    /// The moment on the wall, for what was written today.
+    pub today: Moment,
+    /// Things may move on their own way.
+    pub motion: bool,
+    wants: Vec<Want>,
+}
+impl Files {
+    pub fn new(shared: Rc<RefCell<Shared>>, renderer: Rc<Renderer>) -> Self {
+        Self::with(shared, renderer, Tab::new(Pane::new()))
+    }
+    /// A window for a tab that was in another one.
+    pub fn with(shared: Rc<RefCell<Shared>>, renderer: Rc<Renderer>, tab: Tab) -> Self {
+        Self {
+            shared,
+            renderer,
+            tabs: vec![tab],
+            tab: 0,
+            shut: vec![],
+            grown: None,
+            size: (1180., 760.),
+            scale: 1.,
+            row: Row::default(),
+            folded: false,
+            part: Part::List,
+            place: 0,
+            by_keys: false,
+            active: true,
+            maximized: false,
+            over: None,
+            pointer: None,
+            held: Default::default(),
+            address: None,
+            note: None,
+            asking: None,
+            layout: Layout::default(),
+            now: 0.,
+            today: Moment::now(),
+            motion: true,
+            wants: vec![],
+        }
+    }
+    pub fn wants(&mut self) -> Vec<Want> {
+        std::mem::take(&mut self.wants)
+    }
+    pub(crate) fn want(&mut self, want: Want) {
+        self.wants.push(want)
+    }
+    pub fn pane(&self) -> &Pane {
+        let tab = &self.tabs[self.tab];
+        &tab.panes[tab.pane]
+    }
+    pub fn pane_mut(&mut self) -> &mut Pane {
+        let tab = &mut self.tabs[self.tab];
+        &mut tab.panes[tab.pane]
+    }
+    /// The panes in sight.
+    pub fn panes(&self) -> &[Pane] {
+        &self.tabs[self.tab].panes
+    }
+    pub(crate) fn panes_mut(&mut self) -> &mut Vec<Pane> {
+        &mut self.tabs[self.tab].panes
+    }
+    fn every_pane(&mut self) -> impl Iterator<Item = &mut Pane> {
+        self.tabs.iter_mut().flat_map(|t| &mut t.panes)
+    }
+    /// Which of the panes in sight the keyboard belongs to.
+    pub fn at_pane(&self) -> usize {
+        self.tabs[self.tab].pane
+    }
+    /// How high the rows of a pane may be together.
+    pub(crate) fn view(&self, pane: usize) -> f32 {
+        self.layout
+            .panes
+            .get(pane)
+            .map_or(self.size.1 - 128., |p| p.list.h)
+    }
+    /// The name of a folder, as its tab and its crumb say it.
+    pub fn name_of(&self, path: &Path) -> String {
+        self.shared.borrow().name_of(path)
+    }
+
+    /// Show a folder in the pane the keyboard is in, with some of its files
+    /// chosen.
+    pub fn show(&mut self, path: &Path, names: Vec<OsString>) {
+        self.leave_address();
+        self.part = Part::List;
+        self.grown = None;
+        let view = self.shared.borrow_mut().views.of(path);
+        let now = self.now;
+        let wants = self.pane_mut().go(path.into(), names, view, now);
+        self.wants.extend(wants)
+    }
+    /// The answer to a [`Want::Read`]. False when nobody waits for it.
+    pub fn loaded(&mut self, ticket: u64, answer: Result<Loaded, Trouble>) -> bool {
+        let (hidden, row) = (self.shared.borrow().hidden, self.row.height());
+        let view = self.view(0);
+        let waits = |p: &&mut Pane| p.going.as_ref().is_some_and(|g| g.ticket == ticket);
+        let Some(pane) = self.every_pane().find(waits) else {
+            return false;
+        };
+        pane.arrive(answer, hidden, row, view);
+        // A filter that was there before the files goes on.
+        true
+    }
+    /// How far a folder has been read that takes its time.
+    pub fn so_far(&mut self, ticket: u64, n: usize) {
+        for pane in self.every_pane() {
+            if let Some(going) = pane.going.as_mut().filter(|g| g.ticket == ticket) {
+                going.so_far = n
+            }
+        }
+    }
+    /// The answer to a [`Want::Order`].
+    pub fn ordered(&mut self, ticket: u64, order: Arc<Vec<u32>>) {
+        let (row, view) = (self.row.height(), self.view(0));
+        for pane in self.every_pane() {
+            pane.ordered(ticket, &order, row, view)
+        }
+    }
+    /// Icons of files that have their own. None says that one has none.
+    pub fn icons(&mut self, list: &Arc<Listing>, icons: Vec<(u32, Option<Arc<Image>>)>) {
+        let shown = |p: &&mut Pane| p.list().is_some_and(|l| Arc::ptr_eq(l, list));
+        if let Some(f) = self
+            .every_pane()
+            .find(shown)
+            .and_then(|p| p.folder.as_mut())
+        {
+            // A folder of ten thousand programs shows only some at a time.
+            if f.icons.len() > 2000 {
+                f.icons.clear()
+            }
+            f.icons.extend(icons)
+        }
+    }
+    /// Files in sight whose own icon is not there yet, by pane, and types
+    /// nobody has asked Windows about.
+    pub fn missing(&self) -> (Vec<(Arc<Listing>, Vec<(u32, PathBuf)>)>, Vec<Box<str>>) {
+        let shared = self.shared.borrow();
+        let px = self.icon_px();
+        let (mut own, mut kinds) = (vec![], vec![]);
+        for (pane, l) in self.panes().iter().zip(&self.layout.panes) {
+            let Some(f) = &pane.folder else { continue };
+            let mut files = vec![];
+            for entry in l.rows.clone().filter_map(|r| f.entry(r)) {
+                let i = entry as usize;
+                if f.list.is(i, platform_win::listing::FOLDER) {
+                    continue;
+                }
+                let ending = f.list.extension(f.list.kind(i));
+                if shared.kinds.of(ending, px).is_none()
+                    && !kinds.iter().any(|k: &Box<str>| **k == *ending)
+                {
+                    kinds.push(ending.into())
+                }
+                // What is online only is not fetched for its icon.
+                let here = !f.list.is(i, platform_win::listing::AWAY);
+                if here
+                    && platform_win::listing::has_own_icon(ending)
+                    && !f.icons.contains_key(&entry)
+                {
+                    files.push((entry, f.path_of(entry)))
+                }
+            }
+            if !files.is_empty() {
+                own.push((f.list.clone(), files))
+            }
+        }
+        (own, kinds)
+    }
+    pub fn icon_px(&self) -> u32 {
+        (self.row.icon() * self.scale).round() as u32
+    }
+}

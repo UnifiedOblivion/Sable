@@ -1,0 +1,8 @@
+[package]
+name = "files"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+platform-win = {path="../platform-win"}
+render = {path="../render"}
