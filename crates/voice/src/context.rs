@@ -550,6 +550,16 @@ unsafe fn read_window(
         let _ = a2.SetConnectionTimeout(250);
         let _ = a2.SetTransactionTimeout(250);
     }
+    // Chrome says that a window is private only here, and not in its title.
+    let name = a.ElementFromHandle(hwnd).ok()?.CurrentName().ok()?;
+    if blocked(
+        exe,
+        &name.to_string(),
+        false,
+        &p.screen_context_excluded_apps,
+    ) {
+        return None;
+    }
     let focus = a.GetFocusedElement().ok()?;
     let safe = || {
         check().as_ref() == Some(&title)
