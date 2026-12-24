@@ -6,7 +6,7 @@
 //! each item is what counts, not the one of the whole.
 use crate::{
     names::*,
-    sys::{Arrived, Binned, Call, Fault, Folder, Order, Res, ToldOfAll, NO_ANSWER, NO_BIN},
+    sys::{Arrived, Binned, Call, Fault, Folder, May, Order, Res, ToldOfAll, NO_ANSWER, NO_BIN},
 };
 use platform_win::turn::Turn;
 use std::{
@@ -113,7 +113,7 @@ impl Shell {
         orders: &[Order],
         asking: bool,
         told: ToldOfAll,
-        waits: &dyn Fn(),
+        may: May,
         seen: &dyn Fn(&Folder, &Path) -> Option<Binned>,
     ) -> Vec<Res<Arrived>> {
         let fault = |code| Fault::new(Call::Shell, code);
@@ -179,7 +179,15 @@ impl Shell {
             // One kind at a time: the flags are for all of a queue.
             let kind = again[0].1.kind;
             let (now, later): (Vec<_>, Vec<_>) = again.into_iter().partition(|i| i.1.kind == kind);
-            let _turn = (kind != Kind::Copy).then(|| Turn::take(waits));
+            // Nobody waits for a copy. Whoever can still say no is asked while
+            // this waits, and once more when nothing is in the way any more.
+            let turn = (kind != Kind::Copy).then(|| Turn::take(|| may(true)));
+            if matches!(turn, Some(None)) || !may(false) {
+                for (n, _) in now.iter().chain(&later) {
+                    results[*n] = Some(Err(fault(ERROR_CANCELLED.0)))
+                }
+                break;
+            }
             let before = results.iter().flatten().count() as u32;
             let told = |bytes, said| told(bytes, before + said);
             let (said, stopped) =

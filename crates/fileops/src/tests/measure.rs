@@ -17,7 +17,7 @@ fn name(s: &str) -> Name {
 }
 const GO: ToldOfAll = &|_, _| true;
 /// Nobody has to hear that it waits for its turn.
-const ALONE: &dyn Fn() = &|| ();
+const ALONE: May = &|_| true;
 
 /// The day a file was made. Explorer's copy is made today, and says when the
 /// first was written. Sable does the same.
@@ -181,7 +181,7 @@ fn only_what_touches_the_list_takes_its_turn() {
     let (has, had) = std::sync::mpsc::channel();
     let hold = Duration::from_millis(1500);
     let other = std::thread::spawn(move || {
-        let _turn = Turn::take(|| ());
+        let _turn = Turn::take(|| true).unwrap();
         has.send(Instant::now()).unwrap();
         std::thread::sleep(hold)
     });
@@ -190,8 +190,11 @@ fn only_what_touches_the_list_takes_its_turn() {
         from: (home, &name("1")),
         to: (home, &name("copy")),
     };
-    let told = || panic!("a copy waits for nobody");
-    assert!(sys.shell(&[copy], false, GO, &told)[0].is_ok());
+    let may = |waits: bool| {
+        assert!(!waits, "a copy waits for nobody");
+        true
+    };
+    assert!(sys.shell(&[copy], false, GO, &may)[0].is_ok());
     let file = sys.open(home, &name("2"), How::Rename).unwrap();
     sys.rename(&file, home, &name("two")).unwrap();
     assert!(begun.elapsed() < hold, "{:?}", begun.elapsed());
@@ -200,9 +203,12 @@ fn only_what_touches_the_list_takes_its_turn() {
         from: (home, &name("1")),
         to: (home, &name("one")),
     };
-    let told = || said.set(said.get() + 1);
-    assert!(sys.shell(&[rename], false, GO, &told)[0].is_ok());
-    assert!(begun.elapsed() >= hold && said.get() == 1);
+    let may = |waits: bool| {
+        said.set(said.get() + u32::from(waits));
+        true
+    };
+    assert!(sys.shell(&[rename], false, GO, &may)[0].is_ok());
+    assert!(begun.elapsed() >= hold && said.get() > 0);
     other.join().unwrap()
 }
 /// Started by the measurement below, in another process: a program that is not
