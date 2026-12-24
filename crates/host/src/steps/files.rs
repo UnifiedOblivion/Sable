@@ -66,7 +66,11 @@ enum On {
         /// The file there is something to say about.
         show: Option<PathBuf>,
     },
+    Told(Told),
 }
+/// Something about files that no job says: what it is, and what else there is
+/// to it.
+pub type Told = (String, String);
 #[derive(Default)]
 pub struct Work {
     /// Hears of a worker. Its being there says that Files is in use.
@@ -83,6 +87,7 @@ pub struct Work {
     over: usize,
     /// Jobs that are over and nobody was told of yet, and since when.
     ends: VecDeque<(u128, f64)>,
+    told: VecDeque<Told>,
     /// The person has seen that these wait, and comes back to them.
     later: Vec<u128>,
     /// This one was held up, and the person had it tried once more.
@@ -385,13 +390,23 @@ impl App {
             self.files_join()
         }
         let work = &mut self.deeds.files;
-        let Some(jobs) = &mut work.jobs else { return };
         let news = work.rung.swap(false, SeqCst);
-        if news {
-            for said in jobs.take_up(t) {
-                work.heard(said, t)
+        let mut over = false;
+        match &mut work.jobs {
+            Some(jobs) if news => {
+                for said in jobs.take_up(t) {
+                    over |= matches!(said, Said::Over(_));
+                    work.heard(said, t)
+                }
             }
+            None if work.told.is_empty() && work.on.is_none() => return,
+            _ => {}
         }
+        if over {
+            // It may have moved what was dropped from the Shelf.
+            self.look_again()
+        }
+        let work = &mut self.deeds.files;
         if jobs_are_over(work) {
             (work.since, work.over) = (None, 0)
         } else if work.since.is_none() {
@@ -447,6 +462,7 @@ impl App {
             }
             Some(On::Ended { number, .. }) => work.seen(number),
             Some(On::Halted(number)) if !unread => work.later.push(number),
+            Some(On::Told(told)) if unread => work.told.push_front(told),
             _ => {}
         }
     }
@@ -467,7 +483,8 @@ impl App {
     fn files_next(&mut self, t: f64) {
         let work = &self.deeds.files;
         let new = |j: &Job| waits(j) && !work.later.contains(&j.number);
-        let has = !work.ends.is_empty() || work.open().any(new);
+        let ready = !work.ends.is_empty() || !work.told.is_empty();
+        let has = ready || work.open().any(new);
         let apart = self.deed_place().is_none() && work.on.is_none() && work.since.is_some();
         if !has && !apart {
             return;
@@ -479,7 +496,7 @@ impl App {
         let free = match &self.deeds.files.on {
             None | Some(On::Goes(_)) => true,
             Some(On::Ended { failed: false, .. }) => !steps.speaks(),
-            Some(On::Halted(_) | On::Asks(_) | On::Ended { .. }) => false,
+            Some(On::Halted(_) | On::Asks(_) | On::Ended { .. } | On::Told(_)) => false,
         };
         if !free || !self.files_may_speak() {
             return;
@@ -493,6 +510,17 @@ impl App {
         };
         if let Some(number) = next(&asks) {
             return self.files_ask(number);
+        }
+        if let Some((says, next)) = work.told.front().cloned() {
+            self.deeds.files.told.pop_front();
+            let end = End {
+                says: says.clone(),
+                next: next.clone(),
+                face: Some(Face::Glyph(Glyph::File)),
+                mark: At::Failed,
+                key: None,
+            };
+            return self.files_say(end, On::Told((says, next)));
         }
         if let Some((number, since)) = work.ends.front().copied() {
             let Some(job) = work.job(number) else {
@@ -535,6 +563,13 @@ impl App {
     }
 
     // ---- What the line says ----
+
+    /// Have something said about files that no job says, once the line is
+    /// free. It has to be read.
+    pub fn files_tell(&mut self, told: Told) {
+        self.deeds.files.told.push_back(told);
+        self.deeds.files.ring()()
+    }
 
     /// Have the line for something about files.
     fn files_take(&mut self) {

@@ -65,6 +65,8 @@ pub enum Action {
     OpenShelf,
     /// Copy a Shelf item or a pinned capture: its picture, text or file.
     CopyItem,
+    /// Put the files on the clipboard on the Shelf.
+    PasteFiles,
     /// Copy the text in a picture, reading it first if need be.
     CopyText,
     /// Float a capture above the desktop.
@@ -738,6 +740,27 @@ pub fn shelf_items(kind: artifacts::Kind) -> Vec<Item> {
         .group(),
     );
     rows
+}
+/// What files offer that lie on the Shelf as one. Several are not opened at
+/// once, so the first row shows them in their folder.
+pub fn carried_items(many: bool, cut: bool) -> Vec<Item> {
+    // What was cut goes on as that.
+    let copy = match cut {
+        true => Item::new(CopyItem, "Cut", Glyph::Cut, ""),
+        false => Item::new(CopyItem, "Copy", Glyph::Copy, ""),
+    };
+    let place = |key| Item::new(Location, "Open File Location", Glyph::FolderOpen, key);
+    let off = Item::new(Delete, "Remove from Shelf", Glyph::Trash, "");
+    let off = off.danger().group();
+    if many {
+        return vec![place("Enter"), copy, off];
+    }
+    let open = Item::new(Primary, "Open", Glyph::External, "Enter");
+    vec![open, copy, place("").group(), off]
+}
+/// Files that were cut or copied elsewhere can go on the Shelf.
+pub fn paste_item() -> Item {
+    Item::new(PasteFiles, "Paste Files", Glyph::Paste, "Ctrl+V")
 }
 /// The menu of a pinned capture.
 pub fn pin_items() -> Vec<Item> {

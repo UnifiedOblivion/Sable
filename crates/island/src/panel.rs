@@ -1091,10 +1091,27 @@ impl Island {
         p: Palette,
         i: usize,
         item: &ShelfItem,
-        (x, y, w, h): Box4,
+        (x, mut y, w, mut h): Box4,
     ) {
         let hot = self.hover.amount(Control::Item(i));
         let r = concentric(CORNER, 16.).min(10.);
+        if item.pile {
+            // The upper edges of two more behind it. What the front covers is
+            // left out, as a plate lets through what is behind.
+            for (n, step) in [(2., 0.), (1., SHEET)] {
+                let (inset, top) = (n * 6., y + step);
+                let (left, wide, half) = (x + inset, w - 2. * inset, c.px / 2.);
+                c.clip(x, top, w, SHEET, || {
+                    self.plate(c, p, (left, top, wide, h), r, hot);
+                    // Focus gives a plate no edge, and these are little else.
+                    if p.style == InterfaceStyle::Focus {
+                        let (w, h) = (wide - c.px, h - c.px);
+                        c.ring(left + half, top + half, w, h, r, WHITE, 0.2, c.px)
+                    }
+                })
+            }
+            (y, h) = (y + 2. * SHEET, h - 2. * SHEET)
+        }
         match &item.thumb {
             Some(img) => c.inked(false, || c.rounded_image_arc(img, x, y, w, h, r, false)),
             None => {
@@ -1141,6 +1158,8 @@ impl Island {
 }
 /// How tall a picture on the Shelf is.
 const PICTURE: f32 = 48.;
+/// How far each thing of a pile looks out behind the one before it.
+const SHEET: f32 = 3.;
 /// The way back from the full player to the favourites.
 const BACK: Box4 = (432., TOP, SIGN, SIGN);
 
@@ -1224,6 +1243,7 @@ mod tests {
                 })
             }),
             glyph: Glyph::File,
+            pile: false,
             detail: if tag == "Clip" {
                 "0:02".into()
             } else {

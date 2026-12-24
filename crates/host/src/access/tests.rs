@@ -393,6 +393,7 @@ fn hub(tab: usize) -> Island {
             title: format!("Poster {id}"),
             thumb: None,
             glyph: Glyph::File,
+            pile: false,
             detail: String::new(),
         })
         .collect();

@@ -55,6 +55,50 @@ pub fn about(path: &Path, what: &str) -> String {
     let what = what.split(". ").next().unwrap_or_default();
     plain(format!("“{}”: {what}", words::name(path)))
 }
+/// So many are named, which is what the line has room for, and the others
+/// counted.
+const NAMED: usize = 3;
+fn named(files: &[PathBuf]) -> String {
+    let some = files.iter().take(NAMED);
+    let some: Vec<_> = some.map(|f| format!("“{}”", words::name(f))).collect();
+    match files.len().saturating_sub(NAMED) {
+        0 => some.join(", "),
+        more => format!("{} and {} more", some.join(", "), counted(more)),
+    }
+}
+/// Files of the Shelf that were gone when it was their turn, by name, and how
+/// many went without them.
+pub fn missing(gone: &[PathBuf], went: usize) -> Told {
+    let (says, next) = match gone {
+        [_] => {
+            let next = match went {
+                0 => String::new(),
+                1 => "The other one went along".into(),
+                n => format!("The other {} went along", counted(n)),
+            };
+            (format!("{} is not where it was", named(gone)), next)
+        }
+        all => (
+            format!("{} are not where they were", items(all.len())),
+            named(all),
+        ),
+    };
+    (plain(says), plain(next))
+}
+/// Files the Shelf may not point at.
+pub fn refused(files: &[PathBuf]) -> Told {
+    let (says, next) = match files {
+        [_] => (
+            format!("{} can’t go on the Shelf", named(files)),
+            String::new(),
+        ),
+        all => (
+            format!("{} can’t go on the Shelf", items(all.len())),
+            named(all),
+        ),
+    };
+    (plain(says), plain(next))
+}
 /// The sign on the resting line, for a screen reader.
 pub fn sign(of: Errand) -> String {
     match of {

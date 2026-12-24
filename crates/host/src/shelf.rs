@@ -12,13 +12,14 @@ use menu::Action;
 use native::*;
 use popup::Owner;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc, Arc,
     },
 };
+mod carry;
 
 /// The largest a Shelf cell is drawn, in pixels: its size at twice scale.
 const CELL: (u32, u32) = (197, 96);
@@ -108,6 +109,13 @@ pub enum Ready {
         text: std::result::Result<String, String>,
         artifact: Option<Artifact>,
     },
+    /// Files are on the Shelf as one.
+    Carried(Artifact),
+    /// The files on the clipboard, and whether they were cut.
+    Pasted(Vec<PathBuf>, bool),
+    /// Of the files of a record that were let go somewhere, these are no
+    /// longer where they were.
+    Left(u64, HashSet<PathBuf>),
     Failed(&'static str),
 }
 /// What last went to the clipboard, as the proofs read it. A proof copies
@@ -117,6 +125,8 @@ pub enum Copied {
     Text(String),
     Image(u32, u32),
     Files(Vec<PathBuf>),
+    /// Files that are to be moved.
+    Cut(Vec<PathBuf>),
 }
 pub struct Shelf {
     pub store: Option<Store>,
@@ -139,6 +149,8 @@ pub struct Shelf {
     decoding_picture: bool,
     tx: mpsc::Sender<Ready>,
     rx: mpsc::Receiver<Ready>,
+    /// Each worker of this Shelf holds one too, until it ends.
+    working: Arc<()>,
     thread: u32,
     /// When the notice on a Notch comes down.
     pub notice_until: Option<f64>,
@@ -148,6 +160,8 @@ pub struct Shelf {
     pub held: Option<(usize, usize, f32, f32)>,
     /// A Notch opened for files held over it: how it stood before.
     drop_from: Option<(usize, State, usize)>,
+    /// Files that were let go somewhere and may leave yet.
+    handed: Vec<carry::Handed>,
     pub copied: Option<Copied>,
     /// How the last capture overlay came up: what took the frame, and how
     /// long each part was.
@@ -170,16 +184,20 @@ impl Default for Shelf {
             decoding_picture: false,
             tx,
             rx,
+            working: Arc::new(()),
             thread: unsafe { GetCurrentThreadId() },
             notice_until: None,
             notice_on: None,
             held: None,
             drop_from: None,
+            handed: vec![],
             copied: None,
             opened: None,
         }
     }
 }
+/// Files on the Shelf that are to be moved.
+const CUT: &str = "Cut";
 /// What an artifact is, in a word, as its Shelf cell says it.
 pub fn tag(kind: Made) -> &'static str {
     match kind {
@@ -395,10 +413,15 @@ impl Shelf {
             .take(island::SHELF)
             .map(|a| ShelfItem {
                 id: a.id,
-                tag: tag(a.kind),
-                title: a.title.to_string(),
+                tag: match a.carry {
+                    Some(artifacts::Carry { cut: true, .. }) => CUT,
+                    _ => tag(a.kind),
+                },
+                // A name comes from whoever made the file.
+                title: ::files::told((*a.title).into()).0.into_owned(),
                 thumb: self.cells.get(&a.id).cloned(),
                 glyph: glyph(a.kind),
+                pile: a.carry.is_some_and(|c| c.files > 1),
                 // A clip says how long it runs.
                 detail: if a.kind == Made::Clip && a.dur_ms > 0 {
                     crate::record_host::format_duration(a.dur_ms)
@@ -418,7 +441,7 @@ impl Shelf {
             }
         }
         WORKERS.fetch_add(1, Ordering::SeqCst);
-        let alive = Alive;
+        let alive = (Alive, self.working.clone());
         let (tx, thread) = (self.tx.clone(), self.thread);
         // The handle is let go at once. The thread ends itself.
         let made = std::thread::Builder::new()
@@ -472,10 +495,13 @@ impl App {
     }
     /// Whether a Notch on screen has its Shelf open.
     pub fn shelf_showing(&self) -> bool {
-        self.screens.iter().any(|s| {
-            s.notch.as_ref().is_some_and(|(surface, island)| {
-                surface.shown && island.state == State::Expanded && island.tab == 1
-            })
+        (0..self.screens.len()).any(|s| self.shelf_shows(s))
+    }
+    /// The same for the Notch of one display.
+    pub fn shelf_shows(&self, s: usize) -> bool {
+        let notch = self.screens.get(s).and_then(|s| s.notch.as_ref());
+        notch.is_some_and(|(surface, island)| {
+            surface.shown && island.state == State::Expanded && island.tab == 1
         })
     }
     /// Give every Notch the Shelf as it stands.
@@ -510,6 +536,7 @@ impl App {
         if !self.shelf_showing() {
             return;
         }
+        self.look_again();
         let shelf = &mut self.bar.shelf;
         let Some(store) = &shelf.store else {
             return;
@@ -798,6 +825,14 @@ impl App {
                         self.notice("Couldn’t read the text. Capture it again.")
                     }
                 },
+                Ready::Carried(artifact) => {
+                    if let Some(store) = &mut self.bar.shelf.store {
+                        store.insert(artifact)
+                    }
+                    self.shelf_changed()
+                }
+                Ready::Pasted(files, cut) => self.shelf_keep(files, cut),
+                Ready::Left(id, left) => self.have_left(id, left, false),
                 Ready::Failed(why) => self.notice(why),
             }
         }
@@ -878,12 +913,20 @@ impl App {
     }
     /// Put files on the clipboard. They do not come to the Shelf from there.
     pub fn copy_files(&mut self, files: Vec<PathBuf>) {
-        let busy = self.bar.writable && clipboard::files(self.search.hwnd(), &files).is_err();
-        self.bar.shelf.copied = Some(Copied::Files(files));
-        self.notice(if busy {
-            "Clipboard busy. Try again."
-        } else {
-            "Copied"
+        self.clip_files(files, false)
+    }
+    /// The same, and with `cut` whoever pastes them is to move them.
+    fn clip_files(&mut self, files: Vec<PathBuf>, cut: bool) {
+        let owner = self.search.hwnd();
+        let busy = self.bar.writable && clipboard::files_for(owner, &files, cut).is_err();
+        self.bar.shelf.copied = Some(match cut {
+            true => Copied::Cut(files),
+            false => Copied::Files(files),
+        });
+        self.notice(match (busy, cut) {
+            (true, _) => "Clipboard busy. Try again.",
+            (_, true) => CUT,
+            _ => "Copied",
         })
     }
     fn clip_text(&mut self, text: &str) {
@@ -1119,9 +1162,16 @@ impl App {
     // ---- What a Shelf item and a pin offer ----
 
     pub fn shelf_action(&mut self, id: u64, action: Action) -> Result<()> {
+        if action == Action::PasteFiles {
+            self.shelf_paste();
+            return Ok(());
+        }
         let Some(a) = self.bar.shelf.get(id).cloned() else {
             return Ok(());
         };
+        if self.carries(&a) && self.carry_action(&a, action) {
+            return Ok(());
+        }
         let file = a.file.clone().filter(|f| files::allowed(f));
         match action {
             Action::Primary => match &file {
@@ -1176,22 +1226,14 @@ impl App {
                 }
             }
             Action::Delete => {
-                let shelf = &mut self.bar.shelf;
                 let mut said = if a.kind == Made::File {
                     "Removed from Shelf"
                 } else {
                     "Deleted"
                 };
-                if let Some(store) = &mut shelf.store {
-                    if let Err(e) = store.delete(id) {
-                        eprintln!("Shelf: {e}");
-                        said = "Couldn’t delete it. Try again."
-                    }
-                }
-                shelf.cells.remove(&id);
-                shelf.asked.retain(|x| *x != id);
-                if shelf.preview.as_ref().is_some_and(|p| p.0 == id) {
-                    shelf.drop_preview()
+                if let Err(e) = self.bar.shelf.let_go(id) {
+                    eprintln!("Shelf: {e}");
+                    said = "Couldn’t delete it. Try again."
                 }
                 self.shelf_changed();
                 self.notice(said)
@@ -1245,14 +1287,30 @@ impl App {
     }
     /// Open the menu of cell `i` of display `s`'s Shelf, at the pointer.
     pub fn shelf_menu(&mut self, s: usize, i: usize) -> Result<()> {
-        let kind = self
-            .cell_id(s, i)
-            .and_then(|id| Some((id, self.bar.shelf.get(id)?.kind)));
-        let Some((id, kind)) = kind else {
+        let id = self.cell_id(s, i);
+        let Some(a) = id.and_then(|id| self.bar.shelf.get(id)) else {
             return Ok(());
         };
+        let mut rows = match a.carry {
+            Some(carry) => menu::carried_items(carry.files > 1, carry.cut),
+            None => menu::shelf_items(a.kind),
+        };
+        if self.may_paste() {
+            // What takes it off the Shelf stays last.
+            rows.insert(rows.len() - 1, menu::paste_item().group())
+        }
+        let (owner, p) = (Owner::Shelf(a.id), self.menu_point().unwrap_or_default());
+        self.show_menu_at(rows, owner, p.x, p.y)
+    }
+    /// The menu of a Shelf beside its cells: files that were cut or copied
+    /// can be put on it. Without any there is no menu.
+    pub fn shelf_space_menu(&mut self) -> Result<()> {
+        if !self.may_paste() {
+            return Ok(());
+        }
         let p = self.menu_point().unwrap_or_default();
-        self.show_menu_at(menu::shelf_items(kind), Owner::Shelf(id), p.x, p.y)
+        // No record has this number, and the menu is about none.
+        self.show_menu_at(vec![menu::paste_item()], Owner::Shelf(0), p.x, p.y)
     }
     /// Open the Notch on its Shelf, on the display a Dock asked from.
     pub fn open_shelf(&mut self) {
@@ -1287,16 +1345,16 @@ impl App {
     /// The file itself is what is dragged: a capture's picture, a text's
     /// file, or the file a cell points at.
     pub fn drag_out(&mut self, s: usize, i: usize) -> Result<()> {
-        let Some(id) = self.cell_id(s, i) else {
+        let a = self.cell_id(s, i).and_then(|id| self.bar.shelf.get(id));
+        let Some(a) = a.cloned() else {
             return Ok(());
         };
-        let file = self
-            .bar
-            .shelf
-            .get(id)
-            .and_then(|a| a.file.clone())
-            .filter(|f| files::allowed(f));
-        let Some((file, (surface, island))) = file.zip(self.screens[s].notch.as_mut()) else {
+        let (id, carries) = (a.id, self.carries(&a));
+        let file = a.file.clone().filter(|f| files::allowed(f));
+        if file.is_none() && !carries {
+            return Ok(());
+        }
+        let Some((surface, island)) = self.screens[s].notch.as_mut() else {
             return Ok(());
         };
         island.pressed = None;
@@ -1308,7 +1366,11 @@ impl App {
             let middle = (c.width as i32 / 2, c.height as i32 / 2);
             (c, middle)
         });
-        self.carry(hwnd, id, file, card)
+        match file {
+            _ if carries => self.carry_out(hwnd, &a, card),
+            Some(file) => self.carry(hwnd, id, file, card),
+            None => Ok(()),
+        }
     }
     /// Drag card `i` out of Search, the same way as a cell of a Notch.
     pub fn drag_card(&mut self, i: usize) -> Result<()> {
@@ -1343,14 +1405,8 @@ impl App {
         file: PathBuf,
         card: Option<(Arc<Image>, (i32, i32))>,
     ) -> Result<()> {
-        unsafe {
-            let _ = ReleaseCapture();
-        }
-        drop_target::set_outbound(true);
-        let card = card.as_ref().map(|(image, grip)| (&**image, *grip));
         let carried = [(file, false)];
-        let outcome = dragout::drag(hwnd, &carried, card, dragout::Wants::Copy);
-        drop_target::set_outbound(false);
+        let outcome = self.hand_over(hwnd, &carried, card, dragout::Wants::Copy);
         // A file moved away is no longer the Shelf's to show.
         if outcome == dragout::Outcome::Moved && !carried[0].0.exists() {
             self.shelf_action(id, Action::Delete)?
@@ -1360,6 +1416,32 @@ impl App {
         self.mark_notches();
         self.refresh_windows();
         self.shelf_tick(now())
+    }
+
+    /// Drag files, and wait until they are let go. No Notch takes them back.
+    fn hand_over(
+        &mut self,
+        hwnd: HWND,
+        files: &[dragout::Carried],
+        card: Option<(Arc<Image>, (i32, i32))>,
+        wants: dragout::Wants,
+    ) -> dragout::Outcome {
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        drop_target::set_outbound(true);
+        let card = card.as_ref().map(|(image, grip)| (&**image, *grip));
+        #[cfg(not(test))]
+        let outcome = dragout::drag(hwnd, files, card, wants);
+        // A test has no pointer to drag with. What it does in place of one is
+        // done here.
+        #[cfg(test)]
+        let outcome = {
+            let _ = (hwnd, card);
+            carry::tests::let_go(files, wants)
+        };
+        drop_target::set_outbound(false);
+        outcome
     }
 
     // ---- Files held over a Notch ----
@@ -1386,8 +1468,7 @@ impl App {
             self.island_state(state)
         }
     }
-    /// Files were let go on display `s`'s Notch. Each one the Shelf may
-    /// point at goes on it, once.
+    /// Files were let go on display `s`'s Notch.
     pub fn shelf_drop(&mut self, s: usize, dropped: Vec<PathBuf>) {
         if let Some((surface, island)) = self.screens[s].notch.as_mut() {
             island.dropping = false;
@@ -1395,14 +1476,22 @@ impl App {
         }
         // The Notch stays open, on what was just added.
         self.bar.shelf.drop_from = None;
+        match self.uses_files() {
+            true => self.shelf_keep(dropped, false),
+            false => self.shelf_point_at(dropped),
+        }
+    }
+    /// Each file the Shelf may point at goes on it by itself, once.
+    fn shelf_point_at(&mut self, files: Vec<PathBuf>) {
         let Some(store) = &mut self.bar.shelf.store else {
             return;
         };
         let mut added = false;
-        for path in dropped {
-            let held = store
-                .rows()
-                .any(|a| a.kind == Made::File && a.file.as_deref() == Some(path.as_path()));
+        for path in files {
+            let held = store.rows().any(|a| {
+                let is_it = a.file.as_deref() == Some(path.as_path());
+                a.kind == Made::File && a.carry.is_none() && is_it
+            });
             if !held && files::allowed(&path) {
                 match store.add_file(&path) {
                     Ok(_) => added = true,
@@ -1615,10 +1704,11 @@ mod tests {
         let got = shelf.rx.recv_timeout(Duration::from_secs(5));
         assert!(matches!(got, Ok(Ready::Failed("done"))));
         let end = now() + 5.;
-        while workers() > 0 && now() < end {
+        // Those of other tests are none of this Shelf's.
+        while Arc::strong_count(&shelf.working) > 1 && now() < end {
             std::thread::sleep(Duration::from_millis(5))
         }
-        assert_eq!(workers(), 0);
+        assert_eq!(Arc::strong_count(&shelf.working), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 

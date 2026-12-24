@@ -12,7 +12,7 @@ use std::{
 use windows::Win32::System::{
     DataExchange::*,
     Memory::*,
-    Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT},
+    Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT, DROPEFFECT_MOVE},
 };
 
 /// The clipboard's sequence number after the shell last wrote a picture.
@@ -277,12 +277,22 @@ pub(crate) fn drop_list(paths: &[PathBuf]) -> Vec<u8> {
 /// Put files on the clipboard, to paste into a folder or a chat. A file on
 /// a drive that may not be read is not offered.
 pub fn files(owner: HWND, paths: &[PathBuf]) -> Result<()> {
+    files_for(owner, paths, false)
+}
+/// The same, and with `cut` whoever pastes them is to move them.
+pub fn files_for(owner: HWND, paths: &[PathBuf], cut: bool) -> Result<()> {
     if paths.is_empty() || paths.iter().any(|p| !crate::files::allowed(Path::new(p))) {
         return Err(E_INVALIDARG.into());
     }
     let bytes = drop_list(paths);
     let _open = Open::new(owner)?;
     unsafe { EmptyClipboard()? }
+    if cut {
+        // First, so that no one finds the files without it.
+        let preferred =
+            unsafe { RegisterClipboardFormatW(windows::core::w!("Preferred DropEffect")) };
+        put(preferred, &DROPEFFECT_MOVE.0.to_le_bytes())?
+    }
     put(CF_HDROP.0 as u32, &bytes)
 }
 #[test]

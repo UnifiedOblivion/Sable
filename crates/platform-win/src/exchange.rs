@@ -416,6 +416,10 @@ pub fn holds() -> bool {
     let there = |k: &u16| unsafe { IsClipboardFormatAvailable(u32::from(*k)) }.is_ok();
     all.iter().any(there) || there(&CF_UNICODETEXT.0)
 }
+/// Files of a drive lie there.
+pub fn holds_files() -> bool {
+    unsafe { IsClipboardFormatAvailable(CF_HDROP.0.into()) }.is_ok()
+}
 /// Files lie there that are to be moved, as far as can be said without asking
 /// whoever put them there.
 pub fn may_be_cut() -> bool {

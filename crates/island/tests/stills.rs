@@ -399,6 +399,7 @@ fn hub(n: usize, s: &Skin) -> Island {
         title: format!("Studio poster {id}"),
         thumb: thumb.then(art),
         glyph: Glyph::File,
+        pile: false,
         detail: if tag == "Clip" {
             "0:14".into()
         } else {
@@ -1119,6 +1120,76 @@ fn files() {
                     let cell = (500., 214.);
                     sheet(&at("asks"), (2, SHEETS), cell, scale, s, |c, n| {
                         draw(filing(n, s), c)
+                    })
+                }
+            });
+        }
+    })
+}
+const PILES: usize = 6;
+/// Files that lie on the Shelf as one, and what is said of those that are
+/// gone when it is their turn.
+fn piled(n: usize, s: &Skin) -> Island {
+    if n > 1 {
+        let (says, next) = [
+            (
+                "“Budget 2026.xlsx” is not where it was",
+                "The other 4 went along",
+            ),
+            (
+                "6 items are not where they were",
+                "“Budget 2026.xlsx”, “Notes.md”, “Plan.pdf”, “Tour.mp4” and 2 more",
+            ),
+            ("“תמונות.zip” is not where it was", ""),
+            ("“Old archive.zip” can’t go on the Shelf", ""),
+        ][n - 2];
+        let mut i = rest(1, s);
+        i.steps.pass_on(true);
+        let end = End {
+            says: says.into(),
+            next: next.into(),
+            face: Some(Face::Glyph(Glyph::File)),
+            mark: At::Failed,
+            key: None,
+        };
+        i.steps.end(end, std::time::Instant::now(), 0.);
+        return i;
+    }
+    let mut i = hub(3, s);
+    let item = |id, tag, title: &str, thumb: bool, pile| ShelfItem {
+        id,
+        tag,
+        title: title.into(),
+        thumb: thumb.then(art),
+        glyph: Glyph::File,
+        pile,
+        detail: String::new(),
+    };
+    i.shelf = vec![
+        item(1, "File", "5 items", false, true),
+        item(2, "File", "12 items", true, true),
+        item(3, "Cut", "1,204 items", false, true),
+        item(4, "Cut", "Notes.md", false, false),
+        item(5, "Shot", "Studio poster", true, false),
+        item(6, "Cut", "תמונות.zip", false, false),
+        item(7, "Cut", "3 items", true, true),
+    ];
+    i.hover.target = Some(Control::Item(n));
+    i
+}
+#[test]
+#[ignore]
+fn piles() {
+    let Some(dir) = folder() else { return };
+    let all: Vec<_> = skins(SKINS.len()).collect();
+    std::thread::scope(|on| {
+        for (scale, of) in [(1., 100), (1.5, 150), (2., 200)] {
+            let (dir, all) = (&dir, &all);
+            on.spawn(move || {
+                for (name, s) in all {
+                    let file = dir.join(format!("shelf-piles-{name}-{of}.png"));
+                    sheet(&file, (2, PILES), (500., 214.), scale, s, |c, n| {
+                        seat(piled(n, s), c).draw(c, s.palette)
                     })
                 }
             });

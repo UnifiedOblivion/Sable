@@ -1604,6 +1604,9 @@ impl App {
                 if let Some(Control::Item(i)) = hit.filter(|_| right) {
                     self.shelf_menu(s, i)?
                 }
+                if right && hit.is_none() && self.shelf_shows(s) {
+                    self.shelf_space_menu()?
+                }
                 if let Some((_, i, px, py)) = held_cell.filter(|_| id == WM_MOUSEMOVE) {
                     // Past a few pixels it is a drag, and the click is off.
                     if (x - px).hypot(y - py) > 6. {

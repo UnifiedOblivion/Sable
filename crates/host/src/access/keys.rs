@@ -646,6 +646,12 @@ impl App {
             }
             return Ok(());
         }
+        if let (Place::Notch(s), VK_V, true) = (k.place, key, ctrl) {
+            if !held && self.shelf_shows(s) {
+                self.shelf_paste()
+            }
+            return Ok(());
+        }
         let Some(tree) = self.keys_tree() else {
             return Ok(());
         };
@@ -982,6 +988,7 @@ impl App {
                     Control::HubShortcut(i) => self.shortcut_menu(i)?,
                     Control::TrayItem(i, _) => self.tray_action(Some((i, true))),
                     Control::Item(i) => self.shelf_menu(s, i)?,
+                    _ if self.shelf_shows(s) => self.shelf_space_menu()?,
                     _ => {}
                 }
             }

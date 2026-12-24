@@ -133,6 +133,8 @@ pub struct ShelfItem {
     /// Shelf is open; without one the cell shows the glyph.
     pub thumb: Option<std::sync::Arc<Image>>,
     pub glyph: Glyph,
+    /// Several files that lie there as one.
+    pub pile: bool,
     /// A short reading set on the cell, such as a clip's length. Empty when
     /// there is nothing to say.
     pub detail: String,
