@@ -543,6 +543,8 @@ enum Plays {
     Misses,
     /// Lands somewhere else and stays there.
     Stuck,
+    /// Obeys, and has a name of its own.
+    Named,
 }
 struct Thing {
     plays: Plays,
@@ -589,7 +591,7 @@ impl Door for Fake {
         let mut t = self.0.borrow_mut();
         t.writes.push(state.into());
         match t.plays {
-            Plays::Obeys => t.now = state.into(),
+            Plays::Obeys | Plays::Named => t.now = state.into(),
             Plays::Refuses => return Err(Fault::Refused),
             Plays::Lies => {}
             Plays::Slow(looks) => t.next = Some((looks, state.into())),
@@ -615,6 +617,10 @@ impl Door for Fake {
     }
     fn gentle(&self, _: &str) -> bool {
         self.0.borrow().gentle
+    }
+    fn about(&self, state: &str) -> Option<String> {
+        let named = self.0.borrow().plays == Plays::Named;
+        state.split(' ').next().filter(|_| named).map(str::to_owned)
     }
 }
 const ON: Value = Value::On(true);
@@ -714,16 +720,79 @@ fn a_change_that_nobody_can_vouch_for_is_called_that() {
     let own = journal::tests::Own::new("unseen");
     let (door, next) = (Fake::new(Plays::Stuck, "0"), Fake::new(Plays::Obeys, "0"));
     let done = try_with(&[&door, &next], "clock_seconds", &own, false, &patient);
-    let Outcome::Unseen { says } = done else {
+    let Outcome::Unseen { says, change } = done else {
         panic!("{done:?}")
     };
     assert!(!says.contains("now"), "{says}");
     assert_eq!(next.writes(), 0, "tried again by another door");
     let entry = &last()[0];
     assert_eq!(
-        (entry.was.as_str(), entry.stage),
-        ("0", journal::Stage::Done)
+        (entry.was.as_str(), entry.stage, Some(entry.id)),
+        ("0", journal::Stage::Done, change)
     );
+    // What it was left at is nobody's change, and it goes back once it can.
+    let s = row("clock_seconds");
+    let j = journal::Journal::at(&own.0);
+    let door = Fake::new(Plays::Stuck, &door.now());
+    let again = back(s, &door, &j, entry, &patient);
+    assert!(matches!(again, Outcome::Unseen { .. }), "{again:?}");
+    let door = Fake::new(Plays::Obeys, &door.now());
+    let entry = j.find(change).expect("it is lost after one try");
+    let done = back(s, &door, &j, &entry, &patient);
+    assert!(matches!(done, Outcome::Changed { .. }), "{done:?}");
+    assert_eq!((door.now().as_str(), j.find(change)), ("0", None));
+}
+#[test]
+fn a_yes_is_only_good_for_what_was_shown() {
+    let own = journal::tests::Own::new("about");
+    let ask = |door: &Fake, yes| try_with(&[door], "hotspot", &own, yes, &patient);
+    let asks = |came: &Outcome| match came {
+        Outcome::Ask { asks, .. } => asks.clone(),
+        other => panic!("{other:?}"),
+    };
+    let home = Fake::new(Plays::Named, "home 0");
+    assert!(asks(&ask(&home, false)).contains("home"));
+    // By the time of the yes the PC is somewhere else.
+    let cafe = Fake::new(Plays::Named, "cafe 0");
+    assert!(asks(&ask(&cafe, true)).contains("cafe"));
+    assert_eq!((home.writes(), cafe.writes()), (0, 0));
+    let done = ask(&cafe, true);
+    assert!(matches!(done, Outcome::Changed { .. }), "{done:?}");
+}
+/// It is asked before it, said with what it depends on, and stopped at once.
+#[test]
+fn a_shutdown_for_later_is_told_as_one() {
+    let s = row("shut_down_later");
+    let door = doors::door(s.doors, s.kind).unwrap();
+    let half = Value::Minutes(30);
+    let to = door.aim(&half, registry::ABSENT).unwrap();
+    assert!(s.risk == Risk::Ask && !door.gentle(&to));
+    assert_eq!(
+        say::asks(s, &half, None),
+        "Shut down this PC in 30 minutes?"
+    );
+    assert!(say::changed(s, &half).contains("if Sable still runs"));
+    let stays = door.aim(&Value::Minutes(0), &to).unwrap();
+    assert!(door.gentle(&stays), "it is asked before the PC stays on");
+    assert_eq!(say::changed(s, &Value::Minutes(0)), "The shutdown is off.");
+    // To take it back is said in the same words.
+    assert_eq!(
+        say::back(s, door.means(&stays).as_ref()),
+        "The shutdown is off."
+    );
+}
+/// The screen had been seen at 144, and somebody chose 75 after the crash.
+#[test]
+fn a_start_leaves_what_was_chosen_by_hand() {
+    let own = journal::tests::Own::new("hand");
+    let j = journal::Journal::at(&own.0);
+    let s = row("refresh_rate");
+    let id = j.begin(s.id, 0, "60", "144").unwrap();
+    j.done(id, Some(RETURNS));
+    let door = Fake::new(Plays::Obeys, "75");
+    mend(s, &door, &j, &j.open()[0]);
+    assert_eq!((door.writes(), door.now().as_str()), (0, "75"));
+    assert!(j.open().is_empty() && j.find(Some(id)).is_none());
 }
 #[test]
 fn a_stop_ends_it_and_takes_it_back() {
@@ -781,7 +850,7 @@ fn what_somebody_changed_since_is_theirs() {
     door.0.borrow_mut().now = "5".into();
     let entry = j.find(None).unwrap();
     let done = back(row("clock_seconds"), &door, &j, &entry, &patient);
-    assert!(matches!(done, Outcome::Not { .. }), "{done:?}");
+    assert!(matches!(done, Outcome::Over { .. }), "{done:?}");
     assert_eq!((door.now().as_str(), door.writes()), ("5", 1));
     assert!(j.find(None).is_none(), "it stays theirs");
     // Put back by hand: said, and nothing is written.

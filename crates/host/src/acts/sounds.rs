@@ -111,7 +111,17 @@ fn small(name: &str) -> String {
 fn set(here: &Here, heard: Heard, want: Want) -> Worked {
     let change = match here.pc.sound(&heard.source, want) {
         Ok(change) => change,
-        Err(no) => return why(&heard, no),
+        Err(no) => {
+            // It is something else than before, if not what was asked.
+            let moved = match &no {
+                Why::Unseen(change) if !change.nothing() => Some(change.clone()),
+                _ => None,
+            };
+            let mut worked = why(&heard, no);
+            worked.back = moved.map(|change| Way::Sound(heard.source, change));
+            worked.app = heard.app;
+            return worked;
+        }
     };
     let (level, n) = (&heard.level, change.percent());
     let same = change.nothing();
@@ -358,13 +368,17 @@ fn device(here: &Here, s: &'static Setting, flow: Flow, said: &str) -> Result<Wo
                 Ok(_) => {}
                 Err(no) => return Ok(not_connected(set, no)),
             }
+            let connected = vec![Way::Headset(set.clone())];
             let now = std::cell::RefCell::new(None);
-            here.until(OUTPUT, LOOK, || {
+            let came = here.until(OUTPUT, LOOK, || {
                 let mut all = here.pc.devices(flow).into_iter();
                 *now.borrow_mut() = all.find(|d| d.name.contains(&set.name));
                 now.borrow().is_some()
-            })?;
-            let connected = vec![Way::Headset(set.clone())];
+            });
+            if let Err(mut no) = came {
+                no.back = Some(Way::All(connected));
+                return Err(no);
+            }
             Ok(match now.into_inner() {
                 Some(d) => use_device(here, flow, &d.id, &set.name, connected),
                 None => Worked::from(unseen(format!(
@@ -398,7 +412,8 @@ fn use_device(here: &Here, flow: Flow, id: &str, name: &str, before: Vec<Way>) -
                 Flow::Input => Source::Microphone,
             }),
             no,
-        ),
+        )
+        .with((!before.is_empty()).then_some(Way::All(before))),
     }
 }
 fn one_of<'a>(sets: &'a [Headset], said: &str) -> Option<&'a Headset> {
@@ -613,17 +628,30 @@ pub fn sound_back(here: &Here, source: &Source, change: &Change) -> Worked {
         now.is_some_and(|h| h.muted != made.muted || (h.level - made.level).abs() > 0.035)
     });
     if moved {
-        return theirs(&heard.level).into();
+        return theirs(&heard.level);
     }
     match here.pc.sound_back(change) {
         Ok(back) if back.muted() => done(format!("{} is muted again", heard.noun)).into(),
         Ok(back) => done(format!("{} is {}% again", heard.level, back.percent())).into(),
-        Err(no) => why(&heard, no),
+        Err(no) => {
+            // From where it is now, for another try.
+            let rest = match &no {
+                Why::Unseen(now) => Some(Change {
+                    before: change.before.clone(),
+                    after: now.after.clone(),
+                }),
+                _ => None,
+            };
+            Worked {
+                rest: rest.map(|change| Way::Sound(source.clone(), change)),
+                ..why(&heard, no)
+            }
+        }
     }
 }
 pub fn device_back(here: &Here, moved: &Moved) -> Worked {
     if here.pc.roles(moved.flow) != moved.after {
-        return theirs("The sound device").into();
+        return theirs("The sound device");
     }
     match here.pc.device_back(moved) {
         Ok(_) => {
@@ -644,7 +672,7 @@ pub fn let_go(here: &Here, set: &Headset) -> Worked {
     let now = here.pc.headsets();
     match now.iter().find(|h| h.id == set.id) {
         Some(now) if now.connected != set.connected => {}
-        _ => return theirs(&set.name).into(),
+        _ => return theirs(&set.name),
     }
     let word = match set.connected {
         true => "connected",
@@ -657,7 +685,18 @@ pub fn let_go(here: &Here, set: &Headset) -> Worked {
 }
 pub fn player_back(here: &Here, back: &Back) -> Worked {
     let which = Which::This(back.player.clone());
+    if let Some(title) = &back.title {
+        let now = here.pc.player(&which, Key::Now, &here.stop);
+        if matches!(&now, Answer::Already(now) if now.title != *title) {
+            return theirs("The song");
+        }
+    }
     let answer = here.pc.player(&which, back.key, &here.stop);
+    // Sent twice, "previous" goes two songs back.
+    let over = matches!(answer, Answer::Unsure(_) | Answer::NotOffered(_));
     let app = app_behind(here, &answer);
-    Worked::from(told_by(back.key, answer, app.as_deref()).outcome)
+    Worked {
+        over,
+        ..told_by(back.key, answer, app.as_deref()).outcome.into()
+    }
 }

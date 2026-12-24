@@ -589,6 +589,16 @@ fn clock_at_midnight_noon_and_evening() {
         assert_eq!(clock_text(hour, minute, ClockFormat::Hour24), military);
     }
 }
+/// Without one Windows takes orders from a file beside the program.
+#[cfg(sable_rc)]
+#[test]
+fn the_program_has_a_manifest_of_its_own() {
+    use windows::Win32::System::LibraryLoader::FindResourceW;
+    let number = |n: usize| windows::core::PCWSTR(std::ptr::without_provenance(n));
+    // RT_MANIFEST, under the number Windows looks for in a program.
+    let found = unsafe { FindResourceW(None, number(1), number(24)) };
+    assert!(!found.is_invalid());
+}
 // LoadImage without LR_SHARED gives us a private HICON at the requested
 // resolution. The existing Icon owner calls DestroyIcon after its last user.
 fn app_icon(size: i32) -> Result<Icon> {

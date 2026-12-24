@@ -20,6 +20,7 @@ pub struct Rest {
     steps: Vec<Step>,
 }
 /// A control as it was left, and what makes it as it was.
+#[derive(Clone)]
 pub struct Control {
     window: Window,
     kind: Kind,
@@ -290,13 +291,13 @@ fn touched(rest: Rest) -> Worked {
 }
 /// Makes a control what it was. In a field there may be words of the person's
 /// own by now, so that is asked first.
-pub fn control_back(here: &Here, control: Control, yes: bool) -> Worked {
+pub fn control_back(here: &Here, control: &Control, yes: bool) -> Worked {
     let Control {
         window,
         kind,
         name,
         back,
-    } = &control;
+    } = control;
     here.pc.works(*window);
     let terms = here.terms();
     let came = again(here, *window, name, *kind).and_then(|(id, n)| {
@@ -309,14 +310,23 @@ pub fn control_back(here: &Here, control: Control, yes: bool) -> Worked {
     match came {
         Ok(Came::Seen { .. } | Came::Already { .. }) => done(format!("{name} is as it was")).into(),
         Ok(Came::Stopped { .. }) => Outcome::Stopped.into(),
-        Ok(Came::Unseen { .. }) => {
-            unseen(format!("{name} was used, and nothing changed yet")).into()
-        }
+        Ok(Came::Unseen { .. }) => Worked {
+            // Pressed twice it could be on again.
+            over: *back == Work::Press,
+            ..unseen(format!("{name} was used, and nothing changed yet")).into()
+        },
         Ok(Came::Asks { .. }) => {
             let asks = format!("Put {name} back to what it was?");
-            question(asks, "Put it back".into(), Held::Back(control, vec![]))
+            let held = Held::Back(control.clone(), vec![]);
+            question(asks, "Put it back".into(), held)
         }
-        Ok(Came::Keys { .. }) => not("That can’t be taken back").into(),
-        Err(why) => no(why).into(),
+        Ok(Came::Keys { .. }) => Worked {
+            over: true,
+            ..not("That can’t be taken back").into()
+        },
+        Err(why) => Worked {
+            over: why == Why::Gone,
+            ..no(why).into()
+        },
     }
 }

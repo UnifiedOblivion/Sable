@@ -1,6 +1,6 @@
 //! One act on a worker: from its class to the outcome that was read back.
 //! Nothing here touches the window thread or Sable's own state.
-use super::{already, done, inside, later, not, pc::*, sounds, unseen, OFF};
+use super::{already, done, inside, later, not, pc::*, sounds, unseen, Made, OFF};
 use crate::{
     desktop::{Ended, Forced, Leaving},
     media::asks::Back,
@@ -71,6 +71,14 @@ pub struct Worked {
     pub viewed: Option<inside::Viewed>,
     /// The person's own hand ended it. Only they start it again.
     pub touched: bool,
+    // Of a way back alone.
+    /// It is behind them, though it did not end as done: somebody changed it
+    /// since, or it is gone.
+    pub over: bool,
+    /// The rest of the way, where only a part of it was gone.
+    pub rest: Option<Way>,
+    /// Changes that were not taken back, and still can be.
+    pub still: Vec<Made>,
 }
 impl From<Outcome> for Worked {
     fn from(outcome: Outcome) -> Self {
@@ -84,10 +92,17 @@ impl From<Outcome> for Worked {
             own: None,
             viewed: None,
             touched: false,
+            over: false,
+            rest: None,
+            still: vec![],
         }
     }
 }
 impl Worked {
+    /// Whether nothing is left of a way back.
+    pub fn is_over(&self) -> bool {
+        self.over || matches!(self.outcome, Outcome::Done { .. } | Outcome::Already { .. })
+    }
     pub fn of(mut self, app: &str) -> Self {
         self.app = Some(app.to_owned());
         self
@@ -113,8 +128,9 @@ pub enum Held {
     Keep(u64, String),
     /// Steps in a window, of which the first was asked about.
     Rest(inside::Rest),
-    /// A field that goes back to what was in it, and what goes back after it.
-    Back(inside::Control, Vec<Way>),
+    /// A field that goes back to what was in it, and all that is still to be
+    /// taken back. The field is the first of it.
+    Back(inside::Control, Vec<Made>),
 }
 impl Held {
     /// Whether it leads into the window of an app.
@@ -283,7 +299,13 @@ pub fn question(asks: String, yes: String, held: Held) -> Worked {
 /// The person said yes to exactly this.
 pub fn agreed(here: &Here, held: Held) -> Worked {
     if here.stop.stopped() {
-        return Outcome::Stopped.into();
+        return Worked {
+            still: match held {
+                Held::Back(_, rest) => rest,
+                _ => vec![],
+            },
+            ..Outcome::Stopped.into()
+        };
     }
     match held {
         Held::Force(forced) => {
@@ -299,16 +321,48 @@ pub fn agreed(here: &Here, held: Held) -> Worked {
             false => not("It had gone back already").into(),
         },
         Held::Rest(rest) => inside::go(here, rest, true),
-        Held::Back(control, rest) => {
-            let first = inside::control_back(here, control, true);
-            all_back(here, vec![first.outcome], rest)
+        Held::Back(control, mut rest) => {
+            let first = inside::control_back(here, &control, true);
+            let mut left = vec![];
+            if !rest.is_empty() {
+                let Made {
+                    number,
+                    request,
+                    way,
+                } = rest.remove(0);
+                let made = |way| Made {
+                    number,
+                    request,
+                    way,
+                };
+                if !first.is_over() {
+                    left.push(made(Way::Control(control)))
+                }
+                if let Way::All(mut ways) = way {
+                    ways.remove(0);
+                    if !ways.is_empty() {
+                        rest.insert(0, made(Way::All(ways)))
+                    }
+                }
+            }
+            let mut worked = all_back(here, vec![first.outcome], rest);
+            match &mut worked.held {
+                Some(Held::Back(_, rest)) => rest.extend(left),
+                _ => worked.still.extend(left),
+            }
+            worked
         }
     }
 }
 /// The person said no, or nothing.
 pub fn declined(here: &Here, held: Held) -> Worked {
     match held {
-        Held::Keep(change, _) => undone(here.pc.undo(change, &Stop::default())).into(),
+        Held::Keep(change, _) => {
+            let worked = undone(here.pc.undo(change, &Stop::default()));
+            // It is the way back that the person will ask for next.
+            let back = (!worked.is_over()).then_some(Way::Tune(change));
+            worked.with(back)
+        }
         _ => Outcome::Stopped.into(),
     }
 }
@@ -710,73 +764,137 @@ pub fn told(s: &'static Setting, to: &Value, came: tune::Outcome) -> Worked {
             offer: page.filter(|_| !opened).map(|_| to_page(s.title)),
         }
         .into(),
-        Came::Not { says } => not(&says).into(),
+        Came::Not { says } | Came::Over { says } => not(&says).into(),
         Came::Which { asks, answers } => Worked {
             values: Some((s, to.clone())),
             ..Outcome::Which { asks, answers }.into()
         },
-        Came::Unseen { says } => unseen(says).into(),
+        // Nobody can tell what it is now, so the way back matters most here.
+        Came::Unseen { says, change } => Worked::from(unseen(says)).with(change.map(Way::Tune)),
         Came::Read { says } => Outcome::Read { text: says }.into(),
         Came::Elsewhere(_) => later::yet("do that"),
         Came::Stopped => Outcome::Stopped.into(),
     }
 }
-fn undone(came: tune::Outcome) -> Outcome {
+fn undone(came: tune::Outcome) -> Worked {
     use tune::Outcome as Came;
+    let over = |says: &str| Worked {
+        over: true,
+        ..not(says).into()
+    };
     match came {
-        Came::Already { says } | Came::Changed { says, .. } | Came::Opened { says } => done(says),
-        Came::Not { says } | Came::Page { says, .. } => not(&says),
-        Came::Unseen { says } => unseen(says),
-        Came::Stopped => Outcome::Stopped,
+        Came::Already { says } | Came::Changed { says, .. } | Came::Opened { says } => {
+            done(says).into()
+        }
+        Came::Not { says } | Came::Page { says, .. } => not(&says).into(),
+        Came::Unseen { says, .. } => unseen(says).into(),
+        Came::Stopped => Outcome::Stopped.into(),
+        Came::Over { says } => over(&says),
         Came::Ask { .. } | Came::Which { .. } | Came::Read { .. } | Came::Elsewhere(_) => {
-            not("That can’t be taken back")
+            over("That can’t be taken back")
         }
     }
 }
 
 // ---- The way back ----
 
-/// Takes a change back, and only while it is still what Sable made it.
-pub fn take_back(here: &Here, way: Way) -> Worked {
+/// Takes a change back, and only while it is still what Sable made it. What
+/// could not be taken back is the `rest`, for another try.
+fn take_back(here: &Here, way: Way) -> Worked {
     if here.stop.stopped() {
-        return Outcome::Stopped.into();
+        return Worked {
+            rest: Some(way),
+            ..Outcome::Stopped.into()
+        };
     }
-    match way {
-        Way::Sound(source, change) => sounds::sound_back(here, &source, &change),
-        Way::Device(moved) => sounds::device_back(here, &moved),
-        Way::Headset(set) => sounds::let_go(here, &set),
-        Way::Player(back) => sounds::player_back(here, &back),
-        Way::Tune(change) => undone(here.pc.undo(change, &here.stop)).into(),
+    let way = match way {
+        Way::All(ways) => return each_back(here, ways),
+        way => way,
+    };
+    let mut worked = match &way {
+        Way::Sound(source, change) => sounds::sound_back(here, source, change),
+        Way::Device(moved) => sounds::device_back(here, moved),
+        Way::Headset(set) => sounds::let_go(here, set),
+        Way::Player(back) => sounds::player_back(here, back),
+        Way::Tune(change) => undone(here.pc.undo(*change, &here.stop)),
         Way::Open(app) => {
             // Its windows were those of before.
             let app = Application {
                 windows: vec![],
-                ..app
+                ..app.clone()
             };
-            bring(here, &app).unwrap_or_else(|no| *no)
+            let worked = bring(here, &app).unwrap_or_else(|no| *no);
+            Worked {
+                // Started once is enough, seen or not.
+                over: !matches!(worked.outcome, Outcome::Not { .. }),
+                ..worked
+            }
         }
-        Way::Placed(windows, name) => placed_back(here, &windows, &name).into(),
+        Way::Placed(windows, name) => placed_back(here, windows, name),
         Way::Control(control) => inside::control_back(here, control, false),
-        Way::All(ways) => all_back(here, vec![], ways),
-        // Sable's own, taken back on the thread that holds them.
-        Way::Own(..) | Way::Entry(_) | Way::Timer(..) => not(OFF).into(),
+        // Sable's own is taken back on the thread that holds it, and several
+        // have gone their way above.
+        Way::Own(..) | Way::Entry(_) | Way::Timer(..) | Way::All(_) => not(OFF).into(),
+    };
+    if worked.rest.is_none() && !worked.is_over() {
+        worked.rest = Some(way)
     }
+    worked
 }
-/// One after another, up to one that is asked about first. The rest waits for
-/// the answer with it.
-pub fn all_back(here: &Here, mut all: Vec<Outcome>, ways: Vec<Way>) -> Worked {
+/// The parts of one change, up to one that is asked about first. That one is
+/// the first of the `rest` then.
+fn each_back(here: &Here, ways: Vec<Way>) -> Worked {
+    let (mut all, mut left) = (vec![], vec![]);
     let mut ways = ways.into_iter();
     while let Some(way) = ways.next() {
         let mut worked = take_back(here, way);
-        if let Some(Held::Back(_, rest)) = &mut worked.held {
-            rest.extend(ways);
+        let rest = worked.rest.take();
+        if worked.held.is_some() {
+            let rest = rest.into_iter().chain(ways).chain(left);
+            worked.rest = Some(Way::All(rest.collect()));
             return worked;
         }
-        all.push(worked.outcome)
+        all.push(worked.outcome);
+        left.extend(rest)
     }
-    together(all).into()
+    Worked {
+        over: left.is_empty(),
+        rest: (!left.is_empty()).then_some(Way::All(left)),
+        ..together(all).into()
+    }
 }
-fn placed_back(here: &Here, windows: &[(Window, Stood, Option<Stands>)], name: &str) -> Outcome {
+/// One change after another, up to one that is asked about first. The others
+/// wait for the answer with it.
+pub fn all_back(here: &Here, mut all: Vec<Outcome>, changes: Vec<Made>) -> Worked {
+    let mut still = vec![];
+    let mut changes = changes.into_iter();
+    while let Some(Made {
+        number,
+        request,
+        way,
+    }) = changes.next()
+    {
+        let mut worked = take_back(here, way);
+        let left = worked.rest.take().map(|way| Made {
+            number,
+            request,
+            way,
+        });
+        if let Some(Held::Back(_, rest)) = &mut worked.held {
+            rest.extend(left);
+            rest.extend(changes);
+            rest.extend(still);
+            return worked;
+        }
+        all.push(worked.outcome);
+        still.extend(left)
+    }
+    Worked {
+        still,
+        ..together(all).into()
+    }
+}
+fn placed_back(here: &Here, windows: &[(Window, Stood, Option<Stands>)], name: &str) -> Worked {
     // Where one was moved by hand since, the person has them as they want.
     let still = |(window, _, left): &(Window, Stood, Option<Stands>)| {
         left.is_none_or(|left| {
@@ -787,26 +905,42 @@ fn placed_back(here: &Here, windows: &[(Window, Stood, Option<Stands>)], name: &
     if !windows.iter().all(still) {
         return theirs(name);
     }
-    let (mut there, mut refused) = (true, None);
-    for (_, stood, _) in windows {
+    let (mut refused, mut left) = (None, vec![]);
+    for (window, stood, was) in windows {
         if here.stop.stopped() {
-            return Outcome::Stopped;
+            left.push((*window, *stood, *was));
+            continue;
         }
         match here.pc.put_back(stood) {
             Ok(Put::Done(_) | Put::Already) => {}
-            Ok(Put::Unseen(_)) => there = false,
-            Err(why) => refused = Some(why),
+            // On its way, so it stands nowhere in particular.
+            Ok(Put::Unseen(_)) => left.push((*window, *stood, None)),
+            Err(why) => {
+                refused = Some(why);
+                if why != Why::Gone {
+                    left.push((*window, *stood, *was))
+                }
+            }
         }
     }
-    match refused {
+    let outcome = match refused {
+        _ if here.stop.stopped() => Outcome::Stopped,
         Some(why) => no(why),
-        None if there => done(format!("{name} is as it was")),
+        None if left.is_empty() => done(format!("{name} is as it was")),
         None => unseen(format!("{name} was asked, and doesn’t follow yet")),
+    };
+    Worked {
+        over: left.is_empty(),
+        rest: (!left.is_empty()).then(|| Way::Placed(left, name.into())),
+        ..outcome.into()
     }
 }
 /// Somebody changed it since, and what they made of it stays.
-pub fn theirs(what: &str) -> Outcome {
-    not(&format!("{what} was changed since, so I left it alone"))
+pub fn theirs(what: &str) -> Worked {
+    Worked {
+        over: true,
+        ..not(&format!("{what} was changed since, so I left it alone")).into()
+    }
 }
 /// Several outcomes as one: the worst of them, with all that was said.
 pub fn together(mut all: Vec<Outcome>) -> Outcome {

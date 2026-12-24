@@ -213,6 +213,12 @@ trait Door {
     fn gentle(&self, _to: &str) -> bool {
         false
     }
+    /// The name of the very thing a state is about, where a PC can have
+    /// several and nobody said which: the network, the adapter. The first
+    /// word of such a state is its number.
+    fn about(&self, _state: &str) -> Option<String> {
+        None
+    }
     /// Keep what until now was only tried.
     fn keep(&self, _state: &str) -> Res<()> {
         Ok(())
@@ -260,6 +266,11 @@ pub enum Outcome {
     Not {
         says: String,
     },
+    /// To an undo: there is nothing left that it could put back. Somebody
+    /// changed the setting since, or it is as it was already.
+    Over {
+        says: String,
+    },
     /// Several fit.
     Which {
         asks: String,
@@ -268,6 +279,8 @@ pub enum Outcome {
     /// It was tried, the state did not follow, and it could not be put back.
     Unseen {
         says: String,
+        /// The number of the change. An undo can still put it back later.
+        change: Option<u64>,
     },
     Read {
         says: String,
@@ -558,6 +571,9 @@ fn turn(
     }
     page(s, say::fault(s, &why))
 }
+/// The setting the person was last asked about, and the number of the very
+/// thing they were shown, where it has a name.
+static ASKED: Mutex<Option<(&'static str, String)>> = Mutex::new(None);
 /// One door: save, change, read until it fits, or put it back.
 fn pass(
     s: &'static Setting,
@@ -577,11 +593,21 @@ fn pass(
             says: say::is(s, &shown),
         });
     }
-    if s.risk == Risk::Ask && !yes && !door.gentle(&to) {
-        return Ok(Outcome::Ask {
-            asks: say::asks(s, &shown),
-            yes: say::yes(s, &shown),
-        });
+    if s.risk == Risk::Ask && !door.gentle(&to) {
+        let name = door.about(&was);
+        let number = was.split(' ').next().unwrap_or_default();
+        let about = name.as_ref().map(|_| (s.id, number.to_owned()));
+        let mut last = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+        let asked = last.take_if(|(id, _)| *id == s.id);
+        // The yes was for what the person was shown. A PC can be in another
+        // network by then.
+        if !yes || asked.is_some() && asked != about {
+            *last = about;
+            return Ok(Outcome::Ask {
+                asks: say::asks(s, &shown, name.as_deref()),
+                yes: say::yes(s, &shown),
+            });
+        }
     }
     // An administrator's act that could not be taken back is not begun.
     if s.admin && !child::permitted(s, &was) {
@@ -612,8 +638,10 @@ fn pass(
     };
     if !back {
         journal.done(number, None);
+        journal.left(number, door.again(&was).ok());
         return Ok(Outcome::Unseen {
             says: say::unseen(s),
+            change: Some(number),
         });
     }
     journal.drop(number);
@@ -685,7 +713,7 @@ fn act(s: &'static Setting, yes: bool, wait: Wait) -> Outcome {
     }
     if s.risk == Risk::Ask && !yes {
         return Outcome::Ask {
-            asks: say::asks(s, &Value::Do),
+            asks: say::asks(s, &Value::Do, None),
             yes: say::yes(s, &Value::Do),
         };
     }
@@ -734,20 +762,17 @@ pub fn open(page: &str) -> bool {
 pub fn undo(change: Option<u64>, wait: Wait) -> Outcome {
     let _own = com();
     let _alone = alone();
+    let nothing = || Outcome::Over {
+        says: say::nothing_to_undo(),
+    };
     let Some(journal) = journal::Journal::here() else {
-        return Outcome::Not {
-            says: say::nothing_to_undo(),
-        };
+        return nothing();
     };
     let Some(entry) = journal.find(change) else {
-        return Outcome::Not {
-            says: say::nothing_to_undo(),
-        };
+        return nothing();
     };
     let Some(s) = setting(&entry.setting) else {
-        return Outcome::Not {
-            says: say::nothing_to_undo(),
-        };
+        return nothing();
     };
     let Some(door) = s.ways().into_iter().nth(entry.door) else {
         return page(s, say::by_hand(s));
@@ -770,9 +795,11 @@ fn back(
             };
         }
         Ok(now) if door.fits(&entry.to, &now) => {}
+        // Neither the one nor the other, and Sable itself left it so.
+        Ok(now) if entry.left.as_ref().is_some_and(|l| door.fits(l, &now)) => {}
         Ok(_) => {
             journal.undone(entry.id);
-            return Outcome::Not {
+            return Outcome::Over {
                 says: say::theirs(s),
             };
         }
@@ -782,7 +809,12 @@ fn back(
             }
         }
     }
-    match put(s, door, &entry.was, wait) {
+    let done = put(s, door, &entry.was, wait);
+    if done != Ok(true) {
+        // It can be asked for again, and then this is no change of anybody's.
+        journal.left(entry.id, door.again(&entry.to).ok())
+    }
+    match done {
         Ok(true) => {
             // One that was kept is kept the way it was before as well.
             if s.returns && entry.until.is_none() {
@@ -798,6 +830,7 @@ fn back(
         Ok(false) if wait(Duration::ZERO) => Outcome::Stopped,
         Ok(false) => Outcome::Unseen {
             says: say::unseen(s),
+            change: Some(entry.id),
         },
         Err(why @ (Fault::Declined | Fault::Unarmed)) => Outcome::Not {
             says: say::fault(s, &why),
@@ -855,6 +888,9 @@ fn mend(s: &Setting, door: &dyn Door, journal: &journal::Journal, entry: &Change
     } else if door.fits(&entry.to, &now) && !s.returns {
         // It was done, and nobody was told. The way back is still there.
         journal.done(entry.id, None)
+    } else if entry.until.is_some() && !door.fits(&entry.to, &now) {
+        // It was seen to be there. What it is instead is somebody's choice.
+        journal.undone(entry.id)
     } else if s.admin {
         // No prompt out of nowhere at a start.
         journal.done(entry.id, None)
@@ -874,16 +910,45 @@ pub fn end() {
     }
     doors::rest()
 }
-/// Hears when a screen change went back by itself.
-pub fn on_return(tell: fn(u64)) {
-    let _ = TOLD.set(tell);
+/// What happens by itself, some time after it was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum News {
+    /// This screen change went back.
+    Back(u64),
+    /// The PC shuts down in a minute.
+    Leaves,
+    /// The PC slept when it was to shut down, and now it stays on.
+    Missed,
 }
-static TOLD: OnceLock<fn(u64)> = OnceLock::new();
+/// The sentence that belongs to it.
+pub use say::news;
+/// How long until the shutdown that was asked for, where one was.
+pub fn leaves_in() -> Option<Duration> {
+    clock::left(clock::Key::ShutDown)
+}
+/// There is no shutdown any more. For the moment one is due where Sable may
+/// not change this PC any longer.
+pub fn stay_on() {
+    clock::cancel(clock::Key::Warn);
+    clock::cancel(clock::Key::ShutDown);
+}
+pub fn on_news(hears: fn(News)) {
+    let _ = HEARS.set(hears);
+}
+static HEARS: OnceLock<fn(News)> = OnceLock::new();
+fn tell(news: News) {
+    #[cfg(test)]
+    clock::tests::TOLD
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(news);
+    if let Some(hears) = HEARS.get() {
+        hears(news)
+    }
+}
 fn returned(change: u64) {
     if let Outcome::Changed { .. } | Outcome::Already { .. } = undo(Some(change), &patient) {
-        if let Some(tell) = TOLD.get() {
-            tell(change)
-        }
+        tell(News::Back(change))
     }
 }
 

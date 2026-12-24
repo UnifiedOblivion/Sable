@@ -18,6 +18,8 @@ use windows::{
     Win32::{
         Foundation::*,
         System::{
+            LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32},
+            Pipes::PeekNamedPipe,
             Threading::*,
             WinRT::{RoInitialize, RO_INIT_MULTITHREADED},
         },
@@ -48,6 +50,14 @@ pub fn serve() {
 fn child(args: &[String]) -> ! {
     let text = |i: usize| args.get(i).map_or("", String::as_str);
     let admin = text(0) == "admin";
+    if admin {
+        // Whatever is loaded from here on comes from the folder of Windows.
+        // What came with the program is held to that by its manifest.
+        let only = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        if only.is_err() {
+            end(FAILED)
+        }
+    }
     std::thread::spawn(move || {
         // Whoever started this may be gone by now.
         std::thread::sleep(if admin { ADMIN_LIMIT } else { 2 * LIMIT });
@@ -237,12 +247,21 @@ fn ask(args: &[&str]) -> Res<String> {
         .spawn()
         .map_err(|e| Fault::Failed(e.raw_os_error().unwrap_or(0) as u32))?;
     ended(&mut child, LIMIT, &patient)?;
-    let mut output = String::new();
+    // One line, which was there before the process ended. What Windows' own
+    // part has started may hold the other end open for longer, so nothing is
+    // waited for.
+    let mut output = vec![];
     if let Some(mut out) = child.stdout.take() {
-        // One line, which was there before the process ended.
-        let _ = std::io::Read::read_to_string(&mut out, &mut output);
+        use std::os::windows::io::AsRawHandle;
+        let mut there = 0;
+        let pipe = HANDLE(out.as_raw_handle());
+        let _ = unsafe { PeekNamedPipe(pipe, None, 0, None, Some(&mut there), None) };
+        output.resize(there as usize, 0);
+        if std::io::Read::read_exact(&mut out, &mut output).is_err() {
+            output.clear()
+        }
     }
-    told(&output)
+    told(&String::from_utf8_lossy(&output))
 }
 #[cfg(not(test))]
 fn second(args: &[&str]) -> Command {
@@ -469,6 +488,18 @@ pub mod tests {
         match job.as_str() {
             "hang" => std::thread::sleep(Duration::from_secs(30)),
             "fall" => end(-1073741819),
+            "leaves" => {
+                // Something that goes on with the pipe of this one.
+                let mut other = Command::new(std::env::current_exe().unwrap());
+                other.args(["--exact", "tune::child::tests::stand_in"]);
+                other.args(["--ignored", "--nocapture"]).env(JOB, "stays");
+                // Nobody waits for it. That is what this is about.
+                #[allow(clippy::zombie_processes)]
+                other.spawn().unwrap();
+                println!("ok=1");
+                end(DONE)
+            }
+            "stays" => std::thread::sleep(Duration::from_secs(4)),
             "chatter" => println!("what is this"),
             "again" => {
                 for id in ["transparency", "text_size", "scroll_bars"].repeat(3) {
@@ -506,6 +537,14 @@ pub mod tests {
         play(Some("chatter"), || {
             assert_eq!(ask(&["get", "x"]), Err(Fault::Failed(0)))
         });
+    }
+    #[test]
+    fn what_it_leaves_running_holds_nobody_up() {
+        play(Some("leaves"), || {
+            let t = Instant::now();
+            assert_eq!(ask(&["get", "x"]), Ok("1".into()));
+            assert!(t.elapsed() < LIMIT, "{:?}", t.elapsed());
+        })
     }
     /// In a process of its own, where no other thread keeps COM: what makes
     /// Windows' components is kept from its first use on, and their code went

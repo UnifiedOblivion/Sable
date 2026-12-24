@@ -11,6 +11,5 @@ flate2 = "1"
 serde = {version="1", features=["derive"]}
 
 [dev-dependencies]
-# A desktop of its own for the tests that press, move and type, and the
-# terminal in which the tests of quitting run a shell.
-windows = { workspace = true, features = ["Win32_System_Pipes", "Win32_System_StationsAndDesktops"] }
+# A desktop of its own for the tests that press, move and type.
+windows = { workspace = true, features = ["Win32_System_StationsAndDesktops"] }

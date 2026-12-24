@@ -93,6 +93,10 @@ impl Door for Airplane {
 pub struct Adapter {
     /// `{...}`, as the registry names it.
     pub id: String,
+    /// "Ethernet" or "Wi-Fi", as Windows shows it.
+    pub name: String,
+    /// The numbers of its routes, for the older and the newer addresses.
+    index: [u32; 2],
     pub wifi: bool,
     /// Leads out of this PC's own network.
     pub gateway: bool,
@@ -135,6 +139,9 @@ pub fn adapters() -> Vec<Adapter> {
         }
         all.push(Adapter {
             id: unsafe { a.AdapterName.to_string() }.unwrap_or_default(),
+            name: unsafe { a.FriendlyName.to_string() }.unwrap_or_default(),
+            // The other half of that union is the two numbers as one.
+            index: [unsafe { a.Anonymous1.Anonymous.IfIndex }, a.Ipv6IfIndex],
             wifi: a.IfType == IF_TYPE_IEEE80211,
             gateway: !a.FirstGatewayAddress.is_null(),
             addresses,
@@ -157,12 +164,45 @@ fn address(socket: *const SOCKADDR) -> Option<IpAddr> {
         }
     }
 }
-/// The adapter that leads to the internet.
+/// The adapter that Windows would send something to the internet by. Several
+/// can lead there: a cable beside Wi-Fi, or a VPN. Nothing is sent for this.
 fn main_adapter() -> Res<Adapter> {
-    adapters()
-        .into_iter()
-        .find(|a| a.gateway)
-        .ok_or(Fault::NotHere("a network connection"))
+    const OLDER: [u8; 4] = [1, 1, 1, 1];
+    const NEWER: [u16; 8] = [0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111];
+    let older = SOCKADDR_IN {
+        sin_family: AF_INET,
+        sin_addr: IN_ADDR {
+            S_un: IN_ADDR_0 {
+                S_addr: u32::from_ne_bytes(OLDER),
+            },
+        },
+        ..Default::default()
+    };
+    let newer = SOCKADDR_IN6 {
+        sin6_family: AF_INET6,
+        sin6_addr: IN6_ADDR {
+            u: IN6_ADDR_0 {
+                Word: NEWER.map(u16::to_be),
+            },
+        },
+        ..Default::default()
+    };
+    let all = adapters();
+    let to: [*const SOCKADDR; 2] = [(&raw const older).cast(), (&raw const newer).cast()];
+    let best = to.into_iter().enumerate().find_map(|(kind, to)| {
+        let mut index = 0;
+        let code = unsafe { GetBestInterfaceEx(to, &mut index) };
+        all.iter()
+            .position(|a| code == 0 && index != 0 && a.index[kind] == index)
+    });
+    let best = best.and_then(|i| all.into_iter().nth(i));
+    best.ok_or(Fault::NotHere("a network connection"))
+}
+/// `{...}` as a number.
+fn number(id: &str) -> Res<GUID> {
+    let id = id.trim_matches(['{', '}']).replace('-', "");
+    let id = u128::from_str_radix(&id, 16).map_err(|_| Fault::Page)?;
+    Ok(GUID::from_u128(id))
 }
 
 /// Servers for names. The state is the adapter and its own servers, those of
@@ -208,8 +248,7 @@ impl Door for Dns {
     fn write(&self, state: &str) -> Res<()> {
         may()?;
         let mut parts = state.split(' ');
-        let id = parts.next().unwrap_or_default().trim_matches(['{', '}']);
-        let id = u128::from_str_radix(&id.replace('-', ""), 16).map_err(|_| Fault::Page)?;
+        let id = number(parts.next().unwrap_or_default())?;
         for (newer, servers) in [false, true].into_iter().zip(parts) {
             let servers = if servers == ABSENT { "" } else { servers };
             let mut servers: Vec<u16> = servers.encode_utf16().chain([0]).collect();
@@ -220,7 +259,7 @@ impl Door for Dns {
                 NameServer: PWSTR(servers.as_mut_ptr()),
                 ..Default::default()
             };
-            unsafe { SetInterfaceDnsSettings(GUID::from_u128(id), &settings) }.ok()?
+            unsafe { SetInterfaceDnsSettings(id, &settings) }.ok()?
         }
         Ok(())
     }
@@ -237,6 +276,11 @@ impl Door for Dns {
         let both = [parts.next()?, parts.next()?];
         let n = SERVERS.iter().position(|s| *s == both)?;
         Some(Value::Pick(n as u8))
+    }
+    fn about(&self, state: &str) -> Option<String> {
+        let id = state.split(' ').next()?;
+        let one = adapters().into_iter().find(|a| a.id == id)?;
+        Some(one.name)
     }
     /// One of this PC's adapters, and nothing but addresses.
     fn allowed(&self, state: &str) -> bool {
@@ -255,15 +299,18 @@ impl Door for Dns {
     }
 }
 
-/// The network this PC is in now, by Windows' own list of them.
-fn network() -> Res<INetwork> {
+/// The network an adapter is in now, by Windows' own list of them. A PC can
+/// be in several, one by its cable and another over Wi-Fi.
+fn network(adapter: &GUID) -> Res<INetwork> {
     unsafe {
         let list: INetworkListManager = CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL)?;
-        let all = list.GetNetworks(NLM_ENUM_NETWORK_CONNECTED)?;
+        let all = list.GetNetworkConnections()?;
         let mut one = [None];
         while all.Next(&mut one, None).is_ok() {
             match one[0].take() {
-                Some(n) if n.IsConnectedToInternet().is_ok_and(|b| b.as_bool()) => return Ok(n),
+                Some(c) if c.GetAdapterId().is_ok_and(|id| id == *adapter) => {
+                    return Ok(c.GetNetwork()?)
+                }
                 Some(_) => {}
                 None => break,
             }
@@ -271,12 +318,14 @@ fn network() -> Res<INetwork> {
         Err(Fault::NotHere("a network connection"))
     }
 }
+fn network_name(adapter: &GUID) -> Res<String> {
+    Ok(unsafe { network(adapter)?.GetName()? }.to_string())
+}
 /// The name of the Wi-Fi network this PC is in, or nothing when it is not.
 pub fn wifi_name() -> Res<Option<String>> {
-    if !adapters().iter().any(|a| a.wifi) {
-        return Ok(None);
-    }
-    Ok(Some(unsafe { network()?.GetName()? }.to_string()))
+    // A hotspot of this PC is a Wi-Fi adapter as well, in no network.
+    let mut all = adapters().into_iter().filter(|a| a.wifi);
+    Ok(all.find_map(|a| network_name(&number(&a.id).ok()?).ok()))
 }
 /// Whether other PCs of the network may see this one.
 pub struct Profile;
@@ -296,7 +345,11 @@ impl Profile {
 }
 impl Door for Profile {
     fn read(&self, _: Option<&Value>) -> Res<String> {
-        Self::state(&network()?)
+        Self::state(&network(&number(&main_adapter()?.id)?)?)
+    }
+    fn about(&self, state: &str) -> Option<String> {
+        let one = Self::of(state.split(' ').next()?).ok()?;
+        Some(unsafe { one.GetName() }.ok()?.to_string())
     }
     fn again(&self, like: &str) -> Res<String> {
         Self::state(&Self::of(like.split(' ').next().unwrap_or_default())?)
@@ -562,11 +615,11 @@ impl Wlan {
 }
 impl Door for Join {
     fn read(&self, _: Option<&Value>) -> Res<String> {
-        let (_, connected) = Wlan::open()?.adapter()?;
+        let (adapter, connected) = Wlan::open()?.adapter()?;
         if !connected {
             return Ok(ABSENT.into());
         }
-        Ok(wifi_name()?.unwrap_or(ABSENT.into()))
+        network_name(&adapter)
     }
     fn write(&self, state: &str) -> Res<()> {
         may()?;
@@ -647,6 +700,29 @@ mod tests {
         }
         // Servers of the person's own are none of the four, and kept.
         assert_eq!(Dns.means(&format!("{id} 10.0.0.1 -")), None);
+    }
+    /// Looked at on the PC the test runs on, whatever it is connected by.
+    #[test]
+    fn a_network_is_known_by_its_own_adapter() {
+        let _own = com();
+        let Ok(main) = main_adapter() else {
+            return;
+        };
+        assert!(!main.name.is_empty());
+        let state = Dns::of(&main.id).unwrap();
+        assert_eq!(Dns.about(&state), Some(main.name));
+        assert_eq!(Dns.read(None).unwrap(), state);
+        // An adapter that is in no network has none, and not somebody else's.
+        assert!(network(&GUID::from_u128(7)).is_err());
+        let Ok(here) = network(&number(&main.id).unwrap()) else {
+            return;
+        };
+        let name = unsafe { here.GetName() }.unwrap().to_string();
+        assert_eq!(Profile.about(&Profile::state(&here).unwrap()), Some(name));
+        // A cable is no Wi-Fi, whatever its network is called.
+        if !adapters().iter().any(|a| a.wifi) {
+            assert_eq!(wifi_name(), Ok(None));
+        }
     }
     #[test]
     fn a_proxy_is_switched_and_the_rest_of_it_stays() {

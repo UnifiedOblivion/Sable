@@ -49,11 +49,13 @@ fn sdk_compiler() -> Option<PathBuf> {
 fn main() {
     println!("cargo:rerun-if-changed=../../assets/sable.ico");
     println!("cargo:rerun-if-changed=sable.rc");
+    println!("cargo:rerun-if-changed=sable.manifest");
     println!("cargo:rustc-check-cfg=cfg(sable_rc)");
     if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         // The libraries of this program come from the folder of Windows and
-        // from nowhere else. One run of it is an administrator, and its own
-        // folder can be written to by any program of the person.
+        // from nowhere else, as long as it has the manifest of `sable.rc`.
+        // One run of it is an administrator, and its own folder can be
+        // written to by any program of the person.
         println!("cargo:rustc-link-arg=/DEPENDENTLOADFLAG:0x800");
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());

@@ -445,6 +445,14 @@ type Pictures = Vec<(String, String)>;
 impl Door for Wallpaper {
     fn read(&self, _: Option<&Value>) -> Res<String> {
         let desk = wallpaper()?;
+        // The pictures that Microsoft sends come by themselves, and no program
+        // can switch them on again.
+        const SPOTLIGHT: u32 = 3;
+        let kind = reg::number(r"C\Explorer\Wallpapers\BackgroundType");
+        let sent = reg::number(r"C\DesktopSpotlight\Settings\EnabledState");
+        if kind == Some(SPOTLIGHT) || sent == Some(1) {
+            return Err(Fault::Page);
+        }
         unsafe {
             // One picture put in would end the show, and no way leads back.
             if desk.GetStatus()?.0 & DSS_SLIDESHOW.0 != 0 {
@@ -1007,10 +1015,8 @@ impl Door for ShutDownLater {
     fn write(&self, state: &str) -> Res<()> {
         may()?;
         match state.parse::<u64>() {
-            Ok(minutes) => clock::at(clock::Key::ShutDown, Duration::from_secs(60 * minutes)),
-            Err(_) => {
-                clock::cancel(clock::Key::ShutDown);
-            }
+            Ok(minutes) => clock::shut_down_in(Duration::from_secs(60 * minutes)),
+            Err(_) => stay_on(),
         }
         Ok(())
     }
@@ -1026,6 +1032,10 @@ impl Door for ShutDownLater {
     }
     fn fits(&self, want: &str, got: &str) -> bool {
         (want == ABSENT) == (got == ABSENT)
+    }
+    /// To leave the PC on is nobody's loss.
+    fn gentle(&self, to: &str) -> bool {
+        to == ABSENT
     }
 }
 pub fn shut_down_now() -> bool {
@@ -1592,9 +1602,23 @@ fn restart_explorer(settle: Duration, wait: Wait) -> Res<()> {
             code = if code == 0 { back } else { code };
         }
         end(session);
-        WIN32_ERROR(code).ok()?;
+        if shell() == old {
+            // It did not go. Nothing is missing.
+            WIN32_ERROR(code).ok()?
+        }
     }
-    seen(settle, wait, || shell() != 0 && shell() != old)
+    let back = seen(settle, wait, || shell() != 0 && shell() != old);
+    if back.is_ok() || shell() != 0 {
+        return back;
+    }
+    // A desktop without one has no taskbar. Whatever has kept it from coming
+    // back, and whoever has stopped the wait, it is started here.
+    if seen(settle, &patient, || shell() != 0).is_err() {
+        let windows = system32("").parent().map(|dir| dir.join("explorer.exe"));
+        start(&windows.ok_or(Fault::Page)?.to_string_lossy(), "")?;
+        seen(settle, &patient, || shell() != 0)?
+    }
+    Ok(())
 }
 
 #[cfg(test)]

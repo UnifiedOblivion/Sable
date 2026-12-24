@@ -48,6 +48,12 @@ struct Room {
     settings: Vec<(u64, &'static str, tune::Value)>,
     /// Nothing follows what is asked, as where an app hangs.
     stuck: bool,
+    /// The next change lands beside what was asked, and is told as unseen.
+    misses: bool,
+    /// The person says no the next time Windows itself asks.
+    declines: bool,
+    /// How long until the PC is to shut down.
+    leaves: Option<Duration>,
     /// Everything that was asked to change.
     log: Vec<String>,
 }
@@ -391,7 +397,8 @@ impl Pc for Stand {
         }
         let after = vec![self.heard()];
         let change = sound::Change { before, after };
-        match self.room().stuck {
+        let mut room = self.room();
+        match std::mem::take(&mut room.misses) || room.stuck {
             true => Err(Why::Unseen(change)),
             false => Ok(change),
         }
@@ -483,16 +490,21 @@ impl Pc for Stand {
             return Answer::Unsure(now);
         }
         now.state = state;
+        if key == Key::Next {
+            now.title.push_str(" again")
+        }
         self.room().playing = Some(now.clone());
         let back = match key {
             Key::Pause => Some(Key::Play),
             Key::Play => Some(Key::Pause),
+            Key::Next => Some(Key::Previous),
             _ => None,
         };
         Answer::Done {
-            back: back.map(|key| Back {
+            back: back.map(|back| Back {
                 player: now.player.clone(),
-                key,
+                key: back,
+                title: (key == Key::Next).then(|| now.title.clone()),
             }),
             now,
         }
@@ -525,7 +537,8 @@ impl Pc for Stand {
                 opened: true,
             };
         }
-        if s.risk == tune::Risk::Ask && !yes {
+        // To stay on is asked of nobody.
+        if s.risk == tune::Risk::Ask && !yes && *to != tune::Value::Minutes(0) {
             return tune::Outcome::Ask {
                 asks: format!("{}?", s.title),
                 yes: "Yes".into(),
@@ -535,6 +548,12 @@ impl Pc for Stand {
         let mut room = self.room();
         let number = room.settings.len() as u64 + 1;
         room.settings.push((number, s.id, to.clone()));
+        if std::mem::take(&mut room.misses) {
+            return tune::Outcome::Unseen {
+                says: "Nobody can tell.".into(),
+                change: Some(number),
+            };
+        }
         tune::Outcome::Changed {
             says: format!("{} is changed.", s.title),
             change: (s.kind != tune::Kind::Action).then_some(number),
@@ -543,6 +562,11 @@ impl Pc for Stand {
     }
     fn undo(&self, change: u64, _: &Stop) -> tune::Outcome {
         self.note(format!("undo {change}"));
+        if std::mem::take(&mut self.room().declines) {
+            return tune::Outcome::Not {
+                says: "It was not changed: you said no.".into(),
+            };
+        }
         tune::Outcome::Changed {
             says: "It is as it was.".into(),
             change: None,
@@ -552,6 +576,9 @@ impl Pc for Stand {
     fn keep(&self, change: u64) -> bool {
         self.note(format!("keep {change}"));
         true
+    }
+    fn leaves_in(&self) -> Option<Duration> {
+        self.room().leaves
     }
     fn page(&self, address: &str) -> bool {
         self.open(address)
@@ -1221,7 +1248,7 @@ fn settings_go_through_their_table() {
     };
     let number = stand.room().settings.last().unwrap().0;
     stand.log();
-    went_back(number);
+    heard(tune::News::Back(number));
     app.finish_acts();
     let came = one(&mut app, |app, to| {
         app.held(held, true, Stop::default(), to)
@@ -1413,6 +1440,172 @@ fn a_typed_sentence_is_carried_out() {
         times[10], times[19]
     );
     assert!(times[10] < Duration::from_millis(100), "{times:?}");
+    app.bar.writable = false;
+}
+fn undo(app: &mut App) -> Outcome {
+    ask(app, &[Act::Undo]).remove(0)
+}
+/// What could not be taken back is there for the next "undo", and what could
+/// be is not taken back twice.
+#[test]
+fn an_undo_that_failed_can_be_asked_for_again() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    ask(&mut app, &[set("dark_mode", "dark"), louder(10)]);
+    stand.log();
+    // The person says no at the prompt of Windows.
+    stand.room().declines = true;
+    let came = undo(&mut app);
+    assert!(says(&came).contains("you said no"), "{came:?}");
+    assert_eq!(stand.log(), ["sound back", "undo 1"]);
+    let came = undo(&mut app);
+    assert!(is_done(&came), "{came:?}");
+    assert_eq!(stand.log(), ["undo 1"]);
+    assert_eq!(says(&undo(&mut app)), "There is nothing to take back");
+
+    // Stopped before the first of them.
+    ask(&mut app, &[set("dark_mode", "dark"), louder(10)]);
+    stand.log();
+    let request = app.acts.acted;
+    let changes = app.acts.of_request(request);
+    let here = app.here(Stop::default(), false);
+    here.stop.stop();
+    let worked = work::all_back(&here, vec![], changes);
+    assert_eq!((worked.outcome, worked.still.len()), (Outcome::Stopped, 2));
+    app.acts.again(worked.still);
+    assert!(stand.log().is_empty());
+
+    // Switched off, and on again.
+    app.bar.prefs.desktop_actions = false;
+    let number = app.acts.changes[0].number;
+    app.undo_change(Undo(number));
+    app.bar.prefs.desktop_actions = true;
+    assert!(is_done(&undo(&mut app)));
+    assert_eq!(stand.log(), ["sound back", "undo 2"]);
+    app.bar.writable = false;
+}
+/// Nobody knows what it is now, so that is when a way back is wanted.
+#[test]
+fn a_change_that_nobody_saw_can_be_taken_back() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    for (act, back) in [
+        (set("dark_mode", "dark"), "undo 1"),
+        (louder(30), "sound back"),
+    ] {
+        stand.room().misses = true;
+        let came = ask(&mut app, &[act]).remove(0);
+        assert!(matches!(came, Outcome::Unseen { .. }), "{came:?}");
+        stand.log();
+        let came = undo(&mut app);
+        assert!(is_done(&came), "{came:?}");
+        assert_eq!(stand.log(), [back]);
+    }
+    // Nothing moved at all, so there is nothing to go back to.
+    stand.room().stuck = true;
+    ask(&mut app, &[louder(30)]);
+    assert!(app.acts.changes.is_empty());
+    app.bar.writable = false;
+}
+/// A field is asked about before it goes back. A no, or something else that
+/// is asked meanwhile, leaves all of it to be taken back later.
+#[test]
+fn a_question_on_the_way_back_loses_nothing() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    stand.room().controls[1].care = Care::Ask(Risk::Replaces);
+    let field = || super::inside::Control::sample((1, 7), Kind::Field, "Message", "old words");
+    ask(&mut app, &[louder(10)]);
+    let request = app.acts.request;
+    app.acts.count += 1;
+    app.acts.changes.push(Made {
+        number: app.acts.count,
+        request,
+        way: Way::All(vec![Way::Control(field()), Way::Tune(9)]),
+    });
+    stand.log();
+    let held = |came: Outcome| match came {
+        Outcome::Confirm { held, .. } => held,
+        other => panic!("{other:?}"),
+    };
+    let number = held(undo(&mut app));
+    assert!(app.acts.changes.is_empty() && stand.log().is_empty());
+    one(&mut app, |a, to| a.held(number, false, Stop::default(), to));
+    assert_eq!(app.acts.changes.len(), 2);
+    held(undo(&mut app));
+    app.acts.dropped();
+    assert_eq!(app.acts.changes.len(), 2);
+    let number = held(undo(&mut app));
+    let came = one(&mut app, |a, to| a.held(number, true, Stop::default(), to));
+    assert!(is_done(&came), "{came:?}");
+    let typed = "type \"old words\" into Message";
+    assert_eq!(stand.log(), [typed, "undo 9", "sound back"]);
+    assert!(app.acts.changes.is_empty() && app.acts.acted.is_none());
+    app.bar.writable = false;
+}
+/// "Previous" from another song than the one it led to goes somewhere else.
+#[test]
+fn a_song_that_went_on_by_itself_is_left_alone() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    let next = Act::Media {
+        player: None,
+        key: Key::Next,
+    };
+    for by_itself in [false, true] {
+        ask(&mut app, std::slice::from_ref(&next));
+        if by_itself {
+            stand.room().playing.as_mut().unwrap().title = "Red".into()
+        }
+        stand.log();
+        let came = undo(&mut app);
+        assert_eq!(is_done(&came), !by_itself, "{came:?}");
+        assert_eq!(stand.log().len(), usize::from(!by_itself));
+        assert!(app.acts.changes.is_empty());
+    }
+    app.bar.writable = false;
+}
+#[test]
+fn a_shutdown_is_announced_with_a_way_to_stop_it() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    let tell = |app: &mut App, news| {
+        app.acts.news = Some(news);
+        app.tell_news()
+    };
+    // Somebody took it back before there was room to say it.
+    tell(&mut app, tune::News::Leaves);
+    assert!(app.deed_steps().words().is_empty());
+    stand.room().leaves = Some(Duration::from_secs(60));
+    tell(&mut app, tune::News::Leaves);
+    let words = app.deed_steps().words();
+    assert_eq!(words, tune::news(tune::News::Leaves));
+    let key = island::steps::Key::Offer("Don’t".into());
+    assert!(app.deed_steps().key() == Some(&key));
+    // It stands there until the PC goes, and is a way to stay.
+    assert!(app.deed_steps().span.long > 50.);
+    let (s, stays) = (tune::setting("shut_down_later").unwrap(), "never");
+    let wish = tune::resolve(s.id, stays).unwrap();
+    assert_eq!(wish.setting.id, s.id);
+    assert_eq!(wish.want, tune::Want::Be(tune::Value::Minutes(0)));
+    app.deed_press(island::Control::Offer);
+    let end = Instant::now() + Duration::from_secs(5);
+    while !app.acts.under_way.is_empty() && Instant::now() < end {
+        app.finish_acts();
+        std::thread::sleep(Duration::from_millis(2))
+    }
+    assert_eq!(stand.log(), ["change shut_down_later Minutes(0) yes=false"]);
+    // It slept through it.
+    app.deed_dropped();
+    tell(&mut app, tune::News::Missed);
+    let words = app.deed_steps().words();
+    assert_eq!(words, tune::news(tune::News::Missed));
+    assert!(app.deed_steps().key().is_none());
     app.bar.writable = false;
 }
 /// The names for a speech model: what is likely first, no more than forty,
