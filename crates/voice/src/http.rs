@@ -3117,6 +3117,57 @@ mod tests {
         );
     }
 
+    /// From the moment the microphone has closed to the request, by a server
+    /// on this PC: the level, the WAV, the request, the connection. Without
+    /// the line to a real one, and without the encryption.
+    #[test]
+    #[ignore]
+    fn how_soon_a_take_is_on_its_way() {
+        use std::sync::mpsc::channel;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut first = [0u8; 1];
+                let _ = s.peek(&mut first);
+                let begun = Instant::now();
+                // The body ends the JSON, and nothing in the head does.
+                let mut piece = vec![0u8; 1 << 16];
+                while let Ok(n) = s.read(&mut piece) {
+                    if n == 0 || piece[n - 1] == b'}' {
+                        break;
+                    }
+                }
+                let _ = tx.send((begun, Instant::now()));
+                reply(&mut s, "200 OK", r#"{"text":"ok"}"#);
+            }
+        });
+        for seconds in [3, 15, 60, 120] {
+            let take: Vec<i16> = (0..seconds * 16_000)
+                .map(|i| ((i * 37 % 4001) as i16 - 2000) * 3)
+                .collect();
+            let (mut first, mut whole) = (Vec::new(), Vec::new());
+            for _ in 0..9 {
+                let start = Instant::now();
+                let pcm = crate::mic::normalize_i16(&take);
+                let wav = crate::mic::encode_wav(&pcm, crate::mic::TARGET_RATE);
+                let body = build_stt_payload(DEFAULT_STT_MODEL, &wav);
+                let limit = Duration::from_secs(9);
+                post_json_to((false, "127.0.0.1", port), "/stt", "fixture", &body, limit).unwrap();
+                let (begun, done) = rx.recv().unwrap();
+                first.push((begun - start).as_secs_f64() * 1000.);
+                whole.push((done - start).as_secs_f64() * 1000.);
+            }
+            first.sort_by(f64::total_cmp);
+            whole.sort_by(f64::total_cmp);
+            println!(
+                "{seconds} s of speech: first byte after {:.1} ms, all of it after {:.1} ms (median of 9)",
+                first[4], whole[4]
+            );
+        }
+    }
+
     /// Reads one frame a client sent: what kind it is, and what is in it.
     fn frame(s: &mut std::net::TcpStream) -> Option<(u8, Vec<u8>)> {
         let mut head = [0u8; 2];

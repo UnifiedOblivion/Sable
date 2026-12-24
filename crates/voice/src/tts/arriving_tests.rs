@@ -214,6 +214,35 @@ fn a_reply_in_pieces_is_heard_at_once_whole_and_without_a_click() {
     assert!(p.asked.elapsed() > Duration::from_millis(2900));
 }
 
+/// From the moment a reply is handed over to its first sound, by a host that
+/// needs `wait` ms before it sends the first of its pieces. Without opening
+/// the output, which takes about 20 ms more.
+#[test]
+#[ignore]
+fn how_soon_a_reply_is_heard() {
+    for (name, bytes, every, wait) in [
+        ("60 ms of sound every 20 ms", 2880, 20, 200),
+        ("170 ms of sound every 40 ms", 8192, 40, 200),
+        ("as it is spoken, 100 ms each", 4800, 100, 200),
+    ] {
+        let (mut asked, mut piece) = (Vec::new(), Vec::new());
+        for _ in 0..7 {
+            let mut pieces = cut(&tone(1.6), bytes, every);
+            pieces[0].0 = wait;
+            let p = play(pieces, true, 1.6, 100);
+            let first = p.tape.first.unwrap();
+            asked.push(first.duration_since(p.asked).as_secs_f64() * 1000.);
+            piece.push(p.first_sound() * 1000.);
+        }
+        asked.sort_by(f64::total_cmp);
+        piece.sort_by(f64::total_cmp);
+        println!(
+            "{name}: first sound {:.0} ms after the first piece, {:.0} ms after the reply (host {wait} ms)",
+            piece[3], asked[3]
+        );
+    }
+}
+
 #[test]
 fn a_slow_host_is_waited_for_as_long_as_it_takes_not_to_break_off() {
     // Sound that takes a quarter longer to come than to be heard.
