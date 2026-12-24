@@ -27,6 +27,9 @@ fn temp() -> PathBuf {
 pub struct Rules {
     /// Each file takes this many milliseconds more to copy.
     pub slow: AtomicU32,
+    /// The worker stays this many milliseconds longer with nothing to do. A
+    /// very long question is not heard before all of it is there.
+    pub stays: AtomicU32,
     /// There is no bin.
     pub no_bin: AtomicBool,
     /// The drive below this folder was pulled out.
@@ -112,8 +115,9 @@ impl Room {
                 rules: room.rules.clone(),
             });
             let home = room.home();
+            let idle = Duration::from_millis(400 + u64::from(room.rules.stays.load(SeqCst)));
             let worker = std::thread::spawn(move || {
-                work::run(sys, &home, Duration::from_millis(400)).unwrap();
+                work::run(sys, &home, idle).unwrap();
             });
             let mut all = room.workers.lock().unwrap_or_else(PoisonError::into_inner);
             all.push(worker);

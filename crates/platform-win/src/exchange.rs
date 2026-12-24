@@ -328,8 +328,51 @@ impl IDataObject_Impl for Given_Impl {
     }
 }
 
+/// What a thread needs that gives files away, takes them, or reads the
+/// clipboard. Such a thread has to take its messages.
+pub struct Ole(());
+impl Ole {
+    pub fn begin() -> Option<Self> {
+        unsafe { OleInitialize(None) }.ok().map(Self)
+    }
+}
+impl Drop for Ole {
+    fn drop(&mut self) {
+        unsafe { OleUninitialize() }
+    }
+}
+
 // --- the clipboard -------------------------------------------------------
 
+/// Have a window hear, by `WM_CLIPBOARDUPDATE`, whenever something is copied.
+pub fn listen(hwnd: HWND, on: bool) -> bool {
+    unsafe {
+        match on {
+            true => AddClipboardFormatListener(hwnd),
+            false => RemoveClipboardFormatListener(hwnd),
+        }
+    }
+    .is_ok()
+}
+/// The program that has put there what is on the clipboard.
+pub fn owner() -> Option<u32> {
+    unsafe {
+        let mut process = 0;
+        GetWindowThreadProcessId(GetClipboardOwner().ok()?, Some(&mut process));
+        (process != 0).then_some(process)
+    }
+}
+/// Empty it, unless something was copied since it had this number.
+pub fn clear(number: u32) {
+    unsafe {
+        if OpenClipboard(None).is_ok() {
+            if GetClipboardSequenceNumber() == number {
+                let _ = EmptyClipboard();
+            }
+            let _ = CloseClipboard();
+        }
+    }
+}
 /// Put it on the clipboard. Another program may have that open just now, and
 /// then this fails and is to be tried once more.
 pub fn put(object: &IDataObject) -> Result<()> {
@@ -468,13 +511,14 @@ impl Offer {
         text.starts_with("http").then_some(text)
     }
     /// All bytes of a promised file, one part after another. An error of
-    /// `take` ends it.
+    /// `take` ends it. True where the size that was promised is that of these
+    /// bytes, so that with fewer it is not whole.
     pub fn content(
         &self,
         i: usize,
         size: Option<u64>,
         take: &mut dyn FnMut(&[u8]) -> std::io::Result<()>,
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<bool> {
         let any = TYMED_ISTREAM.0 | TYMED_HGLOBAL.0 | TYMED_ISTORAGE.0;
         unsafe {
             let data = |part| self.0.GetData(&format(formats().contents, part, any));
@@ -484,7 +528,9 @@ impl Offer {
             let done = match medium.tymed as i32 {
                 t if t == TYMED_ISTREAM.0 => {
                     let stream = (*medium.u.pstm).clone();
-                    stream.map_or(Ok(()), |s| read_stream(&s, take))
+                    let stream = stream.ok_or(std::io::ErrorKind::BrokenPipe);
+                    let read = stream.map_err(Into::into);
+                    read.and_then(|s| read_stream(&s, take)).map(|()| true)
                 }
                 t if t == TYMED_HGLOBAL.0 => {
                     let mut bytes = bytes_of(medium.u.hGlobal);
@@ -492,12 +538,14 @@ impl Offer {
                     if let Some(size) = size {
                         bytes.truncate(usize::try_from(size).unwrap_or(usize::MAX))
                     }
-                    take(&bytes)
+                    take(&bytes).map(|()| true)
                 }
                 t if t == TYMED_ISTORAGE.0 => {
+                    // Nobody can know beforehand how large that will be.
                     let storage = (*medium.u.pstg).clone();
-                    let bytes = storage.map_or(Ok(vec![]), |s| storage_bytes(&s));
-                    bytes.map_err(std::io::Error::from).and_then(|b| take(&b))
+                    let bytes = storage.map_or(Err(E_POINTER.into()), |s| storage_bytes(&s));
+                    let bytes = bytes.map_err(std::io::Error::from);
+                    bytes.and_then(|b| take(&b)).map(|()| false)
                 }
                 _ => Err(std::io::ErrorKind::Unsupported.into()),
             };

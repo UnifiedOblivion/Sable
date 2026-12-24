@@ -120,7 +120,8 @@ impl Manager {
         let over: Vec<u128> = board.jobs.iter().filter_map(over).collect();
         over.into_iter().for_each(|n| moving.forget(n));
         let runs = |j: &Job| matches!(j.state, State::Works(_)) && !j.stopping;
-        let only_figures = news && moving.jobs.board.jobs.iter().all(runs);
+        let mut jobs = moving.jobs.board.jobs.iter();
+        let only_figures = news && jobs.len() > 0 && moving.takes.is_empty() && jobs.all(runs);
         if only_figures && at < moving.lined + FIGURES {
             return;
         }
@@ -149,6 +150,21 @@ impl Manager {
                 best[i] = Some((rank, own, line(moving, job, at)))
             }
         }
+        for take in &moving.takes {
+            let rank = match take.is_lost() {
+                true => Rank::Calls,
+                false if at < take.since + QUIET => continue,
+                false => Rank::Works,
+            };
+            let i = self.at(HWND(take.by.window as _)).or_else(|| {
+                let front = self.windows.iter().position(|w| w.files.active);
+                front.or((!self.windows.is_empty()).then_some(0))
+            });
+            let Some(i) = i else { continue };
+            if best[i].as_ref().is_none_or(|b| (b.0, b.1) <= (rank, true)) {
+                best[i] = Some((rank, true, take.line()))
+            }
+        }
         for (w, best) in self.windows.iter_mut().zip(best) {
             w.files.now = at;
             w.dirty |= w.files.set_doing(best.map(|b| b.2))
@@ -171,7 +187,15 @@ impl Manager {
             }
         };
         let all = moving.jobs.board.jobs.iter().filter_map(of);
-        all.min_by(f64::total_cmp)
+        // Nobody rings while something comes from another program.
+        let takes = moving.takes.iter().filter(|t| !t.is_lost()).map(|t| {
+            let first = t.since + QUIET;
+            match moving.lined < first {
+                true => first,
+                false => moving.lined + 2. * FIGURES,
+            }
+        });
+        all.chain(takes).min_by(f64::total_cmp)
     }
     /// The time came for that, and for folders a job has brought files into.
     pub fn moving_late(&mut self, at: f64) {

@@ -33,6 +33,7 @@ impl Manager {
             Event::Drives if self.at(hwnd) == Some(0) => return self.work.drives(),
             Event::Drives => return,
             Event::Types => return self.new_types(),
+            Event::Copied => return self.clip_changed(),
             Event::Asked => return self.answer_access(hwnd),
             Event::Loop(on) => {
                 self.looping = on;

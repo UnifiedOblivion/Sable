@@ -503,6 +503,10 @@ impl Jobs {
             board: Board::default(),
         }
     }
+    /// The folder with the journal.
+    pub fn home(&self) -> &Path {
+        &self.home
+    }
     /// A worker has started for somebody, as an [`Ear`] says: hear what it
     /// tells everybody from now on.
     pub fn join(&self) {
@@ -649,6 +653,7 @@ impl Jobs {
         }
     }
     /// The user has read which files a damaged journal still named.
+    #[expect(dead_code, reason = "the window shows them with the engine's repairs")]
     pub fn seen_lost(&self) {
         self.client.seen_lost()
     }

@@ -20,11 +20,15 @@ use std::{
 };
 
 mod asks;
+pub mod clip;
 mod front;
 mod line;
+mod spool;
+mod takes;
 #[cfg(test)]
 mod tests;
 pub use asks::Found;
+use spool::Spool;
 
 /// So many jobs that are done are known by their files, so that a step back
 /// can choose what it brought. A larger one is taken back all the same.
@@ -48,6 +52,9 @@ pub struct Moving {
     who: HashMap<(u128, u32), Vec<(u32, String)>>,
     /// When the lines were last made.
     lined: f64,
+    pub clip: clip::Clip,
+    /// What other programs are asked for, and is not here yet.
+    takes: Vec<takes::Take>,
 }
 /// Who asked for something: the window, and how much had been done there.
 #[derive(Clone, Copy, Debug, Default)]
@@ -74,6 +81,10 @@ struct Mine {
     shown: bool,
     /// What of its trouble was dealt with, by the place in its list.
     handled: HashSet<u32>,
+    /// Its files were cut, and the clipboard had this number then.
+    cut: Option<u32>,
+    /// Its files lie in the spool.
+    spooled: bool,
 }
 /// Questions that were answered before they came.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -103,6 +114,8 @@ impl Own {
 struct Did {
     was: Vec<PathBuf>,
     came: Vec<PathBuf>,
+    /// They are still where they were as well.
+    stays: bool,
 }
 
 /// The files of each folder.
@@ -142,7 +155,10 @@ impl Did {
             (e.end == End::Done).then(|| named.unwrap_or(name))
         };
         let own = |from: &Path| from.file_name().map(OsString::from);
-        let mut did = Self::default();
+        let mut did = Self {
+            stays: matches!(ask, Ask::Copy(..)),
+            ..Default::default()
+        };
         let mut add = |from: &Path, to: Option<PathBuf>| {
             did.was.push(from.into());
             did.came.extend(to)
@@ -222,7 +238,7 @@ fn answer(pick: Pick) -> Answer {
 }
 
 impl Moving {
-    pub fn new(jobs: Jobs, ear: Option<Ear>) -> Self {
+    pub fn new(jobs: Jobs, ear: Option<Ear>, post: Post) -> Self {
         Self {
             jobs,
             _ear: ear,
@@ -232,12 +248,15 @@ impl Moving {
             asked_who: HashMap::new(),
             who: HashMap::new(),
             lined: 0.,
+            clip: clip::Clip::new(post),
+            takes: vec![],
         }
     }
     /// Nothing that only this process knows of is still to be done.
     pub fn may_go(&self) -> bool {
         let open = |j: &Job| j.own && !j.begun && !j.is_over();
-        !self.jobs.board.jobs.iter().any(open)
+        let waits = self.takes.iter().any(|t| !t.is_lost());
+        !waits && !self.jobs.board.jobs.iter().any(open)
     }
     fn begin(&mut self, ask: Ask, mine: Mine) -> u128 {
         let number = self.jobs.ask(ask.clone());
@@ -275,7 +294,9 @@ impl Manager {
         let jobs = Jobs::of_sable(data, move || post.send(News::Jobs));
         let ear = said(Ear::new(move || joins.send(News::Worker)));
         jobs.look();
-        self.moving = Some(Moving::new(jobs, ear))
+        let home = jobs.home().to_owned();
+        work::away("spool", move || Spool::beside(&home).clean(&home));
+        self.moving = Some(Moving::new(jobs, ear, self.post.clone()))
     }
     /// What a window can offer now.
     pub fn can(&self) -> Can {
@@ -287,6 +308,7 @@ impl Manager {
             copy: true,
             change: true,
             rename: true,
+            paste: Self::can_paste(),
             ..can
         }
     }
@@ -319,9 +341,9 @@ impl Manager {
             ..Default::default()
         };
         match what {
-            Change::Cut(_) | Change::Copy(_) | Change::Paste(_) => {
-                self.menus.hands.change(hwnd, what)
-            }
+            Change::Cut(files) => self.give(hwnd, files, true),
+            Change::Copy(files) => self.give(hwnd, files, false),
+            Change::Paste(to) => self.paste(hwnd, to),
             Change::Rename(number, names) => self.give_names(by, number, names),
             Change::Recycle(files) => self.begin(by, Ask::Recycle(files), Mine::default()),
             Change::Delete(files) => self.begin(by, Ask::Delete(files), own(Own::Forever)),
@@ -472,6 +494,10 @@ impl Manager {
             return;
         };
         let (by, new, rename) = (mine.by, mine.new, mine.rename);
+        let refused = matches!(over, Over::Refused(_) | Over::Nobody(_));
+        let cut = mine.cut.take();
+        // What can still be tried again stays there.
+        let spooled = mine.ask.clone().filter(|_| mine.spooled && !refused);
         let names = match (&mine.ask, rename) {
             (Some(Ask::Rename(pairs)), Some(n)) => Some((n, not_renamed(pairs, over))),
             _ => None,
@@ -499,6 +525,7 @@ impl Manager {
         if let Some((n, refused)) = names {
             self.post.send(News::Renamed(n, refused))
         }
+        self.settle_take(cut, spooled, settled.as_ref().map(|s| &s.0));
         if let Some((did, back)) = settled {
             self.settle(by, &did, back, new)
         }
@@ -506,10 +533,11 @@ impl Manager {
     /// Choose what a job has brought, and read the folders it was about.
     fn settle(&mut self, by: By, did: &Did, back: bool, new: bool) {
         let (gone, here) = match back {
-            true => (&did.came, &did.was),
-            false => (&did.was, &did.came),
+            true => (&did.came[..], &did.was[..]),
+            // What was copied is still where it was.
+            false if did.stays => (&[][..], &did.came[..]),
+            false => (&did.was[..], &did.came[..]),
         };
-        // What was copied is still where it was.
         let (gone, here) = (by_folder(gone), by_folder(here));
         for (folder, _) in gone.iter().chain(&here) {
             self.is_new(folder)
@@ -541,6 +569,9 @@ impl Manager {
 
     /// Something was pressed in the line about a job, or below its sheet.
     pub fn step_of_job(&mut self, hwnd: HWND, number: u128, step: Step) {
+        if self.step_of_take(number) {
+            return;
+        }
         let by = self.by(hwnd);
         let Some(moving) = &mut self.moving else {
             return;
@@ -666,6 +697,9 @@ impl Manager {
             let mine = moving.mine.values_mut();
             for m in mine.filter(|m| m.by.window == hwnd.0 as isize) {
                 (m.by, m.shown) = (By::default(), false)
+            }
+            if self.windows.is_empty() {
+                moving.clip.listen(false)
             }
         }
     }

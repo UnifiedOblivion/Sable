@@ -71,6 +71,8 @@ pub enum Event {
     /// A drive came or went.
     Drives,
     Types,
+    /// Something was copied, in whatever program.
+    Copied,
     /// Windows moves or sizes the window in a loop of its own, or no longer.
     Loop(bool),
     /// A screen reader asks what is in the window, or for something in it.
@@ -567,6 +569,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_CLOSE => return tell(hwnd, Event::Close),
         NEWS => return tell(hwnd, Event::News),
         TYPES => return tell(hwnd, Event::Types),
+        WM_CLIPBOARDUPDATE => return tell(hwnd, Event::Copied),
         access::ASK => return tell(hwnd, Event::Asked),
         WM_GETOBJECT => {
             if let Some(answer) = access::object(hwnd, w, l) {

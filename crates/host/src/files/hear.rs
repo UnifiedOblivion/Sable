@@ -34,6 +34,14 @@ pub enum News {
     Worker,
     /// What is known of the files a job asks about.
     Found(Box<moving::Found>),
+    /// Another program held the clipboard, so a window has copied nothing.
+    NotGiven(isize),
+    /// The files that are cut, by the number the clipboard had then.
+    Cut(u32, moving::clip::Cut),
+    /// Files another program has pasted as moved, and that are still here.
+    Taken(Vec<PathBuf>),
+    /// What was on the clipboard, for the folder it goes to.
+    Pasted(Box<moving::clip::Pasted>),
     Followed(u64, Typed),
     Completed(u64, Vec<String>),
     /// By the window it was opened from.
@@ -171,6 +179,13 @@ impl Manager {
                 }
             }
             News::Found(found) => self.found(*found),
+            News::NotGiven(window) => self.not_given(window),
+            News::Cut(seq, cut) => self.cut_is(seq, cut),
+            News::Taken(left) => self.are_taken(left),
+            News::Pasted(pasted) => {
+                self.pasted(*pasted);
+                self.serve_all()
+            }
             News::Followed(ticket, to) => {
                 for w in &mut self.windows {
                     w.files.now = now();
