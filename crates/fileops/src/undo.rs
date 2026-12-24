@@ -10,6 +10,7 @@ use crate::{
     plan::{fits_bin, Draft, Sum},
     prove,
     sys::*,
+    taken::{above, below, key},
 };
 use std::{
     collections::{hash_map::Entry, HashMap},
@@ -276,13 +277,37 @@ pub fn turned(
     if draft.plan.items.is_empty() && bad.is_empty() {
         bad.push((PathBuf::new(), Trouble::Missing))
     }
-    let (not, no_bin) = refusals(sys, &draft);
+    let within = within(&draft.plan);
+    let (not, no_bin) = refusals(sys, &draft, &within);
     bad.extend(not);
     if !bad.is_empty() {
         return Err(bad);
     }
+    // One answer for a folder and all that is in it.
+    for (n, top) in within.iter().enumerate() {
+        if top.is_some_and(|top| no_bin.contains(&top)) {
+            draft.goes_along(n)
+        }
+    }
     no_bin.into_iter().for_each(|n| draft.ask(n, Clash::NoBin));
     Ok(draft)
+}
+/// For each item the outermost folder around it that goes to the bin as a
+/// whole, if there is one: one that was restored, and other things into it.
+fn within(plan: &Plan) -> Vec<Option<usize>> {
+    let places: Vec<_> = plan.folders.iter().map(|f| key(&f.place)).collect();
+    let all = plan.items.iter().enumerate();
+    let tops: HashMap<_, _> = all
+        .filter(|(_, i)| i.act == Act::Recycle && i.folder)
+        .filter_map(|(n, i)| Some((n, i.from.as_ref()?)))
+        .map(|(n, at)| (below(&places[at.folder as usize], &at.name), n))
+        .collect();
+    let around: Vec<_> = places
+        .iter()
+        .map(|p| above(p).chain([&p[..]]).find_map(|p| tops.get(p).copied()))
+        .collect();
+    let from = |i: &Item| i.from.as_ref().and_then(|at| around[at.folder as usize]);
+    plan.items.iter().map(from).collect()
 }
 /// Whether this lies in the bin as it did.
 fn in_bin(sys: &dyn Sys, near: &Folder, b: &Binned) -> Res<bool> {
@@ -294,7 +319,11 @@ fn in_bin(sys: &dyn Sys, near: &Folder, b: &Binned) -> Res<bool> {
 /// only go for good, because the bin has no room for it: what was brought out
 /// of it, an old file that gives way again, or a copy whose original is not
 /// there any more as it was copied. Nothing is changed here.
-fn refusals(sys: &dyn Sys, draft: &Draft) -> (Vec<(PathBuf, Trouble)>, Vec<usize>) {
+fn refusals(
+    sys: &dyn Sys,
+    draft: &Draft,
+    within: &[Option<usize>],
+) -> (Vec<(PathBuf, Trouble)>, Vec<usize>) {
     let plan = &draft.plan;
     let (mut bad, mut no_bin) = (vec![], vec![]);
     let mut rooms: HashMap<VolumeId, BinRoom> = HashMap::new();
@@ -375,8 +404,13 @@ fn refusals(sys: &dyn Sys, draft: &Draft) -> (Vec<(PathBuf, Trouble)>, Vec<usize
                 if !prove::is(sys, &at, &from.name, was)? {
                     return Err(Trouble::Changed);
                 }
-                // With all that was put into a folder since.
-                if item.act == Act::Recycle {
+                // What is in a folder that goes as well is counted with that.
+                if let (Act::Recycle, Some(top)) = (item.act, within[n]) {
+                    if !fits_bin(&at.dos.join(from.name.os())) {
+                        no_bin.push(top)
+                    }
+                } else if item.act == Act::Recycle {
+                    // With all that was put into it since.
                     let look = sys.open(&at, &from.name, How::Look)?.look;
                     let mut sum = Sum::default();
                     sum.add(sys, &at, &from.name, look)?;
@@ -440,6 +474,8 @@ fn refusals(sys: &dyn Sys, draft: &Draft) -> (Vec<(PathBuf, Trouble)>, Vec<usize
             bad.push((plan.folders[at as usize].shown.clone(), Trouble::Full))
         }
     }
+    no_bin.sort_unstable();
+    no_bin.dedup();
     (bad, no_bin)
 }
 /// Where Windows does not say how much room there is, that is no reason to offer
