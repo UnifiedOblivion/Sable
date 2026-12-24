@@ -283,10 +283,10 @@ fn site(here: &Here, known: &Player, what: &Music, then: &Then) -> Result<Worked
 fn opened(words: &str, name: &str, then: &Then, seen: bool) -> Worked {
     let words = quoted(words);
     match then {
-        Then::Show if seen => done(format!("{name} shows results for {words}")).into(),
+        Then::Show if seen => done(format!("Showing results for {words} in {name}")).into(),
         Then::Show => unseen(format!("Asked {name} to show results for {words}")).into(),
         _ => not(&format!(
-            "{name} shows results for {words}, but Sable can’t start one there. Pick one yourself"
+            "Showing results for {words} in {name}, but Sable can’t start it there"
         ))
         .into(),
     }
@@ -399,7 +399,7 @@ impl At<'_> {
             }
             if Instant::now() >= end {
                 return Err(Outcome::Not {
-                    says: format!("Couldn’t find the controls of {}", self.name),
+                    says: format!("Couldn’t find controls in {}", self.name),
                     offer: self.again(),
                 }
                 .into());
@@ -421,7 +421,7 @@ impl At<'_> {
         if there {
             return Ok(());
         }
-        let says = format!("Started {}, but no window appeared yet", self.name);
+        let says = format!("Started {}, but its window hasn’t appeared yet", self.name);
         Err(unseen(says).into())
     }
     /// Its window goes where it was, and the person where they were, unless
@@ -553,7 +553,7 @@ impl At<'_> {
             };
             let rows = match self.order(order)? {
                 Said::Rows { rows, .. } => rows,
-                _ => return Err(self.not(format!("Couldn’t use the search in {}", self.name))),
+                _ => return Err(self.not(format!("Couldn’t search in {}", self.name))),
             };
             match meant(&rows, &name, whose.as_deref(), of) {
                 Fit::One(i) => return Ok((rows[i].clone(), i)),
@@ -650,7 +650,7 @@ impl At<'_> {
         let (outcome, back) = match self.start(Order::Play(i), is)? {
             Started::Plays(now, back) => {
                 let song = called(&now.title, &now.artist);
-                (done(format!("Playing {song}")), back)
+                (done(format!("Playing {song} in {}", self.name)), back)
             }
             Started::Unseen(back) => {
                 let (name, song) = (&self.name, called(row.title(), row.by()));
@@ -748,7 +748,7 @@ impl At<'_> {
             }
         }
         Err(Outcome::Not {
-            says: format!("Couldn’t use the search in {}", self.name),
+            says: format!("Couldn’t search in {}", self.name),
             offer: self.to_see(),
         }
         .into())
@@ -823,7 +823,7 @@ impl At<'_> {
         };
         Ok(match self.start(Order::PlayPage, new)? {
             Started::Plays(_, back) => {
-                Worked::from(done(format!("Playing {}", quoted(title)))).with(back)
+                Worked::from(done(format!("Playing {} in {}", quoted(title), self.name))).with(back)
             }
             Started::Unseen(back) => Worked::from(unseen(format!(
                 "Asked {} to play {}, but nothing changed yet",
@@ -833,7 +833,7 @@ impl At<'_> {
             .with(back),
             Started::Lost => Outcome::Not {
                 says: format!(
-                    "Opened {}, but found nothing in {} that plays it",
+                    "Opened {}, but couldn’t start playback in {}",
                     quoted(title),
                     self.name
                 ),
@@ -999,7 +999,7 @@ impl At<'_> {
             }
             Music::Song { title, by } => (title.clone(), by.clone()),
             Music::Words(words) => (words.clone(), None),
-            _ => return Ok(not("Sable adds one song at a time to a playlist").into()),
+            _ => return Ok(not("Sable can only add one song at a time to a playlist").into()),
         };
         self.open()?;
         let all = self.lists()?;
@@ -1016,7 +1016,8 @@ impl At<'_> {
         }
         let there = self.songs(i, true)?;
         let is_there = |song: Tune| there.iter().any(|r| pick::same(of(r), song));
-        let already = |song: &str| already(&format!("{} is already in {name}", quoted(song)));
+        let already =
+            |song: &str| already(&format!("{} is already in {}", quoted(song), quoted(name)));
         let (row, song) = match what {
             Music::This => (None, plain(&title, by.as_deref())),
             _ => {
@@ -1043,8 +1044,9 @@ impl At<'_> {
             }
             _ => {
                 let says = format!(
-                    "Couldn’t add {} to {name} in {}",
+                    "Couldn’t add {} to {} in {}",
                     quoted(song.title()),
+                    quoted(name),
                     self.name
                 );
                 return Err(self.not(says));
@@ -1054,14 +1056,20 @@ impl At<'_> {
         let landed = self.lands(i, other, &song);
         if self.here.stop.stopped() {
             let mut stopped = Worked::from(Outcome::Stopped);
-            stopped.left = Some(format!("Pressed Add for {}", quoted(song.title())));
+            stopped.left = Some(format!(
+                "Tried to add {} to {}",
+                quoted(song.title()),
+                quoted(name)
+            ));
             return Ok(stopped);
         }
         let _ = self.order(Order::Home);
         let Some(row) = landed else {
             let says = format!(
-                "Added {} to {name}, but couldn’t check that it’s there",
-                quoted(song.title())
+                "Asked {} to add {} to {}, but couldn’t confirm it’s there",
+                self.name,
+                quoted(song.title()),
+                quoted(name)
             );
             return Ok(unseen(says).into());
         };
@@ -1078,7 +1086,12 @@ impl At<'_> {
                 row,
             })
         });
-        let says = format!("Added {} to {name}", quoted(song.title()));
+        let says = format!(
+            "Added {} to {} in {}",
+            quoted(song.title()),
+            quoted(name),
+            self.name
+        );
         Ok(Worked::from(done(says)).with(back))
     }
     /// The songs of one of the lists. None where its page cannot be read.
@@ -1149,8 +1162,8 @@ fn plain(title: &str, by: Option<&str>) -> Row {
 }
 fn called(title: &str, by: &str) -> String {
     match by.is_empty() {
-        true => title.to_owned(),
-        false => format!("{title} by {by}"),
+        true => quoted(title),
+        false => format!("{} by {by}", quoted(title)),
     }
 }
 /// Which of the rows is meant.
@@ -1286,7 +1299,7 @@ fn worked(
         Ok(Said::Unseen { back }) => Worked::from(unseen()).with(back.map(undoing)),
         Ok(Said::Stopped { back }) => Worked::from(Outcome::Stopped).with(back.map(undoing)),
         Ok(Said::Lost(Lost::State)) => not(&format!(
-            "{name} doesn’t show how that is set, so Sable left it alone"
+            "{name} doesn’t show its current state, so Sable left it alone"
         ))
         .into(),
         Ok(_) => not(&format!("Couldn’t find that control in {name}")).into(),
@@ -1403,8 +1416,9 @@ pub fn back(here: &Here, undoing: &Undoing) -> Worked {
                 };
                 let removed = ask(*window, parts, Order::Remove(at))?;
                 let title = quoted(row.title());
+                let list_name = quoted(list);
                 if removed != Said::Done {
-                    let says = format!("Couldn’t remove {title} from {list}");
+                    let says = format!("Couldn’t remove {title} from {list_name} in {app}");
                     return Ok(Some(not(&says).into()));
                 }
                 let mut left = Some(at);
@@ -1416,12 +1430,12 @@ pub fn back(here: &Here, undoing: &Undoing) -> Worked {
                 }
                 let _ = ask(*window, parts, Order::Home);
                 Ok(Some(match left {
-                    None => done(format!("Removed {title} from {list}")).into(),
+                    None => done(format!("Removed {title} from {list_name} in {app}")).into(),
                     Some(_) => Worked {
                         // Once more, and it could be another one that goes.
                         over: true,
                         ..unseen(format!(
-                            "Asked {app} to remove {title}, but it’s still there"
+                            "Asked {app} to remove {title} from {list_name}, but it’s still there"
                         ))
                         .into()
                     },

@@ -357,7 +357,10 @@ fn the_player_that_is_meant() {
     let blue = || wish(song("blue harbour"), Then::Play);
     // The only one.
     let came = ask(&mut app, &[blue()]).remove(0);
-    assert_eq!(says(&came), "Playing Blue Harbour by The Lanterns");
+    assert_eq!(
+        says(&came),
+        "Playing “Blue Harbour” by The Lanterns in Apple Music"
+    );
     assert_eq!(stand.log(), ["search blue harbour in 3", "play 1 in 3"]);
 
     // Two, and nothing tells which: one question, and each answer leads to
@@ -414,7 +417,7 @@ fn the_player_that_is_meant() {
         then: Then::Show,
     };
     let came = ask(&mut app, &[site("YouTube Music")]).remove(0);
-    assert_eq!(says(&came), "YouTube Music shows results for “a&b”");
+    assert_eq!(says(&came), "Showing results for “a&b” in YouTube Music");
     assert_eq!(
         stand.log(),
         ["open https://music.youtube.com/search?q=a%26b"]
@@ -442,7 +445,10 @@ fn the_song_that_is_meant() {
         ],
     ));
     let came = ask(&mut app, &[play("blue harbour live")]).remove(0);
-    assert_eq!(says(&came), "Playing Blue Harbour (Live) by The Lanterns");
+    assert_eq!(
+        says(&came),
+        "Playing “Blue Harbour (Live)” by The Lanterns in Apple Music"
+    );
     stand.log();
 
     let came = ask(&mut app, &[play("harbour")]).remove(0);
@@ -452,7 +458,7 @@ fn the_song_that_is_meant() {
     let both = stand.room().juke.finds[1].1.clone();
     stand.room().juke.finds.push(("Harbour Anna", both));
     let came = answered(&mut app, play("harbour"), &["Harbour · Anna"]);
-    assert_eq!(says(&came), "Playing Harbour by Anna");
+    assert_eq!(says(&came), "Playing “Harbour” by Anna in Apple Music");
     assert_eq!(stand.log().last().unwrap(), "play 1 in 3");
 
     // It cannot be found, and nothing else is played for it.
@@ -487,7 +493,10 @@ fn apples_search_helps_where_it_may() {
 
     app.bar.prefs.ask_song_search = true;
     let came = ask(&mut app, &[wrong()]).remove(0);
-    assert_eq!(says(&came), "Playing Blue Harbour by The Lanterns");
+    assert_eq!(
+        says(&came),
+        "Playing “Blue Harbour” by The Lanterns in Apple Music"
+    );
     assert_eq!(
         stand.log(),
         [
@@ -517,11 +526,11 @@ fn the_playlist_that_is_meant() {
         assert_eq!(stand.log(), ["forward 3"]);
     }
     let came = ask(&mut app, &[wish(list("kpop"), Then::Play)]).remove(0);
-    assert_eq!(says(&came), "Playing “K-Pop”");
+    assert_eq!(says(&came), "Playing “K-Pop” in Apple Music");
     assert_eq!(stand.log(), ["page in 3"]);
     // None of theirs: what the player has of it is played as an album is.
     let came = ask(&mut app, &[wish(list("night trains"), Then::Play)]).remove(0);
-    assert_eq!(says(&came), "Playing “Night Trains”");
+    assert_eq!(says(&came), "Playing “Night Trains” in Apple Music");
     let log = stand.log();
     assert_eq!(log[..2], ["search night trains in 3", "enter 1 in 3"]);
     let came = ask(&mut app, &[wish(list("polka"), Then::Play)]).remove(0);
@@ -539,7 +548,7 @@ fn the_playlist_that_is_meant() {
         ("Gym 2025 (2)", "Of the Other"),
     ] {
         let came = answered(&mut app, play(), &[answer]);
-        assert_eq!(says(&came), "Playing “Gym 2025”");
+        assert_eq!(says(&came), "Playing “Gym 2025” in Apple Music");
         assert_eq!(stand.room().others[0].title, first);
         stand.room().others.clear();
     }
@@ -585,7 +594,7 @@ fn one_player_at_a_time() {
     let came = ask(&mut app, &[blue()]).remove(0);
     assert_eq!(
         says(&came),
-        "Found Blue Harbour by The Lanterns, but couldn’t start it in Apple Music"
+        "Found “Blue Harbour” by The Lanterns, but couldn’t start it in Apple Music"
     );
     assert_eq!(now("Spotify.exe"), Plays::Playing);
     // It was pressed, and nothing is heard of it yet. That is no "done".
@@ -609,8 +618,7 @@ fn a_player_with_nothing_but_a_link() {
         then: Then::Play,
     };
     let link = "show spotify:search:blue%20harbour";
-    let theirs = "Spotify shows results for “blue harbour”, but Sable can’t start one \
-                  there. Pick one yourself";
+    let theirs = "Showing results for “blue harbour” in Spotify, but Sable can’t start it there";
     // Nothing of it can be read, and its window stays before the person.
     let came = ask(&mut app, &[blue()]).remove(0);
     assert_eq!(says(&came), theirs);
@@ -625,13 +633,16 @@ fn a_player_with_nothing_but_a_link() {
     // With one it plays, and the person is back where they were.
     stand.room().front = Front::at((9, 9), 0);
     let came = ask(&mut app, &[blue()]).remove(0);
-    assert_eq!(says(&came), "Playing Blue Harbour by The Lanterns");
+    assert_eq!(
+        says(&came),
+        "Playing “Blue Harbour” by The Lanterns in Spotify"
+    );
     assert_eq!(stand.log(), [link, "play 1 in 2", "forward 9"]);
     // Pressed once, and that is said and not that it cannot be done.
     stand.room().juke.silent = true;
     stand.room().others.clear();
     let came = ask(&mut app, &[blue()]).remove(0);
-    let late = "Asked Spotify to play Blue Harbour by The Lanterns, but it hasn’t started yet";
+    let late = "Asked Spotify to play “Blue Harbour” by The Lanterns, but it hasn’t started yet";
     assert_eq!(came, unseen(late.into()));
     app.bar.writable = false;
 }
@@ -651,7 +662,7 @@ fn a_song_goes_into_a_playlist_once() {
     let add = || wish(Music::This, into("my gym playlist"));
     let came = ask(&mut app, &[add()]).remove(0);
     // Nobody can take it out again, so nobody offers it.
-    let says_so = "Added “Blue Harbour” to Gym 2025";
+    let says_so = "Added “Blue Harbour” to “Gym 2025” in Apple Music";
     assert_eq!(
         came,
         Outcome::Done {
@@ -661,7 +672,7 @@ fn a_song_goes_into_a_playlist_once() {
     );
     assert_eq!(stand.log(), ["add None Gym 2025 in 3"]);
     let came = ask(&mut app, &[add()]).remove(0);
-    let there = "“Blue Harbour” is already in Gym 2025";
+    let there = "“Blue Harbour” is already in “Gym 2025”";
     assert!(
         matches!(&came, Outcome::Already { says } if says == there),
         "{came:?}"
@@ -672,7 +683,10 @@ fn a_song_goes_into_a_playlist_once() {
     stand.room().juke.late = 2;
     let named = || wish(song("blue harbour"), into("road trip"));
     let came = ask(&mut app, &[named()]).remove(0);
-    assert_eq!(says(&came), "Added “Blue Harbour” to Road Trip");
+    assert_eq!(
+        says(&came),
+        "Added “Blue Harbour” to “Road Trip” in Apple Music"
+    );
     assert_eq!(
         stand.log(),
         ["search blue harbour in 3", "add Some(1) Road Trip in 3"]
@@ -684,7 +698,8 @@ fn a_song_goes_into_a_playlist_once() {
     // Pressed, and never seen there.
     stand.room().juke.late = usize::MAX;
     let came = ask(&mut app, &[wish(Music::This, into("kpop"))]).remove(0);
-    let unsure = "Added “Blue Harbour” to K-Pop, but couldn’t check that it’s there";
+    let unsure =
+        "Asked Apple Music to add “Blue Harbour” to “K-Pop”, but couldn’t confirm it’s there";
     assert_eq!(came, unseen(unsure.into()));
     stand.room().juke.late = 0;
     stand.log();
@@ -729,7 +744,7 @@ fn an_answer_leads_to_the_one_it_names() {
     let act = wish(song("harbour"), into("gym"));
     let answers = ["Apple Music", "Harbour · Anna"];
     let came = answered(&mut app, act.clone(), &answers);
-    assert_eq!(says(&came), "Added “Harbour” to Gym 2025");
+    assert_eq!(says(&came), "Added “Harbour” to “Gym 2025” in Apple Music");
     assert_eq!(stand.room().juke.lists[0].1[1], row("Harbour", "Anna"));
     // The same by the buttons of the Notch.
     stand.room().juke.lists[0].1.pop();
@@ -796,7 +811,7 @@ fn the_window_is_left_as_it_was() {
     shut(&stand);
     stand.room().juke.unlisted = 2;
     let came = ask(&mut app, &[wish(list("gym"), Then::Play)]).remove(0);
-    assert_eq!(says(&came), "Playing “Gym 2025”");
+    assert_eq!(says(&came), "Playing “Gym 2025” in Apple Music");
     stand.log();
     // It has a question of its own, as where nobody is signed in. The person
     // sees it, and nothing is pressed.
@@ -825,7 +840,7 @@ fn the_window_is_left_as_it_was() {
     stand.room().stuck = true;
     let mut app = shell(&stand);
     let came = ask(&mut app, &[blue()]).remove(0);
-    let late = "Started Apple Music, but no window appeared yet";
+    let late = "Started Apple Music, but its window hasn’t appeared yet";
     assert_eq!(came, unseen(late.into()));
     app.bar.writable = false;
 }
@@ -920,7 +935,7 @@ fn the_bar_does_what_windows_cannot() {
     // Without a word on how it is set it stays as it is.
     stand.room().juke.fault = Some(("turn", Ok(Said::Lost(Lost::State))));
     let came = ask(&mut app, &[key(Key::RepeatOne)]).remove(0);
-    let left = "Apple Music doesn’t show how that is set, so Sable left it alone";
+    let left = "Apple Music doesn’t show its current state, so Sable left it alone";
     assert_eq!(says(&came), left);
     app.bar.writable = false;
 }
@@ -966,7 +981,7 @@ fn names_of_a_player_are_material() {
     }
     let act = wish(Music::Words("quit".into()), Then::Play);
     let came = answered(&mut app, act, &["Quit Discord · Undo"]);
-    assert_eq!(says(&came), "Playing Quit Discord by Undo");
+    assert_eq!(says(&came), "Playing “Quit Discord” by Undo in Apple Music");
     assert_eq!(
         stand.log(),
         [
@@ -1022,19 +1037,22 @@ fn the_hands_and_the_brain_work_one_window() {
             let two = ["Blue Harbour · The Lanterns", "Blue Harbour · Ada Quill"];
             assert_eq!(asked(&came), two);
             let (came, took) = does(&stand, wish(named(), Then::Play));
-            said(&came, "Playing Blue Harbour by The Lanterns");
+            said(
+                &came,
+                "Playing “Blue Harbour” by The Lanterns in Apple Music",
+            );
             // Under three on a quiet PC. Others may be building beside this.
             assert!(took < Duration::from_secs(9), "{took:?}");
             let (came, _) = does(&stand, wish(Music::This, into("my gym playlist")));
-            said(&came, "Added “Blue Harbour” to Gym");
+            said(&came, "Added “Blue Harbour” to “Gym” in Apple Music");
             let (came, _) = does(&stand, wish(Music::This, into("jim")));
             assert!(matches!(came, Outcome::Already { .. }), "{came:?}");
             let (came, _) = does(&stand, wish(named(), into("kpop")));
-            said(&came, "Added “Blue Harbour” to K-Pop");
+            said(&came, "Added “Blue Harbour” to “K-Pop” in Apple Music");
             // Again from its beginning, with the song that plays already.
             for _ in 0..2 {
                 let (came, took) = does(&stand, wish(list("my kpop playlist"), Then::Play));
-                said(&came, "Playing “K-Pop”");
+                said(&came, "Playing “K-Pop” in Apple Music");
                 assert!(took < Duration::from_secs(6), "{took:?}");
             }
             // There is nothing in it that could play.
@@ -1045,7 +1063,7 @@ fn the_hands_and_the_brain_work_one_window() {
                 by: None,
             };
             let (came, _) = does(&stand, wish(album, Then::Play));
-            said(&came, "Playing “Night Ferries”");
+            said(&came, "Playing “Night Ferries” in Apple Music");
             let (came, _) = does(&stand, wish(song("no such thing"), Then::Play));
             let none = "Couldn’t find “no such thing” in Apple Music";
             assert_eq!(came, not(none));
