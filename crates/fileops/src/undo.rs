@@ -68,6 +68,23 @@ pub fn turned(
     draft.over(first.plan.folders.clone());
     draft.plan.of = Some(first.id);
     draft.plan.about = first.plan.about.clone();
+    let folders = &first.plan.folders;
+    let mut nears: HashMap<VolumeId, Option<Folder>> = HashMap::new();
+    // Whether this is still in the bin. Where nobody can say, `refusals` finds
+    // the reason.
+    let mut lies = |b: &Binned| {
+        let near = nears.entry(b.stamp.volume).or_insert_with(|| {
+            let mut on = folders.iter().filter(|f| f.volume == b.stamp.volume);
+            on.find_map(|f| sys.folder(&f.place, Will::Read).ok())
+        });
+        let found = near.as_ref().map(|near| in_bin(sys, near, b));
+        !matches!(found, Some(Ok(false)))
+    };
+    let is_there = |(at, stamp): &(At, Stamp)| {
+        let home = sys.folder(&folders[at.folder as usize].place, Will::Read);
+        let file = home.and_then(|home| sys.open(&home, &at.name, How::Look));
+        file.is_ok_and(|f| f.stamp().unchanged(stamp))
+    };
     let mut bad = vec![];
     let mut all: Vec<_> = last(jobs, first).into_iter().enumerate().collect();
     // What came last goes first.
@@ -190,7 +207,15 @@ pub fn turned(
                     ..Item::new(Act::Folder)
                 }
             }
-            Act::Unmake => match (&state.bin, &item.first) {
+            // When the bin was emptied since, it is copied once more, if there
+            // is still something to copy.
+            Act::Unmake => match (
+                state.bin.as_ref().filter(|b| {
+                    let first = item.first.as_ref();
+                    lies(b) || !first.is_some_and(is_there)
+                }),
+                &item.first,
+            ) {
                 (Some(b), _) => Item {
                     to: item.from.clone(),
                     back: Some(b.clone()),
