@@ -2354,6 +2354,7 @@ fn attach_parent_console_if_cli() {
     }
 }
 fn main() -> AnyResult<()> {
+    platform_win::tune::serve();
     if std::env::args_os()
         .nth(1)
         .is_some_and(|v| v == "--agent-hook")

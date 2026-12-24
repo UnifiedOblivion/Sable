@@ -103,4 +103,13 @@ windows = { version = "0.62", features = [
     "System",
     "UI_Composition",
     "UI_Composition_Desktop",
+    # The settings of Windows (`platform-win/src/tune.rs`).
+    "ApplicationModel_DataTransfer",
+    "Security_Authorization_AppCapabilityAccess",
+    "UI_ViewManagement",
+    "UI_ViewManagement_Core",
+    "Win32_Devices_Properties",
+    "Win32_Globalization",
+    "Win32_Networking_NetworkListManager",
+    "Win32_System_Wmi",
 ] }
