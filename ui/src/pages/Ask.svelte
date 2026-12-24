@@ -30,6 +30,7 @@
       ['mail', 'Send or post'], ['trash', 'Delete, or empty Recycle Bin'], ['save', 'Force quit an app'],
       ['power', 'Restart, shut down, sign out'], ['download', 'Install software'], ['pen', 'Replace existing text'],
       ['nib', 'Write what isn’t word for word yours'],
+      ['chat', 'Act on what you didn’t say exactly, once Sable has read a window or page'],
     ] },
     { name: 'Never', icon: 'lock', say: 'Sable can open the window, and leaves this part to you.', what: [
       ['key', 'Passwords and security codes'], ['shield', 'Payments and admin prompts'],
@@ -60,6 +61,9 @@
     WhenAsked: 'Start with “search the web” or “look up” for a quick answer, or “research” or “look into” for a report. Other questions get a direct answer.',
     Off: 'Ask answers from the model alone. Ask with Web Search in the menu still searches.',
   }[prefs.voice_web_access])
+
+  // What goes to the model beside the words (`task::body`, `http::ask_body`).
+  const along = ' Along with your words go saved memories that fit, your connected tools and what they return, and in a follow-up your earlier question and its answer.'
 
   // ---- What was done ----
   const ends: Record<Deed['how'], [icon: string, says: string]> = {
@@ -131,8 +135,8 @@
     <button class="add" onclick={() => s.jump(4, 'voice_mode')}>{cloud ? 'Cloud engine' : 'Local engine'}<Icon name="right" size={13}/></button>
   </Row>
   <Row id="ask_model_acts" label="Your words" off={!acts}
-    hint={prefs.ask_model_acts === 'Refused' ? 'Ask runs only built-in commands. Questions still go to your Ask model.'
-      : 'Sable handles built-in commands on this PC. For other phrasing, ' + (cloud ? 'your words go to your Ask model, which picks' : 'your local model picks') + ' from a fixed list of actions and can’t approve prompts.'}>
+    hint={(prefs.ask_model_acts === 'Refused' ? 'Ask runs only built-in commands, in English. Questions still go to your Ask model.'
+      : 'Sable handles built-in commands in English on this PC. For other phrasing and languages, ' + (cloud ? 'your words go to your Ask model, which picks' : 'your local model picks') + ' from a fixed list of actions and can’t approve prompts.') + along}>
     <Segmented label="Let the model choose actions" value={prefs.ask_model_acts} options={consents} onchange={ask_model_acts => s.change({ ask_model_acts })}/>
   </Row>
   <Row id="ask_inside_apps" label="One window" off={!acts || prefs.ask_model_acts === 'Refused'}

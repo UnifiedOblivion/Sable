@@ -127,7 +127,7 @@ pub fn schemas(inside: bool) -> Vec<Value> {
     if inside {
         all.push(tool(
             "look",
-            "Read the controls of one window, as a numbered list. Always before work. Start here for anything inside an app, its own settings too: dark mode inside Notion.",
+            "Read the controls of one window, as a numbered list. Always before work, and after all that needs no look: from then on the person may be asked about each act. Start here for anything inside an app, its own settings too: dark mode inside Notion.",
             json!({"app":json!({"type":"string","description":"As the person said it"}),
                 "find":maybe("Words of the control that is looked for")}),
         ));

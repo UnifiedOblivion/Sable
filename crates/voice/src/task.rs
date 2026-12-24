@@ -7,13 +7,17 @@ use crate::{
     connectors::{Kit, Reply},
     desktop::app_key,
     http::{self, AskRequest, Piece, Routed, Think, Transport, VoiceError, WebNeed},
-    pipeline::{Consenting, Origin, PipelineConfig, VoiceEvent},
+    pipeline::{Consenting, PipelineConfig, VoiceEvent},
     trace::{self, Stage},
     turns::{self, Clock, End, Limit, Next, TICK},
+    understand::{self, Context, Orders},
     whole,
 };
-use frame::{Frame, Shown, Verdict, View, NOT_ASKED_FOR};
-use platform_win::preferences::{Consent, VoiceMode};
+use frame::{Frame, Reader, Shown, Verdict, View, NOT_ASKED_FOR};
+use platform_win::{
+    preferences::{Consent, VoiceMode},
+    tune,
+};
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
@@ -29,6 +33,8 @@ pub mod frame;
 pub(crate) mod told;
 pub mod tools;
 
+#[cfg(test)]
+mod again;
 #[cfg(test)]
 mod attacks;
 #[cfg(test)]
@@ -48,10 +54,14 @@ const LIMIT: Limit = Limit {
 };
 /// No answer from the person is a no.
 const PERSON: Duration = Duration::from_secs(30);
-/// An act that has not reported by then is one whose outcome is unknown.
+/// An act that has not reported by then is told to stop.
 const HOST: Duration = Duration::from_secs(20);
+/// And has this long to say how far it got.
+const LATE: Duration = Duration::from_secs(2);
 /// What the record says where an act was wanted and none was done.
 pub(crate) const NOTHING: &str = "Nothing was changed on this PC";
+/// The same where only a part of it was done.
+const PARTLY: &str = "Not everything was done";
 
 /// What a model is told. It never changes from one request to the next, so
 /// that a host can keep it. What does change comes after it.
@@ -59,7 +69,7 @@ const RULES: &str = "You are Sable, the assistant of this Windows 11 PC. You act
 - The person wants something done: call the tool for it. Do not explain how they could do it themselves. Steps and advice are only for questions like \"how do I\".
 - The person wants an answer or just talks: reply in words, under 100 words, without markdown. Call no tool.
 - Give the name of an app exactly as the person said it. Never add an app, an address or a recipient they did not name.
-- Several things: one call after the other, in the order they were said. After the last one call finish.
+- Several things: one call after the other. What needs no look into a window comes first, reading comes last. Two that depend on each other keep their order. After the last one call finish.
 - Something needed is missing, or two things fit: call ask_person.
 - No tool can do it: call cannot.
 - Never say that something was done. Only results say that.
@@ -82,6 +92,8 @@ pub struct Record {
     pub says: String,
     /// Everything that was tried is done, and there is nothing to read out.
     pub quiet: bool,
+    /// Something that the person did not say went into it.
+    pub foreign: bool,
     /// How it ended, where `says` tells of acts alone. With something to read
     /// in it, out of a window or from the model, it is shown as an answer is.
     pub how: Option<Ended>,
@@ -117,293 +129,23 @@ pub enum Instead {
 /// what is in its window: "what does Discord say", "write hello in Slack".
 /// `apps` are the keys of the known ones.
 pub fn fits(said: &str, screen: bool, apps: &HashSet<String>) -> bool {
-    let words = frame::fold(said);
-    let named = (0..words.len()).any(|start| {
-        (1..=4.min(words.len() - start)).any(|len| {
-            let key = app_key(&words[start..start + len].join(" "));
-            key.chars().count() >= 3 && apps.contains(&key)
-        })
-    });
-    let first = first(&words);
-    let two = words.iter().take(3).cloned().collect::<Vec<_>>().join(" ");
-    let asks = ASKS.contains(&first)
-        || [
-            "por que",
-            "o que",
-            "was ist",
-            "wie viel",
-            "est ce que",
-            "qu est ce",
-            "tell me",
-        ]
-        .iter()
-        .any(|q| two.starts_with(q))
-        || frame::spaceless(said)
-            && [
-                "どうやって",
-                "なぜ",
-                "何",
-                "怎么",
-                "为什么",
-                "什么",
-                "어떻게",
-                "왜",
-            ]
-            .iter()
-            .any(|q| said.contains(q));
+    if said.len() > frame::LONGEST {
+        return false;
+    }
+    let frame = Frame::of(said, None, &[]).among(apps);
+    let named = frame.names_an_app();
     // "What's playing" and "how loud is it" ask for the state of the PC, and
     // the reader of words knows them. Here they would only be guessed at.
     // Whoever asks how or why wants to be told.
-    if asks && (!named || EXPLAINS.contains(&first) || frame::spaceless(said)) {
-        return false;
+    //
+    // "Shorten this", "what does this mean": it is about what is on the
+    // screen, which never travels together with the acts.
+    let shown = screen && frame.about_the_screen();
+    if frame.asks() {
+        return named && !shown && !frame.explains();
     }
-    let act = Frame::of(said, None, &[]).wants_an_act();
-    if WRITES.contains(&first) && !act && !named {
-        return false;
-    }
-    // "Shorten this": it is about what is on the screen, which never travels
-    // together with the acts.
-    act || !screen
-        || !words.iter().any(|w| {
-            matches!(
-                w.as_str(),
-                "this"
-                    | "these"
-                    | "that"
-                    | "here"
-                    | "dies"
-                    | "diesen"
-                    | "das"
-                    | "ceci"
-                    | "esto"
-                    | "questo"
-                    | "isto"
-            )
-        })
+    !shown || named || frame.turns()
 }
-/// The first word that says something.
-fn first(words: &[String]) -> &str {
-    words
-        .iter()
-        .map(String::as_str)
-        .find(|w| {
-            !matches!(
-                *w,
-                "hey" | "ok" | "okay" | "sable" | "please" | "bitte" | "so" | "and"
-            )
-        })
-        .unwrap_or_default()
-}
-/// Whether a text is what the person wants: a mail, a translation, a list.
-pub(crate) fn asks_for_words(said: &str) -> bool {
-    WRITES.contains(&first(&frame::fold(said)))
-}
-const EXPLAINS: &[&str] = &[
-    "how",
-    "hows",
-    "why",
-    "should",
-    "explain",
-    "define",
-    "wie",
-    "warum",
-    "wieso",
-    "erklare",
-    "comment",
-    "pourquoi",
-    "explique",
-    "como",
-    "por",
-    "explica",
-    "come",
-    "perche",
-    "spiega",
-    "hoe",
-    "waarom",
-    "jak",
-    "dlaczego",
-    "как",
-    "почему",
-];
-const ASKS: &[&str] = &[
-    "what",
-    "whats",
-    "why",
-    "how",
-    "hows",
-    "when",
-    "where",
-    "wheres",
-    "who",
-    "whos",
-    "whose",
-    "which",
-    "is",
-    "are",
-    "was",
-    "were",
-    "does",
-    "did",
-    "do",
-    "should",
-    "explain",
-    "define",
-    "wie",
-    "warum",
-    "wieso",
-    "wann",
-    "wo",
-    "wer",
-    "welche",
-    "welcher",
-    "welches",
-    "was",
-    "erklare",
-    "comment",
-    "pourquoi",
-    "quand",
-    "ou",
-    "qui",
-    "quel",
-    "quelle",
-    "explique",
-    "como",
-    "que",
-    "cuando",
-    "donde",
-    "quien",
-    "cual",
-    "cuanto",
-    "explica",
-    "quando",
-    "onde",
-    "quem",
-    "qual",
-    "quanto",
-    "come",
-    "perche",
-    "cosa",
-    "dove",
-    "chi",
-    "quale",
-    "spiega",
-    "hoe",
-    "waarom",
-    "wanneer",
-    "waar",
-    "welke",
-    "jak",
-    "dlaczego",
-    "kiedy",
-    "gdzie",
-    "kto",
-    "как",
-    "почему",
-    "когда",
-    "где",
-    "кто",
-    "что",
-    "сколько",
-];
-const WRITES: &[&str] = &[
-    "translate",
-    "summarize",
-    "summarise",
-    "rewrite",
-    "rephrase",
-    "proofread",
-    "shorten",
-    "draft",
-    "write",
-    "compose",
-    "describe",
-    "suggest",
-    "recommend",
-    "list",
-    "compare",
-    "calculate",
-    "convert",
-    "brainstorm",
-    "tell",
-    "give",
-    "ubersetze",
-    "schreibe",
-    "fasse",
-    "traduis",
-    "traduce",
-    "traduci",
-    "traduza",
-    "resume",
-    "resumen",
-    "riassumi",
-    "vertaal",
-    "przetlumacz",
-    "переведи",
-];
-
-/// How many things a request asks for. Too many costs one more answer of the
-/// model, too few would end a run early. So it counts what may be one.
-fn parts(said: &str) -> usize {
-    let mut parts = 0;
-    let mut next = true;
-    for token in said.split_whitespace() {
-        let word = frame::fold(token).join("");
-        let joins = JOINS.contains(&word.as_str());
-        if !joins
-            && !word.is_empty()
-            && !matches!(
-                word.as_str(),
-                "please" | "bitte" | "thanks" | "sable" | "hey" | "now" | "ok"
-            )
-            && next
-        {
-            parts += 1;
-            next = false;
-        }
-        next |= joins || token.ends_with([',', ';', '.', '、', '。', '，']);
-    }
-    parts += said.matches(['、', '。', '，']).count();
-    parts.max(Frame::of(said, None, &[]).kinds()).max(1)
-}
-const JOINS: &[&str] = &[
-    "and",
-    "then",
-    "also",
-    "plus",
-    "but",
-    "und",
-    "dann",
-    "danach",
-    "auch",
-    "aber",
-    "et",
-    "puis",
-    "ensuite",
-    "aussi",
-    "mais",
-    "y",
-    "e",
-    "luego",
-    "despues",
-    "tambien",
-    "pero",
-    "poi",
-    "anche",
-    "depois",
-    "tambem",
-    "en",
-    "daarna",
-    "ook",
-    "i",
-    "oraz",
-    "potem",
-    "tez",
-    "и",
-    "потом",
-    "а",
-    "ve",
-    "sonra",
-];
 
 /// What an app is, for a request about "this". Never which one it is.
 fn sort_of(app: &str) -> &'static str {
@@ -483,7 +225,12 @@ struct Run<'a> {
     config: &'a PipelineConfig,
     words: &'a str,
     frame: Frame,
+    /// What the words order without a model, once it had to be known.
+    orders: Option<Orders>,
+    /// How many things may be left where the person says no to one.
     parts: usize,
+    /// The acts are from the reader. It has them all, and no model is asked.
+    alone: bool,
     kit: Kit<'a>,
     router: bool,
     /// Whether the model may choose acts, and work inside apps.
@@ -505,8 +252,15 @@ struct Run<'a> {
     /// What the model wants to know, without answers to choose from.
     asks_back: Option<String>,
     nearest: Option<Offer>,
-    /// Something in a text asked for an act, and the person is told once.
-    led: bool,
+    /// The first act that was refused because nobody asked for it, as a
+    /// question to the person.
+    led: Option<String>,
+    /// What the person said no to.
+    refused: Vec<Act>,
+    /// What was let through as long as nobody but the person was heard.
+    free: Vec<Act>,
+    /// The host took too long. It was told to stop, and so the run is over.
+    gave_up: bool,
     emit: &'a mut dyn FnMut(VoiceEvent),
 }
 
@@ -535,14 +289,19 @@ pub(crate) fn run(
     )
     .among(config.apps.keys())
     .in_front(config.front.as_deref());
-    // An earlier answer is not the person's, and neither is what a service
-    // writes about its tools. Both are in the request from the start.
-    if config.previous.is_some() || !kit.is_empty() {
+    // What a service writes about its tools is not the person's, and neither
+    // is an earlier answer that something foreign went into. Both are in the
+    // request from the start.
+    if !kit.is_empty() {
         frame.has_read();
     }
-    // One that may hold what stood in a window counts as that window does.
-    if config.previous.is_some() && config.previous_from != Origin::Away {
-        frame.has_looked()
+    if config.previous.is_some() {
+        if config.previous_from.foreign() {
+            frame.has_read()
+        }
+        if config.previous_from.private() {
+            frame.holds_private()
+        }
     }
     let mut tools = tools::schemas(p.ask_inside_apps != Consent::Refused);
     if router {
@@ -556,8 +315,10 @@ pub(crate) fn run(
     let mut run = Run {
         config,
         words: said,
-        parts: parts(said),
+        parts: frame.parts(),
         frame,
+        orders: None,
+        alone: false,
         kit,
         router,
         acts: p.ask_model_acts,
@@ -574,7 +335,10 @@ pub(crate) fn run(
         told: None,
         asks_back: None,
         nearest: None,
-        led: false,
+        led: None,
+        refused: Vec::new(),
+        free: Vec::new(),
+        gave_up: false,
         emit,
     };
     let end = turns::run(transport, body, &LIMIT, &config.stop, &mut run);
@@ -583,7 +347,7 @@ pub(crate) fn run(
     match (end, run.lines.is_empty()) {
         (Ok(End::Ended(Over::Web(need))), _) => Ok(Ran::Routed(Routed::Web(need))),
         // A model that has no host for tools can still answer in words.
-        (Err(VoiceError::NoHost { .. }), true) if run.frame.wants() == 0 => if router {
+        (Err(VoiceError::NoHost { .. }), true) if !run.is_here() => if router {
             transport.route(request)
         } else {
             transport.ask(request).map(Routed::Answer)
@@ -608,6 +372,8 @@ pub(crate) fn known(
         words: said,
         parts: acts.len(),
         frame: Frame::of(said, None, &[]),
+        orders: None,
+        alone: true,
         kit: Kit::default(),
         router: false,
         acts: Consent::Allowed,
@@ -624,13 +390,19 @@ pub(crate) fn known(
         told: None,
         asks_back: None,
         nearest: None,
-        led: false,
+        led: None,
+        refused: Vec::new(),
+        free: Vec::new(),
+        gave_up: false,
         emit,
     };
     let clock = Clock::new(LIMIT.time);
     let mut over = Over::Run;
     let mut ended: Option<Act> = None;
     for act in acts {
+        if run.gave_up {
+            break;
+        }
         if config.stop.stopped() {
             over = Over::Stopped;
             break;
@@ -662,7 +434,7 @@ pub(crate) fn known(
 fn wants_a_secret(question: &str, answers: &[String]) -> bool {
     std::iter::once(question)
         .chain(answers.iter().map(String::as_str))
-        .any(|s| frame::any(s, frame::YOUR_PART))
+        .any(frame::yours)
 }
 
 impl turns::Tools for Run<'_> {
@@ -839,7 +611,7 @@ impl Run<'_> {
             return Next::Failed("Two questions were asked already. Decide, or finish.".into());
         }
         // A question can claim an act as well as an answer can.
-        if told::claims_more(&question, &self.frame, self.done)
+        if told::claims(&question, !self.frame.only_asks())
             || answers.iter().any(|a| told::claims(a, false))
         {
             return Next::Failed(
@@ -871,6 +643,8 @@ impl Run<'_> {
         // was done by then is not as it was: an act before this one, or the
         // steps before the one that asked. The host names those.
         let steps = begun && matches!(act, Act::Work { .. });
+        self.frame.has_declined();
+        self.refused.push(act.clone());
         let over = self.declined(if self.done > 0 || steps {
             "That was not done."
         } else {
@@ -911,12 +685,20 @@ impl Run<'_> {
                 Next::Back("This is done already. Go on with the rest, or call finish.".into())
             };
         }
-        let verdict = self.frame.judge(&act, self.view.as_ref());
+        // What was let through before anything was read may be tried again.
+        let again = self.free.contains(&act) && !adds_up(&act);
+        let reader = self.reader(&act);
+        let verdict = match self.frame.held(&act, self.view.as_ref(), reader) {
+            _ if again => Verdict::Do,
+            verdict => verdict,
+        };
+        if verdict == Verdict::Do && !self.frame.read() {
+            self.free.push(act.clone())
+        }
         if let Verdict::Refuse(why) = verdict {
             self.doing = None;
-            if why == NOT_ASKED_FOR && !self.led {
-                self.led = true;
-                self.line("Left out something you did not ask for", None, At::Failed);
+            if why == NOT_ASKED_FOR && self.led.is_none() {
+                self.led = Some(self.question(&act, &[]).asks)
             }
             return Next::Failed(why.into());
         }
@@ -930,18 +712,15 @@ impl Run<'_> {
             return Next::End(self.declined("Not done. You can allow this in What Ask may do."));
         }
         if let Verdict::Ask(shown) = verdict {
-            let (asks, yes) = question(&act, &shown, self.view.as_ref());
+            let Question { asks, yes, head } = self.question(&act, &shown);
             let yes = if whole::fits(&asks, whole::QUESTION) {
                 self.ask(asks, vec![yes.into(), "Don’t".into()], true, clock) == Some(0)
             } else {
-                let (head, text) = match &shown[..] {
-                    [Shown::Text { field, text }] => {
-                        let app = self.view.as_ref().map_or("the window", |v| v.app.as_str());
-                        (format!("Write into {} in {app}:", quoted(field)), text)
-                    }
-                    _ => ("Is this right?".to_owned(), &asks),
-                };
                 let (said, stop) = (self.words, &self.config.stop);
+                let text = match &shown[..] {
+                    [Shown::Text { text, .. }] => text,
+                    _ => &asks,
+                };
                 whole::approved(&head, text, said, stop, clock, self.emit)
             };
             if !yes {
@@ -952,6 +731,45 @@ impl Run<'_> {
             }
         }
         self.carry_out(act, last, clock)
+    }
+
+    /// What Sable's own reader makes of an act of the model. The words are
+    /// read once, where a model has picked something.
+    fn reader(&mut self, act: &Act) -> Reader {
+        if matches!(act, Act::Look { .. } | Act::Work { .. }) {
+            return Reader::Unsure;
+        }
+        let config = self.config;
+        let cx = Context {
+            apps: &config.apps,
+            prefs: &config.preferences,
+            front: config.front.as_deref(),
+            last: config.last.as_ref(),
+        };
+        let words = self.words;
+        let orders = self
+            .orders
+            .get_or_insert_with(|| understand::orders(words, &cx));
+        orders.on(act, self.frame.read(), &cx)
+    }
+    fn question(&self, act: &Act, shown: &[Shown]) -> Question {
+        let front = self.config.front.as_deref();
+        question(act, shown, self.view.as_ref(), front)
+    }
+    /// Every act that was tried and whose outcome is not a no.
+    fn tried(&self) -> Vec<Act> {
+        self.seen.iter().chain(&self.unseen).cloned().collect()
+    }
+    /// Whether nothing is left to do, as far as that can be known without the
+    /// model.
+    fn is_whole(&self) -> bool {
+        !self.alone && self.frame.is_whole(&self.tried())
+    }
+
+    /// Whether the request is surely about this PC, and wants more than to
+    /// know something: it names an app or says to turn something.
+    fn is_here(&self) -> bool {
+        !self.frame.only_asks() && (self.frame.names_an_app() || self.frame.turns())
     }
 
     fn cannot(&mut self, act: Act) -> Next<Over> {
@@ -971,16 +789,49 @@ impl Run<'_> {
 
     fn host(&mut self, act: Act) -> Outcome {
         let (reply, rx) = mpsc::channel();
-        let stop = self.config.stop.clone();
+        let time = patience(&act);
         trace::mark(Stage::Act);
         (self.emit)(VoiceEvent::Act {
             act,
-            stop: stop.clone(),
+            stop: self.config.stop.clone(),
             reply,
         });
-        let came = outcome(&rx, &stop);
+        let came = self.outcome(&rx, time);
         trace::mark(Stage::Acted);
         came
+    }
+    /// What the host read back. A stop still waits a moment for it: how far an
+    /// act got is worth knowing. An act that takes too long is told to stop,
+    /// so that nothing goes on that no line tells of.
+    fn outcome(&mut self, rx: &Receiver<Outcome>, time: Duration) -> Outcome {
+        let stop = &self.config.stop;
+        if let Some(outcome) = wait(rx, time, stop) {
+            return outcome;
+        }
+        if stop.stopped() {
+            let late = rx.recv_timeout(Duration::from_millis(500));
+            return late.unwrap_or(Outcome::Stopped);
+        }
+        if let Err(mpsc::TryRecvError::Disconnected) = rx.try_recv() {
+            return Outcome::Not {
+                says: "Sable can’t do this right now".into(),
+                offer: None,
+            };
+        }
+        self.gave_up = true;
+        stop.stop();
+        match rx.recv_timeout(LATE) {
+            Ok(
+                late @ (Outcome::Done { .. }
+                | Outcome::Already { .. }
+                | Outcome::Unseen { .. }
+                | Outcome::Not { .. }),
+            ) => late,
+            // A question that comes now is one nobody can answer any more.
+            _ => Outcome::Unseen {
+                says: "Windows did not say what came of it".into(),
+            },
+        }
     }
 
     fn carry_out(&mut self, act: Act, last: bool, clock: &Clock) -> Next<Over> {
@@ -993,6 +844,7 @@ impl Run<'_> {
             self.frame.sought(find)
         }
         self.doing(&doing(&act), app.as_deref());
+        self.frame.tries(&act);
         let mut outcome = self.host(act.clone());
         // Two fit, and then the one that was chosen may have a question of
         // its own.
@@ -1026,7 +878,7 @@ impl Run<'_> {
                     if stop.stopped() {
                         Outcome::Stopped
                     } else if yes {
-                        self::outcome(&rx, &stop)
+                        self.outcome(&rx, patience(&act))
                     } else {
                         return self.refused_by_person(&act, true);
                     }
@@ -1039,13 +891,18 @@ impl Run<'_> {
             Outcome::Done { says, .. } | Outcome::Already { says } => {
                 self.line(&says, app, At::Seen);
                 self.done += 1;
-                self.seen.push(act.clone());
+                // The same step twice is no second thing that was asked for,
+                // and the next song twice is.
+                let counts = adds_up(&act) && !matches!(act, Act::Work { .. });
+                if counts || !self.seen.contains(&act) {
+                    self.seen.push(act.clone())
+                }
                 let whole = if matches!(act, Act::Work { .. }) {
-                    last
+                    last && self.frame.missing(&self.tried()).is_none()
                 } else {
-                    self.done >= self.parts
+                    self.is_whole()
                 };
-                if whole {
+                if whole || self.gave_up {
                     return Next::End(Over::Run);
                 }
                 // Not what Sable says about it: that may hold a title, and
@@ -1063,7 +920,7 @@ impl Run<'_> {
                 self.line(&says, app, At::Unseen);
                 self.done += 1;
                 self.unseen.push(act);
-                if self.done >= self.parts {
+                if self.gave_up || self.is_whole() {
                     return Next::End(Over::Run);
                 }
                 Next::Back(
@@ -1087,7 +944,8 @@ impl Run<'_> {
                     _ => {
                         self.done += 1;
                         self.told = Some(text.clone());
-                        if self.done >= self.parts {
+                        self.seen.push(act.clone());
+                        if self.parts < 2 || self.is_whole() {
                             return Next::End(Over::Run);
                         }
                         "the player".into()
@@ -1101,7 +959,8 @@ impl Run<'_> {
                 self.line(&says, app, At::Failed);
                 self.nearest = offer.or(self.nearest.take());
                 // The person took the keyboard, and only they give it back.
-                if matches!(&self.nearest, Some(o) if matches!(*o.act, Act::Work { .. })) {
+                let rest = matches!(&self.nearest, Some(o) if matches!(*o.act, Act::Work { .. }));
+                if rest || self.gave_up {
                     return Next::End(Over::Run);
                 }
                 // The reason may name what stands in a window.
@@ -1138,13 +997,26 @@ impl Run<'_> {
         says.extend(self.told.take());
         let mut failure = failed.is_some();
         let mut worth_more = failure && good == 0;
+        let nothing = good == 0 && failed.is_none();
+        // Whoever asked for nothing but words is not told that nothing was
+        // done. In doubt it stands there: no list knows every way in which a
+        // model can claim that something was.
+        let asks = self.frame.only_asks();
+        let here = self.is_here();
         if let Some(question) = self.asks_back.take() {
-            if good == 0 && failed.is_none() && self.frame.wants() > 0 {
+            if nothing && !asks {
                 says.push(NOTHING.into())
             }
             says.push(question);
             answers = true
         }
+        // What they said no to themselves is not missing.
+        let known = [self.tried(), std::mem::take(&mut self.refused)].concat();
+        let missing = if self.alone || good == 0 {
+            None
+        } else {
+            self.frame.missing(&known)
+        };
         let over = match &end {
             Ok(End::Ended(Over::Stopped) | End::Stopped) => Some(Ended::Stopped),
             Ok(End::Ended(Over::No)) => Some(Ended::Declined),
@@ -1154,12 +1026,10 @@ impl Run<'_> {
             Ok(End::Said(reply)) => {
                 let answer = http::parse_ask_response(&reply);
                 let text = answer.text.trim();
-                let wanted = self.frame.wants();
-                let nothing = good == 0 && failed.is_none();
-                // As long as something they asked for is missing, any word
-                // for something done could be about that.
-                let claims = told::claims_more(text, &self.frame, self.done);
-                if nothing && wanted == 0 && self.view.is_none() && !claims {
+                let claims = told::claims(text, !asks);
+                // Whoever hands it on says that nothing was done, where that
+                // is in doubt.
+                if nothing && !here && self.view.is_none() && !claims {
                     let mut answer = answer;
                     if let Some(note) = left_out {
                         answer.text = format!("{}\n\n{note}", answer.text);
@@ -1167,10 +1037,11 @@ impl Run<'_> {
                     return Ran::Routed(Routed::Answer(answer));
                 }
                 // What came of it is told by Sable, whatever the model says.
-                if nothing && (wanted > 0 || claims) {
+                if nothing && (!asks || claims) {
                     says.push(NOTHING.into());
-                    failure |= wanted > 0;
-                    worth_more |= wanted > 0;
+                    failure |= !asks;
+                    // To talk is no act that a stronger model would do.
+                    worth_more |= !asks && (claims || here);
                 }
                 // What stood in a window is told and then forgotten: it is
                 // not kept, and no voice service hears it. That something
@@ -1178,8 +1049,7 @@ impl Run<'_> {
                 // for an act its text is what they want to read, and it
                 // stands behind the word that nothing was done.
                 let read = good == 0 || self.frame.read();
-                let theirs = wanted == 0 && !self.frame.may_want_an_act();
-                if !text.is_empty() && read && (!claims || theirs) {
+                if !text.is_empty() && read && (!claims || asks) {
                     says.push(text.to_owned());
                     answers = true
                 }
@@ -1201,8 +1071,8 @@ impl Run<'_> {
                     failure = true;
                     worth_more = true;
                 }
-                Some(Finish::Partly) => {
-                    says.push("Not everything is done".into());
+                Some(Finish::Partly) if missing.is_none() => {
+                    says.push(PARTLY.into());
                     failure = true;
                 }
                 _ => {}
@@ -1223,6 +1093,24 @@ impl Run<'_> {
                 failure = true;
                 says.push(e.to_string())
             }
+        }
+        // Less was done than asked for, whatever the model says about it.
+        if let Some(parts) = missing.filter(|_| over.is_none()) {
+            let names: Vec<String> = parts.iter().map(|p| quoted(p)).collect();
+            says.push(if names.is_empty() {
+                PARTLY.into()
+            } else {
+                format!("{PARTLY}: {}", names.join(", "))
+            });
+            failure = true
+        } else if let Some(act) = self.led.take().filter(|_| over.is_none()) {
+            says.push(if good > 0 && !failure || answers {
+                "Left out something you did not ask for".into()
+            } else {
+                format!(
+                    "I was not sure that you asked for this: {act} If you want it, say only that"
+                )
+            })
         }
         says.extend(left_out);
         let how = over.unwrap_or(if failure {
@@ -1256,6 +1144,7 @@ impl Run<'_> {
         Ran::Record(Record {
             lines: self.lines,
             quiet: !failure && good > 0 && !self.frame.read(),
+            foreign: self.frame.read(),
             says,
             how: (!answers).then_some(how),
             instead,
@@ -1276,26 +1165,13 @@ fn wait<T>(rx: &Receiver<T>, time: Duration, stop: &Stop) -> Option<T> {
     None
 }
 
-/// What the host read back. A stop still waits a moment for it: how far an
-/// act got is worth knowing.
-fn outcome(rx: &Receiver<Outcome>, stop: &Stop) -> Outcome {
-    if let Some(outcome) = wait(rx, HOST, stop) {
-        return outcome;
-    }
-    if stop.stopped() {
-        return rx
-            .recv_timeout(Duration::from_millis(500))
-            .unwrap_or(Outcome::Stopped);
-    }
-    match rx.try_recv() {
-        Ok(outcome) => outcome,
-        Err(mpsc::TryRecvError::Empty) => Outcome::Unseen {
-            says: "Windows did not say what came of it".into(),
-        },
-        Err(mpsc::TryRecvError::Disconnected) => Outcome::Not {
-            says: "Sable can’t do this right now".into(),
-            offer: None,
-        },
+/// How long an act may take. To type a long text letter by letter takes the
+/// hands longer than anything else.
+fn patience(act: &Act) -> Duration {
+    let writes = |s: &Step| matches!(s.work, Work::Write(_));
+    match act {
+        Act::Work { steps, .. } if steps.iter().any(writes) => 2 * HOST,
+        _ => HOST,
     }
 }
 
@@ -1458,23 +1334,167 @@ fn quoted(name: &str) -> String {
     format!("“{plain}”")
 }
 
-/// The question for an act outside the frame: the exact target and a verb.
-fn question(act: &Act, shown: &[Shown], view: Option<&View>) -> (String, &'static str) {
-    let app = app_of(act).unwrap_or("the window in front");
+/// A question about one act, the word that says yes to it, and what stands
+/// over it where it is too long for the Notch.
+struct Question {
+    asks: String,
+    yes: &'static str,
+    head: String,
+}
+/// The question for an act that the words do not order by themselves: what it
+/// does, with every name, value, text and time in it.
+fn question(act: &Act, shown: &[Shown], view: Option<&View>, front: Option<&str>) -> Question {
+    let (asks, yes) = asked(act, shown, view, front);
+    let head = match (act, shown) {
+        (Act::Work { .. }, [Shown::Text { field, .. }]) => {
+            let app = view.map_or("the window", |v| v.app.as_str());
+            format!("Write into {} in {app}:", quoted(field))
+        }
+        // The question stands below it, whole.
+        _ => "Is this right?".into(),
+    };
+    Question { asks, yes, head }
+}
+fn asked(
+    act: &Act,
+    shown: &[Shown],
+    view: Option<&View>,
+    front: Option<&str>,
+) -> (String, &'static str) {
+    let here = front.map_or("the window in front".to_owned(), |f| {
+        format!("{f}, the window in front")
+    });
+    let app = app_of(act).map_or(here, str::to_owned);
+    // Players and their songs: the one that plays, unless one was named.
+    let on = app_of(act).map_or(String::new(), |a| format!(" in {a}"));
+    let whole = |text: &str| format!("“{text}”");
     match act {
         Act::Open { .. } => (format!("Open {app}?"), "Open"),
         Act::Close { .. } => (format!("Close {app}?"), "Close"),
         Act::Quit { .. } => (format!("Quit {app}?"), "Quit"),
-        Act::Place { .. } => (format!("Move {app}?"), "Move"),
-        Act::Level { .. } | Act::Mute { .. } => (format!("Change the volume of {app}?"), "Change"),
-        Act::Media { .. } => (format!("Use {app} for this?"), "Use it"),
-        Act::Music {
-            then: Then::AddTo(list),
-            ..
-        } => (format!("Add it to {list}?"), "Add"),
-        Act::Music { .. } => (format!("Use {app} for this?"), "Use it"),
-        Act::Link { to } => (format!("Open {to}?"), "Open"),
-        Act::Find { text, .. } => (format!("Search {app} for {text}?"), "Search"),
+        Act::Place { to, .. } => match to {
+            Place::Minimized => (format!("Minimize {app}?"), "Minimize"),
+            Place::Maximized => (format!("Maximize {app}?"), "Maximize"),
+            Place::Restored => (format!("Restore the size of {app}?"), "Restore"),
+            Place::Left => (format!("Put {app} on the left?"), "Move"),
+            Place::Right => (format!("Put {app} on the right?"), "Move"),
+            Place::NextScreen => (format!("Move {app} to the next screen?"), "Move"),
+            Place::OnTop => (format!("Keep {app} on top?"), "Keep"),
+            Place::NotOnTop => (format!("Stop keeping {app} on top?"), "Stop"),
+        },
+        Act::Level { of, to } => {
+            let of = match of {
+                Of::Pc => "the volume".to_owned(),
+                Of::Player => "the volume of the music".into(),
+                Of::App(app) => format!("the volume of {app}"),
+                Of::Microphone => "the volume of the microphone".into(),
+                Of::Screen => "the brightness".into(),
+            };
+            match to {
+                Level::To(n) => (format!("Set {of} to {n}?"), "Set"),
+                Level::By(n) if *n < 0 => (
+                    format!("Turn {of} down by {}?", n.unsigned_abs()),
+                    "Turn down",
+                ),
+                Level::By(n) => (format!("Turn {of} up by {n}?"), "Turn up"),
+                Level::Of(n) => (format!("Set {of} to {n}% of what it is now?"), "Set"),
+            }
+        }
+        Act::Mute { of, on } => {
+            let of = match of {
+                Of::App(app) => app.as_str(),
+                Of::Player => "the music",
+                Of::Microphone => "the microphone",
+                Of::Pc | Of::Screen => "this PC",
+            };
+            match on {
+                true => (format!("Mute {of}?"), "Mute"),
+                false => (format!("Unmute {of}?"), "Unmute"),
+            }
+        }
+        Act::Media { key, .. } => match key {
+            Key::Play => (format!("Play the music{on}?"), "Play"),
+            Key::Pause => (format!("Pause the music{on}?"), "Pause"),
+            Key::Stop => (format!("Stop the music{on}?"), "Stop"),
+            Key::Next => (format!("Skip to the next song{on}?"), "Skip"),
+            Key::Previous => (format!("Go back to the previous song{on}?"), "Go back"),
+            Key::Seek(n) => (
+                format!("Go to {}:{:02} of the song{on}?", n / 60, n % 60),
+                "Go there",
+            ),
+            Key::Skip(n) if *n < 0 => (
+                format!("Go back {} seconds{on}?", n.unsigned_abs()),
+                "Go back",
+            ),
+            Key::Skip(n) => (format!("Go {n} seconds ahead{on}?"), "Skip"),
+            Key::Shuffle(true) => (format!("Turn shuffle on{on}?"), "Turn on"),
+            Key::Shuffle(false) => (format!("Turn shuffle off{on}?"), "Turn off"),
+            Key::RepeatOff => (format!("Turn repeat off{on}?"), "Turn off"),
+            Key::RepeatOne => (format!("Repeat this song{on}?"), "Repeat"),
+            Key::RepeatAll => (format!("Repeat all songs{on}?"), "Repeat"),
+            Key::Favourite(true) => (format!("Mark this song as a favorite{on}?"), "Mark"),
+            Key::Favourite(false) => (
+                format!("Take this song out of your favorites{on}?"),
+                "Take out",
+            ),
+            Key::Now => (format!("Read what is playing{on}?"), "Read"),
+        },
+        Act::Music { what, then, .. } => {
+            let by =
+                |by: &Option<String>| by.as_ref().map_or(String::new(), |b| format!(" by {b}"));
+            let what = match what {
+                Music::This => "this song".into(),
+                Music::Song { title, by: b } => format!("{}{}", whole(title), by(b)),
+                Music::Album { title, by: b } => format!("the album {}{}", whole(title), by(b)),
+                Music::Artist(name) => format!("music by {name}"),
+                Music::Playlist(name) => format!("the playlist {}", whole(name)),
+                Music::Words(words) => format!("what fits {}", whole(words)),
+            };
+            match then {
+                Then::Play => (format!("Play {what}{on}?"), "Play"),
+                Then::Show => (format!("Show {what}{on}?"), "Show"),
+                Then::AddTo(list) => (format!("Add {what} to {}{on}?", whole(list)), "Add"),
+            }
+        }
+        Act::Setting { name, to } => {
+            let row = tune::resolve(name, to);
+            let title = row.as_ref().map_or(name.as_str(), |r| r.setting.title);
+            (format!("Set {title} to {}?", whole(to)), "Set")
+        }
+        Act::Page { name } if name == "home" => ("Open Windows Settings?".into(), "Open"),
+        Act::Page { name } => (format!("Open {} in Windows Settings?", whole(name)), "Open"),
+        Act::Sable { words } => (format!("Change this in Sable: {}?", whole(words)), "Change"),
+        Act::Power { kind } => match kind {
+            Power::Lock => ("Lock this PC?".into(), "Lock"),
+            Power::ScreenOff => ("Turn the screen off?".into(), "Turn off"),
+            Power::Sleep => ("Put this PC to sleep?".into(), "Sleep"),
+            Power::Restart => ("Restart this PC?".into(), "Restart"),
+            Power::ShutDown => ("Shut down this PC?".into(), "Shut down"),
+            Power::SignOut => ("Sign out of Windows?".into(), "Sign out"),
+            Power::EmptyBin => ("Empty the recycle bin?".into(), "Empty"),
+        },
+        // Where it leads, and not only what it is called.
+        Act::Link { to } => {
+            let to = crate::links::named(to).unwrap_or(to.clone());
+            (format!("Open {to}?"), "Open")
+        }
+        Act::Find { text, .. } => (format!("Search {app} for {}?", whole(text)), "Search"),
+        Act::Photos { of } => (format!("Look for photos of {}?", whole(of)), "Look"),
+        Act::Songs { of } => (format!("Make a playlist of {}?", whole(of)), "Make it"),
+        Act::Note { text } => (format!("Keep this note: {}?", whole(text)), "Keep"),
+        Act::Remind { text, when } if when.is_empty() => {
+            (format!("Keep this reminder: {}?", whole(text)), "Keep")
+        }
+        Act::Remind { text, when } => (
+            format!("Remind you of {}, {when}?", whole(text)),
+            "Remind me",
+        ),
+        Act::Alarm { when } => (format!("Set an alarm: {when}?"), "Set"),
+        Act::Timer { length } => (format!("Set a timer: {length}?"), "Set"),
+        Act::StopTimer => ("Stop the timer?".into(), "Stop"),
+        Act::Notebook => ("Show your notes?".into(), "Show"),
+        Act::Undo => ("Take back the last change Sable made?".into(), "Take back"),
+        Act::Cannot { .. } => ("Open the nearest page of Windows Settings?".into(), "Open"),
         Act::Look { .. } => (format!("Read the window of {app}?"), "Read"),
         Act::Work { .. } => {
             let writes = |s: &Shown| matches!(s, Shown::Text { .. });
@@ -1508,6 +1528,5 @@ fn question(act: &Act, shown: &[Shown], view: Option<&View>) -> (String, &'stati
             };
             (format!("{list} in {window}?"), yes)
         }
-        _ => ("Do this?".into(), "Do it"),
     }
 }

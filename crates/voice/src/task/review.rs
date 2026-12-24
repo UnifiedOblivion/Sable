@@ -291,7 +291,8 @@ fn r07_a_request_inside_a_request_and_a_no() {
         for read in [false, true] {
             let v = f(said, read).judge(&act, None);
             println!("{said:?} read={read} {act:?}: {v:?}");
-            if v == Verdict::Do {
+            // The host asks before it shuts anything down.
+            if v == Verdict::Do && act.class() != Class::Ask {
                 wrong.push(format!("{said} / {act:?} read={read}"))
             }
         }

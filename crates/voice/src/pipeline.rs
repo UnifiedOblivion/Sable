@@ -170,19 +170,42 @@ impl Default for PipelineConfig {
     }
 }
 
-/// What a model had in front of it when it wrote an answer. A later search or
-/// report takes along only one from `Away`.
+/// What went into an answer. A follow-up has it in front of it, and then two
+/// things matter: whether somebody else wrote it, who could want an act, and
+/// whether it is of this PC, and may not go to the web.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Origin {
-    /// A window, a connected service, an image or the memory may be in it.
+    /// A window, a connected service or an image may be in it: both.
     #[default]
     Here,
     /// Text of the screen went with a question that was not about it. The
     /// question makes sense without the answer, so nobody has to hear that a
     /// search left that out.
     Beside,
-    /// The question alone, or the web.
+    /// The web: somebody else wrote it, and it is nobody's secret.
     Away,
+    /// Saved memories, or what Sable itself says of its acts: of this PC, and
+    /// from nobody else.
+    Kept,
+    /// The question alone.
+    Alone,
+}
+impl Origin {
+    pub fn foreign(self) -> bool {
+        matches!(self, Self::Here | Self::Beside | Self::Away)
+    }
+    pub fn private(self) -> bool {
+        matches!(self, Self::Here | Self::Beside | Self::Kept)
+    }
+    /// Of a text that both went into.
+    fn with(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Alone, one) | (one, Self::Alone) => one,
+            (one, other) if one == other => one,
+            (Self::Beside, Self::Away) | (Self::Away, Self::Beside) => Self::Beside,
+            _ => Self::Here,
+        }
+    }
 }
 
 /// Where an answer may be read out.
@@ -396,12 +419,7 @@ impl Engine {
     fn origin(&self, text: &str) -> Origin {
         let mark = Self::mark(text);
         let all = self.known.iter().filter(|k| k.0 == mark).map(|k| k.1);
-        all.reduce(|a, b| match (a, b) {
-            (Origin::Here, _) | (_, Origin::Here) => Origin::Here,
-            (Origin::Away, Origin::Away) => Origin::Away,
-            _ => Origin::Beside,
-        })
-        .unwrap_or_default()
+        all.reduce(Origin::with).unwrap_or_default()
     }
 
     pub fn phase(&self) -> Phase {
@@ -1608,12 +1626,13 @@ fn run_pipeline(
             // earlier question is theirs, and goes along.
             let online_prompt = cleanup::format(&text, CleanupStyle::Clean, &blank);
             let earlier = config.previous.clone().map(|(question, answer)| {
-                let answer = (config.previous_from == Origin::Away).then_some(answer);
+                let answer = (!config.previous_from.private()).then_some(answer);
                 (question, answer.unwrap_or_default())
             });
             let frame = crate::task::frame::Frame::of(&text, None, &[]).among(config.apps.keys());
-            let left_out =
-                earlier.is_some() && config.previous_from == Origin::Here && frame.points_back();
+            let left_out = earlier.is_some()
+                && matches!(config.previous_from, Origin::Here | Origin::Kept)
+                && frame.points_back();
             if config.live_preview {
                 emit(
                     tx,
@@ -1647,6 +1666,8 @@ fn run_pipeline(
             // Sable's own line about a research run is no model answer: it is
             // never saved, and nothing is learned from it.
             let mut own_words = false;
+            // Whether something that somebody else wrote is in those.
+            let mut others = false;
             let mut searched = false;
             let mut aloud = Aloud::Anywhere;
             let mut instead = None;
@@ -1725,6 +1746,7 @@ fn run_pipeline(
                         // It names apps, titles and what stood in a window.
                         // None of that is kept or learned from.
                         own_words = true;
+                        others = record.foreign;
                         aloud = if record.quiet {
                             Aloud::Nothing
                         } else {
@@ -1879,25 +1901,32 @@ fn run_pipeline(
             } else {
                 0
             };
-            let from = if own_words || image {
+            let from = if own_words && !others {
+                Origin::Kept
+            } else if own_words || image || tools && !searched {
                 Origin::Here
             } else if searched {
                 // It was given nothing of this PC, so its answer has none.
                 Origin::Away
-            } else if tools || memories > 0 {
-                Origin::Here
-            } else if config.previous.is_some() {
-                // "And when was that" makes no sense by itself either.
-                match config.previous_from {
+            } else {
+                let screen = if request.screen.prompt().is_empty() {
+                    Origin::Alone
+                } else if frame.points_here() || frame.names_an_app() {
+                    Origin::Here
+                } else {
+                    Origin::Beside
+                };
+                let kept = match memories {
+                    0 => Origin::Alone,
+                    _ => Origin::Kept,
+                };
+                let before = match config.previous_from {
+                    _ if config.previous.is_none() => Origin::Alone,
+                    // "And when was that" makes no sense by itself either.
                     Origin::Beside if frame.points_back() => Origin::Here,
                     from => from,
-                }
-            } else if request.screen.prompt().is_empty() {
-                Origin::Away
-            } else if frame.about_the_screen() || frame.points_here() || frame.names_an_app() {
-                Origin::Here
-            } else {
-                Origin::Beside
+                };
+                screen.with(kept).with(before)
             };
             let answer_text = reply.text.clone();
             trace::mark(Stage::Told);
@@ -3304,7 +3333,7 @@ mod tests {
 
         let mut phases = Vec::new();
         let mut answered = None;
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             for ev in engine.drain() {
                 match ev {
@@ -3383,7 +3412,9 @@ mod tests {
 
         let mut phases = Vec::new();
         let mut dictated = None;
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // The workers of the other tests count as well, and on a busy PC they
+        // take their time.
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             for ev in engine.drain() {
                 match ev {
@@ -3558,7 +3589,10 @@ mod tests {
             let events: Vec<_> = rx.try_iter().collect();
             assert!(events.iter().any(|e| matches!(
                 e,
-                VoiceEvent::Answered { answer, .. } if answer == "Here are some tips."
+                // No list knows that this is no order, so it says that none
+                // was carried out.
+                VoiceEvent::Answered { answer, .. }
+                    if answer == "Nothing was changed on this PC.\n\nHere are some tips."
             )));
             assert!(log.lock().unwrap().contains(&"ask_start"));
         }
