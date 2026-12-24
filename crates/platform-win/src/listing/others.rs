@@ -163,7 +163,21 @@ fn is_of_others(id: &GUID) -> bool {
 #[test]
 #[ignore = "Measures. Run by name"]
 fn lab_of_keeping_others_out() {
+    use windows::Win32::System::{ProcessStatus::*, Threading::GetCurrentProcess};
     let _apartment = crate::Apartment::enter();
+    let holds = || unsafe {
+        let mut all = PROCESS_MEMORY_COUNTERS_EX::default();
+        let size = size_of_val(&all) as u32;
+        GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut all).cast(), size).unwrap();
+        all.PrivateUsage as f64 / 1024.
+    };
+    // Windows' icons are asked for first, as in every Sable that runs.
+    crate::icons::extract(r"C:\Windows\explorer.exe").unwrap();
+    let before = holds();
+    for ending in ["exe", "lnk", "ico"] {
+        drop(KeptOut::of_icons(ending))
+    }
+    println!("it holds {:.0} KiB more after three", holds() - before);
     let all = ["txt", "png", "pdf", "docx", "zip", "mp3", "html", "lnk"];
     let time = |work: &mut dyn FnMut()| {
         let from = std::time::Instant::now();

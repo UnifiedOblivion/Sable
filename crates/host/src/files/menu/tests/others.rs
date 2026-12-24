@@ -27,7 +27,9 @@ fn places() -> Vec<(String, f32)> {
     .unwrap()
 }
 fn stands(name: &str, stand: Stand) -> bool {
-    until(9000, |m| {
+    // Five seconds are the limit of one that hangs. On a PC that is busy the
+    // guest takes some more to come up, and may ask them one by one.
+    until(25_000, |m| {
         let rows = m.menus.open.as_ref().map(|o| &o.menu.rows);
         rows.is_some_and(|r| r.iter().any(|r| r.name == name && r.stand == stand))
     })
