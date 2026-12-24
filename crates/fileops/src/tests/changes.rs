@@ -321,7 +321,7 @@ fn stopped_after_cancel(every: usize) -> u64 {
         }
         let stopped = world.lab.stopped();
         drop(world);
-        let r = nothing_lost(case.gone, &set.room, &set.before)
+        let r = nothing_lost_yet(case.gone, &set.room, &set.before)
             .map_err(|e| format!("at the stop: {e}"));
         if let Err(why) = r.and_then(|()| repaired(case.gone, case, &set)) {
             panic!("{}, cancelled at call {n}, {stop:?}: {why}", case.name)

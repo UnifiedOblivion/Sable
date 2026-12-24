@@ -199,7 +199,8 @@ pub fn looked_after(gone: &[&str], case: &Case, set: &Set, told: bool) -> Result
         .copied()
         .chain(agreed.iter().map(String::as_str))
         .collect();
-    nothing_lost_but(&gone, &set.room, &set.before, set.torn).map_err(said)?;
+    let torn = |path: &str| set.torn.is_some_and(|t| path.starts_with(t));
+    nothing_lost_but(&gone, &set.room, &set.before, torn).map_err(said)?;
     let ends = last.as_ref().and_then(|j| j.settled.clone());
     clean_but_for(&set.room, &ends.unwrap_or_default()).map_err(said)?;
     if !world.engine.open_jobs().is_empty() {
@@ -420,7 +421,7 @@ fn stops(every: usize) -> u64 {
                 ..(case.rules)(&set.room)
             },
         );
-        let r = nothing_lost(case.gone, &set.room, &set.before)
+        let r = nothing_lost_yet(case.gone, &set.room, &set.before)
             .map_err(|e| format!("at the stop: {e}"));
         let r = r
             .and_then(|()| repaired(case.gone, case, &set))
@@ -490,7 +491,7 @@ fn stops_in_repair(some: usize, every: u64) -> (u64, u64) {
                     world.lab.stopped()
                 }
             };
-            let r = nothing_lost(case.gone, &set.room, &set.before)
+            let r = nothing_lost_yet(case.gone, &set.room, &set.before)
                 .map_err(|e| format!("at the second stop: {e}"));
             let r = r
                 .and_then(|()| repaired(case.gone, case, &set))

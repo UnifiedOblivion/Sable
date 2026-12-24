@@ -200,11 +200,11 @@ fn kills(most: u64) -> [u64; 3] {
                         format!("{} ({part:?}), {work:?}, killed after {first:?}", case.name);
                     let killed = Other::start(case, part, &set, work).kill(first);
                     count[usize::from(cancel)].fetch_add(u64::from(killed), Relaxed);
-                    let mut r = nothing_lost(case.gone, &set.room, &set.before);
+                    let mut r = nothing_lost_yet(case.gone, &set.room, &set.before);
                     if r.is_ok() && dice.below(2) == 0 {
                         let killed = Other::start(case, part, &set, Work::Repair).kill(second);
                         count[2].fetch_add(u64::from(killed), Relaxed);
-                        r = nothing_lost(case.gone, &set.room, &set.before)
+                        r = nothing_lost_yet(case.gone, &set.room, &set.before)
                             .map_err(|e| format!("its repair, after {second:?}: {e}"));
                     }
                     let r = r.and_then(|()| repaired(case.gone, case, &set));

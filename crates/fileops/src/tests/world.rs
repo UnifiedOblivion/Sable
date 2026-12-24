@@ -793,14 +793,27 @@ pub fn contents(tree: &BTreeMap<String, String>) -> BTreeSet<String> {
 /// of the user's or in the bin, whole, and no name of the user's holds
 /// anything else.
 pub fn nothing_lost(gone: &[&str], room: &Room, before: &BTreeSet<String>) -> Result<(), String> {
-    nothing_lost_but(gone, room, before, None)
+    nothing_lost_but(gone, room, before, |_| false)
 }
-/// The same, and below `torn` there may be half a file.
+/// The same in the moment of a stop. What is written on a new folder has no
+/// name of ours while it is written, and half of it may be there.
+pub fn nothing_lost_yet(
+    gone: &[&str],
+    room: &Room,
+    before: &BTreeSet<String>,
+) -> Result<(), String> {
+    let on_folder = |path: &str| {
+        let folder = path.strip_suffix(SIDE);
+        folder.is_some_and(|f| room.at(f).is_dir())
+    };
+    nothing_lost_but(gone, room, before, on_folder)
+}
+/// The same, and where this is true there may be half a file.
 pub fn nothing_lost_but(
     gone: &[&str],
     room: &Room,
     before: &BTreeSet<String>,
-    torn: Option<&str>,
+    torn: impl Fn(&str) -> bool,
 ) -> Result<(), String> {
     let now = tree(room.path());
     let mut found = BTreeSet::new();
@@ -812,7 +825,7 @@ pub fn nothing_lost_but(
             continue;
         }
         if !before.contains(content) {
-            if torn.is_some_and(|t| path.starts_with(t)) {
+            if torn(path) {
                 continue;
             }
             // A stream of a new folder or of a temporary file is not a name.

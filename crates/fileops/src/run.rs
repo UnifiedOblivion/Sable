@@ -1461,11 +1461,16 @@ impl<'a> Run<'a> {
                 // From before a cut, and perhaps not on the disk.
                 Err(f) if f.why() == Why::Taken => {
                     let there = sys.open_stream(b, bn, s, How::Ours)?;
-                    if !prove::same(sys, &read, &there, &|_| true)? {
+                    if prove::same(sys, &read, &there, &|_| true)? {
+                        self.flush(Step::FlushStream, &there, Flush::Disk)?;
+                        continue;
+                    }
+                    // Half of it can be written over. What somebody else has
+                    // put there cannot.
+                    if !prove::is_part(sys, &there, &read)? {
                         return Err(f);
                     }
-                    self.flush(Step::FlushStream, &there, Flush::Disk)?;
-                    continue;
+                    there
                 }
                 r => r?,
             };

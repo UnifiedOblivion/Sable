@@ -1088,6 +1088,49 @@ fn n3_what_the_power_took_from_a_protected_folder() {
         }
     }
 }
+/// N5: half of what is written on a folder is there after a cut. It is written
+/// over, and what somebody else has put there is not.
+#[test]
+fn n5_half_a_stream_on_a_folder() {
+    let all = [("a/d/1", "one"), ("a/d:side", "side of d"), ("b/", "")];
+    for half in [
+        "side",
+        "\0\0\0\0 of d",
+        "\0\0\0\0\0\0\0\0\0",
+        "",
+        "by the user",
+    ] {
+        let ours = half != "by the user";
+        for n in opened().. {
+            let (room, w) = world("n5", &all, |r| Rules {
+                stop: Some(Stop::After(n)),
+                ..two_drives(r)
+            });
+            let _ = w.job(&moved(&room, &["a/d"], "b"), replace);
+            let stopped = w.lab.stopped();
+            drop(w);
+            // Only while its source is there is it looked at again.
+            let there = room.at("b/d:side").exists() && room.at("a/d").exists();
+            if there {
+                fs::write(room.at("b/d:side"), half).unwrap()
+            }
+            let w = World::new(&room, two_drives(&room)).unwrap();
+            w.repair(replace).unwrap();
+            assert!(has(&room, "side of d"), "{half:?} after {n}");
+            let now = read(&room, "b/d:side");
+            let open = w.lab.log().iter().any(|l| l.call == Call::Remove);
+            if there && ours && open {
+                assert_eq!(now.as_deref(), Some("side of d"), "{half:?} after {n}")
+            }
+            if there && !ours {
+                assert_eq!(now.as_deref(), Some(half), "after {n}")
+            }
+            if !stopped {
+                break;
+            }
+        }
+    }
+}
 /// N4: W9 once more, for the source of a move into a protected folder.
 #[test]
 fn n4_another_source_goes_to_the_bin() {

@@ -35,6 +35,25 @@ fn fill(sys: &dyn Sys, file: &File, at: u64, into: &mut [u8]) -> Res<usize> {
     }
     Ok(done)
 }
+/// Whether this is what a cut leaves of a copy: no longer than the whole, and
+/// zeros wherever it is not the same. Then nothing is in it that the whole does
+/// not have.
+pub fn is_part(sys: &dyn Sys, part: &File, whole: &File) -> Res<bool> {
+    let (mut one, mut two) = (vec![0; 1 << 16], vec![0; 1 << 16]);
+    let mut at = 0;
+    loop {
+        let n = fill(sys, part, at, &mut one)?;
+        let m = fill(sys, whole, at, &mut two[..])?;
+        let fits = |(a, b): (&u8, &u8)| a == b || *a == 0;
+        if n > m || !one[..n].iter().zip(&two[..n]).all(fits) {
+            return Ok(false);
+        }
+        if n < one.len() {
+            return Ok(true);
+        }
+        at += n as u64
+    }
+}
 /// Compare an open file with another, to the last byte. `told` hears how many
 /// were compared and can stop it.
 pub fn same(sys: &dyn Sys, a: &File, b: &File, told: Told) -> Res<bool> {
