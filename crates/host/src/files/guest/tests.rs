@@ -28,6 +28,8 @@ use windows::{
 };
 
 pub mod errands;
+mod places;
+mod stays;
 pub mod whole;
 
 /// The guest itself. Its last word on the command line is the pipe.
@@ -116,6 +118,8 @@ const REFUSES: u8 = 12;
 const MANY: u8 = 13;
 const COMMAND: u8 = 14;
 const OVERFLOWS: u8 = 15;
+/// Its library is a file that `stays` holds, and none of ours.
+const AWAY: u8 = 16;
 
 fn class(manner: u8) -> u128 {
     FAMILY | u128::from(manner)
@@ -236,7 +240,7 @@ impl Odd {
         self
     }
     fn clear() {
-        for n in 1..=OVERFLOWS {
+        for n in 1..=AWAY {
             remove(&format!(r"CLSID\{}", known::braces(class(n))))
         }
         remove(PROGID);
@@ -744,6 +748,9 @@ fn lab_of_the_guest() {
 }
 /// The processes this one has started and that still run.
 fn running() -> Vec<u32> {
+    running_of(std::process::id())
+}
+fn running_of(parent: u32) -> Vec<u32> {
     use windows::Win32::System::Diagnostics::ToolHelp::*;
     let mut out = vec![];
     unsafe {
@@ -756,7 +763,7 @@ fn running() -> Vec<u32> {
         while more.is_ok() {
             let name = String::from_utf16_lossy(&one.szExeFile);
             let ours = name.trim_end_matches('\0').starts_with("sable");
-            if ours && one.th32ParentProcessID == std::process::id() {
+            if ours && one.th32ParentProcessID == parent {
                 out.push(one.th32ProcessID)
             }
             more = Process32NextW(all, &mut one)

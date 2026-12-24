@@ -5,6 +5,7 @@
 //! stands in [`talk`]. The code that makes [`pictures`] of files has
 //! processes of its own, so that the menu never waits for one.
 mod cell;
+mod end;
 mod errands;
 pub mod keeper;
 mod known;

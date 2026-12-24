@@ -6,6 +6,7 @@
 //! All of it happens on a thread of its own. The windows put something into
 //! its queue and go on.
 use super::{
+    end,
     left::Left,
     talk::{Entry, Hear, Look, Say, Step, Target, Task, Who, Whole},
 };
@@ -35,6 +36,9 @@ use windows::{
 pub const LIMIT: Duration = Duration::from_secs(5);
 /// All are asked at once, but on a busy PC they do not all begin at once.
 const NEARLY: Duration = Duration::from_secs(1);
+/// To find out who is to be asked, the guest reads the registry and the file
+/// of each. It has just begun, or a file lies on a drive that is gone.
+const FINDS: Duration = Duration::from_secs(10);
 /// Answers that come within this time are shown together.
 const TOGETHER: Duration = Duration::from_millis(120);
 /// Windows' whole menu does not wait longer than this for those who have not
@@ -212,6 +216,7 @@ struct Life {
     /// one are not taken for those of this one.
     n: u64,
     process: OwnedHandle,
+    born: Instant,
     id: u32,
     pipe: Arc<Pipe>,
     /// What runs in it, since when, and for which question.
@@ -242,6 +247,10 @@ struct Question {
     ask: Say,
     with: Option<Say>,
     since: Instant,
+    /// When the guest was given it.
+    given: Option<Instant>,
+    /// The guest did not even say who is asked.
+    mute: bool,
     /// Who is asked, in the order of their rows, once the guest has said so.
     order: Option<Vec<u16>>,
     waits: HashSet<u16>,
@@ -273,6 +282,8 @@ impl Question {
             ask,
             with: None,
             since: Instant::now(),
+            given: None,
+            mute: false,
             order: None,
             waits: HashSet::new(),
             found: vec![],
@@ -282,6 +293,11 @@ impl Question {
             over: false,
             whole: Wanted::No,
         }
+    }
+    /// Until when the guest may take to say who is asked.
+    fn known_by(&self) -> Option<Instant> {
+        let open = self.order.is_none() && !self.over;
+        self.given.filter(|_| open).map(|g| g + FINDS)
     }
     /// Ask it once more, of another guest.
     fn renew(&mut self) {
@@ -344,6 +360,7 @@ impl Keeper {
         begun
             .map(|b| b.1 .1 + LIMIT)
             .chain(shows.map(|q| q.since + TOGETHER))
+            .chain(self.question.as_ref().and_then(Question::known_by))
             .chain(whole)
             .min()
     }
@@ -517,6 +534,7 @@ impl Keeper {
         }
     }
     fn begin(&self, n: u64) -> io::Result<Life> {
+        let born = Instant::now();
         let (process, pipe) = begin(&self.start, &format!("guest-{n}"))?;
         let (id, pipe) = (pipe.other, Arc::new(pipe));
         let (from, to) = (pipe.clone(), self.own.clone());
@@ -540,6 +558,7 @@ impl Keeper {
         Ok(Life {
             n,
             process,
+            born,
             id,
             pipe,
             begun: HashMap::new(),
@@ -560,7 +579,7 @@ impl Keeper {
         if let Some(life) = self.life.take() {
             life.say(0, &Say::Leave);
             if life.sick && life.does().next().is_none() {
-                kill(&life)
+                end::see_to(&life.process, life.born)
             }
         }
     }
@@ -582,6 +601,7 @@ impl Keeper {
             }
             ok
         });
+        q.given = heard.then(Instant::now);
         if !heard {
             q.over = true;
             // Nobody can say who it was, but it can be tried again.
@@ -686,6 +706,8 @@ impl Keeper {
             }
         }
         let left = q.left.iter().filter_map(|c| self.left.name(*c));
+        // Nobody can say who it was, but it can be tried again.
+        let left = left.chain(q.mute.then(|| (0, words::REST.into())));
         let told = Told::Found {
             number: q.number,
             theirs,
@@ -707,6 +729,16 @@ impl Keeper {
     fn look(&mut self) {
         let shows = self.question.as_ref();
         if shows.is_some_and(|q| !q.shown && !q.found.is_empty() && q.since.elapsed() >= TOGETHER) {
+            self.tell()
+        }
+        let known_by = self.question.as_ref().and_then(Question::known_by);
+        if known_by.is_some_and(|t| t <= Instant::now()) {
+            if let Some(life) = &mut self.life {
+                life.sick = true
+            }
+            if let Some(q) = &mut self.question {
+                (q.mute, q.order) = (true, Some(vec![]))
+            }
             self.tell()
         }
         self.show_whole();
@@ -765,7 +797,7 @@ impl Keeper {
     /// who was is asked again one by one.
     fn broke(&mut self) {
         let Some(life) = self.life.take() else { return };
-        kill(&life);
+        end::see_to(&life.process, life.born);
         let running = life.begun.iter().filter(|b| b.0 .1 != Step::Does);
         let running: Vec<&Who> = running.map(|b| &b.1 .0).filter(|w| w.class != 0).collect();
         let menu = life.begun.values().map(|b| &b.0).find(|w| w.is_menu());
@@ -829,34 +861,28 @@ fn their(row: &Entry, n: u64, ids: &mut Vec<(u64, u32)>) -> Their {
 fn raw(h: &OwnedHandle) -> HANDLE {
     HANDLE(h.as_raw_handle())
 }
-fn kill(life: &Life) {
-    unsafe {
-        let _ = TerminateProcess(raw(&life.process), 1);
-    }
-}
 /// Start a guest and wait until it has come to its pipe. `what` tells it from
 /// every other this process has.
 pub(super) fn begin(start: &Start, what: &str) -> io::Result<(OwnedHandle, Pipe)> {
     let folder = start.program.parent().unwrap_or(Path::new(""));
     let name = pipe::name(&format!("files-{what}-{}", std::process::id()), folder);
-    let end = End::new()?;
+    let late = End::new()?;
     // The pipe is there first, so nobody else can be the one it finds.
-    let mut server = Server::new(&name, end.clone())?;
+    let mut server = Server::new(&name, late.clone())?;
+    let born = Instant::now();
     let (process, id) = launch(start, &name)?;
     let watched = process.try_clone()?;
     std::thread::spawn(move || {
         // It has ended, or it does not come: nobody waits for it.
         unsafe { WaitForSingleObject(raw(&watched), COMES.as_millis() as u32) };
-        end.end()
+        late.end()
     });
     loop {
         match server.accept() {
             Ok(Some(pipe)) if pipe.other == id => return Ok((process, pipe)),
             Ok(_) => {}
             Err(e) => {
-                unsafe {
-                    let _ = TerminateProcess(raw(&process), 1);
-                }
+                end::see_to(&process, born);
                 return Err(e);
             }
         }

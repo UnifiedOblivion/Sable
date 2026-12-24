@@ -7,7 +7,10 @@
 //! It is no part of the guest of the menu, which is not to wait for a film.
 //! [`Maker`] is Files' end of it. What comes from there is read as a
 //! stranger's.
-use super::keeper::{self, Start};
+use super::{
+    end,
+    keeper::{self, Start},
+};
 use platform_win::{
     insides::{self, pages, Document, Film},
     pictures,
@@ -19,7 +22,7 @@ use std::{
     io,
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
-        io::{AsRawHandle, OwnedHandle},
+        io::OwnedHandle,
     },
     path::{Path, PathBuf},
     sync::{
@@ -28,10 +31,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use windows::Win32::{
-    Foundation::HANDLE,
-    System::{Diagnostics::Debug::*, Threading::*},
-};
+use windows::Win32::System::{Diagnostics::Debug::*, Threading::*};
 
 /// A file has this long. A film on a disk that has to wake up needs some of
 /// it.
@@ -90,14 +90,20 @@ impl What {
 /// not to be asked again.
 pub struct Maker {
     process: OwnedHandle,
+    born: Instant,
     pipe: Pipe,
 }
 impl Maker {
     pub fn new(start: &Start) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let born = Instant::now();
         let (process, pipe) = keeper::begin(start, &format!("pictures-{n}"))?;
-        Ok(Self { process, pipe })
+        Ok(Self {
+            process,
+            born,
+            pipe,
+        })
     }
     /// Nothing where there is none.
     pub fn picture(
@@ -212,9 +218,8 @@ impl Maker {
 }
 impl Drop for Maker {
     fn drop(&mut self) {
-        unsafe {
-            let _ = TerminateProcess(HANDLE(self.process.as_raw_handle()), 1);
-        }
+        // It hears that the pipe is closed, whatever hangs in it.
+        end::see_to(&self.process, self.born)
     }
 }
 fn question(what: What, path: &Path) -> Vec<u8> {
@@ -316,6 +321,7 @@ pub fn run(name: &str) -> crate::AnyResult<()> {
         // The list that is looked at goes first.
         let _ = SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
     }
+    end::begins();
     let pipe = Pipe::connect(name, Instant::now() + Duration::from_secs(10))?;
     let pipe = std::sync::Arc::new(pipe);
     let (to, files) = mpsc::channel::<(What, PathBuf)>();
@@ -336,11 +342,7 @@ pub fn run(name: &str) -> crate::AnyResult<()> {
             break;
         }
     }
-    unsafe {
-        // The code of others is not asked to put itself away.
-        let _ = TerminateProcess(GetCurrentProcess(), 0);
-    }
-    Ok(())
+    end::end()
 }
 
 #[test]
