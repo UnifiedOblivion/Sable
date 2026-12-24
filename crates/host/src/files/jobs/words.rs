@@ -139,7 +139,7 @@ pub fn how_far(job: &Job, now: f64) -> String {
         _ if job.stopping && !job.is_over() => return "Stopping".into(),
         State::Looks => return "Looking at the files".into(),
         State::Waits => return "Waiting for another job with the same files".into(),
-        State::WaitsForWindows => return "Waiting for Windows to finish another job".into(),
+        State::WaitsForWindows(_) => return "Waiting for Windows to finish another job".into(),
         State::Leaves => return "Stops here, and goes on when Sable is back".into(),
         State::Alone => return ALONE.into(),
         State::Asks(all) => return waits(all),

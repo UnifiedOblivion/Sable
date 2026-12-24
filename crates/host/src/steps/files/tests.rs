@@ -247,6 +247,47 @@ fn a_job_below_another_says_what_it_does() {
     s.until("rest", |app| app.island().errand.is_none());
     s.end()
 }
+/// Where Windows does something for another job, the line is about the one that
+/// goes on. Where all of them wait there is no figure, since it would stand
+/// still, and the line says what for.
+#[test]
+fn a_job_that_waits_does_not_look_stuck() {
+    let mut s = Stage::new("notch-behind");
+    s.room.rules.turn.store(true, SeqCst);
+    let old = s.room.file("a/old.txt", "old");
+    s.app.recycle(vec![old.clone()]);
+    let waits = |app: &App| {
+        let mut open = app.deeds.files.open();
+        open.any(|j| matches!(j.state, Stands::WaitsForWindows(_)))
+    };
+    s.until("it waits", |app| {
+        waits(app) && app.island().errand.is_some()
+    });
+    assert_eq!(s.errand(), Some(Errand::Files(None)));
+    s.app.island_click(Control::Jobs).unwrap();
+    let words = s.app.deed_steps().words();
+    assert!(words.starts_with("Moving “old.txt” to the Recycle Bin"));
+    assert!(words.contains("Waiting for Windows to finish another job"));
+    s.app.deed_escaped();
+    s.slow(120);
+    let from = s.large(20);
+    let two = s.copy(from, "b");
+    s.until("a figure", |app| {
+        matches!(app.island().errand, Some(Errand::Files(Some(_))))
+    });
+    assert!(waits(&s.app));
+    s.app.island_click(Control::Jobs).unwrap();
+    let steps = s.app.deed_steps();
+    assert!(steps.words().starts_with("Copying 20 items to b"));
+    assert_eq!(steps.run[0].says, "Moving “old.txt” to the Recycle Bin");
+    assert_eq!(steps.run[0].far, "Waiting");
+    // It goes on by itself, and can be taken back like any other.
+    s.jobs().cancel(two);
+    s.room.rules.turn.store(false, SeqCst);
+    s.until("the end of both", |app| app.island().errand.is_none());
+    assert_eq!(s.room.in_bin(), [old]);
+    s.end()
+}
 /// The harmless answer is the first, and what was chosen is what is done.
 #[test]
 fn a_question_has_its_real_answers() {

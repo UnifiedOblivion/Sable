@@ -106,8 +106,9 @@ pub enum State {
     Looks,
     /// Another job uses the same files. This one comes after it.
     Waits,
-    /// Windows does something for another job, and this one comes after it.
-    WaitsForWindows,
+    /// Windows does something for the job with this number, and this one comes
+    /// after it. Without a number it is some other part of Sable.
+    WaitsForWindows(Option<u128>),
     /// Somebody has to decide. While `Job::begun` is false nothing at all was
     /// changed, and otherwise all else is done and only these wait.
     Asks(Vec<Question>),
@@ -175,7 +176,11 @@ impl Job {
     pub fn is_at_work(&self) -> bool {
         matches!(
             self.state,
-            State::Looks | State::Waits | State::WaitsForWindows | State::Works(_) | State::Leaves
+            State::Looks
+                | State::Waits
+                | State::WaitsForWindows(_)
+                | State::Works(_)
+                | State::Leaves
         )
     }
     /// It stays as it is until somebody says that it should go on.
@@ -408,7 +413,7 @@ impl Board {
         }
         job.state = match hear {
             Hear::Queued => State::Waits,
-            Hear::Waits => State::WaitsForWindows,
+            Hear::Waits(behind) => State::WaitsForWindows(behind),
             Hear::Asked(round, questions, begun) => {
                 if job.about.count == 0 {
                     let first = questions.first().map(|q| q.from.clone());

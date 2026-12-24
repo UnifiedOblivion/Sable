@@ -361,7 +361,7 @@ fn a_job_outlives_its_worker() {
     b.asked(8, Kind::Move, About::default());
     let far = |b: &Board, n| how_far(b.job(n).unwrap(), 0.);
     b.hear(7, begun(), 0.);
-    assert_eq!(b.hear(7, Hear::Waits, 0.), Some(Said::Job(7)));
+    assert_eq!(b.hear(7, Hear::Waits(Some(8)), 0.), Some(Said::Job(7)));
     assert_eq!(far(&b, 7), "Waiting for Windows to finish another job");
     assert_eq!(b.hear(0, Hear::Leaving, 0.), Some(Said::Leaving));
     assert_eq!(far(&b, 7), "Stops here, and goes on when Sable is back");

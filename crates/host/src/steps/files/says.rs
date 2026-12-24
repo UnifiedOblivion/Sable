@@ -108,7 +108,7 @@ pub fn refused(files: &[PathBuf]) -> Told {
 /// and a long word about it would leave nothing of what it does.
 pub fn beside(job: &Job, now: f64) -> String {
     match job.state {
-        Stands::Waits | Stands::WaitsForWindows if !job.stopping => "Waiting".into(),
+        Stands::Waits | Stands::WaitsForWindows(_) if !job.stopping => "Waiting".into(),
         Stands::Leaves if !job.stopping => "Goes on later".into(),
         Stands::Halted(_) | Stands::Alone => "Held up".into(),
         _ => {

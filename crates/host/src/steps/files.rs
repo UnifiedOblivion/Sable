@@ -156,6 +156,14 @@ impl Asked {
 fn waits(job: &Job) -> bool {
     !job.questions().is_empty() || job.is_halted()
 }
+/// It is another one's turn. This one goes on by itself after that.
+fn stands_behind(job: &Job) -> bool {
+    matches!(job.state, Stands::Waits | Stands::WaitsForWindows(_))
+}
+/// Something is done for it just now.
+fn moves(job: &Job) -> bool {
+    job.is_at_work() && !stands_behind(job)
+}
 fn sign_of(job: &Job) -> Glyph {
     match job.kind {
         Some(Kind::Copy) => Glyph::Copy,
@@ -305,6 +313,9 @@ impl Work {
             known |= share.is_some();
             done += share.unwrap_or(0.)
         }
+        // A figure that stands still looks stuck. Where all of them wait for
+        // somebody else there is none.
+        known &= !self.open().all(stands_behind);
         // A hundred is said by its being gone.
         let share = (done / all.max(1) as f32 * 100.).min(99.) as u8;
         Some(Errand::Files(known.then_some(share)))
@@ -562,7 +573,8 @@ impl App {
         // Where there is no Notch there is no sign either, so the line in the
         // Side Notch says how far it is.
         let shown = work.since.is_some_and(|since| t >= since + QUIET);
-        if let Some(number) = next(&|j| j.is_at_work()).filter(|_| apart && shown) {
+        let goes = next(&|j| moves(j)).or_else(|| next(&|j| j.is_at_work()));
+        if let Some(number) = goes.filter(|_| apart && shown) {
             self.files_goes(number, t)
         }
     }
@@ -770,7 +782,8 @@ impl App {
         let work = &self.deeds.files;
         let first = |is: fn(&Job) -> bool| work.open().find(|j| is(j)).map(|j| j.number);
         let asks = first(|j| !j.questions().is_empty());
-        let (halted, goes) = (first(waits), first(Job::is_at_work));
+        let goes = first(moves).or_else(|| first(Job::is_at_work));
+        let halted = first(waits);
         if self.deed_home() != Some(s) && self.deed_steps().shows() {
             self.files_let_go();
             self.files_clear()

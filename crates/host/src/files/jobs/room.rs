@@ -43,6 +43,8 @@ pub struct Rules {
     pub stays: AtomicU32,
     /// There is no bin.
     pub no_bin: AtomicBool,
+    /// Windows' engine is at work for somebody else.
+    pub turn: AtomicBool,
     /// The drive below this folder was pulled out.
     pub gone: Mutex<Option<PathBuf>>,
     /// These have the file open, whoever asks.
@@ -291,8 +293,16 @@ impl Sys for Pretend {
         orders: &[Order],
         _asking: bool,
         told: ToldOfAll,
-        _waits: &dyn Fn(),
+        may: May,
     ) -> Vec<Res<Arrived>> {
+        // Somebody else has the turn, for as long as the test wants it.
+        while self.rules.turn.load(SeqCst) && may(true) {
+            std::thread::sleep(Duration::from_millis(20))
+        }
+        if self.rules.turn.load(SeqCst) || !may(false) {
+            let no = |_: &Order| Err(Fault::new(Call::Shell, 1223));
+            return orders.iter().map(no).collect();
+        }
         let one = |(n, order)| {
             let said = self.order(order);
             told(0, n as u32 + 1);
