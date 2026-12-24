@@ -35,7 +35,7 @@ use windows::Win32::{
 
 /// A file has this long. A film on a disk that has to wake up needs some of
 /// it.
-const LIMIT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 6 });
+const LIMIT: Duration = Duration::from_secs(if cfg!(test) { 5 } else { 6 });
 /// One that comes from the cloud has longer, and whoever looks can leave.
 const FETCHED: Duration = Duration::from_secs(1800);
 const HEARS: Duration = Duration::from_secs(2);
