@@ -574,6 +574,10 @@ impl Said {
                 let is = |l: &[&str]| l.contains(&w.word.as_str());
                 !is(JOINS) && !is(FILLERS) && !is(POLITE_START)
             });
+            // "Google when the store opens."
+            if begins.is_some_and(|k| GOOGLES.contains(&&*words[k].word)) {
+                return false;
+            }
             let verb = |(k, w): (usize, &Word)| {
                 // "My open issues", "the last message".
                 let thing = k > 0 && NOUN_AFTER.contains(&&*words[k - 1].word);
@@ -605,6 +609,10 @@ impl Said {
             (!informs || one(verb, TELLS)) && (!weak || !self.apps.is_empty())
         });
         wants.count()
+    }
+    /// Whether one of the apps of this PC is in it.
+    pub fn names_an_app(&self) -> bool {
+        !self.apps.is_empty()
     }
     /// Whether the first word that says something is one of these.
     pub fn begins_with(&self, list: &[&str]) -> bool {

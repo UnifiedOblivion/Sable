@@ -1343,6 +1343,20 @@ fn searches(p: Part, cx: &Context) -> Option<Act> {
         }
     };
     let text = what.said();
+    // The keys of a search would go to a password manager or a terminal. No
+    // model is asked either: there is nothing it could do about it.
+    let into = match &whom {
+        Whom::App(name) => Some(name.as_str()),
+        Whom::Front => cx.front,
+        Whom::Site(_) => None,
+    };
+    let excluded = &cx.prefs.screen_context_excluded_apps;
+    if into.is_some_and(|app| task::frame::closed(app, excluded)) {
+        return Some(Act::Cannot {
+            wish: p.said(),
+            page: None,
+        });
+    }
     Some(match whom {
         Whom::Site(site) => Act::Link {
             to: links::search(site, &text)?,

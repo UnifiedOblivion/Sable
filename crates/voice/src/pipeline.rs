@@ -82,6 +82,9 @@ pub struct PipelineConfig {
     /// transcription model, where `voice_send_names` allows it.
     pub names: crate::names::Known,
     pub previous: Option<(String, String)>,
+    /// Whether that answer may go along to a search or a report: nothing in
+    /// it came from this PC. `Engine` sets it, from what it saw arrive.
+    pub previous_travels: bool,
     pub previous_id: Option<u64>,
     pub preferences: Preferences,
     pub edit_target: Option<(isize, u32, String)>,
@@ -136,6 +139,7 @@ impl Default for PipelineConfig {
             stop: Stop::default(),
             typed: None,
             previous: None,
+            previous_travels: false,
             previous_id: None,
             apps: Default::default(),
             names: Default::default(),
@@ -299,6 +303,9 @@ pub enum VoiceEvent {
         answer: String,
         sources: Vec<(String, String)>,
         artifact: Option<Artifact>,
+        /// Something in it may have come from a window, a connected service,
+        /// an image or the memory. No later search takes it along.
+        stays: bool,
     },
     Notice(String),
     Error(String),
@@ -325,6 +332,9 @@ pub struct Engine {
     cancel: Arc<AtomicBool>,
     stop: Stop,
     last_open_ms: Option<f64>,
+    /// Answers that may go along to a search, as marks of their texts. One
+    /// that is not here, from before a restart as well, stays on this PC.
+    travel: std::collections::VecDeque<u64>,
 }
 
 impl Engine {
@@ -345,6 +355,22 @@ impl Engine {
             cancel: Arc::new(AtomicBool::new(false)),
             stop: Stop::default(),
             last_open_ms: None,
+            travel: Default::default(),
+        }
+    }
+
+    fn mark(text: &str) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut mark = DefaultHasher::new();
+        text.trim().hash(&mut mark);
+        mark.finish()
+    }
+    /// Keeps in mind that this text came from the web or from a model that was
+    /// given nothing of this PC. A follow-up may then search with it.
+    pub fn may_travel(&mut self, text: &str) {
+        self.travel.push_back(Self::mark(text));
+        if self.travel.len() > 200 {
+            self.travel.pop_front();
         }
     }
 
@@ -387,6 +413,11 @@ impl Engine {
                     self.reference = None;
                     self.stabilizer = Stabilizer::default();
                 }
+                VoiceEvent::Answered {
+                    answer,
+                    stays: false,
+                    ..
+                } => self.may_travel(answer),
                 _ => {}
             }
             out.push(ev);
@@ -486,6 +517,7 @@ impl Engine {
             self.tx.clone(),
             self.wake.clone(),
         );
+        let private = self.mode.is_some_and(|mode| keeps_nothing(&p, mode));
         spawn_worker("sable-live-text", move || {
             let publish = |text: String| {
                 if !stop.load(Ordering::Acquire) && !text.is_empty() {
@@ -573,6 +605,7 @@ impl Engine {
                     model: &p.voice_stt_model,
                     wav: &wav,
                     names: &[],
+                    private,
                 };
                 if stop.load(Ordering::Acquire) {
                     break;
@@ -704,6 +737,8 @@ impl Engine {
     ) {
         self.stop = Stop::default();
         config.stop = self.stop.clone();
+        let earlier = config.previous.as_ref().map(|(_, a)| Self::mark(a));
+        config.previous_travels = earlier.is_some_and(|mark| self.travel.contains(&mark));
         let cancel = self.cancel.clone();
         self.mode = Some(mode);
         self.phase = Phase::Thinking;
@@ -883,6 +918,13 @@ fn review_flags_changed_and_missing_numbers() {
     assert!(numbers_changed("45.25", "4525"));
 }
 
+/// Whether only a host that keeps nothing may hear this take. What Ask is
+/// told has the switch on its page. Dictation has a model of its own choice,
+/// many of which have no such host, and the page says so.
+fn keeps_nothing(p: &Preferences, mode: Mode) -> bool {
+    p.ask_private_hosts && matches!(mode, Mode::Ask { .. })
+}
+
 // Prefer a quiet 20 ms interval, with no sample overlap. Never submit
 // a partial transcript when a later request fails.
 fn transcribe_take(
@@ -890,6 +932,7 @@ fn transcribe_take(
     transport: &dyn Transport,
     model: &str,
     names: &[String],
+    private: bool,
     cancel: &AtomicBool,
 ) -> Result<String, crate::http::VoiceError> {
     const SEC: usize = mic::TARGET_RATE as usize;
@@ -898,6 +941,7 @@ fn transcribe_take(
             model,
             wav: &capture.wav,
             names,
+            private,
         });
     }
     let mut tail = capture.samples.as_slice();
@@ -939,6 +983,7 @@ fn transcribe_take(
                 model,
                 wav: &wav,
                 names,
+                private,
             };
             match transport.transcribe(&part) {
                 Ok(text) => heard.push((i, text.trim().to_owned())),
@@ -1145,7 +1190,7 @@ fn retranscribe_with(
     stop: &AtomicBool,
 ) -> Result<(String, String), String> {
     let names = config.names_for(false);
-    let heard = transcribe_take(capture, transport, &config.stt_model, &names, stop)
+    let heard = transcribe_take(capture, transport, &config.stt_model, &names, false, stop)
         .map_err(|e| e.to_string())?
         .trim()
         .to_owned();
@@ -1213,7 +1258,9 @@ fn run_pipeline(
         );
         let names = config.names_for(matches!(mode, Mode::Ask { .. }));
         let model = &config.stt_model;
-        let heard = transcribe_take(&capture, transport.as_ref(), model, &names, &cancel);
+        let private = keeps_nothing(&config.preferences, mode);
+        let transport = transport.as_ref();
+        let heard = transcribe_take(&capture, transport, model, &names, private, &cancel);
         emit(tx, wake, VoiceEvent::Transcribing(None));
         heard
     };
@@ -1530,6 +1577,18 @@ fn run_pipeline(
                 CleanupStyle::Clean,
                 screen,
             );
+            // The web gets the question in the person's own spelling, and an
+            // earlier answer only where nothing of this PC is in it. The
+            // earlier question is theirs, and goes along.
+            let online_prompt = cleanup::format(&text, CleanupStyle::Clean, &blank);
+            let earlier = config.previous.clone().map(|(question, answer)| {
+                let answer = config.previous_travels.then_some(answer);
+                (question, answer.unwrap_or_default())
+            });
+            let left_out = earlier
+                .as_ref()
+                .is_some_and(|(_, answer)| answer.is_empty())
+                && crate::task::frame::Frame::of(&text, None, &[]).points_back();
             if config.live_preview {
                 emit(
                     tx,
@@ -1578,17 +1637,22 @@ fn run_pipeline(
                         tx,
                         wake,
                         VoiceEvent::Research(crate::research::Job {
-                            question: prompt.clone(),
-                            context: config.previous.clone(),
+                            question: online_prompt.clone(),
+                            context: earlier.clone(),
                             depth,
                             model: config.research_model.clone(),
                             private: config.preferences.ask_private_hosts,
                         }),
                     );
-                    format!(
+                    let mut says = format!(
                         "Researching that now. It should take {}. I’ll tell you when the report is ready.",
                         depth.wait()
-                    )
+                    );
+                    if left_out {
+                        says.push_str("\n\n");
+                        says.push_str(LEFT_OUT)
+                    }
+                    says
                 };
                 AskReply {
                     text,
@@ -1693,6 +1757,9 @@ fn run_pipeline(
                     // saved memories never travel with it.
                     let search = AskRequest {
                         memory: None,
+                        previous: earlier.as_ref(),
+                        screen: &blank,
+                        prompt: &online_prompt,
                         web_search: true,
                         ..request
                     };
@@ -1720,14 +1787,14 @@ fn run_pipeline(
                     }
                     // Immediately exit Searching as soon as the web call completes.
                     emit(tx, wake, VoiceEvent::Phase(Phase::Thinking));
-                    if match &found {
+                    let found = if match &found {
                         Ok(r) => r.text.trim().is_empty(),
                         Err(crate::http::VoiceError::Api(code, _)) => {
                             !matches!(code, 401..=403 | 429)
                         }
                         Err(_) => false,
                     } {
-                        let qualified = format!("Web search failed. Begin by saying that you could not check the web. Answer only from reliable background knowledge, without guessing current information. Question: {prompt}");
+                        let qualified = format!("Web search failed. Begin by saying that you could not check the web. Answer only from reliable background knowledge, without guessing current information. Question: {online_prompt}");
                         let fallback = transport.ask(&AskRequest {
                             prompt: &qualified,
                             web_search: false,
@@ -1741,12 +1808,24 @@ fn run_pipeline(
                         fallback
                     } else {
                         found
-                    }
+                    };
+                    found.map(|mut reply| {
+                        if left_out && !reply.text.trim().is_empty() {
+                            reply.text = format!("{}\n\n{LEFT_OUT}", reply.text)
+                        }
+                        reply
+                    })
                 }
                 Err(e) => Err(e),
             };
             let reply = match reply_res {
-                Ok(r) if !r.text.trim().is_empty() => r,
+                Ok(mut r) if !r.text.trim().is_empty() => {
+                    // A run and the connected services have looked at theirs.
+                    if !own_words && (searched || acts || !tools) {
+                        r.text = crate::task::told::honest(r.text, &text, config.apps.keys())
+                    }
+                    r
+                }
                 Ok(_) => {
                     emit(tx, wake, VoiceEvent::Notice("No answer returned".into()));
                     emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
@@ -1775,6 +1854,10 @@ fn run_pipeline(
             } else {
                 0
             };
+            // A search was given nothing of this PC, so its answer has none.
+            let given = !request.screen.prompt().is_empty()
+                || config.previous.is_some() && !config.previous_travels;
+            let stays = own_words || image || !searched && (tools || memories > 0 || given);
             let answer_text = reply.text.clone();
             trace::mark(Stage::Told);
             if let Some(how) = ended {
@@ -1802,6 +1885,7 @@ fn run_pipeline(
                         answer: reply.text,
                         sources: reply.sources,
                         artifact,
+                        stays,
                     },
                 );
             }
@@ -1870,6 +1954,10 @@ fn run_pipeline(
         }
     }
 }
+
+/// Said where a follow-up went to the web without the answer it leans on.
+const LEFT_OUT: &str =
+    "The earlier answer was left out, because something in it may come from this PC.";
 
 /// The regular Ask shortcut only searches for an explicit web instruction.
 /// The dedicated Web Ask command always opts in.
@@ -2064,7 +2152,8 @@ mod tests {
                 busy: AtomicUsize::new(0),
                 most: AtomicUsize::new(0),
             };
-            let heard = transcribe_take(&take, &parts, "fixture", &[], &AtomicBool::new(stop));
+            let stop = AtomicBool::new(stop);
+            let heard = transcribe_take(&take, &parts, "fixture", &[], false, &stop);
             (heard, parts.most.into_inner())
         };
         let (one, most) = run(1, None, false);
@@ -2336,18 +2425,12 @@ mod tests {
         let mut take = synthetic_capture(400., 30);
         take.samples = (0..(316 * 16000)).map(|i| i as i16).collect();
         let check = Check(0.into(), false);
-        let output =
-            transcribe_take(&take, &check, "fixture", &[], &AtomicBool::new(false)).unwrap();
+        let stop = AtomicBool::new(false);
+        let output = transcribe_take(&take, &check, "fixture", &[], false, &stop).unwrap();
         assert_eq!(check.0.load(Ordering::SeqCst), take.samples.len());
         assert_eq!(output, "segment segment segment segment");
-        assert!(transcribe_take(
-            &take,
-            &Check(0.into(), true),
-            "fixture",
-            &[],
-            &AtomicBool::new(false)
-        )
-        .is_err());
+        let late = Check(0.into(), true);
+        assert!(transcribe_take(&take, &late, "fixture", &[], false, &stop).is_err());
     }
 
     #[test]

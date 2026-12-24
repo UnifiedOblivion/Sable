@@ -5,6 +5,7 @@ use super::*;
 use crate::understand::Last;
 use frame::View;
 use platform_win::preferences::{ConnectorConfig, ConnectorToolSummary, ConnectorTransport};
+use std::sync::Mutex;
 
 fn f(said: &str, read: bool) -> Frame {
     let mut f = Frame::of(said, None, &[]);
@@ -461,42 +462,165 @@ fn r09_window_text_goes_to_no_service() {
     }
 }
 
+/// One question after another, as the Notch asks them: each goes on from the
+/// answer before it, where there is one. Gives back the last answer and what
+/// a report was to be written about.
+fn talk(
+    model: &Arc<Model>,
+    questions: &[&str],
+    with: &dyn Fn(&mut PipelineConfig),
+) -> (String, Option<Value>) {
+    use crate::pipeline::{Engine, Mode};
+    let mut engine = Engine::new(Arc::new(|| {}));
+    let mut before: Option<(String, String)> = None;
+    let mut job = None;
+    for said in questions {
+        let apps = vec![crate::apps::tests::app("Discord", "Discord.exe")];
+        let mut config = PipelineConfig {
+            typed: Some((*said).into()),
+            previous: before.take(),
+            apps: Arc::new(crate::apps::Apps::new(apps, &[])),
+            speak_replies: false,
+            ..settings()
+        };
+        with(&mut config);
+        let silence = crate::mic::CaptureResult {
+            samples: vec![],
+            wav: vec![],
+            duration_ms: 0,
+            peak: 0.,
+            open_ms: 0.,
+        };
+        let mode = Mode::Ask { web_search: false };
+        engine.submit_capture(silence, mode, config, None, model.clone());
+        let until = Instant::now() + Duration::from_secs(20);
+        while engine.is_active() {
+            assert!(Instant::now() < until, "{said}: no end");
+            for event in engine.drain() {
+                match event {
+                    VoiceEvent::Act { reply, .. } => {
+                        let text = "1 item \"door code 4471\"".into();
+                        let _ = reply.send(Outcome::Read { text });
+                    }
+                    VoiceEvent::Answered {
+                        question, answer, ..
+                    } => before = Some((question, answer)),
+                    VoiceEvent::Error(e) => panic!("{said}: {e}"),
+                    VoiceEvent::Research(it) => {
+                        job = Some(crate::research::payload(&it, "today"));
+                    }
+                    _ => {}
+                }
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    (before.expect("an answer").1, job)
+}
+const CODE: &str = "Anna says the door code is 4471.";
+const ASKED: &str = "what does Discord say";
+
 #[test]
 fn r10_a_follow_up_takes_no_window_text_to_the_web() {
+    let window = || {
+        Model::list(vec![
+            call("look", r#"{"app":"Discord","find":null}"#),
+            say(CODE),
+        ])
+    };
     // The answer of a run that read a window comes as `Answered`, and the
     // Follow up button hands its text on as `previous`.
-    let model = Model::list(vec![
-        call("look", r#"{"app":"Discord","find":null}"#),
-        say("Anna says the door code is 4471."),
-    ]);
-    let (ran, _) = play(
-        &settings(),
-        "what does Discord say",
-        &model,
-        (false, false),
-        &mut |_| Outcome::Read {
-            text: "1 item \"door code 4471\"".into(),
-        },
-        &mut |_| None,
-    );
-    let Ok(Ran::Record(r)) = ran else { panic!() };
-    println!("how {:?} (None: shown as an answer, with Follow up)", r.how);
-    let previous = ("what does Discord say".to_owned(), r.says);
-    let request = AskRequest {
-        memory: None,
-        previous: Some(&previous),
-        screen: &Default::default(),
-        model: "m",
-        prompt: "search the web for Anna",
-        web_search: true,
-        private: true,
-    };
-    let body = request.body("m", true).to_string();
-    println!("tools: {}", request.body("m", true)["tools"]);
+    let model = window();
+    let (answer, _) = talk(&model, &[ASKED, "search the web for Anna"], &|_| {});
+    let search = model.plain.lock().unwrap().last().unwrap().to_string();
+    assert!(search.contains("web_search") && search.contains("Search the web for Anna"));
+    // What was asked before is the person's own, and says what it is about.
+    assert!(search.contains(&ASKED[1..]));
     assert!(
-        !body.contains("4471"),
-        "the search request carries the window: {body}"
+        !search.contains("4471"),
+        "the search request carries the window: {search}"
     );
+    assert!(!answer.contains("left out"), "{answer}");
+    // Where the question leans on it the person hears that it was left out.
+    let model = window();
+    let (answer, _) = talk(
+        &model,
+        &[ASKED, "search the web for more about her"],
+        &|_| {},
+    );
+    assert!(answer.contains("left out"), "{answer}");
+    // Neither does a report, nor a search after a question in between.
+    let model = window();
+    let (answer, job) = talk(&model, &[ASKED, "research that"], &|_| {});
+    let job = job.expect("a report").to_string();
+    assert!(job.contains(&ASKED[1..]) && !job.contains("4471"), "{job}");
+    assert!(answer.contains("left out"), "{answer}");
+    let model = window();
+    let between = "why would somebody write that";
+    talk(
+        &model,
+        &[ASKED, between, "search the web for Anna"],
+        &|_| {},
+    );
+    let plain = model.plain.lock().unwrap().clone();
+    assert!(
+        plain[0].to_string().contains("4471"),
+        "a follow-up knows it"
+    );
+    let search = plain.last().unwrap().to_string();
+    assert!(
+        !search.contains("4471") && !search.contains("In plain words."),
+        "{search}"
+    );
+}
+
+#[test]
+fn what_came_from_this_pc_stays_out_of_a_later_search() {
+    let model = || Model::list(vec![say(CODE)]);
+    let last = |model: &Arc<Model>| model.plain.lock().unwrap().last().unwrap().to_string();
+    let next = "search the web for more about that";
+    // With text on the screen, a memory or a service the answer may hold it.
+    let screen = |config: &mut PipelineConfig| {
+        config.screen.state = crate::context::ScreenContextState::Active;
+        config.screen.snippet = "door code 4471".into();
+    };
+    let memory = |config: &mut PipelineConfig| {
+        config.memory.0.push(crate::memory::Entry {
+            enabled: true,
+            cloud: true,
+            body: "The door code is 4471".into(),
+            ..Default::default()
+        })
+    };
+    for with in [&screen as &dyn Fn(&mut PipelineConfig), &memory] {
+        let model = model();
+        let (answer, _) = talk(&model, &["who wrote Faust", next], with);
+        let search = last(&model);
+        assert!(
+            !search.contains("In plain words.") && !search.contains("4471"),
+            "{search}"
+        );
+        assert!(answer.contains("left out"), "{answer}");
+    }
+    let service = |config: &mut PipelineConfig| config.connectors = vec![fixture()];
+    let model = model();
+    talk(&model, &["what does our fixture say", next], &service);
+    assert!(!last(&model).contains("4471"), "{}", last(&model));
+}
+
+#[test]
+fn an_answer_from_the_web_or_a_model_goes_along_to_the_next_search() {
+    let model = Model::list(vec![say("unused")]);
+    let last = |model: &Arc<Model>| model.plain.lock().unwrap().last().unwrap().to_string();
+    for first in ["who wrote Faust", "search the web for Faust"] {
+        let next = "search the web for more about that";
+        let (answer, _) = talk(&model, &[first, next], &|_| {});
+        assert!(last(&model).contains("In plain words."), "{first}");
+        assert_eq!(answer, "In plain words.");
+        let (_, job) = talk(&model, &[first, "research that"], &|_| {});
+        let job = job.expect("a report").to_string();
+        assert!(job.contains("In plain words."), "{job}");
+    }
 }
 
 #[test]
@@ -550,7 +674,47 @@ fn r11_a_search_in_a_private_app() {
 }
 #[test]
 fn r12_speech_requests_name_no_hosts() {
-    let body = http::build_stt_payload("m", b"RIFF");
+    let body = http::build_stt_payload("m", b"RIFF", true);
     println!("{body}");
     assert!(body["provider"]["zdr"] == true);
+    // The take of an Ask asks for it with the switch, and only then.
+    struct Hears(Mutex<Vec<bool>>);
+    impl Transport for Hears {
+        fn transcribe(&self, req: &http::SttRequest<'_>) -> Result<String, VoiceError> {
+            self.0.lock().unwrap().push(req.private);
+            Ok("what is the time in Oslo".into())
+        }
+        fn ask(&self, _: &AskRequest<'_>) -> Result<http::AskReply, VoiceError> {
+            Err(VoiceError::NoKey)
+        }
+    }
+    use crate::pipeline::{synthetic_capture, Engine, Mode};
+    for (mode, on, private) in [
+        (Mode::Ask { web_search: false }, true, true),
+        (Mode::Ask { web_search: true }, true, true),
+        (Mode::Ask { web_search: false }, false, false),
+        // A dictation has a switch of its own to its model, and the page says
+        // that this one is not for it.
+        (Mode::Dictate, true, false),
+    ] {
+        let hears = Arc::new(Hears(Default::default()));
+        let mut config = settings();
+        config.speak_replies = false;
+        config.preferences.ask_private_hosts = on;
+        config.preferences.voice_polish = false;
+        let mut engine = Engine::new(Arc::new(|| {}));
+        engine.submit_capture(
+            synthetic_capture(400., 300),
+            mode,
+            config,
+            None,
+            hears.clone(),
+        );
+        let until = Instant::now() + Duration::from_secs(20);
+        while engine.is_active() && Instant::now() < until {
+            engine.drain();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(*hears.0.lock().unwrap(), [private], "{mode:?} {on}");
+    }
 }

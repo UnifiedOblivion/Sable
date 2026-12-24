@@ -10,6 +10,8 @@ type Next = dyn Fn(usize, &Value) -> Result<Value, VoiceError> + Send + Sync;
 pub(super) struct Model {
     next: Box<Next>,
     pub sent: Mutex<Vec<Value>>,
+    /// Questions that were asked beside a run, to a model or to the web.
+    pub plain: Mutex<Vec<Value>>,
 }
 impl Model {
     pub fn new(
@@ -18,6 +20,7 @@ impl Model {
         Arc::new(Self {
             next: Box::new(next),
             sent: Default::default(),
+            plain: Default::default(),
         })
     }
     /// One answer after another. The last is given again and again.
@@ -32,7 +35,9 @@ impl Transport for Model {
     fn transcribe(&self, _: &SttRequest<'_>) -> Result<String, VoiceError> {
         unreachable!()
     }
-    fn ask(&self, _: &AskRequest<'_>) -> Result<AskReply, VoiceError> {
+    fn ask(&self, request: &AskRequest<'_>) -> Result<AskReply, VoiceError> {
+        let body = request.body(request.model, true);
+        self.plain.lock().unwrap().push(body);
         Ok(AskReply {
             text: "In plain words.".into(),
             sources: vec![],

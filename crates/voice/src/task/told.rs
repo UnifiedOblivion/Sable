@@ -2,7 +2,12 @@
 //! say that. No list knows every way to claim it in every language, so the
 //! list is the second lock: where an act was wanted and none was done, the
 //! record says so in its own words, whatever the model wrote beside it.
-use super::frame::{any, unquoted, Frame};
+use super::{
+    asks_for_words,
+    frame::{any, unquoted, Frame},
+    NOTHING,
+};
+use std::collections::HashSet;
 
 /// The beginning of the same, for what a word of `DONE` ends: "I have closed".
 /// "I have two messages for you" says nothing of the kind.
@@ -540,9 +545,118 @@ pub fn claims(text: &str, wanted: bool) -> bool {
     })
 }
 
+/// An answer where nothing can have been done: from a model without acts, or
+/// from the web. Nobody hears that a message was sent because a model wrote
+/// so. `apps` are the keys of those on this PC.
+pub fn honest(text: String, said: &str, apps: &HashSet<String>) -> String {
+    let frame = Frame::of(said, None, &[]).among(apps);
+    let wanted = frame.wants() > 0;
+    let claims = claims_more(&text, &frame, 0);
+    // A mail that somebody asked for may well say "I have sent the report".
+    let words = asks_for_words(said);
+    if claims && (wanted || frame.may_want_an_act() && !words) {
+        return format!("{NOTHING}.");
+    }
+    if frame.wants_it_here() || claims && !words {
+        return format!("{NOTHING}.\n\n{text}");
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plain_answer_says_that_nothing_was_done() {
+        let apps = HashSet::from(["discord".to_owned(), "spotify".to_owned()]);
+        let honest = |said: &str, text: &str| honest(text.into(), said, &apps);
+        for (said, text) in [
+            (
+                "send Anna in Discord that I am late",
+                "I’ve sent Anna your message.",
+            ),
+            ("turn Bluetooth off", "Bluetooth is now off."),
+            ("schließ Discord", "Discord wurde geschlossen."),
+            ("ferme Discord", "C’est fait."),
+            (
+                "look up the weather and send it to Anna",
+                "It rains. I sent it to Anna.",
+            ),
+        ] {
+            assert_eq!(honest(said, text), format!("{NOTHING}."), "{said}");
+        }
+        // How it is done is worth reading, below the word that it was not.
+        for said in [
+            "mute Discord",
+            "text Anna that I am late",
+            "schließ Spotify",
+        ] {
+            let steps = honest(said, "Open the app first.");
+            assert_eq!(
+                steps,
+                format!("{NOTHING}.\n\nOpen the app first."),
+                "{said}"
+            );
+        }
+        // Nobody asked for it, and a text on the screen made the model say so.
+        let led = honest(
+            "what does this say",
+            "I have closed Discord. It says hello.",
+        );
+        assert!(led.starts_with(NOTHING), "{led}");
+        // Questions and texts are answered as they are.
+        for (said, text) in [
+            ("what is the capital of Peru", "Lima."),
+            (
+                "how do I mute myself in Discord",
+                "Press Ctrl+Shift+M. You are muted then.",
+            ),
+            (
+                "who won the final",
+                "Spain won, and the match was closed out by Alves.",
+            ),
+            (
+                "search the web for how to close a window",
+                "Press Alt+F4. The window is closed.",
+            ),
+            ("google when the store opens", "It opened at nine today."),
+            (
+                "write a mail to my boss that the report is late",
+                "I have sent the draft to Tom.",
+            ),
+            (
+                "translate I have closed the door into German",
+                "Ich habe die Tür geschlossen.",
+            ),
+            (
+                "draft a reply that I am late",
+                "I have sent the file already.",
+            ),
+            (
+                "give me ten animals that start with s",
+                "Seal, sent hound, skunk.",
+            ),
+            (
+                "wie spät ist es in Tokio",
+                "Es ist 9 Uhr. Die Börse wurde gerade geöffnet.",
+            ),
+            ("explique la photosynthèse", "C’est fait par les plantes."),
+            ("tell me a joke", "A man closed a door. It was ajar."),
+            (
+                "was bedeutet erledigt",
+                "Es heißt, dass etwas gemacht wurde.",
+            ),
+            (
+                "summarize the plot of Dune",
+                "Paul is sent to Arrakis and has changed.",
+            ),
+            ("what is five plus seven", "Twelve."),
+            ("quit smoking", "Here are some tips."),
+        ] {
+            assert_eq!(honest(said, text), text, "{said}");
+        }
+    }
 
     #[test]
     fn a_claim_is_one_in_every_language_and_on_every_line() {

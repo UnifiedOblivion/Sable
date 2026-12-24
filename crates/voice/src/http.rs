@@ -36,6 +36,8 @@ pub enum VoiceError {
     NoHost {
         private: bool,
     },
+    /// The same for a recording that only such a host may hear.
+    NoHostHears,
 }
 
 impl std::fmt::Display for VoiceError {
@@ -43,6 +45,7 @@ impl std::fmt::Display for VoiceError {
         match self {
             Self::NoHost { private: true } => write!(f, "No host that keeps nothing offers this Ask model for this request. Choose another Ask model, or allow other hosts in What Ask may do."),
             Self::NoHost { private: false } => write!(f, "No host offers this Ask model for this request. Choose another Ask model."),
+            Self::NoHostHears => write!(f, "No host that keeps nothing offers this transcription model. Choose another one, type the request, or allow other hosts in What leaves this PC."),
             Self::NoKey => write!(f, "No OpenRouter key yet. Add one in Voice & Assistant."),
             Self::Unauthorized => write!(f, "OpenRouter rejected API key (401)"),
             Self::NoCredits => write!(f, "OpenRouter credit limit reached (402)"),
@@ -59,6 +62,8 @@ pub struct SttRequest<'a> {
     /// Names that may be said in it, from `names::fitting`. Empty where the
     /// owner has not switched on that they leave the PC.
     pub names: &'a [String],
+    /// Only a host that keeps nothing of it may hear this one.
+    pub private: bool,
 }
 
 pub struct AskRequest<'a> {
@@ -734,8 +739,10 @@ impl Drop for HInternet {
 }
 
 /// Build the OpenRouter `/api/v1/audio/transcriptions` JSON payload matching Vellum.
-pub fn build_stt_payload(model: &str, wav: &[u8]) -> Value {
-    json!({
+/// It takes the same `provider` as a text request, `zdr` with it. The live
+/// words over a socket do not (400, by its documentation of December 2026).
+pub fn build_stt_payload(model: &str, wav: &[u8], private: bool) -> Value {
+    let mut body = json!({
         "model": model,
         "input_audio": {
             "data": base64_encode(wav),
@@ -743,7 +750,11 @@ pub fn build_stt_payload(model: &str, wav: &[u8]) -> Value {
         },
         "temperature": 0,
         "response_format": "json",
-    })
+    });
+    if private {
+        body["provider"] = json!({"zdr": true})
+    }
+    body
 }
 
 /// A take with its names, where the model takes any. One that refuses them
@@ -752,7 +763,12 @@ fn transcription(
     req: &SttRequest<'_>,
     mut post: impl FnMut(&Value) -> Result<Value, VoiceError>,
 ) -> Result<Value, VoiceError> {
-    let mut body = build_stt_payload(req.model, req.wav);
+    // Nothing is loosened to get past a no: another host would keep it.
+    let mut post = |body: &Value| match post(body) {
+        Err(VoiceError::Api(404, _)) if req.private => Err(VoiceError::NoHostHears),
+        reply => reply,
+    };
+    let mut body = build_stt_payload(req.model, req.wav, req.private);
     if req.names.is_empty() || !crate::names::takes(req.model) {
         return post(&body);
     }
@@ -777,6 +793,7 @@ fn names_go_with_a_take_only_where_the_model_takes_them() {
             model,
             wav: b"RIFF",
             names,
+            private: false,
         };
         let reply = transcription(&req, |body| {
             bodies.push(body.clone());
@@ -792,12 +809,38 @@ fn names_go_with_a_take_only_where_the_model_takes_them() {
     assert_eq!(with.len(), 1);
     assert_eq!(with[0]["keyterms"], json!(["Obsidian", "Zed"]));
     // Without names it is the request it always was.
-    let plain = build_stt_payload(DEFAULT_STT_MODEL, b"RIFF");
+    let plain = build_stt_payload(DEFAULT_STT_MODEL, b"RIFF", false);
+    assert!(plain.get("provider").is_none());
     assert_eq!(sent(DEFAULT_STT_MODEL, &[], false)[0], plain);
     assert!(sent("cohere/transcribe-2", &names, false)[0]
         .get("keyterms")
         .is_none());
     assert_eq!(sent(DEFAULT_STT_MODEL, &names, true)[1..], [plain]);
+}
+
+#[test]
+fn a_private_take_is_heard_by_no_host_that_keeps_it() {
+    let names = ["Obsidian".to_owned()];
+    let mut req = SttRequest {
+        model: DEFAULT_STT_MODEL,
+        wav: b"RIFF",
+        names: &names,
+        private: true,
+    };
+    // Without a host for it, or for the names, it is not sent another way.
+    for (code, tries) in [(404, 1), (400, 2)] {
+        let mut asked = 0;
+        let reply = transcription(&req, |body| {
+            asked += 1;
+            assert_eq!(body["provider"], json!({"zdr": true}));
+            Err(VoiceError::Api(code, "no".into()))
+        });
+        assert_eq!(asked, tries);
+        assert_eq!(reply == Err(VoiceError::NoHostHears), code == 404);
+    }
+    req.private = false;
+    let reply = transcription(&req, |_| Err(VoiceError::Api(404, "no".into())));
+    assert_eq!(reply, Err(VoiceError::Api(404, "no".into())));
 }
 
 /// How every answer of Ask in words is written. It is worth its length for
@@ -2203,6 +2246,13 @@ pub(crate) fn ask_body(
     let mut body = build_ask_payload(model, prompt, web_search && screen.crop.is_none());
     // A follow-up carries one explicit text turn. Never replay a screen, crop, or tool call.
     if let Some((question, answer)) = previous {
+        // The answer stayed on this PC. What was asked is the person's own.
+        if answer.trim().is_empty() {
+            let question: String = question.chars().take(2000).collect();
+            body["messages"][1]["content"] =
+                format!("Earlier question: {question}\n\nQuestion: {prompt}").into();
+            return body;
+        }
         if let Some(messages) = body["messages"].as_array_mut() {
             messages.splice(1..1,[
                 json!({"role":"user","content":question.chars().take(2000).collect::<String>()}),
@@ -3157,7 +3207,7 @@ mod tests {
                 let start = Instant::now();
                 let pcm = crate::mic::normalize_i16(&take);
                 let wav = crate::mic::encode_wav(&pcm, crate::mic::TARGET_RATE);
-                let body = build_stt_payload(DEFAULT_STT_MODEL, &wav);
+                let body = build_stt_payload(DEFAULT_STT_MODEL, &wav, true);
                 let limit = Duration::from_secs(9);
                 post_json_to((false, "127.0.0.1", port), "/stt", "fixture", &body, limit).unwrap();
                 let (begun, done) = rx.recv().unwrap();
@@ -3517,7 +3567,7 @@ mod tests {
 
     #[test]
     fn openrouter_payloads_match_contract() {
-        let stt = build_stt_payload(DEFAULT_STT_MODEL, b"RIFF");
+        let stt = build_stt_payload(DEFAULT_STT_MODEL, b"RIFF", false);
         assert_eq!(stt["model"], DEFAULT_STT_MODEL);
         assert_eq!(stt["input_audio"]["format"], "wav");
         assert_eq!(stt["input_audio"]["data"], base64_encode(b"RIFF"));

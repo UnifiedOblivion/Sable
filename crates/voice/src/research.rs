@@ -279,6 +279,12 @@ End with ## Next steps and two or three concrete actions, only when the question
 pub fn payload(job: &Job, today: &str) -> Value {
     let b = job.depth.budget();
     let question = match &job.context {
+        // The answer stayed on this PC.
+        Some((asked, answered)) if answered.trim().is_empty() => format!(
+            "Earlier question: {}\n\nResearch request: {}",
+            asked.chars().take(2000).collect::<String>(),
+            job.question
+        ),
         Some((asked, answered)) => format!(
             "Earlier question: {}\nEarlier answer: {}\n\nResearch request: {}",
             asked.chars().take(2000).collect::<String>(),

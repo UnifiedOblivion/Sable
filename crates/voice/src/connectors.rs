@@ -1122,13 +1122,16 @@ pub(crate) fn ask(
         } else {
             transport.ask(request).map(Routed::Answer)
         };
-        return match (answer, note) {
-            (Ok(Routed::Answer(mut answer)), Some(note)) => {
-                answer.text = format!("{}\n\n{note}", answer.text);
-                Ok(Routed::Answer(answer))
+        return answer.map(|answer| match answer {
+            Routed::Answer(mut answer) if !answer.text.trim().is_empty() => {
+                answer.text = told::honest(answer.text, request.prompt, config.apps.keys());
+                if let Some(note) = note {
+                    answer.text = format!("{}\n\n{note}", answer.text)
+                }
+                Routed::Answer(answer)
             }
-            (answer, _) => answer,
-        };
+            other => other,
+        });
     }
     let mut frame = Frame::of(request.prompt, None, &[]).among(config.apps.keys());
     let mut body = http::build_ask_payload(request.model, request.prompt, request.web_search);

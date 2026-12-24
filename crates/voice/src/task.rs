@@ -124,16 +124,7 @@ pub fn fits(said: &str, screen: bool, apps: &HashSet<String>) -> bool {
             key.chars().count() >= 3 && apps.contains(&key)
         })
     });
-    let first = words
-        .iter()
-        .map(String::as_str)
-        .find(|w| {
-            !matches!(
-                *w,
-                "hey" | "ok" | "okay" | "sable" | "please" | "bitte" | "so" | "and"
-            )
-        })
-        .unwrap_or_default();
+    let first = first(&words);
     let two = words.iter().take(3).cloned().collect::<Vec<_>>().join(" ");
     let asks = ASKS.contains(&first)
         || [
@@ -189,6 +180,23 @@ pub fn fits(said: &str, screen: bool, apps: &HashSet<String>) -> bool {
                     | "isto"
             )
         })
+}
+/// The first word that says something.
+fn first(words: &[String]) -> &str {
+    words
+        .iter()
+        .map(String::as_str)
+        .find(|w| {
+            !matches!(
+                *w,
+                "hey" | "ok" | "okay" | "sable" | "please" | "bitte" | "so" | "and"
+            )
+        })
+        .unwrap_or_default()
+}
+/// Whether a text is what the person wants: a mail, a translation, a list.
+pub(crate) fn asks_for_words(said: &str) -> bool {
+    WRITES.contains(&first(&frame::fold(said)))
 }
 const EXPLAINS: &[&str] = &[
     "how",
@@ -531,6 +539,10 @@ pub(crate) fn run(
     // writes about its tools. Both are in the request from the start.
     if config.previous.is_some() || !kit.is_empty() {
         frame.has_read();
+    }
+    // One that may hold what stood in a window counts as that window does.
+    if config.previous.is_some() && !config.previous_travels {
+        frame.has_looked()
     }
     let mut tools = tools::schemas(p.ask_inside_apps != Consent::Refused);
     if router {

@@ -93,6 +93,7 @@ fn compare() -> Result<(), String> {
                 model,
                 wav: &wav,
                 names: &[],
+                private: false,
             })
             .map_err(http_error);
         println!("{model} speech {}ms {reply:?}", start.elapsed().as_millis());
@@ -243,6 +244,7 @@ fn run(test: &str) -> Result<(), String> {
                     model: &prefs.voice_stt_model,
                     wav: &mic::encode_wav(&pcm, 16000),
                     names: &[],
+                    private: false,
                 })
                 .map_err(http_error)?;
             if !words.to_lowercase().contains("blue") {

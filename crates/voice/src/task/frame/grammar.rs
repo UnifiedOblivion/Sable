@@ -1082,6 +1082,34 @@ pub const POINTS: &[&str] = &[
     "그 앱",
     "거기",
 ];
+/// A name that is also what people do with it.
+pub const GOOGLES: &[&str] = &[
+    "google",
+    "googel",
+    "googele",
+    "googlea",
+    "googlez",
+    "googla",
+    "гугли",
+    "загугли",
+];
+/// Leans on what was said before: without the earlier answer the question is
+/// hard to follow. One word too many costs a sentence, and nothing else.
+#[rustfmt::skip]
+pub const EARLIER: &[&str] = &[
+    "that", "this", "those", "these", "they", "their", "theirs", "he", "his", "him", "she", "her",
+    "there", "more", "same", "above", "earlier", "previous", "answer", "first one", "second one",
+    "das", "dies", "diese*", "davon", "dazu", "daruber", "darauf", "damit", "sie", "er", "es",
+    "deren", "dessen", "mehr", "vorherige*", "antwort", "ca", "cela", "ceci", "ces", "celui*",
+    "celle*", "ceux", "elle", "elles", "ils", "leur", "plus", "reponse", "precedent*",
+    "eso", "esto", "esos", "esas", "ellos", "ellas", "su", "sus", "mas", "respuesta", "anterior",
+    "questo", "quello", "quelli", "quelle", "questi", "loro", "suo", "sua", "piu", "risposta",
+    "isto", "disso", "eles", "elas", "seu", "seus", "mais", "resposta", "dat", "deze", "die",
+    "hun", "zij", "meer", "antwoord", "to", "tego", "tym", "oni", "ich", "jego", "jej", "wiecej",
+    "odpowiedz", "это", "этом", "этого", "они", "их", "он", "она", "больше", "ответ", "bu",
+    "bunu", "bunlar", "onlar", "onun", "daha", "cevap", "これ", "この", "その", "彼", "もっと",
+    "答え", "这", "這", "他", "她", "更多", "回答", "이것", "그것", "그들", "더", "답",
+];
 /// An article, or the same thing: only beside its verb does it point.
 pub const POINTS_BESIDE: &[&str] = &[
     "that", "this", "es", "sie", "das", "die", "le", "la", "les", "lo", "los", "las", "li", "het",
@@ -1921,7 +1949,7 @@ pub const ALL: &[&[&str]] = &[
     JOINS, REASONS, FIRST, NO_BEFORE, NO_AROUND, NO_PHRASES, NAMES_WITH_NO, POLITE, NO_BEHIND,
     NO_AHEAD, NO_NO, PART_AHEAD, NO_TURKISH, TAKES, SEEKS, TO_ME, NOUN_AFTER, MODALS, TAKES_LAST,
     TAKES_AHEAD, TELLS, PRONOUNS, ANYTHING, MOVES, VERB_ENDS, REMINDS, MARKS, NO_MARK, PLACES,
-    WONDERS, WHEN, FILLERS, POLITE_START, NOUNS, TURKISH, GOES_ON, POINTS, POINTS_BESIDE,
+    WONDERS, WHEN, FILLERS, POLITE_START, NOUNS, TURKISH, GOES_ON, POINTS, EARLIER, GOOGLES, POINTS_BESIDE,
     PARTICLES, NOT_THERE, FRONT, READS, SHOWS, TOWARDS, WEAK, ON_SCREEN, TIMES, CHANGE, ON, OFF, UP, DOWN, MUTE, UNMUTE, TURNS_ON, CLEARS,
     LIGHT, MICROPHONE,
 ];

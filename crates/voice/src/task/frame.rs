@@ -274,6 +274,15 @@ impl Frame {
     pub fn wants(&self) -> usize {
         self.said.wants()
     }
+    /// Whether that is about this PC. "Quit smoking" is not, where no app goes
+    /// by that name.
+    pub fn wants_it_here(&self) -> bool {
+        let habit = self.said.wants() == 1
+            && self.said.begins_with(CLOSE)
+            && !self.said.names_an_app()
+            && !self.says(grammar::POINTS);
+        self.said.wants() > 0 && !habit
+    }
     /// Whether a connected service is to change something: "schedule",
     /// "invite".
     pub fn wants_a_change(&self) -> bool {
@@ -290,6 +299,10 @@ impl Frame {
             && ["この", "これ", "这", "這", "이거", "이것"]
                 .iter()
                 .any(|w| self.text.contains(w))
+    }
+    /// Whether the request leans on what was said before it: "more about her".
+    pub fn points_back(&self) -> bool {
+        self.says(grammar::POINTS) || self.says(grammar::EARLIER)
     }
     /// How many kinds of act their words name: "open Spotify play jazz".
     pub fn kinds(&self) -> usize {
@@ -785,6 +798,11 @@ fn nameless(name: String, on: u16) -> String {
     }
 }
 
+/// Whether nothing is ever read, searched or written in this app: one that
+/// keeps passwords, one the person left out in Settings, or a terminal.
+pub fn closed(app: &str, excluded: &[String]) -> bool {
+    terminal(app) || crate::context::blocked(&app_key(app), "", false, excluded)
+}
 /// Where a text is a command.
 fn terminal(app: &str) -> bool {
     matches!(
