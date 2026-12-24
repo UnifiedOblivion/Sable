@@ -446,6 +446,37 @@ fn a_question_never_changes_anything() {
         }
     }
 }
+/// A release ends at the first slip of an index. Sentences nobody would say,
+/// from every word the table knows, in an order that is the same each time.
+#[test]
+fn no_sentence_ends_the_program() {
+    let mut words: Vec<&str> = TABLE
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.extend(
+        "a an and half hundred by x to at not never 0 1 7 480 1080 9999 1.1. ' % ’s é ? {} 4k 30m"
+            .split(' '),
+    );
+    words.sort();
+    words.dedup();
+    let mut seed = 7u32;
+    let mut next = |n: usize| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as usize % n
+    };
+    for _ in 0..3000 {
+        let n = 1 + next(9);
+        let said: Vec<_> = (0..n).map(|_| words[next(words.len())]).collect();
+        let said = said.join(" ");
+        for wish in find(&said) {
+            let (name, to) = wish.said();
+            assert!(resolve(&name, &to).is_some(), "{said}");
+        }
+        let row = &rows()[next(rows().len())];
+        let _ = resolve(row.id, &said);
+    }
+}
 #[test]
 fn long_or_strange_words_do_no_harm() {
     let long = "turn on dark mode ".repeat(200);

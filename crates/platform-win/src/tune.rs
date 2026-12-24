@@ -27,7 +27,7 @@ mod screen;
 mod time;
 mod words;
 
-pub use child::child;
+pub use child::serve;
 pub use index::{pages, Page};
 pub use journal::{last, Change};
 pub use words::{find, resolve};

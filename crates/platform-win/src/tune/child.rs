@@ -33,9 +33,19 @@ const DONE: i32 = 0;
 const REFUSED: i32 = 2;
 const FAILED: i32 = 3;
 
-/// What `sable.exe --setting` does, before anything of the shell exists. It
-/// does not come back: some of these libraries hang when they are unloaded.
-pub fn child(args: &[String]) -> ! {
+/// The first thing a program does that uses this module: when it was started
+/// for one setting, it does that and ends here, before anything of the shell
+/// exists.
+pub fn serve() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|flag| flag == FLAG) {
+        let args: Vec<_> = args.map(|a| a.to_string_lossy().into_owned()).collect();
+        child(&args)
+    }
+}
+/// It does not come back: some of these libraries hang when they are
+/// unloaded.
+fn child(args: &[String]) -> ! {
     let text = |i: usize| args.get(i).map_or("", String::as_str);
     let admin = text(0) == "admin";
     std::thread::spawn(move || {
