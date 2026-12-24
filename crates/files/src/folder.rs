@@ -419,12 +419,26 @@ fn holds(name: &[u8], word: &[u8]) -> bool {
     (0..=last).any(|i| name[i] | bit == first && name[i..i + word.len()].eq_ignore_ascii_case(word))
 }
 fn fits<T>(name: &[T], pattern: &[char], letter: impl Fn(&T) -> char) -> bool {
+    let same = |(n, p): (&T, &char)| *p == '?' || *p == letter(n);
+    let Some(last) = pattern.iter().rposition(|c| *c == '*') else {
+        return name.len() == pattern.len() && name.iter().zip(pattern).all(same);
+    };
+    // What follows the last star is how the name ends. Most names end in
+    // another way, and those are done with here.
+    let (pattern, end) = pattern.split_at(last + 1);
+    let Some(rest) = name.len().checked_sub(end.len()) else {
+        return false;
+    };
+    let (name, tail) = name.split_at(rest);
+    if !tail.iter().zip(end).all(same) {
+        return false;
+    }
     let (mut n, mut p, mut star) = (0, 0, None);
-    while n < name.len() {
-        if p < pattern.len() && pattern[p] == '*' {
+    while n < name.len() && p < last {
+        if pattern[p] == '*' {
             star = Some((p, n));
             p += 1
-        } else if p < pattern.len() && (pattern[p] == '?' || pattern[p] == letter(&name[n])) {
+        } else if same((&name[n], &pattern[p])) {
             n += 1;
             p += 1
         } else if let Some((at, from)) = star {
@@ -586,6 +600,34 @@ pub mod tests {
             ("  ", 5),
         ] {
             assert_eq!(count(filter), n, "{filter:?}")
+        }
+        let fit = |name: &str, pattern: &str| {
+            let letters: Vec<char> = pattern.chars().collect();
+            fits(name.as_bytes(), &letters, |b| *b as char)
+        };
+        for (name, pattern) in [
+            ("abc", "*"),
+            ("abc", "**"),
+            ("abc", "a*c"),
+            ("abc", "abc*"),
+            ("abc", "*abc"),
+            ("aXbXc", "a*b*c"),
+            ("ababab", "*abab"),
+            ("abc", "?*?"),
+            ("a.b.c", "*.?.c"),
+        ] {
+            assert!(fit(name, pattern), "{name} {pattern}")
+        }
+        for (name, pattern) in [
+            ("abc", "ab"),
+            ("ab", "a*b?"),
+            ("a", "a*a"),
+            ("abcd", "a*c"),
+            ("aXc", "a*b*c"),
+            ("abc", "abcd*"),
+            ("", "?*"),
+        ] {
+            assert!(!fit(name, pattern), "{name} {pattern}")
         }
         // Several hands find in a long folder what one does.
         let names: Vec<String> = (0..25_000).map(|i| format!("Übung {i}.txt")).collect();

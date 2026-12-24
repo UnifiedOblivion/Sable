@@ -124,6 +124,8 @@ struct Manager {
     rested: bool,
     /// Windows moves a window in a loop of its own, so ours stands still.
     looping: bool,
+    /// Wakes this thread between two pictures, to the half millisecond.
+    clock: Process,
     /// When the last window was closed.
     empty: Option<f64>,
     /// How a window is shown. A test never takes the keyboard.
@@ -207,6 +209,14 @@ impl Manager {
             touched: now(),
             rested: false,
             looping: false,
+            clock: Process(unsafe {
+                CreateWaitableTimerExW(
+                    None,
+                    None,
+                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    TIMER_ALL_ACCESS.0,
+                )?
+            }),
             empty: None,
             show: SW_SHOWNORMAL,
         };
@@ -461,15 +471,21 @@ impl Manager {
         let all = self.windows.iter().filter(due);
         let (soon, later): (Vec<&Win>, Vec<&Win>) = all.partition(|w| next(w) <= at);
         let still = soon.is_empty() && later.is_empty();
-        let due = soon.iter().map(|w| (w.screen.ready(), w.hwnd)).collect();
-        let later = later.into_iter().map(next).min_by(f64::total_cmp);
+        let mut due: Vec<_> = soon.iter().map(|w| (w.screen.ready(), w.hwnd)).collect();
+        if let Some(t) = later.into_iter().map(next).min_by(f64::total_cmp) {
+            // The end of a wait may be off by a whole picture or two. This
+            // clock is not.
+            let after = -((t - at) * 1e7).max(1.) as i64;
+            if unsafe { SetWaitableTimer(self.clock.0, &after, 0, None, None, false) }.is_ok() {
+                due.push((self.clock.0, HWND::default()))
+            }
+        }
         let resting = self.rested || self.windows.is_empty();
         let times = self
             .windows
             .iter()
             .flat_map(|w| [w.waits, w.wakes, w.tells])
             .chain([
-                later,
                 self.card
                     .as_ref()
                     .filter(|_| still)
@@ -504,6 +520,10 @@ impl Manager {
         if quiet && !self.windows.iter().any(|w| w.moving || w.dirty) {
             if said(self.hand_over()).is_none() {
                 said(self.start_over());
+            }
+            if self.rested {
+                // What the card's driver had is free only now.
+                let _ = release_free_heap();
             }
         }
         if !self.rested && self.touched + REST <= at {

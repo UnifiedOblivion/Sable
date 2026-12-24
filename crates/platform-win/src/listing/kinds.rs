@@ -123,8 +123,10 @@ fn ask(ending: &str, px: u32) -> Kind {
         icon: found
             .then(|| {
                 // An app from the Store is not asked by the call above, and
-                // its files come out as blank sheets.
-                let stored = (info.iIcon == blank()).then(|| of_an_app(&name, px));
+                // its files come out as blank sheets. A name without an
+                // ending belongs to no app, and its sheet is blank.
+                let ask = !ending.is_empty() && info.iIcon == blank();
+                let stored = ask.then(|| of_an_app(&name, px));
                 stored.flatten().or_else(|| from_sheet(info.iIcon, px))
             })
             .flatten()
@@ -243,6 +245,9 @@ fn a_type_has_words_and_an_icon_at_every_size() {
             let kind = kind(ending, px);
             let icon = kind.icon.expect("an icon");
             assert_eq!((icon.width, icon.height), (px, px), "{ending} {px}");
+            // One that can be seen, for the shell hands out empty ones too.
+            let seen = icon.pixels.chunks(4).filter(|p| p[3] > 200).count();
+            assert!(seen as u32 > px * px / 8, "{ending:?} {px}: {seen}");
             assert!(!kind.words.is_empty())
         }
     }

@@ -95,7 +95,8 @@ pub fn chosen(c: &Canvas, s: &Skin, at: Rect, row: f32, light: Option<(f32, f32)
 /// A column of dots at the left edge of a row, and the print that fades from
 /// it into the flat fill.
 fn printed_edge(c: &Canvas, s: &Skin, x: f32, y: f32, row: f32, active: bool) {
-    const WIDE: f32 = 120.;
+    // It ends where the name begins: nothing lies behind words.
+    const WIDE: f32 = 32.;
     let hue = if active { s.hue } else { s.quiet() };
     let k = key(1, hue, row as u32 | (s.body.pattern as u32) << 8);
     c.stamp(k, (x, y), (WIDE, row), |c| {
@@ -103,8 +104,8 @@ fn printed_edge(c: &Canvas, s: &Skin, x: f32, y: f32, row: f32, active: bool) {
         let pitch = row / (row / 4.).round();
         let cell = c.grid(pitch);
         let size = ((WIDE / cell) as usize, (row / cell).round() as usize);
-        // The edge is full. What follows is faint enough to read words on,
-        // and its dots drop out one by one on their way.
+        // The edge is full. What follows is faint, and its dots drop out one
+        // by one on their way.
         let light = |i: usize, j: usize| {
             if i == 0 {
                 return 1.;
@@ -433,9 +434,13 @@ pub fn figure(c: &Canvas, s: &Skin, text: &str, x: f32, y: f32, right: bool) -> 
     let wide = c.matrix_width(count, HIGH);
     let rest = rest.trim_start();
     let after = c.renderer().line_width(rest, 12., TABULAR);
-    let all = wide + 6. + after;
+    const GAP: f32 = 4.;
+    // The words of 12 units stand this far below their middle, and the
+    // points stand on the same line.
+    const FEET: f32 = 4.3;
+    let all = wide + GAP + after;
     let from = if right { x - all } else { x };
-    c.matrix_text(count, from, y - high / 2., HIGH, WHITE, None);
-    plain(from + wide + 6., false, rest, ink);
+    c.matrix_text(count, from, c.snap(y + FEET) - high, HIGH, WHITE, None);
+    plain(from + wide + GAP, false, rest, ink);
     all
 }

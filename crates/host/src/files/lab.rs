@@ -475,11 +475,12 @@ fn the_windows_of_a_process() {
         step("one window, drawn by the processor");
         // What a picture costs, and what of it is waited for.
         let picture = |who: &str| {
+            manager(|m| m.windows[0].log.clear());
             let cycles = spent();
-            for _ in 0..200 {
-                manager(|m| m.draw(0).unwrap());
-                std::thread::sleep(Duration::from_millis(2))
-            }
+            assert!(until(8000, |m| {
+                m.windows[0].dirty = true;
+                m.windows[0].log.len() >= 200
+            }));
             let log = manager(|m| std::mem::take(&mut m.windows[0].log)).unwrap();
             let took = log.iter().rev().take(200).map(|(a, b)| (b - a) * 1000.);
             println!(
