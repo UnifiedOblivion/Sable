@@ -665,7 +665,9 @@ pub fn care(about: About, work: &Work, weigh: &dyn Fn(&str) -> Weight) -> Care {
 /// What the name of a control and its id say of it. `None` where they have
 /// nothing against it, which is not yet a yes.
 pub fn weighs(about: About, work: &Work, weigh: &dyn Fn(&str) -> Weight) -> Option<Care> {
-    let yours = |name: &str| weigh(name) == Weight::Yours;
+    // The list is long. What says nothing is not looked for in it, and most
+    // controls have no id.
+    let yours = |name: &str| !name.trim().is_empty() && weigh(name) == Weight::Yours;
     if yours(about.name) || yours(&spelled(about.id)) {
         return Some(Care::Never(Why::Yours));
     }

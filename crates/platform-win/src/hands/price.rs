@@ -269,20 +269,25 @@ pub fn price(name: &str) -> bool {
 /// Whether a press of this name buys, pays or subscribes.
 pub fn buys(name: &str) -> bool {
     let name = flat(name);
-    if PAST.iter().any(|p| name.contains(p)) {
+    // Compared from letter to letter. `contains` makes itself ready for a long
+    // text each time, and that for every word here took longer than all else a
+    // list does with a control.
+    let from = || name.char_indices().map(|(at, _)| (at, &name[at..]));
+    let within = |words: &[&str]| from().any(|(_, rest)| words.iter().any(|w| rest.starts_with(w)));
+    if within(PAST) {
         return false;
     }
-    let whole = |words: &str| {
-        name.match_indices(words).any(|(at, _)| {
-            let end = at + words.len();
-            (at == 0 || name.as_bytes()[at - 1] == b' ')
-                && (end == name.len() || name.as_bytes()[end] == b' ')
-        })
+    let begins = |rest: &str| {
+        let whole = |w: &&str| {
+            rest.strip_prefix(*w)
+                .is_some_and(|after| after.is_empty() || after.starts_with(' '))
+        };
+        BEGIN.iter().any(|w| rest.starts_with(w)) || WHOLE.iter().any(whole)
     };
-    let begins = |stem: &&str| name.split(' ').any(|word| word.starts_with(stem));
-    BEGIN.iter().any(begins)
-        || WHOLE.iter().any(|w| whole(w))
-        || WITHIN.iter().any(|w| name.contains(w))
+    from()
+        .filter(|(at, _)| *at == 0 || name.as_bytes()[at - 1] == b' ')
+        .any(|(_, rest)| begins(rest))
+        || within(WITHIN)
 }
 
 #[cfg(test)]
