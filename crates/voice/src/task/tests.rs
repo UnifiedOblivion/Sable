@@ -944,6 +944,22 @@ fn a_secret_is_never_asked_for() {
     }
 }
 
+/// The reader names a row of the table of settings by its own short name.
+#[test]
+fn the_line_names_a_setting_as_windows_does() {
+    for row in platform_win::tune::rows() {
+        let line = doing(&Act::Setting {
+            name: row.id.into(),
+            to: "on".into(),
+        });
+        assert_eq!(line, format!("Changing {}", row.title));
+        assert!(!line.contains('_'), "{line}");
+    }
+    let page = |name: &str| doing(&Act::Page { name: name.into() });
+    assert_eq!(page("home"), "Opening Windows Settings");
+    assert_eq!(page("Sound"), "Opening Sound");
+}
+
 #[test]
 fn a_request_is_counted_and_told_from_a_question() {
     for (said, want) in [

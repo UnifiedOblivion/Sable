@@ -1400,7 +1400,12 @@ pub fn doing(act: &Act) -> String {
             Then::AddTo(list) => format!("Adding to {list}"),
             _ => "Looking for the music".into(),
         },
-        Act::Setting { name, .. } => format!("Changing {name}"),
+        // The reader names a row of the table, and a person never sees that.
+        Act::Setting { name, .. } => {
+            let row = platform_win::tune::setting(name);
+            format!("Changing {}", row.map_or(name.as_str(), |s| s.title))
+        }
+        Act::Page { name } if name == "home" => "Opening Windows Settings".into(),
         Act::Page { name } => format!("Opening {name}"),
         Act::Link { to } => format!("Opening {to}"),
         Act::Find { .. } => format!("Searching {app}"),
