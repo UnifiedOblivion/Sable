@@ -712,6 +712,9 @@ const ANSWER: Duration = Duration::from_millis(250);
 /// A window that got stuck since it was asked costs this once.
 const CONNECT: u32 = 600;
 const REPLY: u32 = 700;
+/// The same for a window that answers and is slow to be read. The app still
+/// works on what it was asked before, and that comes on top.
+const SLOW: u32 = 3000;
 /// How long the hands stay after the last request.
 const REST: Duration = Duration::from_secs(30);
 /// Longer than anything here takes. Whoever asked is let go then.
@@ -730,7 +733,11 @@ fn fault(e: windows::core::Error) -> Why {
 /// Lives on its own thread, which has no window.
 struct Hands {
     uia: IUIAutomation,
+    /// The same client, where its limits are set.
+    limits: IUIAutomation2,
     ask: IUIAutomationCacheRequest,
+    /// The last window that took long to read, and was alive.
+    slow: std::cell::Cell<Option<App>>,
     /// The last list, with the controls themselves.
     held: Option<Held>,
     /// Chromium windows whose page has answered.
@@ -759,7 +766,9 @@ impl Hands {
                 .map(|dir| dir.join("hands.json"));
             Ok(Self {
                 uia,
+                limits,
                 ask,
+                slow: Default::default(),
                 held: None,
                 woken: Vec::new(),
                 unsure: Vec::new(),
