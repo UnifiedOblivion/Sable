@@ -18,14 +18,18 @@ pub struct Place {
     class: String,
 }
 impl Place {
-    /// WPF and MFC add a mark of this start of the app to the class, behind
-    /// `[` or `:`. With it no way would ever be found again.
+    /// WPF, MFC and Windows Forms add a mark of this start of the app to the
+    /// class. With it no way would ever be found again.
     pub fn new(app: &str, language: &str, class: &str) -> Self {
-        let class = class.split(['[', ':']).next().unwrap_or_default();
+        let end = ["[", ":", ".app."]
+            .iter()
+            .filter_map(|mark| class.find(mark))
+            .min()
+            .unwrap_or(class.len());
         Self {
             app: app.into(),
             language: language.into(),
-            class: class.into(),
+            class: class[..end].into(),
         }
     }
 }
@@ -194,22 +198,26 @@ mod tests {
     }
     #[test]
     fn a_way_holds_when_the_app_starts_again() {
-        let mut ways = Ways::default();
-        let first = "HwndWrapper[Music.exe;;c42816b4-3023-4e4b-8a60-aac88fa28e06]";
-        let again = "HwndWrapper[Music.exe;;0b1f7c11-90de-4a55-b0a7-51f0a1c5b7f3]";
-        for class in [first, again] {
-            let place = Place::new("music", "en", class);
-            ways.learn(place, 1, wish("play"), "play", Kind::Button);
+        let at = |class| Place::new("music", "en", class);
+        // Each pair as two starts of one app gave it.
+        for (first, again) in [
+            (
+                "HwndWrapper[Music.exe;;c42816b4-3023-4e4b-8a60-aac88fa28e06]",
+                "HwndWrapper[Music.exe;;0b1f7c11-90de-4a55-b0a7-51f0a1c5b7f3]",
+            ),
+            (
+                "WindowsForms10.Window.8.app.0.3cb410e_r8_ad1",
+                "WindowsForms10.Window.8.app.0.8607bf_r8_ad1",
+            ),
+            ("Afx:00400000:b:00010003", "Afx:7ff60000:b:00010005"),
+        ] {
+            let mut ways = Ways::default();
+            ways.learn(at(first), 1, wish("play"), "play", Kind::Button);
+            assert!(ways.get(&at(again), wish("play")).is_some(), "{first}");
+            assert!(ways.get(&at("Other"), wish("play")).is_none());
         }
-        assert_eq!(ways.all.len(), 1);
-        assert!(!serde_json::to_string(&ways.all)
-            .unwrap()
-            .contains("c42816b4"));
-        let place = Place::new("music", "en", "Afx:00400000:b:00010003");
-        ways.learn(place, 1, wish("play"), "play", Kind::Button);
-        let place = Place::new("music", "en", "Afx:7ff60000:b:00010005");
-        assert!(ways.get(&place, wish("play")).is_some());
-        assert_eq!(ways.all.len(), 2);
+        // Two kinds of window of one app stay two.
+        assert_ne!(at("Qt663QWindowIcon"), at("Qt663QWindowToolSaveBits"));
     }
     #[test]
     fn two_failures_end_a_way_and_a_success_between_saves_it() {
