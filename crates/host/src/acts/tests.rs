@@ -1558,6 +1558,29 @@ fn the_desktop_is_shown_and_all_windows_come_back() {
     assert_eq!(stand.room().stands[0].1 .0, Shown::Full);
     app.bar.writable = false;
 }
+/// There is a search with that name, and it is one app and no more.
+#[test]
+fn an_app_named_everything_is_one_app() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut everything = stand.room().apps[0].clone();
+    everything.id = "Everything".into();
+    everything.name = "Everything".into();
+    stand.room().apps[0] = everything;
+    let mut app = shell(&stand);
+    let act = Act::Place {
+        app: name("Everything"),
+        to: Place::Minimized,
+    };
+    let came = ask(&mut app, &[act]).remove(0);
+    assert_eq!(says(&came), "Everything is minimized");
+    assert_eq!(stand.log(), ["place 1 Minimized"]);
+    let last = app.acts.last().and_then(|l| l.app);
+    assert_eq!(last.as_deref(), Some("Everything"));
+    let came = ask(&mut app, &[Act::Undo]).remove(0);
+    assert_eq!(says(&came), "Restored Everything");
+    app.bar.writable = false;
+}
 /// What does not fit is told with its words, and is never taken for an order.
 #[test]
 fn a_value_that_fits_nothing_changes_nothing() {

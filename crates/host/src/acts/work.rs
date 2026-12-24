@@ -156,7 +156,8 @@ pub enum Way {
     /// Start an app again that was closed.
     Open(Application),
     /// Each window with what puts it back, and how it was left. One that had
-    /// not followed yet was left no way in particular.
+    /// not followed yet was left no way in particular. With the name of their
+    /// app, or none where they were all there are.
     Placed(Vec<(Window, Stood, Option<Stands>)>, String),
     /// A control inside a window.
     Control(inside::Control),
@@ -536,7 +537,7 @@ fn place(here: &Here, app: Option<&str>, to: Place) -> Result<Worked, Not> {
         let at = at.filter(|_| to == Place::Restored).unwrap_or(0);
         windows = vec![windows[at]];
     }
-    Ok(placed(here, windows, to, name, is))
+    Ok(placed(here, windows, to, Some(name), is))
 }
 /// "Show the desktop": every window, and the one in front last, so that it
 /// comes back on top of the others.
@@ -552,16 +553,13 @@ fn desktop(here: &Here) -> Worked {
     }
     let front = here.front.as_ref().map(|w| w.window);
     windows.sort_by_key(|w| front == Some(*w));
-    placed(
-        here,
-        windows,
-        Place::Minimized,
-        EVERYTHING.into(),
-        "is minimized",
-    )
+    placed(here, windows, Place::Minimized, None, "is minimized")
 }
-const EVERYTHING: &str = "Everything";
-fn placed(here: &Here, windows: Vec<Window>, to: Place, name: String, is: &str) -> Worked {
+/// Without a name they are all there are. It is no word, as there is an app
+/// that is called "Everything".
+fn placed(here: &Here, windows: Vec<Window>, to: Place, whose: Option<String>, is: &str) -> Worked {
+    let all = whose.is_none();
+    let name = whose.unwrap_or("Everything".into());
     let (mut back, mut followed, mut refused) = (vec![], true, None);
     let mut others = 0;
     for window in windows {
@@ -576,7 +574,7 @@ fn placed(here: &Here, windows: Vec<Window>, to: Place, name: String, is: &str) 
             }
             Ok(Put::Already) => continue,
             // It closed meanwhile, and is not there to be seen.
-            Err(Why::Gone) if name == EVERYTHING => continue,
+            Err(Why::Gone) if all => continue,
             Err(why) => {
                 refused = Some(why);
                 others += 1;
@@ -587,7 +585,7 @@ fn placed(here: &Here, windows: Vec<Window>, to: Place, name: String, is: &str) 
     }
     let outcome = match (back.is_empty(), refused) {
         _ if here.stop.stopped() => Outcome::Stopped,
-        (false, Some(_)) if name == EVERYTHING && followed => {
+        (false, Some(_)) if all && followed => {
             let s = if others == 1 { "" } else { "s" };
             done(format!("Everything but {others} window{s} {is}"))
         }
@@ -597,13 +595,14 @@ fn placed(here: &Here, windows: Vec<Window>, to: Place, name: String, is: &str) 
         }
         (true, None) => already(&format!("{name} {is} already")),
         (false, _) if followed => done(format!("{name} {is}")),
-        _ if name == EVERYTHING => unseen("Some windows haven’t changed yet".into()),
+        _ if all => unseen("Some windows haven’t changed yet".into()),
         _ => unseen(format!("Asked {name}, but it hasn’t changed yet")),
     };
-    let back = (!back.is_empty()).then(|| Way::Placed(back, name.clone()));
+    let whose = if all { String::new() } else { name.clone() };
+    let back = (!back.is_empty()).then(|| Way::Placed(back, whose));
     let worked = Worked::from(outcome).with(back);
     // "It" is an app, and never all of them.
-    if name == EVERYTHING {
+    if all {
         return worked;
     }
     worked.of(&name)
@@ -1013,7 +1012,7 @@ fn placed_back(here: &Here, windows: &[(Window, Stood, Option<Stands>)], name: &
         })
     };
     // Of all of them the others still come back.
-    let all = name == EVERYTHING;
+    let all = name.is_empty();
     if !all && !windows.iter().all(still) {
         return theirs(name);
     }
@@ -1039,11 +1038,9 @@ fn placed_back(here: &Here, windows: &[(Window, Stood, Option<Stands>)], name: &
     let outcome = match refused {
         _ if here.stop.stopped() => Outcome::Stopped,
         Some(why) => no(why),
-        None if left.is_empty() => done(match name {
-            EVERYTHING => "The windows are back".into(),
-            name => format!("Restored {name}"),
-        }),
-        None if name == EVERYTHING => unseen("Some windows haven’t changed yet".into()),
+        None if left.is_empty() && all => done("The windows are back".into()),
+        None if left.is_empty() => done(format!("Restored {name}")),
+        None if all => unseen("Some windows haven’t changed yet".into()),
         None => unseen(format!("Asked {name}, but it hasn’t changed yet")),
     };
     Worked {
