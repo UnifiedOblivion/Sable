@@ -3,7 +3,7 @@
 //! asks `may` before it writes.
 use super::registry::{self as reg, Map, Reg, ABSENT};
 use super::*;
-use crate::{discovery::take, settings};
+use crate::discovery::take;
 use windows::{
     core::{s, w, Interface, BOOL, GUID, HRESULT, HSTRING, PCSTR, PCWSTR, PWSTR},
     Win32::{
@@ -64,7 +64,7 @@ fn own(spec: &'static str, kind: Kind) -> Option<Box<dyn Door>> {
         "desktop_icons" => Box::new(DesktopIcons),
         "panel" => Box::new(screen::Panel),
         "ddc" => Box::new(screen::Ddc(rest == "contrast")),
-        "night" => Box::new(super::night::door(rest)?),
+        "night" => super::night::door(rest)?,
         "mode" => Box::new(screen::Mode::of(rest)?),
         "scale" => Box::new(screen::Scale),
         "hdr" => Box::new(screen::Hdr),
@@ -89,6 +89,7 @@ fn own(spec: &'static str, kind: Kind) -> Option<Box<dyn Door>> {
         "saver" => Box::new(Saver),
         "saver_lock" => Box::new(SaverLock),
         "autohide" => Box::new(AutoHide),
+        "edge" => Box::new(child::Edge),
         "shell" => Box::new(ShellState(rest.parse().ok()?)),
         "context_menu" => Box::new(ContextMenu),
         "mouse_precision" => Box::new(MousePrecision),
@@ -136,19 +137,30 @@ pub fn flag(want: &Value) -> Res<String> {
 pub fn on(state: &str) -> Option<Value> {
     Some(Value::On(state == "1"))
 }
+/// A function before anybody said what it takes.
+pub type Raw = unsafe extern "system" fn() -> isize;
 /// A function of a library that Sable does not load at its start. It stays
 /// loaded once it was needed: some do not survive being unloaded.
-pub fn late(library: PCWSTR, name: PCSTR) -> Res<unsafe extern "system" fn() -> isize> {
+pub fn late(library: PCWSTR, name: PCSTR) -> Res<Raw> {
     unsafe {
         let library = LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
         GetProcAddress(library, name).ok_or(Fault::NotHere("this version of Windows"))
     }
 }
+/// The same for a library by its whole path.
+pub fn late_at(path: &std::path::Path, name: PCSTR) -> Res<Raw> {
+    let path = HSTRING::from(path.as_os_str());
+    late(PCWSTR(path.as_ptr()), name)
+}
 /// The place of a program of Windows, which is never looked up in the PATH.
 pub fn system32(name: &str) -> std::path::PathBuf {
     let mut dir = [0u16; 260];
-    let n = unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut dir)) };
-    std::path::PathBuf::from(String::from_utf16_lossy(&dir[..(n as usize).min(dir.len())])).join(name)
+    let n =
+        unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut dir)) };
+    std::path::PathBuf::from(String::from_utf16_lossy(
+        &dir[..(n as usize).min(dir.len())],
+    ))
+    .join(name)
 }
 /// Open something of Windows: a page, or a program of its own folder.
 pub fn start(what: &str, args: &str) -> Res<()> {
@@ -197,7 +209,7 @@ fn ask_spi<T: Default>(action: u32, first: u32) -> Res<T> {
 fn set_spi(action: u32, first: u32, second: Option<*mut core::ffi::c_void>) -> Res<()> {
     may()?;
     let action = SYSTEM_PARAMETERS_INFO_ACTION(action);
-    Ok(unsafe { SystemParametersInfoW(action, first, second, STORED)? })
+    unsafe { SystemParametersInfoW(action, first, second, STORED) }.map_err(Fault::from)
 }
 impl Door for Spi {
     fn read(&self, _: Option<&Value>) -> Res<String> {
@@ -305,7 +317,11 @@ impl Door for Dark {
             [a, b] if a == b && a != ABSENT => set(Scope::Both, a == "0"),
             _ => {
                 for (path, part) in self.paths().iter().zip(parts) {
-                    let scope = if *path == APPS { Scope::Apps } else { Scope::Windows };
+                    let scope = if *path == APPS {
+                        Scope::Apps
+                    } else {
+                        Scope::Windows
+                    };
                     if part == ABSENT {
                         reg::set_raw(path, None)?;
                         reg::tell('i')
@@ -386,7 +402,7 @@ impl Door for Accent {
         let get = late(w!("uxtheme.dll"), s!("GetUserColorPreference"))?;
         let mut pair = [0u32; 2];
         // The published shape of this call: two colours and a flag.
-        unsafe { std::mem::transmute::<_, Get>(get)(&mut pair, false.into()) }.ok()?;
+        unsafe { std::mem::transmute::<Raw, Get>(get)(&mut pair, false.into()) }.ok()?;
         Ok(format!("{:06x} {:06x}", pair[0], pair[1] & 0xff_ffff))
     }
     fn write(&self, state: &str) -> Res<()> {
@@ -398,7 +414,8 @@ impl Door for Accent {
         }
         const SET: PCSTR = PCSTR(122 as _);
         let set = late(w!("uxtheme.dll"), SET)?;
-        Ok(unsafe { std::mem::transmute::<_, Set>(set)(&pair, true.into()) }.ok()?)
+        let done = unsafe { std::mem::transmute::<Raw, Set>(set)(&pair, true.into()) };
+        done.ok().map_err(Fault::from)
     }
     fn aim(&self, want: &Value, now: &str) -> Res<String> {
         let Value::Pick(n) = want else {
@@ -486,7 +503,7 @@ impl Door for WallpaperFit {
     fn write(&self, state: &str) -> Res<()> {
         may()?;
         let n = state.parse().map_err(|_| Fault::Page)?;
-        Ok(unsafe { wallpaper()?.SetPosition(DESKTOP_WALLPAPER_POSITION(n))? })
+        unsafe { wallpaper()?.SetPosition(DESKTOP_WALLPAPER_POSITION(n)) }.map_err(Fault::from)
     }
     fn aim(&self, want: &Value, _: &str) -> Res<String> {
         // Windows counts them in the order of the table.
@@ -508,13 +525,8 @@ fn desktop() -> Res<IFolderView2> {
         let shell: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)?;
         const DESKTOP: i32 = 0;
         let (place, none, mut window) = (VARIANT::from(DESKTOP), VARIANT::default(), 0);
-        let desk = shell.FindWindowSW(
-            &place,
-            &none,
-            SWC_DESKTOP,
-            &mut window,
-            SWFO_NEEDDISPATCH,
-        )?;
+        let desk =
+            shell.FindWindowSW(&place, &none, SWC_DESKTOP, &mut window, SWFO_NEEDDISPATCH)?;
         let browser: IShellBrowser = desk
             .cast::<IServiceProvider>()?
             .QueryService(&SID_STopLevelBrowser)?;
@@ -530,7 +542,7 @@ impl Door for DesktopIcons {
         may()?;
         let none = FWF_NOICONS.0 as u32;
         let flags = if state == "1" { 0 } else { none };
-        Ok(unsafe { desktop()?.SetCurrentFolderFlags(none, flags)? })
+        unsafe { desktop()?.SetCurrentFolderFlags(none, flags) }.map_err(Fault::from)
     }
     fn aim(&self, want: &Value, _: &str) -> Res<String> {
         flag(want)
@@ -570,7 +582,9 @@ impl Door for DirectX {
         Ok(all)
     }
     fn means(&self, state: &str) -> Option<Value> {
-        let mine = state.split(';').find_map(|p| p.split_once('=').filter(|(n, _)| *n == self.0));
+        let mine = state
+            .split(';')
+            .find_map(|p| p.split_once('=').filter(|(n, _)| *n == self.0));
         Some(Value::On(mine.is_some_and(|(_, v)| v == "1")))
     }
 }
@@ -625,7 +639,9 @@ impl Door for Sounds {
             *plays = Some(match (path == SCHEME, on) {
                 (true, true) => ".Default".into(),
                 (true, false) => ".None".into(),
-                (false, true) => reg::text(&path.replace(".Current", ".Default")).unwrap_or_default(),
+                (false, true) => {
+                    reg::text(&path.replace(".Current", ".Default")).unwrap_or_default()
+                }
                 (false, false) => String::new(),
             });
         }
@@ -658,12 +674,15 @@ impl Door for Quiet {
             return Err(Fault::Page);
         }
         let id = take(id);
-        id.strip_prefix(PROFILE).map(str::to_owned).ok_or(Fault::Page)
+        id.strip_prefix(PROFILE)
+            .map(str::to_owned)
+            .ok_or(Fault::Page)
     }
     fn write(&self, state: &str) -> Res<()> {
         may()?;
         let id = HSTRING::from(format!("{PROFILE}{state}"));
-        Ok(unsafe { quiet()?.select(PCWSTR(id.as_ptr())).ok()? })
+        let done = unsafe { quiet()?.select(PCWSTR(id.as_ptr())) };
+        done.ok().map_err(Fault::from)
     }
     fn aim(&self, want: &Value, now: &str) -> Res<String> {
         match want {
@@ -695,8 +714,8 @@ impl PowerMode {
     fn call(name: PCSTR, id: &mut GUID) -> Res<()> {
         type Call = unsafe extern "system" fn(*mut GUID) -> u32;
         let call = late(w!("powrprof.dll"), name)?;
-        let code = unsafe { std::mem::transmute::<_, Call>(call)(id) };
-        Ok(WIN32_ERROR(code).ok()?)
+        let code = unsafe { std::mem::transmute::<Raw, Call>(call)(id) };
+        WIN32_ERROR(code).ok().map_err(Fault::from)
     }
     fn of(half: &str) -> Res<String> {
         let mut id = GUID::zeroed();
@@ -768,7 +787,8 @@ impl Door for PowerPlan {
     fn write(&self, state: &str) -> Res<()> {
         may()?;
         let id = u128::from_str_radix(state, 16).map_err(|_| Fault::Page)?;
-        Ok(unsafe { PowerSetActiveScheme(None, Some(&GUID::from_u128(id))).ok()? })
+        let done = unsafe { PowerSetActiveScheme(None, Some(&GUID::from_u128(id))) };
+        done.ok().map_err(Fault::from)
     }
     fn aim(&self, want: &Value, _: &str) -> Res<String> {
         let Value::Pick(n) = want else {
@@ -820,7 +840,11 @@ impl Plan {
     }
     fn state(&self, plan: GUID) -> Res<String> {
         let (mut mains, mut battery) = (0, 0);
-        let (plan_, group, id) = (Some(&raw const plan), Some(&raw const self.group), Some(&raw const self.id));
+        let (plan_, group, id) = (
+            Some(&raw const plan),
+            Some(&raw const self.group),
+            Some(&raw const self.id),
+        );
         unsafe {
             PowerReadACValueIndex(None, plan_, group, id, &mut mains).ok()?;
             WIN32_ERROR(PowerReadDCValueIndex(None, plan_, group, id, &mut battery)).ok()?;
@@ -944,7 +968,10 @@ impl Door for Awake {
             }
         }
         drop(held);
-        match state.strip_prefix("for ").and_then(|n| n.parse().ok()) {
+        match state
+            .strip_prefix("for ")
+            .and_then(|n| n.parse::<u64>().ok())
+        {
             Some(minutes) => clock::at(clock::Key::Awake, Duration::from_secs(60 * minutes)),
             None => {
                 clock::cancel(clock::Key::Awake);
@@ -1013,7 +1040,7 @@ fn saver_chosen() -> bool {
 impl Door for Saver {
     fn read(&self, _: Option<&Value>) -> Res<String> {
         Ok(bit(
-            saver_chosen() && ask_spi::<u32>(SPI_GETSCREENSAVEACTIVE.0, 0)? != 0,
+            saver_chosen() && ask_spi::<u32>(SPI_GETSCREENSAVEACTIVE.0, 0)? != 0
         ))
     }
     fn write(&self, state: &str) -> Res<()> {
@@ -1066,7 +1093,11 @@ impl Door for AutoHide {
     }
     fn write(&self, state: &str) -> Res<()> {
         may()?;
-        let to = if state == "1" { ABS_AUTOHIDE } else { ABS_ALWAYSONTOP };
+        let to = if state == "1" {
+            ABS_AUTOHIDE
+        } else {
+            ABS_ALWAYSONTOP
+        };
         taskbar(ABM_SETSTATE, to);
         Ok(())
     }
@@ -1158,7 +1189,12 @@ impl Door for MousePrecision {
             return Ok(now.into());
         }
         // What Windows' own page writes.
-        Ok(if *want == Value::On(true) { "6 10 1" } else { "0 0 0" }.into())
+        Ok(if *want == Value::On(true) {
+            "6 10 1"
+        } else {
+            "0 0 0"
+        }
+        .into())
     }
     fn means(&self, state: &str) -> Option<Value> {
         Some(Value::On(!state.ends_with(" 0")))
@@ -1299,7 +1335,11 @@ impl Door for Filter {
             }
         }
         // The program that Windows' own shortcut starts reads both.
-        quietly("AtBroker.exe", &["/colorfiltershortcut", "/resettransferkeys"], None)
+        quietly(
+            "AtBroker.exe",
+            &["/colorfiltershortcut", "/resettransferkeys"],
+            None,
+        )
     }
     fn aim(&self, want: &Value, now: &str) -> Res<String> {
         let (active, filter) = now.split_once(' ').ok_or(Fault::Page)?;
@@ -1326,9 +1366,44 @@ impl Door for Filter {
 
 /// Magnifier, Narrator, captions: on while their program runs.
 struct Program(&'static str);
+/// The windows of these processes that a person could close.
+fn windows_of(pids: &[u32]) -> Vec<HWND> {
+    unsafe extern "system" fn collect(h: HWND, l: LPARAM) -> BOOL {
+        (*(l.0 as *mut Vec<HWND>)).push(h);
+        true.into()
+    }
+    let mut all: Vec<HWND> = vec![];
+    // Every window is noted before one is asked anything.
+    let _ = unsafe { EnumWindows(Some(collect), LPARAM((&raw mut all) as isize)) };
+    all.retain(|h| {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(*h, Some(&mut pid)) };
+        pids.contains(&pid) && unsafe { IsWindowVisible(*h) }.as_bool()
+    });
+    all
+}
 impl Program {
     fn runs(&self) -> Vec<u32> {
-        crate::discovery::pids_of(self.0)
+        use windows::Win32::System::Diagnostics::ToolHelp::*;
+        let mut all = vec![];
+        let Ok(list) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+            return all;
+        };
+        let list = crate::Process(list);
+        let mut one = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = unsafe { Process32FirstW(list.0, &mut one) };
+        while more.is_ok() {
+            let end = one.szExeFile.iter().position(|c| *c == 0).unwrap_or(0);
+            let name = String::from_utf16_lossy(&one.szExeFile[..end]);
+            if name.eq_ignore_ascii_case(self.0) {
+                all.push(one.th32ProcessID)
+            }
+            more = unsafe { Process32NextW(list.0, &mut one) };
+        }
+        all
     }
 }
 impl Door for Program {
@@ -1346,10 +1421,8 @@ impl Door for Program {
         // Asked to close, never ended. One that runs above Sable does not
         // hear it, and Windows' own handler is asked next.
         let mut asked = false;
-        for pid in self.runs() {
-            for window in crate::discovery::windows_of(pid) {
-                asked |= unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
-            }
+        for window in windows_of(&self.runs()) {
+            asked |= unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.is_ok()
         }
         asked.then_some(()).ok_or(Fault::Refused)
     }
@@ -1363,7 +1436,7 @@ impl Door for Program {
 
 /// Run a program of Windows without a window. With a limit, its answer is
 /// waited for and has to be good.
-fn quietly(name: &str, args: &[&str], limit: Option<(Duration, Wait)>) -> Res<()> {
+pub fn quietly(name: &str, args: &[&str], limit: Option<(Duration, Wait)>) -> Res<()> {
     use std::os::windows::process::CommandExt;
     may()?;
     let mut child = std::process::Command::new(system32(name))
@@ -1533,11 +1606,17 @@ pub mod tests {
         let door = DirectX("AutoHDREnable");
         let now = "VRROptimizeEnable=1;AutoHDREnable=0;SwapEffectUpgradeEnable=1;";
         let to = door.aim(&Value::On(true), now).unwrap();
-        assert_eq!(to, "VRROptimizeEnable=1;SwapEffectUpgradeEnable=1;AutoHDREnable=1;");
+        assert_eq!(
+            to,
+            "VRROptimizeEnable=1;SwapEffectUpgradeEnable=1;AutoHDREnable=1;"
+        );
         assert_eq!(door.means(&to), Some(Value::On(true)));
         assert_eq!(door.aim(&Value::On(true), &to).unwrap(), to);
         // Nothing there yet, and nothing is written for "off".
-        assert_eq!(door.aim(&Value::On(true), ABSENT).unwrap(), "AutoHDREnable=1;");
+        assert_eq!(
+            door.aim(&Value::On(true), ABSENT).unwrap(),
+            "AutoHDREnable=1;"
+        );
         assert_eq!(door.aim(&Value::On(false), ABSENT).unwrap(), ABSENT);
     }
     #[test]
@@ -1561,8 +1640,14 @@ pub mod tests {
     }
     #[test]
     fn quiet_of_another_kind_stays_what_was_chosen() {
-        assert_eq!(Quiet.aim(&Value::On(true), "AlarmsOnly").unwrap(), "AlarmsOnly");
-        assert_eq!(Quiet.aim(&Value::On(true), "Unrestricted").unwrap(), "PriorityOnly");
+        assert_eq!(
+            Quiet.aim(&Value::On(true), "AlarmsOnly").unwrap(),
+            "AlarmsOnly"
+        );
+        assert_eq!(
+            Quiet.aim(&Value::On(true), "Unrestricted").unwrap(),
+            "PriorityOnly"
+        );
         assert_eq!(Quiet.means("AlarmsOnly"), Some(Value::On(true)));
     }
     #[test]
@@ -1592,11 +1677,19 @@ pub mod tests {
         assert!(!hardware::armed());
         let limit = Duration::from_millis(1);
         for s in rows().iter().filter(|s| s.kind == Kind::Action) {
-            assert_eq!(act(s.doors, limit, &patient), Err(Fault::Unarmed), "{}", s.id);
+            assert_eq!(
+                act(s.doors, limit, &patient),
+                Err(Fault::Unarmed),
+                "{}",
+                s.id
+            );
         }
         assert_eq!(start("ms-settings:display", ""), Err(Fault::Unarmed));
         assert!(!super::super::open("ms-settings:display"));
         assert!(!shut_down_now());
-        assert_eq!(quietly("ipconfig.exe", &["/flushdns"], None), Err(Fault::Unarmed));
+        assert_eq!(
+            quietly("ipconfig.exe", &["/flushdns"], None),
+            Err(Fault::Unarmed)
+        );
     }
 }

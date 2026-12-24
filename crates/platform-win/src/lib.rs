@@ -20,6 +20,7 @@ pub mod settings;
 pub mod shortcuts;
 pub mod storage;
 pub mod taskbar;
+pub mod tune;
 pub mod vitals;
 pub mod volume;
 pub mod widgets;

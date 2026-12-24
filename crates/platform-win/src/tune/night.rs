@@ -332,8 +332,8 @@ mod tests {
     const EXAMPLE: [u8; 60] = [
         0x43, 0x42, 1, 0, 0x0a, 2, 1, 0, 0x2a, 6, 0xec, 0xa0, 0xf4, 0xbe, 6, 0x2a, 0x2b, 0x0e, 38,
         0x43, 0x42, 1, 0, 2, 1, 0xc2, 0x0a, 0, 0xca, 0x14, 0x0e, 1, 0x2e, 15, 0, 0xca, 0x1e, 0,
-        0xcf, 0x28, 0xcc, 0x2b, 0xca, 0x32, 0x0e, 19, 0x2e, 23, 0, 0xca, 0x3c, 0x0e, 7, 0x2e, 12, 0,
-        0, 0, 0, 0,
+        0xcf, 0x28, 0xcc, 0x2b, 0xca, 0x32, 0x0e, 19, 0x2e, 23, 0, 0xca, 0x3c, 0x0e, 7, 0x2e, 12,
+        0, 0, 0, 0, 0,
     ];
     #[test]
     fn a_record_is_read_and_written_byte_for_byte() {
@@ -370,7 +370,10 @@ mod tests {
         record.set(20, UINT64, Some(vec![5]));
         record.set(0, INT32, Some(vec![0]));
         // In the order Windows writes them.
-        assert_eq!(record.fields.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 20]);
+        assert_eq!(
+            record.fields.iter().map(|f| f.0).collect::<Vec<_>>(),
+            [0, 20]
+        );
         let bytes = record.bytes();
         let list = bytes.windows(6).any(|w| w == [0x43, 0x42, 1, 0, 0x10, 0]);
         assert!(list, "{bytes:02x?}");

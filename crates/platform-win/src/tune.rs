@@ -12,15 +12,19 @@ use crate::hardware;
 use std::sync::{LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+mod apps;
 mod child;
 mod clock;
 mod doors;
 mod facts;
 mod index;
 mod journal;
+mod net;
+mod night;
 mod registry;
 mod say;
 mod screen;
+mod time;
 mod words;
 
 pub use child::child;
@@ -227,7 +231,9 @@ trait Door {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outcome {
     /// It was so before. Nothing was changed.
-    Already { says: String },
+    Already {
+        says: String,
+    },
     Changed {
         says: String,
         /// The number of the change, for `undo` and `keep`.
@@ -236,9 +242,14 @@ pub enum Outcome {
         returns: Option<Duration>,
     },
     /// It was started, and there is nothing to read back.
-    Opened { says: String },
+    Opened {
+        says: String,
+    },
     /// Only after a yes to exactly this.
-    Ask { asks: String, yes: String },
+    Ask {
+        asks: String,
+        yes: String,
+    },
     /// Nothing was changed. The page is where it can be, when there is one.
     Page {
         says: String,
@@ -246,12 +257,21 @@ pub enum Outcome {
         opened: bool,
     },
     /// Nothing was changed, and no page helps.
-    Not { says: String },
+    Not {
+        says: String,
+    },
     /// Several fit.
-    Which { asks: String, answers: Vec<String> },
+    Which {
+        asks: String,
+        answers: Vec<String>,
+    },
     /// It was tried, the state did not follow, and it could not be put back.
-    Unseen { says: String },
-    Read { says: String },
+    Unseen {
+        says: String,
+    },
+    Read {
+        says: String,
+    },
     /// Another part of Sable does this one.
     Elsewhere(Part),
     Stopped,
@@ -373,7 +393,9 @@ impl Setting {
         self.doors.split(" + ")
     }
     fn ways(&self) -> Vec<Box<dyn Door>> {
-        self.specs().filter_map(doors::door).collect()
+        self.specs()
+            .filter_map(|spec| doors::door(spec, self.kind))
+            .collect()
     }
     /// Whether Sable has any door that can change it.
     pub fn changeable(&self) -> bool {
@@ -549,6 +571,10 @@ fn pass(
             yes: say::yes(s, &shown),
         });
     }
+    // An administrator's act that could not be taken back is not begun.
+    if s.admin && !child::permitted(s, &was) {
+        return Err(Fault::Page);
+    }
     // Saved before the first write, so that nothing that happens after it can
     // lose what was there. No journal, no change.
     let number = journal
@@ -589,7 +615,7 @@ fn pass(
 /// or it was stopped.
 fn put(s: &Setting, door: &dyn Door, state: &str, wait: Wait) -> Res<bool> {
     if s.admin {
-        child::elevated(s, state, wait)?
+        child::elevated(s, state)?
     } else {
         door.write(state)?
     }
@@ -652,7 +678,7 @@ fn act(s: &'static Setting, yes: bool, wait: Wait) -> Outcome {
         };
     }
     let done = if s.admin {
-        may().and_then(|()| child::elevated(s, "do", wait))
+        child::elevated(s, "do")
     } else {
         doors::act(spec, s.settle, wait)
     };
@@ -798,7 +824,8 @@ pub fn recover() {
     let _own = crate::Apartment::enter();
     let _alone = alone();
     for entry in journal.open() {
-        let door = setting(&entry.setting).and_then(|s| Some((s, s.ways().into_iter().nth(entry.door)?)));
+        let door =
+            setting(&entry.setting).and_then(|s| Some((s, s.ways().into_iter().nth(entry.door)?)));
         match door {
             Some((s, door)) => mend(s, door.as_ref(), &journal, &entry),
             None => journal.drop(entry.id),
@@ -875,20 +902,30 @@ pub mod trial {
     /// A value that is not the present one and close to it.
     pub fn other(s: &Setting) -> Option<Value> {
         let _own = crate::Apartment::enter();
-        let (door, now) = s.ways().into_iter().filter(|d| !d.read_only()).find_map(|d| {
-            let now = d.read(None).ok()?;
-            Some((d, now))
-        })?;
+        let (door, now) = s
+            .ways()
+            .into_iter()
+            .filter(|d| !d.read_only())
+            .find_map(|d| {
+                let now = d.read(None).ok()?;
+                Some((d, now))
+            })?;
         let is = door.means(&now);
         Some(match (s.kind, is) {
             (Kind::Switch | Kind::Awhile, Some(Value::On(on))) => Value::On(!on),
-            (Kind::Pick(names), Some(Value::Pick(n))) => {
-                Value::Pick(if n > 0 { n - 1 } else { u8::from(options(names).count() > 1) })
-            }
+            (Kind::Pick(names), Some(Value::Pick(n))) => Value::Pick(if n > 0 {
+                n - 1
+            } else {
+                u8::from(options(names).count() > 1)
+            }),
             (Kind::Pick(_), None) => Value::Pick(0),
             (Kind::Level { lo, hi, step, .. }, Some(Value::To(n))) => {
                 let small = (step / 2).max(1);
-                Value::By(if n + small <= hi && n > lo { small } else { -small })
+                Value::By(if n + small <= hi && n > lo {
+                    small
+                } else {
+                    -small
+                })
             }
             (Kind::Minutes { .. }, Some(Value::Minutes(n))) => {
                 Value::Minutes(if n == 0 { 60 } else { n + 1 })

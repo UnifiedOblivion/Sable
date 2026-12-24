@@ -1,0 +1,127 @@
+privacy-microphone	PrivacyMicrophone
+privacy-webcam	PrivacyWebcam
+workplace	NetworkWorkplace WorkAccess
+emailandaccounts	AccountsEmailApp
+otherusers	AccountsUsers OtherUsers
+signinoptions	SignInOptions
+backup	AccountsSync RestoreBackup RestoreOneBackup
+yourinfo	AccountsPicture
+appsfeatures	AppsSizes InstalledApps
+appsforwebsites	AppsForWebsites
+defaultapps	AppsDefaults
+optionalfeatures	OptionalFeatures
+startupapps	Startup
+videoplayback	Video
+autoplay	PCSystemAutoPlay
+bluetooth	Devices PCSystemBluetooth
+connecteddevices	PCSystemDevices
+camera	DevicesCameras
+mousetouchpad	Mouse PCSystemDeviceSettings
+pen	DevicesPen
+printers	DevicesPrinters
+devices-touch	DevicesTouch
+devices-touchpad	DevicesTouchpad
+typing	TimeRegionKeyboard TimeRegionSpelling
+usb	Usb
+wheel	RadialController
+mobile-devices	DevicesMobileDevices
+easeofaccess-audio	EaseOfAccessAudio
+easeofaccess-closedcaptioning	EaseOfAccessClosedCaptioning
+easeofaccess-colorfilter	EaseOfAccessColorFilter
+easeofaccess-display	EaseOfAccessTextSize
+easeofaccess-eyecontrol	EaseOfAccessEyeGaze
+easeofaccess-hearingaids	EaseOfAccessHearingAids
+easeofaccess-highcontrast	EaseOfAccessHighContrast
+easeofaccess-keyboard	EaseOfAccessKeyboard
+easeofaccess-magnifier	EaseOfAccessMagnifier
+easeofaccess-mouse	EaseOfAccessMouse
+easeofaccess-mousepointer	EaseOfAccessMousePointer
+easeofaccess-narrator	EaseOfAccessNarrator EaseOfAccessNarratorNS
+easeofaccess-speechrecognition	EaseOfAccessSpeechRecognition
+easeofaccess-cursor	EaseOfAccessTextCursor
+easeofaccess-visualeffects	EaseOfAccessVisualEffects
+family-group	YourFamilyGroup
+gaming-gamebar	GameBar
+gaming-gamedvr	GameDVR
+gaming-gamemode	GameMode
+gaming-fullscreen	GamingPosture
+network-status	NetworkStatus
+network-advancedsettings	NetworkManageAdapterOptions
+network-airplanemode	NetworkAirplaneMode
+network-cellular	NetworkMobileBroadband
+network-dialup	NetworkDialup
+network-directaccess	NetworkDirectAccess
+network-ethernet	NetworkEthernet
+network-mobilehotspot	NetworkMobileHotspot
+network-proxy	NetworkProxy
+network-vpn	NetworkVPN
+network-wifi	NetworkWiFi
+personalization-background	Background Background2
+colors	Colors Colors2
+personalization-lighting	DevicesDL
+fonts	Fonts
+lockscreen	LockScreen LockScreenOld
+personalization-start	Start Start2
+taskbar	Taskbar
+personalization-textinput	PersonalizationTextInput
+themes	Themes
+deviceusage	UserIntent
+privacy-accountinfo	PrivacyAccountInfo
+privacy-activityhistory	PrivacyActivityHistory
+privacy-appdiagnostics	PrivacyAppDiagnostics PrivacyAppDiagnostics2
+privacy-automaticfiledownloads	PrivacyAppRequestedDownloads
+privacy-backgroundapps	PrivacyBackgroundApps
+privacy-calendar	PrivacyCalendar
+privacy-callhistory	PrivacyCallHistory
+privacy-contacts	PrivacyContacts
+privacy-documents	PrivacyDocuments
+privacy-downloadsfolder	PrivacyDownloadsFolder
+privacy-email	PrivacyEmail
+privacy-eyetracker	PrivacyGaze
+privacy-feedback	PrivacySIUFSettings
+privacy-broadfilesystemaccess	PrivacyBroadFileSystemAccess
+privacy-general	PrivacyGeneral
+privacy-graphicscaptureprogrammatic	PrivacyGraphicsCaptureProgrammatic
+privacy-graphicscapturewithoutborder	PrivacyGraphicsCaptureWithoutBorder
+privacy-speechtyping	PrivacyPersonalization
+privacy-location	PrivacyLocation
+privacy-messaging	PrivacyMessaging
+privacy-motion	PrivacyMotionData
+privacy-musiclibrary	PrivacyMusicLibrary
+privacy-notifications	PrivacyNotifications
+privacy-customdevices	PrivacyCustomPeripherals
+privacy-phonecalls	PrivacyPhoneCall
+privacy-pictures	PrivacyPictures
+privacy-radios	PrivacyRadios
+privacy-speech	PrivacySpeech
+privacy-tasks	PrivacyTasks
+privacy-videos	PrivacyVideos
+privacy-voiceactivation	PrivacyVoiceActivation
+search-permissions	SearchPermissionsAndHistory
+sound	Audio Sound
+about	About
+batterysaver	BatterySaver
+clipboard	Clipboard
+display	Display PCSystemDisplay PCSystemDisplayRemote
+deviceencryption	DeviceEncryption DeviceEncryption2
+quiethours	Focus
+multitasking	MultiTasking
+project	Continuum
+crossdevice	SharedExperiences SharedExperiences2
+notifications	AppsNotifications
+remotedesktop	RemoteDesktop
+powersleep	PCSystemPower PowerAndBattery
+storagesense	StorageSense StorageSenseStorageOverview
+dateandtime	TimeRegionDateTime
+regionformatting	TimeRegionRegion
+regionlanguage	TimeRegionLanguage
+speech	Speech
+activation	Activate RestoreActivation
+findmydevice	FindMyDevice
+developers	AdvancedSystemSettings RestoreDeveloperOptions
+recovery	RestoreRecovery RestoreRestore
+troubleshoot	RestoreTroubleshoot Troubleshoot
+windowsdefender	WindowsDefender
+windowsinsider	Flights RestoreWindowsInsider
+windowsupdate	RestoreMusUpdate WindowsUpdate
+privacy-presencesensing	PrivacyHumanPresence

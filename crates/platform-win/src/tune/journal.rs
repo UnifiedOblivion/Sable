@@ -151,7 +151,8 @@ pub mod tests {
     pub struct Own(pub PathBuf);
     impl Own {
         pub fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!("sable-tune-{name}-{}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("sable-tune-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             PLACE.set(Some(dir.join(FILE)));

@@ -52,7 +52,17 @@ pub fn raw(path: &str) -> Res<Option<(u32, Vec<u8>)>> {
     let (key, name) = (HSTRING::from(key), HSTRING::from(name));
     let (mut kind, mut size) = (REG_VALUE_TYPE::default(), 0u32);
     let flags = RRF_RT_ANY | RRF_NOEXPAND;
-    let code = unsafe { RegGetValueW(hive, &key, &name, flags, Some(&mut kind), None, Some(&mut size)) };
+    let code = unsafe {
+        RegGetValueW(
+            hive,
+            &key,
+            &name,
+            flags,
+            Some(&mut kind),
+            None,
+            Some(&mut size),
+        )
+    };
     if code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND {
         return Ok(None);
     }
@@ -428,7 +438,8 @@ pub mod tests {
         set_number(b, 1).unwrap();
         let was = door.read(None).unwrap();
         assert_eq!(was, "-\n1");
-        door.write(&door.aim(&Value::On(false), &was).unwrap()).unwrap();
+        door.write(&door.aim(&Value::On(false), &was).unwrap())
+            .unwrap();
         assert_eq!((number(a), number(b)), (Some(0), Some(0)));
         door.write(&was).unwrap();
         assert_eq!((raw(a).unwrap(), number(b)), (None, Some(1)));

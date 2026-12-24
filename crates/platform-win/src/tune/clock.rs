@@ -102,8 +102,11 @@ pub mod tests {
     /// Numbers no journal has, for this test alone.
     pub const MINE: u64 = 1 << 40;
     pub static RUNG: Mutex<Vec<u64>> = Mutex::new(vec![]);
+    /// There is one clock. Tests that look at it take turns.
+    pub static ONE: Mutex<()> = Mutex::new(());
     #[test]
     fn what_is_due_is_done_once_in_order_and_the_thread_ends() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let key = |n| Key::Return(MINE + n);
         at(key(1), Duration::from_millis(60));
         at(key(2), Duration::from_millis(20));

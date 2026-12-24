@@ -32,7 +32,10 @@ fn fit(entry: &str, said: &str) -> u8 {
 /// The one entry that was meant, or all that could have been.
 pub fn one_of(all: Vec<String>, said: &str) -> Res<String> {
     let best = all.iter().map(|e| fit(e, said)).max().unwrap_or(0);
-    let mut found: Vec<_> = all.into_iter().filter(|e| best > 0 && fit(e, said) == best).collect();
+    let mut found: Vec<_> = all
+        .into_iter()
+        .filter(|e| best > 0 && fit(e, said) == best)
+        .collect();
     match found.len() {
         0 => Err(Fault::NotHere("that name")),
         1 => Ok(found.remove(0)),
@@ -65,7 +68,9 @@ fn notifications() -> Vec<Entry> {
     reg::keys(NOTIFICATIONS)
         .into_iter()
         .map(|id| {
-            let title = reg::text(&format!(r"U\Software\Classes\AppUserModelId\{id}\DisplayName"));
+            let title = reg::text(&format!(
+                r"U\Software\Classes\AppUserModelId\{id}\DisplayName"
+            ));
             let mut names = vec![id.split(['!', '_']).next().unwrap_or(&id).to_owned()];
             names.extend(title.filter(|t| !t.starts_with('@')));
             Entry {
@@ -92,10 +97,13 @@ fn startup() -> Vec<Entry> {
         .into_iter()
         .map(|name| Entry {
             path: format!("{APPROVED}{name}"),
-            names: [Some(name.clone()), reg::text(&format!("{RUN}{name}")).and_then(|c| program(&c))]
-                .into_iter()
-                .flatten()
-                .collect(),
+            names: [
+                Some(name.clone()),
+                reg::text(&format!("{RUN}{name}")).and_then(|c| program(&c)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
         })
         .collect();
     all.extend(reg::names(FOLDER).into_iter().map(|name| Entry {
@@ -131,12 +139,16 @@ impl PerApp {
         };
         let score = |e: &Entry| e.names.iter().map(|n| fit(n, said)).max().unwrap_or(0);
         let best = all.iter().map(score).max().unwrap_or(0);
-        let mut found: Vec<_> = all.iter().filter(|e| best > 0 && score(e) == best).collect();
+        let mut found: Vec<_> = all
+            .iter()
+            .filter(|e| best > 0 && score(e) == best)
+            .collect();
         found.dedup_by(|a, b| a.path == b.path);
         match found[..] {
             [] => {
                 let everyone = EVERYONE.iter().flat_map(|k| reg::names(k));
-                if matches!(self.0, What::Startup) && everyone.into_iter().any(|n| fit(&n, said) > 0)
+                if matches!(self.0, What::Startup)
+                    && everyone.into_iter().any(|n| fit(&n, said) > 0)
                 {
                     return Err(Fault::Refused);
                 }
@@ -153,7 +165,10 @@ impl PerApp {
     }
     fn of_path(path: &str) -> Res<String> {
         let value = reg::raw(path)?.map(|(_, b)| b.iter().map(|b| format!("{b:02x}")).collect());
-        Ok(format!("{path}\n{}", value.unwrap_or(reg::ABSENT.to_owned())))
+        Ok(format!(
+            "{path}\n{}",
+            value.unwrap_or(reg::ABSENT.to_owned())
+        ))
     }
     /// A store app counts its states. The others have twelve bytes.
     fn is_store(path: &str) -> bool {
@@ -242,7 +257,9 @@ impl Door for PerApp {
                 }
             }
         };
-        let name = path.trim_end_matches(r"\Enabled").trim_end_matches(r"\State");
+        let name = path
+            .trim_end_matches(r"\Enabled")
+            .trim_end_matches(r"\State");
         Some(Value::App(name.rsplit('\\').next()?.into(), on))
     }
 }
@@ -253,7 +270,12 @@ mod tests {
     #[test]
     fn a_name_that_was_said_finds_one_entry() {
         let all = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let list = all(&["com.squirrel.Discord.Discord", "Spotify", "AppleInc.AppleMusic", "Steam"]);
+        let list = all(&[
+            "com.squirrel.Discord.Discord",
+            "Spotify",
+            "AppleInc.AppleMusic",
+            "Steam",
+        ]);
         for (said, right) in [
             ("discord", 0),
             ("Spotify", 1),
@@ -262,7 +284,10 @@ mod tests {
         ] {
             assert_eq!(one_of(list.clone(), said).unwrap(), list[right], "{said}");
         }
-        assert!(matches!(one_of(list.clone(), "slack"), Err(Fault::NotHere(_))));
+        assert!(matches!(
+            one_of(list.clone(), "slack"),
+            Err(Fault::NotHere(_))
+        ));
         // A name of its own before one that only holds it.
         let two = all(&["SteamVR", "Steam"]);
         assert_eq!(one_of(two, "steam").unwrap(), "Steam");
@@ -297,7 +322,10 @@ mod tests {
     #[test]
     fn the_program_of_a_command_line() {
         let name = |c| program(c).unwrap_or_default();
-        assert_eq!(name(r#""C:\Apps\Update.exe" --processStart Discord.exe"#), "Update");
+        assert_eq!(
+            name(r#""C:\Apps\Update.exe" --processStart Discord.exe"#),
+            "Update"
+        );
         assert_eq!(name(r"C:\Program Files\Steam\steam.exe -silent"), "steam");
         assert_eq!(program("no program"), None);
     }

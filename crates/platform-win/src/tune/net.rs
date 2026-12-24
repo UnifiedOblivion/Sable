@@ -1,5 +1,5 @@
 //! Radios, networks, proxy and DNS.
-use super::doors::{bit, flag, late, on};
+use super::doors::{bit, flag, late, on, Raw};
 use super::registry::{self as reg, ABSENT};
 use super::*;
 use std::net::IpAddr;
@@ -75,7 +75,8 @@ impl Door for Airplane {
     }
     fn write(&self, state: &str) -> Res<()> {
         may()?;
-        Ok(unsafe { radios()?.set_state(i32::from(state == "0")).ok()? })
+        let done = unsafe { radios()?.set_state(i32::from(state == "0")) };
+        done.ok().map_err(Fault::from)
     }
     fn aim(&self, want: &Value, _: &str) -> Res<String> {
         flag(want)
@@ -149,7 +150,9 @@ fn address(socket: *const SOCKADDR) -> Option<IpAddr> {
                 let b = (*socket.cast::<SOCKADDR_IN>()).sin_addr.S_un.S_addr;
                 Some(IpAddr::from(b.to_ne_bytes()))
             }
-            AF_INET6 => Some(IpAddr::from((*socket.cast::<SOCKADDR_IN6>()).sin6_addr.u.Byte)),
+            AF_INET6 => Some(IpAddr::from(
+                (*socket.cast::<SOCKADDR_IN6>()).sin6_addr.u.Byte,
+            )),
             _ => None,
         }
     }
@@ -255,8 +258,7 @@ impl Door for Dns {
 /// The network this PC is in now, by Windows' own list of them.
 fn network() -> Res<INetwork> {
     unsafe {
-        let list: INetworkListManager =
-            CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL)?;
+        let list: INetworkListManager = CoCreateInstance(&NetworkListManager, None, CLSCTX_ALL)?;
         let all = list.GetNetworks(NLM_ENUM_NETWORK_CONNECTED)?;
         let mut one = [None];
         while all.Next(&mut one, None).is_ok() {
@@ -303,7 +305,7 @@ impl Door for Profile {
         may()?;
         let (id, category) = state.split_once(' ').ok_or(Fault::Page)?;
         let category = category.parse().map_err(|_| Fault::Page)?;
-        Ok(unsafe { Self::of(id)?.SetCategory(NLM_NETWORK_CATEGORY(category))? })
+        unsafe { Self::of(id)?.SetCategory(NLM_NETWORK_CATEGORY(category)) }.map_err(Fault::from)
     }
     fn aim(&self, want: &Value, now: &str) -> Res<String> {
         let (id, category) = now.split_once(' ').ok_or(Fault::Page)?;
@@ -324,9 +326,9 @@ impl Door for Profile {
         }
     }
     fn allowed(&self, state: &str) -> bool {
-        state.split_once(' ').is_some_and(|(id, category)| {
-            matches!(category, "0" | "1") && Self::of(id).is_ok()
-        })
+        state
+            .split_once(' ')
+            .is_some_and(|(id, category)| matches!(category, "0" | "1") && Self::of(id).is_ok())
     }
 }
 
@@ -344,8 +346,9 @@ pub fn online() -> Res<bool> {
 impl Door for Metered {
     fn read(&self, _: Option<&Value>) -> Res<String> {
         let cost = hint()?.ConnectivityCost;
-        Ok(bit(cost == NetworkConnectivityCostHintFixed
-            || cost == NetworkConnectivityCostHintVariable))
+        Ok(bit(
+            cost == NetworkConnectivityCostHintFixed || cost == NetworkConnectivityCostHintVariable
+        ))
     }
     fn write(&self, _: &str) -> Res<()> {
         Err(Fault::Page)
@@ -475,7 +478,7 @@ struct Wlan(HANDLE);
 impl Drop for Wlan {
     fn drop(&mut self) {
         if let Ok(close) = late(w!("wlanapi.dll"), s!("WlanCloseHandle")) {
-            unsafe { std::mem::transmute::<_, Handle>(close)(self.0, std::ptr::null()) };
+            unsafe { std::mem::transmute::<Raw, Handle>(close)(self.0, std::ptr::null()) };
         }
     }
 }
@@ -485,7 +488,7 @@ impl<T> Drop for Given<T> {
     fn drop(&mut self) {
         type Free = unsafe extern "system" fn(*const core::ffi::c_void);
         if let Ok(free) = late(w!("wlanapi.dll"), s!("WlanFreeMemory")) {
-            unsafe { std::mem::transmute::<_, Free>(free)(self.0.cast()) }
+            unsafe { std::mem::transmute::<Raw, Free>(free)(self.0.cast()) }
         }
     }
 }
@@ -604,7 +607,10 @@ impl Door for Join {
     }
     fn fits(&self, want: &str, got: &str) -> bool {
         // Windows may add a number to a network it has seen twice.
-        want == got || got.strip_prefix(want).is_some_and(|r| r.trim().parse::<u8>().is_ok())
+        want == got
+            || got
+                .strip_prefix(want)
+                .is_some_and(|r| r.trim().parse::<u8>().is_ok())
     }
 }
 
