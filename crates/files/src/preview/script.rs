@@ -6,6 +6,7 @@
 //! of them well. What it takes for a remark or a text is only drawn quieter
 //! or in another ink, so a mistake costs nobody anything.
 use platform_win::insides::{Coding, Text};
+use std::collections::HashSet;
 
 /// What a part of a line is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -252,6 +253,7 @@ fn marks(text: &str, f: &Family, ending: &str) -> Vec<(u32, u32, Ink)> {
         let rest = &all[from..];
         from + rest.iter().position(|b| *b == b'\n').unwrap_or(rest.len())
     };
+    let known: HashSet<&str> = f.words.split_ascii_whitespace().collect();
     let (tags, heads) = (f.words == "<", f.words == "#");
     let mut i = 0;
     let mut begins = true;
@@ -325,16 +327,13 @@ fn marks(text: &str, f: &Family, ending: &str) -> Vec<(u32, u32, Ink)> {
             continue;
         }
         let word = &text[i..end];
-        let known = |word: &str| f.words.len() > 1 && has(f.words, word);
+        let known = |word: &str| known.contains(word);
         if known(word) || f.words == QUERY && known(&word.to_ascii_lowercase()) {
             add(i, end, Ink::Word)
         }
         i = end
     }
     out
-}
-fn has(words: &str, word: &str) -> bool {
-    word.len() < 14 && words.split_ascii_whitespace().any(|w| w == word)
 }
 /// Where the text that begins at a quote ends. None where it is no text: one
 /// that is still open at the end of its line, or the life of a borrow.
@@ -343,12 +342,10 @@ fn quoted(text: &str, from: usize, ending: &str) -> Option<usize> {
     let quote = all[from];
     // A text of several lines.
     let three = [quote; 3];
-    if quote != b'\'' || ending == "py" {
-        if all[from..].starts_with(&three) {
-            let of = std::str::from_utf8(&three).ok()?;
-            let end = text[from + 3..].find(of).map(|n| from + 3 + n + 3);
-            return Some(end.unwrap_or(all.len()));
-        }
+    if (quote != b'\'' || ending == "py") && all[from..].starts_with(&three) {
+        let of = std::str::from_utf8(&three).ok()?;
+        let end = text[from + 3..].find(of).map(|n| from + 3 + n + 3);
+        return Some(end.unwrap_or(all.len()));
     }
     let lines = quote == b'`' && !matches!(ending, "md" | "markdown");
     let mut i = from + 1;
@@ -392,6 +389,24 @@ mod tests {
             format!("{ink}:{}", &s.text[m.0 as usize..m.1 as usize])
         };
         s.marks.iter().map(one).collect()
+    }
+    #[test]
+    #[ignore = "Prints how long a text of a megabyte takes"]
+    fn time_of_a_text() {
+        let code = include_str!("../mouse.rs").repeat(100);
+        let path = std::env::temp_dir().join(format!("sable-text-{}.rs", std::process::id()));
+        std::fs::write(&path, code).unwrap();
+        for _ in 0..5 {
+            let from = std::time::Instant::now();
+            let text = platform_win::insides::text(&path, &|| true).unwrap();
+            let read = from.elapsed();
+            let script = Script::new(text, "rs");
+            let marked = from.elapsed();
+            let n = rows(&script.text, 100).len();
+            let all = from.elapsed();
+            println!("read {read:.1?}, marked {marked:.1?}, {n} rows {all:.1?}")
+        }
+        std::fs::remove_file(&path).unwrap()
     }
     #[test]
     fn code_is_read_well_enough_to_be_looked_at() {

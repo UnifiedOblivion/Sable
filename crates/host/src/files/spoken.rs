@@ -473,7 +473,7 @@ fn focus(f: &Files) -> Option<i32> {
     }
 }
 /// A window as it stands, with its corner on the screen at `from`.
-fn tree(files: &Files, from: (i32, i32)) -> Tree {
+pub(super) fn tree(files: &Files, from: (i32, i32)) -> Tree {
     let mut m = Maker {
         files,
         from,

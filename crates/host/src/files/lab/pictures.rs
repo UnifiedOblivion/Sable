@@ -16,7 +16,7 @@ fn links(dir: &Path, of: &[PathBuf], n: usize) {
     }
 }
 /// Real pictures of some size: those Windows brings for the desktop.
-fn wallpapers() -> Vec<PathBuf> {
+pub fn wallpapers() -> Vec<PathBuf> {
     let mut folders = vec![PathBuf::from(r"C:\Windows\Web")];
     let mut all = vec![];
     while let Some(folder) = folders.pop() {
@@ -71,7 +71,7 @@ fn first(path: &Path) -> (f64, f64, usize) {
     }));
     (some * 1000., (now() - from) * 1000., all)
 }
-fn mib() -> f64 {
+pub fn mib() -> f64 {
     Stats::read().unwrap().private_mib
 }
 

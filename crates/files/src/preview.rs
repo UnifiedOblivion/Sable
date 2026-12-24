@@ -162,6 +162,10 @@ impl View {
     pub fn waits(&self) -> bool {
         self.asked && self.body.is_none()
     }
+    /// Nothing that is in sight is still on its way.
+    pub fn is_whole(&self) -> bool {
+        !self.waits() && self.waited.is_empty()
+    }
     /// Show a file, or nothing. The same file as before stays as it is.
     pub fn show(&mut self, facts: Option<Facts>, now: f64) {
         self.now = now;

@@ -13,6 +13,7 @@ use windows::{
 };
 
 mod pictures;
+mod preview;
 
 #[link(name = "kernel32")]
 extern "system" {

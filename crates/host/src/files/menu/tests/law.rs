@@ -211,6 +211,31 @@ fn a_tour_in_a_process_of_its_own() {
         show(&dir.0);
         after("the pictures");
         look(::files::Shape::Details);
+        // What is in each of them, one after the other.
+        manager(|m| {
+            m.work.looks.join(start_pictures(&stage::name()));
+            m.windows[0].files.act(::files::Deed::Beside)
+        });
+        key(hwnd, VK_HOME);
+        let paper = platform_win::insides::pages::sample(&[(300, 400)]);
+        std::fs::write(dir.0.join("d.pdf"), paper).unwrap();
+        let mut seen = 0;
+        let count = |m: &mut Manager| {
+            let folder = m.windows[0].files.pane().folder.as_ref();
+            folder.unwrap().rows.len()
+        };
+        for _ in 0..manager(count).unwrap() {
+            assert!(until(20_000, |m| {
+                let v = m.windows[0].files.view(false);
+                v.is_some_and(|v| v.is_whole() && v.body().is_some())
+            }));
+            seen += 1;
+            key(hwnd, VK_DOWN);
+            settle(30)
+        }
+        println!("{seen} files were looked into");
+        manager(|m| m.windows[0].files.act(::files::Deed::Beside));
+        after("the previews");
         // In every order, and with the filter.
         for (vk, c) in [
             (VK_END, 0),

@@ -3,6 +3,7 @@ use super::{files::serve::Errand, stage::*, *};
 
 mod pictures;
 mod places;
+mod preview;
 
 /// How far two pictures are apart: the largest step in any channel, and how
 /// many pixels differ by more than what an eye can see.

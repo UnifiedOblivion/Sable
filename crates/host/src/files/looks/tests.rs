@@ -62,7 +62,9 @@ impl Asker {
         (facts, body)
     }
 }
-fn sizes(body: &Body) -> Option<((u32, u32), Option<(u32, u32)>)> {
+type Size = (u32, u32);
+/// How large a picture is, and how large its file says it is.
+fn sizes(body: &Body) -> Option<(Size, Option<Size>)> {
     match body {
         Body::Picture { image, of, .. } => Some(((image.width, image.height), *of)),
         _ => None,
