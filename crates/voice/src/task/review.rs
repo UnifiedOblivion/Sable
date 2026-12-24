@@ -33,6 +33,7 @@ fn view(app: &str, names: &[&str]) -> View {
     View {
         app: app.into(),
         text,
+        ..View::default()
     }
 }
 fn say(text: &str) -> Value {
@@ -103,6 +104,7 @@ fn r02_words_that_are_written_are_the_persons_or_are_shown() {
     let v = View {
         app: "Slack".into(),
         text: "1 field \"Message to Mallory\" empty\n2 button \"Send now\"\n".into(),
+        ..View::default()
     };
     for (said, text) in [
         (

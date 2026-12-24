@@ -255,31 +255,54 @@ impl Poll {
     }
 }
 
-/// The programs Sable has written into lately. It outlives the hands, which
-/// rest after half a minute: what was written does not.
-static FILLED: Mutex<Vec<(u32, Instant)>> = Mutex::new(Vec::new());
+/// The programs Sable has written into lately, and how the words began. It
+/// outlives the hands, which rest after half a minute: what was written does
+/// not.
+static FILLED: Mutex<Vec<(u32, Instant, String)>> = Mutex::new(Vec::new());
 /// How long what was written counts as standing there. By then the person has
 /// seen it, or sent it.
 const STANDS: Duration = Duration::from_secs(300);
+/// So many letters of a text are enough to know it by in a title.
+const BEGINS: usize = 24;
 
 /// Whether something in this program may still have Sable's words in it. The
 /// menu of a window can be a window of its own, so it counts for all of them.
 pub(super) fn filled(pid: u32) -> bool {
     let all = FILLED.lock().unwrap_or_else(|e| e.into_inner());
-    all.iter().any(|(p, at)| *p == pid && at.elapsed() < STANDS)
+    all.iter()
+        .any(|(p, at, _)| *p == pid && at.elapsed() < STANDS)
 }
-fn letters(pid: u32, there: bool) {
+fn sent(pid: u32) {
     let mut all = FILLED.lock().unwrap_or_else(|e| e.into_inner());
-    all.retain(|(p, at)| *p != pid && at.elapsed() < STANDS);
-    if there {
-        all.push((pid, Instant::now()));
-    }
+    all.retain(|(p, at, _)| *p != pid && at.elapsed() < STANDS);
 }
 /// Remembers words in a field. A search is nothing that anybody sends.
 fn fill(ward: &Ward, s: &Seen, text: &str) {
-    if !list::blank(text) && !words::search_box(&s.name, &s.id) {
-        letters(ward.app.pid, true);
+    const MOST: usize = 32;
+    if list::blank(text) || words::search_box(&s.name, &s.id) {
+        return;
     }
+    let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let begins = list::tidy(first).chars().take(BEGINS).collect();
+    let mut all = FILLED.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(_, at, _)| at.elapsed() < STANDS);
+    if all.len() >= MOST {
+        all.remove(0);
+    }
+    all.push((ward.app.pid, Instant::now(), begins));
+}
+/// Whether a window is another than the one that was read, by its title. A
+/// letter or a note is called by its first words, and those were Sable's.
+fn moved(pid: u32, was: &str, is: &str) -> bool {
+    let is = still(is);
+    let ours = || {
+        let all = FILLED.lock().unwrap_or_else(|e| e.into_inner());
+        all.iter().any(|(p, at, begins)| {
+            let telling = begins.chars().count() > 2;
+            *p == pid && at.elapsed() < STANDS && telling && is.starts_with(begins.as_str())
+        })
+    };
+    still(was) != is && !ours()
 }
 
 /// A window, and all that can be used in it.
@@ -429,6 +452,10 @@ impl Hands {
             s.offers.legacy = false;
             s.offers.expand &= s.kind != Kind::Entry;
         }
+        // A page can turn a link round while somebody thinks about it.
+        if s.is_link() {
+            s.leads = self.leads(&s.el);
+        }
         let mut doors = doors(work, &s);
         let question = Question {
             ward: &ward,
@@ -481,7 +508,7 @@ impl Hands {
             match work {
                 Work::Write(text) if field => fill(&ward, &s, text),
                 // The person has seen what stands there and let it go.
-                Work::Press if yes.is_some() => letters(ward.app.pid, false),
+                Work::Press if yes.is_some() => sent(ward.app.pid),
                 _ => {}
             }
         }
@@ -491,8 +518,17 @@ impl Hands {
     /// The question a step needs, if it needs one and has no yes to just
     /// this. `work` is what the step comes to with this control.
     fn asks(&self, q: &Question, s: &Seen, work: &Work, terms: &Terms) -> Done<Option<Worked>> {
+        let window = list::tidy(&title(q.ward.window()));
+        // Nobody hears of what is searched for, and a level is no word.
+        let words = match work {
+            Work::Write(_) if s.kind == Kind::Slider => false,
+            Work::Write(text) => !list::blank(text) && !words::search_box(&s.name, &s.id),
+            _ => false,
+        };
+        let told = terms.window.as_ref().filter(|_| words);
         let risk = match q.ward.care(&self.uia, s, work, terms) {
             Care::Never(why) => return Err(why),
+            Care::Free if told.is_some_and(|t| moved(q.ward.app.pid, t, &window)) => Risk::Moved,
             Care::Free => return Ok(None),
             Care::Ask(_) if !q.way => return Err(Why::NoWay),
             Care::Ask(risk) => risk,
@@ -512,9 +548,10 @@ impl Hands {
             kind: s.kind,
             risk,
             work: work.clone(),
-            window: list::tidy(&title(q.ward.window())),
+            window,
             twin,
             holds: q.old.map(str::to_owned),
+            leads: s.leads.clone(),
         };
         Ok(match q.yes {
             Some(yes) if yes.covers(&now) => None,

@@ -1,6 +1,9 @@
 //! For a person at their own PC: what no stand-in can show, with their apps.
 use super::*;
-use voice::understand::{understand, Context};
+use voice::{
+    acts::Listed,
+    understand::{understand, Context},
+};
 
 /// Only what can be put back or opened again. Nothing that asks gets a yes.
 fn let_through(act: &Act) -> bool {
@@ -31,7 +34,7 @@ fn tell(what: &str, outcome: &Outcome, began: Instant) {
         Outcome::Unseen { says } => ("not seen", says),
         Outcome::Not { says, .. } => ("not", says),
         Outcome::Which { asks, .. } | Outcome::Confirm { asks, .. } => ("asks", asks),
-        Outcome::Read { .. } => ("read", &String::new()),
+        Outcome::Read { .. } | Outcome::Listed(_) => ("read", &String::new()),
         Outcome::Stopped => ("stopped", &String::new()),
     };
     println!("“{what}”: {how}: {says} ({ms} ms)");
@@ -138,7 +141,7 @@ fn inside(app: &mut App, name: &str, control: &str) {
     };
     let read = ask(app, &[look]).remove(0);
     let what = format!("{control} in {name}");
-    let Outcome::Read { text } = &read else {
+    let Outcome::Listed(Listed { text, .. }) = &read else {
         return tell(&what, &read, began);
     };
     println!("“{what}”: {} lines ({} ms)", text.lines().count(), {

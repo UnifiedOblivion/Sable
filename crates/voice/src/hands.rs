@@ -14,6 +14,7 @@ pub fn terms(excluded: Vec<String>, stop: &Stop) -> Terms {
         excluded,
         stop: Arc::new(move || stop.stopped()),
         weigh: Arc::new(weigh),
+        window: None,
     }
 }
 /// By the lists that a model's steps are held against too. Only what is known

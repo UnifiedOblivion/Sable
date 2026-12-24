@@ -18,6 +18,7 @@
 mod classic;
 mod find;
 mod harmless;
+mod leads;
 mod list;
 mod price;
 mod sealed;
@@ -28,6 +29,7 @@ mod ways;
 mod words;
 mod work;
 use crate::{insert, Process};
+pub use leads::Leads;
 use list::Held;
 #[doc(hidden)]
 pub use list::Offers;
@@ -72,6 +74,9 @@ pub struct Terms {
     /// What a control does, by its name. The list behind it is the one all of
     /// Ask goes by, which this crate cannot see.
     pub weigh: Arc<dyn Fn(&str) -> Weight + Send + Sync>,
+    /// What the window was called when the person, or the model for them, was
+    /// told what is in it. Words are for whoever a talk was with by then.
+    pub window: Option<String>,
 }
 /// How much a name weighs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,6 +251,9 @@ pub enum Risk {
     Replaces,
     /// Changes something in Windows' own settings.
     Setting,
+    /// Words for a window that is called something else by now: the talk in it
+    /// may be with somebody else.
+    Moved,
 }
 /// What working a control asks of the person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,10 +271,15 @@ pub struct Item {
     pub state: State,
     /// What the plainest use of it asks: a press, or words for a field.
     pub care: Care,
+    /// Where it leads, if it is a link that says so. For the person and for
+    /// the rules, and no part of the text: a model has no use for it.
+    pub leads: Option<Leads>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct View {
     pub id: u32,
+    /// What the window is called, on one line.
+    pub title: String,
     pub items: Vec<Item>,
     /// Usable controls that did not fit.
     pub left_out: usize,
@@ -374,6 +387,8 @@ pub struct Asked {
     pub twin: Option<Twin>,
     /// The words that would be written over.
     pub holds: Option<String>,
+    /// Where it leads, if it is a link that says so.
+    pub leads: Option<Leads>,
 }
 impl Asked {
     /// Whether a yes to this is a yes to that as well.
@@ -386,6 +401,7 @@ impl Asked {
                 && a.work == b.work
                 && a.twin == b.twin
                 && a.holds == b.holds
+                && a.leads == b.leads
                 && still(&a.window) == still(&b.window)
         };
         !self.control.is_empty() && same(self, now)
@@ -1084,6 +1100,12 @@ pub fn appears(app: App, name: &str, terms: &Terms) -> Result<bool, Why> {
     ask(move |hands| hands.appears(app, &name, &terms))
 }
 
+/// What a window is called now, as a [`View`] and a question have it. It asks
+/// Windows and not the app, and works nothing.
+pub fn called(app: App) -> String {
+    list::tidy(&title(HWND(app.window as _)))
+}
+
 /// What a control would ask that is in no window, by the rule for those that
 /// are. The rule needs both halves, its own and what Ask brings in `terms`,
 /// and only who has both can measure it with the names of many apps.
@@ -1097,6 +1119,10 @@ pub fn would(name: &str, looks: &Looks, work: &Work, filled: bool, terms: &Terms
         full: false,
         shows: shows::shows(looks, work),
         filled,
+        strays: looks
+            .address
+            .and_then(|to| leads::leads(to, looks.page.unwrap_or_default()))
+            .is_some_and(|l| !l.stays),
     };
     words::care(about, work, &*terms.weigh)
 }

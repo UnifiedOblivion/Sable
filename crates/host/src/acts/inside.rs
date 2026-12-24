@@ -12,10 +12,10 @@ use super::{
     work::*,
 };
 use platform_win::hands::{
-    harmless, Asked, Change, Found, Item, Kind, Risk, Why, Work, Worked as Came,
+    harmless, Asked, Change, Found, Item, Kind, Risk, Terms, Why, Work, Worked as Came,
 };
 use std::time::Instant;
-use voice::acts::{self, Act, Offer, Outcome, Step};
+use voice::acts::{self, Act, Listed, Offer, Outcome, Step};
 
 /// The window that was last read, and what was in it.
 #[derive(Clone)]
@@ -23,6 +23,9 @@ pub struct Viewed {
     window: Window,
     app: String,
     id: u32,
+    /// What it was called then. Words that are written there are for whoever
+    /// the talk was with.
+    title: String,
     items: Vec<Item>,
 }
 /// What is still to be done there after a question.
@@ -54,6 +57,8 @@ pub struct Control {
     kind: Kind,
     name: String,
     back: Work,
+    /// What the window was called.
+    title: String,
     /// What the person was asked before it goes back.
     asked: Option<Asked>,
 }
@@ -75,6 +80,7 @@ impl Control {
             kind,
             name: name.into(),
             back: Work::Write(was.into()),
+            title: "@Anna - Discord".into(),
             asked: None,
         }
     }
@@ -173,11 +179,22 @@ pub fn look(here: &Here, said: &str, find: Option<&str>) -> Result<Worked, Not> 
         text += "No control has that name. The window has these:\n"
     }
     text += &view.text();
-    let mut worked = Worked::from(Outcome::Read { text }).of(&name);
+    // With its title and the addresses, which are not for the model.
+    let links = view
+        .items
+        .iter()
+        .filter_map(|i| Some((i.n, i.leads.clone()?)));
+    let listed = Listed {
+        text,
+        window: asks::window(&view.title, &name, asks::TITLE),
+        links: links.collect(),
+    };
+    let mut worked = Worked::from(Outcome::Listed(listed)).of(&name);
     worked.viewed = Some(Viewed {
         window,
         app: name,
         id: view.id,
+        title: view.title,
         items: view.items,
     });
     Ok(worked)
@@ -229,6 +246,11 @@ fn steps(here: &Here, rest: &Rest, did: &mut Did) -> Option<Worked> {
         view, steps, asked, ..
     } = rest;
     let mut asked = asked.as_ref();
+    let mut view = view.clone();
+    if let Some((asked, _)) = asked {
+        // They have read what it is called by now.
+        view.title = asked.window.clone()
+    }
     for (i, step) in steps.iter().enumerate() {
         if here.stop.stopped() {
             return Some(Outcome::Stopped.into());
@@ -245,10 +267,10 @@ fn steps(here: &Here, rest: &Rest, did: &mut Did) -> Option<Worked> {
         // What is in the fields by now is a part of what they said yes to.
         let yes = asked
             .take()
-            .filter(|(asked, letters)| *letters == letters_for(here, view, &did.wrote, asked));
+            .filter(|(asked, letters)| *letters == letters_for(here, &view, &did.wrote, asked));
         let yes = yes.map(|(asked, _)| asked);
         here.pc.works(view.window);
-        let came = one(here, view, item, &step.work, yes);
+        let came = one(here, &view, item, &step.work, yes);
         if let (acts::Work::Write(text), Ok(came)) = (&step.work, &came) {
             match came {
                 Came::Stopped { typed: 0 } | Came::Asks(_) | Came::Keys { .. } => {}
@@ -265,6 +287,8 @@ fn steps(here: &Here, rest: &Rest, did: &mut Did) -> Option<Worked> {
             let there = did.wrote.iter_mut().filter(|w| w.window == view.window);
             there.for_each(|w| w.sent = true)
         }
+        let writes = matches!(step.work, acts::Work::Write(_));
+        let turned = matches!(came, Ok(Came::Seen { .. })) && !writes;
         match came {
             Ok(Came::Seen { name, change, back }) => {
                 did.says = told(&name, &change, &view.app);
@@ -280,6 +304,7 @@ fn steps(here: &Here, rest: &Rest, did: &mut Did) -> Option<Worked> {
                         kind: item.kind,
                         name,
                         back,
+                        title: view.title.clone(),
                         asked: None,
                     })
                 }))
@@ -294,7 +319,7 @@ fn steps(here: &Here, rest: &Rest, did: &mut Did) -> Option<Worked> {
                 return Some(unseen(says).into());
             }
             Ok(Came::Asks(now)) => {
-                let letters = letters_for(here, view, &did.wrote, &now);
+                let letters = letters_for(here, &view, &did.wrote, &now);
                 let (asks, yes) = asks::ask(&now, &view.app, &letters);
                 let before = match (&rest.before, did.so_far()) {
                     (Some(before), Some(now)) => Some(format!("{before}. {now}")),
@@ -335,6 +360,11 @@ fn steps(here: &Here, rest: &Rest, did: &mut Did) -> Option<Worked> {
                 Err(why) => return Some(refused(why, did)),
             }
         }
+        if turned && i + 1 < steps.len() {
+            // "Open the talk with Anna and write": it is called that because
+            // of this very step, and not behind anybody's back.
+            view.title = here.pc.title(view.window)
+        }
     }
     None
 }
@@ -370,7 +400,7 @@ fn begun(typed: usize, item: &Item, work: &acts::Work) -> Option<String> {
 /// nothing.
 fn letters_for(here: &Here, view: &Viewed, wrote: &[Wrote], asked: &Asked) -> Vec<Letter> {
     let sends = match asked.risk {
-        Risk::Replaces => false,
+        Risk::Replaces | Risk::Moved => false,
         Risk::Setting => matches!(asked.work, Work::Press | Work::Choose),
         Risk::Acts | Risk::Unnamed => true,
     };
@@ -403,7 +433,7 @@ fn one(
     work: &acts::Work,
     yes: Option<&Asked>,
 ) -> Result<Came, Why> {
-    let terms = here.terms();
+    let terms = terms_in(here, &view.title);
     let how = as_hands(work);
     let mut came = here.pc.work(view.id, item.n, &how, yes, &terms);
     // Nobody was asked yet, so the one control of that name is still it.
@@ -429,6 +459,14 @@ fn one(
             },
             came => came,
         })
+}
+/// For a window that was called this: words are asked about again where it is
+/// another one by now.
+fn terms_in(here: &Here, title: &str) -> Terms {
+    Terms {
+        window: Some(title.to_owned()),
+        ..here.terms()
+    }
 }
 /// The one control of exactly this name and kind, in a list of now.
 fn again(here: &Here, window: Window, name: &str, kind: Kind) -> Result<(u32, u16), Why> {
@@ -474,11 +512,12 @@ pub fn control_back(here: &Here, control: &Control) -> Worked {
         kind,
         name,
         back,
+        title,
         asked,
     } = control;
     let yes = asked.as_ref();
     here.pc.works(*window);
-    let terms = here.terms();
+    let terms = terms_in(here, title);
     let at = match yes {
         // The hands know it by more than its name.
         Some(_) => Ok((0, 0)),

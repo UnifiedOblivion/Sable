@@ -979,15 +979,18 @@ impl Run<'_> {
                         .into(),
                 )
             }
-            Outcome::Read { text } => {
+            Outcome::Read { .. } | Outcome::Listed(_) => {
                 self.doing = None;
-                let text: String = text.chars().take(12_000).collect();
+                let read = outcome.listed();
+                let text: String = read.text.chars().take(12_000).collect();
                 self.frame.has_looked();
                 let from = match &act {
                     Act::Look { app, .. } => {
                         self.view = Some(View {
                             app: app.clone(),
                             text: text.clone(),
+                            window: read.window,
+                            links: read.links,
                         });
                         format!("the window of {app}")
                     }

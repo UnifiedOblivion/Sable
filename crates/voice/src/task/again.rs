@@ -50,6 +50,7 @@ fn view(app: &str, control: &str) -> View {
     View {
         app: app.into(),
         text: format!("1 {control}\n"),
+        ..View::default()
     }
 }
 /// Whether a button is pressed without a word: the frame lets it through, and

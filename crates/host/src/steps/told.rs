@@ -83,7 +83,9 @@ impl App {
         match (act, outcome) {
             // What a window says has been read, and goes to the model. With a
             // model on this PC none of it leaves.
-            (Act::Look { picture, .. }, Outcome::Read { .. }) if sent != Sent::Nothing => {
+            (Act::Look { picture, .. }, Outcome::Read { .. } | Outcome::Listed(_))
+                if sent != Sent::Nothing =>
+            {
                 if *picture {
                     self.deeds.sent = Sent::Picture
                 } else if sent != Sent::Picture {

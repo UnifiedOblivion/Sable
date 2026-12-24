@@ -171,6 +171,8 @@ pub trait Pc: Send + Sync {
     ) -> Result<hands::Worked, hands::Why>;
     /// Whether a control of that name comes in time.
     fn appears(&self, window: Window, name: &str, terms: &Terms) -> Result<bool, hands::Why>;
+    /// What the window is called now.
+    fn title(&self, window: Window) -> String;
     /// Shows the person in which window Sable works.
     fn works(&self, window: Window);
 
@@ -341,6 +343,9 @@ impl Pc for Windows {
     }
     fn appears(&self, window: Window, name: &str, terms: &Terms) -> Result<bool, hands::Why> {
         hands::appears(app_at(window), name, terms)
+    }
+    fn title(&self, window: Window) -> String {
+        hands::called(app_at(window))
     }
     fn works(&self, window: Window) {
         if let Some(line) = &self.line {

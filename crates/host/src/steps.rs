@@ -463,7 +463,7 @@ impl App {
             }
             Outcome::Stopped => self.deed_stopped(None),
             // An answer is shown as every other answer is.
-            Outcome::Read { .. } => {
+            Outcome::Read { .. } | Outcome::Listed(_) => {
                 self.deed_steps_mut().clear();
                 self.deed_shown();
                 return true;

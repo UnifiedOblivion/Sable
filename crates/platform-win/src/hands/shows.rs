@@ -21,8 +21,9 @@ pub struct Looks<'a> {
     /// A button of a page that stays pressed. Mute is one, and so are Like,
     /// Follow and every vote.
     pub pressed: bool,
-    /// Where a link of a page leads.
+    /// Where a link of a page leads, and the address of that page.
     pub address: Option<&'a str>,
+    pub page: Option<&'a str>,
     /// Another one of its group is chosen now, and can be chosen again. In a
     /// poll none is.
     pub other: bool,
@@ -52,7 +53,9 @@ pub fn shows(l: &Looks, work: &Work) -> Shows {
         (_, Kind::Picker | Kind::Tab) => true,
         (_, Kind::Switch) => !l.pressed && (o.toggle || o.legacy),
         (_, Kind::Choice) => !l.web || l.other,
-        (_, Kind::Link) => l.web && l.address.is_some_and(leads),
+        // Where it leads says no more than that it is not known to do harm
+        // (`leads`), and nobody can take back what an address did.
+        (_, Kind::Link) => false,
         (_, Kind::Entry) if l.web => o.toggle || o.select || o.expand,
         (_, Kind::Entry) => o.toggle || only_opens,
         (_, Kind::Item) if l.web => o.select || o.expand,
@@ -70,98 +73,6 @@ pub fn shows(l: &Looks, work: &Work) -> Shows {
     }
 }
 
-/// Words of an address behind which something is done and not shown. Pages
-/// write them in English whatever language they are in.
-const ACTS: &[&str] = &[
-    "accept",
-    "add",
-    "approve",
-    "buy",
-    "cancel",
-    "checkout",
-    "confirm",
-    "delete",
-    "destroy",
-    "disable",
-    "download",
-    "downvote",
-    "enable",
-    "follow",
-    "install",
-    "join",
-    "leave",
-    "logoff",
-    "logout",
-    "merge",
-    "order",
-    "pay",
-    "purchase",
-    "reject",
-    "remove",
-    "reset",
-    "revoke",
-    "send",
-    "signoff",
-    "signout",
-    "submit",
-    "subscribe",
-    "unfollow",
-    "unsubscribe",
-    "upvote",
-    "verify",
-    "vote",
-];
-/// What an address of the web ends in where it leads to a program.
-const PROGRAMS: &[&str] = &[
-    ".exe",
-    ".msi",
-    ".msix",
-    ".appinstaller",
-    ".bat",
-    ".cmd",
-    ".ps1",
-    ".zip",
-];
-/// Whether a link leads to another page and nowhere else. One without an
-/// address of its own is a button of a script, and one to an app or a mail
-/// starts something.
-fn leads(address: &str) -> bool {
-    let address = address.trim().to_ascii_lowercase();
-    let Some(rest) = address
-        .strip_prefix("https://")
-        .or_else(|| address.strip_prefix("http://"))
-    else {
-        return false;
-    };
-    let (rest, place) = rest
-        .split_once('#')
-        .map_or((rest, None), |(r, p)| (r, Some(p)));
-    // Behind the sign is a place on the same page, or nothing at all, and the
-    // page does with it what it likes. Only as a way of its own it leads on.
-    if place.is_some_and(|p| !p.starts_with(['/', '!'])) {
-        return false;
-    }
-    let path = rest.find(['/', '?']).map_or("", |at| &rest[at..]);
-    let file = path.split('?').next().unwrap_or("");
-    if PROGRAMS.iter().any(|end| file.ends_with(end)) {
-        return false;
-    }
-    // "vote?id=3", "cart/add" and "sign-out", and not an article on how to
-    // delete a file.
-    !path
-        .split(['/', '?', '&', '=', ';', '!'])
-        .chain(place.unwrap_or("").split(['/', '?', '&', '=', ';', '!']))
-        .any(|part| {
-            let words: Vec<_> = part
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .filter(|w| !w.is_empty())
-                .collect();
-            let out = |two: &[&str]| matches!(two, ["log" | "sign", "out" | "off"]);
-            words.len() <= 3
-                && (words.iter().any(|w| ACTS.contains(w)) || words.windows(2).any(out))
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +84,7 @@ mod tests {
             web,
             pressed: false,
             address: None,
+            page: None,
             other: false,
             file: false,
         }
@@ -278,41 +190,13 @@ mod tests {
         assert_eq!(shows(&poll, &Work::Choose), Shows::State);
     }
     #[test]
-    fn a_link_leads_to_a_page_or_it_is_a_button() {
-        for address in [
-            "https://news.example/article/42",
-            "http://example.org",
-            "https://example.org/wiki/How_to_delete_a_file",
-            "https://example.org/blog/send-more-mail-in-less-time",
-            "https://app.example/#/settings",
-            "https://example.org/orders?page=2",
-            "https://example.org/post/17",
-        ] {
-            assert!(leads(address), "{address}");
+    fn a_link_never_shows_what_it_did() {
+        let mut link = of(Kind::Link, true, PRESS);
+        link.address = Some("https://example.org/news");
+        link.page = link.address;
+        for work in [Work::Press, Work::Open, Work::Choose] {
+            assert_eq!(shows(&link, &work), Shows::Nothing);
         }
-        for address in [
-            "",
-            "#",
-            "https://example.org/page#",
-            "https://example.org/page#confirm",
-            "https://example.org/logout",
-            "https://example.org/users/sign-out?next=/",
-            "https://example.org/vote?id=3&how=up",
-            "https://example.org/item?id=3&action=delete",
-            "https://shop.example/cart/add/77",
-            "https://shop.example/add-to-cart?id=77",
-            "https://example.org/unsubscribe/abc",
-            "https://app.example/#/logout",
-            "https://example.org/setup.exe",
-            "https://example.org/Setup.EXE?from=mail",
-            "javascript:void 0",
-            "mailto:anna@example.org",
-            "steam://run/440",
-            "ms-settings:privacy",
-            "file:///C:/Windows",
-            "about:blank#",
-        ] {
-            assert!(!leads(address), "{address}");
-        }
+        assert_eq!(shows(&link, &Work::Reveal), Shows::Only);
     }
 }

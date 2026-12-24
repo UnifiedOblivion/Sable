@@ -338,6 +338,7 @@ fn step(said: &str, app: &str, control: &str, work: Work) -> Verdict {
     let view = View {
         app: app.into(),
         text: format!("List 1\n1 {control}\n"),
+        ..View::default()
     };
     let steps = vec![Step {
         on: 1,
@@ -360,6 +361,7 @@ fn a_step_is_on_one_control_of_the_last_list() {
     let view = View {
         app: "Discord".into(),
         text: "View 1, Discord\n1 button \"Mute\"\n12 button \"a\"\n12 button \"b\"".into(),
+        ..View::default()
     };
     let press = |on| Act::Work {
         view: 1,
@@ -684,6 +686,7 @@ fn a_word_the_model_looked_for_before_it_read_anything_counts() {
     let view = View {
         app: "Notepad".into(),
         text: "1 item \"Larger letters\"".into(),
+        ..View::default()
     };
     let steps = vec![Step {
         on: 1,
