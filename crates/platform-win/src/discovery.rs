@@ -11,7 +11,7 @@ use windows::{
         Storage::{
             EnhancedStorage::{PKEY_AppUserModel_ID, PKEY_DateModified},
             FileSystem::*,
-            Packaging::Appx::GetApplicationUserModelId,
+            Packaging::Appx::{GetApplicationUserModelId, GetPackageFamilyName},
         },
         System::{
             Com::{StructuredStorage::*, *},
@@ -20,6 +20,9 @@ use windows::{
         UI::Shell::{PropertiesSystem::*, *},
     },
 };
+
+mod quit;
+pub use quit::*;
 
 #[derive(Default, Clone, Debug)]
 pub struct Application {
@@ -994,14 +997,6 @@ pub struct RunningProcess {
     pub elevated: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct QuitReport {
-    pub matched: usize,
-    pub exited: usize,
-    pub denied: usize,
-    pub still_running: usize,
-}
-
 /// Extract the launched executable filename from a standard Squirrel shortcut
 /// (`Update.exe --processStart Discord.exe`). Rejects paths, traversal and
 /// unexpected arguments so launchers are never misidentified.
@@ -1249,189 +1244,74 @@ pub fn user_processes() -> Vec<RunningProcess> {
     out
 }
 
-/// Gracefully close all top-level windows of the verified `(pid, birth, exe)`
-/// targets, wait briefly for clean exit, then terminate any remaining verified
-/// instances in the current user session. Never terminates Sable or protected
-/// Windows processes, and rechecks creation time + executable to prevent PID reuse.
-pub fn terminate_verified_processes(targets: &[(u32, u64, String)]) -> QuitReport {
-    let mut report = QuitReport::default();
-    if targets.is_empty() {
-        return report;
-    }
-    let own_pid = unsafe { GetCurrentProcessId() };
-    let Some(own_session) = process_session_id(own_pid).filter(|&s| s != 0) else {
-        return report;
-    };
-    enum VerifyState {
-        Live(Process),
-        Exited,
-        Denied,
-        Mismatch,
-    }
-    let verify = |pid: u32, birth: u64, exe: &str| -> VerifyState {
-        if pid == 0 || pid == own_pid || birth == 0 || is_protected_process(exe) {
-            return VerifyState::Denied;
-        }
-        let Some(session) = process_session_id(pid) else {
-            return VerifyState::Exited;
+/// A program, as far as it tells whose it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Program {
+    pub path: String,
+    /// The package it came in, in lower case. Empty where it came in none.
+    pub family: String,
+}
+/// For each process its program, and then those that started it, nearest
+/// first. A chain ends where a process no longer runs.
+pub fn lineage(pids: &[u32]) -> Vec<Vec<Program>> {
+    let mut parents = HashMap::new();
+    if let Ok(snap) = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.map(Process) {
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
         };
-        if session != own_session {
-            return VerifyState::Mismatch;
+        let mut ok = unsafe { Process32FirstW(snap.0, &mut entry) }.is_ok();
+        while ok {
+            parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+            ok = unsafe { Process32NextW(snap.0, &mut entry) }.is_ok();
         }
-        let h = match unsafe {
-            OpenProcess(
-                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
-                false,
-                pid,
-            )
-        } {
-            Ok(h) => Process(h),
-            Err(e) if e.code() == E_ACCESSDENIED => return VerifyState::Denied,
-            Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
-                return VerifyState::Exited
-            }
-            Err(_) => return VerifyState::Denied,
-        };
-        if unsafe { WaitForSingleObject(h.0, 0) } == WAIT_OBJECT_0 {
-            return VerifyState::Exited;
-        }
-        match crate::times(h.0) {
-            Ok((actual_birth, ..)) if actual_birth == birth => {}
-            Ok(_) => return VerifyState::Mismatch,
-            Err(e) if e.code() == E_ACCESSDENIED => return VerifyState::Denied,
-            Err(_) => {
-                return if unsafe { WaitForSingleObject(h.0, 0) } == WAIT_OBJECT_0 {
-                    VerifyState::Exited
-                } else {
-                    VerifyState::Denied
+    }
+    pids.iter()
+        .map(|pid| {
+            let mut chain = vec![];
+            let (mut at, mut child) = (*pid, u64::MAX);
+            while chain.len() < 8 && at != 0 {
+                let Ok(p) = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, at) }
+                    .map(Process)
+                else {
+                    break;
                 };
-            }
-        }
-        let mut buf = [0u16; 2048];
-        let mut n = buf.len() as u32;
-        match unsafe {
-            QueryFullProcessImageNameW(h.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n)
-        } {
-            Ok(()) => {
-                if norm(&wide(&buf[..n as usize])) == norm(exe) {
-                    VerifyState::Live(h)
-                } else {
-                    VerifyState::Mismatch
+                // The id of a parent that has ended may be another's by now,
+                // and that one is younger than its supposed child.
+                match crate::times(p.0) {
+                    Ok((birth, _)) if birth <= child => child = birth,
+                    _ => break,
                 }
+                chain.push(program(&p));
+                let Some(next) = parents.get(&at).filter(|next| **next != at) else {
+                    break;
+                };
+                at = *next;
             }
-            Err(e) if e.code() == E_ACCESSDENIED => VerifyState::Denied,
-            Err(_) => {
-                if unsafe { WaitForSingleObject(h.0, 0) } == WAIT_OBJECT_0 {
-                    VerifyState::Exited
-                } else {
-                    VerifyState::Denied
-                }
-            }
-        }
-    };
-
-    let mut live: Vec<(u32, u64, String, Process)> = Vec::new();
-    for (pid, birth, exe) in targets {
-        if *pid == 0 || *pid == own_pid || is_protected_process(exe) {
-            continue;
-        }
-        report.matched += 1;
-        if *birth == 0 {
-            report.denied += 1;
-            continue;
-        }
-        match verify(*pid, *birth, exe) {
-            VerifyState::Live(h) => live.push((*pid, *birth, exe.clone(), h)),
-            VerifyState::Exited | VerifyState::Mismatch => report.exited += 1,
-            VerifyState::Denied => report.denied += 1,
-        }
-    }
-    if live.is_empty() {
-        return report;
-    }
-
-    // Step 1: Post WM_CLOSE to all top-level windows owned by the verified PIDs.
-    let pids: HashSet<u32> = live.iter().map(|(p, ..)| *p).collect();
-    struct CloseState {
-        pids: HashSet<u32>,
-    }
-    unsafe extern "system" fn close_enum(h: HWND, l: LPARAM) -> BOOL {
-        let state = &*(l.0 as *const CloseState);
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(h, Some(&mut pid));
-        if state.pids.contains(&pid)
-            && IsWindow(Some(h)).as_bool()
-            && GetWindow(h, GW_OWNER).unwrap_or_default().is_invalid()
-        {
-            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
-        }
-        BOOL(1)
-    }
-    let state = CloseState { pids };
+            chain
+        })
+        .collect()
+}
+fn program(p: &Process) -> Program {
+    let mut buf = [0u16; 2048];
     unsafe {
-        let _ = EnumWindows(Some(close_enum), LPARAM((&raw const state) as isize));
+        let mut n = buf.len() as u32;
+        let named =
+            QueryFullProcessImageNameW(p.0, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n)
+                .is_ok();
+        let path = if named {
+            wide(&buf[..n as usize])
+        } else {
+            String::new()
+        };
+        let mut n = buf.len() as u32;
+        let family = if GetPackageFamilyName(p.0, &mut n, Some(PWSTR(buf.as_mut_ptr()))).is_ok() {
+            wide(&buf).to_lowercase()
+        } else {
+            String::new()
+        };
+        Program { path, family }
     }
-
-    // Step 2: Wait up to 1500 ms for graceful shutdown.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
-    loop {
-        live.retain(|(_, _, _, h)| {
-            let done = unsafe { WaitForSingleObject(h.0, 0) } == WAIT_OBJECT_0;
-            if done {
-                report.exited += 1;
-            }
-            !done
-        });
-        if live.is_empty() || std::time::Instant::now() >= deadline {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(75));
-    }
-
-    // Step 3: Terminate remaining verified instances (e.g. tray-resident apps).
-    for (pid, birth, exe, query_h) in live {
-        if unsafe { WaitForSingleObject(query_h.0, 0) } == WAIT_OBJECT_0 {
-            report.exited += 1;
-            continue;
-        }
-        // Re-verify creation time and image right before opening with PROCESS_TERMINATE.
-        match verify(pid, birth, &exe) {
-            VerifyState::Live(_) => {}
-            VerifyState::Exited | VerifyState::Mismatch => {
-                report.exited += 1;
-                continue;
-            }
-            VerifyState::Denied => {
-                report.denied += 1;
-                continue;
-            }
-        }
-        match unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) } {
-            Ok(term_h) => {
-                let term = Process(term_h);
-                if unsafe { TerminateProcess(term.0, 0) }.is_ok() {
-                    if unsafe { WaitForSingleObject(term.0, 1000) } == WAIT_OBJECT_0 {
-                        report.exited += 1;
-                    } else {
-                        report.still_running += 1;
-                    }
-                } else if unsafe { WaitForSingleObject(query_h.0, 0) } == WAIT_OBJECT_0 {
-                    report.exited += 1;
-                } else {
-                    report.denied += 1;
-                }
-            }
-            Err(e) if e.code() == E_ACCESSDENIED => report.denied += 1,
-            Err(_) => {
-                if unsafe { WaitForSingleObject(query_h.0, 0) } == WAIT_OBJECT_0 {
-                    report.exited += 1;
-                } else {
-                    report.still_running += 1;
-                }
-            }
-        }
-    }
-    report
 }
 
 pub fn watch(thread: u32, msg: u32) {
