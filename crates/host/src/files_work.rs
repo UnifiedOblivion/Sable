@@ -1,6 +1,9 @@
 //! `sable.exe --files-work`: the one process that changes files. All of it is
 //! in `fileops`; here is only how it is started.
-use crate::{files::leaving, AnyResult};
+use crate::{
+    files::{jobs, leaving},
+    AnyResult,
+};
 use platform_win::{hardware, storage};
 use std::{
     io,
@@ -14,7 +17,12 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 pub fn run() -> AnyResult<()> {
     let data = storage::data_dir().ok_or("Sable has no place for its data")?;
     hardware::arm();
-    Ok(fileops::work::main(&data, leaving::when_asked)?)
+    // Called once it can be reached.
+    let ready = |leave| {
+        jobs::ring();
+        leaving::when_asked(leave)
+    };
+    Ok(fileops::work::main(&data, ready)?)
 }
 /// Another copy of this program in that role. It ends by itself.
 pub fn start() -> io::Result<()> {

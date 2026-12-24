@@ -1,0 +1,302 @@
+//! A room for tests that change files, and the real worker in it.
+//!
+//! The room is a folder the test has just made below the system's temporary
+//! one, and the engine's own guard lets nothing out of it. The worker is the
+//! one of the program, on a thread of the test. Only the Recycle Bin is not
+//! Windows': it is a folder of the room, so that nobody's own bin is touched.
+use fileops::{guard::*, names::*, sys::*, work, Real};
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
+        Arc, Mutex, PoisonError,
+    },
+    thread::JoinHandle,
+    time::Duration,
+};
+
+const MARK: &str = "sable-files-room-";
+/// How the bin of one person is called.
+const PERSON: &str = "S-1-5-21-0-0-0-1";
+/// In the letters of the disk, which is how the worker answers.
+fn temp() -> PathBuf {
+    plain(&std::fs::canonicalize(std::env::temp_dir()).unwrap())
+}
+/// What a test wants to be otherwise than on this PC.
+#[derive(Default)]
+pub struct Rules {
+    /// Each file takes this many milliseconds more to copy.
+    pub slow: AtomicU32,
+    /// There is no bin.
+    pub no_bin: AtomicBool,
+    /// The drive below this folder was pulled out.
+    pub gone: Mutex<Option<PathBuf>>,
+    /// These have the file open, whoever asks.
+    pub held: Mutex<Vec<Holder>>,
+}
+pub struct Room {
+    path: PathBuf,
+    pub rules: Arc<Rules>,
+    workers: Mutex<Vec<JoinHandle<()>>>,
+}
+impl Room {
+    pub fn new(what: &str) -> Arc<Self> {
+        let n = windows::core::GUID::new().unwrap().to_u128() as u32;
+        let path = temp().join(format!("{MARK}{what}-{}-{n:08x}", std::process::id()));
+        std::fs::create_dir(&path).unwrap();
+        std::fs::create_dir(path.join("home")).unwrap();
+        Arc::new(Self {
+            path,
+            rules: Arc::default(),
+            workers: Mutex::default(),
+        })
+    }
+    /// Where the journal is.
+    pub fn home(&self) -> PathBuf {
+        self.at("home")
+    }
+    pub fn at(&self, rest: &str) -> PathBuf {
+        self.path.join(rest)
+    }
+    pub fn file(&self, rest: &str, text: &str) -> PathBuf {
+        let path = self.at(rest);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+    pub fn folder(&self, rest: &str) -> PathBuf {
+        let path = self.at(rest);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+    pub fn read(&self, rest: &str) -> String {
+        std::fs::read_to_string(self.at(rest)).unwrap()
+    }
+    /// The names in a folder, in their order.
+    pub fn names(&self, rest: &str) -> Vec<String> {
+        let all = std::fs::read_dir(self.at(rest)).unwrap().flatten();
+        let mut all: Vec<_> = all
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        all.sort();
+        all
+    }
+    /// Where the files in the bin of the room were.
+    pub fn in_bin(&self) -> Vec<PathBuf> {
+        let Ok(all) = std::fs::read_dir(self.bin()) else {
+            return vec![];
+        };
+        let there = |note: &PathBuf| {
+            let name = note.file_name().unwrap().to_string_lossy().into_owned();
+            let file = name.strip_prefix("$I").map(|n| format!("$R{n}"));
+            file.is_some_and(|f| std::fs::symlink_metadata(note.with_file_name(f)).is_ok())
+        };
+        let notes = all.flatten().map(|e| e.path()).filter(there);
+        let mut out: Vec<PathBuf> = notes
+            .map(|n| std::fs::read_to_string(n).unwrap().into())
+            .collect();
+        out.sort();
+        out
+    }
+    fn bin(&self) -> PathBuf {
+        self.at("$Recycle.Bin").join(PERSON)
+    }
+    /// Be the worker until there was nothing to do for a moment. For
+    /// [`Jobs::new`](super::Jobs::new).
+    pub fn start(self: &Arc<Self>) -> impl Fn() -> std::io::Result<()> + Send + Sync + 'static {
+        let room = self.clone();
+        move || {
+            let sys = Arc::new(Pretend {
+                real: Real::new(Guard::only(&room.path).map_err(|_| std::io::ErrorKind::NotFound)?),
+                bin: room.bin(),
+                rules: room.rules.clone(),
+            });
+            let home = room.home();
+            let worker = std::thread::spawn(move || {
+                work::run(sys, &home, Duration::from_millis(400)).unwrap();
+            });
+            let mut all = room.workers.lock().unwrap_or_else(PoisonError::into_inner);
+            all.push(worker);
+            Ok(())
+        }
+    }
+    /// Wait until no worker is left, which takes a moment after the last job.
+    pub fn is_quiet(&self) {
+        loop {
+            let next = self.workers.lock().unwrap().pop();
+            match next {
+                Some(worker) => worker.join().unwrap(),
+                None => return,
+            }
+        }
+    }
+    /// Remove the room. Whoever still works in it is waited for.
+    pub fn end(&self) {
+        self.is_quiet();
+        let name = self.path.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with(MARK) && self.path.parent() == Some(&temp()));
+        let _ = std::fs::remove_dir_all(verbatim(&self.path).unwrap());
+    }
+}
+impl Drop for Room {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(verbatim(&self.path).unwrap());
+    }
+}
+
+struct Pretend {
+    real: Real,
+    bin: PathBuf,
+    rules: Arc<Rules>,
+}
+impl Pretend {
+    fn order(&self, order: &Order) -> Res<Arrived> {
+        let io = |e: std::io::Error| Fault::new(Call::Shell, e.raw_os_error().unwrap_or(1) as u32);
+        match order {
+            Order::Recycle { at, name } => {
+                let file = self.real.open(at, name, How::Remove)?;
+                std::fs::create_dir_all(&self.bin).map_err(io)?;
+                let n = self.real.random() as u32;
+                let was = plain(&at.dos.join(name.os()));
+                let note = self.bin.join(format!("$I{n:08x}"));
+                std::fs::write(note, was.to_string_lossy().as_bytes()).map_err(io)?;
+                let home = self.real.folder(&self.bin, Will::Change)?;
+                let new = Name::text(&format!("$R{n:08x}")).unwrap();
+                self.real.rename(&file, &home, &new)?;
+                Ok(Arrived::Binned(Binned {
+                    stamp: file.stamp(),
+                    place: home.place.join(new.os()),
+                }))
+            }
+            Order::Restore { bin, to } => {
+                let home = self.real.folder(bin.parent().unwrap(), Will::Change)?;
+                let file = self
+                    .real
+                    .open(&home, &Name::of(bin).unwrap(), How::Rename)?;
+                self.real.rename(&file, to.0, to.1)?;
+                Ok(Arrived::Named(to.1.clone()))
+            }
+            // Everything else in a room is done by our own engine.
+            _ => Err(Fault::new(Call::Shell, 50)),
+        }
+    }
+}
+impl Sys for Pretend {
+    fn folder(&self, at: &Path, will: Will) -> Res<Folder> {
+        let gone = self.rules.gone.lock().unwrap();
+        let folder = self.real.folder(at, will)?;
+        // By a path the drive is not found. That is what Windows says then.
+        if gone
+            .as_ref()
+            .is_some_and(|g| plain(&folder.dos).starts_with(g))
+        {
+            return Err(Fault::new(Call::Folder, 1167));
+        }
+        Ok(folder)
+    }
+    fn open(&self, at: &Folder, name: &Name, how: How) -> Res<File> {
+        self.real.open(at, name, how)
+    }
+    fn open_stream(&self, at: &Folder, name: &Name, stream: &Stream, how: How) -> Res<File> {
+        self.real.open_stream(at, name, stream, how)
+    }
+    fn look(&self, file: &File) -> Res<Look> {
+        self.real.look(file)
+    }
+    fn name(&self, file: &File) -> Res<Name> {
+        self.real.name(file)
+    }
+    fn list(&self, at: &Folder) -> Res<Vec<Entry>> {
+        self.real.list(at)
+    }
+    fn read(&self, file: &File, at: u64, into: &mut [u8]) -> Res<usize> {
+        self.real.read(file, at, into)
+    }
+    fn write(&self, file: &File, at: u64, from: &[u8]) -> Res<()> {
+        self.real.write(file, at, from)
+    }
+    fn reserve(&self, file: &File, size: u64) -> Res<()> {
+        self.real.reserve(file, size)
+    }
+    fn flush(&self, file: &File, how: Flush) -> Res<()> {
+        self.real.flush(file, how)
+    }
+    fn flush_folder(&self, at: &Folder) -> Res<()> {
+        self.real.flush_folder(at)
+    }
+    fn streams(&self, file: &File) -> Res<Vec<Stream>> {
+        self.real.streams(file)
+    }
+    fn copy(&self, from: (&Folder, &Name), to: (&Folder, &Name), told: Told) -> Res<()> {
+        let slow = self.rules.slow.load(SeqCst);
+        for _ in 0..slow.div_ceil(5) {
+            if !told(0) {
+                return Err(Fault::new(Call::Copy, 1235));
+            }
+            std::thread::sleep(Duration::from_millis(5))
+        }
+        self.real.copy(from, to, told)
+    }
+    fn make_folder(&self, at: &Folder, name: &Name) -> Res<()> {
+        self.real.make_folder(at, name)
+    }
+    fn link_data(&self, link: &File) -> Res<Vec<u8>> {
+        self.real.link_data(link)
+    }
+    fn make_link(&self, at: &Folder, name: &Name, directory: bool, data: &[u8]) -> Res<()> {
+        self.real.make_link(at, name, directory, data)
+    }
+    fn dress(&self, file: &File, dress: Dress) -> Res<()> {
+        self.real.dress(file, dress)
+    }
+    fn rename(&self, file: &File, to: &Folder, name: &Name) -> Res<()> {
+        self.real.rename(file, to, name)
+    }
+    fn swap(&self, file: &File, to: &Folder, name: &Name) -> Res<()> {
+        self.real.swap(file, to, name)
+    }
+    fn remove(&self, file: File, known: Option<&[Stream]>) -> Res<()> {
+        self.real.remove(file, known)
+    }
+    fn by_id(&self, near: &Folder, id: u128) -> Res<Option<Found>> {
+        let mut found = self.real.by_id(near, id)?;
+        if let Some(f) = &mut found {
+            f.bin |= f.at.place.parent().is_some_and(|p| p.ends_with(PERSON))
+        }
+        Ok(found)
+    }
+    fn shell(&self, orders: &[Order], _asking: bool, _told: Told) -> Vec<Res<Arrived>> {
+        orders.iter().map(|o| self.order(o)).collect()
+    }
+    fn may_link(&self) -> bool {
+        true
+    }
+    fn space(&self, at: &Folder) -> Res<u64> {
+        self.real.space(at)
+    }
+    fn bin(&self, _: &Folder) -> Res<BinRoom> {
+        let on = !self.rules.no_bin.load(SeqCst);
+        Ok(BinRoom {
+            on,
+            free: if on { 1 << 30 } else { 0 },
+        })
+    }
+    fn never(&self, drives: Vec<VolumeId>) {
+        self.real.never(drives)
+    }
+    fn holders(&self, _: &Folder, _: &Name) -> Vec<Holder> {
+        self.rules.held.lock().unwrap().clone()
+    }
+    fn wait(&self, ms: u32) {
+        self.real.wait(ms)
+    }
+    fn now(&self) -> u64 {
+        self.real.now()
+    }
+    fn random(&self) -> u128 {
+        self.real.random()
+    }
+    fn threads(&self) -> usize {
+        1
+    }
+}
