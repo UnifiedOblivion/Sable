@@ -875,7 +875,7 @@ fn say_ending(label: &str, ending: Ending, had_elevated: bool) -> String {
         }
         Ending::Runs => format!("Asked {label} to quit. It’s still running."),
         Ending::Behind => format!(
-            "Closed {label}’s windows, but part of it still runs. It may be finishing work. Force quit only if needed."
+            "Closed {label}’s windows, but part of it still runs. It may be finishing work."
         ),
         Ending::Hid => format!("{label} is hidden, not closed. It’s still running."),
         Ending::Denied => format!("Windows refused to quit {label}."),
@@ -897,15 +897,16 @@ fn came_back(label: &str, ended: &[ProcessKey]) -> Option<String> {
         .then(|| format!("{label} started again on its own."))
 }
 fn runs_again(ended: &[ProcessKey], now: &[discovery::RunningProcess]) -> bool {
-    now.iter().any(|p| {
+    // While something of it still runs, a new process may be its own doing.
+    let ran = |p: &discovery::RunningProcess| ended.iter().any(|t| (t.0, t.1) == (p.pid, p.birth));
+    let same = |p: &discovery::RunningProcess| {
         let squirrel = squirrel_identity("", "", &p.executable);
-        p.birth != 0
-            && !ended.iter().any(|t| (t.0, t.1) == (p.pid, p.birth))
-            && ended.iter().any(|t| {
-                norm_path(&t.2) == norm_path(&p.executable)
-                    || squirrel.is_some() && squirrel_identity("", "", &t.2) == squirrel
-            })
-    })
+        ended.iter().any(|t| {
+            norm_path(&t.2) == norm_path(&p.executable)
+                || squirrel.is_some() && squirrel_identity("", "", &t.2) == squirrel
+        })
+    };
+    !now.iter().any(ran) && now.iter().any(|p| p.birth != 0 && same(p))
 }
 /// Closing and quitting happen on a thread of their own: they read every
 /// process and wait for the app. This is what they need to know.
@@ -2147,6 +2148,10 @@ fn an_app_that_starts_again_is_noticed() {
     assert!(again(running(10, 200, r"C:\Apps\Chat\app-1.0\Chat.exe")));
     assert!(!again(running(10, 100, r"C:\Apps\Chat\app-1.0\Chat.exe")));
     assert!(!again(running(11, 200, r"C:\Apps\Other\Chat.exe")));
+    // One of its processes stays: what is new may come from that.
+    let chat = r"C:\Apps\Chat\app-1.0\Chat.exe";
+    let both = [running(10, 100, chat), running(11, 200, chat)];
+    assert!(!runs_again(&ended, &both));
     // Only an app that is gone is said to have quit.
     for ending in [
         Ending::Asks(None),
@@ -2196,7 +2201,10 @@ fn unarmed_no_command_changes_the_pc() {
     let (tx, rx) = channel();
     app.carry_out(Command::Settings(Change::WindowsDark(!before.0)), tx);
     let said = rx.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert!(said.starts_with("Windows didn’t take the change"), "{said}");
+    assert!(
+        said.starts_with("Windows didn’t apply the change"),
+        "{said}"
+    );
     assert_eq!(hardware::dark(), before);
     app.bar.writable = false;
 }
@@ -2441,7 +2449,7 @@ fn quit_resolution_handles_multiprocess_tray_protected_elevated_and_ambiguous() 
     }
     // Ambiguous apps sharing a display name refuse to guess.
     match resolve_quit_app(&[], &procs, "Launcher", None) {
-        QuitResolution::Immediate(msg) => assert!(msg.contains("Several apps"), "{msg}"),
+        QuitResolution::Immediate(msg) => assert!(msg.contains("More than one app"), "{msg}"),
         other => panic!("unexpected {other:?}"),
     }
     // Installed but not running app says it isn't running.
@@ -2481,7 +2489,7 @@ fn quit_resolution_handles_multiprocess_tray_protected_elevated_and_ambiguous() 
         proc(61, "Launcher", r"C:\AppB\launcher.exe", false),
     ];
     match resolve_quit_app(&[], &dup_stem_procs, "launcher", None) {
-        QuitResolution::Immediate(msg) => assert!(msg.contains("Several apps"), "{msg}"),
+        QuitResolution::Immediate(msg) => assert!(msg.contains("More than one app"), "{msg}"),
         other => panic!("unexpected {other:?}"),
     }
     // A shortcut with arguments (e.g. `python.exe tool.py`) must not match unrelated `python.exe` processes.
@@ -2501,7 +2509,7 @@ fn quit_resolution_handles_multiprocess_tray_protected_elevated_and_ambiguous() 
     // Zero-matched report never falsely reports success.
     assert!(
         format_quit_report("Discord", discovery::QuitReport::default(), false)
-            .contains("Couldn’t verify")
+            .contains("Couldn’t confirm")
     );
     // Quit reports summarize outcomes accurately.
     assert_eq!(

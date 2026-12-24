@@ -1,13 +1,17 @@
 //! Ending an app so that nothing is lost. It is asked the way its own close
-//! button asks, then the way Windows asks before an update. Only a process
-//! that answered for itself, has nothing left to see and shows no sign of
-//! unsaved work is ended from outside, with what it started. Another process
-//! of the same program is not, nor is one that took its windows down: it is
-//! at work, and nobody can see at what. Every wait has a limit, and looks at
-//! `stop` until the app has been told that it ends.
+//! button asks, then the way Windows asks before an update. Only an app that
+//! sits in the tray is ended from outside: its icon says that it means to
+//! stay, where any other app out of sight may be at work, and nobody can see
+//! at what. It had time, said yes for itself and shows no sign of unsaved
+//! work. The helpers that it started go with it, and no other process of the
+//! program. Every wait has a limit, and looks at `stop` until the app has
+//! been told that it ends.
 use super::*;
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 use windows::Win32::System::Shutdown::ShutdownBlockReasonQuery;
@@ -52,13 +56,23 @@ const CLOSING: Duration = Duration::from_secs(3);
 const QUESTION: Duration = Duration::from_millis(150);
 /// For what is forced, before it is ended.
 const LEAVING: Duration = Duration::from_millis(1500);
-/// For an app that only hid its windows, before it is asked once more. It may
-/// be saving behind them. Windows gives a Store app as long.
+/// For an app in the tray, before it is asked once more. It may be saving
+/// there. Windows gives a Store app as long.
 const SAVING: Duration = Duration::from_secs(5);
-/// The same for one with an icon in the tray, where most go to stay.
-const ICON: Duration = Duration::from_secs(1);
-/// For an app that was told that it ends now, and for what it started.
+/// The same for one that is known to save nothing there.
+const CHATTING: Duration = Duration::from_secs(1);
+/// Closed, these go to the tray to stay, and what they hold is on a server.
+const CHATS: [&str; 5] = [
+    "discord",
+    "discordptb",
+    "discordcanary",
+    "slack",
+    "telegram",
+];
+/// For an app that was told that it ends now.
 const TOLD: Duration = Duration::from_millis(300);
+/// For the helpers of an app that has ended. They notice that themselves.
+const HELPERS: Duration = Duration::from_secs(1);
 /// For the command an app has of its own. Steam takes up to ten seconds.
 const OWN_COMMAND: Duration = Duration::from_secs(10);
 
@@ -158,12 +172,8 @@ struct Top {
     owned: bool,
     /// Owned, or a plain Windows dialog.
     dialog: bool,
-    /// Clicks go through it, so it never waits for one.
-    through: bool,
-    /// A library or the runtime made it, not the program. Its no is a no, but
-    /// its yes says nothing about the work of the program.
-    foreign: bool,
-    /// It listens for an icon in the tray.
+    /// It listens for an icon in the tray. Only that tells an app that stays
+    /// out of sight on purpose from one that is still at work there.
     icon: bool,
 }
 impl Top {
@@ -193,17 +203,16 @@ fn tops(pids: &HashSet<u32>, framed: &[(usize, u32)]) -> Vec<Top> {
         let _ = GetWindowRect(window, &mut area);
         let n = GetClassNameW(window, &mut class).max(0) as usize;
         let class = String::from_utf16_lossy(&class[..n]);
-        // Windows puts these into any program that takes text, and the last
-        // one into any shell in a terminal. They answer for Windows, and
-        // nothing the program holds.
-        if matches!(
-            class.as_str(),
-            "IME" | "MSCTFIME UI" | "PseudoConsoleWindow"
-        ) {
+        // Windows puts these into any program that takes text. They answer
+        // for Windows, and nothing the program holds.
+        if matches!(class.as_str(), "IME" | "MSCTFIME UI") {
             return BOOL(1);
         }
         let _ = DwmGetWindowAttribute(window, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4);
         let sized = area.right > area.left && area.bottom > area.top;
+        // Nobody can click it, so nobody closes it either. Every Tauri app has
+        // one that carries its events, and is lost without it.
+        let through = GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0;
         let owned = GetWindow(window, GW_OWNER).is_ok_and(|o| IsWindowVisible(o).as_bool());
         state.found.push(Top {
             window,
@@ -211,6 +220,7 @@ fn tops(pids: &HashSet<u32>, framed: &[(usize, u32)]) -> Vec<Top> {
             shown: IsWindowVisible(window).as_bool()
                 && (sized || IsIconic(window).as_bool())
                 && cloaked & DWM_CLOAKED_APP == 0
+                && !through
                 // The inside of a Store app. Its frame stands for it.
                 && !matches!(
                     class.as_str(),
@@ -219,17 +229,6 @@ fn tops(pids: &HashSet<u32>, framed: &[(usize, u32)]) -> Vec<Top> {
             enabled: IsWindowEnabled(window).as_bool(),
             owned,
             dialog: owned || class == "#32770",
-            through: GetWindowLongW(window, GWL_EXSTYLE) as u32 & WS_EX_TRANSPARENT.0 != 0,
-            foreign: class.starts_with(".NET-BroadcastEventWindow")
-                || matches!(
-                    class.as_str(),
-                    "GDI+ Hook Window Class"
-                        | "crashpad_SessionEndWatcher"
-                        | "Base_PowerMessageWindow"
-                        | "OleDdeWndClass"
-                        | "DDEMLMom"
-                        | "DDEMLEvent"
-                ),
             // Of Electron and its kin, of Chromium, of Qt and of Tauri.
             icon: class.ends_with("_NotifyIconHostWindow")
                 || matches!(
@@ -261,9 +260,7 @@ fn asking(of: &Top, all: &[Top]) -> (usize, u32) {
 }
 /// A question that stood already before anything was asked.
 fn standing(all: &[Top]) -> Option<(usize, u32)> {
-    let waits = all
-        .iter()
-        .find(|t| t.shown && !t.enabled && !t.through && !t.owned)?;
+    let waits = all.iter().find(|t| t.shown && !t.enabled && !t.owned)?;
     all.iter()
         .any(|t| t.shown && t.enabled && t.pid == waits.pid)
         .then(|| asking(waits, all))
@@ -294,6 +291,32 @@ fn unsaved(t: &Top) -> bool {
     }
 }
 
+/// The processes that took a window down when they were told to close, and
+/// went on. They are at work, however often somebody says quit.
+static AT_WORK: Mutex<Vec<(u32, u64)>> = Mutex::new(vec![]);
+fn at_work(key: &ProcessKey) -> bool {
+    let all = AT_WORK.lock().unwrap_or_else(|e| e.into_inner());
+    all.contains(&(key.0, key.1))
+}
+fn goes_on(key: &ProcessKey) {
+    let mut all = AT_WORK.lock().unwrap_or_else(|e| e.into_inner());
+    if !all.contains(&(key.0, key.1)) {
+        // Whoever was here first has long ended.
+        if all.len() == 256 {
+            all.remove(0);
+        }
+        all.push((key.0, key.1));
+    }
+}
+/// How long an app may still be at work behind the windows it hid.
+fn patience(exe: &str) -> Duration {
+    if CHATS.contains(&stem(Path::new(exe)).to_lowercase().as_str()) {
+        CHATTING
+    } else {
+        SAVING
+    }
+}
+
 /// The processes of an app that still run.
 struct Running<'a> {
     live: Vec<(ProcessKey, Process)>,
@@ -318,6 +341,32 @@ impl Running<'_> {
         let mut all = self.tops();
         all.retain(|t| self.live.iter().any(|(key, _)| key.0 == t.pid));
         all
+    }
+    /// Those that sit in the tray to stay: they have an icon there, and still
+    /// have the window that they hid when they were told to close. `hid` are
+    /// these windows. Without any the app was in the tray already.
+    fn resting(&self, own: &[Top], hid: &[(usize, u32)]) -> HashSet<u32> {
+        let of = |pid: u32| own.iter().filter(move |t| t.pid == pid);
+        self.live
+            .iter()
+            .filter(|(key, _)| !at_work(key) && of(key.0).any(|t| t.icon))
+            .filter(|(key, _)| hid.is_empty() || of(key.0).any(|t| hid.contains(&t.id())))
+            .map(|(key, _)| key.0)
+            .collect()
+    }
+    /// Its windows are closed, and it still runs. Remember who closed one.
+    fn behind(&self, asked: &[(usize, u32)]) -> Ending {
+        let now = self.tops();
+        for (key, _) in &self.live {
+            let mut mine = asked.iter().filter(|w| w.1 == key.0);
+            if mine.any(|w| !now.iter().any(|t| t.id() == *w)) {
+                goes_on(key)
+            }
+        }
+        match now.iter().find(|t| t.shown) {
+            Some(t) => stays(t.id()),
+            None => Ending::Behind,
+        }
     }
     /// Wait for the end of all of them. True once none is left. Nothing cuts
     /// this short: it is for an app that was told already.
@@ -470,13 +519,13 @@ fn command_of(targets: &[ProcessKey]) -> Option<(&str, Vec<&str>)> {
         .iter()
         .find_map(|t| own_command(&t.2, steam.as_deref()).map(|arg| (t.2.as_str(), vec![arg])))
 }
-/// `hid` is the process whose window went out of sight just now, because it
-/// was told to close.
+/// `hid` is the window that went out of sight just now, because it was told
+/// to close.
 fn ask_to_end(
     targets: &[ProcessKey],
     framed: &[(usize, u32)],
     own: Option<(&str, Vec<&str>)>,
-    hid: Option<u32>,
+    hid: Option<(usize, u32)>,
     stop: &AtomicBool,
 ) -> Ending {
     let mut app = Running {
@@ -506,10 +555,7 @@ fn ask_to_end(
             return app.waits(&before, OWN_COMMAND).unwrap_or(Ending::Runs);
         }
     }
-    if before.iter().all(|t| t.foreign) {
-        return Ending::Unasked;
-    }
-    let mut hid: HashSet<u32> = hid.into_iter().collect();
+    let mut hid: Vec<(usize, u32)> = hid.into_iter().collect();
     // Its own close button, for each window that stands for itself.
     let asked: Vec<Top> = before
         .iter()
@@ -538,51 +584,50 @@ fn ask_to_end(
             // Whoever took the windows down is at work or means to stay, and
             // the rest was never asked. None of them is ended from here.
             Look::Closed => {
-                return app.waits(&before, CLOSING).unwrap_or_else(|| {
-                    match app.tops().iter().find(|t| t.shown) {
-                        Some(t) => stays(t.id()),
-                        None => Ending::Behind,
-                    }
-                })
+                let ending = app.waits(&before, CLOSING);
+                let asked: Vec<_> = asked.iter().map(Top::id).collect();
+                return ending.unwrap_or_else(|| app.behind(&asked));
             }
-            Look::Hidden => hid = asked.iter().map(|t| t.pid).collect(),
+            Look::Hidden => hid = asked.iter().map(Top::id).collect(),
         }
     }
-    if !hid.is_empty() {
-        let own = app.own();
-        if own.iter().any(unsaved) {
-            return Ending::Asks(None);
-        }
-        // Some hide first and then save. Nothing was told yet, so all of it
-        // can still be left as it is.
-        let icon = own.iter().any(|t| t.icon && hid.contains(&t.pid));
-        if let Some(ending) = app.waits(&before, if icon { ICON } else { SAVING }) {
-            return ending;
-        }
-        if let Some(t) = app.tops().iter().find(|t| t.shown) {
-            return stays(t.id());
-        }
-    }
-    ask_as_windows(app, &before, &hid)
+    leave_the_tray(app, &before, &hid)
 }
-/// The second question, for an app with nothing left to see. Windows asks
-/// the same of every program before it signs out or updates. `hid` are the
-/// processes that hid a window when they were told to close. Without any the
-/// app sat in the tray from the start.
-fn ask_as_windows(mut app: Running, before: &[Top], hid: &HashSet<u32>) -> Ending {
+/// An app with nothing to see. Only what sits in the tray to stay is asked
+/// once more, the way Windows asks every program before it signs out or
+/// updates, and ended if it does not go. The rest may be at work.
+fn leave_the_tray(mut app: Running, before: &[Top], hid: &[(usize, u32)]) -> Ending {
+    let own = app.own();
+    if own.iter().any(unsaved) {
+        return Ending::Asks(None);
+    }
+    let resting = app.resting(&own, hid);
+    if resting.is_empty() && hid.is_empty() {
+        return Ending::Unasked;
+    }
+    // Some hide first and then save. Nothing was told yet, so all of it can
+    // still be left as it is.
+    let time = app
+        .live
+        .iter()
+        .filter(|(key, _)| resting.contains(&key.0))
+        .map(|(key, _)| patience(&key.2))
+        .max()
+        .unwrap_or(CLOSING);
+    if let Some(ending) = app.waits(before, time) {
+        return ending;
+    }
+    if let Some(t) = app.tops().iter().find(|t| t.shown) {
+        return stays(t.id());
+    }
     let mut windows = app.own();
     if windows.iter().any(unsaved) {
         return Ending::Asks(None);
     }
-    // Only a process with a window of its own can answer for itself. Where a
-    // window was closed first, only the one that hid it is meant.
-    let mut ready: HashSet<u32> = windows
-        .iter()
-        .filter(|t| !t.foreign && (hid.is_empty() || hid.contains(&t.pid)))
-        .map(|t| t.pid)
-        .collect();
+    let mut ready = app.resting(&windows, hid);
+    ready.retain(|pid| resting.contains(pid));
     if ready.is_empty() {
-        return Ending::Behind;
+        return app.behind(hid);
     }
     windows.retain(|t| ready.contains(&t.pid));
     let mut told = vec![];
@@ -637,7 +682,7 @@ fn ask_as_windows(mut app: Running, before: &[Top], hid: &HashSet<u32>) -> Endin
             return if app.leaves(CLOSING) {
                 Ending::Gone
             } else {
-                Ending::Silent
+                Ending::Behind
             };
         }
     }
@@ -647,12 +692,17 @@ fn ask_as_windows(mut app: Running, before: &[Top], hid: &HashSet<u32>) -> Endin
     if let Some(ending) = shown(&app) {
         return ending;
     }
-    ready.retain(|pid| told.iter().any(|t| t.pid == *pid && !t.foreign));
+    ready.retain(|pid| told.iter().any(|t| t.pid == *pid));
+    // What they started goes with them. Not one that has or had a window: it
+    // was not asked, and may be at work.
+    let now = app.tops();
+    let helper = |pid: &u32| !before.iter().chain(&now).any(|t| t.pid == *pid);
     let pids: Vec<u32> = app.live.iter().map(|(key, _)| key.0).collect();
     let theirs: HashSet<u32> = started_by(&pids)
         .iter()
         .filter(|chain| chain.iter().any(|(pid, _)| ready.contains(pid)))
         .map(|chain| chain[0].0)
+        .filter(helper)
         .collect();
     let mut left = Ending::Gone;
     let mut finish = |app: &Running, whom: &HashSet<u32>| {
@@ -666,7 +716,7 @@ fn ask_as_windows(mut app: Running, before: &[Top], hid: &HashSet<u32>) -> Endin
     };
     finish(&app, &ready);
     // Its helpers go by themselves once it is gone, or are ended after it.
-    if app.leaves(TOLD) {
+    if app.leaves(HELPERS) {
         return Ending::Gone;
     }
     finish(&app, &theirs);
@@ -746,8 +796,8 @@ pub enum Closing {
 }
 /// Close the window of an app. One that then only sits in the tray was meant
 /// to go, and is asked to end like any other. One that took its window down
-/// is closed, whatever it still does. `app` names its processes, and is asked
-/// once the window is gone. None are left, or none may be ended: then the
+/// is closed, and left to what it still does. `app` names its processes, and
+/// is asked once the window is gone. None are left, or none may be ended: then the
 /// window was all there is to close.
 pub fn close_app(
     window: (usize, u32),
@@ -781,12 +831,13 @@ fn close_with_app(
     }
     let own = command_of(&app);
     if ending == Ending::Gone && own.is_none() {
+        // A quit that follows leaves it to its work as well.
+        app.iter().filter(|key| key.0 == window.1).for_each(goes_on);
         return Closing::App;
     }
-    let hid = (ending == Ending::Hid).then_some(window.1);
+    let hid = (ending == Ending::Hid).then_some(window);
     match ask_to_end(&app, &[], own, hid, stop) {
-        // Behind: that process is gone, and the others were not meant.
-        Ending::Gone | Ending::Behind => Closing::App,
+        Ending::Gone => Closing::App,
         other => Closing::Left(other),
     }
 }
