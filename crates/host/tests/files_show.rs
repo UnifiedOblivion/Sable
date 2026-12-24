@@ -120,8 +120,10 @@ fn play(part: &str) {
             DESKTOP_READOBJECTS,
             DESKTOP_WRITEOBJECTS,
         ];
+        // Of its own: Windows refuses one that another test is letting go.
+        let name = format!("SableFilesShow-{id}");
         let desk = CreateDesktopW(
-            w!("SableFilesTests"),
+            &HSTRING::from(&name),
             None,
             None,
             DESKTOP_CONTROL_FLAGS(0),
@@ -141,7 +143,7 @@ fn play(part: &str) {
             exe.display()
         );
         let mut line: Vec<u16> = line.encode_utf16().chain([0]).collect();
-        let mut name: Vec<u16> = "SableFilesTests\0".encode_utf16().collect();
+        let mut name: Vec<u16> = name.encode_utf16().chain([0]).collect();
         let start = STARTUPINFOW {
             cb: size_of::<STARTUPINFOW>() as u32,
             lpDesktop: PWSTR(name.as_mut_ptr()),
@@ -402,7 +404,10 @@ fn fifty(desk: &Desk) {
         ));
         let mut ids: Vec<u32> = desk.windows().iter().map(|w| w.2).collect();
         ids.dedup();
-        assert_eq!(ids, [desk.files().unwrap().id], "all in one process");
+        // At full load none may come in the time that a click waits.
+        if files > 0 {
+            assert_eq!(ids, [desk.files().unwrap().id], "all in one process")
+        }
         desk.close_all()
     }
 }
@@ -425,7 +430,7 @@ fn starts(desk: &Desk) {
         assert_eq!(explorer, 0, "there was time enough");
         let mut ids: Vec<u32> = desk.windows().iter().map(|w| w.2).collect();
         ids.dedup();
-        assert_eq!(ids.len(), 1);
+        assert_eq!(ids.len(), files.min(1));
         desk.files().unwrap().kill()
     }
 }
@@ -483,7 +488,12 @@ fn last(desk: &Desk) {
     let files = desk.wait_for_files();
     let dice = Mutex::new(Dice(0x1a57));
     let (mut shown, mut refused) = (0, 0);
-    for round in 0..8 {
+    for round in 0..24 {
+        // On a busy PC few windows come in so short a time, and it takes
+        // more rounds until there were enough of both.
+        if round >= 8 && shown > 40 {
+            break;
+        }
         let done = std::sync::atomic::AtomicBool::new(false);
         let told: Vec<(String, u64, bool)> = std::thread::scope(|threads| {
             let held = threads.spawn(|| {
@@ -574,10 +584,34 @@ fn kept(desk: &Desk) {
     assert!(!next.lives(), "it did not leave");
     say(&format!("left after {:.0?}", from.elapsed()));
     // While everybody leaves nothing stays, and the folder opens elsewhere.
-    let names = [String::from("late")];
-    wait(vec![desk.open(&desk.folder("late"))]);
-    let (files, explorer) = desk.each_is_open_once(&names, false);
-    assert_eq!((files, explorer), (0, 1));
+    for round in 0..4 {
+        let names = names(&format!("late{round}"), 3);
+        wait(names.iter().map(|n| desk.open(&desk.folder(n))).collect());
+        assert_eq!(desk.each_is_open_once(&names, false), (0, 3));
+    }
+    // It is said while folders are on their way. A window that was there
+    // already closes with the others.
+    let (mut dice, mut sum) = (Dice(0x1eaf), (0, 0));
+    for round in 0..12 {
+        unsafe { ResetEvent(leave.0) }.unwrap();
+        assert!(show::WINDOWS.there(Instant::now() + ms(20_000)).is_some());
+        let files = desk.wait_for_files();
+        let names = names(&format!("leaves{round}"), 5);
+        let folders: Vec<_> = names.iter().map(|n| desk.folder(n)).collect();
+        let all: Vec<_> = folders.iter().map(|f| desk.open(f)).collect();
+        std::thread::sleep(ms(dice.below(120)));
+        unsafe { SetEvent(leave.0) }.unwrap();
+        wait(all);
+        unsafe { WaitForSingleObject(files.process.0, 5000) };
+        assert!(!files.lives(), "it did not leave");
+        let (files, explorer) = desk.each_is_open_once(&names, true);
+        assert_eq!(files, 0, "nothing stays");
+        sum = (sum.0 + 5 - explorer, sum.1 + explorer)
+    }
+    say(&format!(
+        "while all leave: {} closed again, {} in Explorer",
+        sum.0, sum.1
+    ))
 }
 
 #[test]

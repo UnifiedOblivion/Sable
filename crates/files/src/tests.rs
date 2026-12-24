@@ -710,7 +710,7 @@ fn chosen_cell(s: &Stage) -> Option<&str> {
     s.f.cell_at(pane, k).map(|c| c.name.as_str())
 }
 /// More places than one: a drive that comes out, and things used before.
-fn furnish(s: &mut Stage) {
+pub(crate) fn furnish(s: &mut Stage) {
     let mut shared = s.f.shared.borrow_mut();
     shared.pins.push(Pin {
         home: None,
@@ -913,12 +913,13 @@ fn the_bin_shows_where_things_were_and_opens_none_of_them() {
     s.f.act(Deed::Restore);
     s.f.act(Deed::EmptyBin);
     assert!(find(&mut s) == 0 && s.f.wants().is_empty());
-    s.f.shared.borrow_mut().acts = true;
+    s.f.can.bin = true;
     assert_eq!(find(&mut s), 1);
     s.f.act(Deed::Restore);
     s.f.act(Deed::EmptyBin);
+    use crate::menu::Change::{EmptyBin, Restore};
     assert!(
-        matches!(&s.f.wants()[..], [Want::Restore(b), Want::EmptyBin]
+        matches!(&s.f.wants()[..], [Want::Change(Restore(b)), Want::Change(EmptyBin)]
         if b.len() == 1 && b[0].from == Path::new(r"C:\Work\b.txt"))
     );
     s.f.show(&Place::Bin.path(), vec![]);

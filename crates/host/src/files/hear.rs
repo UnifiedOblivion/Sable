@@ -23,12 +23,16 @@ pub enum News {
     Completed(u64, Vec<String>),
     /// By the window it was opened from.
     Opened(isize, PathBuf, Opened),
+    /// Only the guest may open this one.
+    OpensInside(isize, PathBuf),
     Paste(isize, String),
     Watching(PathBuf, Vec<Watch>),
     /// Something changed in a folder.
     Changed(PathBuf),
     /// Windows says from now on when a type gets another icon.
     Listening(TypesWatch),
+    /// What other programs add to the menu.
+    Guest(crate::files::guest::keeper::Told),
     /// Sable's settings are watched, and may have changed.
     Settling(Watch),
     Settled,
@@ -139,6 +143,7 @@ impl Manager {
                 self.draw_all()
             }
             News::Opened(hwnd, path, done) => self.opened(HWND(hwnd as _), &path, done),
+            News::OpensInside(hwnd, path) => self.open_in_guest(HWND(hwnd as _), &path),
             News::Paste(hwnd, text) => {
                 let hwnd = HWND(hwnd as _);
                 if let Some(i) = self.at(hwnd) {
@@ -160,6 +165,7 @@ impl Manager {
             }
             News::Listening(watch) => self.types = Some(watch),
             News::Settling(watch) => self.settings = Some(watch),
+            News::Guest(told) => self.guest_told(told),
             News::Settled => self.work.settings(),
             News::Settings(prefs) => {
                 if let Some(prefs) = prefs.filter(|p| **p != self.prefs) {

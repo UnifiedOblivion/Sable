@@ -175,7 +175,7 @@ impl Files {
         if let Some(start) = text.strip_prefix('>') {
             // What is done with the bin is there where somebody can do it.
             let bin = Place::of(&here) == Some(Place::Bin);
-            let acts = bin && self.shared.borrow().acts;
+            let acts = bin && self.can.bin;
             let there = |d: &Deed| match d {
                 Deed::Sort(By::From) | Deed::Show(By::From) => bin,
                 Deed::Visits(false) => self.can(Deed::Back),

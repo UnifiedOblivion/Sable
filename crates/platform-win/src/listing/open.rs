@@ -91,7 +91,7 @@ fn start(
     })
 }
 /// Where a shortcut leads.
-fn target(shortcut: &Path) -> Option<PathBuf> {
+pub(super) fn target(shortcut: &Path) -> Option<PathBuf> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         let file: IPersistFile = link.cast().ok()?;

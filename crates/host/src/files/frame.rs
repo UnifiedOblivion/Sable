@@ -120,6 +120,7 @@ pub enum Pointer {
 thread_local! {
     static FRAMES: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
     static TOLD: RefCell<VecDeque<(isize, Event)>> = const { RefCell::new(VecDeque::new()) };
+    static KEPT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
 }
 fn frame<T>(hwnd: HWND, f: impl FnOnce(&mut Frame) -> T) -> Option<T> {
     FRAMES.with_borrow_mut(|all| all.iter_mut().find(|w| w.hwnd == hwnd.0 as isize).map(f))
@@ -129,7 +130,22 @@ pub fn next() -> Option<(HWND, Event)> {
     TOLD.with_borrow_mut(|t| t.pop_front())
         .map(|(h, e)| (HWND(h as _), e))
 }
-fn tell(hwnd: HWND, event: Event) -> LRESULT {
+/// Have a window look active while its own menu has the keyboard.
+pub fn keep_active(hwnd: Option<HWND>) {
+    KEPT.set(hwnd.map_or(0, |h| h.0 as isize))
+}
+/// It is kept no longer, and another window is active: let it look so.
+pub fn is_left(hwnd: HWND) {
+    for msg in [WM_NCACTIVATE, WM_ACTIVATE] {
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+fn is_kept(hwnd: HWND) -> bool {
+    KEPT.get() == hwnd.0 as isize
+}
+pub fn tell(hwnd: HWND, event: Event) -> LRESULT {
     TOLD.with_borrow_mut(|t| t.push_back((hwnd.0 as isize, event)));
     super::events::take_up();
     LRESULT(0)
@@ -353,7 +369,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         }
         WM_NCHITTEST => return LRESULT(hit(hwnd, l) as isize),
         // Nothing of an old title bar is painted over ours.
-        WM_NCACTIVATE => return DefWindowProcW(hwnd, msg, w, LPARAM(-1)),
+        WM_NCACTIVATE => {
+            let on = if is_kept(hwnd) { WPARAM(1) } else { w };
+            return DefWindowProcW(hwnd, msg, on, LPARAM(-1));
+        }
         WM_GETMINMAXINFO => {
             let info = &mut *(l.0 as *mut MINMAXINFO);
             let k = scale(hwnd);
@@ -397,7 +416,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_SIZE => return tell(hwnd, Event::Size),
         WM_DPICHANGED => return tell(hwnd, Event::Scale(*(l.0 as *const RECT))),
         WM_ACTIVATE => {
-            tell(hwnd, Event::Active(w.0 & 0xffff != 0));
+            let on = w.0 & 0xffff != 0;
+            if on || !is_kept(hwnd) {
+                tell(hwnd, Event::Active(on));
+            }
         }
         WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE | WM_DWMCOLORIZATIONCOLORCHANGED => {
             tell(hwnd, Event::Look);

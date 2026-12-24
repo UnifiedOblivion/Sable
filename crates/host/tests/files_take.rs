@@ -472,6 +472,40 @@ fn a_sable_closed_while_it_takes_folders_gives_them_back() {
     assert!(holds.wait().unwrap().success());
     assert_eq!(pc.classes(), before);
 }
+/// Nobody comes after the one that watches, so it does not leave at the first
+/// key that something else on the PC has for a moment.
+#[test]
+fn folders_go_back_once_windows_lets_them() {
+    let pc = Pc::new();
+    pc.rival();
+    let (before, sable) = (pc.classes(), pc.exe());
+    assert_eq!(pc.run(&sable, &["--take-folders"]), DONE);
+    let mut runs = pc.runs("waits");
+    let args = ["--hold-folders", &runs.id().to_string()];
+    let mut holds = pc.command(&sable, &args).spawn().unwrap();
+    assert!(within(5, || window_of(holds.id()).is_some()));
+    let keys = [r"open\command", "open"];
+    let keys = keys.map(|key| pc.at(&format!(r"Classes\Directory\shell\{key}")));
+    keys.iter().for_each(|k| protect(k, w!("D:P(A;;KR;;;WD)")));
+    runs.kill().unwrap();
+    runs.wait().unwrap();
+    // It has tried by the time that it says it is on its way.
+    let tried = within(12, || {
+        let note = pc.read(r"Sable\Before").unwrap_or_default();
+        note.values.iter().any(|value| value.0 == "Leaving")
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    let waits = holds.try_wait().unwrap().is_none();
+    let refused = pc.asks_a_sable();
+    keys.iter().for_each(|k| protect(k, w!("D:P(A;;KA;;;WD)")));
+    let good = holds.wait().unwrap().success();
+    assert!(tried && waits && refused && good);
+    assert_eq!(pc.classes(), before);
+    // The next start has them again.
+    assert_eq!(pc.run(&sable, &["--take-folders", "again"]), DONE);
+    assert!(pc.asks_a_sable());
+    assert_eq!(pc.run(&sable, &["--give-back"]), DONE);
+}
 /// Setup 0.8.0 knows nothing of folders, and what it installs ends with
 /// "Usage" when it is asked for one. It asks every window of Sable's to close,
 /// waits until no Sable runs, and puts its own program there.

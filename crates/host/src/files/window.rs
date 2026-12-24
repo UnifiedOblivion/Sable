@@ -28,7 +28,6 @@ use std::{
     time::Instant,
 };
 
-mod act;
 mod events;
 mod frame;
 mod hear;
@@ -37,6 +36,7 @@ mod input;
 mod kept;
 #[cfg(test)]
 mod lab;
+mod menu;
 mod outside;
 mod spoken;
 #[cfg(test)]
@@ -55,6 +55,9 @@ use work::Work;
 
 /// A folder has this long before its window opens without it.
 const PATIENCE: f64 = 0.15;
+/// Once nobody has done anything for this long, what the next menu needs is
+/// made ready.
+const QUIET: f64 = 0.5;
 /// After this long without a touch everything that can be let go is.
 const REST: f64 = 30.;
 /// This long after the last picture the device gives back what it keeps for
@@ -170,8 +173,6 @@ struct Manager {
     backdrop: Option<Backdrop>,
     motion: bool,
     kept: Kept,
-    /// Whoever changes files for the windows. None until that is built.
-    engine_of_files: Option<Box<dyn act::Engine>>,
     /// When Windows was last asked for the pinned folders and the drives, and
     /// whether there was no window for a while since.
     looked: f64,
@@ -191,6 +192,8 @@ struct Manager {
     looping: bool,
     /// Wakes this thread between two pictures, to the half millisecond.
     clock: Process,
+    /// The menu of a right click, and what it needs.
+    menus: menu::Menus,
     /// When the last window was closed.
     empty: Option<f64>,
     /// Where others ask for a window. None in a test, and in a process that
@@ -276,9 +279,9 @@ impl Manager {
             skin: Skin::of(prefs.look(SurfaceId::Search), false, &prefs, None),
             backdrop: None,
             motion: true,
+            menus: menu::Menus::new(&prefs),
             prefs,
             kept: begin.kept,
-            engine_of_files: None,
             looked: now(),
             stale: false,
             watched: vec![],
@@ -326,7 +329,9 @@ impl Manager {
         }
         self.skin = Skin::of(look, self.glass.is_some(), prefs, theme);
         let p = self.skin.body;
-        self.backdrop = self.glass.is_some().then(|| Backdrop {
+        // The menu may be of glass where the window is not.
+        let clear = self.glass.is_some() && look.material.is_glass();
+        self.backdrop = clear.then(|| Backdrop {
             saturation: look.saturation(),
             blur: look.extra_blur(),
             dim: p.dim,
@@ -336,6 +341,7 @@ impl Manager {
         let mut shared = self.shared.borrow_mut();
         (shared.day_first, shared.whole_day) = input::order_of_dates();
         drop(shared);
+        self.dress_menu(theme, opaque);
         for i in 0..self.windows.len() {
             self.dress_window(i)
         }
@@ -417,6 +423,9 @@ impl Manager {
     fn asked(&mut self, ask: Ask, asked: Arc<Asked>) {
         if asked.is_over() {
             return;
+        }
+        if self.is_leaving() {
+            return asked.refuse();
         }
         let (folder, names) = leads_to(&ask);
         // Win+E opens one more each time, as it always has.
@@ -520,6 +529,11 @@ impl Manager {
         let w = &mut self.windows[i];
         let (hwnd, own) = (w.hwnd, w.own);
         let mut asked = std::mem::take(&mut w.asked);
+        if self.is_leaving() {
+            // It would be closed again right away, and whoever asked would
+            // have been told that the folder is open.
+            asked.iter().for_each(|a| a.refuse())
+        }
         asked.retain(|a| a.may_show(hwnd));
         if !own && asked.is_empty() {
             self.let_go(i);
@@ -629,16 +643,16 @@ impl Manager {
         let due = |w: &&Win| w.waits.is_none() && (w.dirty || w.moving);
         // Windows says when a picture may follow the last. A window nobody
         // sees is told so at once, and is held to the display's rate here.
-        let next = |w: &Win| w.drawn + w.period * 0.6;
-        let all = self.windows.iter().filter(due);
-        let (soon, later): (Vec<&Win>, Vec<&Win>) = all.partition(|w| next(w) <= at);
+        let next = |w: &Win| (w.drawn + w.period * 0.6, w.screen.ready(), w.hwnd);
+        // The menu is over them, so its picture goes first.
+        let windows = self.windows.iter().filter(due).map(next);
+        let all = self.menus.due().into_iter().chain(windows);
+        let (soon, later): (Vec<_>, Vec<_>) = all.partition(|d| d.0 <= at);
         let still = soon.is_empty() && later.is_empty();
         // Windows waits for 63 things at once and no more.
-        let soon = soon.iter().take(60);
-        let mut due: Vec<_> = soon
-            .map(|w| (w.screen.ready(), Bell::Draw(w.hwnd)))
-            .collect();
-        if let Some(t) = later.into_iter().map(next).min_by(f64::total_cmp) {
+        let soon = soon.into_iter().take(60);
+        let mut due: Vec<_> = soon.map(|d| (d.1, Bell::Draw(d.2))).collect();
+        if let Some(t) = later.into_iter().map(|d| d.0).min_by(f64::total_cmp) {
             // The end of a wait may be off by a whole picture or two. This
             // clock is not.
             let after = -((t - at) * 1e7).max(1.) as i64;
@@ -654,13 +668,17 @@ impl Manager {
             .iter()
             .flat_map(|w| [w.waits, w.wakes, w.tells])
             .chain([
-                self.turns.next(self.engine.warp, still),
+                // No change is made under a menu, so none is waited for.
+                self.turns
+                    .next(self.engine.warp, still && !self.menus.is_open()),
                 (!resting).then_some(self.touched + REST),
                 self.drew.map(|t| t + DRAWN),
                 self.empty
                     .filter(|_| self.keeper.is_none())
                     .map(|e| e + LINGER),
                 self.next_look(),
+                self.menus.wakes(),
+                self.menu_is_due(),
             ])
             .flatten();
         (due, times.min_by(f64::total_cmp))
@@ -694,6 +712,7 @@ impl Manager {
             self.go_to_rest()
         }
         self.look_again();
+        self.menu_late(at);
         true
     }
     /// Whether nobody wants this process any more. Then nobody can ask it for
@@ -718,6 +737,9 @@ impl Manager {
             self.empty = Some(now())
         }
     }
+    fn is_leaving(&self) -> bool {
+        self.leaving.as_ref().is_some_and(leaving::is_set)
+    }
     /// Everybody should leave: a new version waits, or Sable is removed.
     fn leave(&mut self) {
         while !self.windows.is_empty() {
@@ -729,6 +751,9 @@ impl Manager {
         for w in &mut self.windows {
             w.files.rest();
             w.screen.trim()
+        }
+        if !self.menus.is_open() {
+            self.drop_menu()
         }
         self.serve_all();
         self.engine.trim();
@@ -765,11 +790,15 @@ fn turn() -> bool {
         let which = fallen.filter(|i| *i < 64).unwrap_or(woken.0);
         match due.get(which as usize).map(|d| d.1) {
             Some(Bell::Draw(hwnd)) => {
-                manager(|m| {
-                    if let Some(i) = m.at(hwnd) {
+                manager(|m| match m.at(hwnd) {
+                    Some(i) => {
                         said(m.draw(i));
                         m.take_turns()
                     }
+                    None if m.menus.is(hwnd) => {
+                        said(m.draw_menu());
+                    }
+                    None => {}
                 });
             }
             Some(Bell::Loose) => {
@@ -801,6 +830,11 @@ pub fn role() -> AnyResult<()> {
     if platform_win::pipe::elevated() {
         return elsewhere();
     }
+    // It would only be in the way of whoever waits for all to be gone.
+    let leaving = leaving::event();
+    if leaving.as_ref().is_some_and(leaving::is_set) {
+        return elsewhere();
+    }
     let data = std::thread::spawn(storage::data_dir);
     let ask = (!ready).then(|| {
         // This asks the disk.
@@ -814,10 +848,12 @@ pub fn role() -> AnyResult<()> {
         return elsewhere();
     };
     listing::waits::never_here();
-    let mut manager = Manager::new(data.join().ok().flatten(), (post, news))?;
+    let data = data.join().ok().flatten();
+    let mut manager = Manager::new(data.clone(), (post, news))?;
+    manager.have_guest(data);
     manager.serving = Some(serving);
     manager.keeper = Keeper::found();
-    manager.leaving = leaving::event();
+    manager.leaving = leaving;
     if show::is_watched() {
         manager.show = SW_SHOWNA
     }

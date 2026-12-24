@@ -325,9 +325,12 @@ mod tests {
         });
         std::thread::scope(|threads| {
             let asked = threads.spawn(|| asks(&windows, 1, LIMIT * 5));
-            // It takes the question and is gone.
-            drop(first.accept().unwrap().unwrap());
+            // It takes the question and is gone. Its name is free before the
+            // one that asks can notice, as for every process that ended by
+            // the time that the next one has come up.
+            let question = first.accept().unwrap().unwrap();
             drop(first);
+            drop(question);
             assert_eq!(asked.join().unwrap(), Some(1));
         });
         assert_eq!(shown.load(SeqCst), 1);

@@ -489,8 +489,9 @@ impl Manager {
     pub fn answer_access(&mut self, hwnd: HWND) {
         let Some(i) = self.at(hwnd) else { return };
         for (id, verb) in access::jobs(hwnd) {
+            let can = self.menus.can();
             let f = &mut self.windows[i].files;
-            f.now = now();
+            (f.now, f.can) = (now(), can);
             asked(f, id, verb);
             f.lay();
             self.windows[i].dirty = true

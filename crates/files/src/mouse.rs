@@ -477,15 +477,7 @@ impl Files {
                     self.want(Want::Window(Whole::Out(Box::new(tab), at.0, at.1)))
                 }
             }
-            (Button::Right, _) => {
-                let on_files = matches!(
-                    self.over,
-                    Some(Spot::Row(..) | Spot::Beside(..) | Spot::Blank(_))
-                );
-                if on_files {
-                    self.want(Want::Menu(at.0, at.1))
-                }
-            }
+            (Button::Right, _) => self.ask_menu(self.over, at, m),
             _ => {}
         }
     }

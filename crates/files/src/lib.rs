@@ -2,7 +2,7 @@
 //! to that, and how it is drawn. It knows no window of Windows' and asks
 //! nothing of a drive. What it wants done goes out as a [`Want`], and the
 //! answer comes back by its ticket, whenever that is.
-use platform_win::listing::{Binned, By, Ejected, Listing, Moment, Place, Sort, Trouble};
+use platform_win::listing::{By, Ejected, Listing, Moment, Place, Sort, Trouble};
 use render::{Image, Renderer};
 use std::{
     cell::RefCell,
@@ -21,6 +21,7 @@ mod field;
 mod folder;
 mod keys;
 mod layout;
+pub mod menu;
 mod mouse;
 mod page;
 mod pane;
@@ -76,6 +77,8 @@ pub enum Key {
     Letter(char),
     /// Plus among the figures at the side of the keyboard.
     Plus,
+    /// The key beside the right Ctrl that opens a menu.
+    Menu,
 }
 /// Everything that can be done by a key or from the list behind `>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,10 +149,6 @@ pub enum Want {
     Look,
     /// Take a drive out. The answer is told by [`Files::ejected`].
     Eject(PathBuf),
-    /// Both are for the engine that changes files, and it asks before it
-    /// empties anything.
-    Restore(Vec<Binned>),
-    EmptyBin,
     Order {
         ticket: u64,
         list: Arc<Listing>,
@@ -173,8 +172,12 @@ pub enum Want {
     Copy(String),
     /// The text to paste into the field that is written in.
     Paste,
-    /// A right click on files. Their menu is not built yet.
-    Menu(f32, f32),
+    /// A menu for files, a folder, a place or a tab.
+    Menu(menu::Wish),
+    /// Something that changes files. Nothing here ever does that itself.
+    Change(menu::Change),
+    /// Something that runs the code of other makers.
+    Errand(menu::Errand),
     Window(Whole),
     /// Columns, order or rows changed and should be kept.
     Keep,
@@ -261,6 +264,8 @@ pub struct Files {
     pub today: Moment,
     /// Things may move on their own way.
     pub motion: bool,
+    /// What there is somebody for, among what a menu offers.
+    pub can: menu::Can,
     wants: Vec<Want>,
 }
 impl Files {
@@ -295,6 +300,7 @@ impl Files {
             now: 0.,
             today: Moment::now(),
             motion: true,
+            can: Default::default(),
             wants: vec![],
         }
     }

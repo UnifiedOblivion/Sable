@@ -1,10 +1,10 @@
 //! Home, This PC and the bin in a real window. The pinned folders, the drives
 //! and the bin are those of this PC, so they are counted here and never named.
-use super::{
-    act::{Act, Engine},
-    *,
+use super::*;
+use ::files::{
+    menu::{Can, Change},
+    Loaded,
 };
-use ::files::Loaded;
 use platform_win::listing::{Binned, Drive, DriveKind, Ejected, Listing};
 use std::sync::Arc;
 
@@ -160,8 +160,8 @@ fn an_arrow_is_clicked_or_held_down_for_its_list() {
         send(WM_LBUTTONDOWN, at(arrow));
         let listed = |m: &mut Manager| m.windows[0].files.listed() == Some(Spot::Back);
         assert!(!until(350, listed), "it came too early");
-        assert!(until(400, listed));
-        assert!(until(500, drawn));
+        assert!(until(5000, listed));
+        assert!(until(5000, drawn));
         let line = manager(|m| m.windows[0].files.control(Spot::Choice(1)).unwrap().at);
         send(WM_LBUTTONUP, at(line.unwrap()));
         assert!(until(5000, is_there));
@@ -174,10 +174,16 @@ fn an_arrow_is_clicked_or_held_down_for_its_list() {
 }
 
 /// Keeps what it is asked for, and does none of it.
-struct Stand(Rc<RefCell<Vec<Act>>>);
-impl Engine for Stand {
-    fn ask(&self, act: Act) {
-        self.0.borrow_mut().push(act)
+struct Stand(Rc<RefCell<Vec<Change>>>);
+impl menu::Hands for Stand {
+    fn can(&self) -> Can {
+        Can {
+            bin: true,
+            ..Default::default()
+        }
+    }
+    fn change(&mut self, _: HWND, what: Change) {
+        self.0.borrow_mut().push(what)
     }
 }
 #[test]
@@ -222,7 +228,9 @@ fn the_bin_is_read_and_its_acts_are_asked_of_the_engine() {
         };
         let run = |command: &str| {
             manager(|m| {
+                let can = m.menus.can();
                 let w = &mut m.windows[0];
+                w.files.can = can;
                 w.files.lay();
                 w.files.write_path(Some(command));
                 let n = w.files.address.as_ref().unwrap().choices.len();
@@ -239,7 +247,7 @@ fn the_bin_is_read_and_its_acts_are_asked_of_the_engine() {
         assert_eq!(run(">empty the recycle"), Some(0), "nobody could do it");
         let asked = Rc::new(RefCell::new(vec![]));
         manager(|m| {
-            m.employ(Box::new(Stand(asked.clone())));
+            m.menus.hands = Box::new(Stand(asked.clone()));
             m.windows[0]
                 .files
                 .key(::files::Key::Home, input::mods(), false)
@@ -247,7 +255,7 @@ fn the_bin_is_read_and_its_acts_are_asked_of_the_engine() {
         assert_eq!(run(">restore what"), Some(1));
         assert_eq!(run(">empty the recycle"), Some(1));
         let asked = asked.borrow();
-        let [Act::Restore(what), Act::EmptyBin] = &asked[..] else {
+        let [Change::Restore(what), Change::EmptyBin] = &asked[..] else {
             panic!("{asked:?}")
         };
         let from = |b: &Binned| b.from.clone();

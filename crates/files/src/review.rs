@@ -127,7 +127,7 @@ pub(crate) fn skin(l: &Look) -> (Skin, Preferences) {
 }
 /// Something with light and dark in it, for a glass to lie over. It stands
 /// in for the compositor: blurred, and toned as the palette asks.
-fn desktop(w: usize, h: usize, p: render::Palette) -> Image {
+pub(crate) fn desktop(w: usize, h: usize, p: render::Palette) -> Image {
     let mut pixels = Vec::with_capacity(w * h * 4);
     for y in 0..h {
         for x in 0..w {

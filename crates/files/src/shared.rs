@@ -105,8 +105,6 @@ pub struct Shared {
     /// The folders and files used last. None where Windows is told to keep
     /// no list of them.
     pub used: Vec<Used>,
-    /// Somebody is there who changes files, so the bin can be emptied.
-    pub acts: bool,
     /// Show files that are marked as hidden.
     pub hidden: bool,
     /// The day is written before the month, and hours run to 24.

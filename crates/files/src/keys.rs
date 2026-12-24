@@ -1,5 +1,8 @@
 //! What each key does. The keys are Windows' own wherever it has one.
-use crate::{field::Did, pane::Slide, words, Deed, Files, Key, Mods, Part, Row, Spot, Want, Whole};
+use crate::{
+    field::Did, menu::Change, pane::Slide, words, Deed, Files, Key, Mods, Part, Row, Spot, Want,
+    Whole,
+};
 use platform_win::listing::{By, Place, Sort, FOLDER};
 
 impl Deed {
@@ -93,10 +96,10 @@ impl Deed {
             (Key::F(11), ..) => Self::FullScreen,
             (Key::F(6), false, false, false) => Self::NextPart,
             (Key::F(6), false, true, false) => Self::PreviousPart,
-            // The keys that change files come in here, and nowhere else: F2,
-            // Delete, Shift+Delete, Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+Z, Ctrl+Y
-            // and Ctrl+Shift+N. Space opens the preview, Alt+Enter what is
-            // known of a file. None of them does anything yet.
+            // The keys that change files are none of these. Those that stand
+            // in the menu are read there, and do something only where there
+            // is somebody who changes files. Ctrl+Z and Ctrl+Y take a change
+            // back, and Space opens the preview: they do nothing yet.
             _ => return None,
         })
     }
@@ -121,6 +124,9 @@ impl Files {
             return;
         }
         if self.part == Part::Filter && self.filter_key(key, m) {
+            return;
+        }
+        if self.menu_key(key, m, again) {
             return;
         }
         if let Some(deed) = Deed::of(key, m) {
@@ -501,13 +507,13 @@ impl Files {
                     let binned = |i: u32| f.list.binned(i as usize).cloned();
                     f.picked().into_iter().filter_map(binned).collect()
                 });
-                if !what.is_empty() && self.shared.borrow().acts {
-                    self.want(Want::Restore(what))
+                if !what.is_empty() && self.can.bin {
+                    self.want(Want::Change(Change::Restore(what)))
                 }
             }
             Deed::EmptyBin => {
-                if self.shared.borrow().acts {
-                    self.want(Want::EmptyBin)
+                if self.can.bin {
+                    self.want(Want::Change(Change::EmptyBin))
                 }
             }
             Deed::Sort(by) => self.sort(self.at_pane(), by),

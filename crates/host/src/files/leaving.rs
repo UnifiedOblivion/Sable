@@ -25,6 +25,10 @@ pub fn event() -> Option<Process> {
     let event = unsafe { CreateEventW(None, true, false, &HSTRING::from(name)) };
     event.ok().map(Process)
 }
+/// Whether everybody should leave by now.
+pub fn is_set(event: &Process) -> bool {
+    unsafe { WaitForSingleObject(event.0, 0) == WAIT_OBJECT_0 }
+}
 /// Once somebody asks this process to end, call `leave` until it says that it
 /// is on its way. One that is in the middle of something says no, and is
 /// asked again.

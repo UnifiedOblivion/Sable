@@ -2,7 +2,7 @@
 //! stands there, so nothing appears in front of whoever uses the PC.
 use super::*;
 use windows::{
-    core::{Owned, PCWSTR},
+    core::{Owned, HSTRING, PCWSTR},
     Win32::{
         Graphics::Gdi::*,
         Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS},
@@ -10,40 +10,36 @@ use windows::{
     },
 };
 
-struct Desk(HDESK);
-impl Drop for Desk {
-    fn drop(&mut self) {
-        unsafe {
-            let _ = CloseDesktop(self.0);
-        }
-    }
+/// What it is called. Tests of several programs run side by side, and Windows
+/// refuses a desktop that another one is just letting go.
+pub fn name() -> String {
+    format!("SableFilesTests-{}", std::process::id())
+}
+/// The one of this process. Windows takes it away when the process ends.
+fn desk() -> HDESK {
+    static DESK: std::sync::OnceLock<isize> = std::sync::OnceLock::new();
+    let made = DESK.get_or_init(|| {
+        // Everything a window needs, and no right to show the desktop.
+        let rights = [
+            DESKTOP_CREATEWINDOW,
+            DESKTOP_CREATEMENU,
+            DESKTOP_ENUMERATE,
+            DESKTOP_HOOKCONTROL,
+            DESKTOP_READOBJECTS,
+            DESKTOP_WRITEOBJECTS,
+        ];
+        let rights = rights.iter().fold(0, |all, r| all | r.0);
+        let (name, flags) = (HSTRING::from(name()), DESKTOP_CONTROL_FLAGS(0));
+        let made = unsafe { CreateDesktopW(&name, PCWSTR::null(), None, flags, rights, None) };
+        made.unwrap().0 as isize
+    });
+    HDESK(*made as _)
 }
 /// Run `work` on a thread of its own whose windows open on the test desktop.
 pub fn on_stage<T: Send>(work: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|s| {
         s.spawn(|| unsafe {
-            let name: Vec<u16> = "SableFilesTests\0".encode_utf16().collect();
-            // Everything a window needs, and no right to show the desktop.
-            let rights = [
-                DESKTOP_CREATEWINDOW,
-                DESKTOP_CREATEMENU,
-                DESKTOP_ENUMERATE,
-                DESKTOP_HOOKCONTROL,
-                DESKTOP_READOBJECTS,
-                DESKTOP_WRITEOBJECTS,
-            ];
-            let desk = Desk(
-                CreateDesktopW(
-                    PCWSTR(name.as_ptr()),
-                    PCWSTR::null(),
-                    None,
-                    DESKTOP_CONTROL_FLAGS(0),
-                    rights.iter().fold(0, |all, r| all | r.0),
-                    None,
-                )
-                .unwrap(),
-            );
-            SetThreadDesktop(desk.0).unwrap();
+            SetThreadDesktop(desk()).unwrap();
             CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
             let done = work();
             CoUninitialize();

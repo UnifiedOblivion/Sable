@@ -21,7 +21,7 @@ use std::{
 use windows::Win32::Foundation::HWND;
 
 /// A folder that is ready waits this long at most for its first icons.
-const ICONS: Duration = Duration::from_millis(60);
+pub const ICONS: Duration = Duration::from_millis(60);
 /// A folder that takes longer than this says how far it is.
 const LONG: Duration = Duration::from_millis(250);
 /// After this long what has been read of a folder is shown, and once more
@@ -167,6 +167,11 @@ impl Work {
         let (post, hwnd) = (self.post.clone(), hwnd.0 as isize);
         away("open", move || {
             for path in paths {
+                if opens_inside(&path) {
+                    // Another maker's library would come into this process.
+                    post.send(News::OpensInside(hwnd, path));
+                    continue;
+                }
                 let done = open_file(&path);
                 post.send(News::Opened(hwnd, path, done))
             }

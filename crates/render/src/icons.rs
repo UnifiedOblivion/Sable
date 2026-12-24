@@ -114,6 +114,10 @@ pub enum Glyph {
     // The places of Files.
     House,
     Eject,
+    // What is done with files.
+    Cut,
+    Paste,
+    Share,
 }
 impl Glyph {
     /// The mark of a kind of widget, the same on every surface.
@@ -167,6 +171,7 @@ impl Glyph {
         Self::Characters, Self::Cells, Self::ViewChange, Self::Marten, Self::Sphere,
         Self::Sign, Self::TextSize, Self::Reader, Self::Bell, Self::Download, Self::MicOff,
         Self::Up, Self::Down, Self::Record, Self::Chip, Self::House, Self::Eject,
+        Self::Cut, Self::Paste, Self::Share,
     ];
 }
 impl Canvas<'_> {

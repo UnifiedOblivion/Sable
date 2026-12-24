@@ -11,8 +11,15 @@ use windows::{
     Win32::{
         Foundation::PROPERTYKEY,
         Storage::FileSystem::GetLogicalDrives,
-        System::{Com::*, SystemServices::SFGAO_FOLDER},
-        UI::Shell::*,
+        System::{
+            Com::{StructuredStorage::PropVariantToFileTime, *},
+            SystemServices::SFGAO_FOLDER,
+            Variant::PSTF_UTC,
+        },
+        UI::Shell::{
+            PropertiesSystem::{IPropertyStore, GPS_FASTPROPERTIESONLY},
+            *,
+        },
     },
 };
 
@@ -83,14 +90,19 @@ pub fn quick() -> Option<Quick> {
                 // An archive is a folder to the shell, and a file here.
                 && path.extension().is_none_or(|e| !is_archive(e));
             let more = item.cast::<IShellItem2>().ok();
-            let pinned = more
-                .as_ref()
-                .is_some_and(|i| i.GetBool(&PINNED).is_ok_and(|b| b.as_bool()));
-            if pinned && folder {
+            let is = |i: &IShellItem2| i.GetBool(&PINNED).is_ok_and(|b| b.as_bool());
+            if folder && more.as_ref().is_some_and(is) {
                 quick.pins.push(path);
                 continue;
             }
-            let time = more.and_then(|i| i.GetFileTime(&ACCESSED).ok());
+            // A file is asked only for what the shell knows by itself. For
+            // the rest it would load whoever reads files of that type, and
+            // no code of other makers may run here.
+            let known = |i: IShellItem2| i.GetPropertyStore(GPS_FASTPROPERTIESONLY).ok();
+            let time = more.and_then(known).and_then(|store: IPropertyStore| {
+                let value = store.GetValue(&ACCESSED).ok()?;
+                PropVariantToFileTime(&value, PSTF_UTC).ok()
+            });
             quick.used.push(Used {
                 path,
                 folder,

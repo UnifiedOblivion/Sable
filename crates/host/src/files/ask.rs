@@ -402,7 +402,7 @@ impl Answer {
         }
     }
 }
-fn frame(number: u128, body: &[u8]) -> Vec<u8> {
+pub fn frame(number: u128, body: &[u8]) -> Vec<u8> {
     let mut all = Vec::with_capacity(HEAD + body.len());
     all.extend(((HEAD + body.len()) as u32).to_le_bytes());
     all.extend(VERSION.to_le_bytes());
@@ -413,7 +413,7 @@ fn frame(number: u128, body: &[u8]) -> Vec<u8> {
 type Read<'a> = &'a mut dyn FnMut(&mut [u8]) -> io::Result<()>;
 /// One message from wherever bytes come. Its number comes with it even where
 /// the rest is of a version that this program does not know.
-fn unframe<T>(read: Read, parse: fn(&[u8]) -> Option<T>) -> io::Result<(u128, Option<T>)> {
+pub fn unframe<T>(read: Read, parse: fn(&[u8]) -> Option<T>) -> io::Result<(u128, Option<T>)> {
     let mut head = [0; HEAD];
     read(&mut head)?;
     let len = u32::from_le_bytes(head[..4].try_into().expect("four bytes")) as usize;

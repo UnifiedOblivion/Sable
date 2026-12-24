@@ -36,6 +36,7 @@ pub fn key(k: VIRTUAL_KEY) -> Option<Key> {
         VK_BACK => Key::Backspace,
         VK_DELETE => Key::Delete,
         VK_ADD => Key::Plus,
+        VK_APPS => Key::Menu,
         VK_SUBTRACT | VK_OEM_MINUS => Key::Letter('-'),
         VK_OEM_PLUS => Key::Letter('='),
         VIRTUAL_KEY(n) if (VK_F1.0..=VK_F24.0).contains(&n) => Key::F((n - VK_F1.0) as u8 + 1),

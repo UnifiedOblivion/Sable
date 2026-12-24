@@ -137,7 +137,8 @@ impl Manager {
             // What the card's driver had is free only now.
             let _ = release_free_heap();
         }
-        if self.turns.is_open() {
+        // A menu is drawn by the one that opened it. The next goes on after it.
+        if self.turns.is_open() && !self.menus.is_open() {
             #[cfg(test)]
             let from = now();
             if said(self.hand_on()).is_none() {
@@ -209,6 +210,7 @@ impl Manager {
         let gone = Screen::change(all, (&engine, &self.composer))?;
         let old = std::mem::replace(&mut self.engine, engine);
         self.turns.gone = Some((now(), gone, old));
+        self.menus.is_old();
         Ok(())
     }
     /// All steps at once, for the tests.
@@ -241,6 +243,7 @@ impl Manager {
                 .renew((&self.engine, &self.composer), size, scale)?;
             w.dirty = true
         }
+        self.drop_menu();
         Ok(())
     }
 }
