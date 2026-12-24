@@ -462,6 +462,29 @@ fn one_that_hangs_is_named_and_left_out() {
         assert!(from.elapsed() > Duration::from_secs(4), "it was not asked")
     }
 }
+/// Settings is another process. Files hears that the file has changed, and
+/// neither loses what the other wrote.
+#[test]
+fn somebody_who_is_let_in_again_in_settings_is_asked_by_the_next_menu() {
+    use super::left::Left;
+    let s = Stage::new(&[GOOD, CRASHES_WHEN_ASKED]);
+    let left = || -> Vec<String> {
+        let left = Left::read(Some(&s.data));
+        left.each().map(|(_, who)| who.name.clone()).collect()
+    };
+    let (_, seen) = s.ask(s.files(1));
+    assert_eq!(seen.left(), [name(CRASHES_WHEN_ASKED)]);
+    assert_eq!(left(), [name(CRASHES_WHEN_ASKED)]);
+    let mut settings = Left::read(Some(&s.data));
+    let (class, _) = settings.each().next().unwrap();
+    settings.remove_by(&class);
+    assert!(left().is_empty());
+    s.guest.renew();
+    // It is asked, and does it again.
+    let (_, seen) = s.ask(s.files(1));
+    assert_eq!(seen.left(), [name(CRASHES_WHEN_ASKED)]);
+    assert_eq!(left(), [name(CRASHES_WHEN_ASKED)])
+}
 #[test]
 fn one_that_ends_the_process_is_named_and_the_others_answer() {
     for manner in [CRASHES_WHEN_ASKED, CRASHES_WHEN_LOADED, EXITS, OVERFLOWS] {

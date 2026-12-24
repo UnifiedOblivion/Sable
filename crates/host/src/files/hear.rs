@@ -199,7 +199,10 @@ impl Manager {
             News::Listening(watch) => self.types = Some(watch),
             News::Settling(watch) => self.settings = Some(watch),
             News::Guest(told) => self.guest_told(told),
-            News::Settled => self.work.settings(),
+            News::Settled => {
+                self.work.settings();
+                self.menus.renew_guest()
+            }
             News::Settings(prefs, choices) => {
                 if let Some(prefs) = prefs.filter(|p| **p != self.prefs) {
                     self.prefs = *prefs;

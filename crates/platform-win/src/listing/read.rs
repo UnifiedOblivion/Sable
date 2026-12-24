@@ -197,6 +197,28 @@ fn whereabouts(folder: &Open) -> Option<Whereabouts> {
         id: u64::from_le_bytes(id[..8].try_into().ok()?),
     })
 }
+/// What a drive is known by, whatever its letter is today: the number Windows
+/// has given it, and the one it carries itself. A share has only the second.
+/// Nothing where the drive does not answer.
+pub fn numbers(root: &Path) -> Option<(u128, u64)> {
+    let folder = open(root).ok()?;
+    let carried = whereabouts(&folder).map(|w| w.volume).or_else(|| {
+        let mut short = 0;
+        let read = unsafe {
+            GetVolumeInformationByHandleW(folder.0, None, Some(&mut short), None, None, None)
+        };
+        read.ok().map(|()| short.into())
+    })?;
+    let (root, mut volume) = (verbatim(root), [0u16; 64]);
+    let given =
+        unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(root.as_ptr()), &mut volume) }.is_ok();
+    let given = given.then(|| {
+        let text = String::from_utf16_lossy(&volume);
+        let number = text.split_once('{')?.1.split_once('}')?.0.replace('-', "");
+        u128::from_str_radix(&number, 16).ok()
+    });
+    Some((given.flatten().unwrap_or(0), carried))
+}
 fn at<T: Copy>(b: &[u64], byte: usize) -> T {
     assert!(byte + size_of::<T>() <= size_of_val(b));
     // SAFETY: the bytes are inside the buffer, and `T` is a plain number.

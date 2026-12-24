@@ -64,7 +64,8 @@ pub enum DriveKind {
 pub struct Drive {
     pub root: PathBuf,
     pub letter: char,
-    /// The name the user gave it, or none.
+    /// The name the user gave it, or what Windows calls such a drive. None
+    /// while it has not answered.
     pub label: String,
     pub kind: DriveKind,
     /// Bytes free and bytes in all. None while it has not answered.
@@ -102,6 +103,16 @@ pub fn drives() -> Vec<Drive> {
         })
         .collect()
 }
+/// The letters of drives that Sable leaves alone in everything it does.
+pub fn left_alone() -> Vec<char> {
+    waits::may();
+    let used = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|i| used & 1 << i != 0)
+        .map(|i| (b'A' + i) as char)
+        .filter(|letter| kept_out(Path::new(&format!("{letter}:\\"))))
+        .collect()
+}
 impl Drive {
     /// Ask the drive for its name and its room. This may take as long as a
     /// dead server does, so each drive is asked on a thread of its own.
@@ -116,6 +127,21 @@ impl Drive {
             if GetVolumeInformationW(&root, Some(&mut name), None, None, None, None).is_ok() {
                 let len = name.iter().position(|u| *u == 0).unwrap_or(0);
                 self.label = String::from_utf16_lossy(&name[..len])
+            }
+            // One without a name goes by its type, in the words and in the
+            // language of Windows: Local Disk.
+            if self.label.trim().is_empty() {
+                let mut info = SHFILEINFOW::default();
+                let size = size_of::<SHFILEINFOW>() as u32;
+                SHGetFileInfoW(
+                    &root,
+                    FILE_FLAGS_AND_ATTRIBUTES(0),
+                    Some(&mut info),
+                    size,
+                    SHGFI_TYPENAME,
+                );
+                let len = info.szTypeName.iter().position(|u| *u == 0).unwrap_or(0);
+                self.label = String::from_utf16_lossy(&info.szTypeName[..len])
             }
         }
         self.room = room(&self.root);

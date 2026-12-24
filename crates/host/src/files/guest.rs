@@ -9,7 +9,7 @@ mod end;
 mod errands;
 pub mod keeper;
 mod known;
-mod left;
+pub mod left;
 mod others;
 pub mod pictures;
 mod programs;

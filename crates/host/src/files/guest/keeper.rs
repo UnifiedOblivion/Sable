@@ -110,6 +110,8 @@ enum In {
     Say(u128, Say),
     /// Ask this one again that was left out.
     Forgive(u128),
+    /// Settings may have said so of somebody.
+    Renew,
     /// The last window is closed.
     Leave,
     Heard(u64, u128, Hear),
@@ -198,6 +200,11 @@ impl Guest {
     }
     pub fn forgive(&self, class: u128) {
         self.put(In::Forgive(class))
+    }
+    /// Something in Sable's folder has changed. Settings may have said that
+    /// somebody is to be asked again.
+    pub fn renew(&self) {
+        self.put(In::Renew)
     }
     /// No window is open any more.
     pub fn leave(&self) {
@@ -377,6 +384,14 @@ impl Keeper {
                 self.left.remove(class);
                 self.replace();
                 self.ask_again()
+            }
+            In::Renew => {
+                let free = self.left.renew();
+                if !free.is_empty() {
+                    self.crashes.retain(|class, _| !free.contains(class));
+                    // The next menu asks them. An open one stays as it is.
+                    self.rules()
+                }
             }
             In::Leave => {
                 self.wanted = false;

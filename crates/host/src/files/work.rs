@@ -17,7 +17,7 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc, Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -49,17 +49,6 @@ pub struct View {
     /// The files in it may be read for their icons.
     pub may_look: bool,
 }
-/// What was chosen here and is not written down yet.
-#[derive(Default)]
-struct Chosen {
-    /// The names and values that wait. None once nobody writes.
-    waits: Mutex<Option<serde_json::Map<String, serde_json::Value>>>,
-    /// Held by whoever writes.
-    writes: Mutex<()>,
-    /// Goes up with each choice. What was read of the file before that is
-    /// older than the choice.
-    count: AtomicU64,
-}
 /// A folder with everything its first picture needs.
 pub struct Ready {
     pub loaded: Loaded,
@@ -81,9 +70,11 @@ pub struct Work {
     /// How many threads read what is pinned.
     reading: Arc<AtomicUsize>,
     keeping: Arc<Mutex<Option<Vec<u8>>>>,
+    /// Held by whoever writes that.
+    writes: Arc<Mutex<()>>,
     /// What the windows remember could not be read, and stays as it is.
     pub held: bool,
-    chosen: Arc<Chosen>,
+    chosen: Arc<choices::Writer>,
     /// Sable's settings are watched already.
     settled: bool,
     /// Where Sable keeps its files. None in a test, which has none.
@@ -115,6 +106,7 @@ impl Work {
             typed: Default::default(),
             reading: Default::default(),
             keeping: Default::default(),
+            writes: Default::default(),
             held: false,
             chosen: Default::default(),
             settled: false,
@@ -318,7 +310,7 @@ impl Work {
             return;
         };
         // While a choice is being written the file is read once more after it.
-        let count = self.chosen.waits().is_none().then(|| self.count());
+        let count = self.chosen.at_rest();
         let post = self.post.clone();
         away("settings", move || {
             let (choices, found) = choices::read(&data);
@@ -329,25 +321,16 @@ impl Work {
     }
     /// How often something was chosen here.
     pub fn count(&self) -> u64 {
-        self.chosen.count.load(Ordering::SeqCst)
+        self.chosen.count()
     }
     /// Write down what was chosen by a key.
-    pub fn choose(&self, what: serde_json::Map<String, serde_json::Value>) {
-        let Some(data) = self.data.clone().filter(|_| !what.is_empty()) else {
-            return;
-        };
-        self.chosen.count.fetch_add(1, Ordering::SeqCst);
-        let mut waits = self.chosen.waits();
-        if let Some(waits) = &mut *waits {
-            return waits.extend(what);
-        }
-        *waits = Some(what);
-        let (post, chosen) = (self.post.clone(), self.chosen.clone());
-        away("choose", move || {
-            chosen.write(&data);
+    pub fn choose(&self, what: choices::Names) {
+        if let Some(data) = &self.data {
+            let post = self.post.clone();
             // Settings may have written something in the same moment.
-            post.send(News::Settled)
-        })
+            self.chosen
+                .put(data, what, move |_| post.send(News::Settled))
+        }
     }
     /// Hear when a type of file gets another icon.
     pub fn watch_types(&self) {
@@ -385,10 +368,10 @@ impl Work {
         if waits.replace(what).is_some() {
             return;
         }
-        let (keeping, chosen) = (self.keeping.clone(), self.chosen.clone());
+        let (keeping, writes) = (self.keeping.clone(), self.writes.clone());
         away("keep", move || {
             std::thread::sleep(Duration::from_millis(400));
-            write_kept(&keeping, &chosen.writes, &data)
+            write_kept(&keeping, &writes, &data)
         })
     }
     /// Write what is still to be written, before the process ends, and see
@@ -396,43 +379,17 @@ impl Work {
     /// rename on this PC would wait for it (`guest/tests/places.rs`).
     pub fn finish(&self) {
         if let Some(data) = self.data.clone() {
-            let (keeping, chosen) = (self.keeping.clone(), self.chosen.clone());
+            let (keeping, writes) = (self.keeping.clone(), self.writes.clone());
+            let chosen = self.chosen.clone();
             let write = move || {
                 chosen.write(&data);
-                write_kept(&keeping, &chosen.writes, &data)
+                write_kept(&keeping, &writes, &data)
             };
             let _ = std::thread::spawn(write).join();
         }
         let until = Instant::now() + READS;
         while self.reading.load(Ordering::Relaxed) > 0 && Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5))
-        }
-    }
-}
-impl Chosen {
-    fn waits(
-        &self,
-    ) -> std::sync::MutexGuard<'_, Option<serde_json::Map<String, serde_json::Value>>> {
-        self.waits.lock().unwrap_or_else(|e| e.into_inner())
-    }
-    /// Until nothing waits any more. Whoever comes while another writes has
-    /// it written when this returns.
-    fn write(&self, data: &Path) {
-        let _alone = self.writes.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            let what = {
-                let mut waits = self.waits();
-                match waits.as_mut().map(std::mem::take) {
-                    Some(what) if !what.is_empty() => what,
-                    _ => {
-                        *waits = None;
-                        return;
-                    }
-                }
-            };
-            if let Err(e) = choices::write(data, what) {
-                eprintln!("Files: what was chosen was not kept: {e}")
-            }
         }
     }
 }

@@ -7,6 +7,7 @@ mod here;
 mod hold;
 pub mod leaving;
 pub mod open;
+pub mod page;
 pub mod ready;
 pub mod serve;
 pub mod show;

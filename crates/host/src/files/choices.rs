@@ -12,8 +12,13 @@
 use ::files::{Choices, Value};
 use platform_win::{storage, Process};
 use std::{
+    collections::HashMap,
     io,
     path::Path,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
     time::{Duration, Instant},
 };
 use windows::{
@@ -26,7 +31,10 @@ const COPY: &str = "files-settings.backup.json";
 /// The other one is through within milliseconds.
 const WAIT: Duration = Duration::from_secs(3);
 
-type Names = serde_json::Map<String, serde_json::Value>;
+/// The names of the drives in it.
+const DRIVES: &str = "never_changed_names";
+
+pub type Names = serde_json::Map<String, serde_json::Value>;
 
 /// How the file was found.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -40,7 +48,7 @@ pub enum Found {
     /// Another program holds it, or the disk does not answer.
     Held,
 }
-fn value(v: &serde_json::Value) -> Option<Value<'_>> {
+pub fn value(v: &serde_json::Value) -> Option<Value<'_>> {
     match v {
         serde_json::Value::Bool(on) => Some(Value::On(*on)),
         serde_json::Value::String(text) => Some(Value::Word(text)),
@@ -97,9 +105,101 @@ pub fn changed(old: &Choices, new: &Choices) -> Names {
     new.retain(|name, v| old.get(name) != Some(v));
     new
 }
+/// What was chosen here and is not written down yet. Whoever chooses never
+/// waits for the disk.
+#[derive(Default)]
+pub struct Writer {
+    /// The names and values that wait. None once nobody writes.
+    waits: Mutex<Option<Names>>,
+    /// Held by whoever writes.
+    writes: Mutex<()>,
+    count: AtomicU64,
+}
+impl Writer {
+    fn waits(&self) -> MutexGuard<'_, Option<Names>> {
+        self.waits.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// Goes up with each choice. What was read of the file before that is
+    /// older than the choice.
+    pub fn count(&self) -> u64 {
+        self.count.load(Ordering::SeqCst)
+    }
+    /// The same, as long as nothing is being written.
+    pub fn at_rest(&self) -> Option<u64> {
+        self.waits().is_none().then(|| self.count())
+    }
+    /// Write some values, together with all that come until then. `after`
+    /// hears of it on another thread, and whether all of it was kept.
+    pub fn put(
+        self: &Arc<Self>,
+        data: &Path,
+        what: Names,
+        after: impl FnOnce(bool) + Send + 'static,
+    ) {
+        if what.is_empty() {
+            return;
+        }
+        self.count.fetch_add(1, Ordering::SeqCst);
+        let mut waits = self.waits();
+        if let Some(waits) = &mut *waits {
+            return waits.extend(what);
+        }
+        *waits = Some(what);
+        let (me, data) = (self.clone(), data.to_owned());
+        let writes = move || after(me.write(&data));
+        let made = std::thread::Builder::new()
+            .name("sable-files-choices".into())
+            .spawn(writes);
+        if let Err(e) = made {
+            eprintln!("Files: what was chosen is kept at the end: {e}")
+        }
+    }
+    /// Until nothing waits any more. Whoever comes while another writes has
+    /// it written when this returns.
+    pub fn write(&self, data: &Path) -> bool {
+        let _alone = self.writes.lock().unwrap_or_else(|e| e.into_inner());
+        let mut kept = true;
+        loop {
+            let what = {
+                let mut waits = self.waits();
+                match waits.as_mut().map(std::mem::take) {
+                    Some(what) if !what.is_empty() => what,
+                    _ => {
+                        *waits = None;
+                        return kept;
+                    }
+                }
+            };
+            if let Err(e) = write(data, what) {
+                eprintln!("Files: what was chosen was not kept: {e}");
+                kept = false
+            }
+        }
+    }
+}
 /// Write down some values. Those that mean nothing here are left out. Says
 /// what holds from now on.
 pub fn write(data: &Path, mut new: Names) -> io::Result<Choices> {
+    new.retain(|name, v| value(v).is_some_and(|v| Choices::default().take(name, v)));
+    change(data, |names| names.extend(new)).map(|names| meant(&names))
+}
+/// What the drives are called that are never changed. One that is not there
+/// can still be told from the others by it.
+pub fn drives(data: &Path) -> HashMap<String, String> {
+    let (names, _) = found(data);
+    let drives = names.get(DRIVES).and_then(|d| d.as_object());
+    let each = drives.into_iter().flatten();
+    each.filter_map(|(id, name)| Some((id.clone(), name.as_str()?.into())))
+        .collect()
+}
+pub fn call_drives(data: &Path, drives: &HashMap<String, String>) -> io::Result<()> {
+    let drives = serde_json::to_value(drives)?;
+    change(data, |names| {
+        names.insert(DRIVES.into(), drives);
+    })
+    .map(|_| ())
+}
+fn change(data: &Path, how: impl FnOnce(&mut Names)) -> io::Result<Names> {
     let _alone = Alone::on(data)?;
     let (mut names, found) = found(data);
     match found {
@@ -110,20 +210,20 @@ pub fn write(data: &Path, mut new: Names) -> io::Result<Choices> {
         }
         Found::Whole => {}
     }
-    new.retain(|name, v| value(v).is_some_and(|v| Choices::default().take(name, v)));
-    names.extend(new);
+    how(&mut names);
     let bytes = serde_json::to_vec(&names)?;
     storage::save(&data.join(FILE), &bytes)?;
     if let Err(e) = storage::save(&data.join(COPY), &bytes) {
         eprintln!("Files: no copy of its settings was kept: {e}")
     }
-    Ok(meant(&names))
+    Ok(names)
 }
 
-/// While this lives, no other process changes the file.
-struct Alone(Process);
+/// While this lives, no other process changes what several of them write in
+/// Sable's folder: this file, and the list of who is left out of the menu.
+pub struct Alone(Process);
 impl Alone {
-    fn on(data: &Path) -> io::Result<Self> {
+    pub fn on(data: &Path) -> io::Result<Self> {
         let folder = data.to_string_lossy().to_lowercase();
         let number = folder.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
             (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)

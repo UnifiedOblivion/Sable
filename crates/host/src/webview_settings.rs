@@ -245,6 +245,10 @@ enum Message {
         on: bool,
     },
     RepairFolders,
+    /// Something on the page of Files.
+    Files {
+        change: file_manager::FilesChange,
+    },
     Rendered {
         tab: usize,
     },
@@ -387,6 +391,7 @@ impl Message {
                 | StartAtSignIn { .. }
                 | OpenFoldersHere { .. }
                 | RepairFolders
+                | Files { .. }
                 | PreviewNotchState { .. }
                 | Hardware { .. }
                 | Page { .. }
@@ -869,7 +874,8 @@ impl App {
             let asked = b.writable.then(folders::FileManager::current).flatten();
             self.ui.cache.file_manager = Some(asked);
         }
-        if self.ui.tab == 9 && self.ui.cache.folder_opening.is_none() {
+        self.sync_file_page(self.ui.tab == FILES_PAGE);
+        if self.ui.tab == FILES_PAGE && self.ui.cache.folder_opening.is_none() {
             self.ui.cache.folder_opening = Some(self.folder_opening());
         }
         let b = &self.bar;
@@ -1109,6 +1115,7 @@ impl App {
         }});
         state["state"]["deeds"] = json!(self.deeds.records);
         state["state"]["activity"] = self.activity.snapshot();
+        state["state"]["files"] = self.file_page();
         state["state"]["search_depths"] = json!({
             "Quick":SearchScopePreset::Quick.default_depth(),
             "Standard":SearchScopePreset::Standard.default_depth(),
@@ -1296,6 +1303,7 @@ impl App {
                     self.ui.tab = 0;
                     self.ui.prepushed = false;
                     self.ui.invalidate_all();
+                    self.sync_file_page(false);
                     self.close_dictations();
                     self.memory.forget_draft();
                     let mut s = self.ui.session.take().unwrap();
@@ -1581,12 +1589,15 @@ impl App {
                             self.ui.cache.library = None;
                         }
                         8 => self.ui.cache.credentials = None,
-                        9 => {
-                            self.ui.cache.start_at_sign_in = None;
+                        9 => self.ui.cache.start_at_sign_in = None,
+                        FILES_PAGE => {
                             self.ui.cache.file_manager = None;
                             self.ui.cache.folder_opening = None
                         }
                         _ => {}
+                    }
+                    if tab != FILES_PAGE {
+                        self.sync_file_page(false)
                     }
                     self.request_answers();
                     // Dictation history asks for its own list when it opens.
@@ -1598,7 +1609,7 @@ impl App {
                     }
                     if turned && tab == cockpit::HARDWARE_PAGE {
                         self.read_hardware()
-                    } else if turned && matches!(tab, 3 | VOICE_PAGE | 8 | 9) {
+                    } else if turned && matches!(tab, 3 | VOICE_PAGE | 8 | 9 | FILES_PAGE) {
                         self.ui.dirty = true;
                     }
                 }
@@ -1645,6 +1656,7 @@ impl App {
                 }
                 OpenFoldersHere { on } => self.open_folders_here(on),
                 RepairFolders => self.repair_folders(),
+                Files { change } => self.change_files(change),
                 ReorderPin { id, to } => {
                     if let Some(from) = self.bar.pins.position(&id) {
                         if self.bar.pins.reorder(from, to) {
@@ -1730,8 +1742,10 @@ pub const SIDE_PAGE: usize = 14;
 pub const WIDGETS_PAGE: usize = 15;
 /// What Ask may do, and what it did.
 pub const ASK_PAGE: usize = 16;
+/// Sable's own file manager, and who opens folders.
+pub const FILES_PAGE: usize = 17;
 /// Settings pages in stable capture order.
-pub const PAGES: [&str; 17] = [
+pub const PAGES: [&str; 18] = [
     "appearance",
     "dock",
     "notch",
@@ -1749,6 +1763,7 @@ pub const PAGES: [&str; 17] = [
     "side",
     "widgets",
     "ask",
+    "files",
 ];
 /// The variable the shell names the window's size in: `1040x820`.
 const WINDOW_SIZE: &str = "SABLE_SETTINGS_SIZE";
@@ -3530,7 +3545,25 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Message>(bad).is_err(), "{bad}")
         }
-        assert_eq!(PAGES.len(), 17);
+        assert_eq!(PAGES.len(), 18);
+        assert_eq!(PAGES[FILES_PAGE], "files");
+        // What the page of Files sends, and nothing that only looks like it.
+        for (text, ok) in [
+            (json!({"what":"choose","patch":{"hidden":true}}), true),
+            (json!({"what":"never","id":"1-2","on":true}), true),
+            (json!({"what":"never_only","ids":[]}), true),
+            (json!({"what":"ask_engine"}), true),
+            (json!({"what":"ask_again"}), true),
+            (json!({"what":"ask_again","id":"{1}"}), true),
+            (json!({"what":"look"}), true),
+            (json!({"what":"choose","patch":[1]}), false),
+            (json!({"what":"never","id":"1-2"}), false),
+            (json!({"what":"delete","path":"C:\\"}), false),
+        ] {
+            let read = serde_json::from_value::<Message>(json!({"cmd":"files","change":text}));
+            assert_eq!(read.is_ok(), ok, "{text}");
+            assert!(read.map_or(true, |m| m.forwards()))
+        }
         assert_eq!(PAGES[ASK_PAGE], "ask");
         assert_eq!(PAGES[SIDE_PAGE], "side");
         assert_eq!(PAGES[WIDGETS_PAGE], "widgets");
