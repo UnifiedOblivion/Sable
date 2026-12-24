@@ -2212,6 +2212,78 @@ fn undo_that_means_the_last_thing_asked() {
     app.undo_last = true;
     assert!(ask(&mut app, undo()).starts_with("There’s no unchanged"));
 }
+/// For a person at their own PC: what no stand-in can show, with their apps.
+/// Sentences come in `SABLE_SESSION`, divided by `|`, and a number between
+/// them waits that many seconds. They go through what Ask itself uses, and
+/// each prints what Sable would have answered. Only what can be put back or
+/// opened again is let through. An empty one counts how many installed apps
+/// open by their full name, and changes nothing.
+#[test]
+#[ignore = "works the apps of this PC, by hand and with SABLE_SESSION"]
+fn owner_session() {
+    use voice::{desktop, spoken_settings};
+    let Ok(session) = std::env::var("SABLE_SESSION") else {
+        return;
+    };
+    let _com = Apartment::enter();
+    let mut app = App::new(false).unwrap();
+    app.bar.inventory = discovery::discover();
+    if session.trim().is_empty() {
+        let apps = &app.bar.inventory.apps;
+        let names: std::collections::HashSet<_> = apps.iter().map(|a| a.name.as_str()).collect();
+        let mut found = [0; 3];
+        for name in &names {
+            found[open_candidates(apps, name).len().min(2)] += 1
+        }
+        let [none, one, several] = found;
+        println!(
+            "{} names: {one} open, {several} are several apps, {none} are refused",
+            names.len()
+        );
+        return;
+    }
+    hardware::arm();
+    for said in session.split('|').map(str::trim) {
+        if let Ok(seconds) = said.parse() {
+            std::thread::sleep(Duration::from_secs(seconds));
+            continue;
+        }
+        let cmd = spoken_settings::parse(said, &app.bar.prefs)
+            .map(Command::Settings)
+            .or_else(|| desktop::parse(said))
+            .filter(|c| c.targets_installed_app(&app.known_apps()));
+        use spoken_settings::Change::{UndoThat, WindowsDark};
+        let cmd = match cmd {
+            Some(
+                cmd @ (Command::Open(_)
+                | Command::Close(_)
+                | Command::Quit(_)
+                | Command::Minimize(_)
+                | Command::Volume(..)
+                | Command::Mute(..)
+                | Command::PcVolume(..)
+                | Command::PcMute(_)
+                | Command::Media(_)
+                | Command::Settings(WindowsDark(_) | UndoThat)),
+            ) => cmd,
+            other => {
+                println!("“{said}”: not done here ({})", other.is_some());
+                continue;
+            }
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let began = Instant::now();
+        app.carry_out(cmd, tx);
+        let answer = rx.recv_timeout(Duration::from_secs(20));
+        let ms = began.elapsed().as_millis();
+        println!("“{said}”: {} ({ms} ms)", answer.unwrap_or_default());
+        for quit in std::mem::take(&mut app.quits) {
+            if let Some((_, Some(again))) = quit.join() {
+                println!("  3 s later: {again}")
+            }
+        }
+    }
+}
 #[test]
 fn names_are_exact() {
     assert!(matches_app(
