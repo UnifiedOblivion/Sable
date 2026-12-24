@@ -468,6 +468,8 @@ pub enum Step {
     /// The final file, before it is proven again.
     FlushAgain,
     FlushRecord,
+    /// The journal that a new worker finds, before anything relies on it.
+    FlushFound,
     /// A new journal, before it takes the place of the last one.
     FlushJournal,
     /// The same one, in its place.

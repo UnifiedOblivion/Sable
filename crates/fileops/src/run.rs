@@ -1205,8 +1205,14 @@ impl<'a> Run<'a> {
             return Ok(());
         };
         // It was compared, and its source was on its way to the bin.
-        if self.job.state[n].removing {
-            let was = self.item(n).was.unwrap_or_default();
+        let was = self.item(n).was.unwrap_or_default();
+        let removing = self.job.state[n].removing;
+        // Or on its way back, for the reason below, when it was cut again.
+        let back = self.came_back(&a, &was).filter(|_| removing);
+        if let Some(name) = back.clone().filter(|name| *name != from.name) {
+            self.note(n, Note::OldNamed(name))
+        }
+        if removing && back.is_none() {
             let source = self.job.state[n].source.clone();
             let lies = source.or_else(|| self.in_bin(&a, &was));
             // Nobody could flush it, so a power cut may have taken it all the
@@ -1227,7 +1233,8 @@ impl<'a> Run<'a> {
                 return Ok(());
             }
         }
-        match prove::same_tree(self.sys, (&a, &from.name), (&b, &to.name)) {
+        let source = back.unwrap_or(from.name);
+        match prove::same_tree(self.sys, (&a, &source), (&b, &to.name)) {
             Ok(true) => {
                 self.note(n, Note::Unproven);
                 if self.item(n).act == Act::Carry {

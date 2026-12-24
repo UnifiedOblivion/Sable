@@ -89,6 +89,8 @@ struct Reader {
     on_stick: BTreeMap<String, String>,
     /// The same from before a cut, when nobody knows whether they were.
     unsure: BTreeSet<String>,
+    /// The same of the records that a new worker reads.
+    doubted: bool,
     changes: usize,
 }
 impl Reader {
@@ -121,6 +123,8 @@ impl Reader {
             }
             Call::Flush => {
                 self.flushed(l.volume.unwrap(), true);
+                // The other file there holds no job.
+                self.doubted &= key(&l.at).contains("\\never");
                 for (id, record) in std::mem::take(&mut self.said) {
                     if let Record::Plan(plan) = record {
                         self.jobs.push(Job::new(id, *plan))
@@ -183,6 +187,13 @@ impl Reader {
     fn change(&mut self, l: &Line) -> Result<(), String> {
         if !self.said.is_empty() {
             return Err(format!("{:?} was not flushed before {l:?}", self.said));
+        }
+        let changes = matches!(
+            l.call,
+            Call::Rename | Call::Remove | Call::MakeFolder | Call::Shell
+        );
+        if self.doubted && changes {
+            return Err(format!("what it read was not flushed before {l:?}"));
         }
         self.changes += 1;
         let bad = |what: &str| Err(format!("{what}: {:?} {:?} to {:?}", l.call, l.at, l.to));
@@ -368,6 +379,7 @@ impl Reader {
 /// knows what of them is on the disk.
 pub fn check(log: &[Line], before: Vec<Job>, cut: bool) -> Result<usize, String> {
     let mut reader = Reader {
+        doubted: cut && before.iter().any(|j| !j.closed()),
         jobs: before,
         ..Reader::default()
     };

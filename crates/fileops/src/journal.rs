@@ -365,6 +365,10 @@ impl Journal {
             journal.file = found.map(|f| f.0);
             if mine != list {
                 journal.rewrite()?
+            } else if let Some(file) = &journal.file {
+                // Only the last worker may have gone, before the disk had all
+                // that it wrote. From here on everything relies on it.
+                journal.flush(Step::FlushFound, file)?
             }
         }
         if list.is_some() && other != Some(list) {

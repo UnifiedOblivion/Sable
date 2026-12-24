@@ -28,6 +28,7 @@ fn steps() -> Vec<Step> {
         FlushEnd,
         FlushAgain,
         FlushRecord,
+        FlushFound,
         FlushJournal,
         FlushSwap,
         Proof,

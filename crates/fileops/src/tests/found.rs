@@ -1,8 +1,8 @@
 //! What two reviews found in the engine, one test for each: `w…` from the one
 //! about Windows, `s…` from the one about what happens in time, `n…` from what
 //! the honest disk showed after them. All of them failed before the repair.
-use super::{changes::*, order::*, stops::*, world::*};
-use crate::{guard::*, job::*, lab::*, names::*, plan::*, real, run::*, sys::*};
+use super::{changes::*, order::*, power::*, stops::*, world::*};
+use crate::{guard::*, job::*, journal, lab::*, names::*, plan::*, real, run::*, sys::*};
 use std::{
     fs,
     os::windows::fs::OpenOptionsExt,
@@ -1085,6 +1085,77 @@ fn n3_what_the_power_took_from_a_protected_folder() {
         if open {
             assert_eq!(read(&room, "a/one.txt").as_deref(), Some("one"), "{n}");
             assert_eq!(ends[0].end, End::Failed(Trouble::Differs), "{n}: {ends:?}");
+        }
+    }
+}
+/// N6: only the worker was killed, and the next one reads records that no disk
+/// has yet. It renames because of them. When the power goes then, they have to
+/// be there, or the one after it does all of that once more.
+#[test]
+fn n6_what_a_new_worker_reads_is_on_the_disk() {
+    let case = case("copy both");
+    for n in 1..=calls(case, Kind::Copy) {
+        let set = set(case, Kind::Copy);
+        let stop = Some(Stop::After(n));
+        let first = Lab::new(
+            set.room.path(),
+            Rules {
+                stop,
+                ..forgetful(case, &set.room, n)
+            },
+        );
+        if let Ok(world) = World::over(first.clone()) {
+            go_on(case, Kind::Copy, &set, &world)
+        }
+        let next = Lab::new(
+            set.room.path(),
+            Rules {
+                memory: first.disk.clone(),
+                ..forgetful(case, &set.room, n)
+            },
+        );
+        drop(first);
+        let world = World::over(next.clone()).unwrap();
+        let read = format!("{:?}", world.engine.jobs());
+        drop(world);
+        next.lose();
+        let there = format!("{:?}", journal::jobs_in(&set.room.at("home")));
+        assert_eq!(there, read, "killed after {n}");
+    }
+}
+/// N7: N3, and in the repair of that the power goes again. The source is back
+/// by then, and the record still says that it lies in the bin.
+#[test]
+fn n7_a_source_that_is_back_from_the_bin() {
+    let case = case("moved into a protected folder");
+    let go = |set: &Set, stop: Option<u64>| {
+        let stop = stop.map(Stop::After);
+        let rules = (case.rules)(&set.room);
+        World::new(&set.room, Rules { stop, ..rules })
+    };
+    let begun = |stop| {
+        let set = set(case, Kind::Copy);
+        let w = go(&set, stop).unwrap();
+        let _ = w.job(&(case.ask)(&set.room), case.answer);
+        (set, w.lab.log())
+    };
+    // Both sources are in the bin after this, and the job is not settled yet.
+    let log = begun(None).1;
+    let last = log.iter().rfind(|l| l.call == Call::Shell).unwrap().n;
+    for m in 1.. {
+        let (set, _) = begun(Some(last));
+        fs::write(set.room.at("b/one (2).txt"), "\0\0\0").unwrap();
+        let over = go(&set, Some(m)).is_ok_and(|w| {
+            let _ = w.repair(case.answer);
+            !w.lab.stopped()
+        });
+        let w = go(&set, None).unwrap();
+        w.repair(case.answer).unwrap();
+        let ends = w.engine.jobs().pop().unwrap().settled.unwrap();
+        assert_eq!(read(&set.room, "a/one.txt").as_deref(), Some("one"), "{m}");
+        assert_eq!(ends[0].end, End::Failed(Trouble::Differs), "{m}: {ends:?}");
+        if over {
+            break;
         }
     }
 }
