@@ -4,20 +4,14 @@
 use crate::{
     layout::{Layout, GAP},
     preview::{Clock, Facts, Press, Told, View},
+    sheet::Sheet,
     words, Files, Key, Mods, Part, Rect, Spot, Want,
 };
 use platform_win::{
     insides,
     listing::{By, AWAY, FOLDER},
 };
-use std::path::PathBuf;
 
-/// How long the sheet takes to come out of its file, and to go back.
-const OPENS: f64 = 0.18;
-const CLOSES: f64 = 0.12;
-/// From the edges of the list to the sheet over it, and the widest it gets.
-const MARGIN: f32 = 8.;
-const WIDEST: f32 = 1160.;
 /// How wide the pane may be, and what it leaves for the files.
 pub const WIDTHS: (f32, f32) = (240., 720.);
 const WIDTH: f32 = 340.;
@@ -26,14 +20,7 @@ const FILES: f32 = 300.;
 /// The sheet over the list.
 pub struct Peek {
     pub(crate) view: View,
-    /// The tab and the folder it belongs to. It goes with them.
-    of: (usize, PathBuf),
-    /// The place of the file it came out of.
-    from: Rect,
-    since: f64,
-    /// It is on its way back.
-    leaves: Option<f64>,
-    at: Rect,
+    pub(crate) sheet: Sheet,
 }
 /// The pane at the right.
 pub struct Beside {
@@ -50,43 +37,10 @@ impl Default for Beside {
         }
     }
 }
-impl Peek {
-    /// Where the sheet is now, how much of it is seen, and how much of what
-    /// is on it.
-    pub(crate) fn now(&self, now: f64) -> (Rect, f32, f32) {
-        let part = |since: f64, long: f64| ((now - since) / long).clamp(0., 1.) as f32;
-        let (far, seen, words) = match self.leaves {
-            Some(since) => {
-                let t = part(since, CLOSES);
-                (1. - t * t, 1. - t, 1.)
-            }
-            // Almost all of the way is done in the first few pictures, and
-            // in the third the words can be read.
-            None => {
-                let t = part(self.since, OPENS);
-                (1. - (1. - t).powi(5), 1., (t * 9.).min(1.))
-            }
-        };
-        let mix = |a: f32, b: f32| a + (b - a) * far;
-        let (a, b) = (self.from, self.at);
-        let at = Rect::new(mix(a.x, b.x), mix(a.y, b.y), mix(a.w, b.w), mix(a.h, b.h));
-        (at, seen, words)
-    }
-    /// Where it comes to rest.
-    pub(crate) fn place(&self) -> Rect {
-        self.at
-    }
-    fn moves(&self, now: f64) -> bool {
-        match self.leaves {
-            Some(since) => now - since < CLOSES,
-            None => now - self.since < OPENS,
-        }
-    }
-}
 impl Files {
     /// The sheet over the list, unless it is on its way back.
     pub(crate) fn peeks(&self) -> bool {
-        self.peek.as_ref().is_some_and(|p| p.leaves.is_none())
+        self.peek.as_ref().is_some_and(|p| !p.sheet.is_leaving())
     }
     /// A view may have to follow what was just done. It asks for what it shows
     /// when it is laid, and need not wait for the next picture with that.
@@ -117,26 +71,19 @@ impl Files {
         };
         let mut view = View::default();
         view.show(Some(facts), self.now);
-        self.peek = Some(Peek {
-            view,
-            of: (self.tab, self.pane().path.clone()),
-            from: self.place_of_choice(),
-            since: if self.motion { self.now } else { f64::MIN },
-            leaves: None,
-            at: Rect::default(),
-        })
+        let sheet = self.sheet();
+        self.peek = Some(Peek { view, sheet })
     }
     /// It goes back to the file that is chosen by now.
     pub(crate) fn close_peek(&mut self) {
-        let (now, motion, from) = (self.now, self.motion, self.place_of_choice());
-        let Some(peek) = self.peek.as_mut().filter(|p| p.leaves.is_none()) else {
+        if !self.peeks() {
             return;
-        };
-        if !motion {
-            return self.drop_peek();
         }
-        peek.leaves = Some(now);
-        peek.from = from
+        let (now, motion, to) = (self.now, self.motion, self.place_of_choice());
+        let peek = self.peek.as_mut();
+        if !peek.is_some_and(|p| p.sheet.leave(to, now, motion)) {
+            self.drop_peek()
+        }
     }
     fn drop_peek(&mut self) {
         if let Some(mut peek) = self.peek.take() {
@@ -147,25 +94,6 @@ impl Files {
     fn ask_for(&mut self, (asks, stops): (Vec<crate::preview::Ask>, Vec<u64>)) {
         self.wants.extend(stops.into_iter().map(Want::Unpeek));
         self.wants.extend(asks.into_iter().map(Want::Peek))
-    }
-    /// The place of the chosen file in the window, or the middle of the list
-    /// where it is out of sight.
-    fn place_of_choice(&self) -> Rect {
-        let i = self.at_pane();
-        let Some(l) = self.layout.panes.get(i) else {
-            return Rect::default();
-        };
-        let row = self.pane().folder.as_ref().and_then(|f| f.cursor_row());
-        if let Some(row) = row.filter(|r| l.rows.contains(r)) {
-            return match l.tiles.get(row - l.rows.start) {
-                Some(tile) => tile.picture,
-                None => self.place(i, row),
-            };
-        }
-        if let Some(cell) = self.cell_on(i).and_then(|k| l.cells.get(k)) {
-            return cell.at;
-        }
-        Rect::new(l.list.x + l.list.w / 4., l.list.mid(), l.list.w / 2., 1.)
     }
     /// The file to look at. The pane shows one that is `chosen`, and the
     /// sheet also the one the keyboard is on.
@@ -189,7 +117,7 @@ impl Files {
         let i = entry as usize;
         Some(Facts {
             path: f.lies_at(entry),
-            name: f.list.shown(i).into_owned(),
+            name: f.shown(entry).into_owned(),
             kind,
             is: Some(insides::Facts {
                 folder: f.list.is(i, FOLDER),
@@ -237,12 +165,7 @@ impl Files {
             let wants = self.beside.view.wants();
             self.ask_for(wants)
         }
-        let here = (self.tab, &self.pane().path);
-        let gone = self
-            .peek
-            .as_ref()
-            .is_some_and(|p| (p.of.0, &p.of.1) != here || p.leaves.is_some() && !p.moves(now));
-        if gone {
+        if self.peek.as_ref().is_some_and(|p| self.is_over(&p.sheet)) {
             self.drop_peek()
         }
         if !self.peeks() {
@@ -251,19 +174,12 @@ impl Files {
         let Some(facts) = self.looked_at(false) else {
             return self.close_peek();
         };
-        // All over the files, so that none of them looks out at its side.
-        // Only the ends of the chosen one do.
         let list = l.panes[self.at_pane().min(l.panes.len() - 1)].list;
-        let mut at = list.grown(-MARGIN);
-        if at.w > WIDEST {
-            at.x += ((at.w - WIDEST) / 2.).round();
-            at.w = WIDEST
-        }
+        let Some(peek) = &mut self.peek else { return };
+        let at = peek.sheet.lay(list);
         l.peek = Some(at);
         l.add(Spot::Look(true), at, "");
         let close = Rect::new(at.right() - 38., at.y + 8., 30., 28.);
-        let Some(peek) = &mut self.peek else { return };
-        peek.at = at;
         let view = &mut peek.view;
         view.clock = clock;
         view.aside = 36.;
@@ -329,7 +245,8 @@ impl Files {
         let now = self.now;
         let beside = self.layout.beside.is_some() && self.beside.view.step(dt, now);
         let peek = self.peek.as_mut();
-        beside | peek.is_some_and(|p| p.view.step(dt, now) | p.moves(now) | p.leaves.is_some())
+        let moves = |s: &Sheet| s.moves(now) || s.is_leaving();
+        beside | peek.is_some_and(|p| p.view.step(dt, now) | moves(&p.sheet))
     }
     pub(crate) fn views_wake(&self) -> Option<f64> {
         let views = [self.view(true), self.view(false)];

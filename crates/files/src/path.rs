@@ -2,8 +2,7 @@
 //! part. Written in, it takes a path, the name of a place or a folder, or,
 //! behind `>`, a command, and shows below what it has understood.
 use crate::{
-    field::Did, pane::Then, ticket, words, Deed, Field, Files, Key, Mods, Part, Rect, Spot, Under,
-    Want,
+    pane::Then, ticket, words, Deed, Field, Files, Key, Mods, Part, Rect, Spot, Under, Want,
 };
 use platform_win::listing::{By, Place, Trouble, Typed};
 use std::path::{Path, PathBuf};
@@ -329,24 +328,7 @@ impl Files {
                     return !everywhere;
                 }
             },
-            _ => {
-                let did = a.field.key(key, m);
-                let (chosen, can) = (a.field.chosen().to_owned(), !a.field.marked().is_empty());
-                match did {
-                    Did::Nothing => return false,
-                    Did::Moved => {}
-                    Did::Changed => self.suggest(),
-                    Did::Copy | Did::Cut if can => {
-                        if did == Did::Cut {
-                            a.field.write("");
-                            self.suggest()
-                        }
-                        self.want(Want::Copy(chosen))
-                    }
-                    Did::Copy | Did::Cut => {}
-                    Did::Paste => self.want(Want::Paste),
-                }
-            }
+            _ => return self.well_key(key, m),
         }
         true
     }

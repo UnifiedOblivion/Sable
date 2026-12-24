@@ -15,6 +15,7 @@ use std::{
     },
 };
 
+pub mod batch;
 mod chosen;
 mod draw;
 mod field;
@@ -24,22 +25,27 @@ mod keys;
 mod layout;
 pub mod menu;
 mod mouse;
+pub mod names;
 mod page;
 mod pane;
 mod path;
 mod peek;
 pub mod preview;
 mod reach;
+mod rename;
 #[cfg(test)]
 mod review;
 mod shared;
+mod sheet;
 mod shown;
 mod tabs;
 #[cfg(test)]
 mod tests;
 mod tile;
 mod under;
+mod well;
 pub mod words;
+pub use batch::Batch;
 pub use chosen::Chosen;
 pub use draw::Skin;
 pub use field::Field;
@@ -52,6 +58,7 @@ pub use pane::{Column, Columns, Pane};
 pub use path::{Address, Choice};
 pub use peek::{Beside, Peek};
 pub use reach::Reach;
+pub use rename::Naming;
 pub use shared::{is_root, Known, Pin, Shared, View, Views};
 pub use shown::Picture;
 pub use tabs::Tab;
@@ -291,6 +298,15 @@ pub struct Files {
     peek: Option<Peek>,
     pub beside: Beside,
     pub address: Option<Address>,
+    /// New names for several files.
+    batch: Option<Batch>,
+    /// A file whose name was pressed once more, and when its box comes up
+    /// unless that is the first half of a double click.
+    slow: Option<(u32, f64)>,
+    /// How far apart the two presses of a double click may be, in seconds.
+    pub double: f64,
+    /// Since when the window has the keyboard.
+    active_since: f64,
     /// One line about what went wrong, until the next thing is done.
     pub note: Option<String>,
     /// Files that wait for a yes before they are opened.
@@ -335,6 +351,10 @@ impl Files {
             peek: None,
             beside: Beside::default(),
             address: None,
+            batch: None,
+            slow: None,
+            double: 0.5,
+            active_since: 0.,
             note: None,
             asking: None,
             layout: Layout::default(),
@@ -369,6 +389,19 @@ impl Files {
     fn every_pane(&mut self) -> impl Iterator<Item = &mut Pane> {
         self.tabs.iter_mut().flat_map(|t| &mut t.panes)
     }
+    /// The window has the keyboard now, or another one has. Names that are
+    /// being written stay, for whoever comes back.
+    pub fn set_active(&mut self, on: bool) {
+        if on && !self.active {
+            self.active_since = self.now
+        }
+        self.active = on;
+        if !on {
+            self.slow = None;
+            self.let_loose();
+            self.leave_list()
+        }
+    }
     /// Which of the panes in sight the keyboard belongs to.
     pub fn at_pane(&self) -> usize {
         self.tabs[self.tab].pane
@@ -401,7 +434,7 @@ impl Files {
     /// Show a folder in the pane the keyboard is in, with some of its files
     /// chosen.
     pub fn show(&mut self, path: &Path, names: Vec<OsString>) {
-        self.leave_address();
+        self.leave_wells();
         self.part = Part::List;
         self.grown = None;
         let view = self.shared.borrow_mut().views.of(path);

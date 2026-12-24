@@ -5,6 +5,7 @@ use crate::folder::tests::loaded;
 use platform_win::listing::{Drive, DriveKind, Home, Typed, Used};
 mod icons;
 mod preview;
+mod rename;
 
 pub(crate) const NONE: Mods = Mods {
     ctrl: false,

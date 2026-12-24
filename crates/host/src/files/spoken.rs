@@ -4,10 +4,13 @@
 //! found and read one at a time on the reader's own thread.
 use super::*;
 use crate::access::{self, Element, Long, Sought, Tree, Verb, What};
-use ::files::{preview::Press, Choice, Chosen, Deed, Folder, Reach, Section};
+use ::files::{
+    batch::Press as Naming, preview::Press, Choice, Chosen, Deed, Folder, Reach, Section,
+};
 use access::Part;
 use platform_win::listing::{By, Listing, Sort, FOLDER, HIDDEN, LINK};
 use std::{
+    borrow::Cow,
     collections::HashMap,
     sync::{Arc, OnceLock},
 };
@@ -30,6 +33,9 @@ const STATE: i32 = 10;
 /// in each.
 const LOOK: i32 = 13;
 const WORDS: i32 = 15;
+/// The sheet for the names of several files, and the names on it.
+const SHEET: i32 = 17;
+pub(super) const NAMES: i32 = 18;
 
 /// The number of a control, for as long as the window lives.
 fn number(spot: Spot) -> Option<i32> {
@@ -63,10 +69,21 @@ fn number(spot: Spot) -> Option<i32> {
         Spot::Preview => (27, 0, 0),
         Spot::ClosePeek => (28, 0, 0),
         Spot::LookAt(over, Press::Fetch) => (29, usize::from(over), 0),
+        Spot::Naming => (30, 0, 0),
+        Spot::Batch(Naming::Field(i)) => (31, 0, i),
+        Spot::Batch(Naming::Old) => (32, 0, 0),
+        Spot::Batch(Naming::Number) => (33, 0, 0),
+        Spot::Batch(Naming::Cancel) => (34, 0, 0),
+        Spot::Batch(Naming::Rename) => (35, 0, 0),
         _ => return None,
     };
-    Some(kind << 20 | (pane as i32 & 1) << 19 | (i as i32 & 0x7ffff))
+    Some(numbered(kind, pane, i))
 }
+fn numbered(kind: i32, pane: usize, i: usize) -> i32 {
+    kind << 20 | (pane as i32 & 1) << 19 | (i as i32 & 0x7ffff)
+}
+/// One of the names on the sheet for many of them.
+const NAME_LINE: i32 = 36;
 /// The number of a file. The one its drive knows it by stays when others
 /// come and go beside it.
 fn row_number(list: &Listing, entry: u32, pane: usize) -> i32 {
@@ -81,6 +98,8 @@ fn row_number(list: &Listing, entry: u32, pane: usize) -> i32 {
 struct Rows {
     pane: usize,
     list: Arc<Listing>,
+    /// The few that are called otherwise by now.
+    given: HashMap<u32, String>,
     rows: Arc<Vec<u32>>,
     chosen: Chosen,
     cut: Chosen,
@@ -109,6 +128,7 @@ impl Rows {
         Self {
             pane,
             list: f.list.clone(),
+            given: f.given(),
             rows: f.rows.clone(),
             chosen: f.chosen.clone(),
             cut: f.cut.clone(),
@@ -119,6 +139,12 @@ impl Rows {
             px: files.px_of(p.shape),
             across: (!g.is_list()).then_some(g.across),
             places: OnceLock::new(),
+        }
+    }
+    fn name(&self, entry: u32) -> Cow<'_, str> {
+        match self.given.get(&entry) {
+            Some(name) => name.into(),
+            None => self.list.shown(entry as usize),
         }
     }
     fn row_of(&self, id: i32) -> Option<u32> {
@@ -183,7 +209,7 @@ impl Rows {
             ..blank(
                 row_number(&self.list, entry, self.pane),
                 Part::ListItem,
-                self.list.shown(entry as usize),
+                self.name(entry),
             )
         })
     }
@@ -202,7 +228,7 @@ impl Long for Rows {
         };
         let is = |entry: &&u32| match sought {
             Sought::Any => true,
-            Sought::Name(name) => self.list.shown(**entry as usize) == *name,
+            Sought::Name(name) => self.name(**entry) == *name,
             Sought::Chosen(on) => self.chosen.has(**entry) == *on,
         };
         let entry = self.rows.get(from..)?.iter().find(is)?;
@@ -302,6 +328,12 @@ impl Maker<'_> {
                 e.help = words::PATH_HINT.into()
             }
             Spot::Filter(p) => e.value = Some(f.panes()[p].filter.text.clone()),
+            Spot::Naming => {
+                let Some(n) = f.naming() else { return };
+                e.value = Some(n.field.text.clone());
+                e.help = n.note.clone().unwrap_or_default()
+            }
+            Spot::Batch(Naming::Field(i)) => e.value = f.batch().map(|b| b.fields[i].text.clone()),
             Spot::Column(p, by) => {
                 let sort: Sort = f.panes()[p].sort();
                 if sort.by == by {
@@ -421,7 +453,41 @@ impl Maker<'_> {
             };
             self.put(list, e, at);
         }
-        long.push(Arc::new(rows))
+        long.push(Arc::new(rows));
+        if i == files.at_pane() {
+            self.controls(list, Part::Edit, |s| s == Spot::Naming)
+        }
+    }
+    /// The sheet for the names of several files: the fields, the old and the
+    /// new names in sight, and the buttons.
+    fn sheet(&mut self) {
+        let files = self.files;
+        let (Some(b), Some(l)) = (files.batch(), &files.layout.batch) else {
+            return;
+        };
+        let mut sheet = blank(SHEET, Part::Group, words::rename_many(b.count()));
+        if b.bad > 0 {
+            sheet.help = words::clashes(b.bad)
+        }
+        let sheet = self.put(0, sheet, l.at);
+        let field = |s: Spot| matches!(s, Spot::Batch(Naming::Field(_)));
+        self.controls(sheet, Part::Edit, field);
+        let list = blank(NAMES, Part::List, words::BATCH[0]);
+        let list = self.put(sheet, list, l.list);
+        for i in l.rows.clone() {
+            let (old, new, bad) = b.line(i);
+            let mut e = blank(
+                numbered(NAME_LINE, 0, i),
+                Part::ListItem,
+                words::renamed(old, new),
+            );
+            e.help = bad.map(words::bad_line).unwrap_or_default().into();
+            e.place = Some((i as i32 + 1, b.count() as i32));
+            self.put(list, e, b.place(l, i));
+        }
+        self.controls(sheet, Part::Button, |s| {
+            matches!(s, Spot::Batch(_)) && !field(s)
+        })
     }
     /// A file that is looked into: what is said of it, the words that are in
     /// sight, and what can be pressed.
@@ -452,6 +518,13 @@ fn focus(f: &Files) -> Option<i32> {
             (_, Some(under)) => number(under.by),
             _ => number(Spot::Path(a.pane)),
         };
+    }
+    if let Some(on) = f.batch().and_then(|b| b.on()) {
+        return number(Spot::Batch(on));
+    }
+    // A box that was scrolled away is found again by its file.
+    if f.control(Spot::Naming).is_some() {
+        return number(Spot::Naming);
     }
     let pane = f.at_pane();
     match f.part {
@@ -532,6 +605,7 @@ pub(super) fn tree(files: &Files, from: (i32, i32)) -> Tree {
     }
     m.look(false);
     m.look(true);
+    m.sheet();
     let status = blank(STATUS, Part::Text, files.status().0);
     if !status.name.is_empty() {
         m.put(0, status, l.foot);
@@ -595,10 +669,22 @@ impl Manager {
                 access::say(w.hwnd, said)
             }
         }
+        // What is wrong, about a name that is written or whatever was done.
+        let noted = match (f.naming(), f.batch()) {
+            (Some(n), _) if n.note.is_some() => n.note.clone(),
+            (_, Some(b)) if b.bad > 0 => Some(words::clashes(b.bad)),
+            _ => f.note.clone(),
+        };
+        if w.noted != noted {
+            w.noted = noted;
+            if let Some(said) = w.noted.as_ref().filter(|_| f.active) {
+                access::say(w.hwnd, said)
+            }
+        }
     }
 }
 /// Do what a client asked of an element.
-fn asked(f: &mut Files, id: i32, verb: Verb) {
+pub(super) fn asked(f: &mut Files, id: i32, verb: Verb) {
     if id & ROW != 0 {
         let pane = usize::from(id & PANE != 0);
         let folder = f.panes().get(pane).and_then(|p| p.folder.as_ref());

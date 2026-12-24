@@ -1,6 +1,6 @@
 //! What is asked of the window by someone who uses neither its keys nor the
 //! pointer: a screen reader, or a voice.
-use crate::{Files, Mods, Part, Spot};
+use crate::{batch::Press, Files, Mods, Part, Spot};
 
 /// What to do with a row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,7 +25,7 @@ impl Files {
             return self.panes_mut()[pane].reveal(row, room);
         }
         let tab = self.tab;
-        self.leave_address();
+        self.leave_wells();
         self.tabs[tab].pane = pane;
         self.part = Part::List;
         self.by_keys = true;
@@ -81,8 +81,13 @@ impl Files {
                 return;
             }
             Spot::Cell(pane, k) => return self.reach_cell(pane, k),
+            // Whoever writes a name is there already.
+            Spot::Naming => return,
+            Spot::Batch(what) => return self.reach_batch(what),
             _ => {}
         }
+        self.leave_name();
+        self.close_batch();
         for part in [Part::Tabs, Part::Bar, Part::Side, Part::Header] {
             let was = std::mem::replace(&mut self.part, part);
             if let Some(at) = self.stops().iter().position(|s| *s == spot) {
@@ -92,20 +97,17 @@ impl Files {
             self.part = was
         }
     }
-    /// Put a text in the path box or in a filter, in the place of what is
-    /// written there.
+    /// Put a text in a field, in the place of what is written there.
     pub fn reach_write(&mut self, spot: Spot, text: &str) {
         self.reach(spot);
-        match spot {
-            Spot::Path(_) => {
-                if let Some(a) = &mut self.address {
-                    a.field.all()
-                }
-            }
-            Spot::Filter(_) => self.pane_mut().filter.all(),
-            _ => return,
+        let written = matches!(
+            spot,
+            Spot::Path(_) | Spot::Filter(_) | Spot::Naming | Spot::Batch(Press::Field(_))
+        );
+        if written {
+            self.mark_all();
+            self.write(text)
         }
-        self.write(text)
     }
 }
 

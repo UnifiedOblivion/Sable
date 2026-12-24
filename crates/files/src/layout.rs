@@ -1,6 +1,6 @@
 //! Where everything is. The pointer, the keyboard, a screen reader and the
 //! drawing all go by the same list, so what is seen is what is pressed.
-use crate::{path::Crumb, words, Cell, Field, Files, Folder, Pane, Section, Shape, Tile};
+use crate::{path::Crumb, words, Cell, Files, Folder, Pane, Section, Shape, Tile};
 use platform_win::listing::{By, Place};
 use render::Renderer;
 use std::ops::Range;
@@ -91,6 +91,10 @@ pub enum Spot {
     Look(bool),
     LookAt(bool, crate::preview::Press),
     ClosePeek,
+    /// The box a new name is written in.
+    Naming,
+    /// The sheet for the names of several files.
+    Batch(crate::batch::Press),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Control {
@@ -134,6 +138,10 @@ pub struct Layout {
     /// What is in a file: over the list, and in the pane at the right.
     pub peek: Option<Rect>,
     pub beside: Option<Rect>,
+    /// The box with a new name, and what is said about that.
+    pub naming: Option<Rect>,
+    pub note: Option<Rect>,
+    pub batch: Option<crate::batch::Places>,
     /// The first tab that has room.
     pub first_tab: usize,
     /// Where the tabs end, and the window's own buttons begin.
@@ -193,7 +201,9 @@ impl Files {
         for i in 0..l.panes.len() {
             self.lay_sheet(&mut l, i, r)
         }
+        self.lay_name(&mut l);
         self.lay_views(&mut l);
+        self.lay_batch(&mut l);
         self.lay_choices(&mut l);
         self.layout = l;
         self.tidy_pictures();
@@ -201,23 +211,6 @@ impl Files {
         self.show_carets();
         // What the pointer is over changes when things move under it.
         self.over = self.pointer.and_then(|p| self.spot(p))
-    }
-    /// Push a long text to the side, so far that its caret is in sight.
-    fn show_carets(&mut self) {
-        let r = self.renderer.clone();
-        let fit = |f: &mut Field, room: f32| {
-            let at = r.edge(&f.text, f.caret, TEXT, 0);
-            let end = r.line_width(&f.text, TEXT, 0);
-            f.shift = f.shift.min(at).max(at - room).min((end - room).max(0.))
-        };
-        let pane = self.at_pane();
-        let Some((path, filter)) = self.layout.panes.get(pane).map(|p| (p.path, p.filter)) else {
-            return;
-        };
-        if let Some(a) = &mut self.address {
-            fit(&mut a.field, path.w - 2. * INSET - 4.)
-        }
-        fit(&mut self.pane_mut().filter, filter.w - 60.)
     }
     fn lay_title(&self, l: &mut Layout) {
         let w = self.size.0;
@@ -482,7 +475,7 @@ impl Files {
                     let from = x + INSET - 8. + g.size + 8.;
                     let room = x + w - 8. - from;
                     let end = |i: usize| {
-                        let name = f.list.shown(f.rows[i] as usize);
+                        let name = f.shown(f.rows[i]);
                         from + r.line_width(&name, TEXT, 0).min(room)
                     };
                     p.names = seen.map(end).collect()
@@ -553,6 +546,10 @@ impl Files {
             let mut all = controls().map(|c| c.spot);
             return all.find(|s| own(s) || *s == Spot::ClosePeek);
         }
+        if l.batch.as_ref().is_some_and(|b| b.open && b.at.has(at)) {
+            let mut all = controls().map(|c| c.spot);
+            return all.find(|s| matches!(s, Spot::Batch(_)));
+        }
         if let Some(c) = controls().next() {
             return Some(c.spot);
         }
@@ -591,7 +588,11 @@ impl Files {
     }
     /// The place a file has in the window, whether it is in sight or not.
     pub fn place(&self, pane: usize, row: usize) -> Rect {
-        let (list, g) = (self.layout.panes[pane].list, self.grid(pane));
+        self.place_in(pane, self.layout.panes[pane].list, row)
+    }
+    /// The same while the list is only about to have its place.
+    pub(crate) fn place_in(&self, pane: usize, list: Rect, row: usize) -> Rect {
+        let g = self.panes()[pane].grid(self.room_in(list));
         let Some(f) = &self.panes()[pane].folder else {
             return list;
         };

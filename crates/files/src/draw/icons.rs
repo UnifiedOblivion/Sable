@@ -132,7 +132,11 @@ impl Files {
         }
     }
     fn draw_words(&self, c: &Canvas, s: &Skin, (f, entry): (&Folder, u32), t: &Tile, inks: Inks) {
-        let (name, hides) = tile::told(f.list.shown(entry as usize));
+        if f.naming.as_ref().is_some_and(|n| n.entry == entry) {
+            // Its new name is being written there.
+            return;
+        }
+        let (name, hides) = tile::told(f.shown(entry));
         let lines = Tile::lines(&name, t.split);
         let filter = f.filter.trim();
         let mut found = [false; 2];

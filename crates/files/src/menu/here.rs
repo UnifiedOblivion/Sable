@@ -87,7 +87,7 @@ impl Files {
         if rows.is_empty() {
             return None;
         }
-        let picked = Picked::new(f.path.clone(), f.list.clone(), rows);
+        let picked = Picked::of(f, rows);
         Some(if f.is_bin() {
             On::Binned(picked)
         } else {
@@ -217,7 +217,11 @@ impl Files {
                     Act::Cut => Change::Cut(on.paths()),
                     Act::Copy => Change::Copy(on.paths()),
                     Act::Paste => Change::Paste(one(on)),
-                    Act::Rename => Change::Rename(on.paths()),
+                    // The new names are written first, and here.
+                    Act::Rename => {
+                        self.rename();
+                        return true;
+                    }
                     Act::Recycle => Change::Recycle(on.paths()),
                     Act::Delete => Change::Delete(on.paths()),
                     Act::NewFolder => Change::NewFolder(path),

@@ -79,6 +79,7 @@ impl Manager {
         f.now = now();
         f.can = can.unwrap_or(f.can);
         let mut changed = true;
+        let names = f.gives_names();
         if matches!(
             event,
             Event::Down(..) | Event::Wheel(..) | Event::Key(..) | Event::Pressed(_)
@@ -107,11 +108,8 @@ impl Manager {
                 ));
             },
             Event::Active(on) => {
-                f.active = on;
-                if !on {
-                    f.let_loose();
-                    f.leave_list()
-                }
+                f.set_active(on);
+                f.double = f64::from(unsafe { GetDoubleClickTime() }) / 1000.;
                 let any = self.windows.iter().any(|w| w.files.active);
                 listing::watch_closely(any)
             }
@@ -138,6 +136,10 @@ impl Manager {
                 None => changed = false,
             },
             Event::Char(c) => f.letter(c),
+            Event::Made => {
+                let (text, caret) = frame::made(hwnd);
+                f.compose(&text, caret)
+            }
             Event::Over(Some(c)) => {
                 if let Some(at) = middle(f, c) {
                     f.moved(at, m)
@@ -158,7 +160,10 @@ impl Manager {
         }
         let w = &mut self.windows[i];
         w.dirty |= changed;
-        if changed && w.files.is_looked_into() {
+        let names = names || w.files.gives_names();
+        if changed && (names || w.files.is_looked_into()) {
+            // The next click may come before the next picture, and must not
+            // land on a box that is gone.
             w.files.lay()
         }
         let pointer = match (w.files.sizes(), w.files.writes()) {

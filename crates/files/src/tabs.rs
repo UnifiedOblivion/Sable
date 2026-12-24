@@ -36,7 +36,7 @@ impl Files {
     /// Go to a tab. Its files are there at once, unless they were let go.
     pub fn choose_tab(&mut self, tab: usize) {
         if tab < self.tabs.len() {
-            self.leave_address();
+            self.leave_wells();
             self.tab = tab;
             self.part = Part::List;
             self.wake()
@@ -65,7 +65,7 @@ impl Files {
         let Some((tab, pane)) = self.find(folder) else {
             return false;
         };
-        self.leave_address();
+        self.leave_wells();
         self.tabs[tab].pane = pane;
         if tab != self.tab {
             self.choose_tab(tab)
@@ -132,7 +132,7 @@ impl Files {
         if self.tabs.len() == 1 {
             return self.want(Want::Window(Whole::Close));
         }
-        self.leave_address();
+        self.leave_wells();
         let mut shut = self.tabs.remove(tab);
         for pane in &mut shut.panes {
             self.wants.extend(pane.let_go())

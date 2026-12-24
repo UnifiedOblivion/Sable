@@ -1,7 +1,6 @@
 //! What each key does. The keys are Windows' own wherever it has one.
 use crate::{
-    field::Did, menu::Change, pane::Slide, words, Deed, Files, Key, Mods, Part, Row, Shape, Spot,
-    Want, Whole,
+    menu::Change, pane::Slide, words, Deed, Files, Key, Mods, Part, Row, Shape, Spot, Want, Whole,
 };
 use platform_win::listing::{By, Place, Sort, FOLDER};
 
@@ -132,6 +131,7 @@ impl Files {
     pub fn key(&mut self, key: Key, m: Mods, again: bool) {
         self.by_keys = true;
         self.note = None;
+        self.slow = None;
         if let Some(paths) = self.asking.take() {
             // The question is about these files only while it is in sight.
             match key {
@@ -144,6 +144,9 @@ impl Files {
             return self.let_loose();
         }
         if self.address.is_some() && self.address_key(key, m) {
+            return;
+        }
+        if self.batch_key(key, m, again) || self.name_key(key, m, again) {
             return;
         }
         if self.part == Part::Filter && self.filter_key(key, m) {
@@ -172,9 +175,10 @@ impl Files {
         if self.listed().is_some() {
             return self.find_choice(c);
         }
-        if self.address.is_some() || self.part == Part::Filter {
+        if self.well().is_some() {
             self.write(c.encode_utf8(text))
-        } else if self.part == Part::List {
+        } else if self.part == Part::List && self.batch().is_none() {
+            self.slow = None;
             let now = self.now;
             // A space by itself is kept for the preview.
             if c == ' ' && !self.pane().is_finding(now) {
@@ -186,16 +190,6 @@ impl Files {
             if let Some(row) = self.pane_mut().find(c, now) {
                 self.go_to(row, Mods::default())
             }
-        }
-    }
-    /// Text for the field that is written in, typed or pasted.
-    pub fn write(&mut self, text: &str) {
-        if let Some(a) = self.address.as_mut().filter(|a| a.under.is_none()) {
-            a.field.write(text);
-            self.suggest()
-        } else if self.part == Part::Filter {
-            self.pane_mut().filter.write(text);
-            self.refilter()
         }
     }
     fn filter_key(&mut self, key: Key, m: Mods) -> bool {
@@ -223,25 +217,9 @@ impl Files {
             }
             _ => {}
         }
-        let field = &mut self.pane_mut().filter;
-        let did = field.key(key, m);
-        let chosen = field.chosen().to_owned();
-        match did {
-            Did::Nothing => return false,
-            Did::Moved => {}
-            Did::Changed => self.refilter(),
-            Did::Copy | Did::Cut if !chosen.is_empty() => {
-                self.want(Want::Copy(chosen));
-                if did == Did::Cut {
-                    self.write("")
-                }
-            }
-            Did::Copy | Did::Cut => {}
-            Did::Paste => self.want(Want::Paste),
-        }
-        true
+        self.well_key(key, m)
     }
-    fn refilter(&mut self) {
+    pub(crate) fn refilter(&mut self) {
         let (g, high) = (self.grid(self.at_pane()), self.room(self.at_pane()).high);
         let pane = self.pane_mut();
         pane.slide = None;
@@ -437,6 +415,8 @@ impl Files {
     }
 
     pub fn act(&mut self, deed: Deed) {
+        self.leave_name();
+        self.close_batch();
         match deed {
             Deed::Back => self.turn_back(false),
             Deed::Forward => self.turn_back(true),

@@ -304,7 +304,10 @@ impl Pane {
             ..Default::default()
         };
         if let Some(f) = &self.folder {
-            let name = |i: u32| f.list.part(i as usize);
+            let name = |i: u32| match f.called.get(&i) {
+                Some(called) => called.name.clone().into(),
+                None => f.list.part(i as usize),
+            };
             visit.top = f.top;
             visit.cursor = f.cursor.map(name);
             if f.chosen.count() <= NAMES {
@@ -493,6 +496,12 @@ impl Pane {
                     let f = self.folder.as_mut().expect("it was there");
                     f.follow(new, &g);
                     f.top = f.top.clamp(0., f.most(&g, room.high));
+                    if std::mem::take(&mut f.renamed) {
+                        // It may stand elsewhere with its new name.
+                        if let Some(at) = f.cursor_row() {
+                            f.reveal(at, &g, room.high)
+                        }
+                    }
                     // Rows came or went under the light.
                     self.slide = None;
                     if f.sort != sort {

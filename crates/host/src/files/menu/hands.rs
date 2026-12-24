@@ -8,6 +8,11 @@ use windows::Win32::Foundation::HWND;
 
 /// Carries out changes for a window. It may not hold up the window's thread:
 /// it passes the change on and is done.
+///
+/// [`Change::Rename`] alone wants an answer. The files stand there under their
+/// new names from the moment they were given, so whoever has carried it out
+/// leaves [`News::Renamed`](super::News::Renamed) with the change's number,
+/// also when every file got its name.
 pub trait Hands {
     /// Which of them it can. Whether there is something to paste is asked
     /// separately.

@@ -3,7 +3,7 @@
 use super::{line, marks, Skin};
 use crate::{
     layout::{CHOICE, INSET, SMALL, TEXT},
-    mouse::FILTER_TEXT,
+    well::FILTER_TEXT,
     words, Choice, Deed, Field, Files, Part, Rect, Shape, Spot,
 };
 use platform_win::listing::Place;
@@ -343,7 +343,7 @@ impl Files {
     }
 }
 /// The well a text is written in.
-fn draw_box(c: &Canvas, s: &Skin, at: Rect, on: bool) {
+pub(super) fn draw_box(c: &Canvas, s: &Skin, at: Rect, on: bool) {
     let r = c.pill(at.h);
     c.fill(
         at.x,
@@ -361,24 +361,39 @@ fn draw_box(c: &Canvas, s: &Skin, at: Rect, on: bool) {
 }
 /// A text that is written, with what is marked in it and its caret. The
 /// caret stands still: nothing here wakes up only to blink.
-fn draw_field(c: &Canvas, s: &Skin, f: &Field, hint: &str, x: f32, area: Rect, caret: bool) {
+pub(super) fn draw_field(
+    c: &Canvas,
+    s: &Skin,
+    f: &Field,
+    hint: &str,
+    x: f32,
+    area: Rect,
+    caret: bool,
+) {
     let y = area.mid();
     let r = c.renderer();
     let _clip = c.clip_scope(x - 1., area.y, area.right() - x - 4., area.h);
     let from = x - f.shift;
     if caret && !f.marked().is_empty() {
-        let (a, b) = (f.marked().start, f.marked().end);
-        let (a, b) = (r.edge(&f.text, a, TEXT, 0), r.edge(&f.text, b, TEXT, 0));
-        c.fill(from + a, y - 9., b - a, 18., 2., s.hue, 0.45)
+        for (at, wide) in r.spans(&f.text, f.marked(), TEXT, 0) {
+            c.fill(from + at, y - 9., wide, 18., 2., s.hue, 0.45)
+        }
     }
-    if f.text.is_empty() {
+    let seen = f.seen();
+    if seen.text.is_empty() {
         c.line_of(line(hint, x, y, area.w, TEXT, s.quiet()));
     } else {
         // Its end is pushed out of view, never cut.
-        c.line_of(line(&f.text, from, y, 8000., TEXT, WHITE));
+        c.line_of(line(&seen.text, from, y, 8000., TEXT, WHITE));
+    }
+    if !seen.made.is_empty() {
+        // What an input method has not written yet has a line under it.
+        for (at, wide) in r.spans(&seen.text, seen.made, TEXT, 0) {
+            c.fill(from + at, y + 8., wide, c.px, 0., WHITE, 0.8)
+        }
     }
     if caret {
-        let at = c.snap(from + r.edge(&f.text, f.caret, TEXT, 0));
+        let at = c.snap(from + r.edge(&seen.text, seen.caret, TEXT, 0));
         c.fill(at, y - 9., c.px.max(1.), 18., 0., WHITE, 0.95)
     }
 }

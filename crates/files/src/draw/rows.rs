@@ -337,7 +337,7 @@ impl Files {
                 marks::icon(c, icon, (from, top), size, alpha)
             }
         }
-        let (name, hides) = told(f.list.shown(e));
+        let (name, hides) = told(f.shown(entry));
         let from = from + size + 8.;
         let mut room = x + w - 8. - from;
         if f.list.is(e, AWAY | HERE | ALWAYS) {
@@ -350,6 +350,10 @@ impl Files {
                 mix(s.quiet(), WHITE, 0.15)
             };
             marks::cloud(c, s, &f.list, e, (at, y - 7.), ink)
+        }
+        if f.naming.as_ref().is_some_and(|n| n.entry == entry) {
+            // Its new name is being written there.
+            return;
         }
         if let Some(tag) = hides.then(|| tag(f, entry)).flatten() {
             // What the file is, apart from what its name makes of it.

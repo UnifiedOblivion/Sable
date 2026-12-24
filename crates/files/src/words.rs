@@ -1,5 +1,5 @@
 //! Every word the window shows or a screen reader says, in one place.
-use crate::{Deed, Shape};
+use crate::{menu::Refusal, names::Bad, Deed, Shape};
 use platform_win::{
     insides::Summary,
     listing::{
@@ -130,6 +130,81 @@ pub fn copied(paths: usize) -> String {
         0 | 1 => "Path copied".into(),
         n => format!("{} paths copied", counted(n)),
     }
+}
+/// What a screen reader calls the box a file gets its new name in.
+pub const NEW_NAME: &str = "New name";
+/// Below that box, about what was typed in it.
+pub const FORBIDDEN: &str = "A name can’t have \\ / : * ? \" < > |";
+/// Whoever presses Enter again means it.
+pub const OTHER_ENDING: &str = "This changes the file type. Enter again renames it";
+/// What is wrong with a name.
+pub fn bad_name(bad: Bad, name: &str) -> String {
+    match bad {
+        Bad::Empty => "Type a name".into(),
+        Bad::Long => "This name is too long".into(),
+        Bad::Kept => "Windows keeps this name for itself".into(),
+        Bad::Sign => FORBIDDEN.into(),
+        Bad::Taken => format!("“{name}” already exists here"),
+        Bad::Twice => format!("Two files would be called “{name}”"),
+    }
+}
+/// The same beside one of many names.
+pub fn bad_line(bad: Bad) -> &'static str {
+    match bad {
+        Bad::Empty => "no name",
+        Bad::Long => "too long",
+        Bad::Kept => "kept by Windows",
+        Bad::Sign => "sign not allowed",
+        Bad::Taken => "already exists",
+        Bad::Twice => "used twice",
+    }
+}
+/// Why a file has not got the name it was to have.
+pub fn refused(why: Refusal, name: &str) -> String {
+    match why {
+        Refusal::Taken => bad_name(Bad::Taken, name),
+        Refusal::Busy => "Another program is using this file".into(),
+        Refusal::Denied => "Windows doesn’t let you rename this file".into(),
+        Refusal::Missing => "This file is not here any more".into(),
+        Refusal::Name => "This drive doesn’t take that name".into(),
+        Refusal::Other => "Windows couldn’t rename this file".into(),
+    }
+}
+pub fn not_renamed(old: &str, why: &str) -> String {
+    format!("“{old}” was not renamed. {why}")
+}
+pub fn not_all_renamed(lost: usize, all: usize) -> String {
+    format!("{} of {} were not renamed", counted(lost), items(all))
+}
+pub fn too_many_names(most: usize) -> String {
+    format!("Up to {} can be renamed at once", items(most))
+}
+/// Over the fields for the names of several files, in their order.
+pub const BATCH: [&str; 4] = ["Name", "Start at", "Find", "Replace with"];
+/// The two buttons that put a sign into the pattern, and what it stands for.
+pub const OLD_SIGN: &str = "*  old name";
+pub const NUMBER_SIGN: &str = "?  number";
+pub const CANCEL: &str = "Cancel";
+/// The sheet with those fields.
+pub fn rename_many(files: usize) -> String {
+    format!("Rename {}", items(files))
+}
+pub fn rename_all(changed: usize) -> String {
+    match changed {
+        0 => "Rename".into(),
+        n => format!("Rename {}", counted(n)),
+    }
+}
+/// How many new names cannot be given.
+pub fn clashes(bad: usize) -> String {
+    match bad {
+        1 => "1 name can’t be used".into(),
+        n => format!("{} names can’t be used", counted(n)),
+    }
+}
+/// What a screen reader says of one line: the old name and the new one.
+pub fn renamed(old: &str, new: &str) -> String {
+    format!("{old} to {new}")
 }
 /// The button for the pane that shows what is in a file, and what a screen
 /// reader calls that pane and the sheet over the list.

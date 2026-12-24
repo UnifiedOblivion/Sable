@@ -32,6 +32,7 @@ mod events;
 mod frame;
 mod hear;
 mod icons;
+mod ime;
 mod input;
 mod kept;
 #[cfg(test)]
@@ -135,6 +136,8 @@ struct Win {
     said: Option<(PathBuf, String)>,
     /// The same for the preview over the list.
     looked: Option<String>,
+    /// And for what went wrong.
+    noted: Option<String>,
     /// When each picture was begun and done, for the lab.
     #[cfg(test)]
     log: Vec<(f64, f64)>,
@@ -515,6 +518,7 @@ impl Manager {
             tells: None,
             said: None,
             looked: None,
+            noted: None,
             #[cfg(test)]
             log: vec![],
         });
@@ -604,9 +608,7 @@ impl Manager {
             button: px(::files::CAPTION),
         };
         frame::set_zones(w.hwnd, scale, zones);
-        if let Some((x, y)) = f.caret_at() {
-            frame::set_caret(w.hwnd, (px(x), px(y)))
-        }
+        frame::set_caret(w.hwnd, f.caret_at().map(|(x, y)| (px(x), px(y))));
         let (tools, skin) = ((&*self.renderer, &self.engine, &self.composer), self.skin);
         let drawn = w.screen.frame(tools, pixels, scale, |c| f.draw(c, &skin));
         // Behind the one in use it stays as it is, most often for long, and

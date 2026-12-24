@@ -1,10 +1,13 @@
 //! What one pane shows of a folder: its rows in order, which are chosen,
 //! where the keyboard is and how far it is scrolled. A file is known by its
 //! place in the listing. Rows come and go with every sort and filter.
-use crate::{Chosen, Grid, Mods, Picture};
+use crate::{
+    rename::{Called, Naming},
+    Chosen, Grid, Mods, Picture,
+};
 use platform_win::listing::*;
 use render::Image;
-use std::{collections::HashMap, ffi::OsString, path::PathBuf, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, ffi::OsString, path::PathBuf, sync::Arc};
 
 /// A folder that a worker has read, sorted and found the first icons for.
 pub struct Loaded {
@@ -50,6 +53,13 @@ pub struct Folder {
     pub show_hidden: bool,
     /// The files that may be shown at all.
     pub all: usize,
+    /// The one whose name is being written.
+    pub(crate) naming: Option<Naming>,
+    /// Names that were given and that no reading of the folder has shown yet.
+    pub(crate) called: HashMap<u32, Called>,
+    /// The file under the keyboard has another name, and may go elsewhere
+    /// with it. It is to stay in sight.
+    pub(crate) renamed: bool,
 }
 /// How a rectangle of rows changes what was chosen before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,10 +127,25 @@ impl Folder {
     /// The path of a file in it, as a person knows it: one in the bin goes by
     /// where it was.
     pub fn path_of(&self, entry: u32) -> PathBuf {
+        if let Some(called) = self.called.get(&entry) {
+            return self.path.join(&called.name);
+        }
         match self.list.binned(entry as usize) {
             Some(binned) => binned.from.clone(),
             None => self.path.join(self.list.part(entry as usize)),
         }
+    }
+    /// The name of a file as it is shown.
+    pub fn shown(&self, entry: u32) -> Cow<'_, str> {
+        match self.called.get(&entry) {
+            Some(called) => Cow::Borrowed(&called.name),
+            None => self.list.shown(entry as usize),
+        }
+    }
+    /// The files that got another name since the list was read.
+    pub fn given(&self) -> HashMap<u32, String> {
+        let names = self.called.iter();
+        names.map(|(i, c)| (*i, c.name.clone())).collect()
     }
     /// Where a file lies now, to look into it.
     pub fn lies_at(&self, entry: u32) -> PathBuf {
@@ -179,6 +204,16 @@ impl Folder {
             self.cursor = self.rows.first().copied()
         }
     }
+    /// Files that were given a name, by where that name is now.
+    fn named(&self, called: &HashMap<u32, Called>) -> HashMap<u32, u32> {
+        if called.is_empty() {
+            return HashMap::new();
+        }
+        let names = called.iter().map(|(i, c)| (c.name.as_bytes(), *i));
+        let names: HashMap<&[u8], u32> = names.collect();
+        let is = |at: u32| Some((*names.get(self.list.name(at as usize))?, at));
+        (0..self.list.len() as u32).filter_map(is).collect()
+    }
     /// The same folder, read again. Every file keeps what it was: chosen,
     /// cut, under the keyboard. The row at the top stays where it is.
     pub fn follow(&mut self, new: Loaded, g: &Grid) {
@@ -195,7 +230,23 @@ impl Folder {
         self.names = new.names;
         self.order = new.order;
         self.sort = new.sort;
-        let map = |wanted: &[u32]| self.list.follow(&old, wanted);
+        let mut called = std::mem::take(&mut self.called);
+        let named = self.named(&called);
+        let map = |wanted: &[u32]| {
+            let mut found = self.list.follow(&old, wanted);
+            if !named.is_empty() {
+                for (i, to) in wanted.iter().zip(&mut found) {
+                    let named = named.get(i).copied();
+                    // A drive that gives its files no numbers has only their
+                    // names to know them by.
+                    *to = match old.id(*i as usize) {
+                        0 => named.or(*to),
+                        _ => to.or(named),
+                    }
+                }
+            }
+            found
+        };
         let over = |c: &mut Chosen| {
             if c.count() > 0 {
                 let wanted: Vec<u32> = std::mem::take(c).each().collect();
@@ -225,6 +276,12 @@ impl Folder {
         let top = top.and_then(near);
         self.icons = moved(&mut self.icons, map);
         self.pictures = moved(&mut self.pictures, map);
+        self.called = moved(&mut called, map);
+        // One that is not done yet still has its old name on the disk.
+        let list = &self.list;
+        let differs = |i: u32, c: &Called| list.name(i as usize) != c.name.as_bytes();
+        self.called.retain(|i, c| !c.done && differs(*i, c));
+        self.naming = self.naming.take().and_then(|n| n.follow(map));
         self.check_pictures();
         self.arrange();
         if let Some(at) = top.and_then(|t| self.row_of(t)) {

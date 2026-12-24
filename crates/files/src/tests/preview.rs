@@ -203,7 +203,7 @@ fn the_sheet_comes_out_of_its_file_and_goes_back() {
     s.key(Key::Down, NONE);
     let row = s.f.place(0, 0);
     s.key(Key::Space, NONE);
-    let place = |s: &Stage| s.f.peek.as_ref().map(|p| p.now(s.f.now));
+    let place = |s: &Stage| s.f.peek.as_ref().map(|p| p.sheet.now(s.f.now));
     let (first, ..) = place(&s).unwrap();
     assert_eq!((first.y, first.h), (row.y, row.h));
     let whole = s.f.layout.peek.unwrap();

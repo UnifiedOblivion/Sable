@@ -3,6 +3,7 @@
 //! way to show a choice, its own folder and its own gauge.
 use crate::{
     layout::{BAR, FOOT, INSET, TITLE},
+    sheet::Sheet,
     words, Files, Part, Rect, Spot,
 };
 use platform_win::listing::{By, FOLDER, LINK};
@@ -14,6 +15,7 @@ use render::{
 mod bars;
 mod icons;
 pub(crate) mod marks;
+mod names;
 mod page;
 mod rows;
 mod side;
@@ -201,7 +203,9 @@ impl Files {
         }
         self.draw_beside(c, s);
         self.draw_foot(c, s);
+        self.draw_naming(c, s);
         self.draw_peek(c, s);
+        self.draw_batch(c, s);
         self.draw_choices(c, s);
         self.draw_focus(c, s)
     }
@@ -255,16 +259,22 @@ impl Files {
             _ => None,
         }
     }
-    /// The sheet over the list, wherever it is on its way.
-    fn draw_peek(&self, c: &Canvas, s: &Skin) {
-        let Some(peek) = &self.peek else { return };
-        let (at, seen, words) = peek.now(self.now);
+    /// A sheet over the list, wherever it is on its way, with what is on it.
+    /// That is told where the sheet is, and how much of it is to be seen.
+    fn draw_over(&self, c: &Canvas, s: &Skin, sheet: &Sheet, what: impl FnOnce(Rect, f32)) {
+        let (at, seen, words) = sheet.now(self.now);
         let (x, y) = (c.snap(at.x), c.snap(at.y));
         let at = Rect::new(x, y, c.snap(at.w), c.snap(at.h));
         c.fade(seen, || {
             marks::paper(c, over_files(s), at, 14.);
-            let to = peek.place();
             let _clip = c.clip_scope(at.x, at.y, at.w, at.h);
+            what(at, words)
+        })
+    }
+    fn draw_peek(&self, c: &Canvas, s: &Skin) {
+        let Some(peek) = &self.peek else { return };
+        let to = peek.sheet.place();
+        self.draw_over(c, s, &peek.sheet, |at, words| {
             let by = (at.x - to.x, at.y - to.y);
             c.fade(words, || peek.view.draw(c, s, by, self.pressed_in(true)));
             if let Some(b) = self.control(Spot::ClosePeek).map(|c| c.at) {
@@ -281,7 +291,7 @@ impl Files {
     }
     /// The keyboard's place where that is not the list.
     fn draw_focus(&self, c: &Canvas, s: &Skin) {
-        if !self.by_keys || !self.active || self.address.is_some() {
+        if !self.by_keys || !self.active || self.address.is_some() || self.batch.is_some() {
             return;
         }
         if matches!(self.part, Part::List | Part::Filter) {
@@ -393,7 +403,7 @@ impl Files {
         let i = entry as usize;
         let folder = f.list.is(i, FOLDER);
         match by {
-            By::Name => out.push_str(&f.list.shown(i)),
+            By::Name => out.push_str(&f.shown(entry)),
             By::From => {
                 if let Some(folder) = f.list.was_in(i) {
                     out.push_str(&folder.to_string_lossy())

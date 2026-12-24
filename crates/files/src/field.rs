@@ -2,6 +2,7 @@
 //! counted in bytes and always stand between two letters as a person sees
 //! them, so no key ever stops inside one.
 use crate::{Key, Mods};
+use std::{borrow::Cow, ops::Range};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Field {
@@ -11,7 +12,17 @@ pub struct Field {
     pub mark: usize,
     /// How far the text is pushed to the left to keep the caret in view.
     pub shift: f32,
+    /// What an input method is still putting together at the caret, and where
+    /// in that it writes.
+    made: (String, usize),
     past: Vec<(String, usize)>,
+}
+/// A field as it is seen while an input method is at work in it.
+pub struct Seen<'a> {
+    pub text: Cow<'a, str>,
+    pub caret: usize,
+    /// The part that is not written yet.
+    pub made: Range<usize>,
 }
 /// What a key did to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,7 +91,7 @@ impl Field {
         }
     }
     /// The marked part, in order.
-    pub fn marked(&self) -> std::ops::Range<usize> {
+    pub fn marked(&self) -> Range<usize> {
         self.caret.min(self.mark)..self.caret.max(self.mark)
     }
     pub fn chosen(&self) -> &str {
@@ -88,6 +99,31 @@ impl Field {
     }
     pub fn all(&mut self) {
         (self.mark, self.caret) = (0, self.text.len())
+    }
+    /// An input method puts letters together. They take the place of what is
+    /// marked, and are written once it is done. Nothing ends it.
+    pub fn compose(&mut self, text: &str, caret: usize) {
+        if !text.is_empty() && !self.marked().is_empty() {
+            self.write("")
+        }
+        let caret = (0..=caret.min(text.len())).rev();
+        let caret = caret.into_iter().find(|i| text.is_char_boundary(*i));
+        self.made = (text.into(), caret.unwrap_or(0))
+    }
+    pub fn seen(&self) -> Seen<'_> {
+        let (made, at) = (&self.made.0, self.caret);
+        if made.is_empty() {
+            return Seen {
+                text: Cow::Borrowed(&self.text),
+                caret: at,
+                made: at..at,
+            };
+        }
+        Seen {
+            text: [&self.text[..at], made, &self.text[at..]].concat().into(),
+            caret: at + self.made.1,
+            made: at..at + made.len(),
+        }
     }
     fn go(&mut self, to: usize, keep: bool) {
         self.caret = to;

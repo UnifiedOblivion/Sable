@@ -8,7 +8,7 @@
 //! to the pixel. Anything else, from an accent to Arabic to a beaver, is laid
 //! out by Windows and kept while it is in view.
 use super::*;
-use std::{ffi::c_void, mem::ManuallyDrop};
+use std::{ffi::c_void, mem::ManuallyDrop, ops::Range};
 use windows::core::{implement, IUnknown, Ref};
 
 /// Where a line that is too long gives way.
@@ -403,6 +403,22 @@ impl Renderer {
         }
         x
     }
+    /// Where a part of a line lies: its left edge and its width. Where the
+    /// line goes both ways, one part may lie in several places.
+    pub fn spans(&self, text: &str, part: Range<usize>, size: f32, weight: u8) -> Vec<(f32, f32)> {
+        let Some(layout) = self.lay(text, 8192., size, weight) else {
+            return vec![];
+        };
+        let units = |text: &str| text.encode_utf16().count() as u32;
+        let (from, long) = (units(&text[..part.start]), units(&text[part]));
+        let mut found = [DWRITE_HIT_TEST_METRICS::default(); 16];
+        let mut n = 0;
+        unsafe {
+            let _ = layout.HitTestTextRange(from, long, 0., 0., Some(&mut found), &mut n);
+        }
+        let found = &found[..(n as usize).min(found.len())];
+        found.iter().map(|m| (m.left, m.width)).collect()
+    }
     /// The letter edge nearest to a place in a line, in bytes.
     pub fn nearest(&self, text: &str, x: f32, size: f32, weight: u8) -> usize {
         let Some(layout) = self.lay(text, 8192., size, weight) else {
@@ -702,6 +718,26 @@ mod tests {
                 assert_eq!(r.nearest(text, x + 0.2, 13., 0), at, "{text:?} at {at}")
             }
         }
+    }
+    #[test]
+    fn a_part_of_a_line_lies_where_its_letters_are() {
+        let (r, _) = headless(8, 8).unwrap();
+        let wide = |spans: &[(f32, f32)]| spans.iter().map(|s| s.1).sum::<f32>();
+        for text in ["plain.txt", "Köln 🦫.jpg", "ملف طويل.txt", "a שלום b.txt"] {
+            let whole = r.line_width(text, 13., 0);
+            let stem = text.rfind('.').unwrap();
+            let (all, first) = (
+                r.spans(text, 0..text.len(), 13., 0),
+                r.spans(text, 0..stem, 13., 0),
+            );
+            assert!((wide(&all) - whole).abs() < 1., "{text} {all:?}");
+            let ending = r.line_width(&text[stem..], 13., 0);
+            assert!(
+                (wide(&first) + ending - whole).abs() < 1.5,
+                "{text} {first:?}"
+            )
+        }
+        assert!(r.spans("abc", 1..1, 13., 0).iter().all(|s| s.1 == 0.))
     }
     /// What a page of new rows costs. Run it by name, in a release build.
     #[test]
