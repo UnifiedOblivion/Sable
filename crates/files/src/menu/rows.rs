@@ -286,7 +286,7 @@ fn of_dropped(verbs: &[Verb]) -> Vec<Row> {
     let row = |v: &Verb| {
         let glyph = match v {
             Verb::Copy => Glyph::Plus,
-            Verb::Link => Glyph::Reply,
+            Verb::Link => Glyph::External,
             Verb::Move | Verb::Bin => Glyph::Right,
         };
         Row::new(Do::Drop(*v), words::drop_here(*v), glyph, "")
