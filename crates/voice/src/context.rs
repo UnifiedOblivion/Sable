@@ -136,7 +136,7 @@ impl ScreenContext {
     }
 }
 
-fn blocked(exe: &str, title: &str, password: bool, excluded: &[String]) -> bool {
+pub(crate) fn blocked(exe: &str, title: &str, password: bool, excluded: &[String]) -> bool {
     let stem = exe.to_lowercase();
     let stem = stem.strip_suffix(".exe").unwrap_or(&stem);
     let title = title.to_lowercase();

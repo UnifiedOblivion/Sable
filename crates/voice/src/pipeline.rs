@@ -4,6 +4,7 @@
 //! request runs on a short-lived worker thread that posts typed events to the host
 //! thread and exits immediately on completion.
 
+use crate::acts::{Act, Line, Outcome, Stop};
 use crate::bands::LiveSpectrum;
 use crate::cleanup;
 use crate::http::{
@@ -18,7 +19,8 @@ use platform_win::preferences::CleanupStyle;
 use platform_win::{
     insert::WindowIdentity,
     preferences::{
-        DictationAudio, LocalSttEngine, Preferences, ScreenContextMode, VoiceMode, WebAccess,
+        Consent, DictationAudio, LocalSttEngine, Preferences, ScreenContextMode, VoiceMode,
+        WebAccess,
     },
 };
 use std::sync::Mutex;
@@ -93,11 +95,20 @@ pub struct PipelineConfig {
     pub live_preview: bool,
     /// What was typed instead of said. Nothing is then transcribed.
     pub typed: Option<String>,
+    /// The host answers `VoiceEvent::Act`. Without that a model gets no acts.
+    pub acts: bool,
+    /// The app that Ask last did something with, for "close it".
+    pub last_app: Option<String>,
+    /// Ends the run of acts this request may lead to. `Engine` sets its own.
+    pub stop: Stop,
 }
 
 impl Default for PipelineConfig {
     fn default() -> Self {
         Self {
+            acts: false,
+            last_app: None,
+            stop: Stop::default(),
             typed: None,
             previous: None,
             previous_id: None,
@@ -131,8 +142,59 @@ pub enum DesktopPrep {
     Immediate(String),
 }
 
+/// Where an answer may be read out.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Aloud {
+    Anywhere,
+    /// It names apps and windows, so no voice service hears it.
+    OnThisPc,
+    /// The person sees that it is done.
+    Nothing,
+}
+
+/// What a person is asked to allow once, at the first request that needs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Consenting {
+    /// Let the Ask model choose what Sable does on this PC.
+    Acts,
+    /// Let it read and work the controls inside apps.
+    InsideApps,
+}
+
 #[derive(Debug, Clone)]
 pub enum VoiceEvent {
+    /// One act of a run. The host carries it out, reads the state back and
+    /// answers. It answers `Confirm` for every act of `Class::Ask` and for a
+    /// control that cannot be taken back: a run does not ask about those by
+    /// itself, so that nobody is asked twice.
+    Act {
+        act: Act,
+        stop: Stop,
+        reply: mpsc::Sender<Outcome>,
+    },
+    /// The answer to a `Confirm`. With `yes` the host does what it holds
+    /// under this number, and otherwise forgets it.
+    Held {
+        held: u64,
+        yes: bool,
+        stop: Stop,
+        reply: mpsc::Sender<Outcome>,
+    },
+    /// All lines of the run so far, each time one of them changes.
+    Run(Vec<Line>),
+    /// Asks the person. The answer is the number of one of `answers`.
+    Question {
+        asks: String,
+        answers: Vec<String>,
+        reply: mpsc::Sender<Option<usize>>,
+    },
+    /// The person decided. The host keeps it in the settings.
+    Consented {
+        what: Consenting,
+        yes: bool,
+    },
+    /// What can be tried where a run did not get there. An offer only.
+    Instead(crate::task::Instead),
     /// Bounds just the final transcription request, including chunked takes.
     Transcribing(Option<VoiceMode>),
     MemoryDraft(String),
@@ -232,6 +294,7 @@ pub struct Engine {
     mode: Option<Mode>,
     mic: Option<MicSession>,
     cancel: Arc<AtomicBool>,
+    stop: Stop,
     last_open_ms: Option<f64>,
 }
 
@@ -251,6 +314,7 @@ impl Engine {
             mode: None,
             mic: None,
             cancel: Arc::new(AtomicBool::new(false)),
+            stop: Stop::default(),
             last_open_ms: None,
         }
     }
@@ -594,10 +658,12 @@ impl Engine {
         &mut self,
         capture: CaptureResult,
         mode: Mode,
-        config: PipelineConfig,
+        mut config: PipelineConfig,
         writer: Option<Writer>,
         transport: Arc<dyn Transport>,
     ) {
+        self.stop = Stop::default();
+        config.stop = self.stop.clone();
         let cancel = self.cancel.clone();
         self.mode = Some(mode);
         self.phase = Phase::Thinking;
@@ -693,8 +759,15 @@ impl Engine {
         });
     }
 
+    /// Ends a run of acts where it is. Unlike `cancel` it still says how far
+    /// it got.
+    pub fn stop_run(&self) {
+        self.stop.stop()
+    }
+
     /// Cancel any active recording, network request, or speech playback.
     pub fn cancel(&mut self) {
+        self.stop.stop();
         self.preview_stop.store(true, Ordering::Release);
         self.reset_events();
         self.reference = None;
@@ -1391,7 +1464,18 @@ fn run_pipeline(
                 && !stop_research
                 && research.is_none();
             let blank = ScreenContext::default();
-            let screen = if memory_question.is_some() {
+            // What may act gets nothing that was read from the screen, not
+            // even a spelling.
+            let active = config.screen.state == crate::context::ScreenContextState::Active;
+            let acts = config.acts
+                && open
+                && !web_search
+                && !stop_research
+                && research.is_none()
+                && config.preferences.desktop_actions
+                && config.preferences.ask_model_acts != Consent::Refused
+                && crate::task::fits(&text, active);
+            let screen = if memory_question.is_some() || acts {
                 &blank
             } else {
                 &config.screen
@@ -1425,9 +1509,7 @@ fn run_pipeline(
                 && !web_search
                 && !stop_research
                 && research.is_none()
-                && config.connectors.iter().any(|c| {
-                    c.enabled && c.access != platform_win::preferences::ConnectorAccess::Disabled
-                });
+                && crate::connectors::matter(&config, &text, acts);
             let personal = fresh
                 && !web_search
                 && !tools
@@ -1439,6 +1521,8 @@ fn run_pipeline(
             // never saved, and nothing is learned from it.
             let mut own_words = false;
             let mut searched = false;
+            let mut aloud = Aloud::Anywhere;
+            let mut instead = None;
             let hand_off = |depth: crate::research::Depth| -> AskReply {
                 let text = if let Some(running) = &config.research_busy {
                     format!(
@@ -1573,15 +1657,40 @@ fn run_pipeline(
                 Ok(Routed::Answer(hand_off(depth)))
             } else if web_search {
                 Ok(Routed::Web(WebNeed::Search))
-            } else if tools {
-                crate::connectors::ask(
+            } else if acts {
+                use crate::task::Ran;
+                let mut events = |event| emit(tx, wake, event);
+                match crate::task::run(
                     &config,
                     &request,
-                    transport.as_ref(),
-                    &cancel,
+                    &text,
+                    &transport,
+                    tools,
                     router,
-                    |ev| emit(tx, wake, ev),
-                )
+                    &mut events,
+                ) {
+                    Ok(Ran::Routed(routed)) => Ok(routed),
+                    Ok(Ran::Record(record)) => {
+                        // It names apps, titles and what stood in a window.
+                        // None of that is kept or learned from.
+                        own_words = true;
+                        aloud = if record.quiet {
+                            Aloud::Nothing
+                        } else {
+                            Aloud::OnThisPc
+                        };
+                        instead = record.instead;
+                        Ok(Routed::Answer(AskReply {
+                            text: record.says,
+                            sources: vec![],
+                        }))
+                    }
+                    Err(e) => Err(e),
+                }
+            } else if tools {
+                crate::connectors::ask(&config, &request, &transport, router, &mut |event| {
+                    emit(tx, wake, event)
+                })
             } else if router {
                 transport.route(&request)
             } else {
@@ -1712,15 +1821,19 @@ fn run_pipeline(
                     artifact,
                 },
             );
+            if let Some(instead) = instead {
+                emit(tx, wake, VoiceEvent::Instead(instead));
+            }
 
             if config.speak_replies
+                && aloud != Aloud::Nothing
                 && config.preferences.speech_volume > 0
                 && !cancel.load(Ordering::Acquire)
             {
                 emit(tx, wake, VoiceEvent::Phase(Phase::Speaking));
                 // Keep a personalized reply away from third-party voice services.
                 let mut speech = config.preferences.clone();
-                if memories > 0 {
+                if memories > 0 || aloud == Aloud::OnThisPc {
                     speech.speech_provider = platform_win::preferences::SpeechProvider::Windows;
                 }
                 if let Err(e) = tts::speak_configured(
