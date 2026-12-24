@@ -598,6 +598,8 @@ choices!(VoiceMode: Cloud, Local);
 // Automatic lets the Ask model hand a question to web search or research
 // when it needs current or outside facts. WhenAsked waits for the words.
 choices!(WebAccess: Automatic, WhenAsked, Off);
+// Asked once, at the first request that needs it.
+choices!(Consent: Unasked, Allowed, Refused);
 choices!(LocalSttEngine: Whisper, WindowsOffline, LocalServer);
 choices!(LocalWhisperModel: BaseEn, TinyEn, SmallEn, LargeV3Turbo);
 choices!(LocalLlmMode: Off, LocalServer);
@@ -1848,6 +1850,13 @@ pub struct Preferences {
     pub voice_web_access: WebAccess,
     /// OpenRouter model that searches, weighs sources and writes research reports.
     pub voice_research_model: String,
+    /// Whether the Ask model may choose what Sable does on this PC, where the
+    /// words alone do not say it.
+    pub ask_model_acts: Consent,
+    /// Whether it may read and work the controls inside other apps.
+    pub ask_inside_apps: Consent,
+    /// Send Ask's questions only to hosts that keep nothing of them.
+    pub ask_private_hosts: bool,
     /// Speak assistant replies aloud via Windows SpeechSynthesizer.
     pub voice_speak_replies: bool,
     /// Whether dictated text pastes into the focused app or copies to clipboard only.
@@ -2230,6 +2239,9 @@ impl Default for Preferences {
             voice_vision_model: DEFAULT_ASK_MODEL.into(),
             voice_web_access: WebAccess::Automatic,
             voice_research_model: DEFAULT_RESEARCH_MODEL.into(),
+            ask_model_acts: Consent::Unasked,
+            ask_inside_apps: Consent::Unasked,
+            ask_private_hosts: true,
             voice_speak_replies: true,
             voice_insert_mode: InsertBehavior::Paste,
             voice_cleanup_style: CleanupStyle::Clean,
@@ -3194,6 +3206,9 @@ mod tests {
             voice_ask_model: "google/gemini-2.5-flash".into(),
             voice_web_access: WebAccess::WhenAsked,
             voice_research_model: "openai/gpt-6.2-sol".into(),
+            ask_model_acts: Consent::Allowed,
+            ask_inside_apps: Consent::Refused,
+            ask_private_hosts: false,
             voice_speak_replies: false,
             voice_insert_mode: InsertBehavior::CopyOnly,
             voice_cleanup_style: CleanupStyle::Concise,
