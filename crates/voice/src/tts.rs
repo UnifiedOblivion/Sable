@@ -360,21 +360,38 @@ fn synthesize_with_key(
     if p.speech_provider == SpeechProvider::Windows {
         return windows_speech(text, p);
     }
-    let speed = p.speech_speed as f64 / 100.;
-    let (body, id) = if p.speech_provider == SpeechProvider::ElevenLabs {
-        (
-            serde_json::json!({"text":text,"model_id":p.eleven_model,"voice_settings":{"speed":speed}}),
-            Some(p.eleven_voice.as_str()),
-        )
-    } else {
-        let mut req = serde_json::json!({"model":p.router_speech_model,"input":text,"voice":p.router_voice,"response_format":"pcm"});
-        if p.speech_speed != 100 {
-            req["speed"] = speed.into();
-        }
-        (req, None)
-    };
+    let (body, id) = speech_body(text, p);
     let (mime, data) = crate::http::speech(body, id, key, cancel)?;
     decode_speech(&mime, &data)
+}
+/// Voices on OpenRouter that take a speed, by its list or by our own try on
+/// 2026-12-23. Any other may refuse the whole request for it, as our default
+/// does. It speaks at its own speed then.
+const TAKES_SPEED: [&str; 9] = [
+    "speechify/simba-3.5",
+    "inworld/inworld-tts-2-flash",
+    "qwen/qwen-audio-3.1-tts-next",
+    "qwen/qwen-audio-3.1-tts-plus",
+    "qwen/qwen-audio-3.1-tts-flash",
+    "elevenlabs/eleven-v3",
+    "elevenlabs/eleven-flash-v2.5",
+    "elevenlabs/eleven-turbo-v2.5",
+    "elevenlabs/eleven-multilingual-v2",
+];
+/// What is asked of a cloud voice, and the ElevenLabs voice it goes to.
+fn speech_body<'a>(text: &str, p: &'a Preferences) -> (serde_json::Value, Option<&'a str>) {
+    let speed = p.speech_speed as f64 / 100.;
+    if p.speech_provider == SpeechProvider::ElevenLabs {
+        return (
+            serde_json::json!({"text":text,"model_id":p.eleven_model,"voice_settings":{"speed":speed}}),
+            Some(p.eleven_voice.as_str()),
+        );
+    }
+    let mut req = serde_json::json!({"model":p.router_speech_model,"input":text,"voice":p.router_voice,"response_format":"pcm"});
+    if p.speech_speed != 100 && TAKES_SPEED.contains(&p.router_speech_model.as_str()) {
+        req["speed"] = speed.into();
+    }
+    (req, None)
 }
 
 pub fn speak_configured(
@@ -911,6 +928,26 @@ mod tests {
         assert_eq!(out.len(), 4);
         assert!((out[1] - 0.5).abs() < 0.001);
         assert!((out[2] + 0.5).abs() < 0.001);
+    }
+
+    /// Our default voice refuses a request that names a speed, and then
+    /// nothing at all is spoken.
+    #[test]
+    fn a_speed_goes_only_to_a_voice_that_takes_one() {
+        let mut p = Preferences {
+            speech_provider: SpeechProvider::OpenRouter,
+            speech_speed: 115,
+            ..Default::default()
+        };
+        assert_eq!(p.router_speech_model, "elevenlabs/eleven-v4-turbo");
+        assert!(speech_body("Hi", &p).0.get("speed").is_none());
+        p.router_speech_model = "speechify/simba-3.5".into();
+        assert_eq!(speech_body("Hi", &p).0["speed"], 1.15);
+        p.speech_speed = 100;
+        assert!(speech_body("Hi", &p).0.get("speed").is_none());
+        p.speech_provider = SpeechProvider::ElevenLabs;
+        p.speech_speed = 90;
+        assert_eq!(speech_body("Hi", &p).0["voice_settings"]["speed"], 0.9);
     }
 
     /// Opens this PC's default output and writes silence to it: every step
