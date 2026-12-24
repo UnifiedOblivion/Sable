@@ -514,7 +514,9 @@ impl Hands {
         }
         let left_out = all.len().saturating_sub(most);
         all.truncate(most);
-        Ok(self.hold(app, all, Some(page), None, left_out, matched))
+        let mut view = self.hold(app, all, Some(page), None, left_out, terms);
+        view.matched = matched;
+        Ok(view)
     }
     /// Keeps the controls, and gives out their numbers.
     fn hold(
@@ -524,7 +526,7 @@ impl Hands {
         page: Option<Vec<(Kind, String, State)>>,
         wish: Option<(ways::Place, u64)>,
         left_out: usize,
-        matched: bool,
+        terms: &Terms,
     ) -> View {
         let id = VIEWS.fetch_add(1, Ordering::Relaxed) + 1;
         for s in items.iter_mut().filter(|s| s.kind == Kind::Field) {
@@ -547,11 +549,12 @@ impl Hands {
                             Kind::Field | Kind::Slider => Work::Write(String::new()),
                             _ => Work::Press,
                         },
+                        &*terms.weigh,
                     ),
                 })
                 .collect(),
             left_out,
-            matched,
+            matched: true,
         };
         self.held = Some(Held {
             id,
@@ -606,7 +609,7 @@ impl Hands {
                     && (way.version == ward.version || words::score(&s.name, &wanted) >= 60)
             });
             if there.len() == 1 {
-                return Ok(Found::One(self.hold(app, there, None, key, 0, true)));
+                return Ok(Found::One(self.hold(app, there, None, key, 0, terms)));
             }
             self.ways.fail(&place, wish);
         }
@@ -620,13 +623,13 @@ impl Hands {
             there.retain(right);
             match there.len() {
                 0 => {}
-                1 => return Ok(Found::One(self.hold(app, there, None, key, 0, true))),
+                1 => return Ok(Found::One(self.hold(app, there, None, key, 0, terms))),
                 // Two with the whole name are two. Two with a part of it may
                 // still be told apart below.
                 _ if whole => {
                     let more = there.len().saturating_sub(TWINS);
                     there.truncate(TWINS);
-                    return Ok(Found::Many(self.hold(app, there, None, None, more, true)));
+                    return Ok(Found::Many(self.hold(app, there, None, None, more, terms)));
                 }
                 _ => {}
             }
@@ -654,9 +657,9 @@ impl Hands {
         let mut there: Vec<Seen> = scored.into_iter().map(|(_, s)| s).collect();
         there.truncate(TWINS);
         Ok(if there.len() == 1 {
-            Found::One(self.hold(app, there, page, key, 0, true))
+            Found::One(self.hold(app, there, page, key, 0, terms))
         } else {
-            Found::Many(self.hold(app, there, page, None, more, true))
+            Found::Many(self.hold(app, there, page, None, more, terms))
         })
     }
     /// Any of these names. A part of a name has to be long enough to mean

@@ -699,10 +699,7 @@ mod tests {
         (a, app)
     }
     fn free_terms() -> Terms {
-        Terms {
-            excluded: vec![],
-            stop: std::sync::Arc::new(|| false),
-        }
+        Terms::free()
     }
 
     #[test]

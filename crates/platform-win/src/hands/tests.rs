@@ -3,11 +3,29 @@ use super::*;
 use crate::stage;
 use std::{sync::atomic::AtomicBool, time::Instant};
 
-fn free() -> Terms {
-    Terms {
-        excluded: vec![],
-        stop: Arc::new(|| false),
+/// A few names in place of the list of Ask, which this crate cannot see.
+pub(super) fn weigh(name: &str) -> Weight {
+    let name = name.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| name.contains(w));
+    if has(&["buy", "card number"]) {
+        Weight::Yours
+    } else if has(&["send", "delete"]) {
+        Weight::Asks
+    } else {
+        Weight::Free
     }
+}
+impl Terms {
+    pub(crate) fn free() -> Self {
+        Self {
+            excluded: vec![],
+            stop: Arc::new(|| false),
+            weigh: Arc::new(weigh),
+        }
+    }
+}
+fn free() -> Terms {
+    Terms::free()
 }
 fn of(app: &stage::App) -> App {
     App {
@@ -128,7 +146,7 @@ fn the_list_has_what_can_be_used_and_no_more() {
             assert_eq!(has("Search").unwrap().state, State::Empty);
             assert_eq!(has("Quality").unwrap().kind, Kind::Picker);
             assert!(has("Row 1").is_some());
-            assert_eq!(has("Delete all").unwrap().care, Care::Ask(Risk::Removes));
+            assert_eq!(has("Delete all").unwrap().care, Care::Ask(Risk::Acts));
             // Off, a password, without a name, scrolled away, and the frame.
             for name in ["Not now", "Password", "", "Row 40", "Minimize", "Line down"] {
                 assert!(has(name).is_none(), "{name}");
@@ -357,7 +375,7 @@ fn what_cannot_be_taken_back_waits_for_a_yes() {
                 Ok(Worked::Asks {
                     name: "Delete all".into(),
                     kind: Kind::Button,
-                    risk: Risk::Removes
+                    risk: Risk::Acts
                 })
             );
             assert_eq!(
@@ -434,8 +452,8 @@ fn a_stop_is_looked_at_before_anything_is_pressed() {
             let stop = Arc::new(AtomicBool::new(false));
             let seen = stop.clone();
             let terms = Terms {
-                excluded: vec![],
                 stop: Arc::new(move || seen.load(Ordering::SeqCst)),
+                ..free()
             };
             let view = look(of(&a), None, &terms).unwrap();
             stop.store(true, Ordering::SeqCst);

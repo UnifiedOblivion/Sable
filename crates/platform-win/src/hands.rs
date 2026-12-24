@@ -53,6 +53,18 @@ pub struct Terms {
     pub excluded: Vec<String>,
     /// Asked before every step.
     pub stop: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// What a control does, by its name. The list behind it is the one all of
+    /// Ask goes by, which this crate cannot see.
+    pub weigh: Arc<dyn Fn(&str) -> Weight + Send + Sync>,
+}
+/// How much a name weighs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weight {
+    Free,
+    /// Others notice it, or it cannot be taken back.
+    Asks,
+    /// The person does this themselves, whoever asks for it.
+    Yours,
 }
 impl Terms {
     fn stopped(&self) -> bool {
@@ -199,18 +211,12 @@ impl State {
         }
     }
 }
-/// What pressing a control does, as far as its name tells. The question to
-/// the person is made from it.
+/// Why a control is asked about first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Risk {
-    Sends,
-    Removes,
-    /// Signs out, hangs up, ends or blocks.
-    Leaves,
-    Calls,
-    Installs,
-    /// Says yes to something its name does not tell.
-    Confirms,
+    /// By its name it does something that others notice or that cannot be
+    /// taken back.
+    Acts,
     /// Has no name anybody could say.
     Unnamed,
     /// Writes over words that are there.
@@ -355,10 +361,8 @@ pub enum Why {
     Changed,
     Disabled,
     Password,
-    /// A card number, a PIN, a one-time code.
-    Secret,
-    Buys,
-    Captcha,
+    /// Payments, codes and whatever else is the person's own part.
+    Yours,
     /// The control offers no way to do this.
     NoWay,
     ReadOnly,
@@ -400,9 +404,7 @@ impl Why {
             Self::Changed => "That control isn’t there any more.",
             Self::Disabled => "That control is off right now.",
             Self::Password => "Passwords are yours to type.",
-            Self::Secret => "Card numbers and codes are yours to type.",
-            Self::Buys => "Buying is yours to do.",
-            Self::Captcha => "This check is for you.",
+            Self::Yours => "This part is yours to do.",
             Self::NoWay => "The app offers no way to do this.",
             Self::ReadOnly => "This field can’t be changed.",
             Self::Length => "There is nothing to type, or too much.",

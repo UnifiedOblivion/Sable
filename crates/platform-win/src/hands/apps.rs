@@ -7,10 +7,7 @@ use std::{cell::Cell, process::Command};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 
 fn free() -> Terms {
-    Terms {
-        excluded: vec![],
-        stop: Arc::new(|| false),
-    }
+    Terms::free()
 }
 fn lab(file: &str) -> std::path::PathBuf {
     let lab = std::env::var("SABLE_LAB").expect("SABLE_LAB names the folder of the test programs");
@@ -155,7 +152,7 @@ fn a_page_away(how: SHOW_WINDOW_CMD) {
     let mute = b.step("Mute", Work::Switch(true), false);
     assert!(matches!(mute, Ok(Worked::Unseen { .. })), "{mute:?}");
     assert_eq!(b.step("Mute", Work::Switch(true), false), Err(Why::Asleep));
-    b.asks("Send message", Work::Press, Risk::Sends);
+    b.asks("Send message", Work::Press, Risk::Acts);
     let clicks = b.said.iter().filter(|l| l.contains("page: click")).count();
     assert_eq!(clicks, 1);
 
@@ -222,11 +219,11 @@ fn a_page() {
     b.keys("Notes", true);
     b.asks("Draft", Work::Write("new".into()), Risk::Replaces);
 
-    b.asks("Send message", Work::Press, Risk::Sends);
-    b.asks("Delete", Work::Press, Risk::Removes);
-    assert_eq!(b.step("Buy now", Work::Press, true), Err(Why::Buys));
+    b.asks("Send message", Work::Press, Risk::Acts);
+    b.asks("Delete", Work::Press, Risk::Acts);
+    assert_eq!(b.step("Buy now", Work::Press, true), Err(Why::Yours));
     let card = b.step("Card number", Work::Write("4111".into()), true);
-    assert_eq!(card, Err(Why::Secret));
+    assert_eq!(card, Err(Why::Yours));
     b.never(&[
         "page: SENT",
         "page: DELETED",
@@ -506,8 +503,8 @@ fn after_a_stop_the_window_is_read_again() {
         let start = Instant::now();
         let end = typing::WORDS + Duration::from_millis(700);
         let terms = Terms {
-            excluded: vec![],
             stop: Arc::new(move || start.elapsed() > end),
+            ..free()
         };
         let long = "word ".repeat(700);
         let done = type_there(view.id, item.n, &long, false, &line, &terms);

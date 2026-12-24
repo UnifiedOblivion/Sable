@@ -319,7 +319,7 @@ impl Hands {
             let full = old.as_ref().is_some_and(|t| !list::blank(t));
             s.state = if full { State::Full } else { State::Empty };
         }
-        if let Some(asks) = self.asks(&s, work, yes)? {
+        if let Some(asks) = self.asks(&s, work, yes, terms)? {
             return Ok(asks);
         }
         if field && s.offers.read_only {
@@ -338,10 +338,15 @@ impl Hands {
             });
         }
         let door = *doors.first().ok_or(Why::NoWay)?;
-        // Opening is free. Opening by pressing is pressing.
-        if *work == Work::Open && door == Door::Invoke {
-            if let Some(asks) = self.asks(&s, &Work::Press, yes)? {
-                return Ok(asks);
+        // Opening is free. Opening by pressing is pressing, and is no way out
+        // for what could not be opened.
+        if *work == Work::Open {
+            if door == Door::Invoke {
+                if let Some(asks) = self.asks(&s, &Work::Press, yes, terms)? {
+                    return Ok(asks);
+                }
+            } else {
+                doors.retain(|d| *d != Door::Invoke);
             }
         }
         if s.kind == Kind::Slider && writes {
@@ -368,8 +373,8 @@ impl Hands {
         Ok(done)
     }
     /// The question a step needs, if it needs one and has no yes.
-    fn asks(&self, s: &Seen, work: &Work, yes: bool) -> Done<Option<Worked>> {
-        match words::care(s.about(), work) {
+    fn asks(&self, s: &Seen, work: &Work, yes: bool, terms: &Terms) -> Done<Option<Worked>> {
+        match words::care(s.about(), work, &*terms.weigh) {
             Care::Never(why) => Err(why),
             Care::Ask(risk) if !yes => Ok(Some(Worked::Asks {
                 name: s.short(),
@@ -712,7 +717,7 @@ impl Hands {
         let old = list::text(&s.el);
         let full = old.as_ref().is_some_and(|t| !list::blank(t));
         s.state = if full { State::Full } else { State::Empty };
-        if let Some(asks) = self.asks(&s, &Work::Write(String::new()), letter.yes)? {
+        if let Some(asks) = self.asks(&s, &Work::Write(String::new()), letter.yes, terms)? {
             return Ok(asks);
         }
         if s.offers.read_only {
@@ -944,12 +949,32 @@ impl typing::World for Body<'_> {
         false
     }
     fn choose_all(&mut self) -> bool {
-        unsafe {
+        let Ok(pattern) = (unsafe {
             self.el
                 .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-                .and_then(|t| t.DocumentRange()?.Select())
-                .is_ok()
+        }) else {
+            return false;
+        };
+        let words = |range: IUIAutomationTextRange| -> Told<String> {
+            Ok(typing::harmless(
+                &unsafe { range.GetText(8000) }?.to_string(),
+            ))
+        };
+        let all = || unsafe { pattern.DocumentRange() }.and_then(words);
+        let chosen = || unsafe { pattern.GetSelection()?.GetElement(0) }.and_then(words);
+        if unsafe { pattern.DocumentRange().and_then(|r| r.Select()) }.is_err() {
+            return false;
         }
+        // A page chooses them in its own time. Letters that come sooner are
+        // put behind the old words.
+        let start = Instant::now();
+        while start.elapsed() < FOLLOWS {
+            if all().is_ok_and(|all| chosen().is_ok_and(|chosen| chosen == all)) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
     }
     fn send(&mut self, block: &[u16]) -> bool {
         self.sent += 2 * block.len() as u32;
