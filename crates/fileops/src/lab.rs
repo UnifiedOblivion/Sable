@@ -28,8 +28,40 @@ const MARK: &str = "sable-fileops-";
 fn temp() -> PathBuf {
     plain(&std::fs::canonicalize(std::env::temp_dir()).unwrap())
 }
+/// Whether a process with this number runs, or may.
+fn runs(process: u32) -> bool {
+    use windows::Win32::{Foundation::*, System::Threading::*};
+    match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, process) } {
+        Ok(p) => {
+            let ended = unsafe { WaitForSingleObject(p, 0) } == WAIT_OBJECT_0;
+            let _ = unsafe { CloseHandle(p) };
+            !ended
+        }
+        // Nobody has this number.
+        Err(e) => e.code() != ERROR_INVALID_PARAMETER.to_hresult(),
+    }
+}
+/// Rooms of runs that were ended early: older than an hour, and their process
+/// is gone. What a link in one of them leads to stays.
+fn clear_old_rooms() {
+    for e in std::fs::read_dir(temp()).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Ok(meta) = e.metadata() else { continue };
+        if !name.starts_with(MARK) || !meta.is_dir() {
+            continue;
+        }
+        let age = meta.created().ok().and_then(|c| c.elapsed().ok());
+        let old = age.is_some_and(|a| a > std::time::Duration::from_secs(3600));
+        let process = name.rsplit('-').nth(1).and_then(|p| p.parse().ok());
+        if old && process.is_some_and(|p| !runs(p)) {
+            let _ = std::fs::remove_dir_all(verbatim(&e.path()).unwrap());
+        }
+    }
+}
 impl Room {
     pub fn new(what: &str) -> Self {
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(clear_old_rooms);
         // One of a process that was killed may still be there.
         let n = windows::core::GUID::new().unwrap().to_u128() as u32;
         let name = format!("{MARK}{what}-{}-{n:08x}", std::process::id());
@@ -104,6 +136,8 @@ pub struct Rules {
     /// The disks remember only what was flushed, and `Lab::lose` is the power
     /// that goes. The number decides what they still had in their memory.
     pub power: Option<u64>,
+    /// And they keep no more than what a flush was really about.
+    pub harsh: bool,
     /// The disks of a process that was killed: what it had not flushed is still
     /// in their memory. In place of new ones.
     pub memory: Option<Arc<Disk>>,
@@ -155,6 +189,7 @@ impl Default for Rules {
             stop: None,
             kill: false,
             power: None,
+            harsh: false,
             memory: None,
             deaf: false,
             pull: None,
@@ -356,10 +391,10 @@ impl Lab {
         Arc::new(Self {
             real: Real::new(Guard::only(room).unwrap()),
             room: room.to_owned(),
-            disk: rules
-                .memory
-                .clone()
-                .or_else(|| rules.power.map(|seed| Arc::new(Disk::new(room, seed)))),
+            disk: rules.memory.clone().or_else(|| {
+                let new = |seed| Arc::new(Disk::new(room, seed, rules.harsh));
+                rules.power.map(new)
+            }),
             rules,
             count: AtomicU64::new(0),
             dead: AtomicBool::new(false),
@@ -1216,6 +1251,43 @@ mod tests {
         let read = |p: &str| as_windows_reads(Path::new(p)).display().to_string();
         assert_eq!(read(r"\\?\C:\a\twin.\f.txt "), r"C:\a\twin\f.txt");
         assert_eq!(read(r"C:\a\ b\.c"), r"C:\a\ b\.c");
+    }
+    /// Only a room of a run that has ended long ago, and only what is in it.
+    #[test]
+    fn old_rooms_go() {
+        let other = Room::new("stays");
+        std::fs::write(other.at("f"), b"x").unwrap();
+        let mut ended = std::process::Command::new("cmd");
+        let mut ended = ended.args(["/c", "exit"]).spawn().unwrap();
+        ended.wait().unwrap();
+        let ended = ended.id();
+        let sys = Real::new(Guard::only(other.path()).unwrap());
+        // Made in the guarded room, dressed there, and then put beside it.
+        let make = |process: u32, hours: u64| {
+            let name = Name::text(&format!("{MARK}old-{process}-{hours:08x}")).unwrap();
+            let here = other.at(&name.to_string());
+            std::fs::create_dir(&here).unwrap();
+            junction(&here.join("way"), other.path());
+            let home = sys.folder(other.path(), Will::Change).unwrap();
+            let file = sys.open(&home, &name, How::Dress).unwrap();
+            let created = Some(sys.now() - hours * 3600 * 10_000_000 - 1);
+            let dress = Dress {
+                attrs: None,
+                written: None,
+                created,
+            };
+            sys.dress(&file, dress).unwrap();
+            drop(file);
+            let there = temp().join(name.os());
+            std::fs::rename(&here, &there).unwrap();
+            Room(there)
+        };
+        let (old, new) = (make(ended, 2), make(ended, 0));
+        let mine = make(std::process::id(), 3);
+        clear_old_rooms();
+        assert!(!old.path().exists());
+        assert!(new.path().exists() && mine.path().exists());
+        assert!(other.at("f").exists(), "it was only a way to it");
     }
     /// One that was pulled out stays away, by every way to it.
     #[test]
