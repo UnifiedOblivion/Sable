@@ -30,7 +30,7 @@ For every player other than Apple Music, this table reflects their documentation
 
 ## Apple Music control IDs
 
-These are internal automation IDs from Apple Music’s window. They stay the same across languages, though Apple can change them in any update. Verified on 23 December 2026 from three open-source projects that automate Apple Music: [windows-apple-music-remote](https://github.com/ahmetberber/windows-apple-music-remote) (MIT), [BrimDeck](https://github.com/MoFeng2223/BrimDeck) (Apache-2.0) and [oyenza-studio](https://github.com/lucacadalora/oyenza-studio) (MIT). None of their code is used in Sable.
+These are internal automation IDs from Apple Music’s window. They stay the same across languages, though Apple can change them in any update. Collected on 23 December 2026 from three open-source projects that automate Apple Music, and not yet checked in the app itself: [windows-apple-music-remote](https://github.com/ahmetberber/windows-apple-music-remote) (MIT), [BrimDeck](https://github.com/MoFeng2223/BrimDeck) (Apache-2.0) and [oyenza-studio](https://github.com/lucacadalora/oyenza-studio) (MIT). None of their code is used in Sable.
 
 | Field | ID | Used for |
 | --- | --- | --- |

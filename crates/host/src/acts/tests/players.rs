@@ -662,7 +662,7 @@ fn a_song_goes_into_a_playlist_once() {
     let add = || wish(Music::This, into("my gym playlist"));
     let came = ask(&mut app, &[add()]).remove(0);
     // Nobody can take it out again, so nobody offers it.
-    let says_so = "Added “Blue Harbour” to “Gym 2025” in Apple Music";
+    let says_so = "Added “Blue Harbour” by The Lanterns to “Gym 2025” in Apple Music";
     assert_eq!(
         came,
         Outcome::Done {
@@ -685,7 +685,7 @@ fn a_song_goes_into_a_playlist_once() {
     let came = ask(&mut app, &[named()]).remove(0);
     assert_eq!(
         says(&came),
-        "Added “Blue Harbour” to “Road Trip” in Apple Music"
+        "Added “Blue Harbour” by The Lanterns to “Road Trip” in Apple Music"
     );
     assert_eq!(
         stand.log(),
@@ -698,8 +698,8 @@ fn a_song_goes_into_a_playlist_once() {
     // Pressed, and never seen there.
     stand.room().juke.late = usize::MAX;
     let came = ask(&mut app, &[wish(Music::This, into("kpop"))]).remove(0);
-    let unsure =
-        "Asked Apple Music to add “Blue Harbour” to “K-Pop”, but couldn’t confirm it’s there";
+    let unsure = "Asked Apple Music to add “Blue Harbour” by The Lanterns to “K-Pop”, \
+                  but couldn’t confirm it’s there";
     assert_eq!(came, unseen(unsure.into()));
     stand.room().juke.late = 0;
     stand.log();
@@ -744,7 +744,8 @@ fn an_answer_leads_to_the_one_it_names() {
     let act = wish(song("harbour"), into("gym"));
     let answers = ["Apple Music", "Harbour · Anna"];
     let came = answered(&mut app, act.clone(), &answers);
-    assert_eq!(says(&came), "Added “Harbour” to “Gym 2025” in Apple Music");
+    let added = "Added “Harbour” by Anna to “Gym 2025” in Apple Music";
+    assert_eq!(says(&came), added);
     assert_eq!(stand.room().juke.lists[0].1[1], row("Harbour", "Anna"));
     // The same by the buttons of the Notch.
     stand.room().juke.lists[0].1.pop();
@@ -1044,11 +1045,13 @@ fn the_hands_and_the_brain_work_one_window() {
             // Under three on a quiet PC. Others may be building beside this.
             assert!(took < Duration::from_secs(9), "{took:?}");
             let (came, _) = does(&stand, wish(Music::This, into("my gym playlist")));
-            said(&came, "Added “Blue Harbour” to “Gym” in Apple Music");
+            let added =
+                |to: &str| format!("Added “Blue Harbour” by The Lanterns to “{to}” in Apple Music");
+            said(&came, &added("Gym"));
             let (came, _) = does(&stand, wish(Music::This, into("jim")));
             assert!(matches!(came, Outcome::Already { .. }), "{came:?}");
             let (came, _) = does(&stand, wish(named(), into("kpop")));
-            said(&came, "Added “Blue Harbour” to “K-Pop” in Apple Music");
+            said(&came, &added("K-Pop"));
             // Again from its beginning, with the song that plays already.
             for _ in 0..2 {
                 let (came, took) = does(&stand, wish(list("my kpop playlist"), Then::Play));

@@ -1036,6 +1036,7 @@ impl At<'_> {
             row,
             list: name.clone(),
         };
+        let whose = called(song.title(), song.by());
         match self.order(order)? {
             Said::Done => {}
             Said::Lost(Lost::Twins) => {
@@ -1043,12 +1044,7 @@ impl At<'_> {
                 return Err(self.not(says));
             }
             _ => {
-                let says = format!(
-                    "Couldn’t add {} to {} in {}",
-                    quoted(song.title()),
-                    quoted(name),
-                    self.name
-                );
+                let says = format!("Couldn’t add {whose} to {} in {}", quoted(name), self.name);
                 return Err(self.not(says));
             }
         }
@@ -1056,19 +1052,14 @@ impl At<'_> {
         let landed = self.lands(i, other, &song);
         if self.here.stop.stopped() {
             let mut stopped = Worked::from(Outcome::Stopped);
-            stopped.left = Some(format!(
-                "Tried to add {} to {}",
-                quoted(song.title()),
-                quoted(name)
-            ));
+            stopped.left = Some(format!("Tried to add {whose} to {}", quoted(name)));
             return Ok(stopped);
         }
         let _ = self.order(Order::Home);
         let Some(row) = landed else {
             let says = format!(
-                "Asked {} to add {} to {}, but couldn’t confirm it’s there",
+                "Asked {} to add {whose} to {}, but couldn’t confirm it’s there",
                 self.name,
-                quoted(song.title()),
                 quoted(name)
             );
             return Ok(unseen(says).into());
@@ -1086,12 +1077,7 @@ impl At<'_> {
                 row,
             })
         });
-        let says = format!(
-            "Added {} to {} in {}",
-            quoted(song.title()),
-            quoted(name),
-            self.name
-        );
+        let says = format!("Added {whose} to {} in {}", quoted(name), self.name);
         Ok(Worked::from(done(says)).with(back))
     }
     /// The songs of one of the lists. None where its page cannot be read.
@@ -1216,6 +1202,12 @@ fn turn(key: Key) -> Option<Turn> {
         Key::Play | Key::Pause | Key::Next | Key::Previous | Key::Stop | Key::Now => return None,
     })
 }
+fn this_song(title: &str) -> String {
+    match title {
+        "" => "This song".into(),
+        title => quoted(title),
+    }
+}
 /// What a part of the bar is now, in words.
 fn turned(turn: Turn, at: Option<f64>, title: &str) -> String {
     let key = match turn {
@@ -1225,10 +1217,7 @@ fn turned(turn: Turn, at: Option<f64>, title: &str) -> String {
         Turn::Repeat(Repeat::All) => Key::RepeatAll,
         Turn::Seek(_) | Turn::Skip(_) => Key::Seek(0),
         Turn::Favourite(on) => {
-            let song = match title {
-                "" => "This song".to_owned(),
-                title => quoted(title),
-            };
+            let song = this_song(title);
             return match on {
                 true => format!("{song} is a favorite now"),
                 false => format!("{song} is no longer a favorite"),
@@ -1293,6 +1282,9 @@ fn worked(
             Worked::from(done(turned(turn, at, title))).with(Some(undoing(back)))
         }
         Ok(Said::Already) => {
+            if turn == Turn::Favourite(false) {
+                return already(&format!("{} isn’t a favorite", this_song(title))).into();
+            }
             let says = turned(turn, None, title);
             already(&format!("{} already", says.trim_end_matches(" now"))).into()
         }
