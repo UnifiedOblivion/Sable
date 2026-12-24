@@ -128,6 +128,14 @@ impl Sofar {
             unseen: vec![false; count],
         }
     }
+    /// An item gets another name, and this is to be said about it. What was
+    /// said about the last one is over. Returns all there is by now.
+    pub fn renamed(&mut self, n: usize, untold: Vec<Note>) -> Vec<Note> {
+        let notes = &mut self.notes[n];
+        notes.retain(|note| !matches!(note, Note::Named(_) | Note::OldInBin(Trouble::Taken)));
+        notes.extend(untold);
+        notes.clone()
+    }
 }
 
 pub struct Run<'a> {
@@ -168,6 +176,8 @@ fn lasts(note: &Note, item: &Item, state: &State) -> bool {
         Note::Streams => item.act != Act::Folder,
         // About the old file of this item, that is seen again. About another
         // one that went by mistake, nothing else tells.
+        // Its name went to somebody else, and the new file has another one.
+        Note::OldInBin(Trouble::Taken) => true,
         Note::OldInBin(_) => state.bin.is_none() && item.back.is_none(),
         _ => false,
     }
@@ -398,7 +408,7 @@ impl<'a> Run<'a> {
             let made_way = self.item(*n).old.is_some() && (s.to_bin || s.bin.is_some());
             s.placed.is_none() && (s.aside || s.parking || made_way)
         };
-        if all.iter().any(between) {
+        if takes(self.sys, Step::StaysWithOld) && all.iter().any(between) {
             return Ok(false);
         }
         self.pins.retain(|_, f| !gone.contains(&f.volume.id));
@@ -2120,6 +2130,10 @@ impl<'a> Run<'a> {
             .partition(|t| self.item(t.0).writer == Writer::Windows && !self.item(t.0).link);
         let notes = Mutex::new(vec![]);
         let mut out = each(self.sys.threads(), ours, |(n, source, target)| {
+            // Nothing is made of this: the job stops here right after.
+            if self.watch.leave() {
+                return (n, Err(Trouble::Other(1235)));
+            }
             let before = self.bytes.load(Relaxed);
             let one = !many;
             let told = |done: u64| {
@@ -2248,7 +2262,7 @@ impl<'a> Run<'a> {
             Err(f) if f.why() == Why::Missing => return None,
             Err(f) => return Some(Err(self.who(f, target, &name))),
         };
-        if !temp.stamp().unchanged(&safe) {
+        if takes(self.sys, Step::SameTemp) && !temp.stamp().unchanged(&safe) {
             return None;
         }
         let mut held = None;
@@ -3126,6 +3140,7 @@ impl<'a> Run<'a> {
         // written into it since.
         let same =
             self.sofar.parked[n] || file.stamp().same_file(&was) || file.stamp().unchanged(&was);
+        let same = same || !takes(self.sys, Step::SameFile);
         if !same || file.look.folder() != self.item(n).folder {
             return Ok(Some(Trouble::Changed));
         }

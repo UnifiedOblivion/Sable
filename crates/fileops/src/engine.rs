@@ -8,6 +8,7 @@ use crate::{
     plan::*,
     run::*,
     sys::*,
+    taken::needed,
     talk::Report,
     undo,
     wire::wire,
@@ -34,6 +35,22 @@ pub struct Past {
     /// is possible is found out then.
     pub can: bool,
 }
+}
+
+fn report(job: &Job) -> Option<Report> {
+    let ends = job.settled.as_ref()?;
+    let shown = |i: &Item| {
+        let at = i.from.as_ref().or(i.to.as_ref());
+        at.map(|a| job.plan.folders[a.folder as usize].shown.join(a.name.os()))
+    };
+    let items = job.plan.items.iter().zip(ends).filter(|(_, e)| !e.plain());
+    let rest = items.map(|(i, e)| (shown(i).unwrap_or_default(), e.clone()));
+    Some(Report {
+        id: job.id,
+        kind: job.plan.kind,
+        done: ends.iter().filter(|e| e.plain()).count() as u32,
+        rest: rest.chain(job.plan.not.iter().cloned()).collect(),
+    })
 }
 
 pub struct Engine {
@@ -72,9 +89,19 @@ impl Engine {
     pub fn plan(&self, number: u128, ask: &Ask) -> Draft {
         make(&*self.sys, number, ask)
     }
+    /// The items of a plan that take away or give a name that an open job needs,
+    /// also one that waits for its drive. [B34]
+    fn needed(&self, draft: &mut Draft) -> Vec<(usize, Trouble)> {
+        draft.name_folders();
+        let journal = self.journal.lock().unwrap();
+        let open = journal.open_jobs();
+        let others = journal.jobs.iter().filter(|j| open.contains(&j.id));
+        let all = needed(&draft.plan, others).into_iter();
+        all.map(|(n, job)| (n, Trouble::InJob(job))).collect()
+    }
     /// Write the plan down. From here on the job is looked after, whatever
     /// happens. What was asked for and is not in it comes back at once.
-    pub fn begin(&self, draft: Draft) -> Result<(JobId, Vec<(PathBuf, Ended)>), Trouble> {
+    pub fn begin(&self, mut draft: Draft) -> Result<(JobId, Vec<(PathBuf, Ended)>), Trouble> {
         if let Some(why) = draft.refused {
             return Err(why);
         }
@@ -85,7 +112,14 @@ impl Engine {
             draft.questions.is_empty(),
             "a plan with open questions is not one yet"
         );
-        let (id, plan, ended) = draft.ready();
+        for (n, why) in self.needed(&mut draft) {
+            // Taken back is a job as a whole or not at all.
+            if draft.plan.of.is_some() {
+                return Err(why);
+            }
+            draft.leave_out(n, why)
+        }
+        let (id, plan) = draft.ready();
         if !plan.items.is_empty() {
             self.journal
                 .lock()
@@ -93,7 +127,7 @@ impl Engine {
                 .begin(id, &plan)
                 .map_err(|f| Trouble::Journal(f.code))?;
         }
-        Ok((id, ended))
+        Ok((id, plan.not))
     }
     /// Carry a job on from where it is. `resumed` when it was found in the
     /// journal and this process did not begin it.
@@ -127,6 +161,14 @@ impl Engine {
     /// Take in answers to what `run` asked. Those that were not offered are
     /// left out. `run` goes on after this.
     pub fn answer(&self, id: JobId, answers: &[(u32, Answer)]) -> Result<(), Trouble> {
+        self.take_in(id, answers, true)
+    }
+    /// The same for a user who has ended the job and said nothing to what was
+    /// asked. They do not know of it, so the report says what came of it.
+    pub fn answer_for_them(&self, id: JobId, answers: &[(u32, Answer)]) -> Result<(), Trouble> {
+        self.take_in(id, answers, false)
+    }
+    fn take_in(&self, id: JobId, answers: &[(u32, Answer)], by_user: bool) -> Result<(), Trouble> {
         let questions = match self.waiting.lock().unwrap().get(&id) {
             Some((_, questions)) => questions.clone(),
             None => return Ok(()),
@@ -170,7 +212,8 @@ impl Engine {
                         }
                         // Yes was said to this file, not to one that came since.
                         (_, Some((l, name)), Clash::Taken(size, written, _, undo))
-                            if l.stamp.size == *size && l.written == *written =>
+                            if (l.stamp.size == *size && l.written == *written)
+                                || !takes(&*self.sys, Step::SameOld) =>
                         {
                             let old = Old {
                                 stamp: l.stamp,
@@ -184,14 +227,36 @@ impl Engine {
             };
             changes.push((*n, change));
         }
+        let mut noted = vec![];
+        if let Some((sofar, _)) = self.waiting.lock().unwrap().get_mut(&id) {
+            for (n, change) in &changes {
+                let Change::Name(name) = change else {
+                    continue;
+                };
+                let at = *n as usize;
+                let to_bin = job.plan.items[at].old.is_some_and(|o| o.goes == Goes::Bin);
+                let mut untold = vec![];
+                if !by_user {
+                    untold.push(Note::Named(name.clone()));
+                    if to_bin && job.state[at].to_bin {
+                        untold.push(Note::OldInBin(Trouble::Taken))
+                    }
+                }
+                noted.push((*n, sofar.renamed(at, untold)))
+            }
+        }
         let answered = Record::Answered(changes);
         if !written(&*self.sys, &answered) {
             return Ok(());
         }
+        let mut records = vec![answered];
+        if !noted.is_empty() {
+            records.push(Record::Noted(noted))
+        }
         self.journal
             .lock()
             .unwrap()
-            .put(id, &[answered])
+            .put(id, &records)
             .map_err(|f| Trouble::Journal(f.code))
     }
     /// Jobs that are not settled, oldest first.
@@ -213,30 +278,36 @@ impl Engine {
     }
     /// A settled job, with what went well only counted.
     pub fn report(&self, id: JobId) -> Option<Report> {
+        report(self.journal.lock().unwrap().job(id)?)
+    }
+    /// How jobs ended that nobody has seen the end of, with their numbers. The
+    /// oldest first.
+    pub fn unseen(&self) -> Vec<(u128, Report)> {
         let journal = self.journal.lock().unwrap();
-        let job = journal.job(id)?;
-        let ends = job.settled.as_ref()?;
-        let shown = |i: &Item| {
-            i.from
-                .as_ref()
-                .or(i.to.as_ref())
-                .map(|a| job.plan.folders[a.folder as usize].shown.join(a.name.os()))
-        };
-        let plain = |e: &Ended| e.end == End::Done && e.notes.is_empty();
-        let rest = job
-            .plan
-            .items
-            .iter()
-            .zip(ends)
-            .filter(|(_, e)| !plain(e))
-            .map(|(i, e)| (shown(i).unwrap_or_default(), e.clone()))
-            .collect();
-        Some(Report {
-            id,
-            kind: job.plan.kind,
-            done: ends.iter().filter(|e| plain(e)).count() as u32,
-            rest,
-        })
+        let jobs = journal.jobs.iter().filter(|j| !j.seen);
+        jobs.filter_map(|j| Some((j.plan.number, report(j)?)))
+            .collect()
+    }
+    pub fn was_seen(&self, id: JobId) -> bool {
+        self.journal.lock().unwrap().job(id).is_some_and(|j| j.seen)
+    }
+    /// A window has shown this report. It is not told again, unless there is
+    /// something new to say.
+    pub fn seen(&self, id: JobId) -> Res<()> {
+        let mut journal = self.journal.lock().unwrap();
+        match journal.job(id) {
+            Some(j) if j.settled.is_some() && !j.seen => journal.put(id, &[Record::Seen]),
+            _ => Ok(()),
+        }
+    }
+    /// The user has ended this job. On record when this returns, whatever
+    /// becomes of whoever is at work on it.
+    pub fn cancel(&self, id: JobId) -> Res<()> {
+        self.journal.lock().unwrap().cancel(id)
+    }
+    /// The numbers of jobs that were ended where nobody could hear it.
+    pub fn take_cancels(&self) -> Res<Vec<u128>> {
+        self.journal.lock().unwrap().take_cancels()
     }
     /// Numbers of the open jobs that use the drive this path is on.
     pub fn on_drive(&self, path: &Path) -> Res<Vec<u128>> {
@@ -324,7 +395,16 @@ impl Engine {
         match about.iter().find(|j| j.id == id) {
             // One that is halted, say, still has some of it in hand.
             _ if about.iter().any(|j| j.settled.is_none()) => not(Trouble::Busy(vec![])),
-            Some(first) => undo::turned(&*self.sys, number, &about, first, kind),
+            Some(first) => {
+                let mut draft = undo::turned(&*self.sys, number, &about, first, kind)?;
+                let bad = self.needed(&mut draft).into_iter();
+                let bad: Vec<_> = bad.map(|(n, why)| (draft.path(n), why)).collect();
+                if bad.is_empty() {
+                    Ok(draft)
+                } else {
+                    Err(bad)
+                }
+            }
             None => not(Trouble::Missing),
         }
     }

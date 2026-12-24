@@ -40,11 +40,18 @@ pub enum Say {
     SeenLost = 10,
     /// The drives that are never changed. Without a list, only ask for it.
     Never = 11 (drives: Option<Vec<VolumeId>>),
+    /// The report of this job was shown to the user. Until a window says so,
+    /// each one that comes gets it.
+    Seen = 12 (id: JobId),
+    /// The program is to be replaced or removed: see `work::make_way`.
+    Leave = 13,
 }
 }
 wire! {
 /// From the worker. What is about a job goes to every window, with the number
-/// the job was asked with.
+/// the job was asked with. A window that comes later first gets every `Ended`
+/// that nobody has seen, and then, for each job that is not over, `Begun` and
+/// the last thing that was said about it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hear {
     /// First of all, with the newest version it speaks.
@@ -81,8 +88,12 @@ pub enum Hear {
     /// The worker did not understand. It is older than this window.
     Unknown = 15,
     /// Never sent: the client says it when there is no worker to be had. What
-    /// had begun is still on record.
+    /// had begun is still on record, and so is that the user has ended it.
     NoWorker = 16 (code: u32),
+    /// Sable is to be replaced or the user signs out. What is at work stops at
+    /// its next safe place, and the next worker goes on with it. Until then
+    /// this one still hears `Cancel`.
+    Leaving = 17,
 }
 }
 wire! {

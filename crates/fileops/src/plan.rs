@@ -161,6 +161,7 @@ impl Draft {
                 folders: vec![],
                 items: vec![],
                 of: None,
+                not: vec![],
             },
             questions: vec![],
             about: vec![],
@@ -316,9 +317,29 @@ impl Draft {
         }
         *self = maker.draft;
     }
+    /// Leave out an item, and all that goes with it, because of this.
+    pub(crate) fn leave_out(&mut self, n: usize, why: Trouble) {
+        if self.dropped[n] != Drop::No {
+            return;
+        }
+        self.dropped[n] = Drop::Quiet;
+        let path = self.path(n);
+        let ended = Ended {
+            end: End::Failed(why),
+            notes: vec![],
+        };
+        self.ended.push((path, ended))
+    }
+    /// What an item is about, for the user.
+    pub(crate) fn path(&self, n: usize) -> PathBuf {
+        let item = &self.plan.items[n];
+        let at = item.from.as_ref().or(item.to.as_ref());
+        at.map(|at| self.shown(at)).unwrap_or_default()
+    }
     /// The plan as it is carried out: without what was left out, and with the
-    /// names that were chosen.
-    pub fn ready(mut self) -> (JobId, Plan, Vec<(PathBuf, Ended)>) {
+    /// names that were chosen. What was left out is in it as well, only to be
+    /// told.
+    pub fn ready(mut self) -> (JobId, Plan) {
         loop {
             let gone = |n: usize| self.dropped[n] != Drop::No;
             let more: Vec<_> = (0..self.dropped.len())
@@ -329,7 +350,23 @@ impl Draft {
             }
             more.into_iter().for_each(|n| self.dropped[n] = Drop::Quiet)
         }
-        // Below a folder that got another name, everything has another place.
+        self.name_folders();
+        for n in 0..self.plan.items.len() {
+            if self.dropped[n] == Drop::Skipped {
+                let skipped = Ended {
+                    end: End::Skipped,
+                    notes: vec![],
+                };
+                self.ended.push((self.path(n), skipped))
+            }
+        }
+        let mut keep = self.dropped.iter().map(|d| *d == Drop::No);
+        self.plan.items.retain(|_| keep.next().unwrap_or(false));
+        self.plan.not = self.ended;
+        (self.id, self.plan)
+    }
+    /// Below a folder that got another name, everything has another place.
+    pub(crate) fn name_folders(&mut self) {
         for n in 0..self.plan.folders.len() {
             if let Some((above, item)) = self.made[n] {
                 let name = self.plan.items[item]
@@ -343,23 +380,6 @@ impl Draft {
                 (place.place, place.shown) = (above.place.join(&name), above.shown.join(&name));
             }
         }
-        for n in 0..self.plan.items.len() {
-            let item = &self.plan.items[n];
-            if let (Drop::Skipped, Some(at)) =
-                (self.dropped[n], item.from.as_ref().or(item.to.as_ref()))
-            {
-                self.ended.push((
-                    self.shown(at),
-                    Ended {
-                        end: End::Skipped,
-                        notes: vec![],
-                    },
-                ))
-            }
-        }
-        let mut keep = self.dropped.iter().map(|d| *d == Drop::No);
-        self.plan.items.retain(|_| keep.next().unwrap_or(false));
-        (self.id, self.plan, self.ended)
     }
 }
 
@@ -559,7 +579,13 @@ impl Maker<'_> {
                 .expect("a taken name is a target");
             let place = self.draft.plan.folders[to.folder as usize].clone();
             if let Clash::Taken(size, ..) = self.draft.questions[*q].clash {
-                *need.entry(place.volume).or_default() += size
+                let before = need.entry(place.volume).or_default();
+                *before = size
+                    + if takes(self.sys, Step::RoomInBin) {
+                        *before
+                    } else {
+                        0
+                    }
             }
             if let Entry::Vacant(room) = rooms.entry(place.volume) {
                 let folder = self.sys.folder(&place.place, Will::Read)?;

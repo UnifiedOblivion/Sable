@@ -175,6 +175,9 @@ pub struct Plan {
     pub items: Vec<Item>,
     /// The job this one takes back, or does again.
     pub of: Option<JobId>,
+    /// Asked for as well, and no item: nothing to do, not possible, or left
+    /// out by the user. For the report, whoever writes it.
+    pub not: Vec<(PathBuf, Ended)>,
 }
 }
 wire! {
@@ -306,6 +309,9 @@ pub enum Trouble {
     Unconfirmed = 28,
     /// It is encrypted, and the copy would not be.
     Encryption = 29,
+    /// Another job that is not over needs this file or this name: the one with
+    /// this number. That one has to go on or be ended first.
+    InJob = 30 (number: u128),
 }
 }
 impl Trouble {
@@ -390,6 +396,12 @@ pub struct Ended {
     pub notes: Vec<Note>,
 }
 }
+impl Ended {
+    /// It simply went well.
+    pub fn plain(&self) -> bool {
+        self.end == End::Done && self.notes.is_empty()
+    }
+}
 wire! {
 /// Written down and flushed before the next step. The numbers are the items'.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -437,6 +449,8 @@ pub enum Record {
     /// The old file stands at its name. The drive has not kept its way to the
     /// bin, or somebody has put it back.
     NotGone = 24 (items: Vec<u32>),
+    /// A window has shown its report to the user.
+    Seen = 25,
 }
 }
 
@@ -478,6 +492,8 @@ pub struct Job {
     pub cancelled: bool,
     pub settled: Option<Vec<Ended>>,
     pub cleared: bool,
+    /// The user has seen how it ended.
+    pub seen: bool,
 }
 impl Job {
     pub fn new(id: JobId, plan: Plan) -> Self {
@@ -488,6 +504,7 @@ impl Job {
             cancelled: false,
             settled: None,
             cleared: false,
+            seen: false,
         }
     }
     /// Take in one record. False when it cannot be about this job.
@@ -572,11 +589,18 @@ impl Job {
             Record::Cancelled => self.cancelled = true,
             Record::Settled(ends) => {
                 fits = ends.len() == self.plan.items.len();
-                self.settled = Some(ends)
+                // Settled once more, it has something new to say.
+                (self.settled, self.seen) = (Some(ends), false)
             }
             Record::Cleared => self.cleared = true,
+            Record::Seen => self.seen = true,
         }
         fits
+    }
+    /// Whether there is more to say about it than that all went well.
+    pub fn has_news(&self) -> bool {
+        let ends = self.settled.iter().flatten();
+        !self.plan.not.is_empty() || !ends.into_iter().all(Ended::plain)
     }
     /// Nothing of it has to be looked after any more.
     pub fn closed(&self) -> bool {

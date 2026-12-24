@@ -191,11 +191,13 @@ fn w10_a_job_that_waits_for_its_drive() {
     assert!(said.contains(&Say::Resume), "{said:?}");
 }
 /// W14 and S11: a job whose drive never comes back holds nobody up, and can be
-/// closed.
+/// closed. B34: what it needs stays, and whoever wants to change it hears of
+/// that at once.
 #[test]
 fn w14_a_lost_drive_holds_nobody_up() {
     let room = Room::new("w14");
-    files(&room, &[("a/1", "one"), ("a/2", "two"), ("b/", "")]);
+    let all = [("a/1", "one"), ("a/2", "two"), ("a/4", "four"), ("b/", "")];
+    files(&room, &all);
     let world = World::new(&room, two_drives(&room)).unwrap();
     let from = vec![room.at("a/1"), room.at("a/2")];
     let draft = world.engine.plan(9, &Ask::Move(from, room.at("b")));
@@ -206,18 +208,20 @@ fn w14_a_lost_drive_holds_nobody_up() {
         ..two_drives(&room)
     };
     // Also after a restart, where such jobs come first.
-    for name in ["3", "1"] {
+    for (old, new) in [("a/4", "3"), ("a/3", "4")] {
         let (_, w) = worker(&room, gone(), 300);
         let window = Window::of(&room);
-        let old = room.at(if name == "3" { "a/1" } else { "a/3" });
-        let new = crate::names::Name::text(name).unwrap();
-        let n = window.client.ask(Ask::Rename(vec![(old, new)]));
-        let r = report(
-            window
-                .within(Duration::from_secs(4), n)
-                .expect("it is not queued"),
-        );
-        assert_eq!(r.done, 1);
+        let rename = |old: &str, new| {
+            let new = crate::names::Name::text(new).unwrap();
+            let n = window.client.ask(Ask::Rename(vec![(room.at(old), new)]));
+            let end = window.within(Duration::from_secs(8), n);
+            report(end.expect("it is not queued"))
+        };
+        assert_eq!(rename(old, new).done, 1);
+        let r = rename("a/1", "5");
+        let needed = |e: &Ended| e.end == End::Failed(Trouble::InJob(9));
+        assert!(r.done == 0 && r.rest.iter().all(|e| needed(&e.1)), "{r:?}");
+        assert_eq!(r.rest.len(), 1);
         drop(window);
         w.join().unwrap().unwrap();
     }
@@ -227,15 +231,18 @@ fn w14_a_lost_drive_holds_nobody_up() {
     window.client.cancel(9);
     let r = report(
         window
-            .within(Duration::from_secs(4), 9)
+            .within(Duration::from_secs(8), 9)
             .expect("it can be closed"),
     );
     assert_eq!(r.id, id);
     assert!(r.rest.iter().all(|e| e.1.end == End::Cancelled), "{r:?}");
+    // And then its files are the user's again.
+    let n = window.client.ask(Ask::Recycle(vec![room.at("a/1")]));
+    assert_eq!(report(window.end(n, replace)).done, 1);
     drop(window);
     w.join().unwrap().unwrap();
     assert!(!crate::journal::has_open_jobs(&room.at("home")));
-    assert_eq!(shown(&seen(&room)), ["a/", "a/1=one", "a/2=two", "b/"]);
+    assert_eq!(shown(&seen(&room)), ["a/", "a/2=two", "a/4=four", "b/"]);
 }
 /// W17: a report may be longer than any one message.
 #[test]

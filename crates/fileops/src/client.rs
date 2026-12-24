@@ -3,7 +3,7 @@
 //! No call here waits for a disk, for the pipe or for the worker: each puts
 //! something into a queue and returns. What the worker says comes to one
 //! function, on a thread of this client.
-use crate::{job::*, pipe::*, plan::*, sys::VolumeId, talk::*};
+use crate::{job::*, journal::leave_cancel, pipe::*, plan::*, sys::VolumeId, talk::*};
 use std::{
     collections::VecDeque,
     io,
@@ -24,10 +24,12 @@ type Start = Box<dyn Fn() -> io::Result<()> + Send + Sync>;
 struct Sent {
     number: u128,
     say: Say,
-    /// The user has ended it since. No worker may begin with it after that.
+    /// The user has ended it since. No worker may begin with it after that,
+    /// and each one hears of it until one has had the last word.
     cancelled: bool,
-    /// It is on record and waits for its drive or for the journal. Nobody has
-    /// to be asked for it before the user says so.
+    /// It is on record and waits for its drive, for the journal, or for a
+    /// worker that could not be had. Nobody has to be asked for it before the
+    /// user says so.
     waits: bool,
 }
 #[derive(Default)]
@@ -38,6 +40,8 @@ struct State {
     open: Vec<Sent>,
     pipe: Option<Arc<Pipe>>,
     closed: bool,
+    /// The thread that talks has ended.
+    ended: bool,
 }
 impl State {
     /// Whether a worker is needed at all.
@@ -76,6 +80,7 @@ impl State {
     }
 }
 struct Inner {
+    home: PathBuf,
     name: String,
     state: Mutex<State>,
     news: Condvar,
@@ -89,13 +94,15 @@ impl Client {
     /// `home` is the folder with the journal. `heard` is called for all that
     /// the worker says, also about jobs of other windows, one after the other.
     /// It must not take long: post a message and return. `start` starts a
-    /// worker, and is called when there is none and something is asked.
+    /// worker, and is called when there is none and something is asked. While
+    /// Sable itself is being closed it has to say no.
     pub fn new(
         home: &Path,
         start: impl Fn() -> io::Result<()> + Send + Sync + 'static,
         heard: impl Fn(u128, Hear) + Send + Sync + 'static,
     ) -> Self {
         let inner = Arc::new(Inner {
+            home: home.to_owned(),
             name: name(home),
             state: Mutex::default(),
             news: Condvar::new(),
@@ -103,7 +110,13 @@ impl Client {
             start: Box::new(start),
         });
         let me = inner.clone();
-        std::thread::spawn(move || me.talk());
+        std::thread::spawn(move || {
+            me.clone().talk();
+            // Whoever closes the window may wait for this.
+            me.leave_word();
+            me.state.lock().unwrap().ended = true;
+            me.news.notify_all()
+        });
         Self(inner)
     }
     fn put(&self, number: u128, say: Say) {
@@ -135,15 +148,29 @@ impl Client {
     pub fn answer(&self, number: u128, round: u64, answers: Vec<(u32, Answer)>) {
         self.put(number, Say::Answer(round, answers))
     }
-    /// End a job, or close its question. Files that are done stay done.
+    /// End a job, or close its question. Files that are done stay done. Also
+    /// for a job that another window has asked for. It is never lost: when no
+    /// worker hears it, it goes on record before anything is said.
     pub fn cancel(&self, number: u128) {
         let mut state = self.0.state.lock().unwrap();
         let sent = state.open.iter_mut().find(|s| s.number == number);
         if let Some(sent) = sent {
             (sent.cancelled, sent.waits) = (true, false)
+        } else {
+            state.open.push(Sent {
+                number,
+                say: Say::Cancel,
+                cancelled: true,
+                waits: false,
+            })
         }
         state.queue.push_back((number, Say::Cancel));
         self.0.news.notify_all()
+    }
+    /// The report of this job was shown to the user. No window hears of it
+    /// again.
+    pub fn seen(&self, id: JobId) {
+        self.send(Say::Seen(id));
     }
     /// Comes back as `Past`: what can be taken back, the newest first.
     pub fn past(&self) -> u128 {
@@ -159,7 +186,8 @@ impl Client {
         self.send(Say::OnDrive(path))
     }
     /// A drive has come back: try again what waits for it. Also starts a
-    /// worker, for the open jobs that `journal::has_open_jobs` finds.
+    /// worker and hears all there is to hear, for a window that has just come
+    /// and for which `journal::has_news`.
     pub fn resume(&self) {
         self.send(Say::Resume);
     }
@@ -175,10 +203,18 @@ impl Drop for Client {
     fn drop(&mut self) {
         let mut state = self.0.state.lock().unwrap();
         state.closed = true;
+        self.0.news.notify_all();
+        // The program may end right after this, and what the user has ended is
+        // not on record yet. That takes a moment, and never longer.
+        if state.open.iter().any(|s| s.cancelled) {
+            let moment = Duration::from_secs(1);
+            let talks = |s: &mut State| !s.ended;
+            let waited = self.0.news.wait_timeout_while(state, moment, talks);
+            state = waited.unwrap().0
+        }
         if let Some(pipe) = &state.pipe {
             pipe.close()
         }
-        self.0.news.notify_all()
     }
 }
 /// Only for a Windows that cannot make a random number.
@@ -192,7 +228,7 @@ fn unique() -> u128 {
 fn has_an_answer(say: &Say) -> bool {
     !matches!(
         say,
-        Say::Answer(..) | Say::Cancel | Say::Resume | Say::SeenLost
+        Say::Answer(..) | Say::Cancel | Say::Resume | Say::SeenLost | Say::Seen(_) | Say::Leave
     )
 }
 fn is_the_last_word(hear: &Hear) -> bool {
@@ -205,6 +241,7 @@ fn is_the_last_word(hear: &Hear) -> bool {
             | Hear::Begun(..)
             | Hear::Progress(_)
             | Hear::Halted(_)
+            | Hear::Leaving
     )
 }
 impl Inner {
@@ -220,7 +257,15 @@ impl Inner {
             if state.closed {
                 return;
             }
-            drop(state);
+            // One that has gone away at once may do so again. A moment later
+            // there may be another one.
+            if breaks > 0 {
+                let moment = Duration::from_millis(100) * breaks;
+                let closed = |s: &mut State| !s.closed;
+                drop(self.news.wait_timeout_while(state, moment, closed).unwrap())
+            } else {
+                drop(state)
+            }
             let pipe = match if breaks < BREAKS {
                 self.connect()
             } else {
@@ -261,17 +306,41 @@ impl Inner {
             let mut state = self.state.lock().unwrap();
             state.pipe = None;
             state.queue.retain(|(_, s)| !matches!(s, Say::Answer(..)));
+            drop(state);
+            self.leave_word()
+        }
+    }
+    /// Nobody is there who could hear that the user has ended something, or
+    /// nobody has said yet that it is over. The next worker finds it on the
+    /// disk, whoever starts that one and whenever.
+    fn leave_word(&self) {
+        let state = self.state.lock().unwrap();
+        let ended: Vec<u128> = state
+            .open
+            .iter()
+            .filter(|s| s.cancelled)
+            .map(|s| s.number)
+            .collect();
+        drop(state);
+        for n in ended {
+            // Then only this window knows it, and says it again.
+            let _ = leave_cancel(&self.home, n);
         }
     }
     fn write_to(&self, pipe: &Pipe) {
         loop {
             let mut state = self.state.lock().unwrap();
             let (number, say) = loop {
-                if state.closed || state.pipe.is_none() {
+                if state.pipe.is_none() {
                     return;
+                }
+                if state.closed {
+                    // The window goes. Only what it has ended is still said.
+                    state.queue.retain(|(_, say)| *say == Say::Cancel)
                 }
                 match state.queue.pop_front() {
                     Some(it) => break it,
+                    None if state.closed => return,
                     None => state = self.news.wait(state).unwrap(),
                 }
             };
@@ -286,9 +355,9 @@ impl Inner {
             }
             drop(state);
             if pipe.write(&frame(number, &say)).is_err() {
-                // What has an answer is in `open`, and what has none was only
-                // of use to that worker, but for these two.
-                if matches!(say, Say::Resume | Say::SeenLost | Say::Cancel) {
+                // What has an answer is in `open`, and so is what was ended.
+                // What has none was only of use to that worker, but for these.
+                if matches!(say, Say::Resume | Say::SeenLost | Say::Seen(_)) {
                     self.state.lock().unwrap().queue.push_front((number, say))
                 }
                 return;
@@ -305,7 +374,7 @@ impl Inner {
             {
                 let mut state = self.state.lock().unwrap();
                 let waits = matches!(hear, Hear::Halted(_));
-                good |= waits;
+                good |= waits || hear == Hear::Leaving;
                 if is_the_last_word(&hear) {
                     good = true;
                     state.open.retain(|s| s.number != number)
@@ -342,13 +411,18 @@ impl Inner {
         }
     }
     /// There is no worker. Whoever asked is told, and can ask again. A job that
-    /// only waits is on record, and nobody has asked for it just now.
+    /// only waits is on record, and nobody has asked for it just now. That one
+    /// was ended is on record as well before anything is said, and stays here
+    /// for the next worker.
     fn nobody(&self, e: &io::Error) {
+        self.leave_word();
         let mut state = self.state.lock().unwrap();
-        let (waits, open): (Vec<_>, Vec<_>) = std::mem::take(&mut state.open)
+        let (mut waits, open): (Vec<_>, Vec<_>) = std::mem::take(&mut state.open)
             .into_iter()
             .partition(|s| s.waits);
         let mut all: Vec<u128> = open.iter().map(|s| s.number).collect();
+        let ended = open.into_iter().filter(|s| s.cancelled);
+        waits.extend(ended.map(|s| Sent { waits: true, ..s }));
         for (n, say) in state.queue.drain(..) {
             let known = all.contains(&n) || waits.iter().any(|s| s.number == n);
             if has_an_answer(&say) && !known {

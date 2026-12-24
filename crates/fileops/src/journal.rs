@@ -221,6 +221,11 @@ impl Read {
             (record, Some(job)) => job.take(record),
         }
     }
+    /// Somebody has to look after it.
+    fn open(&self) -> bool {
+        let open = |j: &Job| !j.closed() && !self.foreign.contains(&j.id);
+        self.damage == Damage::Middle || self.jobs.iter().any(open)
+    }
     /// Files that wait under a name of ours, for a user who has to be told.
     fn waiting(&self) -> Vec<PathBuf> {
         let mut out = self.lost.clone();
@@ -253,12 +258,43 @@ impl Read {
 /// `sable.exe`, which starts a worker then and never repairs anything itself.
 /// Reads one file.
 pub fn has_open_jobs(home: &Path) -> bool {
+    std::fs::read(home.join("journal")).is_ok_and(|all| read(&all).open())
+}
+/// Whether there is something the user has not heard yet: a job that is not
+/// over, a report nobody has shown, or files that were lost. For a window that
+/// comes, which then asks a worker for it with `Client::resume`. Reads one
+/// file.
+pub fn has_news(home: &Path) -> bool {
     let Ok(all) = std::fs::read(home.join("journal")) else {
         return false;
     };
     let read = read(&all);
-    let open = |j: &Job| !j.closed() && !read.foreign.contains(&j.id);
-    read.damage == Damage::Middle || read.jobs.iter().any(open)
+    let untold = |j: &Job| j.settled.is_some() && !j.seen;
+    read.open() || !read.lost.is_empty() || read.jobs.iter().any(untold)
+}
+
+/// The file that says that the user has ended the job with this number.
+fn ended(number: u128) -> Name {
+    Name::text(&format!("cancel-{number:032x}")).unwrap()
+}
+fn is_ended(name: &Name) -> Option<u128> {
+    let name = name.to_string();
+    let number = name.strip_prefix("cancel-").filter(|n| n.len() == 32)?;
+    u128::from_str_radix(number, 16).ok()
+}
+/// The user has ended a job, and there is no worker that could write it down.
+/// Only whoever holds the lock writes the journal, so it is a file beside it,
+/// which the next worker takes in before anything else. On the disk when this
+/// returns.
+pub fn leave_cancel(home: &Path, number: u128) -> std::io::Result<()> {
+    std::fs::File::create(home.join(ended(number).os()))?.sync_all()
+}
+/// Whether somebody has left such a file. Asked again and again by a worker
+/// that is there after all.
+pub fn has_cancels(home: &Path) -> bool {
+    let all = std::fs::read_dir(home).into_iter().flatten().flatten();
+    let names = all.filter_map(|e| Name::of(Path::new(&e.file_name())));
+    names.into_iter().any(|n| is_ended(&n).is_some())
 }
 
 /// For tests that read along: the records of one write, and nothing for a new
@@ -385,7 +421,36 @@ impl Journal {
             // again.
             let _ = journal.write_second();
         }
+        journal.take_cancels()?;
         Ok(journal)
+    }
+    /// The numbers of jobs that the user has ended while no worker heard it. On
+    /// record here before the file that says so goes.
+    pub fn take_cancels(&mut self) -> Res<Vec<u128>> {
+        let mut numbers = vec![];
+        for entry in self.sys.list(&self.home)? {
+            let Some(number) = is_ended(&entry.name) else {
+                continue;
+            };
+            let job = self.jobs.iter().find(|j| j.plan.number == number);
+            if let Some(id) = job.map(|j| j.id) {
+                self.cancel(id)?
+            }
+            // Should it stay, the next worker reads it once more.
+            if let Ok(file) = self.sys.open(&self.home, &entry.name, How::Remove) {
+                let _ = self.sys.remove(file, None);
+            }
+            numbers.push(number)
+        }
+        Ok(numbers)
+    }
+    /// The user has ended a job. One that is settled has nothing left to end.
+    pub fn cancel(&mut self, id: JobId) -> Res<()> {
+        let job = self.job(id);
+        if job.is_some_and(|j| j.settled.is_none() && !j.cancelled) {
+            self.put(id, &[Record::Cancelled])?
+        }
+        Ok(())
     }
     /// A file of ours, and all that is in it. Half a new one beside it is
     /// nothing: the old one is still in its place.
@@ -533,11 +598,15 @@ impl Journal {
         let new = self.new_file(&second(), &all, 0)?;
         self.in_place(&new, &second())
     }
-    /// Smaller, when it has grown: open jobs, jobs of a newer Sable, and the
-    /// last settled ones stay. Between jobs only.
+    /// Smaller, when it has grown: open jobs, jobs of a newer Sable, those with
+    /// something to say that nobody has seen, and the last settled ones stay.
+    /// Between jobs only.
     pub fn tidy(&mut self) -> Res<()> {
         let foreign = self.foreign.clone();
-        let done = |j: &&Job| j.closed() && !foreign.contains(&j.id);
+        let done = |j: &&Job| {
+            let untold = !j.seen && j.has_news();
+            j.closed() && !untold && !foreign.contains(&j.id)
+        };
         let settled = self.jobs.iter().filter(done).count();
         let too_many = settled.saturating_sub(KEPT);
         // Room that was kept for jobs that are over.
@@ -629,6 +698,7 @@ mod tests {
             }],
             items: (0..n).map(item).collect(),
             of: None,
+            not: vec![],
         }
     }
     fn stamp(id: u128) -> Stamp {

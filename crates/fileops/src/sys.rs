@@ -486,6 +486,16 @@ pub enum Step {
     ProofAgain,
     /// An old file that was set aside still is what the user gave up.
     ProofOfAside,
+    /// The old files of a job fit into the bin together, and not only each.
+    RoomInBin,
+    /// What is renamed is the file that was chosen.
+    SameFile,
+    /// A temporary file from before is still the one on record.
+    SameTemp,
+    /// "Replace" was said to the file that was shown.
+    SameOld,
+    /// A lost drive is not given up while an old file is away from its place.
+    StaysWithOld,
     /// The number is that of the `Record`.
     Record(u8),
 }

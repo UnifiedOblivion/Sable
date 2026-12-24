@@ -81,6 +81,10 @@ impl Window {
             }
         }
     }
+    /// The last word, whatever is said before it.
+    pub fn next_end(&self, number: u128) -> Hear {
+        self.within(SOON, number).expect("a last word in time")
+    }
     /// Until the last word, with these answers to every question.
     pub fn end(&self, number: u128, answer: fn(&Question) -> Answer) -> Hear {
         loop {

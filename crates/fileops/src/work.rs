@@ -4,7 +4,8 @@
 //! ask for through the pipe. Each job has a thread of its own, which waits for
 //! answers and for its turn. A minute after the last job the process ends.
 use crate::{
-    engine::Engine, guard::*, job::*, names::*, pipe::*, plan::*, run::*, sys::*, talk::*,
+    engine::Engine, guard::*, job::*, journal::has_cancels, names::*, pipe::*, plan::*, run::*,
+    sys::*, taken::*, talk::*,
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -39,6 +40,34 @@ pub fn lock(sys: &dyn Sys, home: &Path) -> Option<Lock> {
         .open(home.place.join("worker.lock"));
     file.ok().map(|f| Lock(f.into()))
 }
+/// Whether there is no worker. Nothing is made for that.
+fn is_free(home: &Path) -> bool {
+    let mut open = std::fs::OpenOptions::new();
+    let lock = open.read(true).share_mode(0).open(home.join("worker.lock"));
+    !lock.is_err_and(|e| e.kind() != io::ErrorKind::NotFound)
+}
+/// Ask the worker to end, because the program is to be replaced or removed, and
+/// wait for that. What it is doing stops at the next safe place and stays on
+/// record, and the next worker goes on with it. True when there is none any
+/// more. False when files are still being changed after this time: then the
+/// program has to stay as it is, and the person hears what it waits for.
+/// Nobody may start another worker meanwhile.
+pub fn make_way(home: &Path, patience: Duration) -> bool {
+    let until = Instant::now() + patience;
+    let mut asked = None;
+    while !is_free(home) {
+        if Instant::now() > until {
+            return false;
+        }
+        if asked.is_none() {
+            // One that is just coming up has no pipe yet.
+            let pipe = Pipe::connect(&name(home)).ok();
+            asked = pipe.filter(|p| p.write(&frame(0, &Say::Leave)).is_ok())
+        }
+        std::thread::sleep(Duration::from_millis(20))
+    }
+    true
+}
 
 // --- who uses what -------------------------------------------------------
 
@@ -50,19 +79,10 @@ struct Claim {
     reads: HashSet<Vec<u16>>,
     changes: HashSet<Vec<u16>>,
 }
-fn key(path: &Path) -> Vec<u16> {
-    let path = verbatim(path).unwrap_or(path.to_owned());
-    fold(&wide(path.as_os_str()))
-}
 /// This path, or a folder it is in, is one of those.
 fn within(path: &[u16], all: &HashSet<Vec<u16>>, itself: bool) -> bool {
-    let cuts = path
-        .iter()
-        .enumerate()
-        .filter(|(_, u)| **u == u16::from(b'\\'))
-        .map(|(n, _)| n);
     (itself && all.contains(path))
-        || (!all.is_empty() && cuts.into_iter().any(|n| all.contains(&path[..n])))
+        || (!all.is_empty() && above(path).any(|folder| all.contains(folder)))
 }
 impl Claim {
     fn of_ask(ask: &Ask) -> Self {
@@ -194,14 +214,21 @@ struct Entry {
     /// Who asked for it. A job that has not begun goes with its window.
     window: Option<u64>,
     phase: Phase,
-    begun: bool,
+    /// What was said when it began: it is on record.
+    begun: Option<Hear>,
+    /// One of before that nobody has looked at yet. Nothing new begins.
+    unlooked: bool,
+    /// It is settled, and only something of ours waits to be cleared away on a
+    /// drive. That is nothing to tell anybody.
+    silent: bool,
     round: u64,
     answers: Option<Vec<(u32, Answer)>>,
     again: bool,
     cancel: Arc<AtomicBool>,
     /// Its questions were answered once for a user who ended it.
     left_out: bool,
-    /// The last thing said about it, for one who asks with the same number.
+    /// The last thing said about it, for windows that come later and for one
+    /// who asks with the same number.
     said: Option<Hear>,
 }
 impl Entry {
@@ -209,13 +236,24 @@ impl Entry {
         Self {
             window,
             phase: Phase::Queued,
-            begun: window.is_none(),
+            begun: None,
+            unlooked: false,
+            silent: false,
             round: 0,
             answers: None,
             again: false,
             cancel: Arc::default(),
             left_out: false,
             said: None,
+        }
+    }
+    /// One that was found in the journal.
+    fn of_before(job: &Job) -> Self {
+        Self {
+            begun: Some(Hear::Begun(job.id, job.plan.kind, vec![])),
+            unlooked: true,
+            silent: job.settled.is_some(),
+            ..Self::new(None)
         }
     }
 }
@@ -231,11 +269,14 @@ struct State {
     jobs: HashMap<u128, Entry>,
     /// Who uses which files, in the order they came.
     claims: Vec<(u128, Claim)>,
-    /// Jobs of before that were not looked at yet.
-    repairs: usize,
     running: usize,
     last: Option<Instant>,
     closing: bool,
+}
+impl State {
+    fn repairs(&self) -> bool {
+        self.jobs.values().any(|e| e.unlooked)
+    }
 }
 pub struct Worker {
     engine: Engine,
@@ -289,7 +330,14 @@ impl Worker {
     /// To every window, and kept for those who come later.
     fn say(&self, number: u128, hear: Hear) {
         let mut state = self.state();
-        state.windows.values().for_each(|w| w.tell(number, &hear));
+        // One that leaves only says what is certain. All else the next worker
+        // says anew, to a window that still waits for it.
+        if state.closing && !matches!(hear, Hear::Ended(_) | Hear::Progress(_)) {
+            return;
+        }
+        if state.jobs.get(&number).is_none_or(|e| !e.silent) {
+            state.windows.values().for_each(|w| w.tell(number, &hear))
+        }
         if let Some(e) = state.jobs.get_mut(&number) {
             e.said = Some(hear)
         }
@@ -321,13 +369,24 @@ impl Worker {
         let mut told = false;
         loop {
             let e = &state.jobs[&number];
-            if state.closing || (e.cancel.load(Relaxed) && !e.begun) || !self.wanted(&state, number)
-            {
+            let ended = e.cancel.load(Relaxed) && e.begun.is_none();
+            if state.closing || ended || !self.wanted(&state, number) {
                 return None;
             }
             let before = state.claims.iter().take_while(|c| c.0 != number);
-            let free =
-                before.into_iter().all(|c| !c.1.meets(claim)) && (repair || state.repairs == 0);
+            let ahead: Vec<_> = before
+                .filter(|c| c.1.meets(claim))
+                .filter_map(|c| state.jobs.get(&c.0))
+                .collect();
+            // Behind one that was looked at and is still there. That one may
+            // wait for the user for ever, and this one with it, but nobody who
+            // wants other files.
+            let stuck = |e: &&Entry| !e.unlooked && e.phase != Phase::Working;
+            if e.unlooked && ahead.iter().any(stuck) {
+                self.looked_at(&mut state, number);
+                continue;
+            }
+            let free = ahead.is_empty() && (repair || !state.repairs());
             if free && state.running < AT_ONCE {
                 state.running += 1;
                 state.jobs.get_mut(&number).expect("it is still here").phase = Phase::Working;
@@ -344,18 +403,26 @@ impl Worker {
             state = self.news.wait(state).unwrap()
         }
     }
+    /// New jobs do not have to wait for this one any more.
+    fn looked_at(&self, state: &mut State, number: u128) {
+        if let Some(e) = state.jobs.get_mut(&number) {
+            e.unlooked = false
+        }
+        self.news.notify_all()
+    }
     /// It has begun, or its window is still there.
     fn wanted(&self, state: &State, number: u128) -> bool {
         let e = &state.jobs[&number];
-        e.begun || e.window.is_some_and(|w| state.windows.contains_key(&w))
+        e.begun.is_some() || e.window.is_some_and(|w| state.windows.contains_key(&w))
     }
-    /// Ask, and block until somebody answers. Nothing when nobody will.
+    /// Ask, and block until somebody answers. Nothing when nobody will. False
+    /// beside the answers when the user has not given them.
     fn ask(
         &self,
         number: u128,
         questions: Vec<Question>,
         begun: bool,
-    ) -> Option<Vec<(u32, Answer)>> {
+    ) -> Option<(Vec<(u32, Answer)>, bool)> {
         // Another round than any before, also of a worker that is gone.
         let round = self.engine.sys.random() as u64;
         {
@@ -389,17 +456,18 @@ impl Worker {
             // cannot be left out any more is kept beside. When it is asked
             // again after that, only the user can say how to go on.
             if e.cancel.load(Relaxed) && !std::mem::replace(&mut e.left_out, true) {
-                return Some(give_up);
+                return Some((give_up, false));
             }
             if let Some(answers) = e.answers.take() {
-                return Some(answers);
+                return Some((answers, true));
             }
             state = self.news.wait(state).unwrap()
         }
     }
     /// One job, from the request to its last word. On a thread of its own.
     fn job(&self, number: u128, what: What, claim: Claim) {
-        let mut rest = vec![];
+        // What there is to say when nothing of it came into the journal.
+        let mut empty = None;
         let (id, mut turn, mut resumed) = match what {
             What::Repair(id) => (id, self.turn(number, &claim, true), true),
             what => {
@@ -419,7 +487,8 @@ impl Worker {
                     // Nothing is changed yet, so nobody has to wait for this.
                     drop(turn);
                     self.let_go(number);
-                    let Some(answers) = self.ask(number, draft.questions.clone(), false) else {
+                    let asked = self.ask(number, draft.questions.clone(), false);
+                    let Some((answers, _)) = asked else {
                         return self.over(number, Hear::Dropped);
                     };
                     turn = match self.turn(number, &claim, false) {
@@ -435,16 +504,20 @@ impl Worker {
                         return self.over(number, Hear::Refused(vec![(PathBuf::new(), why)]))
                     }
                 };
-                rest = not;
+                empty = Some(Report {
+                    id,
+                    kind,
+                    done: 0,
+                    rest: not,
+                });
+                let begun = Hear::Begun(id, kind, told);
                 if let Some(e) = self.state().jobs.get_mut(&number) {
-                    e.begun = true
+                    e.begun = Some(begun.clone())
                 }
-                self.say(number, Hear::Begun(id, kind, told));
+                self.say(number, begun);
                 (id, Some(turn), false)
             }
         };
-        let kind = self.engine.job(id).map_or(Kind::Copy, |j| j.plan.kind);
-        let mut first = resumed;
         while turn.is_some() {
             let cancel = self.state().jobs[&number].cancel.clone();
             let watch = Watcher {
@@ -456,26 +529,28 @@ impl Worker {
             };
             let outcome = self.engine.run(id, &watch, resumed);
             drop(turn);
-            if std::mem::take(&mut first) {
-                self.state().repairs -= 1;
-                self.news.notify_all()
-            }
+            self.looked_at(&mut self.state(), number);
             match outcome {
-                Outcome::Settled(ends) => {
-                    let mut report = self.engine.report(id).unwrap_or(Report {
-                        id,
-                        kind,
-                        done: ends.len() as u32,
-                        rest: vec![],
-                    });
-                    report.rest.append(&mut rest);
+                Outcome::Settled(_) => {
+                    // One of before may have been settled and seen long ago.
+                    let seen = self.engine.was_seen(id);
+                    if let Some(e) = self.state().jobs.get_mut(&number) {
+                        e.silent = seen
+                    }
+                    let report = self.engine.report(id).or(empty);
+                    let report = report.expect("a job is in the journal, or came to nothing");
                     return self.over(number, Hear::Ended(report));
                 }
                 Outcome::Waiting(questions) => {
-                    let Some(answers) = self.ask(number, questions, true) else {
+                    let Some((answers, by_user)) = self.ask(number, questions, true) else {
                         return;
                     };
-                    if let Err(why) = self.engine.answer(id, &answers) {
+                    let taken = if by_user {
+                        self.engine.answer(id, &answers)
+                    } else {
+                        self.engine.answer_for_them(id, &answers)
+                    };
+                    if let Err(why) = taken {
                         self.say(number, Hear::Halted(why))
                     }
                     resumed = false
@@ -493,10 +568,6 @@ impl Worker {
                 }
             }
             turn = self.turn(number, &claim, true)
-        }
-        if first {
-            self.state().repairs -= 1;
-            self.news.notify_all()
         }
     }
     /// Block until somebody says that it is worth another try.
@@ -532,23 +603,22 @@ impl Worker {
 
     // --- what windows say ------------------------------------------------
 
-    /// False when this one can only try again with another worker.
-    fn hear(&self, window: &Arc<Window>, number: u128, say: Say) -> bool {
-        {
+    fn hear(&self, window: &Arc<Window>, number: u128, say: Say) {
+        let closing = {
             let mut state = self.state();
-            if state.closing {
-                return false;
-            }
-            state.last = Some(Instant::now())
+            state.last = Some(Instant::now());
+            state.closing
+        };
+        // For one that leaves only what can go on record at once. A window has
+        // an answer to all else from the next worker, which it asks again.
+        if closing && !matches!(say, Say::Cancel | Say::Seen(_) | Say::SeenLost) {
+            return;
         }
         let what = match say {
             Say::Ask(ask) => What::Ask(ask),
             Say::Undo(id) => What::Turn(Kind::Undo, id),
             Say::Redo(id) => What::Turn(Kind::Redo, id),
-            other => {
-                self.small(window, number, other);
-                return true;
-            }
+            other => return self.small(window, number, other),
         };
         // The same number again is the same job, whoever asks.
         let settled = self
@@ -557,22 +627,22 @@ impl Worker {
             .and_then(|id| self.engine.report(id));
         let mut state = self.state();
         if let Some(e) = state.jobs.get_mut(&number) {
-            if let Some(said) = e.said.clone() {
-                window.tell(number, &said)
+            // All that was said before the last word, it has heard since it is
+            // here.
+            if let Some(said) = e.said.as_ref().filter(|_| e.phase == Phase::Over) {
+                window.tell(number, said)
             }
-            if !e.begun {
+            if e.begun.is_none() {
                 e.window = Some(window.id)
             }
-            return true;
+            return;
         }
         if let Some(report) = settled {
-            window.tell(number, &Hear::Ended(report));
-            return true;
+            return window.tell(number, &Hear::Ended(report));
         }
         state.jobs.insert(number, Entry::new(Some(window.id)));
         drop(state);
-        self.start(number, what);
-        true
+        self.start(number, what)
     }
     /// Everything that is not a job of its own.
     fn small(&self, window: &Arc<Window>, number: u128, say: Say) {
@@ -588,30 +658,32 @@ impl Worker {
                 }
             }
             Say::Cancel => {
-                let mut state = self.state();
-                let said = match state.jobs.get_mut(&number) {
-                    Some(e) if e.phase != Phase::Over => {
-                        e.cancel.store(true, Relaxed);
-                        (e.again, e.left_out) = (true, false);
-                        None
-                    }
+                // On record first: this worker may be gone before the job has
+                // looked. Should that fail, the job still hears of it, and the
+                // window says it again to the next worker.
+                let id = self.engine.numbered(number);
+                if let Some(id) = id {
+                    let _ = self.engine.cancel(id);
+                }
+                if !self.ended(number) {
                     // It was over before, or no worker has ever begun it.
-                    Some(e) => e.said.clone(),
-                    None => {
-                        let id = self.engine.numbered(number);
-                        let report = id.and_then(|id| self.engine.report(id));
-                        Some(report.map_or(Hear::Dropped, Hear::Ended))
-                    }
-                };
-                drop(state);
-                if let Some(said) = said {
-                    window.tell(number, &said)
+                    let report = id.and_then(|id| self.engine.report(id));
+                    let said = self.state().jobs.get(&number).and_then(|e| e.said.clone());
+                    let said = report.map(Hear::Ended).or(said);
+                    window.tell(number, &said.unwrap_or(Hear::Dropped))
                 }
             }
             Say::Resume => self.state().jobs.values_mut().for_each(|e| e.again = true),
             Say::Past => window.tell(number, &Hear::Past(self.engine.past())),
+            // Should one of these fail, it is told once more.
             Say::SeenLost => {
                 let _ = self.engine.seen_lost();
+            }
+            Say::Seen(id) => {
+                let _ = self.engine.seen(id);
+            }
+            Say::Leave => {
+                self.leave();
             }
             Say::Never(drives) => {
                 let new = drives.is_some();
@@ -642,6 +714,27 @@ impl Worker {
             Say::Ask(_) | Say::Undo(_) | Say::Redo(_) => unreachable!("those are jobs"),
         }
         self.news.notify_all()
+    }
+    /// The user has ended it. False when it is over, or was never here.
+    fn ended(&self, number: u128) -> bool {
+        let mut state = self.state();
+        let Some(e) = state.jobs.get_mut(&number) else {
+            return false;
+        };
+        if e.phase == Phase::Over {
+            return false;
+        }
+        e.cancel.store(true, Relaxed);
+        (e.again, e.left_out) = (true, false);
+        self.news.notify_all();
+        true
+    }
+    /// A window could not say it to anybody and has left it on the disk, while
+    /// this worker was there after all.
+    fn take_cancels(&self) {
+        for number in self.engine.take_cancels().unwrap_or_default() {
+            self.ended(number);
+        }
     }
     fn never(&self) -> Hear {
         let list = self.engine.never();
@@ -693,7 +786,26 @@ impl Worker {
         if self.engine.never().is_none() {
             window.tell(0, &self.never())
         }
-        self.state().windows.insert(id, window.clone());
+        {
+            // From here on it hears what is said to all.
+            let mut state = self.state();
+            if state.closing {
+                window.tell(0, &Hear::Leaving)
+            } else {
+                let open = |e: &&Entry| e.phase != Phase::Over && !e.silent;
+                for (number, e) in &state.jobs {
+                    let all = Some(e).filter(open).into_iter();
+                    all.flat_map(|e| e.begun.iter().chain(&e.said))
+                        .for_each(|hear| window.tell(*number, hear))
+                }
+            }
+            state.windows.insert(id, window.clone());
+        }
+        // After that, or one that ends just now would be missed. So it may come
+        // twice.
+        for (number, report) in self.engine.unseen() {
+            window.tell(number, &Hear::Ended(report))
+        }
         let writer = window.clone();
         std::thread::spawn(move || writer.write_all());
         let me = self.me.upgrade().expect("somebody is calling");
@@ -703,9 +815,7 @@ impl Worker {
                     window.tell(number, &Hear::Unknown);
                     continue;
                 };
-                if !me.hear(&window, number, say) {
-                    break;
-                }
+                me.hear(&window, number, say)
             }
             window.close();
             let mut state = me.state();
@@ -721,7 +831,11 @@ impl Worker {
     fn may_end(&self, idle: Duration) -> bool {
         let mut state = self.state();
         if state.closing {
-            return state.running == 0;
+            let ends = state.running == 0;
+            if ends {
+                state.windows.values().for_each(|w| w.close())
+            }
+            return ends;
         }
         let open = !state.windows.is_empty();
         let busy = |e: &Entry| match e.phase {
@@ -731,25 +845,27 @@ impl Worker {
             Phase::Halted | Phase::Over => false,
         };
         let quiet = state.last.is_none_or(|l| l.elapsed() >= idle);
-        if state.running > 0 || state.repairs > 0 || !quiet || state.jobs.values().any(busy) {
+        if state.running > 0 || state.repairs() || !quiet || state.jobs.values().any(busy) {
             return false;
         }
-        self.close(&mut state);
-        true
-    }
-    fn close(&self, state: &mut State) {
         state.closing = true;
         state.windows.values().for_each(|w| w.close());
-        self.news.notify_all()
+        self.news.notify_all();
+        true
     }
     /// Setup wants to replace the program, or the user signs out. Nothing
     /// begins any more, and what is at work stops at its next safe place: it
-    /// stays open, and the next worker goes on with it. True when nothing is
-    /// at work and the process is about to end.
+    /// stays open, and the next worker goes on with it. Windows can still end a
+    /// job until then. True when nothing is at work and the process is about to
+    /// end.
     fn leave(&self) -> bool {
         self.leaving.store(true, Relaxed);
         let mut state = self.state();
-        self.close(&mut state);
+        if !std::mem::replace(&mut state.closing, true) {
+            let windows = state.windows.values();
+            windows.for_each(|w| w.tell(0, &Hear::Leaving));
+            self.news.notify_all()
+        }
         state.running == 0
     }
 }
@@ -833,18 +949,19 @@ pub(crate) fn run_with(
     });
     let asked = Arc::downgrade(&worker);
     when_asked(Box::new(move || asked.upgrade().is_none_or(|w| w.leave())));
-    let open = worker.engine.open_jobs();
+    let open: Vec<_> = worker.engine.open_jobs();
+    let open: Vec<_> = open
+        .iter()
+        .filter_map(|id| worker.engine.job(*id))
+        .collect();
     {
         let mut state = worker.state();
-        (state.repairs, state.last) = (open.len(), Some(Instant::now()));
-        for id in &open {
-            let number = worker.engine.job(*id).map_or(*id, |j| j.plan.number);
-            state.jobs.insert(number, Entry::new(None));
-        }
+        state.last = Some(Instant::now());
+        let entries = open.iter().map(|j| (j.plan.number, Entry::of_before(j)));
+        state.jobs.extend(entries)
     }
-    for id in open {
-        let number = worker.engine.job(id).map_or(id, |j| j.plan.number);
-        worker.start(number, What::Repair(id))
+    for job in open {
+        worker.start(job.plan.number, What::Repair(job.id))
     }
     loop {
         match accept(&mut server, (idle.as_millis() as u32 / 4).clamp(10, 1000)) {
@@ -854,6 +971,9 @@ pub(crate) fn run_with(
             // Nobody can come just now. That is no reason to leave the jobs,
             // and without any the worker ends soon.
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
+        }
+        if has_cancels(home) {
+            worker.take_cancels()
         }
         if worker.may_end(idle) {
             let asked = worker.leaving.load(Relaxed);

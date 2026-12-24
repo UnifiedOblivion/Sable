@@ -1,0 +1,264 @@
+//! Who hears of what: reports that nobody has seen, a job that was ended when
+//! nobody was there to hear it, and files that an open job still needs.
+use super::{
+    found::{begin, copy, moved, read, world},
+    second_s::left_aside,
+    worker::{report, rules, worker, Window},
+    world::*,
+};
+use crate::{job::*, journal, lab::*, plan::*, run::*, sys::*, talk::*};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
+
+const SOON: Duration = Duration::from_secs(10);
+/// Everything a window hears until it is quiet.
+fn all_of(window: &Window) -> Vec<(u128, Hear)> {
+    std::iter::from_fn(|| window.any(Duration::from_millis(300))).collect()
+}
+/// A worker stays long enough for that.
+const STAYS: u64 = 1000;
+fn until(what: &str, is: impl Fn() -> bool) {
+    let begun = Instant::now();
+    while !is() {
+        assert!(begun.elapsed() < SOON, "{what}");
+        std::thread::sleep(Duration::from_millis(10))
+    }
+}
+/// A drive so slow that there is time to say something.
+fn slow(room: &Room) -> Rules {
+    Rules {
+        hook: Some(Box::new(|_, _, _| {
+            std::thread::sleep(Duration::from_millis(1))
+        })),
+        ..two_drives(room)
+    }
+}
+fn many(room: &Room) -> Ask {
+    let names: Vec<_> = (0..60).map(|n| format!("a/{n}")).collect();
+    let all: Vec<_> = names.iter().map(|n| (n.as_str(), "content")).collect();
+    files(room, &all);
+    files(room, &[("b/", "")]);
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    moved(room, &names, "b")
+}
+/// Some of them have moved, and nothing goes on with the others.
+fn ended_in_the_middle(room: &Room) {
+    let job = journal::jobs_in(&room.at("home")).pop().unwrap();
+    let ends = job.settled.expect("it is over");
+    let done = ends.iter().filter(|e| e.end == End::Done).count();
+    let not = ends.iter().filter(|e| e.end == End::Cancelled).count();
+    assert!(job.cancelled && not > 0 && done + not == 60, "{done} {not}");
+    let there = |at: &str| std::fs::read_dir(room.at(at)).unwrap().count();
+    assert_eq!((there("a"), there("b")), (not, done));
+    assert!(!journal::has_cancels(&room.at("home")));
+}
+
+/// S6: a report waits for a window that shows it, over the end of any worker.
+#[test]
+fn a_report_comes_until_somebody_has_seen_it() {
+    let room = Room::new("told");
+    files(&room, &[("a/1", "one"), ("b/", "")]);
+    let home = room.at("home");
+    let (_, w) = worker(&room, rules(), STAYS);
+    let window = Window::of(&room);
+    let n = window.client.ask(copy(&room, &["a/1", "a/not"], "b"));
+    let first = report(window.end(n, replace));
+    assert_eq!((first.done, first.rest.len()), (1, 1));
+    // It heard it, and went before it could show it.
+    drop(window);
+    w.join().unwrap().unwrap();
+    assert!(journal::has_news(&home) && !journal::has_open_jobs(&home));
+
+    let (_, w) = worker(&room, rules(), STAYS);
+    let window = Window::of(&room);
+    window.client.resume();
+    let all = all_of(&window);
+    assert!(all.contains(&(n, Hear::Ended(first.clone()))), "{all:?}");
+    window.client.seen(first.id);
+    until("it is on record", || !journal::has_news(&home));
+    drop(window);
+    w.join().unwrap().unwrap();
+
+    let (_, w) = worker(&room, rules(), STAYS);
+    let window = Window::of(&room);
+    window.client.resume();
+    let all = all_of(&window);
+    assert!(all.iter().all(|h| matches!(h.1, Hear::Hello(_))), "{all:?}");
+    drop(window);
+    w.join().unwrap().unwrap();
+}
+/// S13 and S5: a job that is over and seen, and only has something to clear
+/// away on a drive that is not there, is not told as one that is at work.
+#[test]
+fn what_is_only_cleared_away_is_not_told() {
+    let (room, w, said) = left_aside();
+    let id = w.engine.open_jobs()[0];
+    let number = w.engine.job(id).unwrap().plan.number;
+    assert!(w.engine.report(id).is_some(), "{said:?}");
+    let gone = || Rules {
+        always: vec![(Call::Folder, r"\b".into(), 1167)],
+        ..two_drives_no_bin(&room)
+    };
+    drop(w);
+    for seen in [false, true] {
+        let (_, w) = worker(&room, gone(), STAYS);
+        let window = Window::of(&room);
+        window.client.resume();
+        let all = all_of(&window);
+        let about: Vec<_> = all.iter().filter(|h| h.0 == number).collect();
+        let ended = |h: &&(u128, Hear)| matches!(&h.1, Hear::Ended(r) if r.id == id);
+        assert_eq!(about.is_empty(), seen, "{about:?}");
+        assert!(about.iter().all(ended), "{about:?}");
+        window.client.seen(id);
+        let on_record = || journal::jobs_in(&room.at("home"))[0].seen;
+        until("it is on record", on_record);
+        drop(window);
+        w.join().unwrap().unwrap();
+        assert!(journal::has_open_jobs(&room.at("home")));
+    }
+}
+
+/// S9: no worker can be had. That the job was ended is on the disk before the
+/// window hears that, and the next worker knows it before it does anything.
+#[test]
+fn s9_ended_while_nobody_is_there() {
+    let room = Room::new("nobody-hears");
+    files(&room, &[("a/1", "one"), ("b/", "")]);
+    let home = room.at("home");
+    let world = World::new(&room, two_drives(&room)).unwrap();
+    let draft = world.engine.plan(9, &moved(&room, &["a/1"], "b"));
+    world.engine.begin(draft).unwrap();
+    drop(world);
+    // The job was asked for by another window, in another process.
+    let window = Window::new(&room, || Err(io::Error::from_raw_os_error(2)));
+    window.client.cancel(9);
+    assert_eq!(window.next(9), Hear::NoWorker(2));
+    assert!(journal::has_cancels(&home));
+    drop(window);
+
+    let (_, w) = worker(&room, two_drives(&room), 200);
+    let window = Window::of(&room);
+    window.client.resume();
+    let r = report(window.next_end(9));
+    assert_eq!(r.rest[0].1.end, End::Cancelled, "{r:?}");
+    drop(window);
+    w.join().unwrap().unwrap();
+    assert!(!journal::has_cancels(&home) && !journal::has_open_jobs(&home));
+    assert_eq!(shown(&seen(&room)), ["a/", "a/1=one", "b/"]);
+}
+/// The same when a worker is there after all, and at work.
+#[test]
+fn s9_a_worker_finds_what_was_left_for_the_next_one() {
+    let room = Room::new("left-word");
+    let ask = many(&room);
+    let (_, w) = worker(&room, slow(&room), 200);
+    let window = Window::of(&room);
+    let n = window.client.ask(ask);
+    assert!(matches!(window.next(n), Hear::Begun(..)));
+    journal::leave_cancel(&room.at("home"), n).unwrap();
+    window.next_end(n);
+    drop(window);
+    w.join().unwrap().unwrap();
+    ended_in_the_middle(&room)
+}
+/// The user ends a job and closes the window at once.
+#[test]
+fn s9_a_window_that_goes_right_after() {
+    let room = Room::new("goes-after");
+    let ask = many(&room);
+    let (_, w) = worker(&room, slow(&room), 200);
+    let window = Window::of(&room);
+    let n = window.client.ask(ask);
+    assert!(matches!(window.next(n), Hear::Begun(..)));
+    window.client.cancel(n);
+    drop(window);
+    w.join().unwrap().unwrap();
+    ended_in_the_middle(&room)
+}
+
+/// The program is to be replaced. That waits for the worker, which stops in
+/// the middle of its job, and the next one goes on with it. While it cannot
+/// stop, whoever waits hears that.
+#[test]
+fn the_program_waits_for_its_worker() {
+    let room = Room::new("make-way");
+    let home = room.at("home");
+    assert!(
+        crate::work::make_way(&home, Duration::ZERO),
+        "there is none"
+    );
+    let ask = many(&room);
+    let hook: Hook = Box::new(|n, call, _| {
+        // The first file takes long, and cannot be broken off.
+        let first = call == Call::Copy && n < 700;
+        std::thread::sleep(Duration::from_millis(if first { 700 } else { 1 }))
+    });
+    let rules = Rules {
+        hook: Some(hook),
+        ..two_drives(&room)
+    };
+    let (_, w) = worker(&room, rules, 60_000);
+    let window = Window::of(&room);
+    let n = window.client.ask(ask);
+    assert!(matches!(window.next(n), Hear::Begun(..)));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!crate::work::make_way(&home, Duration::from_millis(100)));
+    assert!(crate::work::make_way(&home, SOON));
+    let said: Vec<_> = std::iter::from_fn(|| window.any(Duration::from_millis(50))).collect();
+    assert!(said.contains(&(0, Hear::Leaving)), "{said:?}");
+    assert_eq!(w.join().unwrap().unwrap(), crate::work::Left::Asked);
+    assert!(journal::has_open_jobs(&home), "it was in the middle");
+    // The window still waits, and hears the end from the next one.
+    let (_, w) = worker(&room, two_drives(&room), 200);
+    assert_eq!(report(window.next_end(n)).done, 60);
+    drop(window);
+    w.join().unwrap().unwrap();
+    clean(&room).unwrap()
+}
+
+/// B34, below the worker: a file or a name that an open job needs is left as
+/// it is, and what else was asked for is done.
+#[test]
+fn b34_what_an_open_job_needs_stays() {
+    let all = [("a/1", "one"), ("a/2", "two"), ("a/3", "three"), ("c/", "")];
+    let (room, w) = world("b34", &all, two_drives);
+    files(&room, &[("b/", "")]);
+    let first = w.job(&copy(&room, &["a/1"], "c"), replace).unwrap();
+    let id = begin(&w, &moved(&room, &["a/2", "c/1"], "b"), replace);
+    let number = w.engine.job(id).unwrap().plan.number;
+    let needed = Trouble::InJob(number);
+    let not = |r: &super::world::Report| {
+        let all = r.not.iter().map(|(p, e)| (p.clone(), e.end.clone()));
+        all.collect::<Vec<_>>()
+    };
+    let one = |p: &str| vec![(room.at(&p.replace('/', "\\")), End::Failed(needed.clone()))];
+    // To take it away, also with the folder it is in.
+    for ask in [Ask::Recycle, Ask::Delete] {
+        let r = w.job(&ask(vec![room.at("a/2")]), |_| Answer::Yes).unwrap();
+        assert!(not(&r) == one("a/2") && r.ends.is_empty(), "{r:?}");
+    }
+    let r = w.job(&Ask::Recycle(vec![room.at("a")]), replace).unwrap();
+    assert_eq!(not(&r), one("a"));
+    // To take the name it will have. What else was asked for is done.
+    files(&room, &[("d/2", "another")]);
+    let r = w.job(&copy(&room, &["d/2", "a/3"], "b"), replace).unwrap();
+    assert!(
+        not(&r) == one("d/2") && r.ends.len() == 1 && r.all_done(),
+        "{r:?}"
+    );
+    // Undo does all of it or nothing.
+    let why = w.turn(first.id, Kind::Undo).unwrap_err();
+    assert_eq!(why, [(room.at(r"c\1"), needed)]);
+    // To read it takes nothing from it.
+    let r = w.job(&copy(&room, &["a/2"], "d"), both).unwrap();
+    assert!(r.not.is_empty() && r.all_done(), "{r:?}");
+    // It still comes to its end as if nobody had asked.
+    assert!(matches!(
+        w.engine.run(id, &Unwatched, true),
+        Outcome::Settled(_)
+    ));
+    assert_eq!(read(&room, "b/2").as_deref(), Some("two"));
+    assert_eq!(read(&room, "b/1").as_deref(), Some("one"));
+}
