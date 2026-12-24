@@ -122,6 +122,45 @@ fn a_server(room: &Room) -> Rules {
         ..Rules::default()
     }
 }
+/// W1 with Windows' real engine: such a path never reaches it. A space in
+/// front of a folder's name is no such path, which is measured here.
+#[test]
+fn w1_windows_is_not_asked_about_another_path() {
+    let room = Room::new("w1r");
+    let make = |folder: &str, content: &str| {
+        let at = verbatim(&room.at(folder)).unwrap();
+        fs::create_dir(&at).unwrap();
+        fs::write(at.join("f.txt"), content).unwrap();
+    };
+    for (folder, content) in [
+        ("x", "1"),
+        ("x.", "2"),
+        ("x ", "3"),
+        ("y", "4"),
+        (" y", "5"),
+    ] {
+        make(folder, content)
+    }
+    let sys = crate::Real::new(Guard::only(room.path()).unwrap());
+    let there = |folder: &str, name: &str| {
+        let at = verbatim(&room.at(folder)).unwrap();
+        fs::read_to_string(at.join(name)).ok()
+    };
+    for (folder, content, fine) in [("x.", "2", false), ("x ", "3", false), (" y", "5", true)] {
+        let at = sys.folder(&room.at(folder), Will::Change).unwrap();
+        let order = Order::Rename {
+            from: (&at, &name("f.txt")),
+            to: (&at, &name("g.txt")),
+        };
+        let said = sys.shell(&[order], false, &|_| true).pop().unwrap();
+        assert_eq!(said.is_ok(), fine, "{folder:?} {said:?}");
+        assert!(fine || said.unwrap_err().code == 123);
+        let now = there(folder, if fine { "g.txt" } else { "f.txt" });
+        assert_eq!(now.as_deref(), Some(content));
+    }
+    assert_eq!(there("x", "f.txt").as_deref(), Some("1"));
+    assert_eq!(there("y", "f.txt").as_deref(), Some("4"));
+}
 /// W1 and W25: Windows did it and said nothing. That is not "the user has
 /// ended it", and where the file is now is looked up.
 #[test]

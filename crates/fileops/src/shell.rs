@@ -38,6 +38,19 @@ struct Item {
     to: Option<PathBuf>,
     name: Vec<u16>,
 }
+impl Item {
+    /// One of its two paths would mean another file to Windows' engine. The
+    /// planner knows as well; nothing passes here that it might have missed.
+    fn is_read_as_another(&self) -> bool {
+        use std::os::windows::ffi::OsStringExt;
+        let name = || std::ffi::OsString::from_wide(&self.name);
+        let folder = self.to.as_deref().or(self.from.parent());
+        let to = folder
+            .filter(|_| self.kind != Kind::Recycle)
+            .map(|t| t.join(name()));
+        shell_reads_another(&self.from) || to.is_some_and(|to| shell_reads_another(&to))
+    }
+}
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Copy,
@@ -104,19 +117,16 @@ impl Shell {
         let mut items = vec![];
         for (n, order) in orders.iter().enumerate() {
             let join = |f: &Folder, n: &Name| plain(&f.dos.join(n.os()));
-            let (item, wrong) = match order {
+            let item = match order {
                 Order::Copy {
                     from: (f, n),
                     to: (t, new),
-                } => (
-                    Item {
-                        kind: Kind::Copy,
-                        from: join(f, n),
-                        to: Some(plain(&t.dos)),
-                        name: new.units().into(),
-                    },
-                    n.shell_gets_wrong() || new.shell_gets_wrong(),
-                ),
+                } => Item {
+                    kind: Kind::Copy,
+                    from: join(f, n),
+                    to: Some(plain(&t.dos)),
+                    name: new.units().into(),
+                },
                 Order::Rename {
                     from: (a, from),
                     to: (b, to),
@@ -127,41 +137,32 @@ impl Shell {
                     }
                     let here = a.place == b.place;
                     let kind = if here { Kind::Rename } else { Kind::Move };
-                    (
-                        Item {
-                            kind,
-                            from: join(a, from),
-                            to: (!here).then(|| plain(&b.dos)),
-                            name: to.units().into(),
-                        },
-                        from.shell_gets_wrong() || to.shell_gets_wrong(),
-                    )
-                }
-                Order::Recycle { at, name } => (
                     Item {
-                        kind: Kind::Recycle,
-                        from: join(at, name),
-                        to: None,
-                        name: vec![],
-                    },
-                    name.shell_gets_wrong(),
-                ),
+                        kind,
+                        from: join(a, from),
+                        to: (!here).then(|| plain(&b.dos)),
+                        name: to.units().into(),
+                    }
+                }
+                Order::Recycle { at, name } => Item {
+                    kind: Kind::Recycle,
+                    from: join(at, name),
+                    to: None,
+                    name: vec![],
+                },
                 Order::Restore { bin, to: (t, name) } => {
                     // The bin lies on the drive of the folder it goes back to.
                     let drive: PathBuf = t.dos.components().take(2).collect();
                     let rest: PathBuf = bin.components().skip(2).collect();
-                    (
-                        Item {
-                            kind: Kind::Move,
-                            from: plain(&drive.join(rest)),
-                            to: Some(plain(&t.dos)),
-                            name: name.units().into(),
-                        },
-                        name.shell_gets_wrong(),
-                    )
+                    Item {
+                        kind: Kind::Move,
+                        from: plain(&drive.join(rest)),
+                        to: Some(plain(&t.dos)),
+                        name: name.units().into(),
+                    }
                 }
             };
-            if wrong {
+            if item.is_read_as_another() {
                 results[n] = Some(Err(fault(ERROR_INVALID_NAME.0)));
             } else {
                 items.push((n, item));
@@ -184,6 +185,7 @@ impl Shell {
                     Some((_, at)) => {
                         Some(arrived(&orders[n], at, seen).ok_or(fault(ERROR_FILE_NOT_FOUND.0)))
                     }
+                    None if stopped => Some(Err(fault(COPYENGINE_E_USER_CANCELLED.0 as u32))),
                     None if stuck => Some(Err(fault(NO_ANSWER))),
                     None => {
                         again.push((n, item));

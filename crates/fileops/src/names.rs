@@ -8,7 +8,7 @@ use std::{
     ffi::{OsStr, OsString},
     fmt,
     os::windows::ffi::{OsStrExt, OsStringExt},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 #[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -79,7 +79,7 @@ impl Name {
         fold(&self.0)
     }
     /// Windows' own engine takes `twin.` and `twin ` for `twin`, and drops a
-    /// space in front.
+    /// space in front. For a whole path there is `shell_reads_another`.
     pub fn shell_gets_wrong(&self) -> bool {
         matches!(self.0.last(), Some(0x2e | 0x20)) || self.0.first() == Some(&0x20)
     }
@@ -143,6 +143,16 @@ pub fn fold(units: &[u16]) -> Vec<u16> {
             other => unsafe { RtlUpcaseUnicodeChar(other) },
         })
         .collect()
+}
+/// Windows' own engine would take this path for another one. It drops the dots
+/// and spaces at the end of every part on the way, and not only of the name:
+/// `twin.\f.txt` is `twin\f.txt` to it. Whatever goes to it is asked here.
+pub fn shell_reads_another(path: &Path) -> bool {
+    let end = |c: Component| match c {
+        Component::Normal(p) => matches!(wide(p).last(), Some(0x2e | 0x20)),
+        _ => false,
+    };
+    path.components().any(end) || Name::of(path).is_some_and(|n| n.shell_gets_wrong())
 }
 pub fn wide(text: &OsStr) -> Vec<u16> {
     text.encode_wide().collect()
@@ -246,6 +256,28 @@ mod tests {
         assert_eq!(fold("readme.TXT"), fold("README.txt"));
         assert_eq!(fold("éclair"), fold("ÉCLAIR"));
         assert_ne!(fold("e\u{301}"), fold("é"));
+    }
+    #[test]
+    fn a_path_that_windows_reads_as_another() {
+        let other = |s: &str| shell_reads_another(Path::new(s));
+        for bad in [
+            r"\\?\C:\a\twin.\f",
+            r"C:\twin \a\f",
+            r"C:\a\f.",
+            r"C:\a\ f",
+            r"\\s\t\x.\f",
+        ] {
+            assert!(other(bad), "{bad:?}");
+        }
+        for fine in [
+            r"C:\",
+            r"C:\a\ b\f",
+            r"C:\a.b\c.txt",
+            r"\\?\UNC\s\t\f",
+            r"C:\.a\f",
+        ] {
+            assert!(!other(fine), "{fine:?}");
+        }
     }
     #[test]
     fn a_path_is_taken_as_it_stands() {

@@ -3,7 +3,13 @@
 //!
 //! Everything is looked at before anything is done. If one thing is no longer
 //! what the job left, nothing is changed and the reasons are given.
-use crate::{guard::Will, job::*, plan::Draft, prove, sys::*};
+use crate::{
+    guard::Will,
+    job::*,
+    plan::{fits_bin, Draft},
+    prove,
+    sys::*,
+};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 /// The settled job, turned round. `kind` is `Undo` or `Redo`, `of` the job the
@@ -284,7 +290,7 @@ fn refusals(sys: &dyn Sys, draft: &Draft) -> Vec<(PathBuf, Trouble)> {
                     let room = sys.bin(&at)?;
                     if !room.on
                         || item.was.is_some_and(|w| w.size > room.free)
-                        || from.name.shell_gets_wrong()
+                        || !fits_bin(&at.dos.join(from.name.os()))
                     {
                         return Err(Trouble::NoBin);
                     }

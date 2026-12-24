@@ -532,7 +532,7 @@ impl Maker<'_> {
             let room = rooms[&place.volume];
             let fits = room.on
                 && need[&place.volume] <= room.free
-                && fits_bin(&place.shown.join(to.name.os()), &to.name);
+                && fits_bin(&place.shown.join(to.name.os()));
             if let Clash::Taken(_, _, _, undo) = &mut self.draft.questions[q].clash {
                 *undo = fits
             }
@@ -567,7 +567,9 @@ impl Maker<'_> {
         let foreign = !src.folder.volume.local || !dst.volume.local;
         let windows =
             (foreign || look.encrypted() || look.cloud()) && !look.link() && !look.folder();
-        if (windows && name.shell_gets_wrong())
+        let windows_gets_it = |p: PathBuf| windows && shell_reads_another(&p);
+        if windows_gets_it(shown.clone())
+            || windows_gets_it(dst.shown.join(new.os()))
             || (!dst.volume.lasting_ids() && Name::new(new.units()).is_err())
         {
             self.fail(
@@ -815,7 +817,10 @@ impl Maker<'_> {
     /// Into a protected folder: as one order, so that Windows asks once.
     fn whole(&mut self, src: &Src, name: &Name, look: Look, dst: &Dst) {
         let shown = plain(&src.folder.dos.join(name.os()));
-        let mut sum = Sum::default();
+        let mut sum = Sum {
+            names: shell_reads_another(&shown) || shell_reads_another(&dst.shown.join(name.os())),
+            ..Sum::default()
+        };
         let r = self.sum(&src.folder, name, look, &mut sum);
         match r {
             Err(f) => return self.fail(shown, f),
@@ -920,7 +925,8 @@ impl Maker<'_> {
                 (_, true) => Writer::Windows,
                 _ => Writer::Ours,
             };
-            if writer != Writer::Ours && (name.shell_gets_wrong() || new.shell_gets_wrong()) {
+            let other = |n: &Name| shell_reads_another(&dst.shown.join(n.os()));
+            if writer != Writer::Ours && (other(&name) || other(new)) {
                 self.fail(path.clone(), Trouble::Name);
                 continue;
             }
@@ -1020,7 +1026,7 @@ impl Maker<'_> {
             binned.push((
                 n,
                 src.folder.volume.id,
-                fits_bin(&plain(&src.folder.dos.join(name.os())), &name),
+                fits_bin(&src.folder.dos.join(name.os())),
             ));
         }
         for (n, volume, fits) in binned {
@@ -1073,6 +1079,7 @@ struct Sum {
     names: bool,
 }
 /// Windows' engine takes neither such a name nor such a path to the bin.
-fn fits_bin(path: &Path, name: &Name) -> bool {
-    !name.shell_gets_wrong() && wide(path.as_os_str()).len() < 259
+pub(crate) fn fits_bin(path: &Path) -> bool {
+    let path = plain(path);
+    !shell_reads_another(&path) && wide(path.as_os_str()).len() < 259
 }

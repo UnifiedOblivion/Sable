@@ -78,8 +78,9 @@ pub enum Why {
 pub const REFUSED: u32 = 0xe000_0001;
 pub const STOPPED: u32 = 0xe000_0002;
 pub const NO_BIN: u32 = 0xe000_0003;
-/// Windows' engine ended without a word about this one.
-pub const NO_ANSWER: u32 = 0x8027_0000;
+/// Windows' engine ended without a word about this one, and nobody had asked it
+/// to stop. It may have been done.
+pub const NO_ANSWER: u32 = 0xe000_0004;
 
 impl Fault {
     pub fn new(call: Call, code: u32) -> Self {

@@ -259,6 +259,9 @@ pub enum Trouble {
     /// It was to replace a file that this job was also to copy, and that copy
     /// has failed.
     Needed = 25,
+    /// Windows' engine ended and did not say what it did with this one. It is
+    /// still where it was.
+    Unknown = 26,
 }
 }
 impl Trouble {
@@ -275,6 +278,7 @@ impl Trouble {
 impl From<Fault> for Trouble {
     fn from(f: Fault) -> Self {
         match f.why() {
+            Why::Other if f.code == NO_ANSWER => Self::Unknown,
             Why::Missing => Self::Missing,
             Why::Taken => Self::Taken,
             Why::Busy => Self::Busy(vec![]),

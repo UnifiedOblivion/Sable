@@ -5,7 +5,13 @@
 //! step. The order of the steps in `files` is the whole of the safety of a
 //! copy; `safety.md` 4 to 6 has the reasons.
 use crate::{
-    guard::Will, job::*, journal::Journal, names::*, plan::Question, prove, recover, sys::*,
+    guard::Will,
+    job::*,
+    journal::Journal,
+    names::*,
+    plan::{fits_bin, Question},
+    prove, recover,
+    sys::*,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -445,7 +451,7 @@ impl<'a> Run<'a> {
         let there = self.there(at, name).ok().flatten().unwrap_or_default();
         let folder = there.directory() || self.item(n).folder;
         let room = self.sys.bin(at).unwrap_or(BinRoom { on: false, free: 0 });
-        let undo = room.on && room.free >= there.stamp.size && !name.shell_gets_wrong();
+        let undo = room.on && room.free >= there.stamp.size && fits_bin(&at.dos.join(name.os()));
         self.wait_for(
             n,
             Clash::Taken(there.stamp.size, there.written, folder, undo),
@@ -2010,16 +2016,16 @@ impl<'a> Run<'a> {
             )])?;
             let mut said = self.to_bin(
                 part.iter()
-                    .map(|(_, at, to, _)| (at.as_ref(), &to.name))
+                    .map(|(_, at, to, old)| (at.as_ref(), &to.name, old.stamp))
                     .collect(),
                 false,
             );
             // Somebody may hold one for a moment.
             for (k, r) in said.iter_mut().enumerate() {
                 if matches!(r, Err(f) if f.why() == Why::Busy) {
-                    let (_, at, to, _) = &part[k];
+                    let (_, at, to, old) = &part[k];
                     *r = self.patiently(|| {
-                        self.to_bin(vec![(at, &to.name)], false)
+                        self.to_bin(vec![(at, &to.name, old.stamp)], false)
                             .pop()
                             .expect("one answer")
                     });
@@ -2113,27 +2119,26 @@ impl<'a> Run<'a> {
     fn gone_already(&self, n: usize) -> bool {
         self.job.state[n].bin.is_some()
     }
-    /// Send these to the bin. Where each lies now, or nothing when Windows
-    /// said it went and nobody can find it.
-    fn to_bin(&self, all: Vec<(&Folder, &Name)>, asking: bool) -> Vec<Res<Option<Binned>>> {
+    /// Send these to the bin. Where each lies now, or nothing when it went and
+    /// nobody can find it. The stamp is what each was before.
+    fn to_bin(&self, all: Vec<(&Folder, &Name, Stamp)>, asking: bool) -> Vec<Res<Option<Binned>>> {
         let orders: Vec<_> = all
             .iter()
-            .map(|(at, name)| Order::Recycle { at, name })
+            .map(|(at, name, _)| Order::Recycle { at, name })
             .collect();
-        let took = |r: Res<Arrived>| {
-            r.map(|a| {
-                if let Arrived::Binned(b) = a {
-                    Some(b)
-                } else {
-                    None
-                }
-            })
+        let took = |((at, name, was), r): (&(&Folder, &Name, Stamp), Res<Arrived>)| match r {
+            Ok(Arrived::Binned(b)) => Ok(Some(b)),
+            Ok(_) => Ok(None),
+            // Windows did not say, so the disk is asked.
+            Err(f) if f.code == NO_ANSWER => match self.in_bin(at, was) {
+                Some(b) => Ok(Some(b)),
+                None if matches!(self.there(at, name), Ok(None)) => Ok(None),
+                None => Err(f),
+            },
+            Err(f) => Err(f),
         };
-        self.sys
-            .shell(&orders, asking, &|_| true)
-            .into_iter()
-            .map(took)
-            .collect()
+        let said = self.sys.shell(&orders, asking, &|_| true);
+        all.iter().zip(said).map(took).collect()
     }
     /// Old files of items that did not come to an end go back to their names.
     fn asides_back(&mut self) -> Go {
@@ -2579,6 +2584,12 @@ impl<'a> Run<'a> {
                 Ok(None)
             }
             Ok(_) => Ok(Some(Trouble::Lost)),
+            // Windows did not say. It went when only the new name has it.
+            Err(f) if f.code == NO_ANSWER && matches!(self.there(from.0, from.1), Ok(None)) => {
+                let new = self.there(to.0, to.1).ok().flatten();
+                let went = new.is_some_and(|l| l.stamp.same_file(&was) || l.stamp.unchanged(&was));
+                Ok((!went).then_some(Trouble::Lost))
+            }
             Err(f) => Ok(Some(self.who(f, from.0, from.1))),
         }
     }
@@ -2665,7 +2676,7 @@ impl<'a> Run<'a> {
         self.put(vec![Record::ToBin(go.iter().map(|g| g.0 as u32).collect())])?;
         let said = self.to_bin(
             go.iter()
-                .map(|(_, at, from, _)| (at.as_ref(), &from.name))
+                .map(|(_, at, from, was)| (at.as_ref(), &from.name, *was))
                 .collect(),
             asking,
         );
@@ -2673,7 +2684,7 @@ impl<'a> Run<'a> {
         for ((n, at, from, was), mut r) in go.into_iter().zip(said) {
             if matches!(&r, Err(f) if f.why() == Why::Busy) {
                 r = self.patiently(|| {
-                    self.to_bin(vec![(&at, &from.name)], asking)
+                    self.to_bin(vec![(&at, &from.name, was)], asking)
                         .pop()
                         .expect("one answer")
                 })
@@ -2859,6 +2870,8 @@ impl<'a> Run<'a> {
         let name = match said {
             Ok(Arrived::Named(name)) => name,
             Ok(_) => return Ok(Err(Trouble::Lost)),
+            // Windows did not say, so it is looked for where it was to be.
+            Err(f) if f.code == NO_ANSWER => to.name.clone(),
             Err(f) => return Ok(Err(f.into())),
         };
         // Windows has said that it came. Only another file, or none, says no.
@@ -2866,7 +2879,12 @@ impl<'a> Run<'a> {
             .there(&at, &name)
             .is_ok_and(|l| !l.is_some_and(|l| l.stamp.same_file(&back.stamp)))
         {
-            return Ok(Err(Trouble::Lost));
+            let still = self.in_bin(&at, &back.stamp).is_some();
+            return Ok(Err(if still {
+                Trouble::Unknown
+            } else {
+                Trouble::Lost
+            }));
         }
         self.flush_all(Step::FlushRestored)?;
         Ok(Ok(name))
@@ -2991,8 +3009,9 @@ impl<'a> Run<'a> {
                 }
             };
             self.put(vec![Record::Removing(vec![n as u32])])?;
+            let was = self.item(n).was.unwrap_or_default();
             match self
-                .to_bin(vec![(&at, &from.name)], false)
+                .to_bin(vec![(&at, &from.name, was)], false)
                 .pop()
                 .expect("one answer")
             {
