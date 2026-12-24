@@ -978,6 +978,58 @@ mod tests {
         assert!(j.end < before);
         assert!(j.reserved >= j.end + kept, "{} {kept}", j.reserved - j.end);
     }
+    /// Taken out: a report that nobody has seen stays, however many jobs come
+    /// after it, and one that has something new to say is not seen any more.
+    #[test]
+    fn t3_what_nobody_has_seen_stays() {
+        let room = Room::new("journal-untold");
+        let (_, j) = open(&room, Rules::default());
+        let mut j = j.unwrap();
+        let ends = |notes: Vec<Note>| {
+            let end = End::Done;
+            Record::Settled(vec![Ended { end, notes }; 2])
+        };
+        j.begin(7, &plan(2)).unwrap();
+        j.put(7, &[ends(vec![Note::InUse])]).unwrap();
+        for id in 100..170 {
+            work(&mut j, id).unwrap();
+        }
+        j.tidy().unwrap();
+        assert!(j.job(7).is_some_and(Job::untold) && j.job(100).is_none());
+        j.put(7, &[Record::Seen]).unwrap();
+        assert!(!j.job(7).unwrap().untold());
+        j.put(7, &[ends(vec![Note::OldNamed(file())])]).unwrap();
+        assert!(j.job(7).unwrap().untold())
+    }
+    /// A job in the form this file had before `about` and `not` came into the
+    /// plan. The version is the same number, and its parked file is told of.
+    #[test]
+    fn t3_a_job_in_the_older_form() {
+        let room = Room::new("journal-older");
+        drop(open(&room, Rules::default()).1.unwrap());
+        let (_, j) = open(&room, Rules::default());
+        let mut j = j.unwrap();
+        let new = plan(2);
+        // Record 1 in a list of one: number, kind, then what has gone from it.
+        let body = wire::bytes(&vec![Record::Plan(Box::new(new.clone()))]);
+        let about = wire::bytes(&new.about);
+        let not = wire::bytes(&new.not);
+        let head = wire::bytes(&new.number).len() + wire::bytes(&new.kind).len();
+        let at = body.len() - wire::bytes(&new).len() + head;
+        assert_eq!(body[at..at + about.len()], about[..]);
+        let old = [&body[..at], &body[at + about.len()..body.len() - not.len()]].concat();
+        j.write(5, framed(5, VERSION, &old)).unwrap();
+        drop(j);
+        let (_, j) = open(&room, Rules::default());
+        let j = j.unwrap();
+        println!(
+            "open {:?}, foreign {:?}, lost {:?}",
+            j.open_jobs(),
+            j.foreign,
+            j.lost
+        );
+        assert!(has_news(room.path()) || has_open_jobs(room.path()))
+    }
     /// Any single byte that turns, anywhere: nothing panics, and no record is
     /// ever read as something it was not.
     #[test]
