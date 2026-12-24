@@ -134,7 +134,7 @@ impl Drop for Open {
         }
     }
 }
-fn open(path: &Path) -> std::result::Result<Open, Trouble> {
+pub(super) fn open(path: &Path) -> std::result::Result<Open, Trouble> {
     waits::may();
     if kept_out(path) {
         return Err(Trouble::KeptOut);
@@ -180,7 +180,7 @@ fn open(path: &Path) -> std::result::Result<Open, Trouble> {
     }
     Ok(handle)
 }
-fn whereabouts(folder: &Open) -> Option<Whereabouts> {
+pub(super) fn whereabouts(folder: &Open) -> Option<Whereabouts> {
     let mut info = FILE_ID_INFO::default();
     unsafe {
         GetFileInformationByHandleEx(
@@ -232,6 +232,7 @@ fn records(b: &[u64], end: usize, (class, name): (u32, usize), f: &mut dyn FnMut
                 Found {
                     size: at(b, p + 40),
                     time: at(b, p + 24),
+                    born: at(b, p + 8),
                     attributes: at(b, p + 56),
                     tag: if ids { at(b, p + 68) } else { 0 },
                     id: if ids { at(b, p + 72) } else { 0 },
@@ -245,7 +246,7 @@ fn records(b: &[u64], end: usize, (class, name): (u32, usize), f: &mut dyn FnMut
     }
 }
 /// Every entry of an open folder, or those that match a pattern.
-fn each(
+pub(super) fn each(
     path: &Path,
     folder: &Open,
     pattern: Option<&[u16]>,

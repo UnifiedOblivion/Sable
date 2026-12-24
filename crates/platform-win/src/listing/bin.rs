@@ -94,6 +94,7 @@ fn read_bins(bins: &[PathBuf], stop: &AtomicBool) -> Listing {
             let found = Found {
                 size,
                 time,
+                born: 0,
                 attributes,
                 tag: 0,
                 id: number.finish(),
