@@ -515,29 +515,43 @@ fn rw14_device_names_through_windows() {
     assert!(w.job(&ask, replace).unwrap().all_done());
     assert!(!verbatim(&room.at("NUL")).unwrap().exists());
 }
-/// A path longer than 260 to another PC, which only Windows' engine writes to.
-/// It does not do that (W9), and that is said.
+/// W9: a path longer than 260 to another PC and from there, which only Windows'
+/// engine writes to.
 #[test]
 fn rw15_a_long_path_to_a_server() {
-    let deep = format!("a/{0}/{0}/{0}", "d".repeat(90));
-    let file = format!("{deep}/f.txt");
-    let room = Room::new("rw15");
-    fs::create_dir_all(verbatim(&room.at(&deep)).unwrap()).unwrap();
-    fs::write(verbatim(&room.at(&file)).unwrap(), "long").unwrap();
-    fs::create_dir(room.at("b")).unwrap();
-    let server = Volume {
-        local: false,
-        ..drive(3, Fs::Other)
-    };
-    let rules = Rules {
-        volumes: vec![(room.at("b"), server)],
-        windows: true,
-        ..Rules::default()
-    };
-    let w = World::new(&room, rules).unwrap();
-    let r = w.job(&copy(&room, &[&file], "b"), replace).unwrap();
-    assert_eq!(r.all_done(), room.at("b/f.txt").exists(), "{r:?}");
-    assert!(verbatim(&room.at(&file)).unwrap().exists());
+    let deep = |at: &str| format!("{at}/{0}/{0}/{0}", "d".repeat(90));
+    let at = |room: &Room, p: &str| verbatim(&room.at(p)).unwrap();
+    for (from, to) in [
+        (deep("a"), "b".to_owned()),
+        ("a".to_owned(), deep("b")),
+        (deep("b"), "a".to_owned()),
+        ("b".to_owned(), deep("a")),
+    ] {
+        for moving in [false, true] {
+            let room = Room::new("rw15");
+            fs::create_dir_all(at(&room, &from)).unwrap();
+            fs::create_dir_all(at(&room, &to)).unwrap();
+            let (old, new) = (format!("{from}/f.txt"), format!("{to}/f.txt"));
+            fs::write(at(&room, &old), "long").unwrap();
+            let server = Volume {
+                local: false,
+                ..drive(3, Fs::Other)
+            };
+            let rules = Rules {
+                volumes: vec![(room.at("b"), server)],
+                windows: true,
+                ..Rules::default()
+            };
+            let w = World::new(&room, rules).unwrap();
+            let ask = if moving { moved } else { copy };
+            let r = w.job(&ask(&room, &[&old], &to), replace).unwrap();
+            println!("{} to {}, {moving}: {:?}", from.len(), to.len(), r.ends);
+            let read = |p: &str| fs::read_to_string(at(&room, p)).ok();
+            assert!(r.all_done(), "{r:?}");
+            assert_eq!(read(&new).as_deref(), Some("long"));
+            assert_eq!(read(&old).is_some(), !moving);
+        }
+    }
 }
 /// Linux below Windows (`\\wsl.localhost`) and Samba tell `f` and `F` apart
 /// and do not say so. Two files that were chosen are two files.
