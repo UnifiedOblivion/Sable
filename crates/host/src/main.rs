@@ -58,6 +58,7 @@ mod side;
 mod stage;
 mod steps;
 mod time_query;
+mod times;
 mod updates;
 #[cfg(test)]
 mod voice_frames;

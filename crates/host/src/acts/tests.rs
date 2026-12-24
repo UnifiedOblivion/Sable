@@ -1498,17 +1498,179 @@ fn what_is_sables_own_goes_back_too() {
     assert!(again.abs_diff(due) < 3000, "{again} {due}");
     app.bar.writable = false;
 }
-/// The whole way of a sentence that was typed, and a run that needs an
-/// answer: the engine, the window thread and the worker, with the stand-in
-/// at the end. No model is asked.
+/// "Show the desktop" and its like, from the words to the way back. A window
+/// that was moved by hand or closed since keeps no other from coming back.
 #[test]
-fn a_typed_sentence_is_carried_out() {
-    let Some(_dir) = apart("acts::tests::a_typed_sentence_is_carried_out") else {
+fn the_desktop_is_shown_and_all_windows_come_back() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    let apps = Apps::new(stand.room().apps.clone(), &[]);
+    let act = |words: &str| {
+        let cx = voice::understand::Context {
+            apps: &apps,
+            prefs: &Default::default(),
+            front: None,
+            last: None,
+        };
+        let acts = voice::understand::understand(words, &cx);
+        acts.unwrap_or_else(|| panic!("{words}")).remove(0)
+    };
+    let many: Vec<_> = stand.room().stands.iter().map(|(w, _)| w.0).collect();
+    for words in [
+        "show the desktop",
+        "show desktop",
+        "minimize everything",
+        "minimize all windows",
+    ] {
+        let before = stand.room().stands.clone();
+        let came = ask(&mut app, &[act(words)]).remove(0);
+        assert_eq!(says(&came), "Everything is minimized", "{words}");
+        assert_eq!(stand.log().len(), many.len(), "{words}");
+        let small = |(_, s): &(Window, Stands)| s.0 == Shown::Small;
+        assert!(stand.room().stands.iter().all(small));
+        // "It" is none of them.
+        assert_eq!(app.acts.last().and_then(|l| l.app), None);
+        let came = ask(&mut app, &[Act::Undo]).remove(0);
+        assert_eq!(says(&came), "The windows are back");
+        stand.log();
+        assert_eq!(stand.room().stands, before);
+    }
+    ask(&mut app, &[act("show the desktop")]);
+    stand.log();
+    let number = app.acts.changes.last().unwrap().number;
+    let came = ask(&mut app, &[act("show the desktop")]).remove(0);
+    assert!(matches!(came, Outcome::Already { .. }), "{came:?}");
+    assert!(stand.log().is_empty());
+    // By the button of the first one.
+    stand.room().stands[0].1 .0 = Shown::Full;
+    stand.room().stands.pop();
+    let request = app.acts.changes.iter().find(|c| c.number == number);
+    let request = request.map(|c| c.request);
+    let ways = app.acts.of_request(request);
+    let came = one(&mut app, |app, to| app.take_back(ways, Stop::default(), to));
+    assert_eq!(says(&came), "The windows are back");
+    let log = stand.log();
+    assert!(!log.is_empty() && log.iter().all(|l| l.starts_with("put back")));
+    assert!(!log
+        .iter()
+        .any(|l| l.starts_with(&format!("put back {} ", many[0]))));
+    assert_eq!(stand.room().stands[0].1 .0, Shown::Full);
+    app.bar.writable = false;
+}
+/// What does not fit is told with its words, and is never taken for an order.
+#[test]
+fn a_value_that_fits_nothing_changes_nothing() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    for (act, no) in [
+        (set("lock", "never"), "“never” doesn’t fit Lock"),
+        (
+            set("screen_off", "disabled"),
+            "“disabled” doesn’t fit Turn the screen off",
+        ),
+        (set("dark mode", "banana"), "Say what to set Dark mode to"),
+        (
+            Act::Cannot {
+                wish: "order me a pizza".into(),
+                page: None,
+            },
+            "Sable can’t do “order me a pizza” yet",
+        ),
+    ] {
+        let came = ask(&mut app, std::slice::from_ref(&act)).remove(0);
+        assert_eq!(says(&came), no, "{act:?}");
+        assert!(stand.log().is_empty(), "{act:?}");
+    }
+    ask(&mut app, &[set("dark mode", "on")]);
+    ask(&mut app, &[set("dark mode", "off")]);
+    ask(&mut app, &[set("lock", "")]);
+    let log = stand.log();
+    assert!(log[0].starts_with("change dark_mode Pick(0)"), "{log:?}");
+    assert!(log[1].starts_with("change dark_mode Pick(1)"), "{log:?}");
+    assert!(log[2].starts_with("change lock Do"), "{log:?}");
+    app.bar.writable = false;
+}
+/// The answer to another question is no answer to this one, and an hour that
+/// was chosen for one time is not kept for the next.
+#[test]
+fn an_hour_is_chosen_for_its_own_question() {
+    let Some(dir) = apart("acts::tests::an_hour_is_chosen_for_its_own_question") else {
         return;
     };
     let _com = events::Apartment::enter();
     let stand = Stand::new();
     let mut app = shell(&stand);
+    app.notebook = notebook::Notebook::at(dir.join("notebook.json"));
+    app.bar.prefs.clock_format = ClockFormat::Hour12;
+    let remind = |when: &str| Act::Remind {
+        text: "Call home".into(),
+        when: when.into(),
+    };
+    let asks = |app: &mut App, when: &str| match ask(app, &[remind(when)]).remove(0) {
+        Outcome::Which { asks, answers } => {
+            assert_eq!(answers, ["7:00 AM", "7:00 PM"], "{when}");
+            assert_eq!(asks, "7:00 AM or 7:00 PM?");
+            answers
+        }
+        other => panic!("{when}: {other:?}"),
+    };
+    let again =
+        |app: &mut App, when: &str| one(app, |app, to| app.act(remind(when), Stop::default(), to));
+    let answers = asks(&mut app, "at 7");
+    app.acts.asks_for(&answers);
+    app.acts.chose(Some(1));
+    let came = again(&mut app, "at 7");
+    assert!(says(&came).contains("7:00 PM. Keep"), "{came:?}");
+    assert_eq!(app.notebook.entries.len(), 1);
+    // Used up.
+    assert!(matches!(again(&mut app, "at 7"), Outcome::Which { .. }));
+    // Nobody answered, a run asked for something else, or it is another time.
+    app.acts.chose(None);
+    assert!(matches!(again(&mut app, "at 7"), Outcome::Which { .. }));
+    app.acts.asks_for(&["Teams".into(), "Slack".into()]);
+    app.acts.chose(Some(1));
+    assert!(matches!(again(&mut app, "at 7"), Outcome::Which { .. }));
+    app.acts.chose(Some(1));
+    assert!(matches!(again(&mut app, "um 7"), Outcome::Which { .. }));
+    app.acts.chose(Some(1));
+    asks(&mut app, "um 7");
+    assert_eq!(app.notebook.entries.len(), 1);
+    // By a button of the Notch, with no run.
+    app.screens[app.notch_at].connected = true;
+    app.island_state(State::Rest);
+    app.screens[app.notch_at].notch_surface_mut().shown = true;
+    app.act(remind("at 7"), Stop::default(), To::Notch);
+    assert!(app.deed_steps().asks());
+    app.deed_answer(Some(0));
+    assert_eq!(app.notebook.entries.len(), 2);
+    let due = widgets::when::local(app.notebook.entries[0].due).unwrap();
+    assert_eq!(due.wHour, 7);
+
+    for (when, no) in [
+        ("every day at 9", "can’t repeat"),
+        ("soon", "Say a time"),
+        ("today at midnight yesterday", "Say a time"),
+    ] {
+        let came = ask(&mut app, &[remind(when)]).remove(0);
+        assert!(says(&came).contains(no), "{when}: {came:?}");
+    }
+    assert_eq!(app.notebook.entries.len(), 2);
+    app.bar.writable = false;
+}
+/// The whole way of a sentence that was typed, and a run that needs an
+/// answer: the engine, the window thread and the worker, with the stand-in
+/// at the end. No model is asked.
+#[test]
+fn a_typed_sentence_is_carried_out() {
+    let Some(dir) = apart("acts::tests::a_typed_sentence_is_carried_out") else {
+        return;
+    };
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    app.notebook = notebook::Notebook::at(dir.join("notebook.json"));
     // A question that nobody can see is a no, so there is a Notch for it.
     app.screens[app.notch_at].connected = true;
     app.island_state(State::Rest);
@@ -1554,6 +1716,23 @@ fn a_typed_sentence_is_carried_out() {
     // "It" is Discord, though it does not run any more.
     say(&mut app, "open it again", None);
     assert_eq!(stand.log(), ["start Discord"]);
+    // An hour that may be two is asked about, and is the one that was chosen.
+    let clock = app.bar.prefs.clock_format;
+    for (evening, hour) in [(true, 19), (false, 7)] {
+        let before = app.notebook.entries.len();
+        say(&mut app, "wake me up at 7", Some(evening));
+        let at = native::clock_text(hour, 0, clock);
+        assert_eq!(app.notebook.entries.len(), before + 1);
+        let entry = &app.notebook.entries[0];
+        assert_eq!(entry.body, format!("Alarm · {at}"));
+        let due = widgets::when::local(entry.due).unwrap();
+        assert_eq!((due.wHour, due.wMinute), (hour, 0));
+        let words = app.deed_steps().words();
+        assert!(
+            words.starts_with("Alarm set for ") && words.contains(&at),
+            "{words}"
+        );
+    }
 
     // From the last word to the change, without what Windows takes for it.
     let mut times: Vec<_> = (0..20)

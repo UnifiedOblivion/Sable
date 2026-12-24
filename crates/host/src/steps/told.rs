@@ -134,6 +134,7 @@ impl App {
         reply: Sender<Option<usize>>,
     ) {
         self.deed_begins();
+        self.acts.asks_for(&answers);
         let ask = if may {
             let mut answers = answers.into_iter();
             let yes = answers.next().unwrap_or_default();
@@ -159,6 +160,9 @@ impl App {
         // The safe answer stands first here, and the yes does there.
         let n = which.map(|i| if may { usize::from(i != 1) } else { i });
         self.deeds.told.no = if may { n != Some(0) } else { n.is_none() };
+        if !may {
+            self.acts.chose(n)
+        }
         // It thinks again, and says so as it did before it asked.
         if !self.deed_steps().running() && self.voice_engine.is_active() {
             self.deed_state(State::Active)

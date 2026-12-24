@@ -20,6 +20,7 @@ impl App {
                 let Some((act, answers)) = self.acts.choosing.take() else {
                     return;
                 };
+                self.acts.chose(which);
                 if let Some(name) = which.and_then(|i| answers.get(i)) {
                     self.by_hand(task::choose(act, name.clone()))
                 }

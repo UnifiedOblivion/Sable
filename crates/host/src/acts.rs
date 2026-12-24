@@ -30,6 +30,7 @@ mod later;
 mod notch;
 mod pc;
 mod sounds;
+mod timed;
 mod work;
 
 #[cfg(test)]
@@ -113,6 +114,8 @@ pub struct Acts {
     hand: Stop,
     /// Such an act, while the person is asked which of these is meant.
     choosing: Option<(Act, Vec<String>)>,
+    /// The two hours that a time may be, until its act comes again.
+    halves: Option<timed::Halves>,
 }
 
 impl Acts {
@@ -135,7 +138,8 @@ impl Acts {
     pub fn dropped(&mut self) {
         self.hand.stop();
         self.unheld();
-        self.choosing = None
+        self.choosing = None;
+        self.halves = None
     }
     /// The question that is open gets no answer any more. What it was to take
     /// back is still there to be taken back.
@@ -277,6 +281,7 @@ impl App {
     /// Ask listens or was typed to.
     pub fn ask_opens(&mut self) {
         self.acts.request += 1;
+        self.acts.halves = None;
         if self.bar.prefs.desktop_actions {
             warm()
         }
@@ -608,14 +613,13 @@ impl App {
                 }
                 None => not("Sable doesn’t have that setting").into(),
             },
-            Act::Note { text } => entry(self.save_entry(text.clone(), Some(0), false)),
-            Act::Remind { text, when } => {
-                entry(self.save_entry(text.clone(), notebook::due(when), false))
+            Act::Note { text } => {
+                let says = "Saved in Notes & Alerts".into();
+                entry(self.save_entry(text.clone(), 0, false, says))
             }
-            Act::Alarm { when } => {
-                entry(self.save_entry(format!("Alarm · {when}"), notebook::due(when), true))
-            }
-            Act::Timer { length } => match notebook::duration(length) {
+            Act::Remind { text, when } => entry(self.set_for(Some(text), when)),
+            Act::Alarm { when } => entry(self.set_for(None, when)),
+            Act::Timer { length } => match times::length(length) {
                 Some(ms) if self.notebook.start_timer(String::new(), ms) => {
                     self.ui.dirty = true;
                     let says = done("Timer started. Keep Sable running".into());

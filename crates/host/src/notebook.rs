@@ -359,190 +359,6 @@ fn countdown_uses_next_second_boundary_after_sleep() {
     assert_eq!(countdown(&timer, 60999).0.seconds, 1);
     assert_eq!(countdown(&timer, 61001).0.seconds, 0);
 }
-/// Parse a spoken duration without mistaking clock times, fractions or
-/// instructions following a duration for a second timer.
-pub fn duration(spec: &str) -> Option<u64> {
-    let normalized = spec.trim().trim_end_matches('.').to_ascii_lowercase();
-    let value = normalized
-        .strip_prefix("for ")
-        .or_else(|| normalized.strip_prefix("in "))
-        .unwrap_or(&normalized);
-    if value.starts_with('-') || value.contains("--") {
-        return None;
-    }
-    let cleaned = value.replace([',', '-'], " ");
-    let mut words = cleaned.split_whitespace().peekable();
-    let mut total = 0u64;
-    let mut last = 86_400_000;
-    while let Some(mut n) = words.next() {
-        if n == "and" && total > 0 {
-            n = words.next()?
-        }
-        let split = n.bytes().take_while(u8::is_ascii_digit).count();
-        let (num, suffix) = if split > 0 {
-            n.split_at(split)
-        } else {
-            (n, "")
-        };
-        let count = match num {
-            "a" | "an" | "one" => 1,
-            "two" => 2,
-            "three" => 3,
-            "four" => 4,
-            "five" => 5,
-            "six" => 6,
-            "seven" => 7,
-            "eight" => 8,
-            "nine" => 9,
-            "ten" => 10,
-            "eleven" => 11,
-            "twelve" => 12,
-            "thirteen" => 13,
-            "fourteen" => 14,
-            "fifteen" => 15,
-            "sixteen" => 16,
-            "seventeen" => 17,
-            "eighteen" => 18,
-            "nineteen" => 19,
-            "twenty" | "thirty" | "forty" | "fifty" => {
-                let tens = match num {
-                    "twenty" => 20,
-                    "thirty" => 30,
-                    "forty" => 40,
-                    _ => 50,
-                };
-                let units = [
-                    "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
-                ];
-                let unit = words.peek().and_then(|n| units.iter().position(|u| u == n));
-                if let Some(i) = unit {
-                    words.next();
-                    tens + i as u64 + 1
-                } else {
-                    tens
-                }
-            }
-            _ if split > 0 => num.parse::<u64>().ok()?,
-            _ => return None,
-        };
-        let unit = if suffix.is_empty() {
-            words.next()?
-        } else {
-            suffix
-        };
-        let multiplier = match unit {
-            "h" | "hr" | "hrs" | "hour" | "hours" => 3_600_000,
-            "m" | "min" | "mins" | "minute" | "minutes" => 60_000,
-            "s" | "sec" | "secs" | "second" | "seconds" => 1_000,
-            _ => return None,
-        };
-        if multiplier >= last || count == 0 {
-            return None;
-        }
-        last = multiplier;
-        total = total.checked_add(count.checked_mul(multiplier)?)?;
-    }
-    (1_000..=86_400_000).contains(&total).then_some(total)
-}
-pub fn due(spec: &str) -> Option<u64> {
-    let trimmed = spec.trim().trim_end_matches('.').to_ascii_lowercase();
-    let now = artifacts::now_ms();
-    if !trimmed.starts_with("at ") {
-        if let Some(delta) = duration(&trimmed) {
-            return Some(now + delta);
-        }
-        let rel = trimmed
-            .strip_prefix("for ")
-            .or_else(|| trimmed.strip_prefix("in "))
-            .unwrap_or(&trimmed)
-            .trim();
-        if let Some((n, unit)) = rel.split_once(' ') {
-            let unit_ms = match unit.trim_end_matches('s') {
-                "second" => 1000,
-                "minute" => 60000,
-                "hour" => 3600000,
-                "day" => 86400000,
-                _ => 0,
-            };
-            if unit_ms > 0 {
-                let count = match n {
-                    "one" | "a" | "an" => 1,
-                    "two" => 2,
-                    "three" => 3,
-                    "four" => 4,
-                    "five" => 5,
-                    "six" => 6,
-                    "seven" => 7,
-                    "eight" => 8,
-                    "nine" => 9,
-                    "ten" => 10,
-                    "fifteen" => 15,
-                    "twenty" => 20,
-                    "thirty" => 30,
-                    _ => n.parse::<u64>().ok()?,
-                };
-                let delta = count.checked_mul(unit_ms)?;
-                return (1..=31_536_000_000).contains(&delta).then(|| now + delta);
-            }
-        }
-    }
-    let clean = trimmed.replace("a.m", "am").replace("p.m", "pm");
-    let value = clean
-        .strip_prefix("at ")
-        .or_else(|| clean.strip_prefix("for "))
-        .unwrap_or(&clean)
-        .trim();
-    use windows::Win32::System::{SystemInformation::GetLocalTime, Time::*};
-    let suffix = value.ends_with("am") || value.ends_with("pm");
-    let clock = if suffix {
-        value[..value.len() - 2].trim()
-    } else {
-        value
-    };
-    if !suffix && !clock.contains(':') {
-        return None;
-    }
-    let (h, m) = clock.split_once(':').unwrap_or((clock, "00"));
-    let mut hour = h.parse::<u16>().ok()?;
-    let minute = m.parse::<u16>().ok()?;
-    if suffix {
-        if !(1..=12).contains(&hour) {
-            return None;
-        }
-        hour = hour % 12 + if value.ends_with("pm") { 12 } else { 0 };
-    }
-    if hour >= 24 || minute >= 60 {
-        return None;
-    }
-    unsafe {
-        let mut local = GetLocalTime();
-        let tomorrow = (hour, minute) <= (local.wHour, local.wMinute);
-        local.wHour = hour;
-        local.wMinute = minute;
-        local.wSecond = 0;
-        local.wMilliseconds = 0;
-        let mut ft = FILETIME::default();
-        if tomorrow {
-            SystemTimeToFileTime(&local, &mut ft).ok()?;
-            let stamp =
-                ((ft.dwHighDateTime as u64) << 32 | ft.dwLowDateTime as u64) + 864_000_000_000;
-            ft.dwLowDateTime = stamp as u32;
-            ft.dwHighDateTime = (stamp >> 32) as u32;
-            FileTimeToSystemTime(&ft, &mut local).ok()?;
-        }
-        let mut utc = SYSTEMTIME::default();
-        TzSpecificLocalTimeToSystemTime(None, &local, &mut utc).ok()?;
-        let mut back = SYSTEMTIME::default();
-        SystemTimeToTzSpecificLocalTime(None, &utc, &mut back).ok()?;
-        if (back.wHour, back.wMinute) != (hour, minute) {
-            return None;
-        }
-        SystemTimeToFileTime(&utc, &mut ft).ok()?;
-        let ms = (((ft.dwHighDateTime as u64) << 32 | ft.dwLowDateTime as u64) / 10_000)
-            .checked_sub(11_644_473_600_000)?;
-        (ms > now).then_some(ms)
-    }
-}
 #[test]
 fn notebook_round_trip_edit_rearm_and_remove() {
     let path = std::env::temp_dir().join(format!(
@@ -559,7 +375,7 @@ fn notebook_round_trip_edit_rearm_and_remove() {
     assert!(!n.edit(0, "past".into(), 10, false, false));
     assert!(n.edit(0, "draft".into(), 0, false, false));
     let id = n.entries[0].id;
-    let when = due("in ten minutes").unwrap();
+    let when = artifacts::now_ms() + 600_000;
     assert!(n.edit(id, "revised".into(), when, false, false));
     assert_eq!(n.next_deadline, Some(when));
     let stored: Vec<Entry> = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
@@ -568,30 +384,6 @@ fn notebook_round_trip_edit_rearm_and_remove() {
     assert!(n.edit(id, String::new(), 0, false, true));
     assert!(n.next_deadline.is_none() && n.entries.is_empty());
     std::fs::remove_file(path).unwrap();
-}
-#[test]
-fn timer_phrases_are_bounded_and_unambiguous() {
-    for (phrase, ms) in [
-        ("for 1 hour and 5 minutes", 3900000),
-        ("twenty-five minutes", 1500000),
-        ("90s", 90000),
-        ("1 minute 10 seconds", 70000),
-        ("24h", 86400000),
-    ] {
-        assert_eq!(duration(phrase), Some(ms), "{phrase}");
-    }
-    for phrase in [
-        "",
-        "at 4 pm",
-        "0 seconds",
-        "25 hours",
-        "99999999999999999 hours",
-        "1.5 hours",
-        "-5 minutes",
-        "5 minutes and open notes",
-    ] {
-        assert_eq!(duration(phrase), None, "{phrase}")
-    }
 }
 #[test]
 fn resting_notch_switches_to_timer_and_back() {
@@ -626,9 +418,7 @@ fn resting_notch_switches_to_timer_and_back() {
         (Some(WeatherSky::PartlyCloudy), "22°C")
     );
     app.island_mut().state = State::Rest;
-    assert!(app
-        .notebook
-        .start_timer("Break".into(), duration("five minutes").unwrap()));
+    assert!(app.notebook.start_timer("Break".into(), 300_000));
     let first = app.notebook.timer().unwrap().id;
     assert!(app.sync_countdown() <= 1.);
     app.island_mut().update(1., true);
@@ -685,25 +475,4 @@ fn timers_survive_restart_and_only_the_chosen_timer_stops() {
     assert_eq!(book.timer().unwrap().body, "slow");
     assert_eq!(book.entries.len(), 2);
     std::fs::remove_file(path).unwrap()
-}
-#[test]
-fn deadlines_are_unambiguous() {
-    assert!(due("at 9:15 PM").is_some());
-    assert!(due("at 9:15 p.m.").is_some());
-    assert!(due("for 7:30 PM").is_some());
-    assert!(due("for 8:30 a.m.").is_some());
-    assert!(due("in ten minutes").unwrap() > artifacts::now_ms() + 599000);
-    assert!(due("in twenty-five minutes").unwrap() > artifacts::now_ms() + 1_499_000);
-    assert!(due("in 1 hour and 15 minutes").unwrap() > artifacts::now_ms() + 4_499_000);
-    assert!(due("in 2 days").unwrap() > artifacts::now_ms() + 172_799_000);
-    for bad in [
-        "at 9",
-        "at 25:00",
-        "in 0 minutes",
-        "in 1.5 hours",
-        "in 999999999999999999 hours",
-        "at 11:72 AM",
-    ] {
-        assert!(due(bad).is_none(), "{bad}")
-    }
 }

@@ -717,25 +717,15 @@ impl App {
     pub fn save_entry(
         &mut self,
         body: String,
-        due: Option<u64>,
+        due: u64,
         alarm: bool,
+        says: String,
     ) -> (Outcome, Option<u64>) {
-        let Some(due) = due else {
-            let says = "Say a time like “in 15 minutes” or “at 7:30 PM”";
-            return (not(says), None);
-        };
         if !self.notebook.edit(0, body, due, alarm, false) {
             return (not("Couldn’t save that entry"), None);
         }
         self.ui.dirty = true;
-        let says = if alarm {
-            "Alarm set. Keep Sable running"
-        } else if due != 0 {
-            "Reminder saved. Keep Sable running"
-        } else {
-            "Saved in Notes & Alerts"
-        };
-        (done(says.into()), self.newest_entry())
+        (done(says), self.newest_entry())
     }
     /// The number of the entry that was just made.
     pub fn newest_entry(&self) -> Option<u64> {
