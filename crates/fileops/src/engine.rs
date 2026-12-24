@@ -44,7 +44,7 @@ fn report(job: &Job) -> Option<Report> {
     Some(Report {
         id: job.id,
         kind: job.plan.kind,
-        done: ends.iter().filter(|e| e.plain()).count() as u32,
+        done: ends.iter().filter(|e| e.well()).count() as u32,
         rest: rest.chain(job.plan.not.iter().cloned()).collect(),
     })
 }
@@ -280,7 +280,7 @@ impl Engine {
     /// oldest first.
     pub fn unseen(&self) -> Vec<(u128, Report)> {
         let journal = self.journal.lock().unwrap();
-        let jobs = journal.jobs.iter().filter(|j| !j.seen);
+        let jobs = journal.jobs.iter().filter(|j| j.untold());
         jobs.filter_map(|j| Some((j.plan.number, report(j)?)))
             .collect()
     }

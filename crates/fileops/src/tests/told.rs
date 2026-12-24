@@ -91,6 +91,118 @@ fn a_report_comes_until_somebody_has_seen_it() {
     drop(window);
     w.join().unwrap().unwrap();
 }
+/// Which name each thing has in the end that the request names, when that is
+/// not the one it was asked with: from the plan, from an answer, or from the
+/// last moment. Not of what lies in a folder.
+#[test]
+fn the_report_says_which_name_it_got() {
+    let set = || {
+        let room = Room::new("named");
+        let all = [
+            ("a/1", "one"),
+            ("a/d/2", "two"),
+            ("a/New folder/", ""),
+            ("b/1", "old one"),
+            ("b/d/2", "old two"),
+            ("b/e", "e"),
+            ("c/", ""),
+        ];
+        files(&room, &all);
+        files(
+            &room,
+            &[("$Recycle.Bin/S-1-5-21-0-0-0-1/$R1", "thrown away")],
+        );
+        files(&room, &[("$Recycle.Bin/S-1-5-21-0-0-0-1/$I1", "b/e")]);
+        room
+    };
+    /// A request, and what it names with the name that has in the end.
+    type Named = (fn(&Room) -> Ask, &'static [(&'static str, &'static str)]);
+    let asks: [Named; 7] = [
+        (
+            |r| Ask::Copy(vec![r.at("a/1"), r.at("a/d")], r.at("a"), true),
+            &[(r"a\1", "1 (2)"), (r"a\d", "d (2)")],
+        ),
+        // One gets a number, and so does one in the folder that is there.
+        (|r| copy(r, &["a/1", "a/d"], "b"), &[(r"a\1", "1 (2)")]),
+        (|r| moved(r, &["a/1", "a/d"], "b"), &[(r"a\1", "1 (2)")]),
+        (
+            |r| Ask::Rename(vec![(r.at("b/1"), name("e"))]),
+            &[(r"b\1", "e (2)")],
+        ),
+        (
+            |r| Ask::NewFolder(r.at("a"), name("New folder")),
+            &[(r"a\New folder (2)", "New folder (2)")],
+        ),
+        (
+            |r| Ask::Restore(vec![r.at(r"$Recycle.Bin\S-1-5-21-0-0-0-1\$R1")]),
+            &[(r"b\e (2)", "e (2)")],
+        ),
+        // Nothing has another name than it was to have.
+        (|r| Ask::Rename(vec![(r.at("b/1"), name("3"))]), &[]),
+    ];
+    for (ask, want) in asks {
+        for cut in [false, true] {
+            let room = set();
+            let world = World::new(&room, plain_rules(&room)).unwrap();
+            let r = world.job(&ask(&room), both).unwrap();
+            let (all, n) = (r.ends.len(), world.lab.count());
+            let of = |room: &Room, r: &crate::talk::Report| {
+                let one = |(at, e): &(std::path::PathBuf, Ended)| match &e.notes[..] {
+                    [Note::Named(name)] if e.end == End::Done => {
+                        let at = at.strip_prefix(room.path()).unwrap();
+                        (at.to_string_lossy().into_owned(), name.to_string())
+                    }
+                    _ => panic!("{r:?}"),
+                };
+                r.rest.iter().map(one).collect::<Vec<_>>()
+            };
+            let want: Vec<_> = want.iter().map(|w| (w.0.into(), w.1.into())).collect();
+            let said = world.engine.report(r.id).unwrap();
+            assert_eq!((of(&room, &said), said.done), (want.clone(), all as u32));
+            drop(world);
+            // It is no news, and is told as it was, by a new worker too.
+            assert!(!journal::has_news(&room.at("home")));
+            let world = World::new(&room, plain_rules(&room)).unwrap();
+            assert!(world.engine.unseen().is_empty());
+            assert_eq!(world.engine.report(r.id).unwrap(), said);
+            drop(world);
+            if !cut {
+                continue;
+            }
+            // And the same when the job was cut and went on.
+            for n in (1..=n).step_by(3) {
+                let room = set();
+                let stop = Rules {
+                    stop: Some(Stop::After(n)),
+                    ..plain_rules(&room)
+                };
+                if let Ok(world) = World::new(&room, stop) {
+                    let _ = world.job(&ask(&room), both);
+                }
+                let world = World::new(&room, plain_rules(&room)).unwrap();
+                world.repair(both).unwrap();
+                if let Some(job) = world.engine.jobs().pop() {
+                    let said = world.engine.report(job.id).unwrap();
+                    assert_eq!(of(&room, &said), want, "after {n}")
+                }
+            }
+        }
+    }
+    // The name is taken when the job is at work, and the user keeps both.
+    let room = set();
+    let world = World::new(&room, plain_rules(&room)).unwrap();
+    let id = begin(&world, &moved(&room, &["a/1"], "c"), both);
+    files(&room, &[("c/1", "since")]);
+    let Outcome::Waiting(q) = world.engine.run(id, &Unwatched, false) else {
+        panic!()
+    };
+    let answers = [(q[0].id, Answer::Both)];
+    world.engine.answer(id, &answers).unwrap();
+    world.engine.run(id, &Unwatched, false);
+    let said = world.engine.report(id).unwrap();
+    assert_eq!(said.rest[0].1.notes, [Note::Named(name("1 (2)"))]);
+    assert_eq!((said.done, said.rest.len()), (1, 1));
+}
 /// S13 and S5: a job that is over and seen, and only has something to clear
 /// away on a drive that is not there, is not told as one that is at work.
 #[test]
@@ -236,9 +348,11 @@ fn the_program_waits_for_its_worker() {
 fn a_job_that_waits_for_windows_says_so() {
     let room = Room::new("waits");
     files(&room, &[("a/1", "one")]);
+    // Another run of these tests may have it for a while. A worker that has
+    // nothing to do does not wait that long.
+    let turn = Turn::take(|| ());
     let (_, w) = worker(&room, from_a_server(&room), 200);
     let window = Window::of(&room);
-    let turn = Turn::take(|| ());
     let new = crate::names::Name::text("2").unwrap();
     let n = window.client.ask(Ask::Rename(vec![(room.at("a/1"), new)]));
     let until = Instant::now() + SOON;
@@ -303,8 +417,8 @@ fn a_batch_says_how_far_it_is() {
         let (outcome, words) = words(&w, id, false);
         assert!(matches!(outcome, Outcome::Settled(_)), "{outcome:?}");
         // Said before the last of the calls that take the time was over.
-        let calls = w.lab.log().into_iter().filter(|l| l.call == call);
-        let last = calls.last().unwrap().n;
+        let log = w.lab.log();
+        let last = log.iter().rfind(|l| l.call == call).unwrap().n;
         let what = format!("{call:?}: {words:?}");
         let mut inside: Vec<_> = words.iter().filter(|w| w.0 <= last).collect();
         inside.retain(|w| (1..60).contains(&w.1.items));

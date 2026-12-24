@@ -4147,6 +4147,15 @@ impl<'a> Run<'a> {
             }
         }
         self.flush_drives(Step::FlushEnd, 0..self.job.plan.items.len())?;
+        // Whoever asked for it wants to find it.
+        for (n, item) in self.job.plan.items.iter().enumerate() {
+            let notes = &mut self.sofar.notes[n];
+            let known = notes.iter().any(|n| matches!(n, Note::Named(_)));
+            let done = self.sofar.ends[n] == Some(End::Done) && !known;
+            if let (Some(to), Some(asked), true) = (&item.to, &item.asked, done) {
+                notes.extend((to.name != *asked).then(|| Note::Named(to.name.clone())))
+            }
+        }
         let take = |(end, notes): (&Option<End>, &Vec<Note>)| Ended {
             end: end.clone().unwrap_or(End::Failed(Trouble::Left)),
             notes: notes.clone(),

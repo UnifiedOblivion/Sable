@@ -269,8 +269,7 @@ pub fn has_news(home: &Path) -> bool {
         return false;
     };
     let read = read(&all);
-    let untold = |j: &Job| j.settled.is_some() && !j.seen;
-    read.open() || !read.lost.is_empty() || read.jobs.iter().any(untold)
+    read.open() || !read.lost.is_empty() || read.jobs.iter().any(Job::untold)
 }
 
 /// The file that says that the user has ended the job with this number.
@@ -611,10 +610,7 @@ impl Journal {
     /// Between jobs only.
     pub fn tidy(&mut self) -> Res<()> {
         let foreign = self.foreign.clone();
-        let done = |j: &&Job| {
-            let untold = !j.seen && j.has_news();
-            j.closed() && !untold && !foreign.contains(&j.id)
-        };
+        let done = |j: &&Job| j.closed() && !j.untold() && !foreign.contains(&j.id);
         let settled = self.jobs.iter().filter(done).count();
         let too_many = settled.saturating_sub(KEPT);
         // Room that was kept for jobs that are over.

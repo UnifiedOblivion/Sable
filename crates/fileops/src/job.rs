@@ -141,6 +141,9 @@ pub struct Item {
     /// What the user knows `from` as, when that is a name in the bin: where it
     /// was.
     pub known: Option<PathBuf>,
+    /// The name that `to` was to have when it was asked for. Only of what the
+    /// request names, and not of what lies in a folder.
+    pub asked: Option<Name>,
     /// Bytes, for the progress.
     pub size: u64,
 }
@@ -164,6 +167,7 @@ impl Item {
             open: false,
             origin: None,
             known: None,
+            asked: None,
             size: 0,
         }
     }
@@ -407,7 +411,8 @@ pub enum Note {
     OldNamed = 7 (name: Name),
     /// The old file is still set aside, in the folder of this name.
     OldAside = 8 (name: Name),
-    /// It took this name, because its own was taken.
+    /// It has this name now, because the one it was to have was taken: the user
+    /// kept both, or it was taken at the last moment. No trouble.
     Named = 9 (name: Name),
     /// Written by Windows' engine and not proven.
     Unproven = 10,
@@ -444,6 +449,12 @@ impl Ended {
     /// It simply went well.
     pub fn plain(&self) -> bool {
         self.end == End::Done && self.notes.is_empty()
+    }
+    /// The same, and that it has another name now is worth a word and no
+    /// trouble.
+    pub fn well(&self) -> bool {
+        let named = |n: &Note| matches!(n, Note::Named(_));
+        self.end == End::Done && self.notes.iter().all(named)
     }
 }
 wire! {
@@ -641,10 +652,12 @@ impl Job {
         }
         fits
     }
-    /// Whether there is more to say about it than that all went well.
-    pub fn has_news(&self) -> bool {
+    /// Whether the user has to hear how it ended and has not. When all went
+    /// well, nobody has to show it.
+    pub fn untold(&self) -> bool {
         let ends = self.settled.iter().flatten();
-        !self.plan.not.is_empty() || !ends.into_iter().all(Ended::plain)
+        let news = !self.plan.not.is_empty() || !ends.into_iter().all(Ended::well);
+        self.settled.is_some() && !self.seen && news
     }
     /// Nothing of it has to be looked after any more.
     pub fn closed(&self) -> bool {

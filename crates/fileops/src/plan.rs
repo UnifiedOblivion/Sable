@@ -580,6 +580,12 @@ impl Maker<'_> {
                 self.fail(path, f)
             }
         }
+        // What was named is what goes directly into this folder.
+        for item in &mut self.draft.plan.items {
+            if item.to.as_ref().is_some_and(|to| to.folder == dst.n) {
+                item.asked = item.from.as_ref().map(|from| from.name.clone())
+            }
+        }
         // Counted as if nothing were freed on the way.
         let need: u64 = self
             .draft
@@ -1104,6 +1110,7 @@ impl Maker<'_> {
                     folder: src.n,
                     name: new.clone(),
                 }),
+                asked: Some(new.clone()),
                 link: look.link(),
                 ..Item::new(Act::Rename)
             };
@@ -1129,6 +1136,7 @@ impl Maker<'_> {
         self.draft.push(
             Item {
                 to: Some(to),
+                asked: Some(name.clone()),
                 folder: true,
                 ..Item::new(Act::Folder)
             },
@@ -1333,6 +1341,7 @@ impl Maker<'_> {
                 stamp: look.stamp,
                 place: src.folder.place.join(lies.os()),
             }),
+            asked: Some(name.clone()),
             link: look.link(),
             folder: look.folder(),
             ..Item::new(Act::Restore)

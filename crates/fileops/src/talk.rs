@@ -105,10 +105,11 @@ pub struct Report {
     /// To take it back with.
     pub id: JobId,
     pub kind: Kind,
-    /// Everything that simply went well.
+    /// How many went well.
     pub done: u32,
-    /// Everything else, with its path: not done, or done with something to
-    /// say about it.
+    /// All there is something to say about, with its path: not done, or done
+    /// with a word to it. What only has another name now (`Ended::well`) is in
+    /// here and in `done`.
     pub rest: Vec<(PathBuf, Ended)>,
 }
 }
