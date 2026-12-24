@@ -748,6 +748,41 @@ fn search_lists_its_field_its_results_and_its_menu() {
         }
     }
 }
+/// A file that is looked at stands in the place of the results.
+#[test]
+fn search_lists_the_file_that_is_looked_at() {
+    let (r, _) = render::headless(8, 8).unwrap();
+    for layout in [SearchLayout::Classic, SearchLayout::Streamlined] {
+        let mut bar = found(layout);
+        bar.set("zzzqqq");
+        let info = search::FileInfo {
+            bytes: 8,
+            modified_ms: None,
+        };
+        let (s, path) = (&mut bar.search, r"C:\one\zzzqqq.txt");
+        s.add_file_with_info(s.generation, "zzzqqq.txt", path, "", Some(info));
+        // The web is offered beside it.
+        let is = |h: &search::Hit| s.entry(h.id).unwrap().file_info.is_some();
+        let file = s.hits.iter().position(is);
+        bar.select(file.unwrap());
+        bar.looks = true;
+        assert!(bar.look(0.));
+        while bar.step_look(0.1, 0., &r, 1.5, true) {}
+        let tree = searched(&bar, true);
+        let file = tree.focused().expect("the file has the keyboard");
+        assert_eq!(
+            (file.name.as_str(), file.chosen),
+            ("zzzqqq.txt", Some(true))
+        );
+        assert_eq!(file.part, Part::ListItem);
+        assert_eq!(named(&tree, "Close the preview").keys, "Space");
+        bar.look_away();
+        while bar.step_look(0.1, 0., &r, 1.5, true) {}
+        let tree = searched(&bar, true);
+        assert_eq!(tree.focused().map(|e| e.part), Some(Part::ListItem));
+        assert!(tree.items.iter().all(|e| e.name != "Close the preview"))
+    }
+}
 #[test]
 fn a_menu_reads_its_shortcuts_and_its_place() {
     let mut m = menu::Menu::new(menu::generic_items(true), None, 0);

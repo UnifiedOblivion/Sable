@@ -7,6 +7,8 @@ pub enum Action {
     New,
     Admin,
     Location,
+    /// Show what is in a file that was found, without opening it.
+    Look,
     Pin,
     Quit,
     Path,
@@ -784,6 +786,13 @@ pub fn suite_items(i: usize) -> Vec<Item> {
         items.push(Item::new(Preferences, "Settings", Glyph::Gear, ""))
     }
     items
+}
+/// What Files adds for a file or a folder that was found, after the first row.
+/// A folder has a row of its own for where it lies.
+pub fn look_items(file: bool) -> impl Iterator<Item = Item> {
+    use ::files::words::PREVIEW;
+    let folder = || Item::new(Location, "Show in folder", Glyph::FolderOpen, "Ctrl Enter");
+    std::iter::once(Item::new(Look, PREVIEW, Glyph::Eye, "Space")).chain(file.then(folder))
 }
 pub fn generic_items(file: bool) -> Vec<Item> {
     vec![

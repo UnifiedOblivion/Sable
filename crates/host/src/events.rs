@@ -338,10 +338,16 @@ impl App {
     }
     fn app_action(&mut self, a: &discovery::Application, action: Action, args: &str) -> bool {
         let ok = match action {
-            Action::New => a.invoke(true, args),
             Action::Admin => a.elevate(args),
             Action::Quit => a.close_windows() > 0,
             Action::Location => a.reveal(),
+            // A folder comes up in Files at once, and nothing is started.
+            Action::New | Action::Primary
+                if a.source == "Folder" && args.is_empty() && self.uses_files() =>
+            {
+                self.open_folder(std::path::Path::new(&a.target))
+            }
+            Action::New => a.invoke(true, args),
             Action::Primary => a.invoke(false, args),
             _ => false,
         };
@@ -472,6 +478,11 @@ impl App {
             }
             return Ok(());
         }
+        if action == Look {
+            // The keys are in the results then, where Space goes back.
+            self.access.in_results |= self.bar.look(now());
+            return Ok(());
+        }
         if action == Alias {
             if self.bar.selected().is_some() && self.bar.answer.is_none() {
                 self.bar.aliasing = true;
@@ -521,7 +532,8 @@ impl App {
             return self.copy_result(&text, false, true);
         }
         if action == Location && e.file_info.is_some() {
-            if !folders::reveal(std::path::Path::new(&*e.target)) {
+            let path = std::path::PathBuf::from(&*e.target);
+            if !self.show_in_folder(&path) {
                 self.bar.status = "Unable to show this file in its folder".into();
                 return Ok(());
             }
@@ -804,6 +816,9 @@ impl App {
         {
             return Ok(());
         }
+        if !ctrl && !shift && self.look_key(key) {
+            return Ok(());
+        }
         // Typing is in the field, and the arrows are in the results. A
         // screen reader reads whichever it is.
         self.access.in_results = match key {
@@ -918,6 +933,8 @@ impl App {
                         Action::Paste
                     } else if self.bar.selected().and_then(|e| self.bar.app(e)).is_some() {
                         Action::New
+                    } else if self.bar.looks_at().is_some() {
+                        Action::Location
                     } else {
                         Action::Settings
                     }
@@ -957,6 +974,38 @@ impl App {
         }
         Ok(())
     }
+    /// A key came down in Search, or is `held`. True where it may also be
+    /// typed: a space that looks into a result, or goes back from it, is not.
+    pub fn search_key(&mut self, key: u16, held: bool) -> Result<bool> {
+        let space = key == VK_SPACE.0;
+        let looked = space && self.bar.is_looked_into();
+        let looks = looked || space && self.access.in_results && self.bar.looks_at().is_some();
+        // Held down it is one press.
+        if !(looks && held) {
+            self.key(key)?
+        }
+        Ok(!looked && !(space && self.bar.is_looked_into()) && !(looks && held))
+    }
+    /// What a key does to the file that is looked at in Search, or for one to
+    /// be looked at. False where it does what it always does. In the field a
+    /// space is a space: it looks into a result once the arrows chose one.
+    fn look_key(&mut self, key: VIRTUAL_KEY) -> bool {
+        if self.bar.menu.is_some() {
+            return false;
+        }
+        if !self.bar.is_looked_into() {
+            let asks = key == VK_SPACE && self.access.in_results && self.bar.argument.is_none();
+            return asks && self.bar.look(now());
+        }
+        let glides = !self.reduce;
+        match key {
+            VK_SPACE | VK_ESCAPE => self.bar.look_away(),
+            VK_PRIOR | VK_NEXT => self.bar.look_page(key == VK_NEXT, glides),
+            VK_HOME | VK_END => self.bar.look_end(key == VK_END),
+            _ => return false,
+        }
+        true
+    }
     pub(super) fn bar_click(&mut self, hit: Hit) -> Result<()> {
         match hit {
             Hit::Categories => self.bar.show_filters(),
@@ -982,6 +1031,7 @@ impl App {
             Hit::Tab => return self.tab(),
             Hit::Actions => self.bar.show_actions(),
             Hit::Divider => (),
+            Hit::Look(on) => self.bar.look_press(on),
             Hit::Preview => return self.preview(),
             Hit::Enter | Hit::Answer | Hit::PreviewToggle => return self.invoke(self.bar.action()),
             Hit::Menu(i) => {
@@ -1373,6 +1423,10 @@ impl App {
         if id == WM_MOUSEWHEEL {
             let notches = (msg.wParam.0 >> 16) as i16 as f32 / 120.;
             match role {
+                Role::Search if self.bar.is_looked_into() && self.bar.menu.is_none() => {
+                    self.bar.look_turn(notches, !self.reduce);
+                    self.search.dirty = true
+                }
                 Role::Search => {
                     self.bar.wheel(notches);
                     self.bar.hover.target = None;
@@ -1655,6 +1709,8 @@ impl App {
                 cursor = match hit {
                     _ if self.bar.resizing.is_some() || hit == Some(Hit::Divider) => IDC_SIZEWE,
                     Some(Hit::Input) => IDC_IBEAM,
+                    // What is only read, and the bar at its side.
+                    Some(Hit::Look(on)) if !on.is_button() => IDC_ARROW,
                     Some(_) => IDC_HAND,
                     None => IDC_ARROW,
                 };
@@ -1698,6 +1754,12 @@ impl App {
                             unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0,
                         );
                     }
+                    if hit == Some(launcher::look::THUMB) {
+                        self.bar.look_pull(y, true)
+                    }
+                } else if id == WM_MOUSEMOVE && self.bar.pressed == Some(launcher::look::THUMB) {
+                    self.bar.look_pull(y, false);
+                    self.search.dirty = true
                 } else if id == WM_MOUSEMOVE && self.bar.pressed == Some(Hit::Input) {
                     self.bar.click_input(&self.renderer, x, true);
                     self.search.dirty = true;
@@ -2345,7 +2407,9 @@ impl App {
                         // that window below.
                         WM_KEYDOWN if self.visible && (role.is_some() || msg.hwnd.is_invalid()) => {
                             let key = msg.wParam.0 as u16;
-                            self.key(key)?;
+                            if !self.search_key(key, msg.lParam.0 & (1 << 30) != 0)? {
+                                continue;
+                            }
                             if !(0x30..=0x35).contains(&key)
                                 || GetKeyState(VK_CONTROL.0 as i32) >= 0
                                 || GetKeyState(VK_MENU.0 as i32) < 0
@@ -2695,6 +2759,7 @@ impl App {
             self.side_open_at,
             self.side_close_at,
             self.access.look_at,
+            self.bar.look_wakes(),
             self.unread_at,
         ]
         .into_iter()

@@ -6,6 +6,7 @@ use platform_win::folders::{
     claim::{who, Class, Standing},
     Watch,
 };
+use std::path::Path;
 
 /// A folder window that was hidden stays with File Explorer after all, so
 /// the Dock has one more window to show.
@@ -26,6 +27,10 @@ pub struct Handover<W = Watch> {
     /// As if folders opened in Sable, with nobody told of it.
     #[cfg(test)]
     pub pretends: bool,
+    /// The folders a test would have opened, and what it would have shown in
+    /// the folder it lies in.
+    #[cfg(test)]
+    pub asked: [Vec<std::path::PathBuf>; 2],
 }
 impl<W> Default for Handover<W> {
     fn default() -> Self {
@@ -36,6 +41,8 @@ impl<W> Default for Handover<W> {
             trouble: None,
             #[cfg(test)]
             pretends: false,
+            #[cfg(test)]
+            asked: Default::default(),
         }
     }
 }
@@ -77,6 +84,29 @@ impl App {
             return true;
         }
         self.handover.here.is_some()
+    }
+    /// Open a folder in the program that opens folders here. False when it
+    /// cannot be opened at all.
+    #[cfg(not(test))]
+    pub fn open_folder(&mut self, folder: &Path) -> bool {
+        folders::open(folder)
+    }
+    /// Show a file or a folder where it lies, in the same program.
+    #[cfg(not(test))]
+    pub fn show_in_folder(&mut self, path: &Path) -> bool {
+        folders::reveal(path)
+    }
+    /// A test asks for a window and gets none: it would be on the screen of
+    /// whoever sits at this PC.
+    #[cfg(test)]
+    pub fn open_folder(&mut self, folder: &Path) -> bool {
+        self.handover.asked[0].push(folder.into());
+        true
+    }
+    #[cfg(test)]
+    pub fn show_in_folder(&mut self, path: &Path) -> bool {
+        self.handover.asked[1].push(path.into());
+        true
     }
     /// At start, when the setting changes, and when folders are taken or
     /// given back.

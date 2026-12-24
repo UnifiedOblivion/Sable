@@ -259,6 +259,55 @@ fn review_folders_150() {
 fn review_folders_200() {
     sheets(2.)
 }
+/// What Search found, looked at in the place of the results: a text with the
+/// pane open, a photo without it, and a folder.
+fn found_sheets(scale: f32) {
+    use super::found::{choose, open, press, until};
+    let Some(dir) = pictures() else { return };
+    on_stage(|| {
+        let mut r = Room::at(&["Downloads"], scale);
+        downloads(&r.dirs[0].0);
+        let files: [(&str, &[u8]); 2] = [("Trip to Morocco.txt", b""), ("Desert at dawn.png", b"")];
+        open(&mut r, &files, "downloads");
+        for d in &DRESSES {
+            put_on(&mut r, d);
+            let mut look = |name, pane| {
+                r.app.bar.preview = pane;
+                choose(&mut r, name);
+                press(&mut r, VK_SPACE);
+                until(&mut r, "seen", |r| r.app.bar.look_stands());
+                r.some(150);
+                r.app.paint_search(1.).unwrap();
+                let skin = r.app.palettes[SEARCH];
+                let shot = crate::launcher::review::shoot(&r.app.bar, skin, scale);
+                press(&mut r, VK_SPACE);
+                until(&mut r, "away", |r| !r.app.bar.look_stands());
+                shot
+            };
+            let text = look("Trip to Morocco.txt", true);
+            let photo = look("Desert at dawn.png", false);
+            let folder = look("Downloads", false);
+            let sheet = sheet(&r, scale, &[&[&text], &[&photo, &folder]]);
+            let name = format!("search-look-{}-{}.png", d.name, (scale * 100.) as u32);
+            save(&dir, &name, &sheet)
+        }
+    })
+}
+#[test]
+#[ignore = "writes pictures to SABLE_REVIEW"]
+fn review_found_100() {
+    found_sheets(1.)
+}
+#[test]
+#[ignore = "writes pictures to SABLE_REVIEW"]
+fn review_found_150() {
+    found_sheets(1.5)
+}
+#[test]
+#[ignore = "writes pictures to SABLE_REVIEW"]
+fn review_found_200() {
+    found_sheets(2.)
+}
 /// How it comes out of its icon.
 #[test]
 #[ignore = "writes pictures to SABLE_REVIEW"]

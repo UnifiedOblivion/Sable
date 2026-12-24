@@ -1,6 +1,7 @@
 //! What the shell looks into without a window of Files: a folder in the Dock,
-//! and a file that is looked at from there. The card is [`glance`], in the
-//! window of the previews. Here is who reads for it and what a press does.
+//! a file that is looked at from there, and one that Search found. The card
+//! over the Dock is [`glance`], in the window of the previews. Here is who
+//! reads for it and what a press does. What Search shows is its own.
 //!
 //! None of it is there before somebody rests on a folder. A thread reads the
 //! folder once and ends, what hears of changes in it goes with the card, and
@@ -371,6 +372,7 @@ impl App {
             }
         }
         self.look_away();
+        self.search.dirty |= self.bar.look_wakes().is_some_and(|at| at <= t);
         // A thread that is done has sent all it had to say, so this comes
         // before that is read.
         let done = |l: &Looking, c: &Option<Card>| c.as_ref().is_some_and(|c| !l.is_read(c));
@@ -413,6 +415,10 @@ impl App {
         let card = self.looking.card(to);
         match news {
             News::Failed(why) => self.notice(why),
+            News::Looked(ticket, told) if self.bar.look_awaits(ticket) => {
+                self.bar.look_told(ticket, told, t);
+                self.search.dirty = true
+            }
             News::Looked(ticket, told) => {
                 self.previews.change(|g| g.told(ticket, told, t));
             }
@@ -529,6 +535,33 @@ impl App {
         }
     }
 
+    // ---- A result of Search ----
+
+    /// The next frame of the file that is looked at in Search. True while it
+    /// moves.
+    pub fn look_in_search(&mut self, dt: f32) -> bool {
+        let scale = self.search.scale;
+        let moves = self
+            .bar
+            .step_look(dt, now(), &self.renderer, scale, self.reduce);
+        self.ask_for_search();
+        moves
+    }
+    /// Search has closed, and nobody waits for an answer.
+    pub fn look_ends(&mut self) {
+        self.bar.drop_look();
+        self.ask_for_search()
+    }
+    fn ask_for_search(&mut self) {
+        let (asks, stops) = self.bar.look_wants();
+        if asks.is_empty() && stops.is_empty() {
+            return;
+        }
+        let looks = self.looking.looks();
+        stops.into_iter().for_each(|ticket| looks.stop(ticket));
+        asks.into_iter().for_each(|ask| looks.ask(ask))
+    }
+
     // ---- What a press does ----
 
     /// The button went down on the card, at a point of the screen.
@@ -597,7 +630,7 @@ impl App {
             // A proof opens nothing on the user's desktop.
             _ if !self.bar.writable => {}
             glance::Spot::Whole => {
-                platform_win::folders::open(&whole);
+                self.open_folder(&whole);
                 self.close_preview(true)
             }
             glance::Spot::File(_) | glance::Spot::Open => {

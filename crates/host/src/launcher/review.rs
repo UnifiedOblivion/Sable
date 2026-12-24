@@ -174,7 +174,7 @@ const FILES: [(&str, u64); 5] = [
     ),
     ("displays.toml", 812),
 ];
-pub(super) fn shoot(bar: &Launcher, p: Palette, scale: f32) -> Image {
+pub fn shoot(bar: &Launcher, p: Palette, scale: f32) -> Image {
     let (r, _) = headless(1, 1).unwrap();
     r.set_tools(&bar.prefs);
     let shown = bar.light_through(false) > 0.;

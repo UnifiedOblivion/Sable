@@ -28,6 +28,18 @@ pub struct Facts {
     /// None where nobody has asked Windows about it yet.
     pub is: Option<insides::Facts>,
 }
+impl Facts {
+    /// Of a file that nobody has asked Windows about, by its path alone.
+    pub fn at(path: PathBuf) -> Self {
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        let name = crate::tile::told(name.to_string_lossy()).0.into_owned();
+        Self {
+            path,
+            name,
+            ..Default::default()
+        }
+    }
+}
 /// What the view wants to know, by its ticket.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ask {
@@ -230,9 +242,13 @@ impl View {
         };
         self.asks.push(ask)
     }
+    /// Whether an answer with this ticket is for this view.
+    pub fn awaits(&self, ticket: u64) -> bool {
+        self.asked && self.ticket == ticket
+    }
     /// An answer. False when nobody waits for it.
     pub fn told(&mut self, ticket: u64, told: Told, now: f64) -> bool {
-        if ticket != self.ticket || !self.asked {
+        if !self.awaits(ticket) {
             return false;
         }
         self.now = now;
@@ -459,12 +475,12 @@ impl View {
         self.top = if last { self.most() } else { 0. }
     }
     /// The bar at its side: a thumb and the way it has.
-    pub(crate) fn thumb(&self) -> Option<Rect> {
+    pub fn thumb(&self) -> Option<Rect> {
         let track = Rect::new(self.at.x, self.inner.y, self.at.w - 2., self.inner.h);
         crate::layout::thumb(track, self.top, self.most())
     }
     /// Put the thumb where somebody has pulled it.
-    pub(crate) fn thumb_to(&mut self, y: f32) {
+    pub fn thumb_to(&mut self, y: f32) {
         let Some(thumb) = self.thumb() else { return };
         let way = (self.inner.h - 8. - thumb.h).max(1.);
         let part = ((y - self.inner.y - 4.) / way).clamp(0., 1.);

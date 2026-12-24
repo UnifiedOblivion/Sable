@@ -1926,7 +1926,7 @@ impl App {
             // picture. It is asked for once.
             self.shelf_preview();
             let room = self.bar.room();
-            let moving = self.bar.update(dt, self.reduce);
+            let moving = self.bar.update(dt, self.reduce) | self.look_in_search(dt);
             if room != self.bar.room() {
                 // The preview pane has closed: the window keeps no more
                 // room than the panel needs.
@@ -1964,6 +1964,7 @@ impl App {
         }
         self.bar.reset_blink();
         self.bar.apply_preview();
+        self.bar.looks = self.uses_files();
         if !proof && self.bar.query.is_empty() {
             self.bar.choose_category(self.bar.prefs.search_category);
         }
@@ -2039,6 +2040,7 @@ impl App {
         self.closing = false;
         self.search.dirty = false;
         self.search.motion = false;
+        self.look_ends();
         let pinning = self.bar.pinning.is_some();
         if pinning {
             self.bar.leave_pin_mode()
