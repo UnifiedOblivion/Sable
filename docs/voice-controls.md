@@ -64,16 +64,18 @@ You can also say “Set status indicators to still,” “Set indicator color to
 
 ## Control Sable and Windows
 
-Start a fresh **Ask** with **Ctrl+Win+Shift**. Sable understands the requests below on this PC, after transcription, and several in one sentence: “Open Slack, turn Spotify down and lock my PC.” Cloud transcription can still send speech to your provider. For other wording Ask lets your model choose what to do, once you have allowed that. Only your own words count: text in a window, a page, an image or an earlier answer never changes anything.
+Hold **Ctrl+Win+Shift** and say what you want, or open Search (**Alt+Space**) and type it. Press **Ctrl+Win+Shift** again or **Esc** to stop an action at any time.
 
-The Notch says what happened after Sable has looked. **Undo** stands beside it for a moment where a change can be taken back, and takes back all that the request changed. Sable asks first where something can’t be taken back.
+Sable handles the requests below on your PC after transcription, including several in one sentence: “Open Slack, turn Spotify down and lock my PC.” Cloud transcription can still send your speech to your provider. For other phrasing, Ask can let your model choose from a fixed list of actions once you allow that in **Settings → Ask**. Only your own words count: text in a window, a web page, an image or an earlier answer never triggers an action.
+
+After Sable checks the result, the Notch tells you what happened. When a change can be reversed, **Undo** appears briefly beside it and undoes everything from that request. Actions that can’t be undone, like force quitting an app, restarting your PC or replacing text, always ask first in the Notch. Sable never types passwords, handles payments, types into terminals or reads password managers and private windows.
 
 | Goal | Say |
 | --- | --- |
 | Change Sable’s appearance | “Set control corners to subtle” or “Set icon style to Carbon” |
-| Change motion | “Set animation speed to Brisk” or “Set motion to balanced” (Full, Balanced, Reduced, or Windows) |
+| Change motion | “Set animation speed to Brisk” or “Set motion to balanced” (Full, Balanced, Reduced or Windows) |
 | Adjust the Dock | “Set hover lift to 75 percent” or “Set indicator intensity to 130 percent” |
-| Tune voice, Notch and Side Notch | “Set speech volume to 60 percent”, “Set Notch scale to large”, “Set Side Notch size to large”, “Set the visualizer to Horizon”, or “Turn on notch temperature” |
+| Tune voice, Notch and Side Notch | “Set speech volume to 60 percent”, “Set Notch scale to large”, “Set Side Notch size to large”, “Set the visualizer to Horizon” or “Turn on notch temperature” |
 | Pick a writing style | “Set my writing style to coding” or “Set the writing style for Slack to concise” |
 | Switch Windows to dark or light | “Turn on dark mode” or “Light mode”. Say “Make Sable dark” to change only Sable. |
 | Reverse a voice change | “Undo last setting” works during the same session if the setting hasn’t changed since. “Undo” right after a change does the same. |
@@ -81,10 +83,11 @@ The Notch says what happened after Sable has looked. **Undo** stands beside it f
 | Close an app that hides in the tray | “Close Discord” ends it too. “Close this window” closes only the window. |
 | End an app that doesn’t respond | “Force quit Discord”. Sable asks first, because unsaved work may be lost. |
 | Place a window | “Put Discord on the left”, “Move Slack to the other screen” or “Keep this window on top” |
-| Change a setting of Windows | “Turn on night light”, “Switch the sound to my headphones” or “Set the brightness to 40 percent” |
+| Change a Windows setting | “Turn on night light”, “Switch the sound to my headphones” or “Set the brightness to 40 percent” |
+| Set a timer | “Start a timer for 25 minutes” or “Stop my timer” |
 | Lock, sleep or restart | “Lock my PC” or “Restart the PC”. Sable asks first, except for locking and turning off the screen. |
-| Work inside an app | “Mute me in Discord”. Your model reads the names of the controls in that one window, once you have allowed that. Your first key or movement stops Sable while it types. Say “Go on” for the rest. |
-| Go on from the last request | “And Discord too”, “a bit more”, “the other one” or “Undo that” |
+| Work inside an app | “Mute me in Discord”. Once you allow it in **Settings → Ask**, your model reads the control names in that window. Pressing a key or moving the mouse stops Sable while it types. Say “Go on” to continue. |
+| Follow up on the last request | “And Discord too”, “a bit more”, “the other one” or “Undo that” |
 | Search inside an app | “Search Notepad for release notes”. Sable needs an accessible Find field. |
 | Change the PC’s volume | “Turn the volume down”, “Set the volume to 30 percent” or “Mute” |
 | Adjust one app | “Set Slack to 30 percent”, “Turn Slack down” or “Mute Slack”. The app needs an active audio session. |
@@ -93,7 +96,7 @@ The Notch says what happened after Sable has looked. **Undo** stands beside it f
 
 A terminal closes the same way its close button does, without asking, even while a command is running.
 
-Media search checks the Windows Pictures or Music folder, including subfolders, with a limit of 25,000 entries and 500 matches. It checks file and folder names and samples descriptive tags from up to 600 local files for up to four seconds. It doesn’t analyze image contents. Explorer selects the first matching photo. Each playlist is a new M3U8 file in Music.
+Media search checks your Windows Pictures or Music folder, including subfolders, up to 25,000 entries and 500 matches. It checks file and folder names and samples descriptive tags from up to 600 local files for up to four seconds. It doesn’t analyze image contents. File Explorer selects the first matching photo, and each playlist is saved as a new M3U8 file in Music.
 
 ## Search the web and research
 
