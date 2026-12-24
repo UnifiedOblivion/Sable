@@ -1,0 +1,544 @@
+//! Where everything is. The pointer, the keyboard, a screen reader and the
+//! drawing all go by the same list, so what is seen is what is pressed.
+use crate::{path::Crumb, words, Choice, Field, Files, Pane};
+use platform_win::listing::By;
+use render::Renderer;
+use std::ops::Range;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+    pub fn has(&self, (x, y): (f32, f32)) -> bool {
+        x >= self.x && y >= self.y && x < self.right() && y < self.foot()
+    }
+    pub fn right(&self) -> f32 {
+        self.x + self.w
+    }
+    pub fn foot(&self) -> f32 {
+        self.y + self.h
+    }
+    /// The middle of its height, where a line of text is set.
+    pub fn mid(&self) -> f32 {
+        self.y + self.h / 2.
+    }
+    pub fn grown(&self, by: f32) -> Self {
+        Self::new(self.x - by, self.y - by, self.w + 2. * by, self.h + 2. * by)
+    }
+}
+/// Something the pointer can be on. A pane is named by its place, left to
+/// right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    Tab(usize),
+    CloseTab(usize),
+    NewTab,
+    Least,
+    Most,
+    Close,
+    Back,
+    Forward,
+    Up,
+    /// A part of the path, and the list of folders in it.
+    Crumb(usize, usize),
+    Inside(usize, usize),
+    /// The rest of the path box.
+    Path(usize),
+    Filter(usize),
+    ClearFilter(usize),
+    Split,
+    Pin(usize),
+    Drive(usize),
+    Fold,
+    Column(usize, By),
+    /// The line behind a column, to make it wider or narrower.
+    Edge(usize, By),
+    Row(usize, usize),
+    /// The part of a row beside its name, and the space below all rows.
+    Beside(usize, usize),
+    Blank(usize),
+    Thumb(usize),
+    /// Above or below the thumb.
+    Track(usize, bool),
+    /// The one next step a state offers.
+    Step(usize),
+    Choice(usize),
+    /// The line between two panes.
+    Middle,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Control {
+    pub spot: Spot,
+    pub at: Rect,
+    /// What a screen reader calls it.
+    pub name: String,
+}
+#[derive(Clone, Debug, Default)]
+pub struct PaneLayout {
+    pub path: Rect,
+    pub filter: Rect,
+    /// The sheet with the header and the rows on it.
+    pub sheet: Rect,
+    pub header: Rect,
+    pub list: Rect,
+    pub columns: Vec<(By, f32, f32)>,
+    pub crumbs: Vec<Crumb>,
+    /// The first crumbs did not fit.
+    pub cut: bool,
+    pub thumb: Option<Rect>,
+    pub rows: Range<usize>,
+    /// Where the name of each row in sight ends.
+    pub names: Vec<f32>,
+}
+#[derive(Clone, Debug, Default)]
+pub struct Layout {
+    pub side: Rect,
+    pub foot: Rect,
+    pub panes: Vec<PaneLayout>,
+    pub controls: Vec<Control>,
+    /// Suggestions under the path box.
+    pub choices: Option<Rect>,
+    /// The first tab that has room.
+    pub first_tab: usize,
+    /// Where the tabs end, and the window's own buttons begin.
+    pub tabs: f32,
+    pub captions: f32,
+}
+pub const TITLE: f32 = 36.;
+pub const BAR: f32 = 40.;
+pub const HEAD: f32 = 28.;
+pub const FOOT: f32 = 24.;
+pub const SIDE: f32 = 200.;
+pub const FOLDED: f32 = 48.;
+/// A window narrower than this shows only the icons at its side.
+const NARROW: f32 = 720.;
+pub const CAPTION: f32 = 46.;
+/// Around the sheets.
+pub const GAP: f32 = 8.;
+/// From the edge of a sheet to what is on it.
+pub const INSET: f32 = 12.;
+/// Room for the scroll bar.
+pub const BAR_ROOM: f32 = 14.;
+pub const PLACE: f32 = 28.;
+pub const DRIVE: f32 = 40.;
+pub const CHOICE: f32 = 32.;
+pub const TEXT: f32 = 13.;
+/// The least a name is shown in before another column gives way to it.
+const NAME: f32 = 240.;
+
+impl Files {
+    /// The side bar is down to its icons, by choice or for want of room.
+    pub fn is_folded(&self) -> bool {
+        self.folded || self.size.0 < NARROW
+    }
+    /// Put everything in its place. Called before each picture, so events
+    /// meet what was last seen.
+    pub fn lay(&mut self) {
+        let r = &*self.renderer.clone();
+        let (w, h) = self.size;
+        let side = if self.is_folded() { FOLDED } else { SIDE };
+        let mut l = Layout {
+            side: Rect::new(0., TITLE + BAR, side, h - TITLE - BAR - FOOT),
+            foot: Rect::new(0., h - FOOT, w, FOOT),
+            ..Default::default()
+        };
+        self.lay_title(&mut l);
+        self.lay_bar(&mut l, r);
+        self.lay_side(&mut l);
+        for i in 0..l.panes.len() {
+            self.lay_sheet(&mut l, i, r)
+        }
+        self.lay_choices(&mut l);
+        self.layout = l;
+        self.show_carets();
+        // What the pointer is over changes when things move under it.
+        self.over = self.pointer.and_then(|p| self.spot(p))
+    }
+    /// Push a long text to the side, so far that its caret is in sight.
+    fn show_carets(&mut self) {
+        let r = self.renderer.clone();
+        let fit = |f: &mut Field, room: f32| {
+            let at = r.edge(&f.text, f.caret, TEXT, 0);
+            let end = r.line_width(&f.text, TEXT, 0);
+            f.shift = f.shift.min(at).max(at - room).min((end - room).max(0.))
+        };
+        let pane = self.at_pane();
+        let Some((path, filter)) = self.layout.panes.get(pane).map(|p| (p.path, p.filter)) else {
+            return;
+        };
+        if let Some(a) = &mut self.address {
+            fit(&mut a.field, path.w - 2. * INSET - 4.)
+        }
+        fit(&mut self.pane_mut().filter, filter.w - 60.)
+    }
+    fn lay_title(&self, l: &mut Layout) {
+        let w = self.size.0;
+        l.captions = w - 3. * CAPTION;
+        let n = self.tabs.len() as f32;
+        // Some of the title bar is always left to move the window by.
+        let room = l.captions - GAP - 32. - 48.;
+        let wide = (room / n).clamp(36., 208.);
+        let mut x = GAP;
+        // Where not even their icons fit, those around the open one stay.
+        let fit = ((room / wide) as usize).clamp(1, self.tabs.len());
+        l.first_tab = (self.tab + 1).saturating_sub(fit).max(
+            self.layout
+                .first_tab
+                .min(self.tab)
+                .min(self.tabs.len() - fit),
+        );
+        for i in l.first_tab..l.first_tab + fit {
+            let at = Rect::new(x, 4., wide - 2., 28.);
+            l.add(Spot::Tab(i), at, self.title(i));
+            // Too narrow for both, the tab itself matters more.
+            if wide > 72. {
+                let close = Rect::new(at.right() - 24., 8., 20., 20.);
+                l.add(Spot::CloseTab(i), close, words::CLOSE_TAB)
+            }
+            x += wide
+        }
+        l.add(Spot::NewTab, Rect::new(x, 4., 28., 28.), words::NEW_TAB);
+        l.tabs = x + 28.;
+        let most = if self.maximized {
+            words::RESTORE
+        } else {
+            words::MAXIMIZE
+        };
+        for (i, (spot, name)) in [
+            (Spot::Least, words::MINIMIZE),
+            (Spot::Most, most),
+            (Spot::Close, words::CLOSE),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let x = l.captions + i as f32 * CAPTION;
+            l.add(spot, Rect::new(x, 0., CAPTION, TITLE), name)
+        }
+    }
+    fn lay_bar(&self, l: &mut Layout, r: &Renderer) {
+        let (w, h) = self.size;
+        let y = TITLE + 6.;
+        for (i, (spot, name)) in [
+            (Spot::Back, words::BACK),
+            (Spot::Forward, words::FORWARD),
+            (Spot::Up, words::UP),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            l.add(spot, Rect::new(GAP + i as f32 * 32., y, 30., 28.), name)
+        }
+        let (left, right) = (l.side.right(), w - GAP);
+        let panes = self.panes();
+        let high = (h - TITLE - BAR - FOOT).max(HEAD);
+        let mut x = left;
+        for (i, pane) in panes.iter().enumerate() {
+            let last = i + 1 == panes.len();
+            let end = if last {
+                right
+            } else {
+                left + ((right - left - GAP) * self.tabs[self.tab].share).round()
+            };
+            let sheet = Rect::new(x, TITLE + BAR, end - x, high);
+            let from = x.max(GAP + 3. * 32. + 8.);
+            let tools = if last { end - 32. } else { end };
+            let short = end - from < 420.;
+            let open = !pane.filter.text.is_empty()
+                || i == self.at_pane() && self.part == crate::Part::Filter;
+            // At rest it is as wide as its word, and opens to be written in.
+            let wide = match (short, open) {
+                (true, false) => 30.,
+                (true, true) => 132.,
+                (_, true) => 180.,
+                _ => 28. + r.line_width(words::FILTER, TEXT, 0) + 10.,
+            };
+            let filter = Rect::new(tools - wide - 2., y, wide, 28.);
+            let path = Rect::new(from, y, (filter.x - 4. - from).max(0.), 28.);
+            let mut p = PaneLayout {
+                path,
+                filter,
+                sheet,
+                header: Rect { h: HEAD, ..sheet },
+                list: Rect::new(sheet.x, sheet.y + HEAD, sheet.w, high - HEAD),
+                ..Default::default()
+            };
+            self.lay_crumbs(l, &mut p, i, r);
+            l.add(Spot::Filter(i), filter, words::FILTER);
+            if !pane.filter.text.is_empty() {
+                let at = Rect::new(filter.right() - 24., y + 4., 20., 20.);
+                l.add(Spot::ClearFilter(i), at, words::CLEAR_FILTER)
+            }
+            l.panes.push(p);
+            x = end + GAP
+        }
+        let split = if panes.len() > 1 {
+            l.add(
+                Spot::Middle,
+                Rect::new(l.panes[0].sheet.right(), TITLE + BAR, GAP, high),
+                "",
+            );
+            words::JOIN
+        } else {
+            words::SPLIT
+        };
+        l.add(Spot::Split, Rect::new(right - 30., y, 30., 28.), split)
+    }
+    fn lay_crumbs(&self, l: &mut Layout, p: &mut PaneLayout, i: usize, r: &Renderer) {
+        let path = self.panes()[i].shown_path(self.now);
+        let written = self
+            .address
+            .as_ref()
+            .is_some_and(|a| a.pane == i && a.under.is_none());
+        l.add(Spot::Path(i), p.path, words::PATH);
+        if written {
+            return;
+        }
+        let mut crumbs = self.crumbs(path);
+        let wide = |c: &Crumb| r.line_width(&c.name, TEXT, 0) + 12.;
+        const BETWEEN: f32 = 14.;
+        // The last ones are where a person is. The first give way.
+        let room = p.path.w - 24.;
+        let mut used = 0.;
+        let mut from = crumbs.len();
+        while from > 0 {
+            let next = wide(&crumbs[from - 1]) + BETWEEN;
+            if used + next > room && from < crumbs.len() {
+                break;
+            }
+            used += next;
+            from -= 1
+        }
+        p.cut = from > 0;
+        crumbs.drain(..from);
+        let mut x = p.path.x + INSET - 6. + if p.cut { 16. } else { 0. };
+        let end = p.path.right();
+        for (k, c) in crumbs.iter_mut().enumerate() {
+            c.at = Rect::new(x, p.path.y + 2., wide(c).min(end - x), 24.);
+            l.add(Spot::Crumb(i, k), c.at, c.name.clone());
+            x = c.at.right();
+            if x + BETWEEN <= end {
+                let at = Rect::new(x, p.path.y + 2., BETWEEN, 24.);
+                l.add(Spot::Inside(i, k), at, words::inside(&c.name));
+                x += BETWEEN
+            }
+        }
+        p.crumbs = crumbs
+    }
+    fn lay_side(&self, l: &mut Layout) {
+        let shared = self.shared.borrow();
+        let folded = self.is_folded();
+        let (x, w) = (GAP, l.side.w - GAP - 4.);
+        let head = if folded { 0. } else { HEAD };
+        let mut y = l.side.y + head;
+        let mut add = |l: &mut Layout, spot, high: f32, name: String| {
+            let at = Rect::new(x, y, w, high);
+            // What has no room is left out whole.
+            if at.foot() <= l.side.foot() {
+                l.add(spot, at, name)
+            }
+            y += high
+        };
+        for (i, pin) in shared.pins.iter().enumerate() {
+            let name = words::home(pin.home).to_owned();
+            add(l, Spot::Pin(i), PLACE, name)
+        }
+        y += if folded { 8. } else { 4. + head };
+        let mut add = |l: &mut Layout, spot, high: f32, name: String| {
+            let at = Rect::new(x, y, w, high);
+            if at.foot() <= l.side.foot() {
+                l.add(spot, at, name)
+            }
+            y += high
+        };
+        for (i, d) in shared.drives.iter().enumerate() {
+            let name = words::drive(&d.label, d.letter);
+            add(l, Spot::Drive(i), if folded { PLACE } else { DRIVE }, name)
+        }
+        l.add(
+            Spot::Fold,
+            Rect::new(GAP + 1., l.foot.y - 2., 30., 22.),
+            words::SIDE,
+        )
+    }
+    fn lay_sheet(&self, l: &mut Layout, i: usize, r: &Renderer) {
+        let pane = &self.panes()[i];
+        let p = &mut l.panes[i];
+        p.columns = columns(pane, p.sheet);
+        let mut found = vec![];
+        for (by, x, w) in &p.columns {
+            let at = Rect::new(*x, p.header.y, *w, HEAD);
+            found.push((Spot::Column(i, *by), at, words::column(*by).to_owned()))
+        }
+        for (k, (by, x, w)) in p.columns.iter().enumerate() {
+            // The name has what is left. The line before a column moves it.
+            let edge = p.columns.get(k + 1).map(|next| {
+                let left = p.columns[..=k].iter().any(|c| c.0 == By::Name);
+                (if left { next.0 } else { *by }, x + w)
+            });
+            if let Some((by, x)) = edge {
+                let at = Rect::new(x - 4., p.header.y, 8., HEAD);
+                found.push((Spot::Edge(i, by), at, String::new()))
+            }
+        }
+        let row = self.row.height();
+        match pane.folder.as_ref().filter(|_| !pane.is_slow(self.now)) {
+            Some(f) if !f.rows.is_empty() => {
+                let first = (f.top / row as f64) as usize;
+                let last = ((f.top + p.list.h as f64) / row as f64).ceil() as usize;
+                p.rows = first..last.min(f.rows.len());
+                let (_, x, w) = p.columns.iter().find(|c| c.0 == By::Name).copied().unwrap();
+                let from = x + INSET - 8. + self.row.icon() + 8.;
+                let room = x + w - 8. - from;
+                p.names = p
+                    .rows
+                    .clone()
+                    .map(|i| {
+                        let name = f.list.shown(f.rows[i] as usize);
+                        from + r.line_width(&name, TEXT, 0).min(room)
+                    })
+                    .collect();
+                p.thumb = thumb(p.list, f.top, f.most(row, p.list.h))
+            }
+            _ => {
+                if let Some(state) = self.state(i) {
+                    let w = r.line_width(state.step, TEXT, 1) + 28.;
+                    let at = step_of(p.list, w, !state.more.is_empty());
+                    found.push((Spot::Step(i), at, state.step.to_owned()))
+                }
+            }
+        }
+        for (spot, at, name) in found {
+            l.add(spot, at, name)
+        }
+    }
+    fn lay_choices(&self, l: &mut Layout) {
+        let Some(a) = &self.address else { return };
+        let lines = a.choices.len() + usize::from(a.trouble.is_some());
+        if lines == 0 {
+            return;
+        }
+        let Some(p) = l.panes.get(a.pane) else { return };
+        let x = a.under.unwrap_or(p.path.x);
+        let w = p.path.w.clamp(240., 520.).min(self.size.0 - x - GAP);
+        let h = lines as f32 * CHOICE + 8.;
+        let at = Rect::new(x, p.path.foot() + 4., w, h.min(self.size.1 - 90.));
+        l.choices = Some(at);
+        let from = at.y + 4. + if a.trouble.is_some() { CHOICE } else { 0. };
+        for (i, c) in a.choices.iter().enumerate() {
+            let row = Rect::new(at.x + 4., from + i as f32 * CHOICE, at.w - 8., CHOICE);
+            if row.foot() <= at.foot() {
+                let name = match c {
+                    Choice::Folder { name, .. } => name.clone(),
+                    Choice::Deed(d) => words::deed(*d).0.into(),
+                };
+                l.add(Spot::Choice(i), row, name)
+            }
+        }
+    }
+    /// What is under a point.
+    pub fn spot(&self, at: (f32, f32)) -> Option<Spot> {
+        let l = &self.layout;
+        let controls = || l.controls.iter().rev().filter(|c| c.at.has(at));
+        if l.choices.is_some_and(|c| c.has(at)) {
+            return controls()
+                .map(|c| c.spot)
+                .find(|s| matches!(s, Spot::Choice(_)));
+        }
+        if let Some(c) = controls().next() {
+            return Some(c.spot);
+        }
+        let (i, p) = l.panes.iter().enumerate().find(|(_, p)| p.list.has(at))?;
+        if let Some(t) = p.thumb.filter(|t| at.0 >= t.x - 4.) {
+            return Some(if at.1 < t.y {
+                Spot::Track(i, false)
+            } else if at.1 >= t.foot() {
+                Spot::Track(i, true)
+            } else {
+                Spot::Thumb(i)
+            });
+        }
+        let Some(row) = self.row_at(i, at.1).filter(|r| p.rows.contains(r)) else {
+            return Some(Spot::Blank(i));
+        };
+        let from = p.columns.iter().find(|c| c.0 == By::Name)?.1;
+        let on = at.0 >= from && at.0 < p.names.get(row - p.rows.start)? + 6.;
+        Some(if on {
+            Spot::Row(i, row)
+        } else {
+            Spot::Beside(i, row)
+        })
+    }
+    /// The row at a height, also above and below the ones in sight.
+    pub(crate) fn row_at(&self, pane: usize, y: f32) -> Option<usize> {
+        let p = self.layout.panes.get(pane)?;
+        let f = self.panes().get(pane)?.folder.as_ref()?;
+        let at = (y - p.list.y) as f64 + f.top;
+        (at >= 0.).then(|| (at / self.row.height() as f64) as usize)
+    }
+    /// The top edge of a row in the window.
+    pub fn row_y(&self, pane: usize, row: usize) -> f32 {
+        let top = self.panes()[pane].folder.as_ref().map_or(0., |f| f.top);
+        let y = row as f64 * self.row.height() as f64 - top;
+        self.layout.panes[pane].list.y + y as f32
+    }
+    /// The rectangle of a control that is in sight.
+    pub fn control(&self, spot: Spot) -> Option<&Control> {
+        self.layout.controls.iter().find(|c| c.spot == spot)
+    }
+}
+impl Layout {
+    fn add(&mut self, spot: Spot, at: Rect, name: impl Into<String>) {
+        self.controls.push(Control {
+            spot,
+            at,
+            name: name.into(),
+        })
+    }
+}
+/// The columns that have room, from left to right.
+fn columns(pane: &Pane, sheet: Rect) -> Vec<(By, f32, f32)> {
+    let room = sheet.w - 8. - BAR_ROOM;
+    let mut on: Vec<_> = pane.columns.0.iter().filter(|c| c.on).copied().collect();
+    let left = |on: &[crate::Column]| room - on.iter().map(|c| c.width).sum::<f32>();
+    for by in [By::Kind, By::Modified, By::Size] {
+        if left(&on) < NAME {
+            on.retain(|c| c.by != by)
+        }
+    }
+    let name = left(&on).max(60.);
+    let mut x = sheet.x + 8.;
+    on.iter()
+        .map(|c| {
+            let w = if c.by == By::Name { name } else { c.width };
+            x += w;
+            (c.by, x - w, w)
+        })
+        .collect()
+}
+fn thumb(list: Rect, top: f64, most: f64) -> Option<Rect> {
+    if most <= 0. {
+        return None;
+    }
+    let (from, room) = (list.y + 4., list.h - 8.);
+    let part = list.h as f64 / (list.h as f64 + most);
+    let h = (room * part as f32).clamp(28., room.max(28.));
+    let y = from + (room - h) * (top / most) as f32;
+    Some(Rect::new(list.right() - 10., y, 6., h))
+}
+/// The button under the words of a state.
+fn step_of(list: Rect, w: f32, more: bool) -> Rect {
+    let y = list.y + state_y(list) + if more { 52. } else { 32. };
+    Rect::new(list.x + (list.w - w) / 2., y, w, 30.)
+}
+/// How far down a list the title of a state is written.
+pub fn state_y(list: Rect) -> f32 {
+    (list.h * 0.38).max(92.).min((list.h - 90.).max(16.))
+}

@@ -16,6 +16,7 @@ island = {path="../island"}
 dock = {path="../dock"}
 artifacts = {path="../artifacts"}
 capture = {path="../capture"}
+files = {path="../files"}
 voice = {path="../voice"}
 webview2-com = "0.39"
 serde = { version = "1", features = ["derive"] }

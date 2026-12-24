@@ -1,0 +1,492 @@
+//! The window as a screen reader has it. What is in sight is a list of
+//! elements, built from the same places the pointer goes by. A folder of a
+//! hundred thousand is handed over as it is, and its rows out of sight are
+//! found and read one at a time on the reader's own thread.
+use super::*;
+use crate::access::{self, Element, Long, Sought, Tree, Verb, What};
+use ::files::{Chosen, Folder, Reach};
+use access::Part;
+use platform_win::listing::{By, Listing, Sort, AWAY, FOLDER, HIDDEN, LINK};
+use std::{
+    collections::HashMap,
+    sync::{Arc, OnceLock},
+};
+
+/// Clients hear of what changed no more often than this.
+const TELL: f64 = 0.1;
+
+/// Numbers from here on are rows. The next bit is the pane.
+const ROW: i32 = 1 << 30;
+const PANE: i32 = 1 << 29;
+const TABS: i32 = 1;
+const BAR: i32 = 2;
+const PLACES: i32 = 3;
+const CHOICES: i32 = 4;
+const STATUS: i32 = 5;
+const HEADER: i32 = 6;
+const LIST: i32 = 8;
+const STATE: i32 = 10;
+
+/// The number of a control, for as long as the window lives.
+fn number(spot: Spot) -> Option<i32> {
+    let (kind, pane, i) = match spot {
+        Spot::Tab(i) => (1, 0, i),
+        Spot::CloseTab(i) => (2, 0, i),
+        Spot::NewTab => (3, 0, 0),
+        Spot::Least => (4, 0, 0),
+        Spot::Most => (5, 0, 0),
+        Spot::Close => (6, 0, 0),
+        Spot::Back => (7, 0, 0),
+        Spot::Forward => (8, 0, 0),
+        Spot::Up => (9, 0, 0),
+        Spot::Crumb(p, i) => (10, p, i),
+        Spot::Inside(p, i) => (11, p, i),
+        Spot::Path(p) => (12, p, 0),
+        Spot::Filter(p) => (13, p, 0),
+        Spot::ClearFilter(p) => (14, p, 0),
+        Spot::Split => (15, 0, 0),
+        Spot::Pin(i) => (16, 0, i),
+        Spot::Drive(i) => (17, 0, i),
+        Spot::Fold => (18, 0, 0),
+        Spot::Column(p, by) => (19, p, by as usize),
+        Spot::Step(p) => (20, p, 0),
+        Spot::Choice(i) => (21, 0, i),
+        _ => return None,
+    };
+    Some(kind << 20 | (pane as i32 & 1) << 19 | (i as i32 & 0x7ffff))
+}
+/// The number of a file. The one its drive knows it by stays when others
+/// come and go beside it.
+fn row_number(list: &Listing, entry: u32, pane: usize) -> i32 {
+    let own = match list.id(entry as usize) {
+        0 => entry as u64,
+        id => id,
+    };
+    ROW | if pane > 0 { PANE } else { 0 } | (own & 0x1fff_ffff) as i32
+}
+
+/// One pane's files as they stood.
+struct Rows {
+    pane: usize,
+    list: Arc<Listing>,
+    rows: Arc<Vec<u32>>,
+    chosen: Chosen,
+    cut: Chosen,
+    columns: Vec<By>,
+    today: Moment,
+    day_first: bool,
+    whole_day: bool,
+    px: u32,
+    /// The row of each number, made when one out of sight is asked for.
+    places: OnceLock<HashMap<i32, u32>>,
+}
+impl Rows {
+    fn of(files: &Files, pane: usize, f: &Folder) -> Self {
+        let shared = files.shared.borrow();
+        let columns = files.layout.panes.get(pane).map_or(vec![], |l| {
+            let by = l.columns.iter().map(|c| c.0);
+            by.filter(|by| *by != By::Name).collect()
+        });
+        Self {
+            pane,
+            list: f.list.clone(),
+            rows: f.rows.clone(),
+            chosen: f.chosen.clone(),
+            cut: f.cut.clone(),
+            columns,
+            today: files.today,
+            day_first: shared.day_first,
+            whole_day: shared.whole_day,
+            px: files.icon_px(),
+            places: OnceLock::new(),
+        }
+    }
+    fn place(&self, id: i32) -> Option<u32> {
+        let all = self.places.get_or_init(|| {
+            let mut all = HashMap::with_capacity(self.rows.len());
+            for (row, i) in self.rows.iter().enumerate() {
+                // Of two with one number the first counts, as everywhere.
+                let number = row_number(&self.list, *i, self.pane);
+                all.entry(number).or_insert(row as u32);
+            }
+            all
+        });
+        all.get(&id).copied()
+    }
+    /// What stands beside the name, and what only shows as a mark.
+    fn more(&self, entry: u32) -> String {
+        let i = entry as usize;
+        let is = |what| self.list.is(i, what);
+        let mut said: Vec<String> = vec![];
+        for by in &self.columns {
+            let mut text = String::new();
+            match by {
+                By::Modified if self.list.time(i) > 0 => {
+                    let m = Moment::of(self.list.time(i));
+                    words::moment(m, self.today, self.day_first, self.whole_day, &mut text)
+                }
+                By::Size if !is(FOLDER) => words::size(self.list.size(i), &mut text),
+                By::Kind if !is(FOLDER) => {
+                    let ending = self.list.extension(self.list.kind(i));
+                    if let Some(kind) = listing::known_kind(ending, self.px) {
+                        text.push_str(&kind.words)
+                    }
+                }
+                _ => {}
+            }
+            if !text.is_empty() {
+                said.push(text)
+            }
+        }
+        for (is, word) in [
+            (is(FOLDER), words::FOLDER),
+            (is(LINK), words::LINK),
+            (is(AWAY), words::NOT_HERE),
+            (is(HIDDEN), words::HIDDEN),
+            (self.cut.has(entry), words::CUT),
+        ] {
+            if is {
+                said.push(word.into())
+            }
+        }
+        said.join(", ")
+    }
+    fn element(&self, row: usize) -> Option<Element> {
+        let entry = *self.rows.get(row)?;
+        Some(Element {
+            what: Some(What::Files),
+            help: self.more(entry),
+            chosen: Some(self.chosen.has(entry)),
+            place: Some((row as i32 + 1, self.rows.len() as i32)),
+            ..blank(
+                row_number(&self.list, entry, self.pane),
+                Part::ListItem,
+                self.list.shown(entry as usize),
+            )
+        })
+    }
+}
+impl Long for Rows {
+    fn list(&self) -> i32 {
+        LIST + self.pane as i32
+    }
+    fn row(&self, id: i32) -> Option<Element> {
+        self.element(self.place(id)? as usize)
+    }
+    fn after(&self, id: Option<i32>, sought: &Sought) -> Option<i32> {
+        let from = match id {
+            Some(id) => self.place(id)? as usize + 1,
+            None => 0,
+        };
+        let is = |entry: &&u32| match sought {
+            Sought::Any => true,
+            Sought::Name(name) => self.list.shown(**entry as usize) == *name,
+            Sought::Chosen(on) => self.chosen.has(**entry) == *on,
+        };
+        let entry = self.rows.get(from..)?.iter().find(is)?;
+        Some(row_number(&self.list, *entry, self.pane))
+    }
+    fn chosen(&self, most: usize) -> Vec<i32> {
+        if self.chosen.count() == 0 {
+            return vec![];
+        }
+        let chosen = self.rows.iter().filter(|i| self.chosen.has(**i));
+        let number = |i: &u32| row_number(&self.list, *i, self.pane);
+        chosen.take(most).map(number).collect()
+    }
+}
+fn blank(id: i32, part: Part, name: impl Into<String>) -> Element {
+    Element {
+        id,
+        parent: 0,
+        part,
+        name: name.into(),
+        help: String::new(),
+        keys: String::new(),
+        value: None,
+        bounds: RECT::default(),
+        point: POINT::default(),
+        what: None,
+        on: None,
+        chosen: None,
+        open: None,
+        level: None,
+        place: None,
+    }
+}
+
+/// Puts a window's elements together.
+struct Maker<'a> {
+    files: &'a Files,
+    /// The window's corner on the screen.
+    from: (i32, i32),
+    items: Vec<Element>,
+}
+impl Maker<'_> {
+    fn bounds(&self, r: ::files::Rect) -> RECT {
+        let k = self.files.scale;
+        RECT {
+            left: self.from.0 + (r.x * k) as i32,
+            top: self.from.1 + (r.y * k) as i32,
+            right: self.from.0 + (r.right() * k) as i32,
+            bottom: self.from.1 + (r.foot() * k) as i32,
+        }
+    }
+    fn put(&mut self, parent: usize, mut e: Element, at: ::files::Rect) -> usize {
+        e.parent = parent;
+        e.bounds = self.bounds(at);
+        e.point = POINT {
+            x: (e.bounds.left + e.bounds.right) / 2,
+            y: (e.bounds.top + e.bounds.bottom) / 2,
+        };
+        self.items.push(e);
+        self.items.len() - 1
+    }
+    /// Every control that a rule takes, as it is laid out.
+    fn controls(&mut self, parent: usize, part: Part, is: impl Fn(Spot) -> bool) {
+        let files = self.files;
+        for c in files.layout.controls.iter().filter(|c| is(c.spot)) {
+            let Some(id) = number(c.spot) else { continue };
+            let mut e = blank(id, part, c.name.clone());
+            e.what = Some(What::Files);
+            self.dress(&mut e, c.spot);
+            self.put(parent, e, c.at);
+        }
+    }
+    /// What a control says beside its name.
+    fn dress(&self, e: &mut Element, spot: Spot) {
+        let f = self.files;
+        match spot {
+            Spot::Tab(i) => e.chosen = Some(i == f.tab),
+            Spot::Path(p) => {
+                let open = f.address.as_ref().filter(|a| a.pane == p);
+                e.value = Some(match open.filter(|a| a.under.is_none()) {
+                    Some(a) => a.field.text.clone(),
+                    None => f.panes()[p].shown_path(f.now).display().to_string(),
+                });
+                e.help = words::PATH_HINT.into()
+            }
+            Spot::Filter(p) => e.value = Some(f.panes()[p].filter.text.clone()),
+            Spot::Column(p, by) => {
+                let sort: Sort = f.panes()[p].sort();
+                if sort.by == by {
+                    e.help = words::sorted(by, sort.down).into()
+                }
+            }
+            Spot::Choice(i) => {
+                let at = f.address.as_ref().and_then(|a| a.at);
+                e.chosen = Some(at == Some(i))
+            }
+            Spot::Fold => e.open = Some(!f.is_folded()),
+            Spot::Pin(_) | Spot::Drive(_) => {
+                let here = f.pane().shown_path(f.now);
+                if f.leads_to(spot).is_some_and(|p| p == here) {
+                    e.chosen = Some(true)
+                }
+            }
+            _ => {}
+        }
+    }
+    fn pane(&mut self, i: usize, long: &mut Vec<Arc<dyn Long>>) {
+        let files = self.files;
+        let (p, Some(l)) = (&files.panes()[i], files.layout.panes.get(i)) else {
+            return;
+        };
+        let name = files.name_of(p.shown_path(files.now));
+        let head = blank(HEADER + i as i32, Part::Toolbar, words::COLUMNS);
+        let head = self.put(0, head, l.header);
+        let mine = |s: Spot| matches!(s, Spot::Column(p, _) if p == i);
+        self.controls(head, Part::Button, mine);
+        if let Some(state) = files.state(i) {
+            let words = [state.title, state.more].join(" ");
+            let text = blank(STATE + i as i32, Part::Text, words.trim());
+            self.put(0, text, l.list);
+            return self.controls(0, Part::Button, |s| s == Spot::Step(i));
+        }
+        let list = blank(LIST + i as i32, Part::List, words::files_in(&name));
+        let list = self.put(0, list, l.list);
+        let Some(f) = p.folder.as_ref() else { return };
+        let rows = Rows::of(files, i, f);
+        let seen = l.rows.clone();
+        // The keyboard may have been left behind by the wheel.
+        let cursor = f.cursor_row().filter(|r| !seen.contains(r));
+        let above = cursor.filter(|r| *r < seen.start);
+        let below = cursor.filter(|r| *r >= seen.end);
+        for row in above.into_iter().chain(seen.clone()).chain(below) {
+            let Some(e) = rows.element(row) else { continue };
+            let y = files.row_y(i, row);
+            let (top, foot) = (y.max(l.list.y), (y + files.row.height()).min(l.list.foot()));
+            let at = if seen.contains(&row) && foot > top {
+                ::files::Rect::new(l.list.x, top, l.list.w, foot - top)
+            } else {
+                Default::default()
+            };
+            self.put(list, e, at);
+        }
+        long.push(Arc::new(rows))
+    }
+}
+/// The element the keyboard is on.
+fn focus(f: &Files) -> Option<i32> {
+    if let Some(a) = &f.address {
+        return match a.at {
+            Some(i) => number(Spot::Choice(i)),
+            None => number(Spot::Path(a.pane)),
+        };
+    }
+    let pane = f.at_pane();
+    match f.part {
+        ::files::Part::List => match f.pane().folder.as_ref() {
+            Some(folder) if f.state(pane).is_none() => match folder.cursor {
+                Some(entry) => Some(row_number(&folder.list, entry, pane)),
+                None => Some(LIST + pane as i32),
+            },
+            _ => number(Spot::Step(pane)),
+        },
+        ::files::Part::Filter => number(Spot::Filter(pane)),
+        _ => f.stop_at().and_then(number),
+    }
+}
+/// A window as it stands, with its corner on the screen at `from`.
+fn tree(files: &Files, from: (i32, i32)) -> Tree {
+    let mut m = Maker {
+        files,
+        from,
+        items: vec![],
+    };
+    let whole = ::files::Rect::new(0., 0., files.size.0, files.size.1);
+    m.put(0, blank(0, Part::Window, files.title(files.tab)), whole);
+    let l = &files.layout;
+    let title = ::files::Rect::new(0., 0., l.tabs, ::files::TITLE);
+    let tabs = m.put(0, blank(TABS, Part::Tabs, words::TABS), title);
+    m.controls(tabs, Part::Tab, |s| matches!(s, Spot::Tab(_)));
+    m.controls(0, Part::Button, |s| {
+        matches!(
+            s,
+            Spot::CloseTab(_) | Spot::NewTab | Spot::Least | Spot::Most | Spot::Close
+        )
+    });
+    let bar = ::files::Rect::new(0., ::files::TITLE, files.size.0, l.side.y - ::files::TITLE);
+    let bar = m.put(0, blank(BAR, Part::Toolbar, words::PATH), bar);
+    let button = |s: Spot| {
+        matches!(
+            s,
+            Spot::Back
+                | Spot::Forward
+                | Spot::Up
+                | Spot::Crumb(..)
+                | Spot::Inside(..)
+                | Spot::ClearFilter(_)
+                | Spot::Split
+        )
+    };
+    m.controls(bar, Part::Button, button);
+    let edit = |s: Spot| matches!(s, Spot::Path(_) | Spot::Filter(_));
+    m.controls(bar, Part::Edit, edit);
+    if let Some(at) = l.choices {
+        let choices = m.put(0, blank(CHOICES, Part::List, words::SUGGESTIONS), at);
+        m.controls(choices, Part::ListItem, |s| matches!(s, Spot::Choice(_)));
+        let trouble = files.address.as_ref().and_then(|a| a.trouble.as_ref());
+        if let Some(t) = trouble {
+            m.put(choices, blank(STATE + 2, Part::Text, t.title.clone()), at);
+        }
+    }
+    let places = m.put(0, blank(PLACES, Part::Toolbar, words::PLACES), l.side);
+    let place = |s: Spot| matches!(s, Spot::Pin(_) | Spot::Drive(_) | Spot::Fold);
+    m.controls(places, Part::Button, place);
+    let mut long = vec![];
+    for i in 0..files.panes().len() {
+        m.pane(i, &mut long)
+    }
+    let status = blank(STATUS, Part::Text, files.status().0);
+    if !status.name.is_empty() {
+        m.put(0, status, l.foot);
+    }
+    Tree {
+        items: m.items,
+        focus: focus(files),
+        long,
+    }
+}
+
+impl Manager {
+    /// A client asked for a window's list, or for something in it.
+    pub fn answer_access(&mut self, hwnd: HWND) {
+        let Some(i) = self.at(hwnd) else { return };
+        for (id, verb) in access::jobs(hwnd) {
+            let f = &mut self.windows[i].files;
+            f.now = now();
+            asked(f, id, verb);
+            f.lay();
+            self.windows[i].dirty = true
+        }
+        let f = &self.windows[i].files;
+        access::hand(hwnd, tree(f, frame::on_screen(hwnd, (0, 0))));
+        self.serve(hwnd)
+    }
+    /// A window was drawn. Clients that follow it hear of it a moment later,
+    /// and of many pictures only once.
+    pub fn drawn_for_access(&mut self, i: usize) {
+        let w = &mut self.windows[i];
+        if w.tells.is_none() && access::is_followed(w.hwnd, w.files.active) {
+            w.tells = Some(now() + TELL)
+        }
+    }
+    pub fn tell(&mut self, i: usize) {
+        let w = &mut self.windows[i];
+        w.tells = None;
+        if !access::is_followed(w.hwnd, w.files.active) {
+            return;
+        }
+        let f = &w.files;
+        access::hand(w.hwnd, tree(f, frame::on_screen(w.hwnd, (0, 0))));
+        // A folder that came up, or what a filter left of it.
+        let said = match f.state(f.at_pane()) {
+            Some(state) => format!("{} {}", state.title, state.more),
+            None => words::arrived(&f.title(f.tab), &f.status().0),
+        };
+        let of = (f.pane().path.clone(), f.pane().filter.text.clone());
+        if w.said.as_ref() != Some(&of) {
+            w.said = Some(of);
+            if self.prefs.announce && f.active {
+                access::say(w.hwnd, said.trim())
+            }
+        }
+    }
+}
+/// Do what a client asked of an element.
+fn asked(f: &mut Files, id: i32, verb: Verb) {
+    if id & ROW != 0 {
+        let pane = usize::from(id & PANE != 0);
+        let folder = f.panes().get(pane).and_then(|p| p.folder.as_ref());
+        let row = folder.and_then(|folder| {
+            let is = |i: &u32| row_number(&folder.list, *i, pane) == id;
+            folder.rows.iter().position(is)
+        });
+        let Some(row) = row else { return };
+        let how = match verb {
+            Verb::Press => Reach::Open,
+            Verb::Choose => Reach::Only,
+            Verb::Add(on) => Reach::Add(on),
+            Verb::Focus => Reach::Go,
+            Verb::Reveal => Reach::See,
+            _ => return,
+        };
+        return f.reach_row(pane, row, how);
+    }
+    let mut controls = f.layout.controls.iter();
+    let Some(spot) = controls
+        .find(|c| number(c.spot) == Some(id))
+        .map(|c| c.spot)
+    else {
+        return;
+    };
+    match verb {
+        Verb::Press | Verb::Choose | Verb::Flip => f.reach_press(spot),
+        // The one thing that opens and closes is the bar at the side.
+        Verb::Open(on) if on == f.is_folded() => f.reach_press(spot),
+        Verb::Focus => f.reach(spot),
+        Verb::Write(text) => f.reach_write(spot, &text),
+        _ => {}
+    }
+}

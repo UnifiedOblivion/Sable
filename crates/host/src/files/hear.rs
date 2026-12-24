@@ -1,0 +1,306 @@
+//! What the workers leave in the inbox, and the watch over the folders in
+//! sight.
+use super::*;
+use platform_win::listing::{Drive, Typed};
+use std::sync::Arc;
+
+/// A folder that changes all the time is read again this often at most.
+const AGAIN: f64 = 0.3;
+
+/// What a worker leaves in the inbox.
+pub enum News {
+    /// Somebody outside wants to see something, and waits for it.
+    Ask(Ask, Arc<Asked>),
+    /// The graphics card is ready to take over from the processor.
+    Card(Result<Card>),
+    Loaded(u64, Box<std::result::Result<work::Ready, Trouble>>),
+    SoFar(u64, usize),
+    Order(u64, Arc<Vec<u32>>),
+    Icon(icons::Found),
+    Followed(u64, Typed),
+    Completed(u64, Vec<String>),
+    /// By the window it was opened from.
+    Opened(isize, PathBuf, Opened),
+    Paste(isize, String),
+    Watching(PathBuf, Option<Watch>),
+    /// Something changed in a folder.
+    Changed(PathBuf),
+    /// Windows says from now on when a type gets another icon.
+    Listening(TypesWatch),
+    /// Sable's settings are watched, and may have changed.
+    Settling(Watch),
+    Settled,
+    Settings(Option<Box<Preferences>>),
+    Pins(Vec<(Home, PathBuf)>, Option<PathBuf>),
+    Drives(Vec<Drive>),
+    Drive(Drive),
+}
+/// A folder in sight, and who hears of its changes.
+pub struct Watched {
+    path: PathBuf,
+    /// Held for as long as the folder is in sight.
+    watch: Option<Watch>,
+    /// When it was last read, and how long that took.
+    read: (f64, f64),
+    /// Something changed since.
+    due: bool,
+}
+impl Watched {
+    #[cfg(test)]
+    pub fn is_on(&self) -> bool {
+        self.watch.is_some()
+    }
+    /// When it may be read again. One that takes long to read waits longer.
+    fn next(&self) -> f64 {
+        self.read.0 + AGAIN.max(self.read.1 * 8.)
+    }
+}
+impl Manager {
+    pub fn take_news(&mut self) {
+        while let Ok(news) = self.news.try_recv() {
+            self.hear(news)
+        }
+    }
+    fn draw_all(&mut self) {
+        self.windows.iter_mut().for_each(|w| w.dirty = true)
+    }
+    fn hear(&mut self, news: News) {
+        match news {
+            News::Ask(ask, asked) => {
+                if asked.is_over() {
+                    return;
+                }
+                let at = said(self.ask(ask)).and_then(|hwnd| self.at(hwnd));
+                match at {
+                    Some(i) => self.windows[i].asked = Some(asked),
+                    None => asked.refuse(),
+                }
+            }
+            News::Card(card) => {
+                self.calling = false;
+                let Some(card) = said(card) else {
+                    // This PC has none that works. The processor goes on.
+                    self.cards = false;
+                    return;
+                };
+                // Someone may have come back since it was called, or gone.
+                if card.warp == self.rested {
+                    self.card = Some(card)
+                } else {
+                    self.call(self.rested)
+                }
+            }
+            News::Loaded(ticket, answer) => self.loaded(ticket, *answer),
+            News::SoFar(ticket, n) => {
+                for w in self.windows.iter_mut().filter(|w| w.files.awaits(ticket)) {
+                    w.files.so_far(ticket, n);
+                    let mut panes = w.files.panes().iter();
+                    w.dirty |= panes.any(|p| p.is_slow(now()))
+                }
+            }
+            News::Order(ticket, order) => {
+                for w in &mut self.windows {
+                    w.files.ordered(ticket, order.clone())
+                }
+                self.draw_all()
+            }
+            News::Icon(icons::Found::Kind(ending, px, kind)) => {
+                let kinds = vec![(ending, kind)];
+                self.shared.borrow_mut().kinds.add(px, kinds);
+                self.draw_all()
+            }
+            News::Icon(icons::Found::Own(list, entry, icon)) => {
+                for w in &mut self.windows {
+                    w.files.icons(&list, vec![(entry, icon.clone())])
+                }
+                self.draw_all()
+            }
+            News::Followed(ticket, to) => {
+                for w in &mut self.windows {
+                    w.files.now = now();
+                    w.files.followed(ticket, to.clone())
+                }
+                self.draw_all();
+                self.serve_all()
+            }
+            News::Completed(ticket, found) => {
+                for w in &mut self.windows {
+                    w.files.completed(ticket, found.clone())
+                }
+                self.draw_all()
+            }
+            News::Opened(hwnd, path, done) => self.opened(HWND(hwnd as _), &path, done),
+            News::Paste(hwnd, text) => {
+                let hwnd = HWND(hwnd as _);
+                if let Some(i) = self.at(hwnd) {
+                    self.windows[i].files.write(&text);
+                    self.windows[i].dirty = true;
+                    self.serve(hwnd)
+                }
+            }
+            News::Watching(path, watch) => {
+                // Nobody may look at it any more by now.
+                if let Some(w) = self.watched.iter_mut().find(|w| w.path == path) {
+                    w.watch = watch
+                }
+            }
+            News::Changed(path) => {
+                let all = self.watched.iter_mut();
+                all.filter(|w| w.path == path).for_each(|w| w.due = true);
+                self.look_again()
+            }
+            News::Listening(watch) => self.types = Some(watch),
+            News::Settling(watch) => self.settings = Some(watch),
+            News::Settled => self.work.settings(),
+            News::Settings(prefs) => {
+                if let Some(prefs) = prefs.filter(|p| **p != self.prefs) {
+                    self.prefs = *prefs;
+                    self.dress(ContrastTheme::current())
+                }
+            }
+            News::Pins(pins, profile) => {
+                let pin = |(home, path)| Pin { home, path };
+                let mut shared = self.shared.borrow_mut();
+                shared.pins = pins.into_iter().map(pin).collect();
+                shared.profile = profile;
+                drop(shared);
+                self.draw_all()
+            }
+            News::Drives(mut all) => {
+                let mut shared = self.shared.borrow_mut();
+                for d in &mut all {
+                    // What is known of it stays until it has answered anew.
+                    if let Some(old) = shared.drives.iter().find(|o| o.root == d.root) {
+                        (d.label, d.room) = (old.label.clone(), old.room)
+                    }
+                }
+                shared.drives = all;
+                drop(shared);
+                self.draw_all()
+            }
+            News::Drive(d) => {
+                let mut shared = self.shared.borrow_mut();
+                if let Some(old) = shared.drives.iter_mut().find(|o| o.root == d.root) {
+                    *old = d
+                }
+                drop(shared);
+                self.draw_all()
+            }
+        }
+    }
+    fn opened(&mut self, hwnd: HWND, path: &Path, done: Opened) {
+        let Some(i) = self.at(hwnd) else { return };
+        let w = &mut self.windows[i];
+        w.files.now = now();
+        match done {
+            Opened::Started => return,
+            Opened::Folder(to) => w.files.show(&to, vec![]),
+            Opened::Failed(code) => {
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                w.files.note = Some(words::not_opened(&name.to_string_lossy(), code))
+            }
+        }
+        w.dirty = true;
+        self.serve(hwnd)
+    }
+    fn loaded(&mut self, ticket: u64, answer: std::result::Result<work::Ready, Trouble>) {
+        self.work.done(ticket);
+        let Some(i) = self.windows.iter().position(|w| w.files.awaits(ticket)) else {
+            return;
+        };
+        let f = &mut self.windows[i].files;
+        f.now = now();
+        match answer {
+            Ok(ready) => {
+                let l = &ready.loaded;
+                let (path, at, list) = (l.path.clone(), l.at, l.list.clone());
+                self.shared.borrow_mut().kinds.add(ready.px, ready.kinds);
+                f.loaded(ticket, Ok(ready.loaded));
+                if ready.px == f.icon_px() {
+                    f.icons(&list, ready.icons)
+                }
+                self.fresh(path, at, ready.since, ready.took)
+            }
+            Err(trouble) => {
+                f.loaded(ticket, Err(trouble));
+            }
+        }
+        self.windows[i].dirty = true;
+        self.watch();
+        self.reveal(i);
+        // The first folder is in sight, so this keeps nobody waiting.
+        self.work.watch_settings()
+    }
+    /// A folder was read just now: hear of its changes from then on.
+    fn fresh(&mut self, path: PathBuf, at: Option<Whereabouts>, since: Option<i64>, took: f64) {
+        let read = (now(), took);
+        if let Some(w) = self.watched.iter_mut().find(|w| w.path == path) {
+            w.read = read;
+            return;
+        }
+        let shows = |w: &Win| w.files.in_sight().any(|f| f.path == path);
+        if self.windows.iter().any(shows) {
+            self.hear_of(path, at, since, read)
+        }
+    }
+    fn hear_of(
+        &mut self,
+        path: PathBuf,
+        at: Option<Whereabouts>,
+        since: Option<i64>,
+        read: (f64, f64),
+    ) {
+        self.work.watch(path.clone(), at, since);
+        self.watched.push(Watched {
+            path,
+            watch: None,
+            read,
+            due: false,
+        })
+    }
+    /// Keep a watch on every folder in sight, and on no other.
+    pub fn watch(&mut self) {
+        let mut seen: Vec<(PathBuf, Option<Whereabouts>)> = vec![];
+        for w in self.windows.iter().filter(|w| !frame::minimized(w.hwnd)) {
+            for f in w.files.in_sight() {
+                if !seen.iter().any(|s| s.0 == f.path) {
+                    seen.push((f.path.clone(), f.at))
+                }
+            }
+        }
+        self.watched.retain(|w| seen.iter().any(|s| s.0 == w.path));
+        for (path, at) in seen {
+            if !self.watched.iter().any(|w| w.path == path) {
+                // It was out of sight, and may have changed since then.
+                self.hear_of(path, at, None, (0., 0.))
+            }
+        }
+    }
+    /// Nothing is read again while someone draws a rectangle or holds the
+    /// scroll bar: the rows stay under their hand.
+    fn is_held(&self) -> bool {
+        self.windows.iter().any(|w| w.files.is_held())
+    }
+    /// When a folder that changed is to be read again.
+    pub fn next_look(&self) -> Option<f64> {
+        let due = self.watched.iter().filter(|w| w.due && !self.is_held());
+        due.map(Watched::next).min_by(f64::total_cmp)
+    }
+    pub fn look_again(&mut self) {
+        let at = now();
+        if self.next_look().is_none_or(|t| t > at) {
+            return;
+        }
+        let mut due = vec![];
+        for w in self.watched.iter_mut().filter(|w| w.due && w.next() <= at) {
+            w.due = false;
+            w.read.0 = at;
+            due.push(w.path.clone())
+        }
+        for w in &mut self.windows {
+            w.files.now = at;
+            due.iter().for_each(|path| w.files.look_again(path))
+        }
+        self.serve_all()
+    }
+}

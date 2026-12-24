@@ -1,6 +1,7 @@
 #![allow(clippy::too_many_arguments)]
 mod bitmap;
 mod board;
+pub mod chain;
 mod clocks;
 mod effects;
 mod field;
@@ -9,6 +10,7 @@ mod gauges;
 mod grains;
 mod ground;
 mod halftone;
+mod lines;
 mod lozenge;
 mod matrix;
 mod page;
@@ -18,6 +20,7 @@ mod shadow;
 mod signals;
 mod skies;
 mod sphere;
+mod stamps;
 mod theme;
 mod views;
 pub use clocks::Dial;
@@ -25,6 +28,7 @@ pub use field::{LightField, RIPPLE};
 pub use gauges::RingGauge;
 pub use grains::{GrainRing, SLICES};
 pub use halftone::{PatternScope, Tone};
+pub use lines::{Cut, Line};
 pub use lozenge::Lozenge;
 pub use matrix::Scatter;
 pub use signals::{Signal, SignalStyle};
@@ -890,6 +894,9 @@ pub struct Renderer {
     /// The Windows contrast theme everything is drawn in, if one is on.
     theme: std::cell::Cell<Option<ContrastTheme>>,
     press: RefCell<halftone::Press>,
+    /// The letters of long lists. Empty until one is drawn.
+    lines: RefCell<lines::Lines>,
+    stamps: RefCell<stamps::Stamps>,
 }
 impl Renderer {
     pub fn new() -> Result<Self> {
@@ -936,6 +943,8 @@ impl Renderer {
                 pattern: Default::default(),
                 theme: Default::default(),
                 press: Default::default(),
+                lines: Default::default(),
+                stamps: Default::default(),
             };
             renderer.optics = icons::prewarm(&renderer)?;
             Ok(renderer)
@@ -1267,6 +1276,9 @@ pub struct Resources {
     solid: Option<ID2D1SolidColorBrush>,
     gradients: HashMap<u64, Gradient>,
     bitmaps: HashMap<usize, CachedBitmap>,
+    /// Pictures kept past the 64 every surface has. A list of programs shows
+    /// more than that at once.
+    pub(crate) more_bitmaps: usize,
     labels: HashMap<u64, CachedLabel>,
     optics_ready: Option<[u32; 5]>,
     grain: Option<ID2D1BitmapBrush>,

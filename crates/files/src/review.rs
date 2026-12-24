@@ -1,0 +1,342 @@
+//! Pictures of the whole window to look at, in every style, on a drawn
+//! desktop. They are made from a folder that exists nowhere.
+use crate::{tests::*, *};
+use platform_win::{
+    contrast::ContrastTheme,
+    listing::{kind, now_ticks, Drive, DriveKind, Home},
+};
+use render::{InterfaceStyle, Material, Preferences, SurfaceId};
+
+const HOUR: i64 = 36_000_000_000;
+const DIR: u32 = 0x10;
+
+/// A project as people have them: folders, long names, every kind of file.
+pub(crate) fn project() -> Vec<(&'static str, u64, i64, u32)> {
+    let ago = |hours: i64| now_ticks() - hours * HOUR;
+    vec![
+        (".git", 0, ago(1), DIR | 2),
+        ("assets", 0, ago(3), DIR),
+        ("crates", 0, ago(1), DIR),
+        ("docs", 0, ago(30), DIR),
+        ("installer", 0, ago(24 * 12), DIR),
+        ("site", 0, ago(24 * 40), DIR),
+        ("target", 0, ago(2), DIR),
+        ("ui", 0, ago(26), DIR),
+        (".gitattributes", 164, ago(24 * 200), 0),
+        (".gitignore", 412, ago(24 * 60), 0),
+        (
+            "Annual report 2025, final version with comments from everyone.docx",
+            2_483_112,
+            ago(24 * 9),
+            0,
+        ),
+        ("Cargo.lock", 98_304, ago(5), 0),
+        ("Cargo.toml", 2_214, ago(5), 0),
+        ("CHANGELOG.md", 48_120, ago(28), 0),
+        ("Desert at dawn.jpg", 6_912_004, ago(24 * 500), 0),
+        ("Interview, second take.mp4", 1_842_330_112, ago(24 * 3), 0),
+        ("LICENSE", 1_078, ago(24 * 700), 0),
+        ("Quarterly numbers.xlsx", 318_422, ago(49), 0),
+        ("README.md", 9_310, ago(4), 0),
+        ("rust-toolchain.toml", 88, ago(24 * 90), 0),
+        ("Theme for strings.mp3", 8_412_990, ago(24 * 33), 0),
+        (
+            "Zeichnung für Köln (überarbeitet).pdf",
+            1_204_331,
+            ago(24 * 20),
+            0,
+        ),
+        ("backup 2026-12-01.zip", 734_003_200, ago(24 * 22), 0),
+        ("build.ps1", 1_902, ago(24 * 2), 0),
+        ("notes.txt", 0, ago(0), 0),
+        ("setup.exe", 24_117_248, ago(24 * 6), 0),
+        ("vector mark.svg", 3_401, ago(24 * 51), 0),
+    ]
+}
+pub(crate) struct Look {
+    pub name: &'static str,
+    pub style: InterfaceStyle,
+    pub material: Material,
+    /// One of Windows' contrast themes.
+    pub theme: Option<ContrastTheme>,
+}
+const fn look(name: &'static str, style: InterfaceStyle, material: Material) -> Look {
+    Look {
+        name,
+        style,
+        material,
+        theme: None,
+    }
+}
+/// Two of the themes Windows comes with, one dark and one pale.
+const NIGHT: ContrastTheme = ContrastTheme {
+    window: 0x000000,
+    text: 0xffffff,
+    highlight: 0xd6b4fd,
+    chosen: 0x2b2b2b,
+};
+const DESERT: ContrastTheme = ContrastTheme {
+    window: 0xfffaef,
+    text: 0x3d3d3d,
+    highlight: 0x903909,
+    chosen: 0xfff5e3,
+};
+pub(crate) const LOOKS: [Look; 11] = [
+    look("sable-glass", InterfaceStyle::Sable, Material::LiquidGlass),
+    look(
+        "sable-dark-glass",
+        InterfaceStyle::Sable,
+        Material::DarkLiquidGlass,
+    ),
+    look(
+        "sable-light",
+        InterfaceStyle::Sable,
+        Material::LightLiquidGlass,
+    ),
+    look("dither", InterfaceStyle::Dither, Material::PureObsidian),
+    look(
+        "dither-light",
+        InterfaceStyle::Dither,
+        Material::LightLiquidGlass,
+    ),
+    look("focus", InterfaceStyle::Focus, Material::PureObsidian),
+    look(
+        "focus-light",
+        InterfaceStyle::Focus,
+        Material::LightLiquidGlass,
+    ),
+    look("sable-solid", InterfaceStyle::Sable, Material::PureObsidian),
+    look("sable-graphite", InterfaceStyle::Sable, Material::Graphite),
+    Look {
+        theme: Some(NIGHT),
+        ..look("night", InterfaceStyle::Sable, Material::LiquidGlass)
+    },
+    Look {
+        theme: Some(DESERT),
+        ..look("desert", InterfaceStyle::Dither, Material::PureObsidian)
+    },
+];
+pub(crate) fn skin(l: &Look) -> (Skin, Preferences) {
+    let prefs = Preferences {
+        interface_style: l.style,
+        material: l.material,
+        ..Default::default()
+    };
+    let look = prefs.look(SurfaceId::Search);
+    (Skin::of(look, l.theme.is_none(), &prefs, l.theme), prefs)
+}
+/// Something with light and dark in it, for a glass to lie over. It stands
+/// in for the compositor: blurred, and toned as the palette asks.
+fn desktop(w: usize, h: usize, p: render::Palette) -> Image {
+    let mut pixels = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
+            let hill = ((u * 5.).sin() * 0.14 + 0.55 - v).clamp(-0.2, 0.2) * 2.5 + 0.5;
+            let mix = |a: f32, b: f32| (a + (b - a) * hill).clamp(0., 255.) as u32;
+            let sun = (1. - ((u - 0.75).powi(2) * 3. + (v - 0.2).powi(2) * 6.).sqrt()).max(0.);
+            let add = (sun * 90.) as u32;
+            let (r, g, b) = (
+                mix(38., 214.) + add,
+                mix(44., 150.) + add,
+                mix(74., 168.) + add,
+            );
+            let n = p.seen(r.min(255) << 16 | g.min(255) << 8 | b.min(255));
+            pixels.extend([n as u8, (n >> 8) as u8, (n >> 16) as u8, 255])
+        }
+    }
+    Image {
+        width: w as u32,
+        height: h as u32,
+        pixels,
+    }
+}
+pub(crate) fn stage(scale: f32) -> Stage {
+    let mut s = Stage::new();
+    s.f.scale = scale;
+    s.f.row = Row::Middle;
+    let px = s.f.icon_px();
+    let endings = [
+        "",
+        "docx",
+        "lock",
+        "toml",
+        "md",
+        "jpg",
+        "mp4",
+        "xlsx",
+        "mp3",
+        "pdf",
+        "zip",
+        "ps1",
+        "txt",
+        "exe",
+        "svg",
+        "gitattributes",
+        "gitignore",
+    ];
+    // In the program a worker asks. Here nobody waits.
+    let kinds = std::thread::spawn(move || {
+        let all = endings.map(|e| (Box::<str>::from(e), kind(e, px)));
+        all.into_iter().collect::<Vec<_>>()
+    });
+    let shared = s.f.shared.clone();
+    let mut shared = shared.borrow_mut();
+    shared.kinds.add(px, kinds.join().unwrap());
+    let home = |home, name: &str| Pin {
+        home,
+        path: format!(r"C:\Users\one\{name}").into(),
+    };
+    shared.pins = vec![
+        home(Home::Desktop, "Desktop"),
+        home(Home::Downloads, "Downloads"),
+        home(Home::Documents, "Documents"),
+        home(Home::Pictures, "Pictures"),
+        home(Home::Music, "Music"),
+        home(Home::Videos, "Videos"),
+    ];
+    let drive = |letter: char, label: &str, kind, free: u64, all: u64| Drive {
+        root: format!("{letter}:\\").into(),
+        letter,
+        label: label.into(),
+        kind,
+        room: (all > 0).then_some((free << 30, all << 30)),
+    };
+    shared.drives = vec![
+        drive('C', "System", DriveKind::Fixed, 412, 931),
+        drive('E', "Archive", DriveKind::Fixed, 96, 1863),
+        drive('N', "Studio", DriveKind::Network, 0, 0),
+    ];
+    s
+}
+pub(crate) fn picture(s: &mut Stage, l: &Look, name: &str) {
+    let Some(dir) = std::env::var_os("SABLE_REVIEW") else {
+        return;
+    };
+    let (skin, _) = skin(l);
+    s.f.lay();
+    let (size, scale) = (s.f.size, s.f.scale);
+    let r = s.f.renderer.clone();
+    r.set_theme(l.theme);
+    let behind = skin.body.glass.then(|| {
+        let (w, h) = ((size.0 * scale) as usize, (size.1 * scale) as usize);
+        desktop(w, h, skin.body)
+    });
+    let path = Path::new(&dir).join(format!("{}-{name}-{}.png", l.name, (scale * 100.) as u32));
+    let image = r.snapshot(size.0, size.1, scale, |c| {
+        if let Some(behind) = &behind {
+            c.image(behind, 0., 0., size.0, size.1)
+        }
+        s.f.draw(c, &skin)
+    });
+    let png = render::encode_png(&image.unwrap()).unwrap();
+    std::fs::write(path, png).unwrap()
+}
+/// The window as it is most of the day.
+fn window(l: &Look, scale: f32) {
+    let mut s = stage(scale);
+    s.show(r"C:\Users\one\Projects\Sable", &project());
+    s.f.open_tab(Path::new(r"C:\Users\one\Downloads"), true);
+    s.f.wants();
+    s.click(s.row(12, false), NONE);
+    s.f.now += 1.;
+    s.f.step(0.1);
+    s.f.lay();
+    let at = s.row(8, false);
+    s.f.moved((at.0 + 20., at.1), NONE);
+    picture(&mut s, l, "window")
+}
+/// What a person meets on the way, one after another.
+fn scenes(l: &Look) {
+    let files = project();
+    let start = || {
+        let mut s = stage(1.);
+        s.f.size = (940., 560.);
+        s.show(r"C:\Users\one\Projects\Sable", &files);
+        s.f.shared.borrow_mut().hidden = true;
+        s.f.show_hidden();
+        s.f.lay();
+        s
+    };
+    let shift = Mods {
+        shift: true,
+        ..CTRL
+    };
+    // Several chosen, the keyboard on another one, some cut and some hidden.
+    let mut s = start();
+    s.click(s.row(3, false), NONE);
+    s.click(s.row(6, false), SHIFT);
+    s.click(s.row(9, false), CTRL);
+    s.f.key(Key::Down, CTRL, false);
+    s.f.key(Key::Down, CTRL, false);
+    let cut = s.f.pane().folder.as_ref().unwrap().rows[13];
+    let f = s.f.pane_mut().folder.as_mut().unwrap();
+    let list = f.list.clone();
+    f.cut.set(&list, cut, true);
+    picture(&mut s, l, "chosen");
+    // A filter with something to find, and one without.
+    let mut s = start();
+    s.key(Key::Letter('F'), CTRL);
+    s.text("to");
+    picture(&mut s, l, "filter");
+    s.text("tally different");
+    picture(&mut s, l, "nothing");
+    // The path being written, and a command.
+    let mut s = start();
+    s.key(Key::Letter('L'), CTRL);
+    s.text("d");
+    let Some(Want::Complete { ticket, .. }) = s.f.wants().pop() else {
+        panic!("nothing was looked up")
+    };
+    s.f.completed(ticket, vec!["docs".into(), "drafts".into()]);
+    s.key(Key::Down, NONE);
+    s.key(Key::Down, NONE);
+    picture(&mut s, l, "path");
+    s.key(Key::Letter('P'), shift);
+    s.text("s");
+    picture(&mut s, l, "commands");
+    // Two panes, a rectangle being drawn in the second.
+    let mut s = start();
+    s.f.size = (1180., 560.);
+    s.f.lay();
+    s.key(Key::Letter('\\'), CTRL);
+    s.answer(&files);
+    s.f.now += 1.;
+    let from = s.row(9, true);
+    s.f.down(Button::Left, from, 1, NONE);
+    s.f.moved((from.0 + 90., from.1 + 100.), NONE);
+    picture(&mut s, l, "panes");
+    // A folder that went away, one that takes long, and one that is empty,
+    // in a window so small that only icons are left at the side.
+    let mut s = start();
+    s.f.size = (600., 420.);
+    s.f.show(Path::new(r"C:\Users\one\Projects\Old"), vec![]);
+    let ticket = s.f.wants().into_iter().find_map(|w| match w {
+        Want::Read { ticket, .. } => Some(ticket),
+        _ => None,
+    });
+    s.f.so_far(ticket.unwrap(), 48_200);
+    s.f.now += 1.;
+    picture(&mut s, l, "slow");
+    let gone = Trouble::Gone(r"C:\Users\one\Projects".into());
+    s.f.loaded(ticket.unwrap(), Err(gone));
+    picture(&mut s, l, "gone")
+}
+macro_rules! looks {
+    ($($name:ident: $i:expr),*) => {$(
+        #[test]
+        #[ignore = "Writes pictures to the folder in SABLE_REVIEW"]
+        fn $name() {
+            window(&LOOKS[$i], 1.);
+            window(&LOOKS[$i], 1.5);
+            window(&LOOKS[$i], 2.);
+            scenes(&LOOKS[$i])
+        }
+    )*};
+}
+// Each on a thread of its own.
+looks! {
+    look_sable_glass: 0, look_sable_dark: 1, look_sable_light: 2, look_dither: 3,
+    look_dither_light: 4, look_focus: 5, look_focus_light: 6, look_sable_solid: 7,
+    look_sable_graphite: 8, look_night: 9, look_desert: 10
+}

@@ -22,6 +22,8 @@ mod export_dock;
 mod export_taskbar;
 mod export_voice;
 mod file_manager;
+#[path = "files/mod.rs"]
+mod files_window;
 mod fullscreen;
 mod glass;
 mod installed;
@@ -2322,6 +2324,7 @@ fn attach_parent_console_if_cli() {
                 | "--settings-host"
                 | "--editor-host"
                 | "--record-host"
+                | "--files"
                 | "--remove-agent-hooks"
         )
     ) {
@@ -2463,6 +2466,7 @@ fn run() -> AnyResult<()> {
         Some("--settings-host") => return webview_settings::host(),
         Some("--editor-host") => return editor_host::host(),
         Some("--record-host") => return capture::record::run_host(),
+        Some("--files") => return files_window::role(),
         // Sable Setup's uninstaller, before it removes the program.
         Some("--remove-agent-hooks") => {
             // Sable Setup runs this as it removes the program: nothing is

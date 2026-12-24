@@ -917,6 +917,9 @@ impl App {
                 what => self.press(place, what, false),
             },
             Verb::Focus => self.access_focus(place, e),
+            // Only long lists have more than one chosen, or rows out of
+            // sight. The shell has none.
+            Verb::Add(_) | Verb::Reveal => Ok(()),
             Verb::Level(to) => match (place, e.what) {
                 (Some(place), Some(what)) => self.set_level(place, what, to),
                 _ => Ok(()),

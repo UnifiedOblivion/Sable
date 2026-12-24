@@ -1,0 +1,403 @@
+//! A folder in memory: every name end to end, and a column for each thing
+//! that is known of a file. Nothing here owns a string of its own, so a
+//! million files are a handful of blocks of some fifty bytes a file.
+use std::collections::HashMap;
+
+pub const FOLDER: u8 = 1;
+pub const HIDDEN: u8 = 2;
+pub const SYSTEM: u8 = 4;
+/// It leads somewhere else: a symbolic link or a junction.
+pub const LINK: u8 = 8;
+/// Its content is not on this PC. Reading it would fetch it.
+pub const AWAY: u8 = 16;
+
+#[derive(Debug)]
+pub struct Listing {
+    /// The names in UTF-8, with a lone half of a letter pair as three bytes,
+    /// so any name Windows allows comes back as it was.
+    names: Vec<u8>,
+    /// Where each name begins, and where the last one ends.
+    start: Vec<u32>,
+    size: Vec<u64>,
+    /// When it was last written, as Windows counts: 100 ns since 1601.
+    time: Vec<i64>,
+    /// The number the drive knows it by. Nought where it has none.
+    id: Vec<u64>,
+    kind: Vec<u16>,
+    flags: Vec<u8>,
+    /// Every extension once, in lower case. The first is none.
+    kinds: Vec<Box<[u8]>>,
+    known: HashMap<Box<[u8]>, u16>,
+    last: (u64, u16),
+}
+impl Default for Listing {
+    fn default() -> Self {
+        Self {
+            names: vec![],
+            start: vec![0],
+            size: vec![],
+            time: vec![],
+            id: vec![],
+            kind: vec![],
+            flags: vec![],
+            kinds: vec![Box::default()],
+            known: HashMap::new(),
+            last: (0, 0),
+        }
+    }
+}
+
+/// Append UTF-16 as UTF-8. Runs of plain letters go eight at a time.
+fn narrow(src: &[u16], out: &mut Vec<u8>) {
+    out.reserve(src.len() * 3 + 16);
+    let mut i = 0;
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        use std::arch::x86_64::*;
+        let high = _mm_set1_epi16(0xff80u16 as i16);
+        while i + 8 <= src.len() {
+            let v = _mm_loadu_si128(src.as_ptr().add(i).cast());
+            let plain = _mm_cmpeq_epi16(_mm_and_si128(v, high), _mm_setzero_si128());
+            if _mm_movemask_epi8(plain) != 0xffff {
+                break;
+            }
+            // SAFETY: the reserve above leaves room for every unit and one
+            // whole vector more.
+            _mm_storel_epi64(
+                out.as_mut_ptr().add(out.len()).cast(),
+                _mm_packus_epi16(v, v),
+            );
+            out.set_len(out.len() + 8);
+            i += 8;
+        }
+    }
+    while i < src.len() {
+        let mut c = src[i] as u32;
+        i += 1;
+        if (0xd800..0xdc00).contains(&c) {
+            if let Some(&low) = src.get(i).filter(|l| (0xdc00..0xe000).contains(*l)) {
+                c = 0x10000 + ((c - 0xd800) << 10) + (low as u32 - 0xdc00);
+                i += 1;
+            }
+        }
+        let tail = |shift: u32| 0x80 | (c >> shift & 63) as u8;
+        match c {
+            ..0x80 => out.push(c as u8),
+            0x80..0x800 => out.extend([0xc0 | (c >> 6) as u8, tail(0)]),
+            0x800..0x10000 => out.extend([0xe0 | (c >> 12) as u8, tail(6), tail(0)]),
+            _ => out.extend([0xf0 | (c >> 18) as u8, tail(12), tail(6), tail(0)]),
+        }
+    }
+}
+/// A name in UTF-16, as Windows wants it.
+pub fn widen(src: &[u8], out: &mut Vec<u16>) {
+    out.clear();
+    if src.is_ascii() {
+        return out.extend(src.iter().map(|b| *b as u16));
+    }
+    let mut i = 0;
+    while i < src.len() {
+        let b = src[i] as u32;
+        let more = |k: usize| (src[i + k] & 63) as u32;
+        let (c, n) = match b {
+            ..0x80 => (b, 1),
+            0x80..0xe0 => ((b & 31) << 6 | more(1), 2),
+            0xe0..0xf0 => ((b & 15) << 12 | more(1) << 6 | more(2), 3),
+            _ => ((b & 7) << 18 | more(1) << 12 | more(2) << 6 | more(3), 4),
+        };
+        i += n;
+        if c < 0x10000 {
+            out.push(c as u16)
+        } else {
+            out.extend([
+                0xd800 + ((c - 0x10000) >> 10) as u16,
+                0xdc00 + ((c - 0x10000) & 1023) as u16,
+            ])
+        }
+    }
+}
+
+impl Listing {
+    pub fn len(&self) -> usize {
+        self.size.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.size.is_empty()
+    }
+    pub fn name(&self, i: usize) -> &[u8] {
+        &self.names[self.start[i] as usize..self.start[i + 1] as usize]
+    }
+    /// A name to show or to read aloud. Half a letter pair becomes a box.
+    pub fn shown(&self, i: usize) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(self.name(i))
+    }
+    /// A name as a part of a path.
+    pub fn part(&self, i: usize) -> std::ffi::OsString {
+        let mut wide = vec![];
+        widen(self.name(i), &mut wide);
+        std::os::windows::ffi::OsStringExt::from_wide(&wide)
+    }
+    pub fn size(&self, i: usize) -> u64 {
+        self.size[i]
+    }
+    pub fn time(&self, i: usize) -> i64 {
+        self.time[i]
+    }
+    pub fn id(&self, i: usize) -> u64 {
+        self.id[i]
+    }
+    pub fn is(&self, i: usize, flag: u8) -> bool {
+        self.flags[i] & flag != 0
+    }
+    /// The number of its extension in this listing. Folders have none.
+    pub fn kind(&self, i: usize) -> u16 {
+        self.kind[i]
+    }
+    /// The extension behind a number, in lower case and without the dot.
+    pub fn extension(&self, kind: u16) -> &str {
+        std::str::from_utf8(&self.kinds[kind as usize]).unwrap_or_default()
+    }
+    pub fn kinds(&self) -> usize {
+        self.kinds.len()
+    }
+    /// All names, and where each begins, for a search through them.
+    pub fn all_names(&self) -> (&[u8], &[u32]) {
+        (&self.names, &self.start)
+    }
+    /// The entry with this name.
+    pub fn find(&self, name: &[u8]) -> Option<usize> {
+        (0..self.len()).find(|i| self.name(*i) == name)
+    }
+    fn kind_of(&mut self, from: usize) -> u16 {
+        let name = &self.names[from..];
+        let Some(dot) = name.iter().rposition(|b| *b == b'.') else {
+            return 0;
+        };
+        let ext = &name[dot + 1..];
+        if ext.is_empty() {
+            return 0;
+        }
+        // Files of one type often follow each other, so the last answer is
+        // tried first.
+        let mut short = ext.len() as u64;
+        let brief = ext.len() <= 7;
+        if brief {
+            for (i, b) in ext.iter().enumerate() {
+                short |= (b.to_ascii_lowercase() as u64) << (8 + i * 8)
+            }
+            if short == self.last.0 {
+                return self.last.1;
+            }
+        }
+        let ext = ext.to_ascii_lowercase();
+        let kind = match self.known.get(ext.as_slice()) {
+            Some(kind) => *kind,
+            // Names such as `a.b.123` make a type each. Past this many they
+            // count as files without one.
+            None if self.kinds.len() >= 4096 => 0,
+            None => {
+                let kind = self.kinds.len() as u16;
+                self.kinds.push(ext.clone().into());
+                self.known.insert(ext.into(), kind);
+                kind
+            }
+        };
+        if brief {
+            self.last = (short, kind)
+        }
+        kind
+    }
+    pub(crate) fn push(&mut self, name: &[u16], e: Found) {
+        let from = self.names.len();
+        // Four gigabytes of names are more than a folder can hold.
+        narrow(name, &mut self.names);
+        let folder = e.attributes & 0x10 != 0;
+        let kind = if folder { 0 } else { self.kind_of(from) };
+        self.start.push(self.names.len() as u32);
+        self.size.push(if folder { 0 } else { e.size });
+        self.time.push(e.time);
+        self.id.push(e.id);
+        self.kind.push(kind);
+        let flag = |on: bool, bit: u8| if on { bit } else { 0 };
+        self.flags.push(
+            flag(folder, FOLDER)
+                | flag(e.attributes & 2 != 0, HIDDEN)
+                | flag(e.attributes & 4 != 0, SYSTEM)
+                // The bit of a tag that says it stands for another name.
+                | flag(e.attributes & 0x400 != 0 && e.tag & 0x2000_0000 != 0, LINK)
+                | flag(e.attributes & 0x0044_1000 != 0, AWAY),
+        );
+    }
+    /// Give back the room that was held for more.
+    pub(crate) fn trim(&mut self) {
+        self.names.shrink_to_fit();
+        self.start.shrink_to_fit();
+        self.size.shrink_to_fit();
+        self.time.shrink_to_fit();
+        self.id.shrink_to_fit();
+        self.kind.shrink_to_fit();
+        self.flags.shrink_to_fit()
+    }
+    /// A listing made by hand, for tests and pictures.
+    pub fn sample<'a>(files: impl IntoIterator<Item = (&'a str, u64, i64, u32)>) -> Self {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut list = Self::default();
+        for (name, size, time, attributes) in files {
+            let wide: Vec<u16> = name.encode_utf16().collect();
+            // The same file in another sample is known again.
+            let mut id = DefaultHasher::new();
+            name.hash(&mut id);
+            list.push(
+                &wide,
+                Found {
+                    size,
+                    time,
+                    attributes,
+                    id: id.finish(),
+                    tag: 0,
+                },
+            )
+        }
+        list
+    }
+    /// Where entries of `old` are in this one: by the number the drive knows
+    /// them by, or by name where a program wrote a new file in place of the
+    /// old one. A file that was renamed is still the same file.
+    pub fn follow(&self, old: &Self, wanted: &[u32]) -> Vec<Option<u32>> {
+        let mut found = vec![None; wanted.len()];
+        if wanted.is_empty() {
+            return found;
+        }
+        let mut by_id: HashMap<u64, usize, Plain> = HashMap::default();
+        for (slot, i) in wanted.iter().enumerate() {
+            let id = old.id[*i as usize];
+            if id != 0 {
+                by_id.insert(id, slot);
+            }
+        }
+        for (i, id) in self.id.iter().enumerate() {
+            if let Some(slot) = by_id.get(id) {
+                found[*slot] = Some(i as u32)
+            }
+        }
+        let mut by_name: HashMap<&[u8], usize> = HashMap::new();
+        for (slot, i) in wanted.iter().enumerate() {
+            if found[slot].is_none() {
+                by_name.insert(old.name(*i as usize), slot);
+            }
+        }
+        if !by_name.is_empty() {
+            for i in 0..self.len() {
+                if let Some(slot) = by_name.get(self.name(i)) {
+                    found[*slot] = Some(i as u32)
+                }
+            }
+        }
+        found
+    }
+    /// Nothing in it differs from another reading of the same folder.
+    pub fn same(&self, other: &Self) -> bool {
+        self.names == other.names
+            && self.start == other.start
+            && self.size == other.size
+            && self.time == other.time
+            && self.flags == other.flags
+    }
+}
+/// What is read of a file beside its name.
+#[derive(Clone, Copy)]
+pub(crate) struct Found {
+    pub size: u64,
+    pub time: i64,
+    pub attributes: u32,
+    pub id: u64,
+    pub tag: u32,
+}
+/// File numbers are spread well enough by one multiplication.
+#[derive(Default)]
+struct Plain(u64);
+impl std::hash::Hasher for Plain {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(*b as u64)
+        }
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0 ^ v)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .rotate_left(23)
+    }
+}
+impl std::hash::BuildHasher for Plain {
+    type Hasher = Self;
+    fn build_hasher(&self) -> Self {
+        Self(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(attributes: u32, id: u64) -> Found {
+        Found {
+            size: 1,
+            time: 2,
+            attributes,
+            id,
+            tag: 0,
+        }
+    }
+    #[test]
+    fn every_name_windows_allows_comes_back() {
+        let mut list = Listing::default();
+        let odd: Vec<Vec<u16>> = vec![
+            "plain name with length.TXT".encode_utf16().collect(),
+            "日本語の資料 12.txt".encode_utf16().collect(),
+            "emoji 🦫 in the middle.md".encode_utf16().collect(),
+            vec![0x41, 0xd800, 0x42],
+            vec![0xdc00],
+        ];
+        for n in &odd {
+            list.push(n, found(0, 0))
+        }
+        let mut back = vec![];
+        for (i, n) in odd.iter().enumerate() {
+            widen(list.name(i), &mut back);
+            assert_eq!(&back, n)
+        }
+        assert_eq!(list.extension(list.kind(0)), "txt");
+        assert_eq!(list.kind(0), list.kind(1));
+        assert_eq!(list.kind(3), 0)
+    }
+    #[test]
+    fn a_file_is_followed_through_a_rename_and_a_rewrite() {
+        let make = |files: &[(&str, u64)]| {
+            let mut list = Listing::default();
+            for (name, id) in files {
+                let wide: Vec<u16> = name.encode_utf16().collect();
+                list.push(&wide, found(0, *id))
+            }
+            list
+        };
+        let old = make(&[("a.txt", 1), ("b.txt", 2), ("c.txt", 3), ("d.txt", 4)]);
+        // `a` was renamed, `b` saved anew by its program, `c` deleted.
+        let new = make(&[("b.txt", 9), ("d.txt", 4), ("z.txt", 1)]);
+        assert_eq!(
+            new.follow(&old, &[0, 1, 2, 3]),
+            [Some(2), Some(0), None, Some(1)]
+        );
+        assert!(
+            !new.same(&old)
+                && old.same(&make(&[
+                    ("a.txt", 1),
+                    ("b.txt", 2),
+                    ("c.txt", 3),
+                    ("d.txt", 4)
+                ]))
+        )
+    }
+}

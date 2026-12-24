@@ -1,0 +1,615 @@
+//! `sable.exe --files`: every window of Sable Files, in one process of their
+//! own. A fault here ends no Dock and no Notch, and no file is changed here.
+//!
+//! One thread owns the windows and draws them. It asks nothing of the file
+//! system or the shell, ever: whatever may wait is asked by a worker, which
+//! leaves its answer in the inbox and rings [`frame::NEWS`]. At rest the
+//! thread sleeps until Windows or a worker has something to say.
+use super::{
+    glass::{Backdrop, Glass, Inside},
+    *,
+};
+use ::files::{words, Files, Pin, Shared, Skin, Spot, Tab, Want, Whole};
+use platform_win::listing::{self, Home, Moment, Opened, Trouble, TypesWatch, Watch, Whereabouts};
+use render::chain::{Card, Composer, Engine, Screen};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    sync::{mpsc, Arc},
+};
+
+pub mod ask;
+mod events;
+mod frame;
+mod hear;
+mod icons;
+mod input;
+mod kept;
+#[cfg(test)]
+mod lab;
+mod outside;
+mod spoken;
+#[cfg(test)]
+mod stage;
+#[cfg(test)]
+mod tests;
+mod work;
+use ask::Ask;
+use hear::{News, Watched};
+use kept::Kept;
+use outside::Asked;
+use work::Work;
+
+/// A folder has this long before its window opens without it.
+const PATIENCE: f64 = 0.15;
+/// The graphics card takes over when nobody has done anything for this long.
+const QUIET: f64 = 0.5;
+/// After this long without a touch everything that can be let go is. The
+/// driver of the graphics card is most of it, so the processor takes over
+/// again. The card is called back by the first touch.
+const REST: f64 = 30.;
+/// The process ends this long after its last window. Until then the next one
+/// opens in a fraction of the time.
+const LINGER: f64 = 60.;
+
+/// How a worker reaches the windows.
+#[derive(Clone)]
+struct Post {
+    inbox: mpsc::Sender<News>,
+    hub: isize,
+}
+impl Post {
+    fn send(&self, news: News) {
+        if self.inbox.send(news).is_ok() {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(self.hub as _)), frame::NEWS, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+/// One window.
+struct Win {
+    hwnd: HWND,
+    screen: Screen,
+    files: Files,
+    glass: Option<Inside>,
+    dirty: bool,
+    /// Something in it is on its way, so the next picture is due at once.
+    moving: bool,
+    /// When it was last drawn, and how long its display shows a picture.
+    drawn: f64,
+    period: f64,
+    /// It is not shown yet, and is at this moment, folder or not.
+    waits: Option<f64>,
+    /// Who waits for it until then.
+    asked: Option<Arc<Asked>>,
+    /// The size its icons were asked for.
+    px: u32,
+    /// When it looks different although nothing happens.
+    wakes: Option<f64>,
+    /// When screen readers hear what changed, and the folder and filter they
+    /// were told of last.
+    tells: Option<f64>,
+    said: Option<(PathBuf, String)>,
+    /// When each picture was begun and done, for the lab.
+    #[cfg(test)]
+    log: Vec<(f64, f64)>,
+}
+/// Every window of the process.
+struct Manager {
+    renderer: Rc<Renderer>,
+    engine: Engine,
+    composer: Composer,
+    windows: Vec<Win>,
+    /// A device that waits for a quiet moment to take over.
+    card: Option<Card>,
+    /// One is being made.
+    calling: bool,
+    /// The graphics card may be used at all. Most tests do without.
+    cards: bool,
+    glass: Option<Glass>,
+    news: mpsc::Receiver<News>,
+    post: Post,
+    work: Work,
+    shared: Rc<RefCell<Shared>>,
+    prefs: Preferences,
+    skin: Skin,
+    backdrop: Option<Backdrop>,
+    motion: bool,
+    kept: Kept,
+    watched: Vec<Watched>,
+    /// Hears when Sable's settings change.
+    settings: Option<Watch>,
+    /// Hears when a type of file gets another icon.
+    types: Option<TypesWatch>,
+    /// When something was last pressed, moved or scrolled.
+    touched: f64,
+    rested: bool,
+    /// Windows moves a window in a loop of its own, so ours stands still.
+    looping: bool,
+    /// Wakes this thread between two pictures, to the half millisecond.
+    clock: Process,
+    /// When the last window was closed.
+    empty: Option<f64>,
+    /// How a window is shown. A test never takes the keyboard.
+    show: SHOW_WINDOW_CMD,
+}
+thread_local! {
+    static MANAGER: RefCell<Option<Manager>> = const { RefCell::new(None) };
+}
+/// Do something with the windows, unless that is being done already.
+fn manager<T>(f: impl FnOnce(&mut Manager) -> T) -> Option<T> {
+    MANAGER.with(|m| Some(f(m.try_borrow_mut().ok()?.as_mut()?)))
+}
+/// What went right, with a word about what did not.
+fn said<T>(what: Result<T>) -> Option<T> {
+    what.inspect_err(|e| eprintln!("Files: {e}")).ok()
+}
+
+/// What is read before there is a window.
+#[derive(Default)]
+struct Begin {
+    prefs: Option<Preferences>,
+    kept: Kept,
+    profile: Option<PathBuf>,
+}
+impl Begin {
+    fn read(data: Option<&Path>) -> Self {
+        Self {
+            prefs: data.and_then(work::settings),
+            kept: data.map(Kept::read).unwrap_or_default(),
+            profile: Home::Profile.path(),
+        }
+    }
+}
+impl Manager {
+    /// `data` is Sable's own folder. A test has none, or one of its own.
+    fn new(data: Option<PathBuf>) -> Result<Self> {
+        // The device of the first picture is made while the rest is read.
+        let card = std::thread::spawn(|| Card::new(true));
+        let own = data.clone();
+        let begin = std::thread::spawn(move || Begin::read(own.as_deref()));
+        let hub = frame::hub()?;
+        let (inbox, news) = mpsc::channel();
+        let post = Post {
+            inbox,
+            hub: hub.0 as isize,
+        };
+        let work = Work::new(post.clone(), data);
+        work.places();
+        let renderer = Rc::new(Renderer::new()?);
+        let begin = begin.join().unwrap_or_default();
+        let mut shared = Shared {
+            profile: begin.profile,
+            ..Default::default()
+        };
+        begin.kept.share(&mut shared);
+        let card = card
+            .join()
+            .map_err(|_| windows::core::Error::from(E_FAIL))??;
+        let prefs = begin.prefs.unwrap_or_default();
+        let mut manager = Self {
+            engine: Engine::new(&renderer, card)?,
+            composer: Composer::new()?,
+            renderer,
+            windows: vec![],
+            card: None,
+            calling: false,
+            cards: true,
+            glass: None,
+            news,
+            post,
+            work,
+            shared: Rc::new(RefCell::new(shared)),
+            skin: Skin::of(prefs.look(SurfaceId::Search), false, &prefs, None),
+            backdrop: None,
+            motion: true,
+            prefs,
+            kept: begin.kept,
+            watched: vec![],
+            settings: None,
+            types: None,
+            touched: now(),
+            rested: false,
+            looping: false,
+            clock: Process(unsafe {
+                CreateWaitableTimerExW(
+                    None,
+                    None,
+                    CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                    TIMER_ALL_ACCESS.0,
+                )?
+            }),
+            empty: None,
+            show: SW_SHOWNORMAL,
+        };
+        manager.dress(ContrastTheme::current());
+        Ok(manager)
+    }
+    /// Have the graphics card, or the processor, made ready to take over.
+    /// That takes a tenth of a second, so nobody waits for it.
+    fn call(&mut self, warp: bool) {
+        // One of the other kind was for a moment that has passed.
+        self.card = self.card.take().filter(|c| c.warp == warp);
+        let there = self.engine.warp == warp || self.card.is_some();
+        if there || self.calling || !self.cards {
+            return;
+        }
+        self.calling = true;
+        let post = self.post.clone();
+        std::thread::spawn(move || post.send(News::Card(Card::new(warp))));
+    }
+    /// Take the look from Sable's settings and from Windows.
+    fn dress(&mut self, theme: Option<ContrastTheme>) {
+        let prefs = &self.prefs;
+        self.motion = !prefs.effective_motion_reduction(reduced_motion());
+        set_corners(prefs.corner_style);
+        self.renderer.set_icon_accent(prefs.accent);
+        self.renderer.set_pattern(prefs.print_pattern);
+        self.renderer.set_theme(theme);
+        let mut look = prefs.look(SurfaceId::Search);
+        let opaque = prefs.effective_transparency_reduction(settings::reduced_transparency());
+        if opaque && look.material.is_glass() {
+            look.material = Material::Graphite
+        }
+        if !look.material.is_glass() || theme.is_some() {
+            self.glass = None
+        } else if self.glass.is_none() {
+            self.glass = said(Glass::new())
+        }
+        self.skin = Skin::of(look, self.glass.is_some(), prefs, theme);
+        let p = self.skin.body;
+        self.backdrop = self.glass.is_some().then(|| Backdrop {
+            saturation: look.saturation(),
+            blur: look.extra_blur(),
+            dim: p.dim,
+            tone: p.tone,
+            lens: 0.,
+        });
+        let mut shared = self.shared.borrow_mut();
+        (shared.day_first, shared.whole_day) = input::order_of_dates();
+        drop(shared);
+        for i in 0..self.windows.len() {
+            self.dress_window(i)
+        }
+    }
+    fn dress_window(&mut self, i: usize) {
+        let w = &mut self.windows[i];
+        w.dirty = true;
+        w.files.motion = self.motion;
+        frame::dark(w.hwnd, !self.skin.body.light);
+        let (Some(glass), Some(backdrop)) = (&self.glass, self.backdrop) else {
+            w.glass = None;
+            return;
+        };
+        if w.glass.is_none() {
+            w.glass = said(glass.inside(w.hwnd))
+        }
+        if let Some(inside) = &mut w.glass {
+            said(glass.fill(inside, backdrop));
+        }
+    }
+
+    /// Open a window for what someone wants to see.
+    fn ask(&mut self, ask: Ask) -> Result<HWND> {
+        let home = || self.shared.borrow().profile.clone().unwrap_or_default();
+        let (folder, names) = match ask {
+            Ask::Folder(folder) => (folder, vec![]),
+            Ask::Select { folder, names } => (folder, names),
+            // Their own pages come with the stage that reads them.
+            Ask::Home | Ask::Place(_) => (home(), vec![]),
+        };
+        let hwnd = self.window(None, self.kept.size, None)?;
+        if let Some(i) = self.at(hwnd) {
+            self.windows[i].files.show(&folder, names)
+        }
+        self.serve(hwnd);
+        Ok(hwnd)
+    }
+    /// A window that is not shown yet, with a tab that was in another or an
+    /// empty one.
+    fn window(
+        &mut self,
+        tab: Option<Tab>,
+        size: (f32, f32),
+        at: Option<(i32, i32)>,
+    ) -> Result<HWND> {
+        let from = self.windows.last();
+        let hwnd = frame::window(size, from.map(|w| w.hwnd), at)?;
+        let (shared, r) = (self.shared.clone(), self.renderer.clone());
+        let mut files = match tab {
+            Some(tab) => Files::with(shared, r, tab),
+            None => Files::new(shared, r),
+        };
+        match from {
+            Some(w) => (files.row, files.folded) = (w.files.row, w.files.folded),
+            None => self.kept.dress(&mut files),
+        }
+        let (pixels, scale) = (frame::size(hwnd), frame::scale(hwnd));
+        files.scale = scale;
+        files.size = (pixels.0 as f32 / scale, pixels.1 as f32 / scale);
+        files.now = now();
+        files.lay();
+        self.empty = None;
+        self.touched = now();
+        self.rested = false;
+        self.windows.push(Win {
+            screen: Screen::new(&self.composer, &self.engine, hwnd, pixels, scale)?,
+            px: files.icon_px(),
+            files,
+            hwnd,
+            glass: None,
+            dirty: true,
+            moving: false,
+            drawn: 0.,
+            period: frame::period(hwnd),
+            waits: Some(now() + PATIENCE),
+            asked: None,
+            wakes: None,
+            tells: None,
+            said: None,
+            #[cfg(test)]
+            log: vec![],
+        });
+        self.dress_window(self.windows.len() - 1);
+        Ok(hwnd)
+    }
+    fn at(&self, hwnd: HWND) -> Option<usize> {
+        self.windows.iter().position(|w| w.hwnd == hwnd)
+    }
+    /// Draw a window that was not shown yet, and show it. False when it came
+    /// too late for whoever asked: it is gone, and was never seen.
+    fn reveal(&mut self, i: usize) -> bool {
+        if self.windows[i].waits.take().is_none() {
+            return true;
+        }
+        said(self.draw(i));
+        let w = &mut self.windows[i];
+        if w.asked.take().is_some_and(|a| !a.may_show(w.hwnd)) {
+            self.let_go(i);
+            return false;
+        }
+        let first = self.windows.len() == 1;
+        let how = if first && self.kept.maximized && self.show == SW_SHOWNORMAL {
+            SW_SHOWMAXIMIZED
+        } else {
+            self.show
+        };
+        unsafe {
+            let _ = ShowWindow(self.windows[i].hwnd, how);
+        }
+        true
+    }
+    fn draw(&mut self, i: usize) -> Result<()> {
+        let w = &mut self.windows[i];
+        let at = now();
+        w.dirty = false;
+        if frame::minimized(w.hwnd) {
+            w.moving = false;
+            return Ok(());
+        }
+        let (pixels, scale) = (frame::size(w.hwnd), frame::scale(w.hwnd));
+        let f = &mut w.files;
+        f.scale = scale;
+        f.size = (pixels.0 as f32 / scale, pixels.1 as f32 / scale);
+        f.now = at;
+        f.today = Moment::now();
+        f.maximized = frame::maximized(w.hwnd);
+        if std::mem::replace(&mut w.px, f.icon_px()) != f.icon_px() {
+            f.forget_icons()
+        }
+        // What begins to move has moved by one refresh in its first picture.
+        let dt = if w.moving { at - w.drawn } else { w.period };
+        w.moving = f.step(dt.clamp(0., 0.05));
+        w.drawn = at;
+        f.lay();
+        w.wakes = f.wake_at();
+        let px = |u: f32| (u * scale).round() as i32;
+        let zones = frame::Zones {
+            height: px(::files::TITLE),
+            tabs: px(f.layout.tabs),
+            buttons: px(f.layout.captions),
+            button: px(::files::CAPTION),
+        };
+        frame::set_zones(w.hwnd, scale, zones);
+        if let Some((x, y)) = f.caret_at() {
+            frame::set_caret(w.hwnd, (px(x), px(y)))
+        }
+        let (tools, skin) = ((&*self.renderer, &self.engine, &self.composer), self.skin);
+        let drawn = w.screen.frame(tools, pixels, scale, |c| f.draw(c, &skin));
+        #[cfg(test)]
+        w.log.push((at, now()));
+        self.find_icons();
+        self.drawn_for_access(i);
+        if drawn.is_err() && self.engine.lost() {
+            return self.start_over();
+        }
+        drawn
+    }
+    /// Ask for the icons that are in sight and not there.
+    fn find_icons(&self) {
+        let (mut own, mut kinds, mut size) = (vec![], vec![], 0);
+        for w in &self.windows {
+            let (o, k) = w.files.missing();
+            let px = w.files.icon_px();
+            // Windows on displays of other sizes take turns.
+            if (o.is_empty() && k.is_empty()) || (size != 0 && size != px) {
+                continue;
+            }
+            size = px;
+            own.extend(o);
+            kinds.extend(k)
+        }
+        self.work.icons.wanted(own, kinds, size)
+    }
+    /// The graphics card is gone: its driver was changed, or the PC slept.
+    /// The processor goes on, and the card is called again.
+    fn start_over(&mut self) -> Result<()> {
+        self.engine = Engine::new(&self.renderer, Card::new(true)?)?;
+        for w in &mut self.windows {
+            let (size, scale) = (w.screen.size(), frame::scale(w.hwnd));
+            w.screen
+                .renew((&self.engine, &self.composer), size, scale)?;
+            w.dirty = true
+        }
+        // The next touch calls the card again.
+        self.card = None;
+        Ok(())
+    }
+    /// Let the graphics card take over, once nobody is doing anything.
+    fn hand_over(&mut self) -> Result<()> {
+        let Some(card) = self.card.take() else {
+            return Ok(());
+        };
+        let engine = Engine::new(&self.renderer, card)?;
+        let skin = self.skin;
+        for w in &mut self.windows {
+            let tools = (&*self.renderer, &engine, &self.composer);
+            w.screen.hand_over(tools, |c| w.files.draw(c, &skin))?
+        }
+        self.engine = engine;
+        Ok(())
+    }
+
+    /// The windows whose next picture is due, by what tells that they may be
+    /// drawn, and the moment something else is.
+    fn plan(&self) -> (Vec<(HANDLE, HWND)>, Option<f64>) {
+        let at = now();
+        let due = |w: &&Win| w.waits.is_none() && (w.dirty || w.moving);
+        // Windows says when a picture may follow the last. A window nobody
+        // sees is told so at once, and is held to the display's rate here.
+        let next = |w: &Win| w.drawn + w.period * 0.6;
+        let all = self.windows.iter().filter(due);
+        let (soon, later): (Vec<&Win>, Vec<&Win>) = all.partition(|w| next(w) <= at);
+        let still = soon.is_empty() && later.is_empty();
+        let mut due: Vec<_> = soon.iter().map(|w| (w.screen.ready(), w.hwnd)).collect();
+        if let Some(t) = later.into_iter().map(next).min_by(f64::total_cmp) {
+            // The end of a wait may be off by a whole picture or two. This
+            // clock is not.
+            let after = -((t - at) * 1e7).max(1.) as i64;
+            if unsafe { SetWaitableTimer(self.clock.0, &after, 0, None, None, false) }.is_ok() {
+                due.push((self.clock.0, HWND::default()))
+            }
+        }
+        let resting = self.rested || self.windows.is_empty();
+        let times = self
+            .windows
+            .iter()
+            .flat_map(|w| [w.waits, w.wakes, w.tells])
+            .chain([
+                self.card
+                    .as_ref()
+                    .filter(|_| still)
+                    .map(|_| self.touched + QUIET),
+                (!resting).then_some(self.touched + REST),
+                self.empty.map(|e| e + LINGER),
+                self.next_look(),
+            ])
+            .flatten();
+        (due, times.min_by(f64::total_cmp))
+    }
+    /// The time came for something. False when the process may end.
+    fn late(&mut self) -> bool {
+        let at = now();
+        if self.empty.is_some_and(|e| e + LINGER <= at) {
+            return false;
+        }
+        // From the last to the first, for one that comes too late is gone.
+        for i in (0..self.windows.len()).rev() {
+            if self.windows[i].waits.is_some_and(|t| t <= at) && !self.reveal(i) {
+                continue;
+            }
+            let w = &mut self.windows[i];
+            if w.wakes.is_some_and(|t| t <= at) {
+                w.wakes = None;
+                w.dirty = true
+            }
+            if w.tells.is_some_and(|t| t <= at) {
+                self.tell(i)
+            }
+        }
+        let quiet = self.card.is_some() && self.touched + QUIET <= at;
+        if quiet && !self.windows.iter().any(|w| w.moving || w.dirty) {
+            if said(self.hand_over()).is_none() {
+                said(self.start_over());
+            }
+            if self.rested {
+                // What the card's driver had is free only now.
+                let _ = release_free_heap();
+            }
+        }
+        if !self.rested && self.touched + REST <= at {
+            self.go_to_rest()
+        }
+        self.look_again();
+        true
+    }
+    fn go_to_rest(&mut self) {
+        self.rested = true;
+        self.windows.iter_mut().for_each(|w| w.files.rest());
+        self.serve_all();
+        self.engine.trim();
+        self.call(true);
+        let _ = release_free_heap();
+    }
+}
+
+/// One round: take the messages, then draw what is due or sleep until there
+/// is something to do. False when it is over.
+fn turn() -> bool {
+    unsafe {
+        let mut msg = MSG::default();
+        while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            if msg.message == WM_QUIT {
+                return false;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let Some((due, until)) = manager(|m| {
+            m.take_up();
+            m.plan()
+        }) else {
+            return false;
+        };
+        let wait = until.map_or(INFINITE, |t| ((t - now()) * 1000.).ceil().max(0.) as u32);
+        let handles: Vec<HANDLE> = due.iter().map(|d| d.0).take(60).collect();
+        let woken =
+            MsgWaitForMultipleObjectsEx(Some(&handles), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if let Some((_, hwnd)) = due.get(woken.0 as usize) {
+            manager(|m| m.at(*hwnd).map(|i| said(m.draw(i))));
+        }
+        if until.is_some_and(|t| t <= now()) {
+            return manager(|m| m.late()) == Some(true);
+        }
+    }
+    true
+}
+/// What stands after the role's own flag on the command line.
+fn asked() -> Ask {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    use windows::Win32::System::Environment::GetCommandLineW;
+    let line = unsafe { GetCommandLineW() };
+    let line = unsafe { line.as_wide() };
+    let flag: Vec<u16> = "--files".encode_utf16().collect();
+    let at = line.windows(flag.len()).position(|w| w == flag);
+    let rest: Option<OsString> = at.map(|at| OsString::from_wide(&line[at + flag.len()..]));
+    rest.and_then(|r| ask::read_command_line(&r))
+        .unwrap_or(Ask::Home)
+}
+/// The role: until a minute after the last window is closed.
+pub fn role() -> AnyResult<()> {
+    let data = std::thread::spawn(storage::data_dir);
+    listing::waits::never_here();
+    let mut manager = Manager::new(data.join().ok().flatten())?;
+    manager.ask(asked())?;
+    manager.call(false);
+    manager.work.watch_types();
+    MANAGER.set(Some(manager));
+    while turn() {}
+    if let Some(m) = MANAGER.take() {
+        m.work.finish()
+    }
+    Ok(())
+}

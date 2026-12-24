@@ -146,7 +146,52 @@ fn shell_icon(path: &str, by_type: bool) -> Option<Image> {
         drawn(&Icon(file.hIcon))
     }
 }
-fn drawn(icon: &Icon) -> Option<Image> {
+/// A picture Windows handed over, with its clear parts put right.
+pub(crate) fn image_of(bitmap: &Bitmap) -> Option<Image> {
+    let mut img = pixels(bitmap)?;
+    repair(&mut img, None).then_some(img)
+}
+/// A square picture made smaller. Every new pixel is the mean of what it
+/// covers, so no line of a small icon is lost between two samples.
+pub(crate) fn smaller(img: Image, px: u32) -> Image {
+    if img.width == px && img.height == px || px == 0 {
+        return img;
+    }
+    let (w, h) = (img.width as f32, img.height as f32);
+    let cover = |i: u32, from: f32| {
+        let (a, b) = (
+            i as f32 * from / px as f32,
+            (i + 1) as f32 * from / px as f32,
+        );
+        (a.floor() as usize..(b.ceil() as usize).min(from as usize)).map(move |s| {
+            let share = (b.min(s as f32 + 1.) - a.max(s as f32)).max(0.);
+            (s, share)
+        })
+    };
+    let mut pixels = Vec::with_capacity((px * px * 4) as usize);
+    for y in 0..px {
+        for x in 0..px {
+            let (mut sum, mut all) = ([0f32; 4], 0f32);
+            for (v, down) in cover(y, h) {
+                for (u, across) in cover(x, w) {
+                    let share = down * across;
+                    let at = (v * img.width as usize + u) * 4;
+                    for (s, p) in sum.iter_mut().zip(&img.pixels[at..at + 4]) {
+                        *s += *p as f32 * share
+                    }
+                    all += share
+                }
+            }
+            pixels.extend(sum.map(|s| (s / all.max(1e-6)).round() as u8))
+        }
+    }
+    Image {
+        width: px,
+        height: px,
+        pixels,
+    }
+}
+pub(crate) fn drawn(icon: &Icon) -> Option<Image> {
     unsafe {
         let mut info = ICONINFO::default();
         GetIconInfo(icon.0, &mut info).ok()?;

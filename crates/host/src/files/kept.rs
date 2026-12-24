@@ -1,0 +1,189 @@
+//! What the windows remember from one time to the next: how each folder is
+//! looked at, how high the rows are, and how big the last window was. It is a
+//! file of its own beside Sable's settings, which only Sable writes.
+use files::{Column, Columns, Files, Row, Shared, View};
+use platform_win::listing::{By, Sort};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+pub const FILE: &str = "files.json";
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct Kept {
+    row: u8,
+    folded: bool,
+    hidden: bool,
+    pub size: (f32, f32),
+    pub maximized: bool,
+    folders: Vec<Look>,
+}
+/// One folder. The names are short, because there may be hundreds.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+struct Look {
+    path: String,
+    by: char,
+    down: bool,
+    columns: Vec<(char, f32, bool)>,
+}
+impl Default for Kept {
+    fn default() -> Self {
+        Self {
+            row: 1,
+            folded: false,
+            hidden: false,
+            size: (1180., 760.),
+            maximized: false,
+            folders: vec![],
+        }
+    }
+}
+const LETTERS: [(By, char); 4] = [
+    (By::Name, 'n'),
+    (By::Modified, 'm'),
+    (By::Kind, 'k'),
+    (By::Size, 's'),
+];
+fn letter(by: By) -> char {
+    LETTERS.iter().find(|l| l.0 == by).map_or('n', |l| l.1)
+}
+fn by(letter: char) -> Option<By> {
+    LETTERS.iter().find(|l| l.1 == letter).map(|l| l.0)
+}
+impl Kept {
+    pub fn read(data: &Path) -> Self {
+        let bytes = platform_win::storage::read(&data.join(FILE));
+        let kept: Self = bytes
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        kept.sound()
+    }
+    /// Sizes nobody could have set are not taken.
+    fn sound(mut self) -> Self {
+        let good = |v: f32, least: f32| v.is_finite() && (least..=20_000.).contains(&v);
+        if !good(self.size.0, 200.) || !good(self.size.1, 150.) {
+            self.size = Self::default().size
+        }
+        self
+    }
+    pub fn of(files: &Files, size: (f32, f32), maximized: bool) -> Self {
+        let shared = files.shared.borrow();
+        let look = |(path, view): (&str, &View)| Look {
+            path: path.into(),
+            by: letter(view.sort.by),
+            down: view.sort.down,
+            columns: view
+                .columns
+                .0
+                .iter()
+                .map(|c| (letter(c.by), c.width, c.on))
+                .collect(),
+        };
+        Self {
+            row: files.row as u8,
+            folded: files.folded,
+            hidden: shared.hidden,
+            size,
+            maximized,
+            folders: shared.views.each().into_iter().map(look).collect(),
+        }
+    }
+    pub fn bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(self).unwrap_or_default()
+    }
+    /// What all windows share.
+    pub fn share(&self, shared: &mut Shared) {
+        shared.hidden = self.hidden;
+        for look in &self.folders {
+            if let Some(view) = look.view() {
+                shared.views.set(Path::new(&look.path), view)
+            }
+        }
+    }
+    pub fn dress(&self, files: &mut Files) {
+        files.folded = self.folded;
+        files.row = match self.row {
+            0 => Row::Low,
+            2 => Row::High,
+            _ => Row::Middle,
+        }
+    }
+}
+impl Look {
+    fn view(&self) -> Option<View> {
+        let mut columns = Columns(vec![]);
+        for (letter, width, on) in &self.columns {
+            let by = by(*letter)?;
+            if columns.0.iter().any(|c| c.by == by) || !width.is_finite() {
+                return None;
+            }
+            columns.0.push(Column {
+                by,
+                width: width.clamp(0., 480.),
+                on: *on || by == By::Name,
+            })
+        }
+        (columns.0.len() == LETTERS.len()).then_some(View {
+            sort: Sort {
+                by: by(self.by)?,
+                down: self.down,
+            },
+            columns,
+        })
+    }
+}
+
+#[test]
+fn what_is_kept_comes_back_and_nonsense_does_not() {
+    let mut shared = Shared {
+        hidden: true,
+        ..Default::default()
+    };
+    let mut view = View {
+        sort: Sort {
+            by: By::Size,
+            down: true,
+        },
+        ..Default::default()
+    };
+    view.columns.move_to(By::Size, 0);
+    shared.views.set(Path::new(r"C:\Photos"), view.clone());
+    let look = |views: &files::Views| Kept {
+        hidden: true,
+        folders: views
+            .each()
+            .into_iter()
+            .map(|(path, v)| Look {
+                path: path.into(),
+                by: letter(v.sort.by),
+                down: v.sort.down,
+                columns: v
+                    .columns
+                    .0
+                    .iter()
+                    .map(|c| (letter(c.by), c.width, c.on))
+                    .collect(),
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let bytes = look(&shared.views).bytes();
+    let read: Kept = serde_json::from_slice(&bytes).unwrap();
+    let mut again = Shared::default();
+    read.share(&mut again);
+    assert!(again.hidden);
+    assert_eq!(again.views.of(Path::new(r"C:\Photos\May")), view);
+    // A file from another time, or one somebody wrote into.
+    for bad in [
+        r#"{"size":[1e99,5]}"#,
+        r#"{"size":[-4,5],"later":{"a":1}}"#,
+        r#"{"folders":[{"path":"c:\\x","by":"z","down":false,"columns":[]}]}"#,
+    ] {
+        let kept = serde_json::from_str::<Kept>(bad).unwrap_or_default();
+        let mut shared = Shared::default();
+        kept.share(&mut shared);
+        assert_eq!(kept.sound().size, Kept::default().size, "{bad}");
+        assert_eq!(shared.views.of(Path::new(r"C:\x")), View::default())
+    }
+}

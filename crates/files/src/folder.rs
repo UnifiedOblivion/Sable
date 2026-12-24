@@ -1,0 +1,772 @@
+//! What one pane shows of a folder: its rows in order, which are chosen,
+//! where the keyboard is and how far it is scrolled. A file is known by its
+//! place in the listing. Rows come and go with every sort and filter.
+use crate::{Chosen, Mods};
+use platform_win::listing::*;
+use render::Image;
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
+
+/// A folder that a worker has read, sorted and found the first icons for.
+pub struct Loaded {
+    pub path: PathBuf,
+    pub list: Arc<Listing>,
+    /// Every entry in the order of its name.
+    pub names: Arc<Vec<u32>>,
+    /// Every entry as `sort` wants it.
+    pub order: Arc<Vec<u32>>,
+    pub sort: Sort,
+    pub at: Option<Whereabouts>,
+    /// Bytes free where it is.
+    pub free: Option<u64>,
+}
+#[derive(Default)]
+pub struct Folder {
+    pub path: PathBuf,
+    pub list: Arc<Listing>,
+    pub names: Arc<Vec<u32>>,
+    order: Arc<Vec<u32>>,
+    pub sort: Sort,
+    /// What is shown: the order without hidden files and what the filter
+    /// leaves out.
+    pub rows: Arc<Vec<u32>>,
+    pub chosen: Chosen,
+    /// Files that were cut and wait to be pasted.
+    pub cut: Chosen,
+    pub cursor: Option<u32>,
+    anchor: Option<u32>,
+    /// How far the first row lies above the top edge, in units.
+    pub top: f64,
+    pub filter: String,
+    pub free: Option<u64>,
+    pub at: Option<Whereabouts>,
+    /// Icons of files that each have their own. None says that one has none
+    /// after all.
+    pub icons: HashMap<u32, Option<Arc<Image>>>,
+    pub show_hidden: bool,
+    /// The files that may be shown at all.
+    pub all: usize,
+}
+/// How a rectangle of rows changes what was chosen before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Band {
+    Alone,
+    Toggle,
+    Add,
+}
+impl Folder {
+    pub fn new(l: Loaded, show_hidden: bool) -> Self {
+        let mut folder = Self {
+            path: l.path,
+            list: l.list,
+            names: l.names,
+            order: l.order,
+            sort: l.sort,
+            free: l.free,
+            at: l.at,
+            show_hidden,
+            ..Default::default()
+        };
+        folder.arrange();
+        folder
+    }
+    fn is_hidden(&self, i: usize) -> bool {
+        self.list.is(i, HIDDEN)
+    }
+    fn arrange(&mut self) {
+        let n = self.list.len();
+        self.all = if self.show_hidden {
+            n
+        } else {
+            (0..n).filter(|i| !self.is_hidden(*i)).count()
+        };
+        if self.filter.trim().is_empty() && self.all == n {
+            self.rows = self.order.clone();
+            return;
+        }
+        // All names are gone through as they lie, which takes half the time.
+        let kept = matching(&self.list, n, |i| i, &self.filter);
+        let rows = self.order.iter().copied();
+        let rows = rows.filter(|i| kept[*i as usize]);
+        let rows = rows.filter(|i| self.show_hidden || !self.is_hidden(*i as usize));
+        self.rows = Arc::new(rows.collect())
+    }
+    /// Keep of what is shown what matches the filter.
+    fn narrow(&mut self) {
+        let at = |row: usize| self.rows[row] as usize;
+        let kept = matching(&self.list, self.rows.len(), at, &self.filter);
+        let rows = self.rows.iter().zip(kept).filter(|(_, kept)| *kept);
+        self.rows = Arc::new(rows.map(|(i, _)| *i).collect())
+    }
+    pub fn entry(&self, row: usize) -> Option<u32> {
+        self.rows.get(row).copied()
+    }
+    pub fn row_of(&self, entry: u32) -> Option<usize> {
+        self.rows.iter().position(|i| *i == entry)
+    }
+    pub fn cursor_row(&self) -> Option<usize> {
+        self.cursor.and_then(|c| self.row_of(c))
+    }
+    /// The path of a file in it.
+    pub fn path_of(&self, entry: u32) -> PathBuf {
+        self.path.join(self.list.part(entry as usize))
+    }
+    /// The chosen files, in the order they are shown.
+    pub fn picked(&self) -> Vec<u32> {
+        if self.chosen.count() == 0 {
+            return vec![];
+        }
+        let rows = self.rows.iter().copied();
+        rows.filter(|i| self.chosen.has(*i)).collect()
+    }
+
+    pub fn resort(&mut self, order: Arc<Vec<u32>>, sort: Sort) {
+        self.order = order;
+        self.sort = sort;
+        self.arrange()
+    }
+    /// Show only what matches. What is no longer in view is not chosen
+    /// either: nobody may act on a file they cannot see.
+    pub fn set_filter(&mut self, filter: &str) {
+        if self.filter == filter {
+            return;
+        }
+        // One letter more finds nothing that was not found before. A pattern
+        // may: it is for the whole of a name.
+        let old = std::mem::replace(&mut self.filter, filter.into());
+        let on = !old.trim().is_empty() && filter.starts_with(&old);
+        if on && !filter.contains(['*', '?']) {
+            self.narrow()
+        } else {
+            self.arrange()
+        }
+        self.only_visible()
+    }
+    pub fn set_hidden(&mut self, show: bool) {
+        self.show_hidden = show;
+        self.arrange();
+        self.only_visible()
+    }
+    fn only_visible(&mut self) {
+        if self.chosen.count() > 0 {
+            let old = std::mem::take(&mut self.chosen);
+            for i in self.rows.iter().filter(|i| old.has(**i)) {
+                self.chosen.set(&self.list, *i, true)
+            }
+        }
+        if self.cursor.is_some_and(|c| self.row_of(c).is_none()) {
+            self.cursor = self.rows.first().copied()
+        }
+    }
+    /// The same folder, read again. Every file keeps what it was: chosen,
+    /// cut, under the keyboard. The row at the top stays where it is.
+    pub fn follow(&mut self, new: Loaded, row: f32) {
+        let old = std::mem::replace(&mut self.list, new.list);
+        let first = (self.top / row as f64) as usize;
+        let rest = self.top - first as f64 * row as f64;
+        let above = self.rows.clone();
+        self.free = new.free;
+        self.at = new.at;
+        self.names = new.names;
+        self.order = new.order;
+        self.sort = new.sort;
+        let map = |wanted: &[u32]| self.list.follow(&old, wanted);
+        let over = |c: &mut Chosen| {
+            if c.count() > 0 {
+                let wanted: Vec<u32> = std::mem::take(c).each().collect();
+                for i in map(&wanted).into_iter().flatten() {
+                    c.set(&self.list, i, true)
+                }
+            }
+        };
+        over(&mut self.chosen);
+        over(&mut self.cut);
+        // Where the keyboard was, or the next file below that is still there.
+        let near = |i: u32| {
+            let row = above.iter().position(|r| *r == i)?;
+            let below = &above[row..(row + 64).min(above.len())];
+            let before: Vec<u32> = above[row.saturating_sub(64)..row]
+                .iter()
+                .rev()
+                .copied()
+                .collect();
+            let found = map(below).into_iter().flatten().next();
+            found.or_else(|| map(&before).into_iter().flatten().next())
+        };
+        let (cursor, anchor) = (self.cursor, self.anchor);
+        self.cursor = cursor.and_then(near);
+        self.anchor = anchor.and_then(near);
+        let top = above.get(first).copied().filter(|_| self.top > 0.);
+        let top = top.and_then(near);
+        self.icons = {
+            let kept: Vec<u32> = self.icons.keys().copied().collect();
+            let to = map(&kept);
+            kept.iter()
+                .zip(to)
+                .filter_map(|(a, b)| Some((b?, self.icons.remove(a)?)))
+                .collect()
+        };
+        self.arrange();
+        if let Some(at) = top.and_then(|t| self.row_of(t)) {
+            self.top = at as f64 * row as f64 + rest
+        }
+    }
+
+    /// A press of the left button on a row, or of the space bar.
+    pub fn press(&mut self, row: usize, m: Mods) {
+        let Some(entry) = self.entry(row) else {
+            return;
+        };
+        match (m.ctrl, m.shift) {
+            (_, true) => self.reach(row, m.ctrl),
+            (true, false) => {
+                self.chosen.toggle(&self.list, entry);
+                self.anchor = Some(entry)
+            }
+            _ => self.only(entry),
+        }
+        self.cursor = Some(entry)
+    }
+    pub fn only(&mut self, entry: u32) {
+        self.chosen.clear();
+        self.chosen.set(&self.list, entry, true);
+        (self.cursor, self.anchor) = (Some(entry), Some(entry))
+    }
+    /// Choose everything from the anchor to a row.
+    fn reach(&mut self, row: usize, add: bool) {
+        let from = self
+            .anchor
+            .or(self.cursor)
+            .and_then(|a| self.row_of(a))
+            .unwrap_or(0);
+        if !add {
+            self.chosen.clear()
+        }
+        self.anchor = self.entry(from);
+        for r in from.min(row)..=from.max(row) {
+            self.chosen.set(&self.list, self.rows[r], true)
+        }
+    }
+    /// A key that moves to a row. It chooses there, reaches there, or only
+    /// goes there.
+    pub fn go(&mut self, row: usize, m: Mods) {
+        let Some(entry) = self.entry(row.min(self.rows.len().saturating_sub(1))) else {
+            return;
+        };
+        match (m.ctrl, m.shift) {
+            (true, false) => {}
+            (add, true) => self.reach(row.min(self.rows.len() - 1), add),
+            _ => return self.only(entry),
+        }
+        self.cursor = Some(entry)
+    }
+    /// The rows under a rectangle, on top of what was chosen before it.
+    pub fn band(&mut self, before: &Chosen, rows: std::ops::Range<usize>, how: Band) {
+        self.chosen = if how == Band::Alone {
+            Chosen::default()
+        } else {
+            before.clone()
+        };
+        for r in rows.start..rows.end.min(self.rows.len()) {
+            let entry = self.rows[r];
+            let on = how != Band::Toggle || !before.has(entry);
+            self.chosen.set(&self.list, entry, on)
+        }
+    }
+    /// The anchor stays where the rectangle began.
+    pub fn band_from(&mut self, row: usize) {
+        if let Some(entry) = self.entry(row.min(self.rows.len().saturating_sub(1))) {
+            (self.cursor, self.anchor) = (Some(entry), Some(entry))
+        }
+    }
+    pub fn choose_all(&mut self) {
+        for i in self.rows.iter() {
+            self.chosen.set(&self.list, *i, true)
+        }
+        self.cursor = self.cursor.or(self.entry(0))
+    }
+    pub fn invert(&mut self) {
+        for i in self.rows.iter() {
+            self.chosen.toggle(&self.list, *i)
+        }
+    }
+    pub fn choose_names(&mut self, names: &[std::ffi::OsString]) {
+        self.chosen.clear();
+        let mut found: Vec<u32> = vec![];
+        for name in names {
+            let wanted = name.to_string_lossy();
+            // The name as it is, or as Windows takes it: in any capitals.
+            let exact = self.list.find(wanted.as_bytes());
+            let any = || {
+                (0..self.list.len())
+                    .find(|i| self.list.shown(*i).to_lowercase() == wanted.to_lowercase())
+            };
+            found.extend(exact.or_else(any).map(|i| i as u32))
+        }
+        for i in &found {
+            self.chosen.set(&self.list, *i, true)
+        }
+        let first = found.iter().filter_map(|i| self.row_of(*i)).min();
+        self.cursor = first.and_then(|r| self.entry(r));
+        self.anchor = self.cursor;
+        self.only_visible()
+    }
+    /// The next file whose name begins with what was typed, from a row on
+    /// and round the end.
+    pub fn find_from(&self, typed: &str, from: usize) -> Option<usize> {
+        let wanted: Vec<char> = typed.chars().flat_map(char::to_lowercase).collect();
+        let n = self.rows.len();
+        (0..n).map(|i| (from + i) % n).find(|r| {
+            let name = self.list.name(self.rows[*r] as usize);
+            begins(name, &wanted)
+        })
+    }
+
+    /// How far it can be scrolled where `view` units are in sight.
+    pub fn most(&self, row: f32, view: f32) -> f64 {
+        (self.rows.len() as f64 * row as f64 - view as f64).max(0.)
+    }
+    /// Scroll as little as brings a row into sight.
+    pub fn reveal(&mut self, at: usize, row: f32, view: f32) {
+        let y = at as f64 * row as f64;
+        let low = y + row as f64 - view as f64;
+        self.top = self.top.min(y).max(low).clamp(0., self.most(row, view))
+    }
+    /// Bring a row to the middle, unless it is in sight already.
+    pub fn centre(&mut self, at: usize, row: f32, view: f32) {
+        let y = at as f64 * row as f64;
+        if y < self.top || y + row as f64 > self.top + view as f64 {
+            let to = y - (view - row) as f64 / 2.;
+            self.top = to.clamp(0., self.most(row, view))
+        }
+    }
+}
+fn begins(name: &[u8], wanted: &[char]) -> bool {
+    let plain = name.len() >= wanted.len()
+        && wanted
+            .iter()
+            .zip(name)
+            .all(|(w, b)| *w == b.to_ascii_lowercase() as char);
+    if plain || name.is_ascii() {
+        return plain;
+    }
+    let name = String::from_utf8_lossy(name);
+    let mut letters = name.chars().flat_map(char::to_lowercase);
+    wanted.iter().all(|w| letters.next() == Some(*w))
+}
+/// Whether each of `n` files matches a filter: every word of it somewhere in
+/// the name, or a pattern with `*` and `?` for the whole of it. `at` says
+/// where each is in the list.
+fn matching(
+    list: &Listing,
+    n: usize,
+    at: impl Fn(usize) -> usize + Sync,
+    filter: &str,
+) -> Vec<bool> {
+    let words: Vec<Word> = filter.split_whitespace().map(Word::new).collect();
+    let mut kept = vec![true; n];
+    if words.is_empty() {
+        return kept;
+    }
+    // A long folder is gone through by several hands, so that every letter
+    // is answered in the next picture.
+    let hands = match n {
+        0..20_000 => 1,
+        _ => std::thread::available_parallelism().map_or(1, |n| n.get().min(8)),
+    };
+    let part = n.div_ceil(hands).max(1);
+    let look = |from: usize, kept: &mut [bool]| {
+        // One room for all names. With one for each, the hands would wait
+        // for each other at the heap.
+        let mut letters = vec![];
+        for (i, kept) in kept.iter_mut().enumerate() {
+            let i = at(from + i);
+            let name = list.name(i);
+            *kept = if name.is_ascii() {
+                // Most names are, and are compared where they lie.
+                words.iter().all(|w| w.is_in_plain(name))
+            } else {
+                letters.clear();
+                letters.extend(small(&list.shown(i)));
+                words.iter().all(|w| w.is_in(&letters))
+            }
+        }
+    };
+    if hands == 1 {
+        look(0, &mut kept);
+        return kept;
+    }
+    let look = &look;
+    std::thread::scope(|s| {
+        for (hand, kept) in kept.chunks_mut(part).enumerate() {
+            s.spawn(move || look(hand * part, kept));
+        }
+    });
+    kept
+}
+/// The small letters of a text. Greek has two for one capital, and either is
+/// found by either.
+fn small(text: &str) -> impl Iterator<Item = char> + '_ {
+    let one = |c| if c == 'ς' { 'σ' } else { c };
+    text.chars().flat_map(char::to_lowercase).map(one)
+}
+/// One word of a filter, in small letters.
+struct Word {
+    text: String,
+    letters: Vec<char>,
+    pattern: bool,
+}
+impl Word {
+    fn new(text: &str) -> Self {
+        Self {
+            text: small(text).collect(),
+            letters: small(text).collect(),
+            pattern: text.contains(['*', '?']),
+        }
+    }
+    /// For a name that has no letters but the plain ones.
+    fn is_in_plain(&self, name: &[u8]) -> bool {
+        if self.pattern {
+            fits(name, &self.letters, |b| b.to_ascii_lowercase() as char)
+        } else {
+            self.text.is_ascii() && holds(name, self.text.as_bytes())
+        }
+    }
+    /// For any other, in small letters.
+    fn is_in(&self, name: &[char]) -> bool {
+        if self.pattern {
+            fits(name, &self.letters, |c| *c)
+        } else {
+            name.windows(self.letters.len()).any(|w| w == self.letters)
+        }
+    }
+}
+/// Whether a name holds plain letters, in capitals or not.
+fn holds(name: &[u8], word: &[u8]) -> bool {
+    let Some(last) = name.len().checked_sub(word.len()) else {
+        return false;
+    };
+    let first = word[0];
+    // Setting this bit makes a letter small, and changes no letter into
+    // another. What it does to signs is settled by the whole comparison.
+    let bit = if first.is_ascii_lowercase() { 0x20 } else { 0 };
+    (0..=last).any(|i| name[i] | bit == first && name[i..i + word.len()].eq_ignore_ascii_case(word))
+}
+fn fits<T>(name: &[T], pattern: &[char], letter: impl Fn(&T) -> char) -> bool {
+    let same = |(n, p): (&T, &char)| *p == '?' || *p == letter(n);
+    let Some(last) = pattern.iter().rposition(|c| *c == '*') else {
+        return name.len() == pattern.len() && name.iter().zip(pattern).all(same);
+    };
+    // What follows the last star is how the name ends. Most names end in
+    // another way, and those are done with here.
+    let (pattern, end) = pattern.split_at(last + 1);
+    let Some(rest) = name.len().checked_sub(end.len()) else {
+        return false;
+    };
+    let (name, tail) = name.split_at(rest);
+    if !tail.iter().zip(end).all(same) {
+        return false;
+    }
+    let (mut n, mut p, mut star) = (0, 0, None);
+    while n < name.len() && p < last {
+        if pattern[p] == '*' {
+            star = Some((p, n));
+            p += 1
+        } else if same((&name[n], &pattern[p])) {
+            n += 1;
+            p += 1
+        } else if let Some((at, from)) = star {
+            // The star takes one letter more.
+            star = Some((at, from + 1));
+            (n, p) = (from + 1, at + 1)
+        } else {
+            return false;
+        }
+    }
+    pattern[p..].iter().all(|c| *c == '*')
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    pub fn loaded(files: &[(&str, u64, i64, u32)], sort: Sort) -> Loaded {
+        let list = Listing::sample(files.iter().copied());
+        let names = by_name(&list);
+        let kinds: Vec<u32> = (0..list.kinds() as u32).collect();
+        let order = arranged(&list, &names, sort, &kinds);
+        Loaded {
+            path: r"C:\some\folder".into(),
+            list: Arc::new(list),
+            names: Arc::new(names),
+            order: Arc::new(order),
+            sort,
+            at: None,
+            free: Some(1 << 30),
+        }
+    }
+    fn folder(names: &[&str]) -> Folder {
+        let files: Vec<_> = names.iter().map(|n| (*n, 1, 1, 0)).collect();
+        Folder::new(loaded(&files, Sort::default()), false)
+    }
+    fn picked(f: &Folder) -> Vec<String> {
+        f.picked()
+            .iter()
+            .map(|i| f.list.shown(*i as usize).into())
+            .collect()
+    }
+    const NONE: Mods = Mods {
+        ctrl: false,
+        shift: false,
+        alt: false,
+    };
+    const CTRL: Mods = Mods { ctrl: true, ..NONE };
+    const SHIFT: Mods = Mods {
+        shift: true,
+        ..NONE
+    };
+    const BOTH: Mods = Mods {
+        ctrl: true,
+        ..SHIFT
+    };
+    #[test]
+    fn a_choice_is_made_as_in_explorer() {
+        let mut f = folder(&["a", "b", "c", "d", "e", "f"]);
+        f.press(1, NONE);
+        f.press(3, CTRL);
+        assert_eq!(picked(&f), ["b", "d"]);
+        // The range begins at what was pressed last.
+        f.press(5, SHIFT);
+        assert_eq!(picked(&f), ["d", "e", "f"]);
+        f.press(0, SHIFT);
+        assert_eq!(picked(&f), ["a", "b", "c", "d"]);
+        f.press(5, CTRL);
+        f.press(4, BOTH);
+        assert_eq!(picked(&f), ["a", "b", "c", "d", "e", "f"]);
+        f.press(2, CTRL);
+        assert_eq!(picked(&f), ["a", "b", "d", "e", "f"]);
+        f.press(2, NONE);
+        assert_eq!(picked(&f), ["c"]);
+        // The keyboard: move, reach, and walk without choosing.
+        f.go(3, NONE);
+        f.go(4, SHIFT);
+        f.go(5, SHIFT);
+        assert_eq!(picked(&f), ["d", "e", "f"]);
+        f.go(4, SHIFT);
+        assert_eq!(picked(&f), ["d", "e"]);
+        f.go(0, CTRL);
+        assert_eq!((picked(&f).len(), f.cursor_row()), (2, Some(0)));
+        f.press(0, CTRL);
+        assert_eq!(picked(&f), ["a", "d", "e"]);
+        f.go(99, NONE);
+        assert_eq!(picked(&f), ["f"]);
+        f.invert();
+        assert_eq!(f.chosen.count(), 5)
+    }
+    #[test]
+    fn a_rectangle_replaces_adds_or_turns_over() {
+        let mut f = folder(&["a", "b", "c", "d", "e"]);
+        f.press(1, NONE);
+        let before = f.chosen.clone();
+        f.band(&before, 1..3, Band::Toggle);
+        assert_eq!(picked(&f), ["c"]);
+        f.band(&before, 2..4, Band::Add);
+        assert_eq!(picked(&f), ["b", "c", "d"]);
+        // Smaller again: what it left is as it was.
+        f.band(&before, 2..3, Band::Add);
+        assert_eq!(picked(&f), ["b", "c"]);
+        f.band(&before, 3..99, Band::Alone);
+        assert_eq!(picked(&f), ["d", "e"])
+    }
+    #[test]
+    fn a_refresh_changes_nothing_a_person_did() {
+        let names: Vec<String> = (0..100).map(|i| format!("file {i}")).collect();
+        let files: Vec<_> = names
+            .iter()
+            .map(|n| (n.as_str(), 1u64, 1i64, 0u32))
+            .collect();
+        let mut f = Folder::new(loaded(&files, Sort::default()), false);
+        f.press(40, NONE);
+        f.press(42, CTRL);
+        f.top = 38. * 28. + 5.;
+        // Two above are gone, a new one has come, one that was chosen went.
+        let mut now: Vec<_> = files.clone();
+        now.remove(42);
+        now.remove(10);
+        now.remove(3);
+        now.push(("a new one", 1, 1, 0));
+        let new = loaded(&now, Sort::default());
+        f.follow(new, 28.);
+        assert_eq!(picked(&f), ["file 40"]);
+        // `file 38` is still the first in sight, five units past the edge.
+        let first = f.entry((f.top / 28.) as usize).unwrap() as usize;
+        assert_eq!(f.list.shown(first), "file 38");
+        assert_eq!(f.top % 28., 5.);
+        // The keyboard is on the one after the file that went.
+        let at = f.cursor.unwrap() as usize;
+        assert_eq!(f.list.shown(at), "file 43")
+    }
+    #[test]
+    fn a_filter_takes_words_and_patterns() {
+        let mut f = folder(&[
+            "Report 2026.docx",
+            "report final.DOCX",
+            "photo.png",
+            "Übersicht.txt",
+            "[draft].txt",
+        ]);
+        let mut count = |filter: &str| {
+            f.set_filter(filter);
+            f.rows.len()
+        };
+        for (filter, n) in [
+            ("REPORT", 2),
+            ("rep docx", 2),
+            ("docx 2026", 1),
+            ("übers", 1),
+            ("ÜBERS", 1),
+            ("*.txt", 2),
+            ("r*l.docx", 1),
+            ("photo.p?g", 1),
+            ("[", 1),
+            ("{", 0),
+            ("", 5),
+            ("  ", 5),
+        ] {
+            assert_eq!(count(filter), n, "{filter:?}")
+        }
+        let fit = |name: &str, pattern: &str| {
+            let letters: Vec<char> = pattern.chars().collect();
+            fits(name.as_bytes(), &letters, |b| *b as char)
+        };
+        for (name, pattern) in [
+            ("abc", "*"),
+            ("abc", "**"),
+            ("abc", "a*c"),
+            ("abc", "abc*"),
+            ("abc", "*abc"),
+            ("aXbXc", "a*b*c"),
+            ("ababab", "*abab"),
+            ("abc", "?*?"),
+            ("a.b.c", "*.?.c"),
+        ] {
+            assert!(fit(name, pattern), "{name} {pattern}")
+        }
+        for (name, pattern) in [
+            ("abc", "ab"),
+            ("ab", "a*b?"),
+            ("a", "a*a"),
+            ("abcd", "a*c"),
+            ("aXc", "a*b*c"),
+            ("abc", "abcd*"),
+            ("", "?*"),
+        ] {
+            assert!(!fit(name, pattern), "{name} {pattern}")
+        }
+        // A capital that is one of two small letters.
+        let mut greek = folder(&["ΟΔΟΣ.txt", "οδοσ.txt", "οδός.txt"]);
+        for (filter, n) in [("οδος", 2), ("ΟΔΟΣ", 2), ("*ς.TXT", 3)] {
+            greek.set_filter(filter);
+            assert_eq!(greek.rows.len(), n, "{filter:?}")
+        }
+        // Several hands find in a long folder what one does.
+        let names: Vec<String> = (0..25_000).map(|i| format!("Übung {i}.txt")).collect();
+        let mut long: Vec<&str> = names.iter().map(String::as_str).collect();
+        long.extend(["plain 24999.txt", "the last"]);
+        let mut f = folder(&long);
+        for (filter, n) in [
+            ("24999", 2),
+            ("ÜBUNG 7.t", 2500),
+            ("*9999.txt", 2),
+            ("last", 1),
+        ] {
+            f.set_filter(filter);
+            assert_eq!(f.rows.len(), n, "{filter:?}")
+        }
+        // Typed letter by letter, and taken back, it finds the same.
+        for word in ["übung 7.t", "9 1", "n 2*.txt", "last"] {
+            let ends = word.char_indices().map(|(i, c)| i + c.len_utf8());
+            let ends: Vec<usize> = ends.collect();
+            for end in ends.iter().chain(ends.iter().rev()) {
+                f.set_filter(&word[..*end]);
+                let mut at_once = folder(&long);
+                at_once.set_filter(&word[..*end]);
+                assert_eq!(f.rows, at_once.rows, "{:?}", &word[..*end])
+            }
+        }
+    }
+    #[test]
+    #[ignore = "Prints how long a filter over 100,000 names takes"]
+    fn time_of_a_filter() {
+        let names: Vec<String> = (0..100_000)
+            .map(|i| {
+                let word = ["Report", "photo", "Übersicht", "notes"][i % 4];
+                format!("{word} {i} of the year.{}", ["txt", "png", "docx"][i % 3])
+            })
+            .collect();
+        let mut f = folder(&names.iter().map(String::as_str).collect::<Vec<_>>());
+        let list = f.list.clone();
+        for filter in ["r", "report 7", "übers", "*", "*5", "*5?.png", "Üb*g"] {
+            let time = |work: &mut dyn FnMut()| {
+                let mut all: Vec<_> = (0..9)
+                    .map(|_| {
+                        let from = std::time::Instant::now();
+                        work();
+                        from.elapsed()
+                    })
+                    .collect();
+                all.sort();
+                (all[4], all[8])
+            };
+            let names = time(&mut || drop(matching(&list, list.len(), |i| i, filter)));
+            let whole = time(&mut || {
+                f.filter.clear();
+                f.set_filter(filter)
+            });
+            println!("{filter:?}: names {names:.1?}, all {whole:.1?}")
+        }
+    }
+    #[test]
+    fn nothing_out_of_sight_stays_chosen() {
+        let mut f = folder(&["one", "two", "three"]);
+        f.choose_all();
+        f.set_filter("t");
+        assert_eq!(picked(&f), ["three", "two"]);
+        f.set_filter("");
+        assert_eq!(f.chosen.count(), 2);
+        let files = [("seen", 1, 1, 0), ("unseen", 1, 1, 2)];
+        let mut f = Folder::new(loaded(&files, Sort::default()), false);
+        assert_eq!((f.rows.len(), f.all), (1, 1));
+        f.set_hidden(true);
+        assert_eq!((f.rows.len(), f.all), (2, 2));
+        f.choose_all();
+        f.set_hidden(false);
+        assert_eq!(picked(&f), ["seen"])
+    }
+    #[test]
+    fn typing_finds_the_next_name() {
+        let f = folder(&["Apple", "banana", "Bär", "bear", "Zebra"]);
+        let name = |r: Option<usize>| r.map(|r| f.list.shown(f.rows[r] as usize).into_owned());
+        assert_eq!(name(f.find_from("b", 0)).as_deref(), Some("banana"));
+        assert_eq!(name(f.find_from("bä", 0)).as_deref(), Some("Bär"));
+        assert_eq!(name(f.find_from("a", 1)).as_deref(), Some("Apple"));
+        assert_eq!(name(f.find_from("be", 0)).as_deref(), Some("bear"));
+        assert_eq!(f.find_from("q", 0), None);
+        assert_eq!(folder(&[]).find_from("q", 0), None)
+    }
+    #[test]
+    fn a_row_is_brought_into_sight_by_the_shortest_way() {
+        let names: Vec<String> = (0..100).map(|i| format!("{i}")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let mut f = folder(&names);
+        f.reveal(50, 28., 280.);
+        assert_eq!(f.top, 51. * 28. - 280.);
+        f.reveal(45, 28., 280.);
+        assert_eq!(f.top, 51. * 28. - 280.);
+        f.reveal(0, 28., 280.);
+        assert_eq!(f.top, 0.);
+        f.centre(50, 28., 280.);
+        assert_eq!(f.top, 50. * 28. - 126.);
+        f.top = f.most(28., 280.);
+        assert_eq!(f.top, 100. * 28. - 280.)
+    }
+}
