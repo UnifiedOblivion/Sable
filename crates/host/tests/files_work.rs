@@ -151,6 +151,26 @@ impl Window {
         }
     }
 }
+/// The classes of every window of a process, also of those nobody can see.
+fn windows_of(process: u32) -> Vec<String> {
+    use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+    let mut out = vec![];
+    for parent in [None, Some(HWND_MESSAGE)] {
+        let mut last: Option<HWND> = None;
+        while let Ok(window) = unsafe { FindWindowExW(parent, last, None, None) } {
+            let (mut owner, mut class) = (0, [0; 256]);
+            let len = unsafe {
+                GetWindowThreadProcessId(window, Some(&mut owner));
+                GetClassNameW(window, &mut class)
+            };
+            if owner == process {
+                out.push(String::from_utf16_lossy(&class[..len as usize]))
+            }
+            last = Some(window)
+        }
+    }
+    out
+}
 /// The files below a folder that are the user's, with what is in them.
 fn files(at: &Path) -> Vec<(String, usize)> {
     let mut all: Vec<_> = fs::read_dir(at)
@@ -193,6 +213,13 @@ fn as_a_window() {
     let Hear::Begun(id, Kind::Copy, _) = window.next(n) else {
         panic!()
     };
+    // Setup offers to end a Sable that hangs, and knows it by such a window.
+    let worker = window.workers.lock().unwrap()[0].id();
+    let classes = windows_of(worker);
+    assert!(
+        !classes.iter().any(|c| c.starts_with("Sable.")),
+        "{classes:?}"
+    );
     // The worker is killed in the middle, by the handle it was started with.
     window.workers.lock().unwrap()[0].kill().unwrap();
     let report = window.end(n);

@@ -14,7 +14,7 @@ use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 pub fn run() -> AnyResult<()> {
     let data = storage::data_dir().ok_or("Sable has no place for its data")?;
     hardware::arm();
-    Ok(fileops::work::main(&data, |leave| when_asked(leave))?)
+    Ok(fileops::work::main(&data, when_asked)?)
 }
 /// JOIN: `files::leaving::when_asked` of `feat/files-takeover` goes in the
 /// place of this one, which has its shape and never asks. Once Setup or a
