@@ -1104,3 +1104,67 @@ fn a_program_is_alive_when_it_and_its_code_are_there() {
     assert!(!alive(&Node::default()));
     assert!(world.answers(r"Folder\shell\open", &Node::default()));
 }
+/// Prover C: a rival is removed while Sable has folders, and its uninstaller
+/// clears more or less of what is Sable's by then. Windows is asked who opens
+/// folders until Sable's next start, and after it.
+#[test]
+fn proof_c_a_rival_leaves_while_sable_has_folders() {
+    in_a_process_for_each_rival("proof_c_a_rival_leaves_while_sable_has_folders", |rival| {
+        if rival != Rival::Plain {
+            return;
+        }
+        type Clears = fn(&Own);
+        let ways: [(&str, Clears); 5] = [
+            ("the command of open", |own| own.remove(r"Classes\Directory\shell\open\command")),
+            ("the verb open", |own| own.remove(r"Classes\Directory\shell\open")),
+            ("both verbs", |own| {
+                own.remove(r"Classes\Directory\shell\open");
+                own.remove(r"Classes\Directory\shell\explore")
+            }),
+            ("the shell key", |own| own.remove(r"Classes\Directory\shell")),
+            ("the command of Win+E", |own| {
+                own.remove(&format!(r"Classes\{}\shell\opennewwindow\command", Class::WinE.key()))
+            }),
+        ];
+        for (what, clears) in ways {
+            let own = Own::new();
+            install(&own, rival, RIVAL);
+            let judge = Judge::new(&own);
+            takes(&own.0).unwrap();
+            clears(&own);
+            for (when, mended) in [("until the next start", false), ("after it", true)] {
+                if mended {
+                    mend(&own.0, &world()).unwrap()
+                }
+                judge.look();
+                let said: Vec<_> = ASKED
+                    .iter()
+                    .filter(|(class, _)| matches!(class, Class::Folder | Class::WinE))
+                    .map(|(class, verb)| {
+                        let said = judge.says(class.name(), verb).unwrap_or("NOBODY".into());
+                        format!("{class:?} {verb:?}: {said}")
+                    })
+                    .collect();
+                println!("{what}, {when}: {said:#?}");
+            }
+            unsafe {
+                let _ = RegOverridePredefKey(HKEY_CLASSES_ROOT, None);
+            }
+        }
+    })
+}
+/// Prover C: a newer program takes folders by a class of code, and leaves the
+/// command that Sable has put beside it. Then Sable is closed.
+#[test]
+fn proof_c_a_newer_program_by_code_keeps_folders_when_sable_closes() {
+    let own = Own::new();
+    takes(&own.0).unwrap();
+    let at = r"Classes\Directory\shell\open\command";
+    own.put(at, &Node::default().with(string(CODE, CODE_OF_RIVAL)));
+    let theirs = own.0.read(at);
+    rests(&own.0).unwrap();
+    assert_eq!(own.0.read(at), theirs, "after the rest");
+    // What `Work::leaves_nothing` does next, each time Sable is closed.
+    strip(&own.0, &|exe| exe == Path::new(EXE)).unwrap();
+    assert_eq!(own.0.read(at), theirs, "after what follows the rest");
+}

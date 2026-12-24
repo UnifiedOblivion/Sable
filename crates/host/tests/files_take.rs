@@ -977,3 +977,6 @@ fn setup_ends_a_sable_that_hangs_and_none_that_works() {
     assert!(setup.does(&pc, "close"), "it can never be removed");
     assert!(shell.ends_within(0));
 }
+
+#[path = "proof_c/take.rs"]
+mod proof_c;

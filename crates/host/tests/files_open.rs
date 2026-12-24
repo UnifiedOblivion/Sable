@@ -179,3 +179,6 @@ fn a_folder_opens_without_a_sable_and_with_one_that_hangs() {
     println!("with a Sable that hangs: {took:?}");
     assert_eq!(runs.end(), [""; 0]);
 }
+
+#[path = "proof_c/open.rs"]
+mod proof_c;

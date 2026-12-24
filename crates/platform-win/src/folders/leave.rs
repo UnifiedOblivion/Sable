@@ -503,4 +503,26 @@ mod tests {
         drop((watcher, other));
         assert!(Marks::known(&name).is_none());
     }
+    /// Prover C: what `--open` hands on for a drive that is left alone or
+    /// locked, and for other texts that only Explorer can show.
+    #[test]
+    fn proof_c_what_only_explorer_has_opens_as_itself() {
+        let mut wrong = vec![];
+        for text in [
+            "D:\\",
+            "D:\\Work\\Plans",
+            "/select,D:\\Work\\a.txt",
+            "E:\\",
+            "shell:Downloads\\x",
+            "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\C:\\Windows",
+            "shell:Fonts",
+        ] {
+            let first = &ways(Leaves::Text(text))[0];
+            println!("{text}: {} {} {}", first.verb, first.what, first.args);
+            if first.verb.is_empty() && !first.args.contains(text) {
+                wrong.push(format!("{text} -> {}", first.args))
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 }
