@@ -543,6 +543,142 @@ fn icons(l: &Look, scale: f32) {
     s.answer(&[]);
     picture(&mut s, l, "icons-empty")
 }
+/// Something like a photo: a sky, a sun and hills, another for each `seed`.
+fn scene(w: u32, h: u32, seed: u32) -> Arc<Image> {
+    let of =
+        |k: u32| (seed.wrapping_mul(2_654_435_761).rotate_left(k * 7) >> 8 & 255) as f32 / 255.;
+    let (sky, low) = ([of(1), of(2), of(3)], [of(2), of(4), of(5) * 0.6 + 0.4]);
+    let sun = (of(6), 0.2 + of(7) * 0.4);
+    let mut pixels = vec![];
+    for y in 0..h {
+        for x in 0..w {
+            let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
+            let hill = |k: f32| 0.62 + 0.1 * k + 0.09 * (u * (5. + k * 3.) + of(8) * 6. + k).sin();
+            let far = ((u - sun.0) * w as f32 / h as f32).hypot(v - sun.1);
+            let bgr: [f32; 3] = std::array::from_fn(|i| {
+                let air = sky[i] * (1. - v) + low[i] * v;
+                if v > hill(1.) {
+                    0.12 + sky[i] * 0.12
+                } else if v > hill(0.) {
+                    0.25 + low[i] * 0.2
+                } else if far < 0.09 {
+                    1.
+                } else {
+                    air + (0.3 - far).max(0.) * 0.6
+                }
+            });
+            pixels.extend(bgr.map(|c| (c.clamp(0., 1.) * 255.) as u8));
+            pixels.push(255)
+        }
+    }
+    Arc::new(Image {
+        width: w,
+        height: h,
+        pixels,
+    })
+}
+/// A ring on nothing, in one grey: a mark as people have them.
+fn mark(edge: u32, grey: u8) -> Arc<Image> {
+    let middle = edge as f32 / 2.;
+    let pixels = (0..edge * edge).flat_map(|i| {
+        let (x, y) = ((i % edge) as f32 + 0.5, (i / edge) as f32 + 0.5);
+        let far = (x - middle).hypot(y - middle) / middle;
+        let on = (1. - ((far - 0.7).abs() - 0.2) * middle).clamp(0., 1.);
+        let a = (on * 255.) as u8;
+        let c = (grey as f32 * on) as u8;
+        [c, c, c, a]
+    });
+    Arc::new(Image {
+        width: edge,
+        height: edge,
+        pixels: pixels.collect(),
+    })
+}
+/// Folders of photos, with the pictures of all shapes that lie in one.
+fn pictures(l: &Look, scale: f32) {
+    let mut s = stage(scale);
+    s.f.size = (1000., 700.);
+    let names: Vec<String> = (0..60)
+        .map(|i| format!("IMG_{:04}.jpg", 4180 + i * 7))
+        .collect();
+    let mut files: Vec<_> = names.iter().map(|n| (n.as_str(), 1, 1, 0)).collect();
+    files.extend([
+        ("0 a mark, black.png", 1, 1, 0),
+        ("0 a mark, white.png", 1, 1, 0),
+        ("0 a mark in the middle.png", 1, 1, 0),
+        ("0 favicon.png", 1, 1, 0),
+        ("0 in the cloud.jpg", 1, 1, 0x40_0000),
+        ("0 kept here.jpg", 1, 1, 0x8_0000),
+        ("0 a white page.png", 1, 1, 0),
+        ("0 damaged.jpg", 1, 1, 0),
+        ("0 .hidden.jpg", 1, 1, 2),
+        ("0 Holiday", 1, 1, 0x10),
+    ]);
+    s.show(r"C:\Users\one\Pictures\Morocco", &files);
+    s.f.shared.borrow_mut().hidden = true;
+    s.f.show_hidden();
+    let shapes = [
+        (4, 3),
+        (4, 3),
+        (3, 4),
+        (16, 9),
+        (1, 1),
+        (4, 3),
+        (9, 16),
+        (3, 1),
+        (3, 2),
+    ];
+    let give = |s: &mut Stage, late: bool| {
+        let all = s.f.pictureless(false);
+        for of in all {
+            let px = of.px;
+            let one = |(entry, path): (u32, PathBuf)| {
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                let (w, h) = shapes[entry as usize % shapes.len()];
+                let image = match &*name {
+                    "0 a mark, black.png" => Some(mark(px, 10)),
+                    "0 a mark, white.png" => Some(mark(px, 250)),
+                    "0 a mark in the middle.png" => Some(mark(px, 130)),
+                    "0 favicon.png" => Some(mark(16, 130)),
+                    "0 damaged.jpg" => None,
+                    "0 a white page.png" => crate::shown::tests::plain(px * 5 / 7, px, [255; 4]),
+                    _ => Some(scene(px * w / w.max(h), px * h / w.max(h), entry)),
+                };
+                (entry, image)
+            };
+            for (entry, image) in of.files.into_iter().map(one) {
+                s.f.picture(&(of.list.clone(), entry, px), &image, !late);
+            }
+        }
+    };
+    for (shape, name) in [
+        (96, "large"),
+        (48, "medium"),
+        (256, "huge"),
+        (128, "between"),
+    ] {
+        s.f.act(Deed::Look(Shape::Icons(shape)));
+        s.f.lay();
+        give(&mut s, false);
+        let first = s.f.layout.panes[0].rows.start;
+        s.click(s.row(first + 2, false), NONE);
+        s.f.now += 1.;
+        s.f.step(0.1);
+        s.f.moved(s.row(first + 1, false), NONE);
+        picture(&mut s, l, &format!("pictures-{name}"))
+    }
+    if scale != 1. {
+        return;
+    }
+    // Some have come, and some are on their way in.
+    s.f.act(Deed::Look(Shape::Icons(96)));
+    s.f.drop_pictures(false);
+    s.f.motion = true;
+    s.f.lay();
+    give(&mut s, true);
+    s.f.now += 0.05;
+    picture(&mut s, l, "pictures-coming")
+}
 macro_rules! looks {
     ($($name:ident: $i:expr),*) => {$(
         #[test]
@@ -563,6 +699,9 @@ macro_rules! looks {
                 }
                 if wanted("icons") {
                     icons(&LOOKS[$i], scale)
+                }
+                if wanted("pictures") {
+                    pictures(&LOOKS[$i], scale)
                 }
             }
             if wanted("scenes") {

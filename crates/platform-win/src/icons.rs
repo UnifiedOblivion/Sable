@@ -152,29 +152,43 @@ pub fn image_of(bitmap: &Bitmap) -> Option<Image> {
     let mut img = pixels(bitmap)?;
     repair(&mut img, None).then_some(img)
 }
-/// A square picture made smaller. Every new pixel is the mean of what it
-/// covers, so no line of a small icon is lost between two samples.
+/// The same for one that may have no clear parts, where Windows leaves out
+/// that it is solid.
+pub(crate) fn image_or_solid(bitmap: &Bitmap) -> Option<Image> {
+    let mut img = pixels(bitmap)?;
+    let all = img.pixels.as_chunks_mut::<4>().0;
+    if all.iter().all(|p| p[3] == 0) {
+        all.iter_mut().for_each(|p| p[3] = 255)
+    }
+    repair(&mut img, None).then_some(img)
+}
+/// A square picture made smaller.
 pub fn smaller(img: Image, px: u32) -> Image {
-    if img.width == px && img.height == px || px == 0 {
+    resized(img, px, px)
+}
+/// A picture in another size. Every new pixel is the mean of what it covers,
+/// so no line of a small icon is lost between two samples.
+pub fn resized(img: Image, wide: u32, high: u32) -> Image {
+    if (img.width, img.height) == (wide, high) || wide == 0 || high == 0 {
         return img;
     }
     let (w, h) = (img.width as f32, img.height as f32);
-    let cover = |i: u32, from: f32| {
+    let cover = |i: u32, to: u32, from: f32| {
         let (a, b) = (
-            i as f32 * from / px as f32,
-            (i + 1) as f32 * from / px as f32,
+            i as f32 * from / to as f32,
+            (i + 1) as f32 * from / to as f32,
         );
         (a.floor() as usize..(b.ceil() as usize).min(from as usize)).map(move |s| {
             let share = (b.min(s as f32 + 1.) - a.max(s as f32)).max(0.);
             (s, share)
         })
     };
-    let mut pixels = Vec::with_capacity((px * px * 4) as usize);
-    for y in 0..px {
-        for x in 0..px {
+    let mut pixels = Vec::with_capacity((wide * high * 4) as usize);
+    for y in 0..high {
+        for x in 0..wide {
             let (mut sum, mut all) = ([0f32; 4], 0f32);
-            for (v, down) in cover(y, h) {
-                for (u, across) in cover(x, w) {
+            for (v, down) in cover(y, high, h) {
+                for (u, across) in cover(x, wide, w) {
                     let share = down * across;
                     let at = (v * img.width as usize + u) * 4;
                     for (s, p) in sum.iter_mut().zip(&img.pixels[at..at + 4]) {
@@ -187,8 +201,8 @@ pub fn smaller(img: Image, px: u32) -> Image {
         }
     }
     Image {
-        width: px,
-        height: px,
+        width: wide,
+        height: high,
         pixels,
     }
 }

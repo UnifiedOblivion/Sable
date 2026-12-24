@@ -242,12 +242,8 @@ fn two_panes_have_a_look_each() {
 #[test]
 fn icons_never_lie_on_one_another() {
     let mut s = in_icons(300);
-    for (_, shape) in [32, 48, 64, 96, 128, 192, 256]
-        .map(Shape::Icons)
-        .iter()
-        .enumerate()
-    {
-        s.f.act(Deed::Look(*shape));
+    for shape in [32, 48, 64, 96, 128, 192, 256].map(Shape::Icons) {
+        s.f.act(Deed::Look(shape));
         for (wide, scale) in [(1180., 1.), (480., 1.5), (2560., 2.), (733., 1.25)] {
             s.f.size.0 = wide;
             s.f.scale = scale;

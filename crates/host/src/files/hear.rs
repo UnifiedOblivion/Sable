@@ -19,6 +19,9 @@ pub enum News {
     Begun(u64, Box<work::Ready>),
     Order(u64, Arc<Vec<u32>>),
     Icon(icons::Found),
+    Picture(pictures::Found),
+    /// Nobody makes pictures of this type.
+    Bare(Box<str>),
     Followed(u64, Typed),
     Completed(u64, Vec<String>),
     /// By the window it was opened from.
@@ -125,6 +128,15 @@ impl Manager {
                     w.files.icons(&list, px, vec![(entry, icon.clone())])
                 }
                 self.draw_all()
+            }
+            News::Picture((file, image)) => {
+                for w in &mut self.windows {
+                    w.files.now = now();
+                    w.dirty |= w.files.picture(&file, &image, false)
+                }
+            }
+            News::Bare(ending) => {
+                self.shared.borrow_mut().bare.insert(ending);
             }
             News::Followed(ticket, to) => {
                 for w in &mut self.windows {
@@ -252,6 +264,7 @@ impl Manager {
                 self.work.stop(ticket)
             }
         }
+        self.work.pictures.leave(&root);
         self.watch();
         self.draw_all();
         self.work.eject(hwnd, root)

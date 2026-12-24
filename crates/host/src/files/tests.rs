@@ -1,6 +1,7 @@
 //! The windows themselves, on a desktop that is not shown.
 use super::{files::serve::Errand, stage::*, *};
 
+mod pictures;
 mod places;
 
 /// How far two pictures are apart: the largest step in any channel, and how

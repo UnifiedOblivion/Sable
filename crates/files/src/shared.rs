@@ -3,7 +3,7 @@
 use crate::{words, Columns, Shape};
 use platform_win::listing::{By, Drive, Home, Kind, Place, Sort, Used};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -104,6 +104,8 @@ impl Known {
 pub struct Shared {
     pub views: Views,
     pub kinds: Known,
+    /// Types that nobody on this PC makes pictures of.
+    pub bare: HashSet<Box<str>>,
     pub pins: Vec<Pin>,
     pub profile: Option<PathBuf>,
     pub drives: Vec<Drive>,

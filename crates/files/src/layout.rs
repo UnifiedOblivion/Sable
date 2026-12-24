@@ -172,9 +172,10 @@ impl Files {
         };
         self.lay_title(&mut l);
         self.lay_bar(&mut l, r);
+        let now = self.now;
         for (i, p) in l.panes.iter().enumerate() {
             let room = self.room_in(p.list);
-            self.panes_mut()[i].refit(room)
+            self.panes_mut()[i].refit(room, now)
         }
         self.lay_side(&mut l);
         for i in 0..l.panes.len() {
@@ -182,6 +183,7 @@ impl Files {
         }
         self.lay_choices(&mut l);
         self.layout = l;
+        self.tidy_pictures();
         self.settle_pages();
         self.show_carets();
         // What the pointer is over changes when things move under it.

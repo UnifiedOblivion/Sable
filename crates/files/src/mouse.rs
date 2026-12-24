@@ -664,7 +664,12 @@ impl Files {
     /// When it has to be drawn again although nothing happens.
     pub fn wake_at(&self) -> Option<f64> {
         let at = self.panes().iter().filter_map(|p| p.wake_at(self.now));
-        at.chain(self.lists_at()).min_by(f64::total_cmp)
+        // Once it stands still, what passed by is asked for its picture.
+        let pictures = self.panes().iter();
+        let pictures = pictures.filter(|p| p.shape.picture(self.scale).is_some());
+        let still = pictures.filter_map(|p| p.drift.wakes(self.now));
+        let all = at.chain(still).chain(self.lists_at());
+        all.min_by(f64::total_cmp)
     }
 }
 /// From the edge of the filter to its text.

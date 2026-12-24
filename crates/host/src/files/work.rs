@@ -4,7 +4,9 @@
 use super::{
     frame,
     icons::{Found, Icons},
-    kept, News, Post,
+    kept,
+    pictures::Pictures,
+    News, Post,
 };
 use files::{First, Loaded};
 use platform_win::{clipboard, listing::*, storage, Apartment};
@@ -68,6 +70,7 @@ pub struct Work {
     post: Post,
     stops: HashMap<u64, Arc<AtomicBool>>,
     pub icons: Arc<Icons>,
+    pub pictures: Arc<Pictures>,
     typed: Arc<AtomicUsize>,
     keeping: Arc<Mutex<Option<Vec<u8>>>>,
     /// Sable's settings are watched already.
@@ -91,6 +94,7 @@ impl Work {
     pub fn new(post: Post, data: Option<PathBuf>) -> Self {
         Self {
             icons: Icons::new(post.clone()),
+            pictures: Pictures::new(post.clone()),
             post,
             stops: HashMap::new(),
             typed: Default::default(),

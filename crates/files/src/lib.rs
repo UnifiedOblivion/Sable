@@ -31,6 +31,7 @@ mod reach;
 #[cfg(test)]
 mod review;
 mod shared;
+mod shown;
 mod tabs;
 #[cfg(test)]
 mod tests;
@@ -49,6 +50,7 @@ pub use pane::{Column, Columns, Pane};
 pub use path::{Address, Choice};
 pub use reach::Reach;
 pub use shared::{is_root, Known, Pin, Shared, View, Views};
+pub use shown::Picture;
 pub use tabs::Tab;
 pub use tile::Tile;
 pub use under::Under;
@@ -515,8 +517,11 @@ impl Files {
     /// Types of files look otherwise now. Every file in sight is asked about
     /// again.
     pub fn forget_icons(&mut self) {
+        self.shared.borrow_mut().bare.clear();
         for f in self.every_pane().filter_map(|p| p.folder.as_mut()) {
-            f.icons.clear()
+            f.icons.clear();
+            // Somebody may make pictures now where nobody did.
+            f.pictures.retain(|_, p| p.image.is_some())
         }
     }
     /// Whether one of its panes waits for the answer to a ticket.

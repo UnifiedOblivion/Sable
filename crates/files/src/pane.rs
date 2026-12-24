@@ -1,6 +1,6 @@
 //! One pane: the folder it shows, the one it is on its way to, and where it
 //! has been. The old folder stays in sight until the new one is whole.
-use crate::{ticket, Field, Folder, Grid, Loaded, Page, Room, Shape, View, Want};
+use crate::{shown::Drift, ticket, Field, Folder, Grid, Loaded, Page, Room, Shape, View, Want};
 use platform_win::listing::{By, Listing, Sort, Trouble};
 use std::{
     ffi::OsString,
@@ -127,6 +127,9 @@ pub struct Pane {
     /// size of their icons in pixels.
     grid: Option<Grid>,
     px: u32,
+    pub(crate) drift: Drift,
+    /// When the last of the pictures that come in is all there.
+    pub(crate) fades: f64,
     /// Its text is the folder's filter.
     pub filter: Field,
     typed: String,
@@ -158,6 +161,8 @@ impl Pane {
             shape: Shape::default(),
             grid: None,
             px: 0,
+            drift: Drift::default(),
+            fades: 0.,
             filter: Field::default(),
             typed: String::new(),
             typed_at: 0.,
@@ -192,7 +197,7 @@ impl Pane {
     }
     /// The files are about to be put in their places. Where those are others
     /// than before, what was looked at stays in sight.
-    pub(crate) fn refit(&mut self, room: Room) {
+    pub(crate) fn refit(&mut self, room: Room, now: f64) {
         let new = self.grid(room);
         let px = self.shape.px(room.row, 1. / room.px);
         let same = std::mem::replace(&mut self.px, px) == px;
@@ -207,6 +212,7 @@ impl Pane {
             self.slide = None;
             self.glide = None
         }
+        self.drift.follow(f.top, now)
     }
     /// The path a person takes it to be at. One that takes long is shown on
     /// its way.
@@ -504,6 +510,7 @@ impl Pane {
                     f.centre(at, &g, room.high)
                 }
                 self.trouble = None;
+                self.drift = Drift::from(f.top);
                 self.folder = Some(f)
             }
             Err(trouble) => {
@@ -683,7 +690,7 @@ impl Pane {
             }
         }
         self.slide = self.slide.filter(|s| now - s.since < SLIDE);
-        self.glide.is_some() || self.slide.is_some()
+        self.glide.is_some() || self.slide.is_some() || now < self.fades
     }
     /// How far the light of the chosen row still is from it, for one that
     /// lies at a place.

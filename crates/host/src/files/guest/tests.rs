@@ -36,6 +36,24 @@ fn the_guest_itself() {
         super::role::run(&name).unwrap()
     }
 }
+/// The same for the one that makes pictures.
+#[test]
+#[ignore = "Started by the other tests here"]
+fn the_maker_itself() {
+    let name = std::env::args().next_back().unwrap_or_default();
+    if name.starts_with(r"\\.\pipe\") {
+        super::pictures::run(&name).unwrap()
+    }
+}
+/// This program as the one that makes pictures.
+pub fn start_pictures(desk: &str) -> Start {
+    let me = "files::guest::tests::the_maker_itself";
+    let how = [me, "--exact", "--ignored", "--nocapture"];
+    Start {
+        args: how.map(Into::into).into(),
+        ..start_on(desk)
+    }
+}
 const DESK: &str = "SableGuestTests";
 /// This program as the guest, on a desktop that is there.
 pub fn start_on(desk: &str) -> Start {
@@ -84,7 +102,7 @@ pub const GOOD: u8 = 1;
 const HANGS_WHEN_LOADED: u8 = 2;
 pub const HANGS_WHEN_ASKED: u8 = 3;
 const CRASHES_WHEN_LOADED: u8 = 4;
-const CRASHES_WHEN_ASKED: u8 = 5;
+pub const CRASHES_WHEN_ASKED: u8 = 5;
 const SLOW: u8 = 6;
 const LIES: u8 = 7;
 const EXITS: u8 = 8;
@@ -168,6 +186,27 @@ impl Odd {
         let open = format!(r"{PROGID}\shell\open\command");
         set(&open, "", "cmd /c rem %1");
         set(&open, "DelegateExecute", &id);
+        self
+    }
+    /// This one makes the pictures of the type, in the very process that asks
+    /// for them. Windows would have it in one of its own otherwise.
+    pub fn draws(self, manner: u8) -> Self {
+        let id = known::braces(class(manner));
+        let place = r"shellex\{e357fccd-a995-4576-b01f-234630154e96}";
+        set(&format!(r"{PROGID}\{place}"), "", &id);
+        let on = 1u32;
+        unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                &HSTRING::from(format!(r"Software\Classes\CLSID\{id}")),
+                &HSTRING::from("DisableProcessIsolation"),
+                REG_DWORD.0,
+                Some((&raw const on).cast()),
+                4,
+            )
+        }
+        .ok()
+        .unwrap();
         self
     }
     fn clear() {

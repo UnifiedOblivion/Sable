@@ -38,6 +38,7 @@ mod kept;
 mod lab;
 mod menu;
 mod outside;
+mod pictures;
 mod spoken;
 #[cfg(test)]
 mod stage;
@@ -570,6 +571,7 @@ impl Manager {
         }
         if frame::minimized(w.hwnd) {
             w.moving = false;
+            self.hide_pictures(i);
             return Ok(());
         }
         let (pixels, scale) = (frame::size(w.hwnd), frame::scale(w.hwnd));
@@ -583,6 +585,9 @@ impl Manager {
         w.moving = f.step(dt.clamp(0., 0.05));
         w.drawn = at;
         f.lay();
+        for (file, image) in self.work.pictures.there(&f.pictureless(false)) {
+            f.picture(&file, &image, true);
+        }
         w.wakes = f.wake_at();
         let px = |u: f32| (u * scale).round() as i32;
         let zones = frame::Zones {
@@ -621,7 +626,20 @@ impl Manager {
             own.extend(o);
             kinds.extend(k)
         }
-        self.work.icons.wanted(own, kinds)
+        self.work.icons.wanted(own, kinds);
+        let seen = |w: &&Win| !frame::minimized(w.hwnd);
+        let seen = self.windows.iter().filter(seen);
+        let wanted = seen.flat_map(|w| w.files.pictureless(true)).collect();
+        self.work.pictures.wanted(wanted)
+    }
+    /// Nobody sees a window now. What its pictures took is given back.
+    fn hide_pictures(&mut self, i: usize) {
+        self.windows[i].files.drop_pictures(false);
+        if self.windows.iter().all(|w| frame::minimized(w.hwnd)) {
+            self.work.pictures.forget()
+        }
+        self.find_icons();
+        self.drew = Some(now())
     }
 
     /// What to sleep on, and until when. The windows whose next picture is
@@ -738,8 +756,10 @@ impl Manager {
         self.rested = true;
         for w in &mut self.windows {
             w.files.rest();
+            w.files.drop_pictures(true);
             w.screen.trim()
         }
+        self.work.pictures.forget();
         if !self.menus.is_open() {
             self.drop_menu()
         }

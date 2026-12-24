@@ -67,29 +67,28 @@ impl Files {
         tile: &Tile,
         inks: Inks,
     ) {
-        let (e, shape) = (entry as usize, self.panes()[i].shape);
-        let size = shape.icon(self.row);
+        let size = self.panes()[i].shape.icon(self.row);
         let of = tile.picture;
         let (x, y) = (of.x + (of.w - size) / 2., of.y + (of.h - size) / 2.);
-        if f.list.is(e, FOLDER) && c.theme().is_some() {
-            // In the colour of its name, on the highlight too.
-            c.glyph_stamp(Glyph::Folder, x, y, size, inks.loud)
-        } else if f.list.is(e, FOLDER) {
-            marks::folder(c, s, x, y, size, inks.alpha)
-        } else {
-            let shared = self.shared.borrow();
-            let ending = f.list.extension(f.list.kind(e));
-            let own = f.icons.get(&entry).and_then(Option::as_ref);
-            let kind = || shared.kinds.of(ending, self.px_of(shape))?.icon.as_ref();
-            if let Some(icon) = own.or_else(kind) {
-                marks::icon(c, icon, (x, y), size, inks.alpha)
-            }
+        let mut foot = (x + size, y + size);
+        let picture = f.pictures.get(&entry);
+        let there = picture.and_then(|p| Some((p, p.place(of, self.scale)?)));
+        let part = there.map_or(0., |p| p.0.part(self.now));
+        if part < 1. {
+            // It goes as the picture comes over it.
+            let alpha = inks.alpha * (1. - part);
+            self.draw_icon(c, s, i, (f, entry), (x, y, size), Inks { alpha, ..inks })
         }
+        if let Some((picture, at)) = there {
+            marks::picture(c, s, picture, at, inks.alpha * part);
+            foot = (at.right().max(x + 20.), at.foot())
+        }
+        let e = entry as usize;
         if f.list.is(e, AWAY | HERE | ALWAYS) {
             // At the foot of the icon, on a plate of the sheet's own colour,
             // so it is seen on any. It leaves most of a small one free.
             let over = (size * 0.3).min(16.);
-            let (x, y) = (x + size - over, y + size - over);
+            let (x, y) = (foot.0 - over, foot.1 - over);
             let r = if s.is(InterfaceStyle::Dither) {
                 0.
             } else {
@@ -102,6 +101,32 @@ impl Files {
                 mix(s.quiet(), WHITE, 0.4)
             };
             marks::cloud(c, s, &f.list, e, (x + 3., y + 3.), ink)
+        }
+    }
+    fn draw_icon(
+        &self,
+        c: &Canvas,
+        s: &Skin,
+        i: usize,
+        (f, entry): (&Folder, u32),
+        (x, y, size): (f32, f32, f32),
+        inks: Inks,
+    ) {
+        let e = entry as usize;
+        if f.list.is(e, FOLDER) && c.theme().is_some() {
+            // In the colour of its name, on the highlight too.
+            return c.glyph_stamp(Glyph::Folder, x, y, size, inks.loud);
+        }
+        if f.list.is(e, FOLDER) {
+            return marks::folder(c, s, x, y, size, inks.alpha);
+        }
+        let shared = self.shared.borrow();
+        let ending = f.list.extension(f.list.kind(e));
+        let px = self.px_of(self.panes()[i].shape);
+        let own = f.icons.get(&entry).and_then(Option::as_ref);
+        let kind = || shared.kinds.of(ending, px)?.icon.as_ref();
+        if let Some(icon) = own.or_else(kind) {
+            marks::icon(c, icon, (x, y), size, inks.alpha)
         }
     }
     fn draw_words(&self, c: &Canvas, s: &Skin, (f, entry): (&Folder, u32), t: &Tile, inks: Inks) {

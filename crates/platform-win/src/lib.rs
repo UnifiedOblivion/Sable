@@ -13,6 +13,7 @@ pub mod hotkeys;
 pub mod icons;
 pub mod insert;
 pub mod listing;
+pub mod pictures;
 pub mod pipe;
 pub mod preferences;
 pub mod recycle;

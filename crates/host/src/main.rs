@@ -2333,6 +2333,7 @@ fn attach_parent_console_if_cli() {
                 | "--record-host"
                 | "--files"
                 | "--files-guest"
+                | "--files-pictures"
                 | "--remove-agent-hooks"
         )
     ) {
@@ -2479,6 +2480,7 @@ fn run() -> AnyResult<()> {
         Some("--record-host") => return capture::record::run_host(),
         Some("--files") => return files_window::role(),
         Some("--files-guest") => return files::guest::role::role(),
+        Some("--files-pictures") => return files::guest::pictures::role(),
         // Sable Setup's uninstaller, before it removes the program.
         Some("--remove-agent-hooks") => {
             // Sable Setup runs this as it removes the program: nothing is

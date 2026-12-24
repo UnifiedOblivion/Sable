@@ -12,6 +12,8 @@ use windows::{
     Win32::System::Threading::*,
 };
 
+mod pictures;
+
 #[link(name = "kernel32")]
 extern "system" {
     fn QueryProcessCycleTime(process: HANDLE, cycles: *mut u64) -> i32;

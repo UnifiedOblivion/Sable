@@ -15,8 +15,9 @@ use windows::{
     core::*,
     Win32::{
         Foundation::*,
+        Graphics::Gdi::{CreateBitmap, HBITMAP},
         System::{Com::*, Ole::ReleaseStgMedium, Registry::HKEY},
-        UI::{Shell::Common::*, Shell::*, WindowsAndMessaging::*},
+        UI::{Shell::Common::*, Shell::PropertiesSystem::*, Shell::*, WindowsAndMessaging::*},
     },
 };
 
@@ -98,8 +99,40 @@ fn note(line: &str) {
 }
 
 /// Its manner, and how many files it was given.
-#[implement(IShellExtInit, IContextMenu2, IExplorerCommand, IExecuteCommand)]
+#[implement(
+    IShellExtInit,
+    IContextMenu2,
+    IExplorerCommand,
+    IExecuteCommand,
+    IInitializeWithStream,
+    IThumbnailProvider
+)]
 struct Odd(Manner, AtomicU32);
+
+/// Makes a picture of a file: twice as wide as high, and all of one blue.
+impl IInitializeWithStream_Impl for Odd_Impl {
+    fn Initialize(&self, _: Ref<IStream>, _: u32) -> Result<()> {
+        Ok(())
+    }
+}
+impl IThumbnailProvider_Impl for Odd_Impl {
+    fn GetThumbnail(&self, px: u32, to: *mut HBITMAP, kind: *mut WTS_ALPHATYPE) -> Result<()> {
+        match self.0 {
+            Manner::HangsWhenAsked => hang(),
+            Manner::CrashesWhenAsked => crash(),
+            Manner::Refuses => return Err(E_FAIL.into()),
+            _ => {}
+        }
+        let blue = 0x0020_40e0_u32.to_le_bytes();
+        let (w, h) = (px as i32, (px / 2).max(1) as i32);
+        let all = blue.repeat((w * h) as usize);
+        unsafe {
+            *to = CreateBitmap(w, h, 1, 32, Some(all.as_ptr().cast()));
+            *kind = WTSAT_RGB
+        }
+        Ok(())
+    }
+}
 
 /// Opens a file, where Windows has a library for that and no program.
 impl IExecuteCommand_Impl for Odd_Impl {

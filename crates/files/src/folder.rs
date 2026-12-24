@@ -1,7 +1,7 @@
 //! What one pane shows of a folder: its rows in order, which are chosen,
 //! where the keyboard is and how far it is scrolled. A file is known by its
 //! place in the listing. Rows come and go with every sort and filter.
-use crate::{Chosen, Grid, Mods};
+use crate::{Chosen, Grid, Mods, Picture};
 use platform_win::listing::*;
 use render::Image;
 use std::{collections::HashMap, ffi::OsString, path::PathBuf, sync::Arc};
@@ -45,6 +45,8 @@ pub struct Folder {
     /// Icons of files that each have their own. None says that one has none
     /// after all.
     pub icons: HashMap<u32, Option<Arc<Image>>>,
+    /// Pictures of the files around what is in sight.
+    pub pictures: HashMap<u32, Picture>,
     pub show_hidden: bool,
     /// The files that may be shown at all.
     pub all: usize,
@@ -221,14 +223,9 @@ impl Folder {
         self.anchor = anchor.and_then(near);
         let top = above.get(first).copied().filter(|_| self.top > 0.);
         let top = top.and_then(near);
-        self.icons = {
-            let kept: Vec<u32> = self.icons.keys().copied().collect();
-            let to = map(&kept);
-            kept.iter()
-                .zip(to)
-                .filter_map(|(a, b)| Some((b?, self.icons.remove(a)?)))
-                .collect()
-        };
+        self.icons = moved(&mut self.icons, map);
+        self.pictures = moved(&mut self.pictures, map);
+        self.check_pictures();
         self.arrange();
         if let Some(at) = top.and_then(|t| self.row_of(t)) {
             self.top = self.place(g, at).1 + rest
@@ -558,6 +555,19 @@ fn fits<T>(name: &[T], pattern: &[char], letter: impl Fn(&T) -> char) -> bool {
         }
     }
     pattern[p..].iter().all(|c| *c == '*')
+}
+
+/// What was known of files, by where they are in another listing.
+fn moved<T>(
+    of: &mut HashMap<u32, T>,
+    map: impl FnOnce(&[u32]) -> Vec<Option<u32>>,
+) -> HashMap<u32, T> {
+    let kept: Vec<u32> = of.keys().copied().collect();
+    let to = map(&kept);
+    kept.iter()
+        .zip(to)
+        .filter_map(|(a, b)| Some((b?, of.remove(a)?)))
+        .collect()
 }
 
 #[cfg(test)]

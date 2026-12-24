@@ -136,6 +136,9 @@ impl Manager {
         if let Some(start) = said(Start::own().map_err(Into::into)) {
             self.join_guest(start, data)
         }
+        if let Some(start) = said(Start::pictures().map_err(Into::into)) {
+            self.work.pictures.join(start)
+        }
     }
     pub fn join_guest(&mut self, start: Start, data: Option<PathBuf>) {
         let post = self.post.clone();

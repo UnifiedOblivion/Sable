@@ -169,6 +169,7 @@ impl Manager {
     /// Files of some type have another icon now.
     fn new_types(&mut self) {
         self.work.icons.forget();
+        self.work.pictures.new_types();
         for w in &mut self.windows {
             w.files.forget_icons();
             w.dirty = true

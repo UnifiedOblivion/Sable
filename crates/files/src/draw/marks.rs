@@ -1,7 +1,7 @@
 //! The marks that make a style: its folder, its choice, its gauge and its
 //! figures.
 use super::{line, Skin};
-use crate::{Rect, Spot};
+use crate::{shown::Ground, Picture, Rect, Spot};
 use platform_win::listing::{Home, Listing, Place, ALWAYS, AWAY};
 use render::{
     mix, Canvas, Glyph, Image, InterfaceStyle, Line, Palette, Path, RingGauge, Tone, INK, TABULAR,
@@ -171,6 +171,34 @@ pub fn icon(c: &Canvas, icon: &Arc<Image>, at: (f32, f32), size: f32, alpha: f32
         c.fill(at.0, at.1, size, size, 4., 0x3a3a44, alpha)
     }
     c.fade(alpha, || c.put(icon, at))
+}
+/// A picture of a file, with a line around it where it would run into the
+/// sheet, and something to stand on where it could not be seen.
+pub fn picture(c: &Canvas, s: &Skin, p: &Picture, at: Rect, alpha: f32) {
+    let Some(image) = &p.image else { return };
+    let pale = c.is_pale();
+    let radius = match s.body.style {
+        InterfaceStyle::Dither => 0.,
+        InterfaceStyle::Focus => 2.,
+        InterfaceStyle::Sable => (at.w.min(at.h) * 0.1).min(6.),
+    };
+    let ink = if pale { 0 } else { WHITE };
+    c.fade(alpha, || {
+        let _own = c.own_colours();
+        let plate = match p.ground {
+            Ground::UnderDark if !pale => Some(0xe4e4ea),
+            Ground::UnderLight if pale => Some(0x3a3a44),
+            _ => None,
+        };
+        if let Some(plate) = plate {
+            c.fill(at.x, at.y, at.w, at.h, radius, plate, 1.)
+        }
+        if p.ground == Ground::Covered {
+            c.framed_image_arc(image, (at.x, at.y, at.w, at.h), radius, ink, 0.14)
+        } else {
+            c.image_arc(image, at.x, at.y, at.w, at.h)
+        }
+    })
 }
 /// What a file is, beside a name that hides it. `at` is its left end and the
 /// middle of its height.

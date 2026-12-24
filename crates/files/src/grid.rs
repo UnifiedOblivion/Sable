@@ -236,16 +236,17 @@ impl Folder {
         let half = g.gap / 2.;
         let from = self.ended(g, y0 + half as f64);
         let to = self.begun(g, y1 - half as f64);
+        let mut found = vec![];
         if from >= to {
-            return vec![];
+            return found;
         }
         if g.is_list() {
-            return vec![from..to];
+            found.push(from..to);
+            return found;
         }
         let (a, b) = ((x0 - g.left + half) / g.wide, (x1 - g.left - half) / g.wide);
         let (a, b) = (a.max(0.) as usize, b.ceil().max(0.) as usize);
         let b = b.min(g.across);
-        let mut found = vec![];
         let mut line = from;
         while line < to && a < b {
             let end = (line + g.across).min(self.run_of(g, line).to);
@@ -496,12 +497,16 @@ pub mod tests {
         // The last line is not whole.
         let last = f.place(&g, 18).1;
         let all = f.touched(&g, (0., 5000.), (last + 9., 5000.));
-        assert_eq!(all, [18..20]);
+        let only = |found: Vec<Range<usize>>, files: Range<usize>| {
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0], files)
+        };
+        only(all, 18..20);
         // Between the files it touches none.
         assert!(f.touched(&g, (x - 1., x + 1.), (0., 5000.)).is_empty());
         let rows = Shape::Details.grid(ROWS);
-        assert_eq!(f.touched(&rows, (3., 4.), (28., 57.)), [1..3]);
-        assert_eq!(f.touched(&rows, (3., 4.), (30., 30.)), [1..2])
+        only(f.touched(&rows, (3., 4.), (28., 57.)), 1..3);
+        only(f.touched(&rows, (3., 4.), (30., 30.)), 1..2)
     }
     #[test]
     fn keys_go_all_four_ways() {
