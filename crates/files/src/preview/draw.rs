@@ -71,8 +71,7 @@ impl View {
         });
         if let Some(t) = self.thumb().map(moved) {
             let near = matches!(over, Some(Press::Thumb | Press::Track(_)));
-            let (w, a) = if near { (6., 0.5) } else { (3., 0.2) };
-            c.fill(t.right() - w, t.y, w, t.h, w / 2., WHITE, a)
+            marks::thumb(c, t, near)
         }
     }
     fn draw_away(

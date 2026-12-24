@@ -415,8 +415,7 @@ impl Files {
     pub(super) fn draw_thumb(&self, c: &Canvas, i: usize, l: &PaneLayout) {
         let Some(t) = l.thumb else { return };
         let near = matches!(self.over, Some(Spot::Thumb(p) | Spot::Track(p, _)) if p == i);
-        let (w, a) = if near { (6., 0.5) } else { (3., 0.2) };
-        c.fill(t.right() - w, t.y, w, t.h, w / 2., WHITE, a)
+        marks::thumb(c, t, near)
     }
     fn draw_state(&self, c: &Canvas, s: &Skin, i: usize, state: &crate::words::State) {
         let list = self.layout.panes[i].list;

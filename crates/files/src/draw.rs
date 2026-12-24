@@ -34,6 +34,24 @@ pub struct Skin {
     /// whatever lies behind the window.
     quiet: u32,
     quiet_there: u32,
+    /// The accent as a line that says where the keyboard is, on each: as it is
+    /// where that can be seen, and else darker or paler.
+    edge: u32,
+    edge_there: u32,
+}
+/// The least contrast of a line that means something.
+const SEEN: f64 = 3.;
+/// The nearest ink to `hue` that stands out from a surface, whatever lies
+/// behind the window.
+fn standing_out(p: Palette, hue: u32, under: impl Fn(u32) -> u32) -> u32 {
+    use render::accent::contrast;
+    let far = if p.light { 0 } else { WHITE };
+    let seen = |n: &u32| {
+        let all = [0, 0xffffff].into_iter();
+        all.map(&under).all(|u| contrast(*n, u) as f64 >= SEEN)
+    };
+    let mut steps = (0..20).map(|i| mix(hue, far, i as f32 / 20.));
+    steps.find(seen).unwrap_or(far)
 }
 /// The least contrast of quiet words.
 const READ: f64 = 4.6;
@@ -82,6 +100,8 @@ impl Skin {
         Self {
             quiet: quietest(body, low),
             quiet_there: quietest(sheet, high),
+            edge: standing_out(body, live, low),
+            edge_there: standing_out(sheet, live, high),
             body,
             sheet,
             hue: live,
@@ -91,6 +111,7 @@ impl Skin {
     pub(crate) fn there(&self) -> Self {
         Self {
             quiet: self.quiet_there,
+            edge: self.edge_there,
             ..*self
         }
     }
@@ -100,6 +121,21 @@ impl Skin {
     /// The light on a chosen row goes with the pointer.
     pub fn follows_pointer(&self) -> bool {
         self.is(InterfaceStyle::Sable) && !self.body.contrast
+    }
+    /// The accent as a line around what has the keyboard, brighter by so much
+    /// where the window is dark.
+    pub(crate) fn edge(&self, brighter: f32) -> u32 {
+        if self.body.light {
+            // The canvas turns greys round on a light surface, and this one
+            // is as it has to be.
+            return render::flip(self.edge);
+        }
+        mix(self.edge, WHITE, brighter)
+    }
+    /// The same in a pale window, where a white line lies around it: the
+    /// colour the rest of Sable has there.
+    pub(crate) fn halo_edge(&self) -> u32 {
+        render::flip(mix(self.hue, 0x17171c, 0.45))
     }
     /// Words that are there to be found, not to be read first.
     pub(crate) fn quiet(&self) -> u32 {
@@ -454,5 +490,43 @@ impl Files {
                 self.renderer.line_width(&text, 12., TABULAR)
             })
             .fold(head, f32::max)
+    }
+}
+
+/// In every look and with every accent, over the desktop that is hardest on
+/// it, on the window as well as on the sheet.
+#[test]
+fn the_line_around_what_has_the_keyboard_is_seen() {
+    use render::accent::{contrast, over, Accent};
+    for l in &crate::review::LOOKS[..9] {
+        for (hue, chroma) in (0..36).map(|i| (i as f32 * 10., 0.17)).chain([(0., 0.)]) {
+            let accent = Accent {
+                hue,
+                chroma,
+                ..Default::default()
+            };
+            let prefs = Preferences {
+                accent,
+                ..crate::review::skin(l).1
+            };
+            let look = prefs.look(render::SurfaceId::Search);
+            let s = Skin::of(look, true, &prefs, None);
+            let shown = |ink: u32| if s.body.light { render::flip(ink) } else { ink };
+            let sees = |ink: u32, under: u32| {
+                let seen = contrast(shown(ink), under) as f64;
+                assert!(seen >= SEEN - 0.01, "{} {hue}: {seen:.2}", l.name)
+            };
+            if s.body.light {
+                sees(s.halo_edge(), WHITE)
+            }
+            for desktop in [0, 0xffffff] {
+                let low = over(s.body.raised, s.body.seen(desktop), s.body.alpha as f64);
+                let high = over(s.sheet.raised, low, s.sheet.alpha as f64);
+                for brighter in [0., 0.2, 0.35] {
+                    sees(s.edge(brighter), low);
+                    sees(s.there().edge(brighter), high)
+                }
+            }
+        }
     }
 }

@@ -550,6 +550,10 @@ const MONTHS: [&str; 12] = [
 /// When a file was written: the hour today, the day this year, and the year
 /// before that. One form for each, so a column can be scanned.
 pub fn moment(m: Moment, now: Moment, day_first: bool, whole_day: bool, out: &mut String) {
+    // The first year Windows can count is what stands where there is no date.
+    if m.year <= 1601 {
+        return;
+    }
     let clock = |out: &mut String| {
         let _ = if whole_day {
             write!(out, "{}:{:02}", m.hour, m.minute)
@@ -722,6 +726,7 @@ fn sizes_and_days_are_written_one_way() {
     assert_eq!(when(9, 13, 2026, false, true), "Dec 23 13:20");
     assert_eq!(when(9, 13, 2025, true, true), "23 Dec 2025");
     assert_eq!(when(900, 13, 2024, false, true), "Dec 23, 2024");
+    assert_eq!(when(900, 13, 1601, false, true), "");
     // A file from tomorrow has its day too.
     assert_eq!(when(-1, 13, 2026, false, true), "Dec 23 13:20")
 }

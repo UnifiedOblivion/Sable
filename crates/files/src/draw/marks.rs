@@ -28,23 +28,41 @@ pub fn face(c: &Canvas, s: &Skin, at: Rect, a: f32) {
         c.ring(at.x, at.y, at.w, at.h, r, WHITE, a * 0.5, c.px)
     }
 }
+/// How far one has scrolled. A contrast theme has no faint lines.
+pub fn thumb(c: &Canvas, at: Rect, near: bool) {
+    let (w, a) = match (near, c.theme()) {
+        (true, Some(_)) => (6., 1.),
+        (false, Some(_)) => (3., 1.),
+        (true, _) => (6., 0.5),
+        _ => (3., 0.2),
+    };
+    c.fill(at.right() - w, at.y, w, at.h, w / 2., WHITE, a)
+}
 /// Where the keyboard is.
 pub fn ring(c: &Canvas, s: &Skin, at: Rect) {
     let r = c.pill(at.h);
     // A theme turns this ink into its own for words.
     let (hue, a) = match c.theme() {
         Some(_) => (WHITE, 1.),
-        None => (mix(s.hue, WHITE, 0.35), 0.95),
+        None if s.body.light => (s.halo_edge(), 1.),
+        None => (s.edge(0.35), 0.95),
     };
     let at = at.grown(-1.);
+    if s.body.light && c.theme().is_none() {
+        // As around what has the keyboard on the Dock: over a dark desktop a
+        // pale glass is grey, and this line stands out from any of it.
+        c.inked(false, || {
+            c.ring(at.x, at.y, at.w, at.h, r, 0xffffff, 0.9, 4.)
+        })
+    }
     c.ring(at.x, at.y, at.w, at.h, r, hue, a, 2.)
 }
 /// The keyboard's place among the rows, where the row is not the only one
 /// chosen.
 pub fn cursor(c: &Canvas, s: &Skin, at: Rect, active: bool) {
     let r = corner(c, s, at.h);
-    let hue = c.theme().map_or(s.hue, |_| WHITE);
-    let a = if active { 0.9 } else { 0.45 };
+    let hue = c.theme().map_or(s.edge(0.), |_| WHITE);
+    let a = if active { 1. } else { 0.45 };
     if s.is(InterfaceStyle::Dither) || c.theme().is_some() {
         // Dashes on whole pixels.
         let at = Rect::new(c.snap(at.x), c.snap(at.y), at.w, at.h);

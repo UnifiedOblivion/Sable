@@ -28,7 +28,7 @@ impl Files {
             }
         }
         if let Some(t) = self.layout.side_thumb {
-            c.fill(t.right() - 3., t.y, 3., t.h, 1.5, WHITE, 0.2)
+            marks::thumb(c, t, false)
         }
         // The place one is in, or the nearest above it.
         let within = |p: &std::path::Path| here.starts_with(p);

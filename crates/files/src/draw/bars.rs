@@ -372,8 +372,8 @@ pub(super) fn draw_box(c: &Canvas, s: &Skin, at: Rect, on: bool) {
         if on { 0.07 } else { 0.045 },
     );
     if on {
-        let hue = c.theme().map_or(mix(s.hue, WHITE, 0.2), |t| t.highlight);
-        c.ring(at.x, at.y, at.w, at.h, r, hue, 0.85, 1.)
+        let hue = c.theme().map_or(s.edge(0.2), |t| t.highlight);
+        c.ring(at.x, at.y, at.w, at.h, r, hue, 1., 1.)
     }
 }
 /// A text that is written, with what is marked in it and its caret. The
