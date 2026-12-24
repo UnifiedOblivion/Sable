@@ -148,6 +148,12 @@ pub struct Rules {
     /// The drive that is pulled out before the call with this number. It stays
     /// away until `Lab::put_back`.
     pub pull: Option<(u64, VolumeId)>,
+    /// The drive that the user puts into the list of those that Sable leaves
+    /// alone, before the call with this number. By its folder in the room, or
+    /// none for the one the room is on. Until `Lab::off_the_list`.
+    pub list: Option<(u64, Option<PathBuf>)>,
+    /// It is only never changed. That is all the engine knows of a server.
+    pub may_read: bool,
     /// The call with this number writes one wrong byte, if it writes any. The
     /// second number decides which.
     pub spoil: Option<(u64, u64)>,
@@ -198,6 +204,8 @@ impl Default for Rules {
             memory: None,
             deaf: false,
             pull: None,
+            list: None,
+            may_read: false,
             spoil: None,
             full: false,
             mute: false,
@@ -260,6 +268,8 @@ pub struct Lab {
     pub disk: Option<Arc<Disk>>,
     /// Drives that are pulled out just now.
     away: Mutex<Vec<VolumeId>>,
+    /// The drive that is left alone just now, as in `Rules::list`.
+    listed: Mutex<Option<Option<PathBuf>>>,
     /// Turns that are left.
     turns: AtomicU64,
     /// The job has its turn, for more than one order.
@@ -421,6 +431,7 @@ impl Lab {
             waited: AtomicU64::new(0),
             never: Mutex::default(),
             away: Mutex::default(),
+            listed: Mutex::default(),
         })
     }
     /// How many calls were made so far.
@@ -466,6 +477,28 @@ impl Lab {
         let all = std::mem::take(&mut *self.away.lock().unwrap());
         all.into_iter().for_each(|v| self.forget(Some(v)))
     }
+    /// The user has taken the drive off the list again.
+    pub fn off_the_list(&self) {
+        *self.listed.lock().unwrap() = None
+    }
+    /// Whether this is on the drive that is left alone. Sable's own folder
+    /// never is.
+    fn is_listed(&self, at: &Path, will: Will) -> bool {
+        let listed = self.listed.lock().unwrap();
+        let on = listed.as_ref();
+        let Some(which) = on.filter(|_| will != Will::Read || !self.rules.may_read) else {
+            return false;
+        };
+        // What is not there is on the drive of the folder above it.
+        let open = |p: &Path| self.real.folder(p, Will::Read).ok();
+        let Some(near) = at.ancestors().find_map(open) else {
+            return false;
+        };
+        let at = plain(&near.dos);
+        let drives = self.rules.volumes.iter().map(|v| &v.0);
+        let drive = drives.into_iter().find(|d| at.starts_with(d));
+        !at.starts_with(self.room.join("home")) && drive == which.as_ref()
+    }
     fn forget(&self, which: Option<VolumeId>) {
         let Some(disk) = &self.disk else { return };
         // Another PC has what it was told, whatever becomes of this one.
@@ -497,6 +530,9 @@ impl Lab {
             if at == n {
                 self.pull_out(volume)
             }
+        }
+        if let Some((_, drive)) = self.rules.list.as_ref().filter(|l| l.0 == n) {
+            *self.listed.lock().unwrap() = Some(drive.clone())
         }
         let away = line.volume.is_some_and(|v| self.pulled(v));
         match self.rules.stop {
@@ -847,6 +883,9 @@ impl Sys for Lab {
             Self::line(Call::Folder, at, 0),
             || (),
             || {
+                if self.is_listed(at, will) {
+                    return Err(Fault::new(Call::Folder, REFUSED));
+                }
                 // The drives of the lab are folders of one, so its root cannot
                 // say which of them is gone. It is only asked after a folder
                 // was not found.
@@ -1147,6 +1186,9 @@ impl Sys for Lab {
             || (),
             || {
                 let mut found = self.real.by_id(near, id)?;
+                if self.is_listed(&near.place, Will::Read) {
+                    return Err(Fault::new(Call::ById, REFUSED));
+                }
                 if let Some(f) = &mut found {
                     f.bin |=
                         f.at.place
@@ -1207,9 +1249,14 @@ impl Sys for Lab {
             let not = |_| Err(Fault::new(Call::Shell, 1223));
             return orders.iter().map(not).collect();
         }
+        let refuse =
+            |o: &Order| matches!(o, Order::Restore { bin, .. } if self.is_listed(bin, Will::Read));
         let all = |orders: &[Order]| -> Vec<Res<Arrived>> {
             if orders.is_empty() {
                 vec![]
+            } else if orders.iter().any(refuse) {
+                let no = |_| Err(Fault::new(Call::Shell, REFUSED));
+                orders.iter().map(no).collect()
             } else if real || own {
                 self.really(orders, told, may)
             } else if self.rules.bin == BinIs::Off

@@ -958,9 +958,18 @@ impl Sys for Real {
             stamp: look.stamp,
             place,
         };
-        Ok(seen.is_ok().then_some(Found { at, bin }))
+        match seen {
+            Ok(()) => Ok(Some(Found { at, bin })),
+            // It came into the list since its folder was opened. "Nobody has
+            // it" would be told as a file that is lost.
+            Err(No::Drive) => Err(Fault::new(Call::ById, REFUSED)),
+            Err(_) => Ok(None),
+        }
     }
     fn never(&self, drives: Vec<VolumeId>) {
+        // Those that go by their letter are in Sable's own list alone. This is
+        // said when that has changed, and a job that waited for it goes on now.
+        platform_win::apart::look_again();
         self.guard.set_never(drives)
     }
     fn may_link(&self) -> bool {

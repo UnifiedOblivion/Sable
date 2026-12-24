@@ -7,6 +7,7 @@ mod found;
 mod found_pipe;
 mod kills;
 mod kinds;
+mod listed;
 mod measure;
 mod order;
 mod power;

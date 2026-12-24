@@ -196,7 +196,7 @@ impl Engine {
                 Answer::Both | Answer::Replace => {
                     let Some(to) = &item.to else { continue };
                     let place = &job.plan.folders[to.folder as usize];
-                    let at = reach(&*self.sys, place, Will::Read).ok_or(Trouble::Gone)??;
+                    let at = reach(&*self.sys, place, Will::Read)??;
                     let there = |name: &Name| match self.sys.open(&at, name, How::Look) {
                         Ok(f) => Ok(Some((f.look, self.sys.name(&f)?))),
                         Err(f) if f.why() == Why::Missing => Ok(None),
