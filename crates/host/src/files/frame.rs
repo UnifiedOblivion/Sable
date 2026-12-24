@@ -6,10 +6,10 @@
 //! So a message is written down and taken up when nothing else is going on,
 //! and what Windows wants to know at once is answered from a few numbers that
 //! are kept for it.
-use crate::access;
+use crate::{access, files::serve::unheard};
 use std::{cell::RefCell, collections::VecDeque};
 use windows::{
-    core::{w, Result, PCWSTR},
+    core::{w, Result, HSTRING, PCWSTR},
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
@@ -77,6 +77,9 @@ pub enum Event {
     /// A screen reader asks what is in the window, or for something in it.
     Asked,
     News,
+    /// Whoever it was opened for has never heard of it. With the end of the
+    /// errand's number.
+    Unheard(usize),
     Close,
 }
 /// The parts of the title bar, in pixels from the left of the window.
@@ -514,6 +517,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             access::gone(hwnd);
             FRAMES.with_borrow_mut(|all| all.retain(|f| f.hwnd != hwnd.0 as isize))
         }
+        _ if msg == unheard() => return tell(hwnd, Event::Unheard(w.0)),
         _ => {}
     }
     DefWindowProcW(hwnd, msg, w, l)
@@ -655,6 +659,23 @@ pub fn dark(hwnd: HWND, on: bool) {
             (&raw const on).cast(),
             4,
         );
+    }
+}
+/// What the taskbar and the list of windows call it.
+pub fn set_title(hwnd: HWND, title: &str) {
+    unsafe {
+        let _ = SetWindowTextW(hwnd, &HSTRING::from(title));
+    }
+}
+/// Bring a window before all others, as whoever opens something expects it.
+/// Windows allows that to a process whose asker was in front. To any other it
+/// says no, and lets the button in the taskbar flash.
+pub fn to_front(hwnd: HWND) {
+    unsafe {
+        if minimized(hwnd) {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(hwnd);
     }
 }
 /// The menu Windows gives every window, where its title bar was right-clicked.

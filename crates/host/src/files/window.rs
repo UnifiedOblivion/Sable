@@ -6,7 +6,13 @@
 //! leaves its answer in the inbox and rings [`frame::NEWS`]. At rest the
 //! thread sleeps until Windows or a worker has something to say.
 use super::{
-    files::ask::{self, Ask},
+    files::{
+        ask::{self, Ask},
+        leaving, open,
+        ready::Keeper,
+        serve::Serving,
+        show,
+    },
     glass::{Backdrop, Glass, Inside},
     *,
 };
@@ -17,6 +23,7 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     sync::{mpsc, Arc},
+    time::Instant,
 };
 
 mod events;
@@ -48,8 +55,11 @@ const QUIET: f64 = 0.5;
 /// again. The card is called back by the first touch.
 const REST: f64 = 30.;
 /// The process ends this long after its last window. Until then the next one
-/// opens in a fraction of the time.
+/// opens in a fraction of the time. While folders open in Sable it stays.
 const LINGER: f64 = 60.;
+/// What is left of the time somebody outside waits when a window is shown
+/// without its folder. Then the folder may still come, and the window does.
+const LAST_CALL: f64 = 0.04;
 
 /// How a worker reaches the windows.
 #[derive(Clone)]
@@ -58,6 +68,12 @@ struct Post {
     hub: isize,
 }
 impl Post {
+    /// The inbox of this thread, which is to own the windows.
+    fn new() -> Result<(Self, mpsc::Receiver<News>)> {
+        let (inbox, news) = mpsc::channel();
+        let hub = frame::hub()?.0 as isize;
+        Ok((Self { inbox, hub }, news))
+    }
     fn send(&self, news: News) {
         if self.inbox.send(news).is_ok() {
             unsafe {
@@ -81,8 +97,15 @@ struct Win {
     period: f64,
     /// It is not shown yet, and is at this moment, folder or not.
     waits: Option<f64>,
-    /// Who waits for it until then.
-    asked: Option<Arc<Asked>>,
+    /// Who waits for it outside until then: one, or several for the same
+    /// folder.
+    asked: Vec<Arc<Asked>>,
+    /// It was opened from here, so it comes whether they still wait or not.
+    own: bool,
+    /// The one errand it was opened for, until somebody uses it.
+    errand: Option<u128>,
+    /// What Windows calls it: in the taskbar, and where windows are switched.
+    title: String,
     /// The size its icons were asked for.
     px: u32,
     /// When it looks different although nothing happens.
@@ -94,6 +117,25 @@ struct Win {
     /// When each picture was begun and done, for the lab.
     #[cfg(test)]
     log: Vec<(f64, f64)>,
+}
+impl Win {
+    /// Somebody outside waits for it, and only for so long.
+    fn waits_for(&mut self, asked: Arc<Asked>) {
+        let left = asked.by.saturating_duration_since(Instant::now());
+        let last = now() + (left.as_secs_f64() - LAST_CALL).max(0.);
+        self.waits = self.waits.map(|t| t.min(last));
+        self.asked.push(asked)
+    }
+}
+/// What it means when something this thread sleeps on wakes it.
+#[derive(Clone, Copy)]
+enum Bell {
+    /// The next picture of a window is due.
+    Draw(HWND),
+    /// The Sable that keeps this process has ended, or keeps it no longer.
+    Loose,
+    /// Everybody should leave.
+    Leave,
 }
 /// Every window of the process.
 struct Manager {
@@ -131,6 +173,13 @@ struct Manager {
     clock: Process,
     /// When the last window was closed.
     empty: Option<f64>,
+    /// Where others ask for a window. None in a test, and in a process that
+    /// could not have the name.
+    serving: Option<Serving>,
+    /// The Sable that keeps this process, if there is one.
+    keeper: Option<Keeper>,
+    /// Set by Setup while everybody should leave.
+    leaving: Option<Process>,
     /// How a window is shown. A test never takes the keyboard.
     show: SHOW_WINDOW_CMD,
 }
@@ -164,17 +213,11 @@ impl Begin {
 }
 impl Manager {
     /// `data` is Sable's own folder. A test has none, or one of its own.
-    fn new(data: Option<PathBuf>) -> Result<Self> {
+    fn new(data: Option<PathBuf>, (post, news): (Post, mpsc::Receiver<News>)) -> Result<Self> {
         // The device of the first picture is made while the rest is read.
         let card = std::thread::spawn(|| Card::new(true));
         let own = data.clone();
         let begin = std::thread::spawn(move || Begin::read(own.as_deref()));
-        let hub = frame::hub()?;
-        let (inbox, news) = mpsc::channel();
-        let post = Post {
-            inbox,
-            hub: hub.0 as isize,
-        };
         let work = Work::new(post.clone(), data);
         work.places();
         let renderer = Rc::new(Renderer::new()?);
@@ -220,7 +263,11 @@ impl Manager {
                     TIMER_ALL_ACCESS.0,
                 )?
             }),
-            empty: None,
+            // Until the first window it is as after the last.
+            empty: Some(now()),
+            serving: None,
+            keeper: None,
+            leaving: None,
             show: SW_SHOWNORMAL,
         };
         manager.dress(ContrastTheme::current());
@@ -304,7 +351,58 @@ impl Manager {
             self.windows[i].files.show(&folder, names)
         }
         self.serve(hwnd);
+        // The first of them is drawn by the processor.
+        self.call(false);
         Ok(hwnd)
+    }
+    /// Somebody outside wants to see something, and waits for it. A window
+    /// that shows it already comes to the front, as Windows does it for a
+    /// folder that is opened a second time.
+    fn asked(&mut self, ask: Ask, asked: Arc<Asked>) {
+        if asked.is_over() {
+            return;
+        }
+        let there = match &ask {
+            Ask::Folder(folder) => self.showing(folder),
+            Ask::Select { folder, .. } => self.showing(folder),
+            Ask::Home | Ask::Place(_) => None,
+        };
+        let Some(i) = there else {
+            let made = said(self.ask(ask)).and_then(|hwnd| self.at(hwnd));
+            let Some(w) = made.map(|i| &mut self.windows[i]) else {
+                return asked.refuse();
+            };
+            (w.own, w.errand) = (false, Some(asked.number));
+            return w.waits_for(asked);
+        };
+        let w = &mut self.windows[i];
+        let hwnd = w.hwnd;
+        w.errand = None;
+        w.files.now = now();
+        w.dirty = true;
+        match ask {
+            Ask::Folder(folder) => w.files.turn_to(&folder),
+            Ask::Select { folder, names } => w.files.point_out(&folder, names),
+            _ => false,
+        };
+        if w.waits.is_some() {
+            w.waits_for(asked)
+        } else if asked.may_show(hwnd) {
+            self.touched = now();
+            if self.show == SW_SHOWNORMAL {
+                frame::to_front(hwnd)
+            }
+            asked.is_shown();
+        }
+        self.serve(hwnd)
+    }
+    /// The window that shows a folder in one of its tabs: rather the one in
+    /// use, and rather in the tab that is in sight.
+    fn showing(&self, folder: &Path) -> Option<usize> {
+        let open = |w: &Win| w.files.shows(folder);
+        let all = self.windows.iter().enumerate();
+        let best = all.filter_map(|(i, w)| Some((open(w)?, w.files.active, i)));
+        best.max().map(|(_, _, i)| i)
     }
     /// A window that is not shown yet, with a tab that was in another or an
     /// empty one.
@@ -344,7 +442,10 @@ impl Manager {
             drawn: 0.,
             period: frame::period(hwnd),
             waits: Some(now() + PATIENCE),
-            asked: None,
+            asked: vec![],
+            own: true,
+            errand: None,
+            title: String::new(),
             wakes: None,
             tells: None,
             said: None,
@@ -365,7 +466,10 @@ impl Manager {
         }
         said(self.draw(i));
         let w = &mut self.windows[i];
-        if w.asked.take().is_some_and(|a| !a.may_show(w.hwnd)) {
+        let (hwnd, own) = (w.hwnd, w.own);
+        let mut asked = std::mem::take(&mut w.asked);
+        asked.retain(|a| a.may_show(hwnd));
+        if !own && asked.is_empty() {
             self.let_go(i);
             return false;
         }
@@ -376,7 +480,18 @@ impl Manager {
             self.show
         };
         unsafe {
-            let _ = ShowWindow(self.windows[i].hwnd, how);
+            let _ = ShowWindow(hwnd, how);
+        }
+        show::came(&self.windows[i].title);
+        if !asked.is_empty() && self.show == SW_SHOWNORMAL {
+            frame::to_front(hwnd)
+        }
+        // Showing it can take long on a busy PC. Whoever has gone on by now
+        // has the folder elsewhere.
+        asked.retain(|a| a.is_shown());
+        if !own && asked.is_empty() {
+            self.let_go(i);
+            return false;
         }
         true
     }
@@ -384,6 +499,12 @@ impl Manager {
         let w = &mut self.windows[i];
         let at = now();
         w.dirty = false;
+        w.files.now = at;
+        let title = w.files.title(w.files.tab);
+        if title != w.title {
+            frame::set_title(w.hwnd, &title);
+            w.title = title
+        }
         if frame::minimized(w.hwnd) {
             w.moving = false;
             return Ok(());
@@ -392,7 +513,6 @@ impl Manager {
         let f = &mut w.files;
         f.scale = scale;
         f.size = (pixels.0 as f32 / scale, pixels.1 as f32 / scale);
-        f.now = at;
         f.today = Moment::now();
         f.maximized = frame::maximized(w.hwnd);
         if std::mem::replace(&mut w.px, f.icon_px()) != f.icon_px() {
@@ -471,9 +591,9 @@ impl Manager {
         Ok(())
     }
 
-    /// The windows whose next picture is due, by what tells that they may be
-    /// drawn, and the moment something else is.
-    fn plan(&self) -> (Vec<(HANDLE, HWND)>, Option<f64>) {
+    /// What to sleep on, and until when. The windows whose next picture is
+    /// due go first, by what tells that they may be drawn.
+    fn plan(&self) -> (Vec<(HANDLE, Bell)>, Option<f64>) {
         let at = now();
         let due = |w: &&Win| w.waits.is_none() && (w.dirty || w.moving);
         // Windows says when a picture may follow the last. A window nobody
@@ -482,16 +602,22 @@ impl Manager {
         let all = self.windows.iter().filter(due);
         let (soon, later): (Vec<&Win>, Vec<&Win>) = all.partition(|w| next(w) <= at);
         let still = soon.is_empty() && later.is_empty();
-        let mut due: Vec<_> = soon.iter().map(|w| (w.screen.ready(), w.hwnd)).collect();
+        // Windows waits for 63 things at once and no more.
+        let soon = soon.iter().take(60);
+        let mut due: Vec<_> = soon
+            .map(|w| (w.screen.ready(), Bell::Draw(w.hwnd)))
+            .collect();
         if let Some(t) = later.into_iter().map(next).min_by(f64::total_cmp) {
             // The end of a wait may be off by a whole picture or two. This
             // clock is not.
             let after = -((t - at) * 1e7).max(1.) as i64;
             if unsafe { SetWaitableTimer(self.clock.0, &after, 0, None, None, false) }.is_ok() {
-                due.push((self.clock.0, HWND::default()))
+                due.push((self.clock.0, Bell::Draw(HWND::default())))
             }
         }
-        let resting = self.rested || self.windows.is_empty();
+        due.extend(self.keeper.iter().map(|k| (k.handle(), Bell::Loose)));
+        due.extend(self.leaving.iter().map(|e| (e.0, Bell::Leave)));
+        let resting = self.rested;
         let times = self
             .windows
             .iter()
@@ -502,7 +628,9 @@ impl Manager {
                     .filter(|_| still)
                     .map(|_| self.touched + QUIET),
                 (!resting).then_some(self.touched + REST),
-                self.empty.map(|e| e + LINGER),
+                self.empty
+                    .filter(|_| self.keeper.is_none())
+                    .map(|e| e + LINGER),
                 self.next_look(),
             ])
             .flatten();
@@ -511,7 +639,8 @@ impl Manager {
     /// The time came for something. False when the process may end.
     fn late(&mut self) -> bool {
         let at = now();
-        if self.empty.is_some_and(|e| e + LINGER <= at) {
+        let over = self.empty.is_some_and(|e| e + LINGER <= at);
+        if over && self.keeper.is_none() && self.may_end() {
             return false;
         }
         // From the last to the first, for one that comes too late is gone.
@@ -544,6 +673,34 @@ impl Manager {
         self.look_again();
         true
     }
+    /// Whether nobody wants this process any more. Then nobody can ask it for
+    /// anything either, and whoever comes now starts the next one.
+    fn may_end(&mut self) -> bool {
+        self.keeper = Keeper::found();
+        if self.keeper.is_some() {
+            return false;
+        }
+        // The door is closed first. Somebody may have come in just before.
+        let inside = self.serving.take().is_some_and(Serving::close);
+        if inside {
+            self.serving = self.post.serve();
+            self.empty = Some(now())
+        }
+        !inside
+    }
+    /// The mark of the Sable that keeps this process has fallen.
+    fn let_loose(&mut self) {
+        // Whoever waits for a mark has it then, and this gives it back.
+        if self.keeper.take_if(|k| k.is_gone()).is_some() && self.empty.is_some() {
+            self.empty = Some(now())
+        }
+    }
+    /// Everybody should leave: a new version waits, or Sable is removed.
+    fn leave(&mut self) {
+        while !self.windows.is_empty() {
+            self.close(self.windows.len() - 1)
+        }
+    }
     fn go_to_rest(&mut self) {
         self.rested = true;
         self.windows.iter_mut().for_each(|w| w.files.rest());
@@ -573,11 +730,25 @@ fn turn() -> bool {
             return false;
         };
         let wait = until.map_or(INFINITE, |t| ((t - now()) * 1000.).ceil().max(0.) as u32);
-        let handles: Vec<HANDLE> = due.iter().map(|d| d.0).take(60).collect();
+        let handles: Vec<HANDLE> = due.iter().map(|d| d.0).collect();
         let woken =
             MsgWaitForMultipleObjectsEx(Some(&handles), wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-        if let Some((_, hwnd)) = due.get(woken.0 as usize) {
-            manager(|m| m.at(*hwnd).map(|i| said(m.draw(i))));
+        // A mark whose Sable has ended in the middle comes with a sign of
+        // its own.
+        let fallen = woken.0.checked_sub(WAIT_ABANDONED.0);
+        let which = fallen.filter(|i| *i < 64).unwrap_or(woken.0);
+        match due.get(which as usize).map(|d| d.1) {
+            Some(Bell::Draw(hwnd)) => {
+                manager(|m| m.at(hwnd).map(|i| said(m.draw(i))));
+            }
+            Some(Bell::Loose) => {
+                manager(|m| m.let_loose());
+            }
+            Some(Bell::Leave) => {
+                manager(|m| m.leave());
+                return false;
+            }
+            None => {}
         }
         if until.is_some_and(|t| t <= now()) {
             return manager(|m| m.late()) == Some(true);
@@ -585,25 +756,48 @@ fn turn() -> bool {
     }
     true
 }
-/// What stands on the command line. This asks the disk.
-fn asked() -> Ask {
-    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
-    use windows::Win32::System::Environment::GetCommandLineW;
-    let line = OsString::from_wide(unsafe { GetCommandLineW().as_wide() });
-    ask::read_command_line(&line).unwrap_or(Ask::Home)
-}
-/// The role: until a minute after the last window is closed.
+/// The role: until a minute after the last window is closed, and longer while
+/// folders open in Sable. Started for the pipe, it opens nothing by itself.
 pub fn role() -> AnyResult<()> {
+    let ready = std::env::args_os().nth(2).is_some_and(|v| v == show::READY);
+    let elsewhere = || {
+        if !ready {
+            open::run();
+        }
+        Ok(())
+    };
+    // No other program could drop a file on an administrator's window.
+    if platform_win::pipe::elevated() {
+        return elsewhere();
+    }
     let data = std::thread::spawn(storage::data_dir);
-    let ask = std::thread::spawn(asked);
+    let ask = (!ready).then(|| {
+        // This asks the disk.
+        let read = || ask::read_command_line(&open::command_line());
+        std::thread::spawn(move || read().unwrap_or(Ask::Home))
+    });
+    let (post, news) = Post::new()?;
+    // Whoever asks from here on waits in the inbox while the rest is made.
+    let Some(serving) = post.serve() else {
+        // All windows live in one process, and it is there.
+        return elsewhere();
+    };
     listing::waits::never_here();
-    let mut manager = Manager::new(data.join().ok().flatten())?;
-    manager.ask(ask.join().unwrap_or(Ask::Home))?;
-    manager.call(false);
+    let mut manager = Manager::new(data.join().ok().flatten(), (post, news))?;
+    manager.serving = Some(serving);
+    manager.keeper = Keeper::found();
+    manager.leaving = leaving::event();
+    if show::is_watched() {
+        manager.show = SW_SHOWNA
+    }
+    if let Some(ask) = ask {
+        manager.ask(ask.join().unwrap_or(Ask::Home))?;
+    }
     manager.work.watch_types();
     MANAGER.set(Some(manager));
     while turn() {}
-    if let Some(m) = MANAGER.take() {
+    if let Some(mut m) = MANAGER.take() {
+        m.serving = None;
         m.work.finish()
     }
     Ok(())

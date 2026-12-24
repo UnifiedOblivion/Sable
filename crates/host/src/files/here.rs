@@ -5,7 +5,8 @@
 //! Sable's own menus. None of it touches the thread that draws the Dock.
 use super::{
     ask::Ask,
-    serve::{name, Serving, Show, LIMIT},
+    ready::Ready,
+    serve::{name, Errand, Serving, Show, LIMIT},
     show, take,
 };
 use platform_win::{
@@ -16,7 +17,7 @@ use std::{
     ffi::OsString,
     path::{Path, PathBuf},
     sync::{mpsc, Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 /// Whether folders open with this very program, as far as Sable's own note in
@@ -33,6 +34,8 @@ pub struct Here {
     serving: Option<Serving>,
     waiting: Arc<Waiting>,
     probe: Probe,
+    /// The process of the windows waits, so that a folder is there at once.
+    ready: Option<Ready>,
 }
 impl Here {
     pub fn new() -> Option<Self> {
@@ -41,7 +44,9 @@ impl Here {
         if elevated() {
             return None;
         }
-        Self::over(name()?, Arc::new(show::show))
+        let mut here = Self::over(name()?, Arc::new(show::show))?;
+        here.ready = Ready::new();
+        Some(here)
     }
     fn over(name: String, show: Show) -> Option<Self> {
         let (waiting, probe) = (Arc::<Waiting>::default(), Probe::default());
@@ -49,15 +54,16 @@ impl Here {
         let expected = probe.clone();
         let serving = Serving::start(
             name,
-            Arc::new(move |ask, by| expected.came(ask).or_else(|| shows(ask, by))),
+            Arc::new(move |ask, errand| expected.came(ask).or_else(|| shows(ask, errand))),
         )?;
         show_here(Some(Arc::new(move |folder, names| {
-            show(&meant(folder, names), Instant::now() + LIMIT)
+            show(&meant(folder, names), Errand::within(LIMIT))
         })));
         Some(Self {
             serving: Some(serving),
             waiting,
             probe,
+            ready: None,
         })
     }
     pub fn probe(&self) -> Probe {
@@ -68,6 +74,7 @@ impl Drop for Here {
     fn drop(&mut self) {
         show_here(None);
         self.serving = None;
+        self.ready = None;
         self.waiting.end()
     }
 }
@@ -84,8 +91,8 @@ fn meant(folder: Option<&Path>, names: &[OsString]) -> Ask {
 /// "Show in folder" in another program: Windows starts `--open` with the
 /// folder alone, and the program waits for a window that takes its selection.
 fn selecting(show: Show, waiting: Arc<Waiting>) -> Show {
-    Arc::new(move |ask, by| {
-        let window = show(ask, by)?;
+    Arc::new(move |ask, errand| {
+        let window = show(ask, errand)?;
         if let Ask::Folder(folder) = ask {
             let (show, place) = (show.clone(), folder.clone());
             waiting.look(folder, window, move |names| {
@@ -93,7 +100,7 @@ fn selecting(show: Show, waiting: Arc<Waiting>) -> Show {
                     folder: place,
                     names,
                 };
-                show(&ask, Instant::now() + LIMIT);
+                show(&ask, Errand::within(LIMIT));
             })
         }
         Some(window)
@@ -168,9 +175,12 @@ mod tests {
             Some(7)
         });
         let here = Here::over(name.clone(), show).unwrap();
-        let soon = || Instant::now() + LIMIT;
+        let asks = |ask: &Ask| {
+            let errand = Errand::within(LIMIT);
+            ask_running(&name, ask, errand, errand.by)
+        };
         let ask = Ask::Folder(folder.clone());
-        while ask_running(&name, &ask, soon()) == Told::Nobody {
+        while asks(&ask) == Told::Nobody {
             std::thread::sleep(Duration::from_millis(1))
         }
         // The one that is only to be seen arriving is not shown.
@@ -178,7 +188,7 @@ mod tests {
         let temp = std::env::temp_dir();
         let came = probe.arrives_by(&temp, |probed| {
             assert!(probed.is_dir());
-            ask_running(&name, &Ask::Folder(probed.into()), soon()) == Told::Shown
+            matches!(asks(&Ask::Folder(probed.into())), Told::Shown(_))
         });
         assert!(came);
         // Windows starts somebody else, or nobody.
@@ -190,7 +200,7 @@ mod tests {
         assert_eq!(meant(None, &[]), Ask::Home);
         assert_eq!(meant(Some(&folder), &[]), ask);
         drop(here);
-        assert_eq!(ask_running(&name, &ask, soon()), Told::Nobody);
+        assert_eq!(asks(&ask), Told::Nobody);
         assert_eq!(*seen.lock().unwrap(), [ask]);
     }
     /// `%TEMP%` can be written in a short way or in other letters. Windows

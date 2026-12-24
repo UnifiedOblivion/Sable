@@ -133,6 +133,50 @@ fn of(names: &[String]) -> Vec<File<'_>> {
     names.iter().map(|n| (n.as_str(), 1, 1, 0)).collect()
 }
 
+/// Another program points at files in a folder that is open here already.
+#[test]
+fn files_are_pointed_out_where_their_folder_is_open() {
+    let names = many(500);
+    let mut s = Stage::new();
+    s.show(r"C:\work", &of(&names));
+    s.f.open_tab(Path::new(r"C:\Else"), false);
+    s.answer(&FEW);
+    let work = Path::new(r"c:\WORK\");
+    assert_eq!(s.f.shows(Path::new(r"C:\else")), Some(true));
+    assert_eq!(s.f.shows(work), Some(false));
+    assert_eq!(s.f.shows(Path::new(r"C:\")), None);
+    assert!(!s.f.turn_to(Path::new(r"C:\")));
+    // In another tab, and far below what is in sight.
+    let point = |s: &mut Stage, names: &[&str]| {
+        let names = names.iter().map(Into::into).collect();
+        assert!(s.f.point_out(work, names));
+        s.f.lay()
+    };
+    point(&mut s, &["FILE 00300.TXT", "file 00301.txt"]);
+    assert_eq!((s.f.tab, s.f.wants().len()), (0, 0));
+    assert_eq!(s.chosen(), ["file 00300.txt", "file 00301.txt"]);
+    assert!(s.f.layout.panes[0].rows.contains(&300));
+    // A filter that hides it goes. One that does not stays.
+    s.f.part = Part::Filter;
+    s.text("0010");
+    point(&mut s, &["file 00105.txt"]);
+    assert_eq!((s.names().len(), s.chosen().len()), (11, 1));
+    s.f.part = Part::Filter;
+    point(&mut s, &["file 00400.txt"]);
+    assert_eq!(s.chosen(), ["file 00400.txt"]);
+    assert_eq!((s.names().len(), s.f.part), (500, Part::List));
+    // One that was made a moment ago is not known yet.
+    point(&mut s, &["new.txt"]);
+    let mut more = of(&names);
+    more.push(("new.txt", 1, 1, 0));
+    // Two more are pointed at before the folder is there. The last word wins.
+    point(&mut s, &["file 00001.txt"]);
+    point(&mut s, &["new.txt"]);
+    assert_eq!(s.answer(&more), Path::new(r"C:\work"));
+    assert_eq!(s.chosen(), ["new.txt"]);
+    assert!(s.f.layout.panes[0].rows.contains(&500));
+    assert!(s.f.pane().back.is_empty())
+}
 #[test]
 fn a_day_with_the_keyboard() {
     let mut s = Stage::new();

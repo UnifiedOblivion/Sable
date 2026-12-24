@@ -4,7 +4,7 @@
 use crate::{Chosen, Mods};
 use platform_win::listing::*;
 use render::Image;
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, ffi::OsString, path::PathBuf, sync::Arc};
 
 /// A folder that a worker has read, sorted and found the first icons for.
 pub struct Loaded {
@@ -289,19 +289,32 @@ impl Folder {
             self.chosen.toggle(&self.list, *i)
         }
     }
-    pub fn choose_names(&mut self, names: &[std::ffi::OsString]) {
-        self.chosen.clear();
-        let mut found: Vec<u32> = vec![];
-        for name in names {
-            let wanted = name.to_string_lossy();
-            // The name as it is, or as Windows takes it: in any capitals.
-            let exact = self.list.find(wanted.as_bytes());
-            let any = || {
-                (0..self.list.len())
-                    .find(|i| self.list.shown(*i).to_lowercase() == wanted.to_lowercase())
-            };
-            found.extend(exact.or_else(any).map(|i| i as u32))
+    /// Files by their names: as they are, or as Windows takes them, in any
+    /// capitals.
+    pub fn find_names(&self, names: &[OsString]) -> Vec<Option<u32>> {
+        let mut found: Vec<Option<u32>> = names
+            .iter()
+            .map(|n| self.list.find(n.to_string_lossy().as_bytes()))
+            .map(|i| i.map(|i| i as u32))
+            .collect();
+        let low = |name: &str| name.to_lowercase();
+        let missing: HashMap<String, usize> = (0..names.len())
+            .filter(|at| found[*at].is_none())
+            .map(|at| (low(&names[at].to_string_lossy()), at))
+            .collect();
+        // The whole folder is gone through once, however many there are.
+        if !missing.is_empty() {
+            for i in 0..self.list.len() {
+                if let Some(at) = missing.get(&low(&self.list.shown(i))) {
+                    found[*at].get_or_insert(i as u32);
+                }
+            }
         }
+        found
+    }
+    pub fn choose_names(&mut self, names: &[OsString]) {
+        self.chosen.clear();
+        let found: Vec<u32> = self.find_names(names).into_iter().flatten().collect();
         for i in &found {
             self.chosen.set(&self.list, *i, true)
         }

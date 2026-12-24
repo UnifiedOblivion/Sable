@@ -147,6 +147,40 @@ impl Pane {
             _ => &self.path,
         }
     }
+    /// Where it is, or is on its way to.
+    pub fn bound_for(&self) -> &Path {
+        self.going.as_ref().map_or(&self.path, |g| &g.path)
+    }
+    /// Choose files by their names, and bring the first of them into the
+    /// middle. False when one is not known here yet, and nothing was done.
+    pub(crate) fn point_out(&mut self, names: &[OsString], row: f32, view: f32) -> bool {
+        if let Some(g) = self.going.as_mut().filter(|g| g.then == Then::New) {
+            g.visit.cursor = names.first().cloned();
+            g.visit.chosen = names.to_vec();
+            return true;
+        }
+        let going_on = self.is_awaited();
+        let Some(f) = self.folder.as_mut().filter(|_| !going_on) else {
+            return false;
+        };
+        let found = f.find_names(names);
+        if found.contains(&None) {
+            return false;
+        }
+        // A filter would keep them out of sight.
+        let shown = |i: &u32| f.row_of(*i).is_some();
+        if !f.filter.is_empty() && !found.iter().flatten().all(shown) {
+            self.filter = Field::default();
+            f.set_filter("")
+        }
+        f.choose_names(names);
+        self.glide = None;
+        self.slide = None;
+        if let Some(at) = f.cursor_row() {
+            f.centre(at, row, view)
+        }
+        true
+    }
     /// Somebody waits for the folder. A second look at one that is in sight
     /// keeps nobody waiting.
     fn is_awaited(&self) -> bool {

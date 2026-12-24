@@ -241,6 +241,11 @@ impl End {
     pub fn comes_within(&self, milliseconds: u32) -> bool {
         unsafe { WaitForSingleObject(raw(&self.0 .0), milliseconds) == WAIT_OBJECT_0 }
     }
+    /// Sleep until a process has ended. True when this end was first.
+    pub fn comes_before(&self, process: &crate::Process) -> bool {
+        let both = [raw(&self.0 .0), process.0];
+        unsafe { WaitForMultipleObjects(&both, false, INFINITE) == WAIT_OBJECT_0 }
+    }
 }
 /// The end that is asked.
 pub struct Server {

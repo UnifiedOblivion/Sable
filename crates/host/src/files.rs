@@ -3,10 +3,11 @@
 pub mod ask;
 mod here;
 mod hold;
-mod leaving;
-mod open;
-mod serve;
-mod show;
+pub mod leaving;
+pub mod open;
+pub mod ready;
+pub mod serve;
+pub mod show;
 pub mod take;
 pub use here::{held_here, Here};
 pub use hold::watch_over;

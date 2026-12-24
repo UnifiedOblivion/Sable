@@ -43,6 +43,13 @@ impl Manager {
                 }
                 return;
             }
+            Event::Unheard(number) => {
+                let meant = |w: &Win| w.errand.is_some_and(|e| e as usize == number);
+                if let Some(i) = self.at(hwnd).filter(|i| meant(&self.windows[*i])) {
+                    self.let_go(i)
+                }
+                return;
+            }
             _ => {}
         }
         let Some(i) = self.at(hwnd) else { return };
@@ -64,6 +71,13 @@ impl Manager {
         let f = &mut w.files;
         f.now = now();
         let mut changed = true;
+        if matches!(
+            event,
+            Event::Down(..) | Event::Wheel(..) | Event::Key(..) | Event::Pressed(_)
+        ) {
+            // Somebody uses it, so it stays whatever becomes of the errand.
+            w.errand = None
+        }
         match event {
             Event::Size => {
                 if w.waits.is_none() {
@@ -157,7 +171,7 @@ impl Manager {
             f.size
         }
     }
-    fn close(&mut self, i: usize) {
+    pub fn close(&mut self, i: usize) {
         let w = &self.windows[i];
         let size = self.own_size(w.hwnd, &w.files);
         self.kept = Kept::of(&w.files, size, frame::maximized(w.hwnd));
@@ -171,6 +185,8 @@ impl Manager {
         for going in panes.filter_map(|p| p.going.as_ref()) {
             self.work.stop(going.ticket)
         }
+        // Whoever waits for it need not wait until their time is over.
+        w.asked.iter().for_each(|a| a.refuse());
         let hwnd = w.hwnd;
         drop(w);
         unsafe {
@@ -179,6 +195,8 @@ impl Manager {
         self.watch();
         if self.windows.is_empty() {
             self.empty = Some(now());
+            // Sable may have been started, or told to open folders, since.
+            self.keeper = self.keeper.take().or_else(Keeper::found);
             self.go_to_rest()
         }
     }

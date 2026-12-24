@@ -6,7 +6,7 @@
 //! between a double click and a PC on which no folder opens.
 use super::{
     ask::{asked, read_command_line, Ask, Place},
-    serve::{ask_running, name, Told, LIMIT},
+    serve::{ask_running, name, Errand, Told, LIMIT, RETURNS},
     show,
 };
 use platform_win::{folders::Leaves, pipe::elevated};
@@ -24,11 +24,14 @@ struct Ways<'a> {
     explorer: &'a dyn Fn(Leaves) -> bool,
 }
 pub fn run() -> i32 {
-    let running = running(name());
+    // One number for all of it. A Sable can end after its window has come
+    // and before it has said so, and Files alone must then not open another.
+    let number = Errand::within(LIMIT).number;
+    let running = running(name(), number);
     let alone = |ask: &Ask| {
         // A Sable that was ended may have left a window of Explorer's hidden.
         platform_win::folders::recover();
-        show::show_alone(ask)
+        show::show_alone(ask, number)
     };
     let ways = Ways {
         running: &running,
@@ -39,14 +42,19 @@ pub fn run() -> i32 {
 }
 /// The Sable that answers to this name. Its second begins when it is asked,
 /// and not before: the disk may have taken longer to say what is there.
-fn running(name: Option<String>) -> impl Fn(&Ask) -> Told {
+fn running(name: Option<String>, number: u128) -> impl Fn(&Ask) -> Told {
     move |ask| {
-        let ask = |name| ask_running(name, ask, Instant::now() + LIMIT);
+        let heard = Instant::now() + LIMIT;
+        let errand = Errand {
+            number,
+            by: heard - RETURNS,
+        };
+        let ask = |name| ask_running(name, ask, errand, heard);
         name.as_deref().map_or(Told::Nobody, ask)
     }
 }
 /// All of it, as Windows wrote it.
-fn command_line() -> OsString {
+pub fn command_line() -> OsString {
     use std::os::windows::ffi::OsStringExt;
     unsafe {
         let line = windows::Win32::System::Environment::GetCommandLineW();
@@ -59,7 +67,7 @@ fn open(line: &OsStr, ways: &Ways) -> bool {
         return (ways.explorer)(Leaves::Text(&text.to_string_lossy()));
     };
     let shown = match (ways.running)(&ask) {
-        Told::Shown => true,
+        Told::Shown(_) => true,
         Told::No => false,
         Told::Nobody => ways.alone.is_some_and(|alone| alone(&ask)),
     };
@@ -110,7 +118,7 @@ mod tests {
     fn a_folder_is_open_at_the_end_in_every_case() {
         let explorer = r#"Folder("C:\\Gone\\Plans")"#;
         for (told, alone, way) in [
-            (Told::Shown, Some(true), &["running"][..]),
+            (Told::Shown(7), Some(true), &["running"][..]),
             // Sable cannot, or hangs.
             (Told::No, Some(true), &["running", explorer]),
             // No Sable runs.
@@ -132,12 +140,12 @@ mod tests {
         let name = platform_win::pipe::name("test", &std::env::temp_dir().join(id));
         let show: super::super::serve::Show = std::sync::Arc::new(|_, _| Some(7));
         let _serving = super::super::serve::Serving::start(name.clone(), show).unwrap();
-        while running(Some(name.clone()))(&Ask::Home) == Told::Nobody {
+        while running(Some(name.clone()), 1)(&Ask::Home) == Told::Nobody {
             std::thread::sleep(std::time::Duration::from_millis(1))
         }
-        let running = running(Some(name));
+        let running = running(Some(name), 2);
         std::thread::sleep(LIMIT + LIMIT / 5);
-        assert_eq!(running(&Ask::Folder(r"C:\Plans".into())), Told::Shown);
+        assert_eq!(running(&Ask::Folder(r"C:\Plans".into())), Told::Shown(7));
     }
     /// It is decided here, and no Sable is asked first.
     #[test]
@@ -147,7 +155,7 @@ mod tests {
             r"\\nas",
             "::{26EE0668-A00A-44D7-9371-BEB064C98683}",
         ] {
-            let (went, open) = went(what, Told::Shown, Some(true));
+            let (went, open) = went(what, Told::Shown(7), Some(true));
             assert_eq!(went, [format!("Text({what:?})")]);
             assert!(open);
         }

@@ -17,20 +17,26 @@ use windows::{
 /// Says that everybody should leave. It stays so until Setup goes on.
 pub const EVENT: &str = "Sable-is-leaving";
 
+/// Set while everybody should leave, for a thread that waits for other things
+/// as well.
+pub fn event() -> Option<Process> {
+    let root = Root::of_this_run()?;
+    let name = format!(r"Local\{}", root.path(EVENT).replace('\\', "-"));
+    let event = unsafe { CreateEventW(None, true, false, &HSTRING::from(name)) };
+    event.ok().map(Process)
+}
 /// Once somebody asks this process to end, call `leave` until it says that it
 /// is on its way. One that is in the middle of something says no, and is
 /// asked again.
 pub fn when_asked(mut leave: impl FnMut() -> bool + Send + 'static) {
-    let Some(root) = Root::of_this_run() else {
+    let Some(event) = event() else {
         return;
     };
-    let name = format!(r"Local\{}", root.path(EVENT).replace('\\', "-"));
-    let event = unsafe { CreateEventW(None, true, false, &HSTRING::from(name)) };
-    let Ok(event) = event.map(|e| e.0 as isize) else {
-        return;
-    };
+    let raw = event.0 .0 as isize;
+    // The thread has it from here on.
+    std::mem::forget(event);
     let wait = move || {
-        let event = Process(windows::Win32::Foundation::HANDLE(event as _));
+        let event = Process(windows::Win32::Foundation::HANDLE(raw as _));
         while unsafe { WaitForSingleObject(event.0, INFINITE) } == WAIT_OBJECT_0 {
             if leave() {
                 return;

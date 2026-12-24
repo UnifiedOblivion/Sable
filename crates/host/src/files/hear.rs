@@ -66,16 +66,7 @@ impl Manager {
     }
     fn hear(&mut self, news: News) {
         match news {
-            News::Ask(ask, asked) => {
-                if asked.is_over() {
-                    return;
-                }
-                let at = said(self.ask(ask)).and_then(|hwnd| self.at(hwnd));
-                match at {
-                    Some(i) => self.windows[i].asked = Some(asked),
-                    None => asked.refuse(),
-                }
-            }
+            News::Ask(ask, asked) => self.asked(ask, asked),
             News::Card(card) => {
                 self.calling = false;
                 let Some(card) = said(card) else {

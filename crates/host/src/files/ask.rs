@@ -368,6 +368,9 @@ pub enum Answer {
     Shown(isize),
     /// It cannot be shown here. Whoever asked has to go on.
     No,
+    /// From the one who asks: it has heard of the window, and opens nothing
+    /// else. A window that nobody has heard of goes again.
+    Heard,
 }
 impl Answer {
     pub fn frame(self, number: u128) -> Vec<u8> {
@@ -376,6 +379,7 @@ impl Answer {
             Answer::Go(_) => 2,
             Answer::Shown(_) => 3,
             Answer::No => 4,
+            Answer::Heard => 5,
         }];
         match self {
             Answer::Go(left) => to.extend(left.to_le_bytes()),
@@ -393,6 +397,7 @@ impl Answer {
                 Some(Answer::Shown(window as isize))
             }
             [4] => Some(Answer::No),
+            [5] => Some(Answer::Heard),
             _ => None,
         }
     }

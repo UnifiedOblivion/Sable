@@ -1,5 +1,5 @@
 //! The windows themselves, on a desktop that is not shown.
-use super::{stage::*, *};
+use super::{files::serve::Errand, stage::*, *};
 
 /// How far two pictures are apart: the largest step in any channel, and how
 /// many pixels differ by more than what an eye can see.
@@ -90,22 +90,24 @@ fn a_window_opens_whole_and_hears_of_changes() {
 /// long. Then no window may come after all.
 #[test]
 fn a_window_that_comes_too_late_is_never_seen() {
-    use std::time::Instant;
     on_stage(|| {
         let dir = mixed("late", 12);
+        for name in ["one", "two", "three"] {
+            std::fs::create_dir(dir.0.join(name)).unwrap()
+        }
         open(&dir.0, Preferences::default());
         assert!(until(5000, is_there));
         let post = manager(|m| m.post.clone()).unwrap();
-        let folder = || Ask::Folder(dir.0.clone());
-        let after = |ms| Instant::now() + Duration::from_millis(ms);
+        let folder = |name: &str| Ask::Folder(dir.0.join(name));
+        let after = |ms| Errand::within(Duration::from_millis(ms));
         let count = || manager(|m| m.windows.len()).unwrap();
 
-        let window = beside(|| post.show(folder(), after(5000))).expect("in time");
+        let window = beside(|| post.show(folder("one"), after(5000))).expect("in time");
         assert!(unsafe { IsWindowVisible(HWND(window as _)) }.as_bool());
         assert_eq!(count(), 2);
         // The windows' thread is busy for longer than anybody waits.
         let told = std::thread::scope(|s| {
-            let asks = s.spawn(|| post.show(folder(), after(50)));
+            let asks = s.spawn(|| post.show(folder("two"), after(50)));
             std::thread::sleep(Duration::from_millis(150));
             asks.join().unwrap()
         });
@@ -114,7 +116,7 @@ fn a_window_that_comes_too_late_is_never_seen() {
         assert_eq!(count(), 2);
         // It is made in time, and the time is up before it can be shown.
         let asked = Asked::new(after(300));
-        post.send(News::Ask(folder(), asked.clone()));
+        post.send(News::Ask(folder("three"), asked.clone()));
         manager(|m| m.take_news());
         let made = manager(|m| m.windows[2].hwnd).unwrap();
         std::thread::sleep(Duration::from_millis(350));
@@ -122,10 +124,143 @@ fn a_window_that_comes_too_late_is_never_seen() {
         assert_eq!(count(), 2);
         assert!(!unsafe { IsWindow(Some(made)) }.as_bool());
         assert_eq!(asked.wait(), None);
+        // With hardly any time left the window comes before its folder does.
+        let slow = Path::new(r"\\192.0.2.1\nobody");
+        let told = beside(|| post.show(Ask::Folder(slow.into()), after(120)));
+        let made = HWND(told.expect("without its folder") as _);
+        assert_eq!(count(), 3);
+        manager(|m| {
+            let i = m.at(made).unwrap();
+            assert!(m.windows[i].files.pane().folder.is_none());
+        });
+        // Two wait for one window, and one of them has gone when it comes.
+        let (gone, waits) = (Asked::new(after(150)), Asked::new(after(5000)));
+        for asked in [&gone, &waits] {
+            post.send(News::Ask(folder("two"), asked.clone()))
+        }
+        manager(|m| {
+            m.take_news();
+            assert_eq!((m.windows.len(), m.windows[3].asked.len()), (4, 2))
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        settle(400);
+        let shown = beside(|| waits.wait()).expect("somebody waited");
+        assert_eq!((gone.wait(), count()), (None, 4));
+        assert!(unsafe { IsWindowVisible(HWND(shown as _)) }.as_bool());
+        // One that nobody has heard of goes again, and one that somebody
+        // uses stays.
+        let unheard = |hwnd: HWND, errand: Errand| unsafe {
+            let number = WPARAM(errand.number as usize);
+            let message = super::files::serve::unheard();
+            PostMessageW(Some(hwnd), message, number, LPARAM(0)).unwrap();
+            settle(50);
+            IsWindow(Some(hwnd)).as_bool()
+        };
+        for used in [false, true] {
+            let errand = after(5000);
+            let home = beside(|| post.show(Ask::Home, errand)).unwrap();
+            let home = HWND(home as _);
+            assert!(unheard(home, after(0)), "it was for another errand");
+            if used {
+                press(home, VK_DOWN)
+            }
+            assert_eq!(unheard(home, errand), used);
+        }
         // Setup knows a Sable by the name of its windows' class.
         assert!(unsafe { frame::CLASS.to_string() }
             .unwrap()
             .starts_with("Sable."));
+        leave()
+    })
+}
+
+/// A folder that is open is not opened twice, and files in it are chosen
+/// where it is. Home is opened as often as somebody wants it.
+#[test]
+fn a_folder_that_is_open_comes_to_the_front() {
+    on_stage(|| {
+        let dir = mixed("again", 60);
+        let first = open(&dir.0, Preferences::default());
+        assert!(until(5000, is_there));
+        let post = manager(|m| m.post.clone()).unwrap();
+        let ask = |ask: Ask| {
+            let errand = Errand::within(Duration::from_secs(5));
+            beside(|| post.show(ask, errand)).map(|w| HWND(w as _))
+        };
+        let title = |hwnd| unsafe {
+            let mut text = [0; 200];
+            let n = GetWindowTextW(hwnd, &mut text) as usize;
+            String::from_utf16_lossy(&text[..n])
+        };
+        let own = dir.0.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(title(first), own);
+        unsafe {
+            let _ = ShowWindow(first, SW_SHOWMINNOACTIVE);
+        }
+        assert_eq!(ask(Ask::Folder(dir.0.clone())), Some(first));
+        let select = |name: &str| Ask::Select {
+            folder: dir.0.clone(),
+            names: vec![name.into()],
+        };
+        assert_eq!(ask(select("A file with a name 57.zip")), Some(first));
+        let chosen = |m: &mut Manager, name: &str| {
+            let f = m.windows[0].files.pane().folder.as_ref().unwrap();
+            let row = f.cursor_row().unwrap_or(0);
+            f.chosen.count() == 1 && f.list.shown(f.rows[row] as usize) == name
+        };
+        assert!(until(2000, |m| chosen(m, "A file with a name 57.zip")));
+        // It was made just now, and the watch may not have said so yet.
+        dir.file("made just now.txt");
+        assert_eq!(ask(select("made just now.txt")), Some(first));
+        assert!(until(5000, |m| chosen(m, "made just now.txt")));
+        // In another folder of the same window it has to be read first.
+        let inside = dir.0.join("Folder 0");
+        let other = ask(Ask::Folder(inside.clone())).unwrap();
+        assert_ne!(other, first);
+        assert_eq!(title(other), "Folder 0");
+        let homes = [ask(Ask::Home).unwrap(), ask(Ask::Home).unwrap()];
+        assert_ne!(homes[0], homes[1]);
+        assert_eq!(manager(|m| m.windows.len()), Some(4));
+        leave()
+    })
+}
+
+/// The process stays for a minute after its last window, and for as long as
+/// a Sable keeps it.
+#[test]
+fn the_process_ends_once_nobody_wants_it() {
+    use super::files::ready::Ready;
+    on_stage(|| {
+        let dir = mixed("ends", 3);
+        let hwnd = open(&dir.0, Preferences::default());
+        assert!(until(5000, is_there));
+        manager(|m| m.serving = m.post.serve());
+        let goes_on = |rests: f64| {
+            manager(|m| {
+                m.empty = m.empty.map(|_| now() - rests);
+                m.late()
+            })
+        };
+        assert_eq!(goes_on(LINGER * 9.), Some(true), "it has a window");
+        // A Sable takes folders over while the window is open.
+        let ready = Ready::new().unwrap();
+        let from = Instant::now();
+        while Keeper::found().is_none() {
+            assert!(from.elapsed() < Duration::from_secs(1));
+            std::thread::yield_now()
+        }
+        unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap() };
+        assert!(until(2000, |m| m.empty.is_some()));
+        assert_eq!(goes_on(LINGER * 9.), Some(true), "it is kept");
+        let asleep = |m: &mut Manager| m.plan().1.is_none();
+        assert!(until(2000, asleep), "nothing wakes it");
+        // That Sable ends, or gives the folders back.
+        drop(ready);
+        assert!(until(2000, |m| m.keeper.is_none()));
+        assert_eq!(goes_on(LINGER / 2.), Some(true));
+        assert_eq!(manager(|m| m.serving.is_some()), Some(true));
+        assert_eq!(goes_on(LINGER + 1.), Some(false));
+        assert_eq!(manager(|m| m.serving.is_some()), Some(false));
         leave()
     })
 }

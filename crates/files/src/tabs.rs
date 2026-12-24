@@ -1,6 +1,6 @@
 //! Tabs, and the two panes a tab can have.
 use crate::{pane::Then, words, Files, Pane, Part, Want, Whole};
-use std::path::Path;
+use std::{ffi::OsString, path::Path};
 
 pub struct Tab {
     /// One, or two side by side.
@@ -40,6 +40,58 @@ impl Files {
             self.part = Part::List;
             self.wake()
         }
+    }
+    /// The tab and the pane that show a folder, or are about to: the one the
+    /// keyboard is in before all others.
+    fn find(&self, folder: &Path) -> Option<(usize, usize)> {
+        // Windows takes a name in any capitals, with a `\` at its end or not.
+        let low = |p: &Path| p.to_string_lossy().trim_end_matches('\\').to_lowercase();
+        let wanted = low(folder);
+        let at = |tab: usize| {
+            let t = &self.tabs[tab];
+            let mut panes = std::iter::once(t.pane).chain(0..t.panes.len());
+            let pane = panes.find(|p| low(t.panes[*p].bound_for()) == wanted);
+            pane.map(|p| (tab, p))
+        };
+        at(self.tab).or_else(|| (0..self.tabs.len()).find_map(at))
+    }
+    /// Whether a folder is open here, and then whether it is in sight.
+    pub fn shows(&self, folder: &Path) -> Option<bool> {
+        self.find(folder).map(|(tab, _)| tab == self.tab)
+    }
+    /// Go to a folder that is open here. False when none of the tabs has it.
+    pub fn turn_to(&mut self, folder: &Path) -> bool {
+        let Some((tab, pane)) = self.find(folder) else {
+            return false;
+        };
+        self.leave_address();
+        self.tabs[tab].pane = pane;
+        if tab != self.tab {
+            self.choose_tab(tab)
+        }
+        self.part = Part::List;
+        // One that could not be read may be there by now.
+        if self.pane().trouble.is_some() && self.pane().going.is_none() {
+            self.show_again(vec![])
+        }
+        true
+    }
+    /// Read the folder of this pane once more, by the name it has here.
+    fn show_again(&mut self, names: Vec<OsString>) {
+        let path = self.pane().bound_for().to_owned();
+        self.show(&path, names)
+    }
+    /// Go to a folder that is open here, and choose files in it by name.
+    pub fn point_out(&mut self, folder: &Path, names: Vec<OsString>) -> bool {
+        if !self.turn_to(folder) {
+            return false;
+        }
+        let (row, view) = (self.row.height(), self.rows_high());
+        if !names.is_empty() && !self.pane_mut().point_out(&names, row, view) {
+            // One of them came just now, or the files were let go.
+            self.show_again(names)
+        }
+        true
     }
     /// Read the folders in sight that were let go, or never read.
     pub fn wake(&mut self) {
