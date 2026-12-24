@@ -846,30 +846,25 @@ impl App {
             None => voice::apps::exe_stem(&front.process).to_owned(),
         })
     }
-    /// Apps somebody may name next, the likeliest first: the one in front,
-    /// what the last act was about and what is open. Then, apart from those,
-    /// what is on the Dock and the rest. For a speech model, where the person
-    /// allows that.
-    pub fn likely_names(&self) -> (Vec<String>, Vec<String>) {
-        let apps = &self.bar.inventory.apps;
-        // Folders, pages of the Control Panel and bare file names are no
-        // apps that anyone calls.
-        let called = |a: &&discovery::Application| {
-            !matches!(a.source, "Folder" | "Control Panel" | "Alias" | "App Paths")
-        };
-        let name = |a: &discovery::Application| a.name.clone();
-        let open = apps.iter().filter(|a| !a.windows.is_empty()).map(name);
-        let pinned = |a: &&discovery::Application| self.bar.pins.position(&a.id).is_some();
-        let on_dock = apps.iter().filter(pinned).map(name);
-        let installed = apps.iter().filter(called).map(name);
+    /// The apps that are open, the likeliest to be named first: the one in
+    /// front, the one the last act was about, and the rest. For a speech
+    /// model, so none that is closed is among them.
+    pub fn open_names(&self) -> Vec<String> {
+        let apps = self.bar.inventory.apps.iter();
+        let open: Vec<String> = apps
+            .filter(|a| !a.windows.is_empty())
+            .map(|a| a.name.clone())
+            .collect();
         let last = self.acts.last().and_then(|l| l.app);
+        let last = last.filter(|l| open.iter().any(|o| app_key(o) == app_key(l)));
         let mut seen = std::collections::HashSet::new();
-        let mut new = |name: &String| {
-            let key = app_key(name);
-            !key.is_empty() && seen.insert(key)
-        };
-        let front = self.front_app().into_iter();
-        let in_use = front.chain(last).chain(open).filter(&mut new).collect();
-        (in_use, on_dock.chain(installed).filter(new).collect())
+        let first = self.front_app().into_iter().chain(last);
+        first
+            .chain(open)
+            .filter(|name| {
+                let key = app_key(name);
+                !key.is_empty() && seen.insert(key)
+            })
+            .collect()
     }
 }

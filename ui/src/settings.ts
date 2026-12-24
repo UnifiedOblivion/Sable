@@ -365,7 +365,7 @@ export const INDEX: Find[] = [
   [3, 'hotkey', 'Keyboard shortcuts', 'global shortcut hotkey rebind alt space grave shelf capture record ctrl shift win dock notch focus screen reader narrator accessibility'],
   [4, 'voice_mode', 'Voice engine', 'cloud local on-device openrouter windows offline sapi dictation stt'],
   [4, 'whisper', 'Speech model library', 'local runtime install download ggml whisper parakeet tiny base small turbo'],
-  [4, 'voice_send_names', 'Names for transcription', 'spelling dictionary apps playlists privacy keyterms'],
+  [4, 'voice_send_names', 'Names for transcription', 'spelling dictionary open apps privacy keyterms'],
   [4, 'voice_live_router', 'Live words over OpenRouter', 'preview scribe elevenlabs streaming live transcript'],
   [4, 'local_llm', 'Local AI cleanup and Ask', 'server localhost ollama lm studio models detect url'],
   [4, 'circle', 'Circle a reference', 'circle to ask image screenshot crop ocr vision loop dictate gesture'],
