@@ -1,6 +1,9 @@
 //! The places at the side: the pinned folders and the drives.
 use super::{line, marks, page, Skin};
-use crate::{layout::TEXT, words, Files, Rect, Spot};
+use crate::{
+    layout::{HEAD, TEXT},
+    words, Files, Rect, Spot,
+};
 use platform_win::listing::Place;
 use render::{mix, Canvas, InterfaceStyle, Line, TABULAR, WHITE};
 
@@ -9,17 +12,23 @@ impl Files {
         let shared = self.shared.borrow();
         let here = self.pane().shown_path(self.now);
         let folded = self.is_folded();
+        // Those without room are scrolled out of sight.
+        let seen = |spot| self.control(spot).map(|c| c.at).filter(|at| at.h > 0.);
+        let top = self.layout.side.y;
         if !folded {
             for (spot, name) in [
                 (Spot::Pin(0), words::PINNED),
                 (Spot::Place(0), words::PLACES),
                 (Spot::Drive(0), words::DRIVES),
             ] {
-                if let Some(first) = self.control(spot) {
-                    let y = first.at.y - 13.;
-                    c.line_of(line(name, first.at.x + 8., y, 160., 11.5, s.faint()));
+                if let Some(first) = seen(spot).filter(|at| at.y - HEAD >= top - 0.5) {
+                    let y = first.y - 13.;
+                    c.line_of(line(name, first.x + 8., y, 160., 11.5, s.faint()));
                 }
             }
+        }
+        if let Some(t) = self.layout.side_thumb {
+            marks::thumb(c, t, false)
         }
         // The place one is in, or the nearest above it.
         let within = |p: &std::path::Path| here.starts_with(p);
@@ -30,33 +39,37 @@ impl Files {
             .max_by_key(|p| p.path.as_os_str().len())
             .map(|p| &p.path);
         for (i, pin) in shared.pins.iter().enumerate() {
-            let Some(at) = self.control(Spot::Pin(i)).map(|c| c.at) else {
+            let Some(at) = seen(Spot::Pin(i)) else {
                 continue;
             };
             let on = best == Some(&pin.path);
             let ink = self.draw_place(c, s, Spot::Pin(i), at, on);
-            let mark = marks::of_home(pin.home);
-            c.glyph_stamp(mark, at.x + 8., at.mid() - 8., 16., ink.1);
+            let (mark, to) = (marks::of_home(pin.home), (at.x + 8., at.mid() - 8.));
+            if !self.draw_own(c, &pin.path, to, 16., 1.) {
+                c.glyph_stamp(mark, to.0, to.1, 16., ink.1)
+            }
             if !folded {
                 let name = shared.name_of(&pin.path);
                 c.line_of(line(&name, at.x + 32., at.mid(), at.w - 40., TEXT, ink.0));
             }
         }
         for (i, place) in Place::ALL.into_iter().enumerate() {
-            let Some(at) = self.control(Spot::Place(i)).map(|c| c.at) else {
+            let Some(at) = seen(Spot::Place(i)) else {
                 continue;
             };
             let on = Place::of(here) == Some(place);
             let ink = self.draw_place(c, s, Spot::Place(i), at, on);
-            let mark = marks::of_place(place);
-            c.glyph_stamp(mark, at.x + 8., at.mid() - 8., 16., ink.1);
+            let (mark, to) = (marks::of_place(place), (at.x + 8., at.mid() - 8.));
+            if !self.draw_own(c, &place.path(), to, 16., 1.) {
+                c.glyph_stamp(mark, to.0, to.1, 16., ink.1)
+            }
             if !folded {
-                let name = words::place(place);
+                let name = shared.place(place);
                 c.line_of(line(name, at.x + 32., at.mid(), at.w - 40., TEXT, ink.0));
             }
         }
         for (i, d) in shared.drives.iter().enumerate() {
-            let Some(at) = self.control(Spot::Drive(i)).map(|c| c.at) else {
+            let Some(at) = seen(Spot::Drive(i)) else {
                 continue;
             };
             let on = best.is_none() && within(&d.root);
@@ -93,14 +106,14 @@ impl Files {
                 // A mark of the same print the rows have.
                 let y = c.snap(at.y + 6.);
                 c.fill(c.snap(at.x), y, 2. * c.px, at.h - 12., 0., s.hue, 1.);
-                marks::face(c, s, at, 0.055)
+                marks::face(c, s, at, 0.085)
             } else {
                 marks::face(
                     c,
                     s,
                     at,
                     if s.is(InterfaceStyle::Focus) {
-                        0.065
+                        0.085
                     } else {
                         0.08
                     },
@@ -123,7 +136,9 @@ impl Files {
         folded: bool,
     ) {
         let used = page::used(d);
-        let ring = s.is(InterfaceStyle::Sable) && c.theme().is_none();
+        // The ring stands where the icon of Windows would.
+        let ours = !self.choices().windows_icons;
+        let ring = ours && s.is(InterfaceStyle::Sable) && c.theme().is_none();
         let mid = if folded { at.mid() } else { at.y + 13. };
         match used.filter(|_| ring) {
             Some(used) => {
@@ -132,7 +147,9 @@ impl Files {
             }
             None => {
                 let y = if folded || ring { at.mid() } else { mid };
-                c.glyph_stamp(page::of_drive(d), at.x + 8., y - 8., 16., mark)
+                if !self.draw_own(c, &d.root, (at.x + 8., y - 8.), 16., 1.) {
+                    c.glyph_stamp(page::of_drive(d), at.x + 8., y - 8., 16., mark)
+                }
             }
         }
         if folded {

@@ -51,12 +51,7 @@ fn records(mut bytes: &[u8]) -> Option<Vec<&[u8]>> {
 }
 
 fn forbidden(bytes: &[u8]) -> bool {
-    bytes
-        .windows(3)
-        .any(|w| matches!(w, [b'd' | b'D', b':', b'/' | b'\\']))
-        || bytes
-            .windows(5)
-            .any(|w| matches!(w, [b'd' | b'D', 0, b':', 0, b'/' | b'\\']))
+    crate::apart::is_named_in_bytes(bytes)
 }
 
 pub fn eligible(a: &Application) -> bool {

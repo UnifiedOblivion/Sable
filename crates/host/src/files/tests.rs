@@ -1,6 +1,7 @@
 //! The windows themselves, on a desktop that is not shown.
 use super::{files::serve::Errand, stage::*, *};
 
+mod chosen;
 mod groups;
 mod pictures;
 mod places;
@@ -52,6 +53,38 @@ fn press(hwnd: HWND, key: VIRTUAL_KEY) {
     }
 }
 
+/// Text as large as Windows makes it: all of the window grows with it, and
+/// it stays on the display.
+#[test]
+fn a_window_is_as_large_as_windows_makes_its_text() {
+    on_stage(|| {
+        let dir = mixed("large", 4);
+        frame::set_text_size(2.25);
+        let hwnd = open(&dir.0, Preferences::default());
+        assert!(until(5000, is_there));
+        let dpi = frame::scale(hwnd) / 2.25;
+        let of = |m: &mut Manager| {
+            let f = &m.windows[0].files;
+            (f.scale, f.size, f.layout.panes[0].rows.len())
+        };
+        let (large, room, rows) = manager(of).unwrap();
+        assert_eq!(large, dpi * 2.25);
+        assert!(rows > 0, "{room:?}");
+        let mut least = MINMAXINFO::default();
+        let at = LPARAM(&raw mut least as isize);
+        unsafe { SendMessageW(hwnd, WM_GETMINMAXINFO, None, Some(at)) };
+        let screen = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        let least = least.ptMinTrackSize;
+        assert!(least.x <= screen.0 && least.y <= screen.1, "{least:?}");
+        // Somebody sets it back while the window is open.
+        frame::set_text_size(1.);
+        frame::tell(hwnd, frame::Event::Look);
+        assert!(until(2000, |m| of(m).0 == dpi));
+        let (_, now, _) = manager(of).unwrap();
+        assert!((now.0 - room.0 * 2.25).abs() < 1.5, "{now:?}");
+        leave()
+    })
+}
 #[test]
 fn a_window_opens_whole_and_hears_of_changes() {
     on_stage(|| {

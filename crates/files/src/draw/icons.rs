@@ -115,13 +115,16 @@ impl Files {
         inks: Inks,
     ) {
         let e = entry as usize;
-        if f.list.is(e, FOLDER) && c.theme().is_some() {
-            // In the colour of its name, on the highlight too.
-            return c.fade(inks.alpha, || {
-                c.glyph_stamp(Glyph::Folder, x, y, size, inks.loud)
-            });
-        }
         if f.list.is(e, FOLDER) {
+            if self.draw_own_folder(c, (f, entry), (x, y), size, inks.alpha) {
+                return;
+            }
+            if c.theme().is_some() {
+                // In the colour of its name, on the highlight too.
+                return c.fade(inks.alpha, || {
+                    c.glyph_stamp(Glyph::Folder, x, y, size, inks.loud)
+                });
+            }
             return marks::folder(c, s, x, y, size, inks.alpha);
         }
         let shared = self.shared.borrow();
@@ -138,7 +141,7 @@ impl Files {
             // Its new name is being written there.
             return;
         }
-        let (name, hides) = tile::told(f.shown(entry));
+        let (name, hides) = tile::told(f.title(entry));
         let lines = Tile::lines(&name, t.split);
         let filter = f.filter.trim();
         let mut found = [false; 2];

@@ -99,7 +99,7 @@
       {@const drive = snapshot.fixed_drives.includes(path)}
       <label title={path}><input type="checkbox" checked={snapshot.roots.includes(path)} onchange={() => root(path)}/><Icon name={drive ? 'drive' : 'folder'}/><span>{drive ? path.slice(0, 2) : snapshot.folders.includes(path) ? path.split('\\').at(-1) : path}</span></label>
     {/each}
-    <small>Drive D: is never indexed.</small>
+    {#if snapshot.left_alone?.length}<small>{snapshot.left_alone.length > 1 ? 'Drives' : 'Drive'} {new Intl.ListFormat('en', { type: 'conjunction' }).format(snapshot.left_alone.map(l => l + ':'))} {snapshot.left_alone.length > 1 ? 'are' : 'is'} never indexed.</small>{/if}
   </section>
   <section>
     <Toggle field="everything" label="Everything integration" hint={snapshot.everything_running ? 'Everything is running.' : 'Everything is not running. Search uses local folders.'}/>

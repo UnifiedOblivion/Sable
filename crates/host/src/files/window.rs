@@ -8,7 +8,7 @@
 use super::{
     files::{
         ask::{self, Ask},
-        leaving, open,
+        choices, leaving, open,
         ready::Keeper,
         serve::Serving,
         show,
@@ -16,7 +16,7 @@ use super::{
     glass::{Backdrop, Glass, Inside},
     *,
 };
-use ::files::{words, Files, Pin, Shared, Skin, Spot, Tab, Want, Whole};
+use ::files::{words, Choices, Files, Pin, Shared, Skin, Spot, Tab, Want, Whole};
 use platform_win::listing::{
     self, Home, Moment, Opened, Place, Trouble, TypesWatch, Watch, Whereabouts,
 };
@@ -125,20 +125,17 @@ struct Win {
     asked: Vec<Arc<Asked>>,
     /// It was opened from here, so it comes whether they still wait or not.
     own: bool,
+    /// When somebody last turned to it.
+    used: f64,
     /// The one errand it was opened for, until somebody uses it.
     errand: Option<u128>,
     /// What Windows calls it: in the taskbar, and where windows are switched.
     title: String,
     /// When it looks different although nothing happens.
     wakes: Option<f64>,
-    /// When screen readers hear what changed, and the folder and filter they
-    /// were told of last.
+    /// When screen readers hear what changed, and what they were told last.
     tells: Option<f64>,
-    said: Option<(PathBuf, String)>,
-    /// The same for the preview over the list.
-    looked: Option<String>,
-    /// And for what went wrong.
-    noted: Option<String>,
+    heard: spoken::Heard,
     /// It takes what is dragged over it.
     door: Option<platform_win::exchange::Door>,
     /// When each picture was begun and done, for the lab.
@@ -181,6 +178,10 @@ struct Manager {
     backdrop: Option<Backdrop>,
     motion: bool,
     kept: Kept,
+    /// What the user has chosen for every window, as all of them have it.
+    chosen: Choices,
+    /// The letters of the drives that are left alone.
+    apart: Vec<char>,
     /// When Windows was last asked for the pinned folders and the drives, and
     /// whether there was no window for a while since.
     looked: f64,
@@ -235,11 +236,12 @@ fn said<T>(what: Result<T>) -> Option<T> {
 }
 
 /// The folder or the place that is asked for, and what is chosen in it.
-fn leads_to(ask: &Ask) -> (PathBuf, Vec<std::ffi::OsString>) {
+/// Win+E, and Files without a folder, lead to where the user wants to start.
+fn leads_to(ask: &Ask, start: Place) -> (PathBuf, Vec<std::ffi::OsString>) {
     let place = match ask {
         Ask::Folder(folder) => return (folder.clone(), vec![]),
         Ask::Select { folder, names } => return (folder.clone(), names.clone()),
-        Ask::Home => Place::Home,
+        Ask::Home => start,
         Ask::Place(ask::Place::ThisPc) => Place::Pc,
         Ask::Place(ask::Place::Bin) => Place::Bin,
     };
@@ -250,6 +252,7 @@ fn leads_to(ask: &Ask) -> (PathBuf, Vec<std::ffi::OsString>) {
 struct Begin {
     prefs: Option<Preferences>,
     kept: Kept,
+    choices: Choices,
     profile: Option<PathBuf>,
 }
 impl Begin {
@@ -257,6 +260,7 @@ impl Begin {
         Self {
             prefs: data.and_then(work::settings),
             kept: data.map(Kept::read).unwrap_or_default(),
+            choices: data.map(|d| choices::read(d).0).unwrap_or_default(),
             profile: Home::Profile.path(),
         }
     }
@@ -268,14 +272,16 @@ impl Manager {
         let card = std::thread::spawn(|| Card::new(true));
         let own = data.clone();
         let begin = std::thread::spawn(move || Begin::read(own.as_deref()));
-        let work = Work::new(post.clone(), data);
+        let mut work = Work::new(post.clone(), data);
         work.places();
         let renderer = Rc::new(Renderer::new()?);
         let begin = begin.join().unwrap_or_default();
+        work.held = begin.kept.held;
         let mut shared = Shared {
             profile: begin.profile,
             ..Default::default()
         };
+        shared.choose(begin.choices);
         begin.kept.share(&mut shared);
         let card = card
             .join()
@@ -298,6 +304,8 @@ impl Manager {
             menus: menu::Menus::new(&prefs),
             prefs,
             kept: begin.kept,
+            chosen: begin.choices,
+            apart: platform_win::apart::now(),
             looked: now(),
             stale: false,
             watched: vec![],
@@ -332,6 +340,10 @@ impl Manager {
     /// Take the look from Sable's settings and from Windows.
     fn dress(&mut self, theme: Option<ContrastTheme>) {
         let prefs = &self.prefs;
+        // A test says itself how large text is, whatever is set on this PC.
+        if !cfg!(test) {
+            frame::set_text_size(settings::text_size())
+        }
         self.motion = !prefs.effective_motion_reduction(reduced_motion());
         set_corners(prefs.corner_style);
         self.renderer.set_icon_accent(prefs.accent);
@@ -393,7 +405,7 @@ impl Manager {
     }
     /// The same, and it is shown later.
     fn open(&mut self, ask: Ask) -> Result<HWND> {
-        let (folder, names) = leads_to(&ask);
+        let (folder, names) = leads_to(&ask, self.chosen.start);
         let hwnd = self.window(None, self.kept.size, None)?;
         if let Some(i) = self.at(hwnd) {
             self.windows[i].files.show(&folder, names)
@@ -439,7 +451,8 @@ impl Manager {
     }
     /// Somebody outside wants to see something, and waits for it. A window
     /// that shows it already comes to the front, as Windows does it for a
-    /// folder that is opened a second time.
+    /// folder that is opened a second time. If the user wants tabs, one that
+    /// shows something else gets a new one.
     fn asked(&mut self, ask: Ask, asked: Arc<Asked>) {
         if asked.is_over() {
             return;
@@ -447,10 +460,11 @@ impl Manager {
         if self.is_leaving() {
             return asked.refuse();
         }
-        let (folder, names) = leads_to(&ask);
+        let (folder, names) = leads_to(&ask, self.chosen.start);
         // Win+E opens one more each time, as it always has.
         let there = (ask != Ask::Home).then(|| self.showing(&folder)).flatten();
-        let Some(i) = there else {
+        let used = || self.chosen.tabs.then(|| self.used_last()).flatten();
+        let Some(i) = there.or_else(used) else {
             let made = said(self.open(ask)).and_then(|hwnd| self.at(hwnd));
             let Some(w) = made.map(|i| &mut self.windows[i]) else {
                 return asked.refuse();
@@ -464,10 +478,15 @@ impl Manager {
         w.errand = None;
         w.files.now = now();
         w.dirty = true;
-        w.files.point_out(&folder, names);
+        let in_time = w.waits.is_some() || asked.may_show(hwnd);
+        if there.is_some() {
+            w.files.point_out(&folder, names);
+        } else if in_time {
+            w.files.open_tab_with(&folder, names, false)
+        }
         if w.waits.is_some() {
             w.waits_for(asked)
-        } else if asked.may_show(hwnd) {
+        } else if in_time {
             self.touched = now();
             if self.show == SW_SHOWNORMAL {
                 frame::to_front(hwnd)
@@ -483,6 +502,15 @@ impl Manager {
         let all = self.windows.iter().enumerate();
         let best = all.filter_map(|(i, w)| Some((open(w)?, w.files.active, i)));
         best.max().map(|(_, _, i)| i)
+    }
+    /// The window somebody used last, for one more tab. One on another
+    /// desktop of Windows would take them away from where they are.
+    fn used_last(&self) -> Option<usize> {
+        let all = self.windows.iter().enumerate();
+        let for_somebody = |w: &Win| w.waits.is_none() || w.own || !w.asked.is_empty();
+        let here = all.filter(|(_, w)| for_somebody(w) && !frame::is_elsewhere(w.hwnd));
+        here.max_by(|a, b| a.1.used.total_cmp(&b.1.used))
+            .map(|(i, _)| i)
     }
     /// A window that is not shown yet, with a tab that was in another or an
     /// empty one.
@@ -501,12 +529,13 @@ impl Manager {
         };
         match from {
             Some(w) => {
-                (files.row, files.folded) = (w.files.row, w.files.folded);
+                files.folded = w.files.folded;
                 files.turns = w.files.turns.clone();
                 (files.beside.on, files.beside.width) = (w.files.beside.on, w.files.beside.width)
             }
             None => self.kept.dress(&mut files),
         }
+        files.row = self.chosen.row;
         let (pixels, scale) = (frame::size(hwnd), frame::scale(hwnd));
         files.scale = scale;
         files.size = (pixels.0 as f32 / scale, pixels.1 as f32 / scale);
@@ -528,13 +557,12 @@ impl Manager {
             waits: Some(now() + PATIENCE),
             asked: vec![],
             own: true,
+            used: now(),
             errand: None,
             title: String::new(),
             wakes: None,
             tells: None,
-            said: None,
-            looked: None,
-            noted: None,
+            heard: Default::default(),
             door: None,
             #[cfg(test)]
             log: vec![],
@@ -937,5 +965,68 @@ pub fn role() -> AnyResult<()> {
         }
         m.work.finish()
     }
-    Ok(())
+    end()
+}
+/// End this process. Windows would let every library put itself away first,
+/// and wait for a thread that is still inside its loader, however long a
+/// driver or a drive that is gone keeps it there.
+fn end() -> ! {
+    unsafe {
+        let _ = TerminateProcess(GetCurrentProcess(), 0);
+    }
+    std::process::abort()
+}
+
+#[cfg(test)]
+mod ends {
+    use super::*;
+
+    /// This process as one of Files with a thread that hangs in there.
+    #[test]
+    #[ignore = "Started by the other test here"]
+    fn one_that_ends() {
+        let Some(library) = std::env::var_os("SABLE_FILES_LOADS").map(PathBuf::from) else {
+            return;
+        };
+        let noted = library.with_extension("noted");
+        std::env::set_var("SABLE_ODD_MENU", &noted);
+        std::env::set_var("SABLE_ODD_MENU_HANGS", "1");
+        std::thread::spawn(move || unsafe {
+            use windows::Win32::System::LibraryLoader::LoadLibraryW;
+            let _ = LoadLibraryW(&windows::core::HSTRING::from(library.as_path()));
+        });
+        while !noted.exists() {
+            std::thread::sleep(Duration::from_millis(5))
+        }
+        end()
+    }
+    #[test]
+    fn nothing_that_hangs_keeps_the_process_of_the_windows() {
+        let dir = stage::Scratch::new("ends");
+        let me = std::env::current_exe().unwrap();
+        let there = |d: &Path| Some(d.join(r"examples\odd_menu.dll")).filter(|f| f.exists());
+        let library = me.ancestors().find_map(there);
+        let library = library.expect("run `cargo build -p sable --example odd_menu` first");
+        let own = dir.0.join("odd.dll");
+        std::fs::copy(library, &own).unwrap();
+        let mut child = std::process::Command::new(me)
+            .args(["--exact", "files_window::ends::one_that_ends", "--ignored"])
+            .env("SABLE_FILES_LOADS", &own)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        let ended = loop {
+            if let Some(how) = child.try_wait().unwrap() {
+                break how.success();
+            }
+            if Instant::now() > until {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(5))
+        };
+        assert!(ended && own.with_extension("noted").exists())
+    }
 }

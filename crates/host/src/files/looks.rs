@@ -8,13 +8,10 @@
 //! there costs its own preview. A file that is only online is not touched
 //! before somebody asks for it, and then it is that process that fetches it.
 use super::super::files::guest::{keeper::Start, pictures::Maker as Others};
-use files::{
-    preview::{Ask, Body, Facts, Script, Told, What},
-    words,
-};
+use files::preview::{Ask, Body, Facts, Script, Told, What};
 use platform_win::{
     insides::{self, is_film, Summary},
-    listing::{has_own_icon, kind, own_icon},
+    listing::{has_own_icon, kind, own_icon, ANY_FOLDER},
     pictures::{has_picture, is_ours, size, Maker, Miss},
     Apartment,
 };
@@ -202,7 +199,7 @@ impl Looks {
         let ending = ending(&ask.path, is.folder);
         let kind = match (ask.words, is.folder) {
             (false, _) => String::new(),
-            (_, true) => words::FOLDER.into(),
+            (_, true) => kind(ANY_FOLDER, ask.icon).words.to_string(),
             _ => kind(&ending, ask.icon).words.to_string(),
         };
         let name = ask.path.file_name().unwrap_or(ask.path.as_os_str());
@@ -213,6 +210,7 @@ impl Looks {
                 name: name.to_string_lossy().into(),
                 kind,
                 is: Some(is),
+                closed: false,
             }),
         );
         if is_away {

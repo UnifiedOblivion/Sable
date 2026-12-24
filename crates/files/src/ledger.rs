@@ -843,6 +843,7 @@ impl Files {
         let files = rows.flatten().filter(wanted);
         let files: Vec<_> = files
             .filter_map(|i| Some((i, b.say.paths.get(i as usize)?.clone())))
+            .filter(|(_, path)| shared.may_look(path))
             .collect();
         (!files.is_empty()).then(|| Iconless {
             list: list.clone(),

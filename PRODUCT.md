@@ -22,6 +22,7 @@ The Dock, Notch and Side Notch stay on the desktop. Search opens on demand. Voic
 - Search streams local file matches from a worker. The filename index lives in memory. The optional Everything integration runs only when enabled.
 - The Shelf and Ask history can contain content. Dictation activity records a local date and word total for each active day. The [voice guide](docs/voice-controls.md) covers provider access and memory choices.
 - Sable excludes drive D from file operations, including test paths. Keep the source tree, temporary files, search folders and executable on another local drive.
+- People can add other drives to that rule under **Settings → Files → Protection**. Sable does not list, read, search or change anything on them, and never asks for their space or their bin. The list is `left-alone.json` in Sable's folder, with a copy beside it. `crates/platform-win/src/apart.rs` is the only place that knows a drive by its letter: every rule about a path asks there.
 
 ## Release contract
 

@@ -135,7 +135,7 @@ impl Files {
             .filter(|e| f.chosen.has(*e))
             .or_else(|| f.rows.iter().copied().find(|e| f.chosen.has(*e)))?;
         let name = match n {
-            1 => told(f.shown(entry)).0.into_owned(),
+            1 => told(f.title(entry)).0.into_owned(),
             n => words::items(n),
         };
         let wide = self.renderer.line_width(&name, TEXT, 0) + 1.;

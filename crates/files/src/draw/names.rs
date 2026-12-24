@@ -135,8 +135,7 @@ impl Files {
         if let Some(t) = l.thumb {
             let bar = [Press::Thumb, Press::Track(true), Press::Track(false)];
             let near = bar.iter().any(|p| self.over == Some(Spot::Batch(*p)));
-            let (w, a) = if near { (6., 0.5) } else { (3., 0.2) };
-            c.fill(t.right() - w, t.y, w, t.h, w / 2., WHITE, a)
+            marks::thumb(c, t, near)
         }
     }
     /// A sign the pattern may have, and what it stands for.

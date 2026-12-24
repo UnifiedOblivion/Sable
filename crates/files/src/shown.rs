@@ -203,13 +203,19 @@ impl Files {
     /// down, and then a page in the direction it is scrolled. What only
     /// passes by is not `worth` it.
     pub fn pictureless(&self, worth: bool) -> Vec<Iconless> {
+        let shared = self.shared.borrow();
+        if !shared.choices.pictures {
+            return vec![];
+        }
         // The sheet lies over the files, so what it compares goes first.
         let mut all: Vec<_> = self.unseen_of_ledger().into_iter().collect();
-        let shared = self.shared.borrow();
         for (i, (pane, l)) in self.panes().iter().zip(&self.layout.panes).enumerate() {
             let (Some(f), Some(px)) = (&pane.folder, pane.shape.picture(self.scale)) else {
                 continue;
             };
+            if !shared.may_look(&f.path) {
+                continue;
+            }
             let page = l.rows.len();
             let drift = pane.drift;
             let next = if drift.down {

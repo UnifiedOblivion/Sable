@@ -3,10 +3,12 @@
 //! hundred thousand is handed over as it is, and its rows out of sight are
 //! found and read one at a time on the reader's own thread.
 use super::*;
-use crate::access::{self, Element, Long, Sought, Tree, Verb, What};
+use crate::access::{self, Element, Long, Say, Sought, Tree, Verb, What};
 use ::files::{
-    batch::Press as Naming, ledger, preview::Press, Choice, Chosen, Deed, Folder, Reach, Section,
-    Step,
+    batch::Press as Naming,
+    ledger,
+    preview::{Body, Press},
+    Choice, Choices, Chosen, Deed, Folder, Reach, Section, Step,
 };
 use access::Part;
 use platform_win::listing::{By, Listing, Sort, FOLDER, HIDDEN, LINK};
@@ -127,6 +129,7 @@ struct Rows {
     list: Arc<Listing>,
     /// The few that are called otherwise by now.
     given: HashMap<u32, String>,
+    choices: Choices,
     rows: Arc<Vec<u32>>,
     chosen: Chosen,
     cut: Chosen,
@@ -134,6 +137,8 @@ struct Rows {
     today: Moment,
     day_first: bool,
     whole_day: bool,
+    /// What Windows calls the type of a folder.
+    folder: String,
     px: u32,
     /// How many stand beside each other, for a grid.
     across: Option<usize>,
@@ -165,6 +170,7 @@ impl Rows {
             pane,
             list: f.list.clone(),
             given: f.given(),
+            choices: f.choices,
             rows: f.rows.clone(),
             chosen: f.chosen.clone(),
             cut: f.cut.clone(),
@@ -172,6 +178,7 @@ impl Rows {
             today: files.today,
             day_first: shared.day_first,
             whole_day: shared.whole_day,
+            folder: shared.folder().into(),
             px: files.px_of(p.shape),
             across: (!g.is_list()).then_some(g.across),
             runs: runs.collect(),
@@ -179,10 +186,8 @@ impl Rows {
         }
     }
     fn name(&self, entry: u32) -> Cow<'_, str> {
-        match self.given.get(&entry) {
-            Some(name) => name.into(),
-            None => self.list.shown(entry as usize),
-        }
+        let given = self.given.get(&entry).map(|n| &**n);
+        self.choices.title(&self.list, entry, given)
     }
     fn row_of(&self, id: i32) -> Option<u32> {
         let all = self.places.get_or_init(|| {
@@ -201,6 +206,12 @@ impl Rows {
         let i = entry as usize;
         let is = |what| self.list.is(i, what);
         let mut said: Vec<String> = vec![];
+        // Before anything else: what is heard may not be what is there.
+        if ::files::has_hidden_signs(&self.name(entry)) {
+            let ending = self.list.extension(self.list.kind(i));
+            let ending = if is(FOLDER) { "" } else { ending };
+            said.push(words::hides_signs(ending))
+        }
         for by in &self.columns {
             let mut text = String::new();
             match by {
@@ -227,7 +238,7 @@ impl Rows {
             }
         }
         let marks = [
-            is(FOLDER).then_some(words::FOLDER),
+            is(FOLDER).then_some(&*self.folder),
             is(LINK).then_some(words::LINK),
             words::cloud(&self.list, i),
             is(HIDDEN).then_some(words::HIDDEN),
@@ -364,6 +375,16 @@ impl Maker<'_> {
     /// What a control says beside its name.
     fn dress(&self, e: &mut Element, spot: Spot) {
         let f = self.files;
+        // Which of how many it is, in the group it stands in.
+        let of = |i: usize, all: usize| Some((i as i32 + 1, all as i32));
+        e.place = match spot {
+            Spot::Tab(i) => of(i, f.tabs.len()),
+            Spot::Choice(i) => of(i, f.address.as_ref().map_or(0, |a| a.choices.len())),
+            Spot::Pin(i) => of(i, f.shared.borrow().pins.len()),
+            Spot::Place(i) => of(i, Place::ALL.len()),
+            Spot::Drive(i) => of(i, f.shared.borrow().drives.len()),
+            _ => None,
+        };
         match spot {
             Spot::Tab(i) => e.chosen = Some(i == f.tab),
             Spot::Path(p) => {
@@ -709,6 +730,12 @@ fn focus(f: &Files) -> Option<i32> {
             _ => number(Spot::Step(pane)),
         },
         ::files::Part::Filter => number(Spot::Filter(pane)),
+        // A preview without a button is read: the words in sight, or what is
+        // known of the file.
+        ::files::Part::Look if f.stop_at().is_none() => {
+            let words = f.view(false).and_then(|v| v.reads());
+            Some(if words.is_some() { WORDS } else { LOOK })
+        }
         _ => f.stop_at().and_then(number),
     }
 }
@@ -806,7 +833,10 @@ impl Manager {
     /// and of many pictures only once.
     pub fn drawn_for_access(&mut self, i: usize) {
         let w = &mut self.windows[i];
-        if w.tells.is_none() && access::is_followed(w.hwnd, w.files.active) {
+        if !access::is_followed(w.hwnd, w.files.active) {
+            // What nobody was there to hear is not told later.
+            w.files.told = None
+        } else if w.tells.is_none() {
             w.tells = Some(now() + TELL)
         }
     }
@@ -816,48 +846,141 @@ impl Manager {
         if !access::is_followed(w.hwnd, w.files.active) {
             return;
         }
-        let f = &w.files;
-        access::hand(w.hwnd, tree(f, frame::on_screen(w.hwnd, (0, 0))));
-        // A folder that came up, or what a filter left of it.
-        let said = match f.state(f.at_pane()) {
-            Some(state) => format!("{} {}", state.title, state.more),
-            None => words::arrived(&f.title(f.tab), &f.status().0),
-        };
-        let of = (f.pane().path.clone(), f.pane().filter.text.clone());
-        if w.said.as_ref() != Some(&of) {
-            w.said = Some(of);
-            if self.prefs.announce && f.active {
-                access::say(w.hwnd, said.trim())
-            }
-        }
-        // What came over the list, once it is known what is in it.
-        let looked = f.view(true).filter(|v| !v.waits()).map(|v| v.spoken());
-        if w.looked != looked {
-            w.looked = looked;
-            if let Some(said) = w.looked.as_ref().filter(|_| f.active) {
-                access::say(w.hwnd, said)
-            }
-        }
-        // What is wrong, about a name that is written or whatever was done,
-        // and what a job asks, does and has done. How far it is changes all
-        // the time and is only read.
-        let asked = f.ledger().map(|l| match &l.say.rows[..] {
-            [one] => format!("{}. {}. {}", l.say.title, one.name, one.more),
-            _ => l.say.title.clone(),
-        });
-        let doing = || f.doing().map(|d| d.what.clone());
-        let noted = match (f.naming(), f.batch()) {
-            (Some(n), _) if n.note.is_some() => n.note.clone(),
-            (_, Some(b)) if b.bad > 0 => Some(words::clashes(b.bad)),
-            _ => f.note.clone().or(asked).or_else(doing),
-        };
-        if w.noted != noted {
-            w.noted = noted;
-            if let Some(said) = w.noted.as_ref().filter(|_| f.active) {
-                access::say(w.hwnd, said)
-            }
+        access::hand(w.hwnd, tree(&w.files, frame::on_screen(w.hwnd, (0, 0))));
+        let said = w.heard.next(&mut w.files, self.prefs.announce);
+        // Of a window behind others nobody is told anything.
+        for (say, text) in said.into_iter().filter(|_| w.files.active) {
+            access::say(w.hwnd, &text, say)
         }
     }
+}
+/// What a screen reader was told of a window, so that nothing is told twice.
+#[derive(Default)]
+pub(super) struct Heard {
+    at: Option<At>,
+    /// The file in the preview over the list, and all that was known of it.
+    looked: Option<(PathBuf, String)>,
+    /// What went wrong, or is asked, and what a job does.
+    noted: Option<(Say, String)>,
+    /// How many folders the path box had found.
+    found: usize,
+}
+/// Where somebody is, as far as it is worth a word when it changes.
+#[derive(PartialEq)]
+struct At {
+    tab: (usize, usize),
+    pane: usize,
+    path: PathBuf,
+    filter: String,
+    /// What the pane says in the place of files.
+    state: Option<String>,
+    /// More files are on their way.
+    reads: bool,
+}
+impl Heard {
+    /// What there is to say by now, in its order. `all` says whether what
+    /// went well is told too. What is wrong always is.
+    fn next(&mut self, f: &mut Files, all: bool) -> Vec<(Say, String)> {
+        let mut said = vec![];
+        let told = f.told.take();
+        let f = &*f;
+        let (pane, state) = (f.pane(), f.state(f.at_pane()));
+        let at = At {
+            tab: (f.tab, f.tabs.len()),
+            pane: f.at_pane(),
+            path: pane.path.clone(),
+            filter: pane.filter.text.clone(),
+            state: state.as_ref().map(|s| s.title.clone()),
+            reads: pane.reads_on(),
+        };
+        // What a command did, and the folder that came up or what a filter
+        // left of it. Of these only the last one matters.
+        let mut now: Vec<String> = told.into_iter().collect();
+        // One that is still on its way is told when it is there.
+        let there = state.is_some() || pane.folder.is_some() || pane.page.is_some();
+        if there && self.at.as_ref() != Some(&at) {
+            self.at = Some(at);
+            now.push(match state {
+                Some(state) => [state.title, state.more].join(" ").trim().into(),
+                None => words::arrived(&f.title(f.tab), &f.tally()),
+            })
+        }
+        let wrong = pane.trouble.is_some() || pane.is_slow(f.now);
+        if !now.is_empty() && (all || wrong) {
+            said.push((Say::Place, now.join(". ")))
+        }
+        // How many folders there are for what is typed. One that is chosen
+        // among them is read by itself.
+        let box_open = f.address.as_ref().filter(|a| a.under.is_none());
+        let found = box_open.filter(|a| a.at.is_none() && a.trouble.is_none());
+        let found = found.map_or(0, |a| a.choices.len());
+        if std::mem::replace(&mut self.found, found) != found && found > 0 && all {
+            said.push((Say::Place, words::suggestions(found)))
+        }
+        // What came over the list, once it is known what is in it. Whoever
+        // goes on to the next file with it open hears that one from the list.
+        match f.view(true) {
+            None => self.looked = None,
+            Some(v) if v.waits() => {}
+            Some(v) => {
+                let (path, now) = (v.facts().map(|is| is.path.clone()), v.spoken());
+                let old = self.looked.take();
+                let same = |o: &(PathBuf, String)| Some(&o.0) == path.as_ref();
+                let counts = matches!(v.body(), Some(Body::Folder(s)) if !s.whole);
+                let news = match &old {
+                    None => Some(now.clone()),
+                    // A folder is counted for as long as it takes.
+                    Some(o) if same(o) && (counts || o.1 == now) => None,
+                    Some(_) => Some(v.adds()).filter(|t| !t.is_empty()),
+                };
+                said.extend(news.map(|t| (Say::Look, t)));
+                self.looked = path.map(|p| (p, now))
+            }
+        }
+        // What is wrong, about a name or a path that is written or whatever
+        // was done, and what waits for an answer.
+        let trouble = f.address.as_ref().and_then(|a| a.trouble.as_ref());
+        let noted = match (f.naming(), f.batch(), trouble) {
+            (Some(n), ..) if n.note.is_some() => n.note.clone(),
+            (_, Some(b), _) if b.bad > 0 => Some(words::clashes(b.bad)),
+            (.., Some(t)) => Some([&*t.title, &*t.more].join(" ").trim().into()),
+            _ => f.question().or_else(|| f.note.clone()),
+        };
+        let noted = noted.map(|t| (Say::News, t)).or_else(|| of_job(f));
+        if self.noted != noted {
+            self.noted = noted;
+            let quiet = |say: &Say| matches!(say, Say::Step | Say::End(true));
+            said.extend(self.noted.clone().filter(|n| all || !quiet(&n.0)))
+        }
+        said
+    }
+}
+/// What a job asks, does or has done. How far it is changes all the time and
+/// is only read.
+fn of_job(f: &Files) -> Option<(Say, String)> {
+    if let Some(l) = f.ledger() {
+        let text = match &l.say.rows[..] {
+            [one] => format!("{}. {}. {}", l.say.title, one.name, one.more),
+            _ => l.say.title.clone(),
+        };
+        return Some((
+            if l.say.asks {
+                Say::Ask
+            } else {
+                Say::End(false)
+            },
+            text,
+        ));
+    }
+    let d = f.doing()?;
+    let has = |step: Step| d.steps.iter().any(|s| s.0 == step);
+    let say = match d.loud {
+        true if has(Step::Decide) => Say::Ask,
+        true => Say::End(false),
+        false if has(Step::Cancel) => Say::Step,
+        false => Say::End(true),
+    };
+    Some((say, d.what.clone()))
 }
 /// Do what a client asked of an element.
 pub(super) fn asked(f: &mut Files, id: i32, verb: Verb) {
@@ -909,7 +1032,7 @@ pub(super) fn asked(f: &mut Files, id: i32, verb: Verb) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use platform_win::listing::{Drive, DriveKind, Used};
+    use platform_win::listing::{Drive, DriveKind, Trouble, Typed, Used};
 
     /// Home as a screen reader has it: a list whose things say what they are,
     /// where they are, and which of how many.
@@ -988,6 +1111,274 @@ mod tests {
         // on the page.
         let out = words::eject("Stick (E:)");
         assert_eq!(t.items.iter().filter(|e| e.name == out).count(), 2)
+    }
+    type File<'a> = (&'a str, u64, i64, u32);
+    /// A window without a window, in which a folder comes up.
+    fn window(path: &str, files: &[File]) -> Files {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let mut f = Files::new(shared, Rc::new(Renderer::new().unwrap()));
+        f.now = 100.;
+        f.lay();
+        f.show(Path::new(path), vec![]);
+        give(&mut f, files);
+        f
+    }
+    fn give(f: &mut Files, files: &[File]) {
+        for want in f.wants() {
+            if let Want::Read { ticket, path, sort } = want {
+                let list = Listing::sample(files.iter().copied());
+                let names = platform_win::listing::by_name(&list);
+                let order = platform_win::listing::arranged(&list, &names, sort, &[]);
+                let loaded = ::files::Loaded {
+                    path,
+                    list: Arc::new(list),
+                    names: Arc::new(names),
+                    order: Arc::new(order),
+                    groups: None,
+                    sort,
+                    at: None,
+                    free: None,
+                };
+                f.loaded(ticket, Ok(loaded));
+            }
+        }
+        f.lay()
+    }
+    const THREE: [File; 3] = [("one", 1, 1, 0), ("two", 1, 1, 0), (".cache", 1, 1, 2)];
+    /// What is told next, whatever kind it is of.
+    fn told(h: &mut Heard, f: &mut Files) -> Vec<String> {
+        f.lay();
+        h.next(f, true).into_iter().map(|s| s.1).collect()
+    }
+    #[test]
+    fn what_a_command_changed_is_told_once() {
+        super::super::stage::on_stage(|| {
+            let (mut f, mut h) = (window(r"C:\Photos", &THREE), Heard::default());
+            assert_eq!(told(&mut h, &mut f), ["Photos, 2 items"]);
+            assert!(told(&mut h, &mut f).is_empty());
+            let done = |deed: Deed, h: &mut Heard, f: &mut Files| {
+                f.act(deed);
+                let said = told(h, f);
+                assert!(told(h, f).is_empty(), "{deed:?} is told twice");
+                said
+            };
+            for (deed, said) in [
+                (Deed::Hidden, "Hidden files shown, 3 items"),
+                (Deed::Hidden, "Hidden files not shown, 2 items"),
+                (Deed::SelectAll, "2 of 2 selected, 2 B"),
+                (Deed::SelectNone, "2 items"),
+                (Deed::Sort(By::Size), "Size, sorted, largest first"),
+                (Deed::Sort(By::Size), "Size, sorted, smallest first"),
+                (Deed::Look(::files::Shape::Icons(96)), "Large icons"),
+                (Deed::Group(Some(By::Kind)), "Group by type"),
+                (Deed::Side, words::side_bar(false)),
+                (Deed::Beside, words::preview_pane(true)),
+                (Deed::Show(By::Kind), "Type not shown"),
+                (Deed::Split, "Two panes"),
+            ] {
+                assert_eq!(done(deed, &mut h, &mut f), [said], "{deed:?}")
+            }
+            // The same folder comes up in the second pane.
+            give(&mut f, &THREE);
+            assert_eq!(told(&mut h, &mut f), ["Photos, 2 items"]);
+            let one = done(Deed::Split, &mut h, &mut f);
+            assert_eq!(one, ["One pane. Photos, 2 items"]);
+            // Who is on the button hears it from the button.
+            f.reach(Spot::Fold);
+            assert!(done(Deed::Side, &mut h, &mut f).is_empty());
+            // Somebody who wants none of it hears only what is wrong.
+            f.act(Deed::Hidden);
+            f.lay();
+            assert!(h.next(&mut f, false).is_empty())
+        })
+    }
+    #[test]
+    fn a_folder_that_comes_late_or_not_at_all_is_told() {
+        super::super::stage::on_stage(|| {
+            let (mut f, mut h) = (window(r"C:\Photos", &THREE), Heard::default());
+            told(&mut h, &mut f);
+            f.show(Path::new(r"\\far\away"), vec![]);
+            f.now += 5.;
+            f.lay();
+            let said = h.next(&mut f, false);
+            assert!(said[0].1.starts_with("Waiting for "), "{said:?}");
+            assert!(told(&mut h, &mut f).is_empty());
+            let wants = f.wants();
+            let ticket = wants.iter().find_map(|w| match w {
+                Want::Read { ticket, .. } => Some(*ticket),
+                _ => None,
+            });
+            f.loaded(ticket.unwrap(), Err(Trouble::Away));
+            f.lay();
+            // The same place, and no longer waited for.
+            let said = h.next(&mut f, false);
+            assert!(said[0].1.contains("doesn’t answer"), "{said:?}");
+            f.act(Deed::Refresh);
+            give(&mut f, &THREE);
+            assert_eq!(told(&mut h, &mut f).len(), 1);
+            // A note that comes with a folder is told once, and not with it.
+            f.show(Path::new(r"C:\Other"), vec![]);
+            give(&mut f, &THREE);
+            f.note = Some(words::drive_gone("Stick"));
+            assert_eq!(
+                told(&mut h, &mut f),
+                ["Other, 2 items", "Stick is not here any more"]
+            )
+        })
+    }
+    #[test]
+    fn what_the_path_box_finds_and_what_is_asked_is_told() {
+        super::super::stage::on_stage(|| {
+            let (mut f, mut h) = (window(r"C:\Photos", &THREE), Heard::default());
+            told(&mut h, &mut f);
+            f.act(Deed::EditPath);
+            f.reach_write(Spot::Path(0), "pho");
+            assert!(told(&mut h, &mut f).is_empty());
+            let wants = f.wants();
+            let ticket = wants.iter().rev().find_map(|w| match w {
+                Want::Complete { ticket, .. } => Some(*ticket),
+                _ => None,
+            });
+            f.completed(
+                ticket.unwrap(),
+                vec![r"C:\Photos".into(), r"C:\Phones".into()],
+            );
+            assert_eq!(told(&mut h, &mut f), ["2 suggestions"]);
+            f.key(::files::Key::Down, Default::default(), false);
+            f.lay();
+            let t = tree(&f, (0, 0));
+            let line = t.items.iter().find(|e| Some(e.id) == t.focus).unwrap();
+            assert_eq!((&*line.name, line.place), ("Photos", Some((1, 2))));
+            assert!(told(&mut h, &mut f).is_empty());
+            // What leads nowhere says so.
+            f.reach_write(Spot::Path(0), r"C:\nowhere");
+            f.key(::files::Key::Enter, Default::default(), false);
+            let ticket = f.wants().iter().rev().find_map(|w| match w {
+                Want::Follow { ticket, .. } => Some(*ticket),
+                _ => None,
+            });
+            told(&mut h, &mut f);
+            let gone = Typed::Trouble(Trouble::Gone(r"C:\".into()));
+            f.followed(ticket.unwrap(), gone);
+            let said = told(&mut h, &mut f);
+            assert!(
+                said[0].starts_with("nowhere is not here any more"),
+                "{said:?}"
+            );
+            f.leave_address();
+            // And so does a question.
+            let many: Vec<String> = (0..99).map(|i| format!("{i}")).collect();
+            let many: Vec<File> = many.iter().map(|n| (&**n, 1, 1, 0)).collect();
+            f.show(Path::new(r"C:\Many"), vec![]);
+            give(&mut f, &many);
+            f.act(Deed::SelectAll);
+            told(&mut h, &mut f);
+            f.key(::files::Key::Enter, Default::default(), false);
+            assert_eq!(told(&mut h, &mut f), [words::open_many(99)])
+        })
+    }
+    /// Whoever goes from file to file with the preview open has heard the row,
+    /// and hears of the preview only what the row does not say.
+    #[test]
+    fn a_preview_says_what_the_list_has_not() {
+        super::super::stage::on_stage(|| {
+            use ::files::{
+                preview::{Script, Told},
+                Key,
+            };
+            use platform_win::insides::{Coding, Text};
+            let (mut f, mut h) = (window(r"C:\Photos", &THREE), Heard::default());
+            f.motion = false;
+            told(&mut h, &mut f);
+            let answer = |f: &mut Files, lines: usize| {
+                f.lay();
+                let text = Text {
+                    text: "a line\n".repeat(lines),
+                    coding: Coding::Utf8,
+                    cut: false,
+                };
+                let body = Body::Text(Arc::new(Script::new(text, "")));
+                for want in f.wants() {
+                    if let Want::Peek(ask) = want {
+                        f.peeked(ask.ticket, Told::Body(body.clone()));
+                    }
+                }
+                f.lay()
+            };
+            let key = |f: &mut Files, key| {
+                f.key(key, Default::default(), false);
+                f.lay()
+            };
+            key(&mut f, Key::Down);
+            key(&mut f, Key::Space);
+            // Nothing is said of it before it is known.
+            assert!(told(&mut h, &mut f).is_empty());
+            answer(&mut f, 3);
+            let first = told(&mut h, &mut f);
+            assert!(
+                first[0].starts_with("one, ") && first.len() == 1,
+                "{first:?}"
+            );
+            key(&mut f, Key::Down);
+            assert!(told(&mut h, &mut f).is_empty());
+            answer(&mut f, 400);
+            let next = told(&mut h, &mut f);
+            assert!(
+                next[0].starts_with(&words::text_lines(400, false)),
+                "{next:?}"
+            );
+            assert!(!next[0].contains("two") && next.len() == 1);
+            key(&mut f, Key::Escape);
+            // The pane at the right has the keyboard, and its words are read.
+            f.act(Deed::Beside);
+            answer(&mut f, 400);
+            told(&mut h, &mut f);
+            key(&mut f, Key::F(6));
+            let read = |f: &Files| {
+                let t = tree(f, (0, 0));
+                let on = t.items.into_iter().find(|e| Some(e.id) == t.focus);
+                on.unwrap()
+            };
+            let (on, whole) = (read(&f), "a line\n".len());
+            assert_eq!((on.id, on.part), (WORDS, Part::Text));
+            assert!(on.name.starts_with("a line") && on.name.len() > 5 * whole);
+            assert!(told(&mut h, &mut f).is_empty())
+        })
+    }
+    #[test]
+    fn everything_says_which_of_how_many_it_is() {
+        super::super::stage::on_stage(|| {
+            let mut f = window(r"C:\Photos", &THREE);
+            f.act(Deed::NewTab);
+            f.shared.borrow_mut().drives = vec![Drive {
+                root: r"E:\".into(),
+                letter: 'E',
+                label: "Stick".into(),
+                kind: DriveKind::Removable,
+                room: None,
+                comes_out: false,
+            }];
+            f.lay();
+            let t = tree(&f, (0, 0));
+            let place = |spot: Spot| {
+                let mut all = t.items.iter();
+                all.find(|e| Some(e.id) == number(spot)).unwrap().place
+            };
+            assert_eq!(place(Spot::Tab(1)), Some((2, 2)));
+            assert_eq!(place(Spot::Place(2)), Some((3, 3)));
+            assert_eq!(place(Spot::Drive(0)), Some((1, 1)))
+        })
+    }
+    /// Its letters stand the other way round for whoever sees them, and
+    /// nobody hears that.
+    #[test]
+    fn a_name_that_hides_something_says_so() {
+        super::super::stage::on_stage(|| {
+            let f = window(r"C:\Photos", &[("cute\u{202e}gpj.exe", 1, 1, 0)]);
+            let t = tree(&f, (0, 0));
+            let row = t.items.iter().find(|e| e.id & ROW != 0).unwrap();
+            assert!(row.help.starts_with(&words::hides_signs("exe")))
+        })
     }
     /// The lists under the arrows and the header, opened by a client.
     #[test]

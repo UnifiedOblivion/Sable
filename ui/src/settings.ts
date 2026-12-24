@@ -62,10 +62,11 @@ export const PAGES: Page[] = [
   { title: 'Side Notch', icon: 'side', surface: 'side' },
   { title: 'Widgets', icon: 'grid', surface: 'dock' },
   { title: 'Ask', icon: 'sparkle', surface: 'all', before: 'what ask may do' },
+  { title: 'Files', icon: 'folder', surface: 'all', before: 'file manager explorer' },
 ]
-export const SIDE = 14, WIDGETS = 15, ASK = 16
+export const SIDE = 14, WIDGETS = 15, ASK = 16, FILES = 17
 export const GROUPS = [
-  { name: 'Desktop', pages: [0, 1, 2, SIDE, WIDGETS, 3] },
+  { name: 'Desktop', pages: [0, 1, 2, SIDE, WIDGETS, 3, FILES] },
   { name: 'Voice', pages: [4, ASK, 13, 11, 12] },
   { name: 'Work', pages: [7, 8, 10] },
   { name: 'System', pages: [5, 6, 9] },
@@ -120,6 +121,11 @@ export const CHAPTERS: Record<number, Chapter[]> = {
     { name: 'This window', icon: 'app', ids: ['settings_theme', 'settings_density', 'preview_layout', 'inset_sidebar', 'window_tinting', 'settings_icons', 'show_shortcut_hints'] },
     { name: 'Accessibility', icon: 'eye', ids: ['settings_text', 'announce', 'reduced_motion', 'reduce_transparency', 'increase_contrast'] },
   ],
+  17: [
+    { name: 'Folders', icon: 'folder', ids: [] },
+    { name: 'List', icon: 'sections', ids: ['files_rows', 'files_view', 'files_group', 'files_hidden', 'files_system', 'files_endings', 'files_windows_icons', 'files_pictures', 'files_network', 'files_online'] },
+    { name: 'Protection', icon: 'shield', ids: ['files_never', 'files_out'] },
+  ],
 }
 /** The chapter a row is in, or the first one of its page. */
 export function chapterFor(page: number, id = '') {
@@ -131,6 +137,7 @@ export function placeOf(page: number, id = ''): number {
   if (page === 2 && id.startsWith('side_notch')) return SIDE
   if (page === 0 && (id === 'dictation_activity' || id === 'activity_week')) return 13
   if (id === 'ask_acts' || id === 'desktop_actions' || id === 'voice_web_access') return ASK
+  if (id === 'open_folders' || id === 'replace_explorer') return FILES
   return page
 }
 
@@ -189,8 +196,24 @@ export const INDEX: Find[] = [
   [9, 'updates', 'Software update', 'github version check now install restart download sable'],
   [9, 'check_updates', 'Automatic update checks', 'release github start'],
   [9, 'start_at_sign_in', 'Start with Windows', 'startup boot sign in login launch autostart open automatically'],
-  [9, 'open_folders', 'Open folders in Sable', 'file manager files default explorer windows e drives this pc repair give back'],
-  [9, 'replace_explorer', 'Replace File Explorer', 'file manager folders windows explorer default open redirect show in folder'],
+  [FILES, 'open_folders', 'Open folders in Sable', 'file manager files default explorer windows e drives this pc recycle bin repair give back'],
+  [FILES, 'folder_routes', 'What opens folders now', 'file manager files explorer routes windows e repair broken'],
+  [FILES, 'replace_explorer', 'Replace File Explorer', 'file manager folders windows explorer default open redirect show in folder'],
+  [FILES, 'files_start', 'Start page of Files', 'file manager home this pc windows e opens first'],
+  [FILES, 'files_tabs', 'Open folders in windows or tabs', 'files file manager new window tab explorer'],
+  [FILES, 'files_ready', 'Keep Files ready', 'file manager memory ram background fast open at once'],
+  [FILES, 'files_rows', 'Row height in Files', 'file manager list density compact regular spacious spacing size'],
+  [FILES, 'files_view', 'View for new folders', 'files file manager details list grid tiles icons small medium large thumbnails'],
+  [FILES, 'files_group', 'Groups in new folders', 'files file manager group by type date size headings sort'],
+  [FILES, 'files_hidden', 'Show hidden files', 'files file manager folders dot ctrl h invisible'],
+  [FILES, 'files_system', 'Show Windows’ own files', 'files file manager system protected hidden desktop ini'],
+  [FILES, 'files_endings', 'Show file name extensions', 'files file manager ending type suffix docx exe txt names'],
+  [FILES, 'files_windows_icons', 'Windows’ folder icons', 'files file manager yellow explorer custom icon drives'],
+  [FILES, 'files_pictures', 'Pictures instead of icons', 'files file manager thumbnails previews photos videos documents'],
+  [FILES, 'files_network', 'Look into files on the network', 'files file manager share server nas slow thumbnails preview'],
+  [FILES, 'files_online', 'Files that are only online', 'files file manager onedrive cloud download placeholder preview'],
+  [FILES, 'files_never', 'Drives left alone', 'files file manager never change drive skip ignore exclude hide failing bad disk backup safe protect lock'],
+  [FILES, 'files_out', 'Other apps in the menu', 'files file manager context menu right click extension shell crashed left out ask again'],
   [9, 'settings_theme', 'Settings appearance', 'theme light dark system'],
   [9, 'settings_density', 'List spacing', 'density compact spacious regular layout'],
   [9, 'preview_layout', 'Desktop preview', 'show expand hide automatic'],

@@ -293,10 +293,15 @@ mod nt {
     }
 }
 
-pub fn allowed(path: &Path) -> bool {
-    matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(b) if !b.eq_ignore_ascii_case(&b'D')))
+/// A whole path on a drive with a letter, with no step back up in it.
+pub fn whole(path: &Path) -> bool {
+    matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)))
         && path.is_absolute()
         && !path.components().any(|p| p == Component::ParentDir)
+}
+/// The same, on a drive that Sable does not leave alone.
+pub fn allowed(path: &Path) -> bool {
+    whole(path) && !crate::apart::holds(path)
 }
 
 fn check_local_prefix(wide: &mut WideBuf) -> bool {
@@ -380,9 +385,10 @@ impl WideBuf {
 }
 
 pub fn local(path: &Path) -> bool {
-    if !allowed(path) {
-        return false;
-    }
+    allowed(path) && direct(path)
+}
+/// Whether a whole path is there, and no part of it is a link.
+pub fn direct(path: &Path) -> bool {
     let mut wide = WideBuf::new_verbatim();
     let mut comps = path.components();
     let Some(Component::Prefix(prefix)) = comps.next() else {
@@ -488,13 +494,14 @@ fn stat_local_file(path: &Path) -> Option<(u64, Option<u64>)> {
 pub fn drives() -> Vec<PathBuf> {
     let bits = unsafe { GetLogicalDrives() };
     (b'A'..=b'Z')
-        .filter(|&b| b != b'D' && bits & (1 << (b - b'A')) != 0)
+        .filter(|&b| bits & (1 << (b - b'A')) != 0 && !crate::apart::is(b.into()))
         .map(|b| PathBuf::from(format!("{}:\\", b as char)))
         .filter(|p| unsafe { GetDriveTypeW(&HSTRING::from(p.as_os_str())) == 3 })
         .collect()
 }
 /// Whether a path is the root of an allowed drive, written `X:\`. The one
-/// form a per-drive shell call is ever given: never empty, never `D:`.
+/// form a per-drive shell call is ever given: never empty, and never a drive
+/// that is left alone.
 pub fn drive_root(path: &Path) -> bool {
     allowed(path) && path.parent().is_none() && path.as_os_str().len() == 3
 }

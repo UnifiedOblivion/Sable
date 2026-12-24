@@ -3,9 +3,11 @@
 use super::*;
 use crate::folder::tests::loaded;
 use platform_win::listing::{Drive, DriveKind, Home, Typed, Used};
+mod choices;
 mod groups;
 mod icons;
 mod preview;
+mod reached;
 mod rename;
 
 pub(crate) const NONE: Mods = Mods {

@@ -74,7 +74,11 @@ pub fn open(folder: &Path, prefs: Preferences) -> HWND {
 }
 /// The same with whatever is asked for.
 pub fn begin(ask: Ask, prefs: Preferences) -> HWND {
-    let mut m = Manager::new(None, Post::new().unwrap()).unwrap();
+    begin_in(None, ask, prefs)
+}
+/// The same with a folder of the test's own for what is kept.
+pub fn begin_in(data: Option<&Path>, ask: Ask, prefs: Preferences) -> HWND {
+    let mut m = Manager::new(data.map(PathBuf::from), Post::new().unwrap()).unwrap();
     m.show = SW_SHOWNA;
     m.turns.cards = false;
     m.prefs = prefs;

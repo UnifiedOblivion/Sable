@@ -1,8 +1,8 @@
 //! What the workers leave in the inbox, and the watch over the folders in
 //! sight.
 use super::*;
-use ::files::menu::Refusal;
-use platform_win::listing::{Drive, Ejected, Typed, Used};
+use ::files::{menu::Refusal, Choices};
+use platform_win::listing::{Called, Drive, Ejected, Typed, Used};
 use std::sync::Arc;
 
 /// A folder that changes all the time is read again this often at most.
@@ -59,8 +59,13 @@ pub enum News {
     /// Sable's settings are watched, and may have changed.
     Settling(Watch),
     Settled,
-    Settings(Option<Box<Preferences>>),
+    /// How Sable looks, and what is chosen for Files, with how often that had
+    /// been changed here when it was read. None of what could not be read. And
+    /// the letters of the drives that are left alone.
+    Settings(Option<Box<Preferences>>, Option<(Choices, u64)>, Vec<char>),
     Pins(Vec<(Option<Home>, PathBuf)>),
+    /// What Windows calls its own folders, This PC and the bin.
+    Called(Called),
     /// What was used last.
     Used(Vec<Used>),
     Drives(Vec<Drive>),
@@ -224,11 +229,26 @@ impl Manager {
             News::Listening(watch) => self.types = Some(watch),
             News::Settling(watch) => self.settings = Some(watch),
             News::Guest(told) => self.guest_told(told),
-            News::Settled => self.work.settings(),
-            News::Settings(prefs) => {
+            News::Settled => {
+                self.work.settings();
+                self.menus.renew_guest()
+            }
+            News::Settings(prefs, choices, apart) => {
+                // Whoever is in one of them leaves it, as when it is pulled out.
+                if std::mem::replace(&mut self.apart, apart.clone()) != apart {
+                    self.work.places()
+                }
                 if let Some(prefs) = prefs.filter(|p| **p != self.prefs) {
                     self.prefs = *prefs;
                     self.dress(ContrastTheme::current())
+                }
+                // What was read before a key changed it is read again once
+                // that is written.
+                let new = choices.filter(|c| c.1 == self.work.count());
+                if let Some((choices, _)) = new.filter(|c| c.0 != self.chosen) {
+                    self.shared.borrow_mut().choose(choices);
+                    self.take_choices();
+                    self.serve_all()
                 }
             }
             News::Pins(pins) => {
@@ -236,6 +256,9 @@ impl Manager {
                 let pins: Vec<Pin> = pins.into_iter().map(pin).collect();
                 self.known(|shared| std::mem::replace(&mut shared.pins, pins.clone()) != pins);
                 self.reveal_pages()
+            }
+            News::Called(called) => {
+                self.known(|shared| std::mem::replace(&mut shared.called, called.clone()) != called)
             }
             News::Used(used) => {
                 self.known(|shared| std::mem::replace(&mut shared.used, used.clone()) != used)

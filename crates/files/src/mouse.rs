@@ -700,6 +700,13 @@ impl Files {
         {
             return;
         }
+        // Over the places at the side it is theirs, where they need it.
+        let side = self.pointer.is_some_and(|at| self.layout.side.has(at));
+        if side && self.layout.side_thumb.is_some() && !m.ctrl {
+            self.by_keys = false;
+            self.side_top = (self.side_top + far as f32).max(0.);
+            return;
+        }
         let over = self.pointer.and_then(|at| {
             let mut panes = self.layout.panes.iter();
             panes.position(|p| p.sheet.has(at))

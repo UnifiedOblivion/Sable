@@ -9,27 +9,14 @@
   import Icon from '../Icon.svelte'
   import Slider from '../Slider.svelte'
   import { settings } from '../settings'
-  import Notice from '../Notice.svelte'
-  import { send, type FolderOpening, type Prefs } from '../shell'
+  import { send, type Prefs } from '../shell'
   let { chapter, opaque }: { chapter: string; opaque: boolean } = $props()
   const s = settings()
-  const prefs = $derived(s.prefs), snapshot = $derived(s.snapshot), manager = $derived(snapshot.file_manager)
+  const prefs = $derived(s.prefs), snapshot = $derived(s.snapshot)
   // The size on the slider. The window takes it once the slider is let go, so the slider never moves
   // away from under the pointer that holds it.
   let size = $state(s.prefs.settings_text)
   $effect(() => { size = prefs.settings_text })
-  const opening = $derived(snapshot.folder_opening)
-  // What the switch was moved to, until Windows has answered. It goes back by itself after a refusal.
-  let wanted = $state<boolean>()
-  $effect(() => { if (opening && !opening.busy) wanted = undefined })
-  const ask = (on: boolean) => { wanted = on; send('open_folders_here', { on }) }
-  /** "Folders and Drives open in Sable. This PC opens in File Explorer." */
-  function openers(who: FolderOpening['who']) {
-    const by = new Map<string, string[]>()
-    for (const { what, name } of who) by.set(name || 'File Explorer', [...by.get(name || 'File Explorer') ?? [], what])
-    const list = new Intl.ListFormat('en', { type: 'conjunction' })
-    return [...by].map(([name, what]) => `${list.format(what)} ${what.length > 1 || what[0].endsWith('s') ? 'open' : 'opens'} in ${name}.`).join(' ')
-  }
   const focus = $derived(prefs.interface_style === 'Focus')
   const iconStyle = $derived(focus ? prefs.focus_icons : !prefs.settings_icons ? 'Outline' : prefs.tint_settings_icons ? 'Accent' : 'Color')
 </script>
@@ -46,30 +33,6 @@
       <div>Start Sable when I sign in<small>Opens the Dock and Notch with Windows. This is the same entry as <b>Startup apps</b> in Windows Settings, and it follows this copy of Sable.</small></div>
       <Switch label="Start Sable when I sign in" checked={!!snapshot.start_at_sign_in} onchange={v => send('start_at_sign_in', { on: v })}/>
     </div>
-  </section>
-  <h2>Folders</h2>
-  <section>
-    <!-- Both rows stay readable when they cannot be turned on, because they say why. -->
-    <Row id="open_folders" label="Open folders in Sable" off={!snapshot.writable} hint={opening?.why_not
-      ?? 'Use Sable for folders, drives and Windows + E, also when another app opens them. While Sable is closed, and once you turn this off or remove Sable, they open as they did before.'
-        + (opening?.portable ? ' This copy is portable. If the power fails while it runs, start it once more before you delete it, or no folder will open.' : '')}>
-      <Switch label="Open folders in Sable" disabled={!opening || opening.busy || (!!opening.why_not && !opening.on)} checked={wanted ?? !!opening?.on} onchange={ask}/>
-    </Row>
-    <Row label="What opens them now" off={!snapshot.writable} hint={opening ? openers(opening.who) : 'Asking Windows…'}>
-      {#if opening?.repair}<button class="add" data-repair-folders disabled={opening.busy} onclick={() => send('repair_folders')}><Icon name="retry" size={15}/>Repair</button>{/if}
-    </Row>
-    <Notice text={opening?.trouble} tone="bad" inset/>
-  </section>
-  <section>
-    <Row id="replace_explorer" label="Replace File Explorer" off={!!opening?.on} hint={opening?.on
-      ? 'Sable already opens the folders that other apps send to File Explorer.'
-      : !manager
-      ?'Windows opens your folders with File Explorer. Set another file manager as your default for folders to turn this on.'
-      : manager.follows
-      ? `Windows opens your folders with ${manager.name}. Turn this on to send folders other apps open in File Explorer to ${manager.name} instead. Hold Shift to open a folder in File Explorer. Control Panel, the Recycle Bin, phones and zip files stay in File Explorer.`
-      : `Windows opens your folders with ${manager.name}, but Sable can’t detect its windows. Folders that other apps open in File Explorer will stay in File Explorer.`}>
-      <Switch label="Replace File Explorer" disabled={!manager?.follows} checked={!!manager?.follows && prefs.replace_explorer} onchange={v => s.change({ replace_explorer: v })}/>
-    </Row>
   </section>
 {:else if chapter === 'This window'}
   <h2>Settings window</h2>
