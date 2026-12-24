@@ -60,6 +60,9 @@ pub fn run() -> i32 {
     if there {
         return End::Done as i32;
     }
+    // Windows asks this one after every other program. While one of those can
+    // still stop the shutdown, folders stay where they are.
+    let _ = unsafe { SetProcessShutdownParameters(0x1FF, 0) };
     let sable = id.and_then(|id| unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, id) }.ok());
     let window = window();
     if let Some(own) = &window {

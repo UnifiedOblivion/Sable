@@ -620,6 +620,36 @@ fn what_somebody_took_from_sable_stays_theirs_after_a_rest() {
         assert!(nothing_kept(&own));
     }
 }
+/// The program from before is told to take folders again. It writes only its
+/// command, as File Pilot has it, and Sable's own value stays beside that.
+#[test]
+fn who_had_folders_before_may_have_them_back_by_its_command_alone() {
+    let line = format!("\"{RIVAL}\" \"%1\"");
+    let own = Own::new();
+    install(&own, Rival::Plain, RIVAL);
+    takes(&own.0).unwrap();
+    let mut both = vec![];
+    for class in ["Directory", "Drive"] {
+        for verb in ["open", "explore"] {
+            let at = format!(r"Classes\{class}\shell\{verb}\command");
+            own.put(&at, &Node::default().with(string("", &line)));
+            assert!(own.0.read(&at).unwrap().text(CODE).is_some(), "{at}");
+            both.push(at);
+        }
+    }
+    let theirs = || {
+        both.iter()
+            .all(|at| own.0.read(at).unwrap().text("").as_ref() == Some(&line))
+    };
+    mend(&own.0, &world()).unwrap();
+    assert!(theirs(), "the next start");
+    for turn in 0..2 {
+        rests(&own.0).unwrap();
+        assert!(theirs(), "closed, {turn}");
+        again(&own.0).unwrap();
+        assert!(theirs(), "started, {turn}");
+    }
+}
 /// The other program is removed while Sable is closed. Its keys go with it,
 /// and that is nobody who has taken folders.
 #[test]

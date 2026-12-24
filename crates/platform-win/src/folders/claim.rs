@@ -267,6 +267,17 @@ impl Kept {
                 Whose::Untouched
             };
         }
+        // It may write no more than the value that decides, and leave what
+        // Sable put beside that.
+        let decides = |node: &Node| {
+            let command = node.key("command")?;
+            let code = command.text(CODE).filter(|id| !id.trim().is_empty());
+            code.or_else(|| command.text(""))
+        };
+        let before = was.and_then(decides);
+        if self.held && !self.leaving && before.is_some() && decides(&now) == before {
+            return Whose::Theirs;
+        }
         // A verb that comes or goes is unseen for that moment.
         let unseen = Node::default().with(string(UNSEEN, ""));
         let known: Vec<_> = was.into_iter().chain([&slot.ours, &unseen]).collect();
