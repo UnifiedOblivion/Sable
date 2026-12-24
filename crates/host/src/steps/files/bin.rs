@@ -5,6 +5,9 @@
 //! into the bin afterwards stays. Until it has counted, the page says what the
 //! Dock knows. If that was not right and somebody was quick, the Notch asks
 //! once more.
+//!
+//! Files that are dropped on its tile go there by the engine too, so that no
+//! window of Windows' stands in the way of every other job.
 use super::*;
 use crate::files::jobs::Ask as Wish;
 use ::files::words::{items, size};
@@ -39,6 +42,13 @@ impl Work {
 }
 
 impl App {
+    /// Files were dropped on the bin's tile. What it cannot take is asked on
+    /// the Notch, while the other jobs go on, and there it is taken back.
+    pub fn bin_takes(&mut self, files: Vec<PathBuf>) {
+        if let Some(jobs) = self.files_jobs() {
+            jobs.ask(Wish::Recycle(files));
+        }
+    }
     /// The page that empties the bin opens.
     pub fn bin_opens(&mut self) {
         if !self.uses_files() {
@@ -87,7 +97,6 @@ impl App {
         let work = &mut self.deeds.files;
         if let Some(page) = &mut work.bin {
             page.agreed = Some(said);
-            work.place = Some(self.dock_at);
             self.bin_tick()
         }
     }

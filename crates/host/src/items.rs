@@ -410,9 +410,16 @@ impl App {
         self.items.work.push(spawn(BIN_READY, recycle::empty))
     }
     /// Move files dropped on the bin's tile into it. Each path is checked
-    /// again on the worker before anything moves.
+    /// again on the worker before anything moves. For whoever uses Files that
+    /// is a job like any other.
     pub fn recycle(&mut self, paths: Vec<PathBuf>) {
-        if !self.bar.writable || !recycle::offered(&paths) {
+        if !recycle::offered(&paths) {
+            return;
+        }
+        if self.uses_files() {
+            return self.bin_takes(paths);
+        }
+        if !self.bar.writable {
             return;
         }
         self.items.work.push(spawn(BIN_READY, move || {

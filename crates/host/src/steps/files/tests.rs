@@ -627,6 +627,81 @@ fn a_quick_yes_is_to_what_was_said() {
     }
     s.end()
 }
+/// What is dropped on the bin's tile goes there by the engine, all together,
+/// and can be taken back. For everybody else no job begins, and a name that
+/// may not go there is no job either.
+#[test]
+fn files_dropped_on_the_bin_can_be_taken_back() {
+    let mut s = Stage::new("notch-drop");
+    let file = |name: &str| s.room.file(&format!("a/{name}"), name);
+    let files = vec![file("1.txt"), file("2.txt")];
+    s.app.handover.pretends = false;
+    s.app.recycle(files.clone());
+    s.app.handover.pretends = true;
+    s.app
+        .recycle(vec![files[0].clone(), r"D:\Old\file.txt".into()]);
+    s.app.recycle(vec![]);
+    assert!(s.jobs().board.jobs.is_empty());
+    s.app.recycle(files.clone());
+    s.says("2 items moved to the Recycle Bin");
+    assert_eq!(s.app.deed_steps().key(), Some(&Key::Undo));
+    assert_eq!(s.room.in_bin(), files);
+    s.app.deed_press(Control::Undo);
+    s.says("Undone");
+    assert!(s.room.in_bin().is_empty());
+    assert_eq!(s.room.names("a"), ["1.txt", "2.txt"]);
+    s.end()
+}
+/// A file that another program has open stays where it is and is named. What
+/// the bin cannot take is asked on the Notch, and nothing goes for good
+/// without a yes to that. Another job goes on while the question stands there.
+#[test]
+fn the_bin_asks_and_holds_nobody_up() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut s = Stage::new("notch-held");
+    let free = s.room.file("a/free.txt", "free");
+    let used = s.room.file("a/used.txt", "used");
+    let open = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&used)
+        .unwrap();
+    s.app.recycle(vec![free.clone(), used.clone()]);
+    s.until("the end", |app| app.deed_steps().mark() == At::Failed);
+    let words = s.app.deed_steps().words();
+    assert!(words.contains("“used.txt”: Another program is using it"));
+    assert_eq!(s.room.in_bin(), [free]);
+    assert_eq!(s.room.names("a"), ["used.txt"]);
+    drop(open);
+    s.app.deed_press(Control::Undo);
+    s.says("Undone");
+    s.app.files_give_way();
+    s.room.rules.no_bin.store(true, SeqCst);
+    s.room.folder("b");
+    let large = s.room.file("a/large.txt", "large");
+    for (i, stays) in [(0, true), (1, false)] {
+        s.app.recycle(vec![large.clone()]);
+        s.asks();
+        let words = s.app.deed_steps().words();
+        assert_eq!(words, "The Recycle Bin can’t take “large.txt”");
+        assert_eq!(s.answers(), ["Skip", "Delete for good"]);
+        let name = format!("other {i}.txt");
+        let other = s.room.file(&format!("a/{name}"), &name);
+        let n = s.copy(vec![other], "b");
+        s.until("the other job", |app| {
+            app.deeds.files.job(n).is_none_or(Job::is_over)
+        });
+        assert_eq!(s.room.read(&format!("b/{name}")), name);
+        assert!(s.app.deed_steps().asks() && large.exists());
+        s.app.deed_press(Control::Answer(i));
+        s.until("the end", |app| {
+            app.deeds.files.open().next().is_none() && app.deeds.files.ends.is_empty()
+        });
+        assert_eq!(large.exists(), stays);
+        s.app.files_give_way()
+    }
+    s.end()
+}
 #[test]
 fn what_failed_is_named_and_shown_where_it_is() {
     let mut s = Stage::new("notch-fails");
