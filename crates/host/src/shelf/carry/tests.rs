@@ -87,7 +87,8 @@ impl Stage {
         }
     }
     fn until(&mut self, what: &str, is: impl Fn(&Self) -> bool) {
-        let end = Instant::now() + Duration::from_secs(15);
+        // A hundred thousand files take half of this on a PC with much to do.
+        let end = Instant::now() + Duration::from_secs(60);
         loop {
             self.tick();
             if is(self) {
