@@ -1,7 +1,7 @@
 //! What one pane shows of a folder: its rows in order, which are chosen,
 //! where the keyboard is and how far it is scrolled. A file is known by its
 //! place in the listing. Rows come and go with every sort and filter.
-use crate::{Chosen, Mods};
+use crate::{Chosen, Grid, Mods};
 use platform_win::listing::*;
 use render::Image;
 use std::{collections::HashMap, ffi::OsString, path::PathBuf, sync::Arc};
@@ -36,6 +36,9 @@ pub struct Folder {
     anchor: Option<u32>,
     /// How far the first row lies above the top edge, in units.
     pub top: f64,
+    /// The file that kept its place when the grid changed, and how far down
+    /// that was. While nobody scrolls, it is kept again.
+    pub(crate) held: Option<(u32, f64)>,
     pub filter: String,
     pub free: Option<u64>,
     pub at: Option<Whereabouts>,
@@ -176,10 +179,14 @@ impl Folder {
     }
     /// The same folder, read again. Every file keeps what it was: chosen,
     /// cut, under the keyboard. The row at the top stays where it is.
-    pub fn follow(&mut self, new: Loaded, row: f32) {
+    pub fn follow(&mut self, new: Loaded, g: &Grid) {
+        let first = self.seen(g, 0.).start;
+        let rest = match self.rows.len() {
+            0 => 0.,
+            n => self.top - self.place(g, first.min(n - 1)).1,
+        };
+        self.held = None;
         let old = std::mem::replace(&mut self.list, new.list);
-        let first = (self.top / row as f64) as usize;
-        let rest = self.top - first as f64 * row as f64;
         let above = self.rows.clone();
         self.free = new.free;
         self.at = new.at;
@@ -224,7 +231,7 @@ impl Folder {
         };
         self.arrange();
         if let Some(at) = top.and_then(|t| self.row_of(t)) {
-            self.top = at as f64 * row as f64 + rest
+            self.top = self.place(g, at).1 + rest
         }
     }
 
@@ -277,14 +284,13 @@ impl Folder {
         self.cursor = Some(entry)
     }
     /// The rows under a rectangle, on top of what was chosen before it.
-    pub fn band(&mut self, before: &Chosen, rows: std::ops::Range<usize>, how: Band) {
+    pub fn band(&mut self, before: &Chosen, rows: impl Iterator<Item = usize>, how: Band) {
         self.chosen = if how == Band::Alone {
             Chosen::default()
         } else {
             before.clone()
         };
-        for r in rows.start..rows.end.min(self.rows.len()) {
-            let entry = self.rows[r];
+        for entry in rows.filter_map(|r| self.rows.get(r).copied()) {
             let on = how != Band::Toggle || !before.has(entry);
             self.chosen.set(&self.list, entry, on)
         }
@@ -349,25 +355,6 @@ impl Folder {
             let name = self.list.name(self.rows[*r] as usize);
             begins(name, &wanted)
         })
-    }
-
-    /// How far it can be scrolled where `view` units are in sight.
-    pub fn most(&self, row: f32, view: f32) -> f64 {
-        (self.rows.len() as f64 * row as f64 - view as f64).max(0.)
-    }
-    /// Scroll as little as brings a row into sight.
-    pub fn reveal(&mut self, at: usize, row: f32, view: f32) {
-        let y = at as f64 * row as f64;
-        let low = y + row as f64 - view as f64;
-        self.top = self.top.min(y).max(low).clamp(0., self.most(row, view))
-    }
-    /// Bring a row to the middle, unless it is in sight already.
-    pub fn centre(&mut self, at: usize, row: f32, view: f32) {
-        let y = at as f64 * row as f64;
-        if y < self.top || y + row as f64 > self.top + view as f64 {
-            let to = y - (view - row) as f64 / 2.;
-            self.top = to.clamp(0., self.most(row, view))
-        }
     }
 }
 fn begins(name: &[u8], wanted: &[char]) -> bool {
@@ -592,7 +579,7 @@ pub mod tests {
             free: Some(1 << 30),
         }
     }
-    fn folder(names: &[&str]) -> Folder {
+    pub fn folder(names: &[&str]) -> Folder {
         let files: Vec<_> = names.iter().map(|n| (*n, 1, 1, 0)).collect();
         Folder::new(loaded(&files, Sort::default()), false)
     }
@@ -683,7 +670,7 @@ pub mod tests {
         now.remove(3);
         now.push(("a new one", 1, 1, 0));
         let new = loaded(&now, Sort::default());
-        f.follow(new, 28.);
+        f.follow(new, &crate::Shape::Details.grid(crate::grid::tests::ROWS));
         assert_eq!(picked(&f), ["file 40"]);
         // `file 38` is still the first in sight, five units past the edge.
         let first = f.entry((f.top / 28.) as usize).unwrap() as usize;
@@ -864,21 +851,5 @@ pub mod tests {
         assert_eq!(name(f.find_from("be", 0)).as_deref(), Some("bear"));
         assert_eq!(f.find_from("q", 0), None);
         assert_eq!(folder(&[]).find_from("q", 0), None)
-    }
-    #[test]
-    fn a_row_is_brought_into_sight_by_the_shortest_way() {
-        let names: Vec<String> = (0..100).map(|i| format!("{i}")).collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let mut f = folder(&names);
-        f.reveal(50, 28., 280.);
-        assert_eq!(f.top, 51. * 28. - 280.);
-        f.reveal(45, 28., 280.);
-        assert_eq!(f.top, 51. * 28. - 280.);
-        f.reveal(0, 28., 280.);
-        assert_eq!(f.top, 0.);
-        f.centre(50, 28., 280.);
-        assert_eq!(f.top, 50. * 28. - 126.);
-        f.top = f.most(28., 280.);
-        assert_eq!(f.top, 100. * 28. - 280.)
     }
 }

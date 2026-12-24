@@ -172,6 +172,18 @@ pub fn icon(c: &Canvas, icon: &Arc<Image>, at: (f32, f32), size: f32, alpha: f32
     }
     c.fade(alpha, || c.put(icon, at))
 }
+/// What a file is, beside a name that hides it. `at` is its left end and the
+/// middle of its height.
+pub fn ending(c: &Canvas, tag: &str, (x, y): (f32, f32), w: f32, h: f32) {
+    const AMBER: u32 = 0xf0a020;
+    c.ring(x, y - h / 2., w, h, 4., AMBER, 0.8, 1.);
+    c.line_of(Line {
+        x: x + 6.,
+        y,
+        ink: AMBER,
+        ..crate::tile::tag_line(tag)
+    });
+}
 /// The mark of a place that is no folder.
 pub fn of_place(place: Place) -> Glyph {
     match place {
@@ -410,6 +422,24 @@ pub fn window(c: &Canvas, x: f32, y: f32, part: f32, on: bool, ink: u32) {
             )
         }
         c.fill(at, t + line, line, h - 2. * line, 0., ink, 1.)
+    })
+}
+/// How a folder is looked at: in rows, or as a grid of pictures.
+pub fn look(c: &Canvas, x: f32, y: f32, rows: bool, ink: u32) {
+    c.stamp(key(7, ink, u32::from(rows)), (x, y), (16., 16.), |c| {
+        let line = (1.2 / c.px).round() * c.px;
+        if rows {
+            for y in [3.5, 7.5, 11.5] {
+                let y = c.snap(y);
+                c.fill(c.snap(1.5), y, c.snap(2.), line, 0., ink, 1.);
+                c.fill(c.snap(5.5), y, c.snap(9.), line, 0., ink, 1.)
+            }
+            return;
+        }
+        let side = c.snap(5.5);
+        for (x, y) in [(2., 2.), (8.5, 2.), (2., 8.5), (8.5, 8.5)] {
+            c.ring(c.snap(x), c.snap(y), side, side, 1.2, ink, 1., line)
+        }
     })
 }
 /// The mark on one of the window's own buttons, round a point.

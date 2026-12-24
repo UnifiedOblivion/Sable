@@ -3,6 +3,7 @@
 use super::*;
 use crate::folder::tests::loaded;
 use platform_win::listing::{Drive, DriveKind, Home, Typed, Used};
+mod icons;
 
 pub(crate) const NONE: Mods = Mods {
     ctrl: false,
@@ -138,7 +139,15 @@ impl Stage {
     /// The name of a row, or the empty part beside it.
     pub fn row(&self, row: usize, beside: bool) -> (f32, f32) {
         let l = &self.f.layout.panes[self.f.at_pane()];
-        let y = self.f.row_y(self.f.at_pane(), row) + 10.;
+        if let Some(t) = l.tiles.get(row - l.rows.start) {
+            let x = if beside {
+                t.at.x + 1.
+            } else {
+                t.at.x + t.at.w / 2.
+            };
+            return (x, t.picture.mid());
+        }
+        let y = self.f.place(self.f.at_pane(), row).y + 10.;
         let end = l.names[row - l.rows.start];
         (if beside { end + 30. } else { end - 4. }, y)
     }

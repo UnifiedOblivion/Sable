@@ -1,7 +1,7 @@
 //! What the windows remember from one time to the next: how each folder is
 //! looked at, how high the rows are, and how big the last window was. It is a
 //! file of its own beside Sable's settings, which only Sable writes.
-use files::{Column, Columns, Files, Row, Shared, View};
+use files::{Column, Columns, Files, Row, Shape, Shared, View};
 use platform_win::listing::{By, Place, Sort};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -25,6 +25,24 @@ struct Look {
     by: char,
     down: bool,
     columns: Vec<(char, f32, bool)>,
+    /// How large its icons are, or nought where it is shown in rows.
+    #[serde(default, skip_serializing_if = "is_nought")]
+    icons: u16,
+}
+fn is_nought(size: &u16) -> bool {
+    *size == 0
+}
+impl From<(&str, &View)> for Look {
+    fn from((path, view): (&str, &View)) -> Self {
+        let columns = view.columns.0.iter();
+        Self {
+            path: path.into(),
+            by: letter(view.sort.by),
+            down: view.sort.down,
+            columns: columns.map(|c| (letter(c.by), c.width, c.on)).collect(),
+            icons: view.shape.written(),
+        }
+    }
 }
 impl Default for Kept {
     fn default() -> Self {
@@ -70,24 +88,13 @@ impl Kept {
     }
     pub fn of(files: &Files, size: (f32, f32), maximized: bool) -> Self {
         let shared = files.shared.borrow();
-        let look = |(path, view): (&str, &View)| Look {
-            path: path.into(),
-            by: letter(view.sort.by),
-            down: view.sort.down,
-            columns: view
-                .columns
-                .0
-                .iter()
-                .map(|c| (letter(c.by), c.width, c.on))
-                .collect(),
-        };
         Self {
             row: files.row as u8,
             folded: files.folded,
             hidden: shared.hidden,
             size,
             maximized,
-            folders: shared.views.each().into_iter().map(look).collect(),
+            folders: shared.views.each().into_iter().map(Look::from).collect(),
         }
     }
     pub fn bytes(&self) -> Vec<u8> {
@@ -141,6 +148,7 @@ impl Look {
                 down: self.down,
             },
             columns,
+            shape: Shape::read(self.icons),
         })
     }
 }
@@ -159,27 +167,14 @@ fn what_is_kept_comes_back_and_nonsense_does_not() {
         ..Default::default()
     };
     view.columns.move_to(By::Size, 0);
+    view.shape = Shape::Icons(128);
     shared.views.set(Path::new(r"C:\Photos"), view.clone());
     let mut thrown = View::bin();
     thrown.sort.by = By::From;
     shared.views.set(&Place::Bin.path(), thrown.clone());
     let look = |views: &files::Views| Kept {
         hidden: true,
-        folders: views
-            .each()
-            .into_iter()
-            .map(|(path, v)| Look {
-                path: path.into(),
-                by: letter(v.sort.by),
-                down: v.sort.down,
-                columns: v
-                    .columns
-                    .0
-                    .iter()
-                    .map(|c| (letter(c.by), c.width, c.on))
-                    .collect(),
-            })
-            .collect(),
+        folders: views.each().into_iter().map(Look::from).collect(),
         ..Default::default()
     };
     let bytes = look(&shared.views).bytes();
@@ -189,6 +184,16 @@ fn what_is_kept_comes_back_and_nonsense_does_not() {
     assert!(again.hidden);
     assert_eq!(again.views.of(Path::new(r"C:\Photos\May")), view);
     assert_eq!(again.views.of(&Place::Bin.path()), thrown);
+    // What an older Sable wrote says nothing of icons, and such a one reads
+    // what this one writes of rows as it always was.
+    let old = r#"{"folders":[{"path":"c:\\x","by":"s","down":true,"columns":
+        [["n",0,true],["m",148,true],["k",176,true],["s",88,true]]}]}"#;
+    let mut shared = Shared::default();
+    let kept: Kept = serde_json::from_str(old).unwrap();
+    kept.share(&mut shared);
+    let read = shared.views.of(Path::new(r"C:\x"));
+    assert_eq!((read.sort.by, read.shape), (By::Size, Shape::Details));
+    assert!(!String::from_utf8(kept.bytes()).unwrap().contains("icons"));
     // A file from another time, or one somebody wrote into.
     for bad in [
         r#"{"size":[1e99,5]}"#,

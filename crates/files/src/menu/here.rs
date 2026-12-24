@@ -50,12 +50,13 @@ impl Files {
             let cursor = f.cursor_row().filter(seen);
             let row = cursor.or_else(|| l.rows.clone().find(|r| f.chosen.has(f.rows[*r])));
             let at = match row {
-                Some(r) => Rect::new(
-                    l.list.x + crate::layout::INSET,
-                    self.row_y(pane, r).max(l.list.y),
-                    0.,
-                    self.row.height(),
-                ),
+                // Beside its picture, or from the edge of its row on.
+                Some(r) => {
+                    let at = self.place(pane, r);
+                    let tile = l.tiles.get(r - l.rows.start);
+                    let x = tile.map_or(l.list.x + crate::layout::INSET, |t| t.picture.x);
+                    Rect::new(x, at.y.max(l.list.y), 0., at.h)
+                }
                 None => l.list.corner(),
             };
             Some((on, at))

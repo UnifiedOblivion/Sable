@@ -4,7 +4,7 @@ use super::{line, marks, Skin};
 use crate::{
     layout::{CHOICE, INSET, SMALL, TEXT},
     mouse::FILTER_TEXT,
-    words, Choice, Deed, Field, Files, Part, Rect, Spot,
+    words, Choice, Deed, Field, Files, Part, Rect, Shape, Spot,
 };
 use platform_win::listing::Place;
 use render::{mix, Canvas, Glyph, InterfaceStyle, Line, WHITE};
@@ -137,8 +137,28 @@ impl Files {
             self.draw_path(c, s, i);
             self.draw_filter(c, s, i)
         }
+        self.draw_look(c, s);
         let split = self.panes().len() > 1;
         self.draw_window(c, s, Spot::Split, 0.5, split)
+    }
+    /// The button with the ways to show a folder. It has the present one on
+    /// it, and rests on a page, which has only one.
+    fn draw_look(&self, c: &Canvas, s: &Skin) {
+        let Some(at) = self.control(Spot::View).map(|c| c.at) else {
+            return;
+        };
+        let there = self.pane().page.is_none();
+        let ink = match (there, self.over == Some(Spot::View)) {
+            (true, true) => WHITE,
+            _ => s.quiet(),
+        };
+        if there {
+            self.draw_face(c, s, Spot::View)
+        }
+        let rows = self.pane().shape == Shape::Details;
+        c.fade(if there { 1. } else { 0.4 }, || {
+            marks::look(c, at.x + 7., at.mid() - 8., rows, ink)
+        })
     }
     fn draw_path(&self, c: &Canvas, s: &Skin, i: usize) {
         let l = &self.layout.panes[i];
@@ -315,7 +335,10 @@ impl Files {
                 }
                 Choice::Deed(deed) => {
                     let (name, keys) = words::deed(*deed);
-                    // Under the header it stands in line with the columns.
+                    if self.is_on(choice) {
+                        c.glyph_stamp(Glyph::Check, x, y, 16., ink)
+                    }
+                    // Under a control it leaves room for the mark.
                     let x = row.x + if a.under.is_some() { 32. } else { 10. };
                     c.line_of(line(name, x, row.mid(), row.right() - 10. - x, TEXT, ink));
                     aside(keys)

@@ -33,6 +33,7 @@ impl Files {
             Some(Spot::Back) => words::VISITS.0,
             Some(Spot::Forward) => words::VISITS.1,
             Some(Spot::Column(..)) => words::COLUMNS,
+            Some(Spot::View) => words::VIEW,
             _ => words::SUGGESTIONS,
         }
     }
@@ -79,6 +80,31 @@ impl Files {
         let by = Spot::Column(pane, by);
         self.address = Some(Address::list(pane, choices, Under { at, by }))
     }
+    /// List the ways to show this folder under their button.
+    fn list_looks(&mut self) {
+        let by = Spot::View;
+        let Some(at) = self.control(by).map(|c| c.at) else {
+            return;
+        };
+        if self.pane().page.is_some() {
+            // A page has one look, and it is its own.
+            return;
+        }
+        let choices = Deed::LOOKS.map(Choice::Deed).to_vec();
+        let at = (at.x, at.foot() + 5.);
+        let pane = self.at_pane();
+        self.address = Some(Address::list(pane, choices, Under { at, by }))
+    }
+    /// The line of a list that says how things are now.
+    pub fn is_on(&self, choice: &Choice) -> bool {
+        match choice {
+            Choice::Deed(Deed::Look(shape)) => {
+                // The wheel has sizes between those that are listed.
+                words::deed(Deed::Look(*shape)) == words::deed(Deed::Look(self.pane().shape))
+            }
+            _ => false,
+        }
+    }
     /// A column of the list: whether it is shown, and whether there is room
     /// for it.
     pub fn column_state(&self, by: By) -> (bool, bool) {
@@ -96,15 +122,18 @@ impl Files {
             Spot::Forward => self.list_visits(true),
             Spot::Column(pane, by) => self.list_columns(pane, by, x),
             Spot::Inside(pane, crumb) => self.list_inside(pane, crumb),
+            Spot::View => self.list_looks(),
             _ => {}
         }
     }
-    /// The same by a key, which goes on in the list.
+    /// The same by a key, which goes on in the list from what is so now.
     pub(crate) fn list_by_key(&mut self, spot: Spot) {
         let x = self.control(spot).map_or(0., |c| c.at.x);
         self.list_of(spot, x);
+        let all = self.address.iter().flat_map(|a| &a.choices);
+        let on = all.into_iter().position(|c| self.is_on(c));
         if let Some(a) = self.address.as_mut().filter(|a| !a.choices.is_empty()) {
-            a.at = Some(0)
+            a.at = Some(on.unwrap_or(0))
         }
     }
     /// Go back or forward by some folders at once.

@@ -128,7 +128,7 @@ impl Manager {
             Event::Down(b, x, y, n) => f.down(input::button(b), unit(x, y), n, m),
             Event::Up(b, x, y) => f.up(input::button(b), unit(x, y), m),
             Event::Wheel(0., down) => {
-                let page = (f.rows_high() / f.row.height()).floor() - 1.;
+                let page = f.lines_in_sight().floor() - 1.;
                 f.wheel(down, input::lines(page), m)
             }
             // Nothing here is wider than the window.
@@ -236,20 +236,12 @@ impl Manager {
         let Some(i) = self.at(hwnd) else { return };
         let f = &self.windows[i].files;
         match want {
-            Want::Read {
-                ticket,
-                path,
-                sort,
-                top,
-            } => {
-                let view = work::View {
-                    px: f.icon_px(),
-                    row: f.row.height(),
-                    high: f.rows_high(),
-                    top,
-                    hidden: self.shared.borrow().hidden,
-                };
-                self.work.read(ticket, path, sort, view)
+            Want::Read { ticket, path, sort } => {
+                // Somebody may have gone on elsewhere in the same breath.
+                let Some(first) = f.first(ticket) else { return };
+                let hidden = self.shared.borrow().hidden;
+                self.work
+                    .read(ticket, path, sort, work::View { first, hidden })
             }
             Want::Stop(ticket) => self.work.stop(ticket),
             Want::Order {

@@ -241,10 +241,10 @@ impl Files {
         } else {
             under.clamp(0., over)
         };
-        let row = self.row.height();
+        let room = self.room(pane);
         let p = &mut self.panes_mut()[pane];
         if let Some(top) = p.top().filter(|_| by != 0.) {
-            p.scroll_to(top + by as f64, row, list.h)
+            p.scroll_to(top + by as f64, room)
         }
     }
     /// A key while the keyboard is on a page.

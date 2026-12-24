@@ -1,6 +1,6 @@
 //! What all windows know together: how each folder is looked at, the types
 //! of files met so far, the pinned folders, the drives and what was used last.
-use crate::{words, Columns};
+use crate::{words, Columns, Shape};
 use platform_win::listing::{By, Drive, Home, Kind, Place, Sort, Used};
 use std::{
     collections::HashMap,
@@ -12,6 +12,7 @@ use std::{
 pub struct View {
     pub sort: Sort,
     pub columns: Columns,
+    pub shape: Shape,
 }
 impl View {
     /// The bin, until it has a view of its own: what went last is on top.
@@ -22,6 +23,7 @@ impl View {
                 down: true,
             },
             columns: Columns::bin(),
+            shape: Shape::Details,
         }
     }
 }
@@ -81,6 +83,11 @@ pub struct Known(HashMap<u32, HashMap<Box<str>, Kind>>);
 impl Known {
     pub fn of(&self, ending: &str, px: u32) -> Option<&Kind> {
         self.0.get(&px)?.get(ending)
+    }
+    /// What a type is called, whatever size its icon was wanted in.
+    pub fn words(&self, ending: &str) -> Option<&str> {
+        let mut all = self.0.values();
+        all.find_map(|k| k.get(ending)).map(|k| &*k.words)
     }
     pub fn add(&mut self, px: u32, kinds: Vec<(Box<str>, Kind)>) {
         let all = self.0.entry(px).or_default();

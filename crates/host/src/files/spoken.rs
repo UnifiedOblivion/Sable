@@ -55,6 +55,7 @@ fn number(spot: Spot) -> Option<i32> {
         Spot::Eject(i) => (23, 0, i),
         Spot::Cell(p, i) => (24, p, i),
         Spot::Out(p, i) => (25, p, i),
+        Spot::View => (26, 0, 0),
         _ => return None,
     };
     Some(kind << 20 | (pane as i32 & 1) << 19 | (i as i32 & 0x7ffff))
@@ -81,16 +82,23 @@ struct Rows {
     day_first: bool,
     whole_day: bool,
     px: u32,
+    /// How many stand beside each other, for a grid.
+    across: Option<usize>,
     /// The row of each number, made when one out of sight is asked for.
     places: OnceLock<HashMap<i32, u32>>,
 }
 impl Rows {
     fn of(files: &Files, pane: usize, f: &Folder) -> Self {
         let shared = files.shared.borrow();
-        let columns = files.layout.panes.get(pane).map_or(vec![], |l| {
-            let by = l.columns.iter().map(|c| c.0);
-            by.filter(|by| *by != By::Name).collect()
-        });
+        let (p, g) = (&files.panes()[pane], files.grid(pane));
+        // What stands beside the names. A grid has no room for it, and
+        // whoever hears it wants to know it all the same.
+        let there = |by: By| match files.layout.panes.get(pane) {
+            Some(l) if g.is_list() => l.columns.iter().any(|c| c.0 == by),
+            _ => true,
+        };
+        let on = p.columns.0.iter().filter(|c| c.on && c.by != By::Name);
+        let columns = on.map(|c| c.by).filter(|by| there(*by)).collect();
         Self {
             pane,
             list: f.list.clone(),
@@ -101,11 +109,12 @@ impl Rows {
             today: files.today,
             day_first: shared.day_first,
             whole_day: shared.whole_day,
-            px: files.icon_px(),
+            px: files.px_of(p.shape),
+            across: (!g.is_list()).then_some(g.across),
             places: OnceLock::new(),
         }
     }
-    fn place(&self, id: i32) -> Option<u32> {
+    fn row_of(&self, id: i32) -> Option<u32> {
         let all = self.places.get_or_init(|| {
             let mut all = HashMap::with_capacity(self.rows.len());
             for (row, i) in self.rows.iter().enumerate() {
@@ -177,11 +186,11 @@ impl Long for Rows {
         LIST + self.pane as i32
     }
     fn row(&self, id: i32) -> Option<Element> {
-        self.element(self.place(id)? as usize)
+        self.element(self.row_of(id)? as usize)
     }
     fn after(&self, id: Option<i32>, sought: &Sought) -> Option<i32> {
         let from = match id {
-            Some(id) => self.place(id)? as usize + 1,
+            Some(id) => self.row_of(id)? as usize + 1,
             None => 0,
         };
         let is = |entry: &&u32| match sought {
@@ -199,6 +208,19 @@ impl Long for Rows {
         let chosen = self.rows.iter().filter(|i| self.chosen.has(**i));
         let number = |i: &u32| row_number(&self.list, *i, self.pane);
         chosen.take(most).map(number).collect()
+    }
+    fn grid(&self) -> Option<(i32, i32)> {
+        let across = self.across?;
+        Some((self.rows.len().div_ceil(across) as i32, across as i32))
+    }
+    fn at(&self, line: i32, column: i32) -> Option<i32> {
+        let row = line as usize * self.across? + column as usize;
+        let entry = self.rows.get(row)?;
+        Some(row_number(&self.list, *entry, self.pane))
+    }
+    fn place(&self, id: i32) -> Option<(i32, i32)> {
+        let (row, across) = (self.row_of(id)?, self.across? as u32);
+        Some(((row / across) as i32, (row % across) as i32))
     }
 }
 fn blank(id: i32, part: Part, name: impl Into<String>) -> Element {
@@ -283,6 +305,10 @@ impl Maker<'_> {
             Spot::Back if f.can(Deed::Back) => e.open = Some(f.listed() == Some(spot)),
             Spot::Forward if f.can(Deed::Forward) => e.open = Some(f.listed() == Some(spot)),
             Spot::Inside(..) => e.open = Some(f.listed() == Some(spot)),
+            Spot::View if f.pane().page.is_none() => {
+                e.open = Some(f.listed() == Some(spot));
+                e.help = words::deed(Deed::Look(f.pane().shape)).0.into()
+            }
             Spot::Choice(i) => {
                 let Some(a) = &f.address else { return };
                 e.chosen = Some(a.at == Some(i));
@@ -295,6 +321,7 @@ impl Maker<'_> {
                             e.help = words::NO_ROOM.into()
                         }
                     }
+                    Some(c @ Choice::Deed(Deed::Look(_))) => e.on = Some(f.is_on(c)),
                     _ => {}
                 }
             }
@@ -344,7 +371,7 @@ impl Maker<'_> {
             return;
         };
         let name = files.name_of(p.shown_path(files.now));
-        if p.page.is_none() {
+        if l.header.h > 0. {
             let head = blank(HEADER + i as i32, Part::Toolbar, words::COLUMNS);
             let head = self.put(0, head, l.header);
             let mine = |s: Spot| matches!(s, Spot::Column(p, _) if p == i);
@@ -377,10 +404,10 @@ impl Maker<'_> {
         let below = cursor.filter(|r| *r >= seen.end);
         for row in above.into_iter().chain(seen.clone()).chain(below) {
             let Some(e) = rows.element(row) else { continue };
-            let y = files.row_y(i, row);
-            let (top, foot) = (y.max(l.list.y), (y + files.row.height()).min(l.list.foot()));
+            let at = files.place(i, row);
+            let (top, foot) = (at.y.max(l.list.y), at.foot().min(l.list.foot()));
             let at = if seen.contains(&row) && foot > top {
-                ::files::Rect::new(l.list.x, top, l.list.w, foot - top)
+                ::files::Rect::new(at.x, top, at.w, foot - top)
             } else {
                 Default::default()
             };
@@ -447,6 +474,7 @@ fn tree(files: &Files, from: (i32, i32)) -> Tree {
                 | Spot::Crumb(..)
                 | Spot::Inside(..)
                 | Spot::ClearFilter(_)
+                | Spot::View
                 | Spot::Split
         )
     };

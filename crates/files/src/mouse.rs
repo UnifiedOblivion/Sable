@@ -4,7 +4,7 @@ use crate::{
     folder::Band,
     layout::{INSET, TEXT, TITLE},
     under::{LONG, WIDTHS},
-    Choice, Chosen, Deed, Files, Mods, Part, Rect, Spot, Want, Whole,
+    Choice, Chosen, Deed, Files, Mods, Part, Rect, Shape, Spot, Want, Whole,
 };
 use platform_win::listing::{By, Place, FOLDER};
 
@@ -35,7 +35,7 @@ enum Hold {
         pane: usize,
         before: Chosen,
         how: Band,
-        /// Where it began: across the window, and down the folder.
+        /// Where in the folder it began.
         from: (f32, f64),
     },
     Thumb {
@@ -91,8 +91,8 @@ impl Files {
         };
         let list = self.layout.panes.get(*pane)?.list;
         let top = self.panes()[*pane].folder.as_ref()?.top;
-        let y = list.y + (from.1 - top) as f32;
-        let (x0, x1) = (from.0.min(at.0), from.0.max(at.0));
+        let (x, y) = (list.x + from.0, list.y + (from.1 - top) as f32);
+        let (x0, x1) = (x.min(at.0), x.max(at.0));
         let (y0, y1) = (y.min(at.1), y.max(at.1));
         let (x0, x1) = (x0.max(list.x), x1.min(list.right()));
         let (y0, y1) = (y0.max(list.y), y1.min(list.foot()));
@@ -255,7 +255,7 @@ impl Files {
                         (_, true) => Band::Add,
                         _ => Band::Alone,
                     },
-                    from: (at.0, (at.1 - list.y) as f64 + f.top),
+                    from: (at.0 - list.x, (at.1 - list.y) as f64 + f.top),
                 };
                 match spot {
                     Spot::Beside(_, row) => self.press_row(row, m),
@@ -269,10 +269,12 @@ impl Files {
                 grip: at.1 - self.layout.panes[i].thumb.map_or(0., |t| t.y),
             },
             Spot::Track(i, down) => {
-                let (row, view) = (self.row.height(), self.view(i));
-                let page = (view - row) as f64 * if down { 1. } else { -1. };
+                // A page, less one line to hold on to.
+                let room = self.room(i);
+                let line = self.grid(i).high.min(room.high / 2.);
+                let page = (room.high - line) as f64 * if down { 1. } else { -1. };
                 let whole = self.motion;
-                self.panes_mut()[i].wheel(page, whole, row, view);
+                self.panes_mut()[i].wheel(page, whole, room);
                 Hold::Nothing
             }
             Spot::Edge(i, by) if clicks > 1 => return self.fit(i, by),
@@ -369,13 +371,13 @@ impl Files {
         match self.held.what {
             Hold::Band { .. } => self.draw_band(),
             Hold::Thumb { pane, grip } => {
-                let (row, view) = (self.row.height(), self.view(pane));
+                let room = self.room(pane);
                 let l = &self.layout.panes[pane];
-                let room = l.list.h - 8. - l.thumb.map_or(0., |t| t.h);
-                let part = ((at.1 - grip - l.list.y - 4.) / room.max(1.)).clamp(0., 1.);
+                let way = l.list.h - 8. - l.thumb.map_or(0., |t| t.h);
+                let part = ((at.1 - grip - l.list.y - 4.) / way.max(1.)).clamp(0., 1.);
                 let p = &mut self.panes_mut()[pane];
-                let most = p.most(row, view);
-                p.scroll_to((part as f64 * most).round(), row, view)
+                let most = p.most(room);
+                p.scroll_to((part as f64 * most).round(), room)
             }
             Hold::Edge {
                 pane,
@@ -402,7 +404,6 @@ impl Files {
     /// Choose what the rectangle touches, again and again while it changes.
     fn draw_band(&mut self) {
         let Some(at) = self.pointer else { return };
-        let row = self.row.height() as f64;
         let held = std::mem::take(&mut self.held);
         if let Hold::Band {
             pane,
@@ -411,15 +412,17 @@ impl Files {
             from,
         } = &held.what
         {
-            let list = self.layout.panes[*pane].list;
+            let (list, g) = (self.layout.panes[*pane].list, self.grid(*pane));
             let p = &mut self.panes_mut()[*pane];
             p.slide = None;
             if let Some(f) = &mut p.folder {
+                let x = at.0 - list.x;
                 let y = (at.1.clamp(list.y, list.foot()) - list.y) as f64 + f.top;
-                let (a, b) = (from.1.min(y).max(0.), from.1.max(y).max(0.));
-                let rows = (a / row) as usize..(b / row).ceil() as usize;
-                f.band(before, rows, *how);
-                f.band_from((from.1 / row) as usize)
+                let across = (from.0.min(x), from.0.max(x));
+                let down = (from.1.min(y).max(0.), from.1.max(y).max(0.));
+                let rows = f.touched(&g, across, down);
+                f.band(before, rows.into_iter().flatten(), *how);
+                f.band_from(f.near(&g, *from))
             }
         }
         self.held = held
@@ -498,6 +501,8 @@ impl Files {
             Spot::ClearFilter(_) => self.clear_filter(),
             Spot::Filter(_) => self.act(Deed::Filter),
             Spot::Split => self.act(Deed::Split),
+            Spot::View if self.by_keys => self.list_by_key(spot),
+            Spot::View => self.list_of(spot, 0.),
             Spot::Fold => self.act(Deed::Side),
             Spot::Column(i, by) => self.sort(i, by),
             Spot::Step(i) => self.next_step(i),
@@ -579,14 +584,20 @@ impl Files {
         // The path box shows what is under it, so its list goes.
         self.leave_address();
         if m.ctrl {
+            // Two fingers on a touchpad turn it by parts of a notch.
+            self.zoom = if self.zoom * turn < 0. { 0. } else { self.zoom } + turn;
+            if self.zoom.abs() < 0.99 {
+                return;
+            }
+            self.zoom = 0.;
             return self.act(if turn < 0. {
                 Deed::Looser
             } else {
                 Deed::Denser
             });
         }
-        let (row, view) = (self.row.height(), self.view(i));
-        let by = turn * lines * row;
+        let room = self.room(i);
+        let by = turn * lines * self.line(i);
         let whole = self.motion && turn.abs() >= 0.99;
         // Following a pixel at a time keeps letters sharp.
         let by = if whole {
@@ -594,10 +605,21 @@ impl Files {
         } else {
             (by * self.scale).round() / self.scale
         };
-        self.panes_mut()[i].wheel(by as f64, whole, row, view);
+        self.panes_mut()[i].wheel(by as f64, whole, room);
         if matches!(self.held.what, Hold::Band { .. }) && self.held.moved {
             self.draw_band()
         }
+    }
+    /// How far a line of the wheel goes: a row, or a third of a picture with
+    /// its name, so that a notch goes on by one of them.
+    fn line(&self, pane: usize) -> f32 {
+        let pictures = self.panes()[pane].shape != Shape::Details;
+        self.grid(pane).high / if pictures { 3. } else { 1. }
+    }
+    /// How many of those are in sight.
+    pub fn lines_in_sight(&self) -> f32 {
+        let i = self.at_pane();
+        self.room(i).high / self.line(i)
     }
     /// Move what is on its way for the next picture. True while there is
     /// more to come.
@@ -629,12 +651,12 @@ impl Files {
         if past == 0. {
             return false;
         }
-        let row = self.row.height();
+        let room = self.room(pane);
         let p = &mut self.panes_mut()[pane];
         let Some(top) = p.folder.as_ref().map(|f| f.top) else {
             return false;
         };
-        p.scroll_to(top + past as f64 * 14. * dt, row, list.h);
+        p.scroll_to(top + past as f64 * 14. * dt, room);
         let moved = p.folder.as_ref().map(|f| f.top) != Some(top);
         self.draw_band();
         moved

@@ -125,8 +125,6 @@ struct Win {
     errand: Option<u128>,
     /// What Windows calls it: in the taskbar, and where windows are switched.
     title: String,
-    /// The size its icons were asked for.
-    px: u32,
     /// When it looks different although nothing happens.
     wakes: Option<f64>,
     /// When screen readers hear what changed, and the folder and filter they
@@ -413,7 +411,7 @@ impl Manager {
             // It is drawn like every other, and goes instead of being shown.
             let w = &mut self.windows[i];
             w.own = false;
-            self.work.icons.learn(&COMMON, w.px)
+            self.work.icons.learn(&COMMON, w.files.icon_px())
         }
         Ok(())
     }
@@ -494,7 +492,6 @@ impl Manager {
         self.rested = false;
         self.windows.push(Win {
             screen: Screen::new(&self.composer, &self.engine, hwnd, pixels, scale)?,
-            px: files.icon_px(),
             files,
             hwnd,
             glass: None,
@@ -581,9 +578,6 @@ impl Manager {
         f.size = (pixels.0 as f32 / scale, pixels.1 as f32 / scale);
         f.today = Moment::now();
         f.maximized = frame::maximized(w.hwnd);
-        if std::mem::replace(&mut w.px, f.icon_px()) != f.icon_px() {
-            f.forget_icons()
-        }
         // What begins to move has moved by one refresh in its first picture.
         let dt = if w.moving { at - w.drawn } else { w.period };
         w.moving = f.step(dt.clamp(0., 0.05));
@@ -621,19 +615,13 @@ impl Manager {
     }
     /// Ask for the icons that are in sight and not there.
     fn find_icons(&self) {
-        let (mut own, mut kinds, mut size) = (vec![], vec![], 0);
+        let (mut own, mut kinds) = (vec![], vec![]);
         for w in &self.windows {
             let (o, k) = w.files.missing();
-            let px = w.files.icon_px();
-            // Windows on displays of other sizes take turns.
-            if (o.is_empty() && k.is_empty()) || (size != 0 && size != px) {
-                continue;
-            }
-            size = px;
             own.extend(o);
             kinds.extend(k)
         }
-        self.work.icons.wanted(own, kinds, size)
+        self.work.icons.wanted(own, kinds)
     }
 
     /// What to sleep on, and until when. The windows whose next picture is

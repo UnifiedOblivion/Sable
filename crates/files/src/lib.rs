@@ -19,6 +19,7 @@ mod chosen;
 mod draw;
 mod field;
 mod folder;
+mod grid;
 mod keys;
 mod layout;
 pub mod menu;
@@ -33,12 +34,14 @@ mod shared;
 mod tabs;
 #[cfg(test)]
 mod tests;
+mod tile;
 mod under;
 pub mod words;
 pub use chosen::Chosen;
 pub use draw::Skin;
 pub use field::Field;
 pub use folder::{Folder, Loaded};
+pub use grid::{Grid, Room, Shape};
 pub use layout::{Control, Layout, PaneLayout, Rect, Spot, CAPTION, TITLE};
 pub use mouse::Button;
 pub use page::{Cell, Page, Section};
@@ -47,6 +50,7 @@ pub use path::{Address, Choice};
 pub use reach::Reach;
 pub use shared::{is_root, Known, Pin, Shared, View, Views};
 pub use tabs::Tab;
+pub use tile::Tile;
 pub use under::Under;
 
 /// The keys held down with another, or with a button.
@@ -105,6 +109,8 @@ pub enum Deed {
     Side,
     Split,
     OtherPane,
+    /// Show the folder in rows, or as pictures of a size.
+    Look(Shape),
     Denser,
     Looser,
     Fit,
@@ -135,12 +141,11 @@ pub enum Part {
 }
 /// What the window wants done by someone who may wait.
 pub enum Want {
-    /// Read a folder. It will be seen from `top` on, in units.
+    /// Read a folder. [`Files::first`] says what will be seen of it.
     Read {
         ticket: u64,
         path: PathBuf,
         sort: Sort,
-        top: f64,
     },
     /// Nobody waits for a ticket any more.
     Stop(u64),
@@ -225,8 +230,22 @@ impl Row {
 pub const PATIENCE: f64 = 0.3;
 /// More files than this are not opened without a question.
 const MANY: usize = 15;
-/// A folder, and which of its files are in sight without their own icon.
-pub type Iconless = (Arc<Listing>, Vec<(u32, PathBuf)>);
+/// Files of a folder that are in sight without their own icon, and the size
+/// it is wanted in, in pixels.
+pub struct Iconless {
+    pub list: Arc<Listing>,
+    pub px: u32,
+    pub files: Vec<(u32, PathBuf)>,
+}
+/// What will be seen first of a folder that is read.
+#[derive(Clone, Copy, Debug)]
+pub struct First {
+    pub grid: Grid,
+    /// Of an icon, in pixels.
+    pub px: u32,
+    pub top: f64,
+    pub high: f32,
+}
 
 pub struct Files {
     pub shared: Rc<RefCell<Shared>>,
@@ -252,6 +271,8 @@ pub struct Files {
     pub over: Option<Spot>,
     pub pointer: Option<(f32, f32)>,
     held: mouse::Held,
+    /// How far the wheel was turned with Ctrl held, in parts of a notch.
+    zoom: f32,
     pub address: Option<Address>,
     /// One line about what went wrong, until the next thing is done.
     pub note: Option<String>,
@@ -293,6 +314,7 @@ impl Files {
             over: None,
             pointer: None,
             held: Default::default(),
+            zoom: 0.,
             address: None,
             note: None,
             asking: None,
@@ -332,12 +354,25 @@ impl Files {
     pub fn at_pane(&self) -> usize {
         self.tabs[self.tab].pane
     }
-    /// How high the rows of a pane may be together.
-    pub(crate) fn view(&self, pane: usize) -> f32 {
-        self.layout
-            .panes
-            .get(pane)
-            .map_or(self.size.1 - 128., |p| p.list.h)
+    /// What a pane has for its files. One that is not in sight is measured by
+    /// the first that is.
+    pub(crate) fn room(&self, pane: usize) -> Room {
+        let all = &self.layout.panes;
+        let list = all.get(pane).or(all.first()).map(|p| p.list);
+        let list = list.unwrap_or(Rect::new(0., 0., self.size.0 - 208., self.size.1 - 128.));
+        self.room_in(list)
+    }
+    pub(crate) fn room_in(&self, list: Rect) -> Room {
+        Room {
+            row: self.row,
+            wide: list.w,
+            high: list.h,
+            px: 1. / self.scale,
+        }
+    }
+    /// Where the files of a pane stand.
+    pub fn grid(&self, pane: usize) -> Grid {
+        self.panes()[pane].grid(self.room(pane))
     }
     /// The name of a folder, as its tab and its crumb say it.
     pub fn name_of(&self, path: &Path) -> String {
@@ -357,27 +392,43 @@ impl Files {
     }
     /// The answer to a [`Want::Read`]. False when nobody waits for it.
     pub fn loaded(&mut self, ticket: u64, answer: Result<Loaded, Trouble>) -> bool {
-        let (hidden, row) = (self.shared.borrow().hidden, self.row.height());
-        let view = self.view(0);
+        let (hidden, room) = (self.shared.borrow().hidden, self.room(self.pane_of(ticket)));
         let waits = |p: &&mut Pane| p.going.as_ref().is_some_and(|g| g.ticket == ticket);
         let Some(pane) = self.every_pane().find(waits) else {
             return false;
         };
         // A filter that was there before the files goes on.
-        let order = pane.arrive(answer, hidden, row, view);
+        let order = pane.arrive(answer, hidden, room);
         self.wants.extend(order);
         true
     }
     /// The first files of a folder that takes long. The answer follows.
     pub fn begun(&mut self, ticket: u64, some: Loaded) {
-        let (hidden, row) = (self.shared.borrow().hidden, self.row.height());
-        let view = self.view(0);
+        let (hidden, room) = (self.shared.borrow().hidden, self.room(self.pane_of(ticket)));
         let waits = |p: &&mut Pane| p.going.as_ref().is_some_and(|g| g.ticket == ticket);
         let Some(pane) = self.every_pane().find(waits) else {
             return;
         };
-        let order = pane.begin(some, hidden, row, view);
+        let order = pane.begin(some, hidden, room);
         self.wants.extend(order)
+    }
+    /// The place of the pane that waits for a ticket: the first where it is
+    /// not in sight.
+    fn pane_of(&self, ticket: u64) -> usize {
+        let waits = |p: &Pane| p.going.as_ref().is_some_and(|g| g.ticket == ticket);
+        self.panes().iter().position(waits).unwrap_or(0)
+    }
+    /// What will be seen first of a folder that was asked for.
+    pub fn first(&self, ticket: u64) -> Option<First> {
+        let room = self.room(self.pane_of(ticket));
+        let mut panes = self.tabs.iter().flat_map(|t| &t.panes);
+        let (shape, top) = panes.find_map(|p| p.bound_to(ticket))?;
+        Some(First {
+            grid: shape.grid(room),
+            px: self.px_of(shape),
+            top,
+            high: room.high,
+        })
     }
     /// How far a folder has been read that takes its time.
     pub fn so_far(&mut self, ticket: u64, n: usize) {
@@ -389,19 +440,19 @@ impl Files {
     }
     /// The answer to a [`Want::Order`].
     pub fn ordered(&mut self, ticket: u64, order: Arc<Vec<u32>>) {
-        let (row, view) = (self.row.height(), self.view(0));
+        let room = self.room(0);
         for pane in self.every_pane() {
-            pane.ordered(ticket, &order, row, view)
+            pane.ordered(ticket, &order, room)
         }
     }
-    /// Icons of files that have their own. None says that one has none.
-    pub fn icons(&mut self, list: &Arc<Listing>, icons: Vec<(u32, Option<Arc<Image>>)>) {
+    /// Icons of files that have their own, in the size they were asked for.
+    /// None says that one has none.
+    pub fn icons(&mut self, list: &Arc<Listing>, px: u32, icons: Vec<(u32, Option<Arc<Image>>)>) {
+        let (row, scale) = (self.row, self.scale);
         let shown = |p: &&mut Pane| p.list().is_some_and(|l| Arc::ptr_eq(l, list));
-        if let Some(f) = self
-            .every_pane()
-            .find(shown)
-            .and_then(|p| p.folder.as_mut())
-        {
+        let pane = self.every_pane().find(shown);
+        let pane = pane.filter(|p| p.shape.px(row, scale) == px);
+        if let Some(f) = pane.and_then(|p| p.folder.as_mut()) {
             // A folder of ten thousand programs shows only some at a time.
             if f.icons.len() > 2000 {
                 f.icons.clear()
@@ -410,20 +461,25 @@ impl Files {
         }
     }
     /// Files in sight whose own icon is not there yet, by pane, and types
-    /// nobody has asked Windows about.
-    pub fn missing(&self) -> (Vec<Iconless>, Vec<Box<str>>) {
+    /// nobody has asked Windows about, with the size their icon is wanted in.
+    pub fn missing(&self) -> (Vec<Iconless>, Vec<(Box<str>, u32)>) {
         let shared = self.shared.borrow();
-        let px = self.icon_px();
-        let (mut own, mut kinds) = (vec![], Vec::<Box<str>>::new());
+        let mut own = vec![];
+        let mut kinds: Vec<(Box<str>, u32)> = vec![];
+        let mut unknown = |ending: &str, px: u32| {
+            let known = shared.kinds.of(ending, px).is_some();
+            if !known && !kinds.iter().any(|(k, p)| **k == *ending && *p == px) {
+                kinds.push((ending.into(), px))
+            }
+        };
         for (pane, l) in self.panes().iter().zip(&self.layout.panes) {
             for used in l.cells.iter().filter_map(|c| c.used(&shared)) {
-                let ending = page::ending(&used.path);
-                let known = used.folder || shared.kinds.of(&ending, px).is_some();
-                if !known && !kinds.iter().any(|k| **k == *ending) {
-                    kinds.push(ending.into())
+                if !used.folder {
+                    unknown(&page::ending(&used.path), self.icon_px())
                 }
             }
             let Some(f) = &pane.folder else { continue };
+            let px = self.px_of(pane.shape);
             let mut files = vec![];
             for entry in l.rows.clone().filter_map(|r| f.entry(r)) {
                 let i = entry as usize;
@@ -431,10 +487,7 @@ impl Files {
                     continue;
                 }
                 let ending = f.list.extension(f.list.kind(i));
-                let known = shared.kinds.of(ending, px).is_some();
-                if !known && !kinds.iter().any(|k| **k == *ending) {
-                    kinds.push(ending.into())
-                }
+                unknown(ending, px);
                 // What is online only is not fetched for its icon.
                 let here = !f.list.is(i, platform_win::listing::AWAY);
                 if here
@@ -445,16 +498,22 @@ impl Files {
                 }
             }
             if !files.is_empty() {
-                own.push((f.list.clone(), files))
+                let list = f.list.clone();
+                own.push(Iconless { list, px, files })
             }
         }
         (own, kinds)
     }
+    /// The size of an icon in a row, in pixels.
     pub fn icon_px(&self) -> u32 {
-        (self.row.icon() * self.scale).round() as u32
+        self.px_of(Shape::Details)
     }
-    /// The size of the icons changed, or what a type looks like. Every file
-    /// in sight is asked about again.
+    /// The same for a folder that is shown in some way.
+    pub fn px_of(&self, shape: Shape) -> u32 {
+        shape.px(self.row, self.scale)
+    }
+    /// Types of files look otherwise now. Every file in sight is asked about
+    /// again.
     pub fn forget_icons(&mut self) {
         for f in self.every_pane().filter_map(|p| p.folder.as_mut()) {
             f.icons.clear()
@@ -510,10 +569,6 @@ impl Files {
     /// The files in sight, and what is known of each folder.
     pub fn in_sight(&self) -> impl Iterator<Item = &Folder> {
         self.panes().iter().filter_map(|p| p.folder.as_ref())
-    }
-    /// How high all rows in sight are together.
-    pub fn rows_high(&self) -> f32 {
-        self.view(self.at_pane())
     }
     /// Let go of long folders in tabs nobody is looking at. They are read
     /// again when their tab is chosen.

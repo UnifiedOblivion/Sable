@@ -12,6 +12,7 @@ use render::{
 };
 
 mod bars;
+mod icons;
 mod marks;
 mod page;
 mod rows;
@@ -352,9 +353,7 @@ impl Files {
             By::Kind => {
                 let shared = self.shared.borrow();
                 let ending = f.list.extension(f.list.kind(i));
-                if let Some(kind) = shared.kinds.of(ending, self.icon_px()) {
-                    out.push_str(&kind.words)
-                }
+                out.push_str(shared.kinds.words(ending).unwrap_or_default())
             }
             By::Size if !folder => words::size(f.list.size(i), out),
             By::Size => {}

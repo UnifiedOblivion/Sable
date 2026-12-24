@@ -20,9 +20,9 @@ impl Files {
         if pane >= self.panes().len() {
             return;
         }
-        let (high, view) = (self.row.height(), self.view(pane));
+        let room = self.room(pane);
         if how == Reach::See {
-            return self.panes_mut()[pane].reveal(row, high, view);
+            return self.panes_mut()[pane].reveal(row, room);
         }
         let tab = self.tab;
         self.leave_address();
@@ -46,7 +46,7 @@ impl Files {
             Reach::Go => f.cursor = Some(entry),
             _ => f.only(entry),
         }
-        p.reveal(row, high, view);
+        p.reveal(row, room);
         if how == Reach::Open {
             self.open_chosen(false)
         }

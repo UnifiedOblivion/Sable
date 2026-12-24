@@ -6,7 +6,7 @@ use super::{
     icons::{Found, Icons},
     kept, News, Post,
 };
-use files::Loaded;
+use files::{First, Loaded};
 use platform_win::{clipboard, listing::*, storage, Apartment};
 use render::{Image, Preferences};
 use std::{
@@ -35,15 +35,23 @@ const TYPED: usize = 6;
 /// has stand there until it does.
 const SHELL: Duration = Duration::from_millis(200);
 
-/// What will be seen of a folder first.
+/// What will be seen of a folder first, and whether hidden files are.
 #[derive(Clone, Copy, Debug)]
 pub struct View {
-    pub px: u32,
-    /// How high a row is, and all rows in sight.
-    pub row: f32,
-    pub high: f32,
-    pub top: f64,
+    pub first: First,
     pub hidden: bool,
+}
+impl View {
+    /// The place of the first file in sight, and how many are.
+    fn seen(&self) -> (usize, usize) {
+        let First {
+            grid, top, high, ..
+        } = self.first;
+        let line = |y: f64| ((y - grid.pad as f64) / grid.high as f64).max(0.) as usize;
+        let from = line(top);
+        let lines = line(top + high as f64) + 1 - from;
+        (from * grid.across, lines * grid.across)
+    }
 }
 /// A folder with everything its first picture needs.
 pub struct Ready {
@@ -410,7 +418,7 @@ fn ready(
     began: Instant,
 ) -> Ready {
     let names = Arc::new(by_name(&list));
-    let order = in_order(&list, &names, sort, view.px);
+    let order = in_order(&list, &names, sort, view.first.px);
     let list = Arc::new(list);
     let loaded = Loaded {
         path: path.into(),
@@ -428,7 +436,7 @@ fn ready(
     };
     Ready {
         loaded,
-        px: view.px,
+        px: view.first.px,
         kinds,
         icons: own,
         since: None,
@@ -438,13 +446,14 @@ fn ready(
 type Icon = (u32, Option<Arc<Image>>);
 /// The icons of what is seen first. One that takes long comes later.
 fn first_icons(l: &Loaded, v: View, icons: &Arc<Icons>) -> (Vec<(Box<str>, Kind)>, Vec<Icon>) {
+    let ((from, most), px) = (v.seen(), v.first.px);
     let seen = l
         .order
         .iter()
         .copied()
         .filter(|i| v.hidden || !l.list.is(*i as usize, HIDDEN))
-        .skip((v.top / v.row as f64) as usize)
-        .take((v.high / v.row) as usize + 2)
+        .skip(from)
+        .take(most)
         .filter(|i| !l.list.is(*i as usize, FOLDER));
     let (send, found) = mpsc::channel();
     let (mut kinds, mut own) = (vec![], vec![]);
@@ -455,12 +464,12 @@ fn first_icons(l: &Loaded, v: View, icons: &Arc<Icons>) -> (Vec<(Box<str>, Kind)
         let ending = l.list.extension(l.list.kind(i));
         if !asked.contains(&ending) {
             asked.push(ending);
-            wait += usize::from(icons.kind(ending, v.px, &send, &mut kinds))
+            wait += usize::from(icons.kind(ending, px, &send, &mut kinds))
         }
         if has_own_icon(ending) && !l.list.is(i, AWAY) {
             let binned = l.list.binned(i).map(|b| b.place.clone());
             let path = binned.unwrap_or_else(|| l.path.join(l.list.part(i)));
-            wait += usize::from(icons.own(&l.list, entry, path, v.px, &send, &mut own))
+            wait += usize::from(icons.own(&l.list, entry, path, px, &send, &mut own))
         }
     }
     drop(send);
@@ -469,7 +478,7 @@ fn first_icons(l: &Loaded, v: View, icons: &Arc<Icons>) -> (Vec<(Box<str>, Kind)
         let left = end.saturating_duration_since(Instant::now());
         match found.recv_timeout(left) {
             Ok(Found::Kind(ending, _, kind)) => kinds.push((ending, kind)),
-            Ok(Found::Own(_, entry, icon)) => own.push((entry, icon)),
+            Ok(Found::Own(_, entry, _, icon)) => own.push((entry, icon)),
             Err(_) => break,
         }
         wait -= 1

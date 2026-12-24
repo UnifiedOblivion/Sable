@@ -100,9 +100,7 @@ impl Manager {
                 self.shared.borrow_mut().kinds.add(some.px, some.kinds);
                 w.files.now = now();
                 w.files.begun(ticket, some.loaded);
-                if some.px == w.files.icon_px() {
-                    w.files.icons(&list, some.icons)
-                }
+                w.files.icons(&list, some.px, some.icons);
                 w.dirty = true;
                 let hwnd = w.hwnd;
                 let shown = w.files.pane().reads_on();
@@ -122,9 +120,9 @@ impl Manager {
                 self.shared.borrow_mut().kinds.add(px, kinds);
                 self.draw_all()
             }
-            News::Icon(icons::Found::Own(list, entry, icon)) => {
+            News::Icon(icons::Found::Own(list, entry, px, icon)) => {
                 for w in &mut self.windows {
-                    w.files.icons(&list, vec![(entry, icon.clone())])
+                    w.files.icons(&list, px, vec![(entry, icon.clone())])
                 }
                 self.draw_all()
             }
@@ -286,9 +284,7 @@ impl Manager {
                 let (path, at, list) = (l.path.clone(), l.at, l.list.clone());
                 self.shared.borrow_mut().kinds.add(ready.px, ready.kinds);
                 f.loaded(ticket, Ok(ready.loaded));
-                if ready.px == f.icon_px() {
-                    f.icons(&list, ready.icons)
-                }
+                f.icons(&list, ready.px, ready.icons);
                 self.fresh(path, at, ready.since, ready.took)
             }
             Err(trouble) => {

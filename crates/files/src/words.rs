@@ -1,5 +1,5 @@
 //! Every word the window shows or a screen reader says, in one place.
-use crate::Deed;
+use crate::{Deed, Shape};
 use platform_win::listing::{
     By, Drive, DriveKind, Ejected, Home, Listing, Moment, Place, Trouble, ALWAYS, AWAY, HERE,
 };
@@ -14,6 +14,8 @@ pub const PATH: &str = "Path";
 pub const PATH_HINT: &str = "A path, a name, or > for a command";
 pub const FILTER: &str = "Filter";
 pub const CLEAR_FILTER: &str = "Clear the filter";
+/// The button with the ways to show a folder, and its list.
+pub const VIEW: &str = "View";
 pub const SPLIT: &str = "Two panes";
 pub const JOIN: &str = "One pane";
 pub const SIDE: &str = "Side bar";
@@ -151,8 +153,13 @@ pub fn deed(deed: Deed) -> (&'static str, &'static str) {
         Deed::Side => ("Show or fold the side bar", "Ctrl+B"),
         Deed::Split => ("Two panes or one", "Ctrl+\\"),
         Deed::OtherPane => ("Go to the other pane", "Ctrl+Alt+Right"),
-        Deed::Denser => ("Smaller rows", "Ctrl+-"),
-        Deed::Looser => ("Larger rows", "Ctrl+="),
+        Deed::Look(Shape::Details) => ("Details", "Ctrl+Shift+6"),
+        Deed::Look(Shape::Icons(0..=32)) => ("Small icons", "Ctrl+Shift+4"),
+        Deed::Look(Shape::Icons(33..=64)) => ("Medium icons", "Ctrl+Shift+3"),
+        Deed::Look(Shape::Icons(65..=128)) => ("Large icons", "Ctrl+Shift+2"),
+        Deed::Look(Shape::Icons(_)) => ("Extra large icons", "Ctrl+Shift+1"),
+        Deed::Denser => ("Smaller rows or icons", "Ctrl+-"),
+        Deed::Looser => ("Larger rows or icons", "Ctrl+="),
         Deed::Fit => ("Fit the columns", "Ctrl+Num +"),
         Deed::FullScreen => ("Full screen", "F11"),
         Deed::NextPart => ("Next part of the window", "F6"),

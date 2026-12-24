@@ -155,7 +155,10 @@ pub(crate) fn stage(scale: f32) -> Stage {
     let mut s = Stage::new();
     s.f.scale = scale;
     s.f.row = Row::Middle;
-    let px = s.f.icon_px();
+    let mut sizes = vec![s.f.icon_px()];
+    let grids = [32, 48, 96, 256].map(|size| s.f.px_of(Shape::Icons(size)));
+    sizes.extend(grids);
+    sizes.dedup();
     let endings = [
         "",
         "docx",
@@ -177,12 +180,15 @@ pub(crate) fn stage(scale: f32) -> Stage {
     ];
     // In the program a worker asks. Here nobody waits.
     let kinds = std::thread::spawn(move || {
-        let all = endings.map(|e| (Box::<str>::from(e), kind(e, px)));
-        all.into_iter().collect::<Vec<_>>()
+        let of = |px: u32| endings.map(|e| (Box::<str>::from(e), kind(e, px)));
+        let all = sizes.into_iter().map(|px| (px, of(px).to_vec()));
+        all.collect::<Vec<_>>()
     });
     let shared = s.f.shared.clone();
     let mut shared = shared.borrow_mut();
-    shared.kinds.add(px, kinds.join().unwrap());
+    for (px, kinds) in kinds.join().unwrap() {
+        shared.kinds.add(px, kinds)
+    }
     let home = |home, name: &str| Pin {
         home,
         path: format!(r"C:\Users\one\{name}").into(),
@@ -460,6 +466,83 @@ fn lists(l: &Look, scale: f32) {
     s.f.moved((from.0 - 60., from.1), NONE);
     picture(&mut s, l, "sizing")
 }
+/// Names as people have them that are hard to set below a picture.
+fn hard() -> Vec<(&'static str, u64, i64, u32)> {
+    let mut all = project();
+    all.extend([
+        ("تقرير نهائي عن المشروع الكبير ٢٠٢٦.docx", 4_120, 1, 0),
+        ("צילומים מהחופשה בחיפה.jpg", 4_120, 1, 0),
+        ("とても長い名前のファイルです、最後まで.png", 4_120, 1, 0),
+        ("innocent\u{202e}gpj.exe", 4_120, 1, 0),
+        ("Reise 👩‍👩‍👧‍👦 nach Köln.jpg", 4_120, 1, 0),
+        (
+            "Averyveryverylongnamewithoutanyspaceatall_2026.pdf",
+            4_120,
+            1,
+            0,
+        ),
+        ("x", 0, 1, DIR),
+    ]);
+    // Some in a cloud.
+    for (i, f) in all.iter_mut().enumerate().skip(9) {
+        f.3 |= [0, 0x40_0000, 0, 0x10_0000, 0, 0x8_0000][i % 6]
+    }
+    all
+}
+/// The same folder as a grid, in every size there is a key for.
+fn icons(l: &Look, scale: f32) {
+    let mut s = stage(scale);
+    s.f.size = (1000., 700.);
+    s.show(r"C:\Users\one\Projects\Sable", &hard());
+    s.f.shared.borrow_mut().hidden = true;
+    s.f.show_hidden();
+    let shift = Mods {
+        shift: true,
+        ..CTRL
+    };
+    for (key, name) in [
+        ('2', "large"),
+        ('3', "medium"),
+        ('4', "small"),
+        ('1', "huge"),
+    ] {
+        s.f.now += 1.;
+        s.key(Key::Letter(key), shift);
+        s.f.step(0.1);
+        let first = s.f.layout.panes[0].rows.start;
+        let row = if key == '1' { first + 1 } else { 10 };
+        s.click(s.row(row, false), NONE);
+        s.f.now += 1.;
+        s.f.step(0.1);
+        s.f.lay();
+        s.f.moved(s.row(first, false), NONE);
+        picture(&mut s, l, &format!("icons-{name}"))
+    }
+    if scale != 1. {
+        return;
+    }
+    // Several chosen, a rectangle around them, and the list of the button.
+    s.key(Key::Letter('2'), shift);
+    let from = s.f.layout.panes[0].tiles[1].at;
+    let to = s.f.layout.panes[0].tiles[10].at;
+    s.f.down(Button::Left, (from.x + 2., from.y + 3.), 1, NONE);
+    s.f.moved((to.x + 30., to.y + 60.), NONE);
+    picture(&mut s, l, "icons-band");
+    s.f.up(Button::Left, (to.x + 30., to.y + 60.), NONE);
+    s.key(Key::Right, CTRL);
+    s.key(Key::Down, CTRL);
+    s.text("");
+    s.key(Key::Letter('F'), CTRL);
+    s.text("re");
+    s.press(Spot::View);
+    picture(&mut s, l, "icons-list");
+    // Two panes, and a folder with nothing in it.
+    s.key(Key::Escape, NONE);
+    s.key(Key::Escape, NONE);
+    s.key(Key::Letter('\\'), CTRL);
+    s.answer(&[]);
+    picture(&mut s, l, "icons-empty")
+}
 macro_rules! looks {
     ($($name:ident: $i:expr),*) => {$(
         #[test]
@@ -477,6 +560,9 @@ macro_rules! looks {
                 }
                 if wanted("lists") {
                     lists(&LOOKS[$i], scale)
+                }
+                if wanted("icons") {
+                    icons(&LOOKS[$i], scale)
                 }
             }
             if wanted("scenes") {

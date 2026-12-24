@@ -181,7 +181,7 @@ fn the_keyboard_opens_it_where_it_is() {
     let w = wish(&mut s);
     assert!(w.keys && matches!(&w.on, On::Files(p) if p.names() == ["b.txt"]));
     // Under the row, not over it.
-    assert_eq!((w.at.y, w.at.h), (s.f.row_y(0, 3), 28.));
+    assert_eq!((w.at.y, w.at.h), (s.f.place(0, 3).y, 28.));
     let m = Menu::new(&s.f, w, None);
     assert_eq!(m.at, Some(0));
     // F6 leads to the places and then to the tabs.

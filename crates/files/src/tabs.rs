@@ -87,8 +87,8 @@ impl Files {
         if !self.turn_to(folder) {
             return false;
         }
-        let (row, view) = (self.row.height(), self.rows_high());
-        if !names.is_empty() && !self.pane_mut().point_out(&names, row, view) {
+        let room = self.room(self.at_pane());
+        if !names.is_empty() && !self.pane_mut().point_out(&names, room) {
             // One of them came just now, or the files were let go.
             self.show_again(names)
         }
