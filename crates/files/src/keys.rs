@@ -79,10 +79,10 @@ impl Deed {
             (Key::F(11), ..) => Self::FullScreen,
             (Key::F(6), false, false, false) => Self::NextPart,
             (Key::F(6), false, true, false) => Self::PreviousPart,
-            // The keys that change files come in here, and nowhere else: F2,
-            // Delete, Shift+Delete, Ctrl+C, Ctrl+X, Ctrl+V, Ctrl+Z, Ctrl+Y
-            // and Ctrl+Shift+N. Space opens the preview, Alt+Enter what is
-            // known of a file. None of them does anything yet.
+            // The keys that change files are none of these. Those that stand
+            // in the menu are read there, and do something only where there
+            // is somebody who changes files. Ctrl+Z and Ctrl+Y take a change
+            // back, and Space opens the preview: they do nothing yet.
             _ => return None,
         })
     }
@@ -107,6 +107,9 @@ impl Files {
             return;
         }
         if self.part == Part::Filter && self.filter_key(key, m) {
+            return;
+        }
+        if self.menu_key(key, m, again) {
             return;
         }
         if let Some(deed) = Deed::of(key, m) {

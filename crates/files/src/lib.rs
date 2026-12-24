@@ -21,6 +21,7 @@ mod field;
 mod folder;
 mod keys;
 mod layout;
+pub mod menu;
 mod mouse;
 mod pane;
 mod path;
@@ -72,6 +73,8 @@ pub enum Key {
     Letter(char),
     /// Plus among the figures at the side of the keyboard.
     Plus,
+    /// The key beside the right Ctrl that opens a menu.
+    Menu,
 }
 /// Everything that can be done by a key or from the list behind `>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,8 +157,12 @@ pub enum Want {
     Copy(String),
     /// The text to paste into the field that is written in.
     Paste,
-    /// A right click on files. Their menu is not built yet.
-    Menu(f32, f32),
+    /// A menu for files, a folder, a place or a tab.
+    Menu(menu::Wish),
+    /// Something that changes files. Nothing here ever does that itself.
+    Change(menu::Change),
+    /// Something that runs the code of other makers.
+    Errand(menu::Errand),
     Window(Whole),
     /// Columns, order or rows changed and should be kept.
     Keep,
@@ -242,6 +249,8 @@ pub struct Files {
     pub today: Moment,
     /// Things may move on their own way.
     pub motion: bool,
+    /// What there is somebody for, among what a menu offers.
+    pub can: menu::Can,
     wants: Vec<Want>,
 }
 impl Files {
@@ -276,6 +285,7 @@ impl Files {
             now: 0.,
             today: Moment::now(),
             motion: true,
+            can: Default::default(),
             wants: vec![],
         }
     }

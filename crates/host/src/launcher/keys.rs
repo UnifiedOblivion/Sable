@@ -105,26 +105,7 @@ fn depth(name: &str) -> f32 {
 /// A shortcut as one cap for each key, ending at `right`. Keys are parted by
 /// a space or a plus. Enter is its mark. Returns where the first cap starts.
 pub fn keycaps(c: &Canvas, right: f32, y: f32, keys: &str) -> f32 {
-    const INK: u32 = 0xdbdae6;
-    let mut x = right;
-    for name in keys.rsplit([' ', '+']).filter(|k| !k.is_empty()) {
-        if x < right {
-            x -= 3.
-        }
-        let down = depth(name);
-        let (y, ink) = (y + down, mix(INK, WHITE, down));
-        if name == "Enter" {
-            x -= 22.;
-            c.keycap(x, y, 22., 20., down);
-            c.glyph(Glyph::Return, x + 4.5, y + 3.5, 13., ink)
-        } else {
-            let w = (c.measure(name, 11., 1) + 11.).round().max(20.);
-            x -= w;
-            c.keycap(x, y, w, 20., down);
-            c.text_center(name, x, y + 9.5, w, 11., 1, ink)
-        }
-    }
-    x
+    c.keycaps(right, y, keys, depth)
 }
 
 #[cfg(test)]

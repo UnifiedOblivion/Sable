@@ -1,6 +1,7 @@
 //! Sable as the program that folders open with. Each of its roles is a file
 //! of its own, and ends without ever becoming the shell.
 pub mod ask;
+pub mod guest;
 mod here;
 mod hold;
 mod leaving;
