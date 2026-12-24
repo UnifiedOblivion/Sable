@@ -101,6 +101,40 @@ impl Reader {
         Ok(others.pop().filter(|_| one))
     }
 }
+/// Whether a tab of this window shows the Control Panel. Every tab counts, as
+/// it is not said which of them is in front.
+pub fn shows_settings(window: HWND) -> Result<bool> {
+    let list: IShellWindows = unsafe { CoCreateInstance(&ShellWindows, None, CLSCTX_ALL)? };
+    let mut known = false;
+    for i in 0..unsafe { list.Count()? } {
+        let Ok(entry) = (unsafe { list.Item(&VARIANT::from(i)) }) else {
+            continue;
+        };
+        let Ok(browser) = entry.cast::<IWebBrowser2>() else {
+            continue;
+        };
+        if !unsafe { browser.HWND() }.is_ok_and(|h| h.0 == window.0 as isize) {
+            continue;
+        }
+        known = true;
+        let name = unsafe {
+            let shell: IShellBrowser = browser
+                .cast::<IServiceProvider>()?
+                .QueryService(&SID_STopLevelBrowser)?;
+            let view: IFolderView2 = shell.QueryActiveShellView()?.cast()?;
+            let folder: IPersistFolder2 = view.GetFolder()?;
+            let ids = folder.GetCurFolder()?;
+            let item = SHCreateItemFromIDList::<IShellItem>(ids);
+            CoTaskMemFree(Some(ids.cast()));
+            discovery::take(item?.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)?)
+        };
+        if rules::settings(&name) {
+            return Ok(true);
+        }
+    }
+    // A window that is on no list yet could be showing anything.
+    Ok(!known)
+}
 fn place_of(view: &IFolderView2) -> Result<Option<Place>> {
     unsafe {
         let folder: IPersistFolder2 = view.GetFolder()?;

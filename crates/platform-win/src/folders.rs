@@ -53,6 +53,12 @@ pub struct FileManager {
     home: String,
 }
 
+/// Whether a window of Explorer's shows Windows' settings and no files. One
+/// that does not say where it is could.
+pub(crate) fn shows_settings(window: HWND) -> bool {
+    explorer::shows_settings(window).unwrap_or(true)
+}
+
 /// A question to Windows: a class, a verb and what is asked about them.
 type Ask<'a> = &'a dyn Fn(&str, &str, ASSOCSTR) -> Option<String>;
 

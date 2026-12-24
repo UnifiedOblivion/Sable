@@ -2,8 +2,7 @@
 //! control and which of its name, the window by its title, and what stands in
 //! the fields that Sable has filled there. The Notch has three lines for it
 //! and ends a longer one without a word, so what does not fit is counted.
-use platform_win::hands::{Asked, Risk, Twin};
-use voice::acts::Work;
+use platform_win::hands::{Asked, Risk, Twin, Work};
 
 /// A field Sable has written into, and what is in it now. `None` where that
 /// cannot be read.
@@ -92,7 +91,9 @@ fn window(title: &str, app: &str, most: usize) -> String {
         title => format!("{} ({app})", named(&cut(title, most))),
     }
 }
-fn head(asked: &Asked, work: &Work, app: &str, name: usize, title: usize) -> String {
+/// By what is really done: a switch that was to be "opened" is turned on, and
+/// that is what it says.
+fn head(asked: &Asked, app: &str, name: usize, title: usize) -> String {
     let what = match asked.risk {
         Risk::Unnamed => "an unnamed control".to_owned(),
         _ => named(&cut(&asked.name, name)),
@@ -103,9 +104,18 @@ fn head(asked: &Asked, work: &Work, app: &str, name: usize, title: usize) -> Str
         None => String::new(),
     };
     let window = window(&asked.window, app, title);
-    match asked.risk {
-        Risk::Replaces => format!("Replace the text in {what}{twin} in {window}?"),
-        _ => format!("{} {what}{twin} in {window}?", verb(work)),
+    match (asked.risk, &asked.work) {
+        (Risk::Replaces, _) => format!("Replace the text in {what}{twin} in {window}?"),
+        // What it will be is as much a part of the yes as what it is.
+        (Risk::Setting, Work::Switch(on)) => {
+            let to = if *on { "on" } else { "off" };
+            format!("Turn {to} {what}{twin} in {window}?")
+        }
+        (Risk::Setting, Work::Write(text)) => {
+            let to = named(&cut(text, name));
+            format!("Set {what}{twin} to {to} in {window}?")
+        }
+        (_, work) => format!("{} {what}{twin} in {window}?", verb(work)),
     }
 }
 fn verb(work: &Work) -> &'static str {
@@ -145,10 +155,13 @@ fn told(letter: &Letter, name: usize, most: usize) -> String {
     format!("{field} {has} {} and {rest}.", named(&(shown + "…")))
 }
 /// The question, and the word on the button that agrees.
-pub fn ask(asked: &Asked, work: &Work, app: &str, letters: &[Letter]) -> (String, String) {
-    let yes = match asked.risk {
-        Risk::Replaces => "Replace",
-        _ => verb(work),
+pub fn ask(asked: &Asked, app: &str, letters: &[Letter]) -> (String, String) {
+    let yes = match (asked.risk, &asked.work) {
+        (Risk::Replaces, _) => "Replace",
+        (Risk::Setting, Work::Switch(true)) => "Turn on",
+        (Risk::Setting, Work::Switch(false)) => "Turn off",
+        (Risk::Setting, Work::Write(_)) => "Change",
+        (_, work) => verb(work),
     };
     let longest = letters
         .iter()
@@ -157,7 +170,7 @@ pub fn ask(asked: &Asked, work: &Work, app: &str, letters: &[Letter]) -> (String
         .max()
         .unwrap_or(0);
     let with = |(name, title): (usize, usize), most: usize, fields: usize| {
-        let mut says = head(asked, work, app, name, title);
+        let mut says = head(asked, app, name, title);
         for letter in &letters[..fields] {
             says += " ";
             says += &told(letter, name, most)
@@ -196,7 +209,7 @@ pub fn ask(asked: &Asked, work: &Work, app: &str, letters: &[Letter]) -> (String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use platform_win::hands::{self, App, Kind};
+    use platform_win::hands::{App, Kind};
 
     fn asked(name: &str, window: &str) -> Asked {
         Asked {
@@ -205,7 +218,7 @@ mod tests {
             name: name.into(),
             kind: Kind::Button,
             risk: Risk::Acts,
-            work: hands::Work::Press,
+            work: Work::Press,
             window: window.into(),
             twin: None,
             holds: None,
@@ -219,7 +232,7 @@ mod tests {
         }
     }
     fn press(asked: &Asked, letters: &[Letter]) -> String {
-        ask(asked, &Work::Press, "Discord", letters).0
+        ask(asked, "Discord", letters).0
     }
 
     #[test]
@@ -259,10 +272,30 @@ mod tests {
             );
         }
         let mut to = asked("To", "New mail");
-        to.risk = Risk::Replaces;
-        let (asks, yes) = ask(&to, &Work::Write("x".into()), "Outlook", &[]);
+        (to.risk, to.work) = (Risk::Replaces, Work::Write("x".into()));
+        let (asks, yes) = ask(&to, "Outlook", &[]);
         assert_eq!(asks, "Replace the text in “To” in “New mail” (Outlook)?");
         assert_eq!(yes, "Replace");
+        // In Windows' own settings with what it will be.
+        let mut blue = asked("Bluetooth", "Settings");
+        blue.risk = Risk::Setting;
+        for (work, asks, yes) in [
+            (
+                Work::Switch(false),
+                "Turn off “Bluetooth” in Settings?",
+                "Turn off",
+            ),
+            (
+                Work::Write("40".into()),
+                "Set “Bluetooth” to “40” in Settings?",
+                "Change",
+            ),
+            (Work::Press, "Press “Bluetooth” in Settings?", "Press"),
+        ] {
+            blue.work = work;
+            let came = ask(&blue, "Settings", &[]);
+            assert_eq!(came, (asks.to_owned(), yes.to_owned()));
+        }
     }
     /// The attack: a long text whose end nobody is shown.
     #[test]

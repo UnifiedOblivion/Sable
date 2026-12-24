@@ -544,6 +544,54 @@ fn a_yes_is_for_the_words_that_were_there() {
         },
     );
 }
+/// The attack: a setting is changed with a click in the window of Settings,
+/// past the list that says what is asked first. The same controls in another
+/// app are worked as ever.
+#[test]
+fn a_setting_is_no_ordinary_control() {
+    stage::run("hands::tests::a_setting_is_no_ordinary_control", || {
+        let a = stage::App::named("SystemSettings", "plain");
+        let app = of(&a);
+        let view = look(app, None, &free()).unwrap();
+        let on = |name: &str| number(&view, name);
+        let steps = [
+            ("Play", Work::Press),
+            ("Shuffle", Work::Switch(true)),
+            // A switch has nothing to open, and would be turned on by it.
+            ("Shuffle", Work::Open),
+            ("Notes", Work::Write("mine".into())),
+        ];
+        for (name, step) in steps {
+            let came = asked(work(view.id, on(name), step.clone(), None, &free()));
+            assert_ne!(came.work, Work::Open, "it says what is done");
+            let setting = came.risk == Risk::Setting;
+            assert!(setting || came.risk == Risk::Replaces, "{name}: {came:?}");
+        }
+        let shuffle = view.items.iter().find(|i| i.name == "Shuffle").unwrap();
+        assert_eq!(shuffle.care, Care::Ask(Risk::Setting));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!a.said().iter().any(|l| l.contains("command")));
+
+        // To look for something there is free, and one yes is one change.
+        let search = Work::Write("mouse".into());
+        let came = work(view.id, on("Search"), search, None, &free());
+        assert!(matches!(came, Ok(Worked::Seen { .. })), "{came:?}");
+        let turn = |yes: Option<&Asked>| {
+            let view = look(app, None, &free()).unwrap();
+            let on = number(&view, "Shuffle");
+            work(view.id, on, Work::Switch(true), yes, &free())
+        };
+        let question = asked(turn(None));
+        let came = turn(Some(&question));
+        assert!(matches!(came, Ok(Worked::Seen { .. })), "{came:?}");
+
+        let other = stage::App::named("Discord", "plain");
+        let view = look(of(&other), None, &free()).unwrap();
+        let shuffle = number(&view, "Shuffle");
+        let came = work(view.id, shuffle, Work::Switch(true), None, &free());
+        assert!(matches!(came, Ok(Worked::Seen { .. })), "{came:?}");
+    });
+}
 /// What is in a field of a test window, asked past the hands.
 fn written(app: &stage::App, id: i32) -> String {
     let mut text = [0u16; 256];

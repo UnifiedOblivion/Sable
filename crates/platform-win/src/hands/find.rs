@@ -78,7 +78,7 @@ impl Hands {
         }
         let field = found.ok_or(Why::NoBox)?;
         let el = field.el.clone();
-        let view = self.hold(app, vec![field], None, None, 0, terms);
+        let view = self.hold(&ward, vec![field], None, None, 0, terms);
         let done = match self.work(view.id, 1, &Work::Write(text.clone()), None, terms)? {
             Worked::Keys { view, on, .. } => {
                 let letter = Letter {
@@ -127,7 +127,7 @@ impl Hands {
             let full = list::text(&s.el).is_some_and(|t| !list::blank(&t));
             s.state = if full { State::Full } else { State::Empty };
             // One that would have to be asked about is another kind of field.
-            if words::care(s.about(), &Work::Write(String::new()), &*terms.weigh) != Care::Free {
+            if ward.care(&s, &Work::Write(String::new()), terms) != Care::Free {
                 continue;
             }
             let plain = words::opens_search(&s.name);
@@ -164,9 +164,7 @@ impl Hands {
     /// Presses what is called "Search" and nothing else, or "Find" in the
     /// menu "Edit". Only where the name asks nothing of the person.
     fn behind_a_button(&mut self, ward: &Ward, all: &[Seen], terms: &Terms) -> Done<Option<Seen>> {
-        let free = |s: &&Seen| {
-            words::care(s.about(), &Work::Press, &*terms.weigh) == Care::Free && s.enabled
-        };
+        let free = |s: &&Seen| ward.care(s, &Work::Press, terms) == Care::Free && s.enabled;
         let opens = |s: &&Seen| {
             let kind = matches!(
                 s.kind,
@@ -254,7 +252,7 @@ impl Hands {
         if matches!(s.state, State::On | State::Chosen) {
             return Ok(false);
         }
-        let view = self.hold(ward.app, vec![s], page, None, 0, terms);
+        let view = self.hold(ward, vec![s], page, None, 0, terms);
         match self.work(view.id, 1, &Work::Press, None, terms) {
             Ok(Worked::Seen { .. } | Worked::Unseen { .. }) => Ok(true),
             Ok(_) => Ok(false),

@@ -243,9 +243,9 @@ fn steps(here: &Here, rest: &Rest, did: &mut Did) -> Option<Worked> {
             before,
         };
         // What is in the fields by now is a part of what they said yes to.
-        let yes = asked.take().filter(|(asked, letters)| {
-            asked.risk == Risk::Replaces || *letters == letters_in(here, view.window, &did.wrote)
-        });
+        let yes = asked
+            .take()
+            .filter(|(asked, letters)| *letters == letters_for(here, view, &did.wrote, asked));
         let yes = yes.map(|(asked, _)| asked);
         here.pc.works(view.window);
         let came = one(here, view, item, &step.work, yes);
@@ -294,11 +294,8 @@ fn steps(here: &Here, rest: &Rest, did: &mut Did) -> Option<Worked> {
                 return Some(unseen(says).into());
             }
             Ok(Came::Asks(now)) => {
-                let letters = match now.risk {
-                    Risk::Replaces => vec![],
-                    _ => letters_in(here, view.window, &did.wrote),
-                };
-                let (asks, yes) = asks::ask(&now, &step.work, &view.app, &letters);
+                let letters = letters_for(here, view, &did.wrote, &now);
+                let (asks, yes) = asks::ask(&now, &view.app, &letters);
                 let before = match (&rest.before, did.so_far()) {
                     (Some(before), Some(now)) => Some(format!("{before}. {now}")),
                     (before, now) => now.or_else(|| before.clone()),
@@ -369,8 +366,19 @@ fn begun(typed: usize, item: &Item, work: &acts::Work) -> Option<String> {
     })
 }
 /// What is in the fields Sable has written into, for whoever is to send it.
-fn letters_in(here: &Here, window: Window, wrote: &[Wrote]) -> Vec<Letter> {
-    let there: Vec<&Wrote> = wrote.iter().filter(|w| w.window == window).collect();
+/// Words that go into a field of their own, and a switch of Windows, send
+/// nothing.
+fn letters_for(here: &Here, view: &Viewed, wrote: &[Wrote], asked: &Asked) -> Vec<Letter> {
+    let sends = match asked.risk {
+        Risk::Replaces => false,
+        Risk::Setting => matches!(asked.work, Work::Press | Work::Choose),
+        Risk::Acts | Risk::Unnamed => true,
+    };
+    let window = view.window;
+    let there: Vec<&Wrote> = wrote
+        .iter()
+        .filter(|w| sends && w.window == window)
+        .collect();
     if there.is_empty() {
         return vec![];
     }

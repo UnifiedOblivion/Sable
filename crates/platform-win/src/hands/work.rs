@@ -269,8 +269,6 @@ struct Meant {
 /// What the question about a step is made of, apart from its control.
 struct Question<'a> {
     ward: &'a Ward,
-    /// As it was asked for.
-    work: &'a Work,
     /// What is in the field.
     old: Option<&'a str>,
     around: Option<&'a Around>,
@@ -335,7 +333,7 @@ impl Hands {
                 (view, on)
             }
             None => {
-                let view = self.hold(yes.app, vec![s.clone()], Some(page), None, 0, terms);
+                let view = self.hold(&ward, vec![s.clone()], Some(page), None, 0, terms);
                 (view.id, 1)
             }
         };
@@ -375,7 +373,6 @@ impl Hands {
                 }
             }
         };
-        let given = work;
         // What opens and closes a part of a window is a switch to some apps.
         let work = if *work == Work::Open && s.kind == Kind::Switch && !s.offers.expand {
             &Work::Switch(true)
@@ -399,7 +396,6 @@ impl Hands {
         }
         let question = Question {
             ward: &ward,
-            work: given,
             old: old.as_deref(),
             around: around.as_ref(),
             yes,
@@ -461,7 +457,7 @@ impl Hands {
     /// The question a step needs, if it needs one and has no yes to just
     /// this. `work` is what the step comes to with this control.
     fn asks(&self, q: &Question, s: &Seen, work: &Work, terms: &Terms) -> Done<Option<Worked>> {
-        let risk = match words::care(s.about(), work, &*terms.weigh) {
+        let risk = match q.ward.care(s, work, terms) {
             Care::Never(why) => return Err(why),
             Care::Free => return Ok(None),
             Care::Ask(risk) => risk,
@@ -480,7 +476,7 @@ impl Hands {
             name: s.short(),
             kind: s.kind,
             risk,
-            work: q.work.clone(),
+            work: work.clone(),
             window: list::tidy(&title(q.ward.window())),
             twin,
             holds: q.old.map(str::to_owned),
@@ -848,7 +844,6 @@ impl Hands {
         let work = Work::Write(letter.text.clone());
         let question = Question {
             ward: &ward,
-            work: &work,
             old: old.as_deref(),
             around: None,
             yes: letter.yes.as_ref(),

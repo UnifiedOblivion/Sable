@@ -49,6 +49,21 @@ pub fn place(name: &str, attributes: u32, path: Option<&str>) -> Option<Place> {
     path.filter(|p| folder && Path::new(p).is_absolute())
         .map(|p| Place::Folder(p.into()))
 }
+/// Whether a shell name is of the Control Panel, one of its pages or one of
+/// the folders that are a page of it: the network connections, the installed
+/// programs and the printers.
+pub fn settings(name: &str) -> bool {
+    const PANEL: [&str; 6] = [
+        "::{26EE0668-A00A-44D7-9371-BEB064C98683}",
+        "::{21EC2020-3AEA-1069-A2DD-08002B30309D}",
+        "::{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}",
+        "::{7007ACC7-3202-11D1-AAD2-00805FC1270E}",
+        "::{7B81BE6A-CE2B-4676-A29E-EB907A5126C5}",
+        "::{2227A280-3AEA-1069-A2DE-08002B30309D}",
+    ];
+    let name = name.to_uppercase();
+    PANEL.iter().any(|p| name.contains(p))
+}
 
 /// The places given to the file manager in the last minute. One that comes
 /// straight back was sent back by the file manager itself, or asked for again
@@ -634,6 +649,21 @@ mod tests {
             ("search-ms:displayname=plans", 0x2000_0000, None),
         ] {
             assert_eq!(place(name, attributes, path), None, "{name}");
+        }
+    }
+    #[test]
+    fn the_control_panel_is_told_from_folders() {
+        for name in [
+            "::{26EE0668-A00A-44D7-9371-BEB064C98683}",
+            r"::{26ee0668-a00a-44d7-9371-beb064c98683}\3\::{7007acc7-3202-11d1-aad2-00805fc1270e}",
+            r"::{26EE0668-A00A-44D7-9371-BEB064C98683}\0\::{025A5937-A6BE-4686-A844-36FE4BEC8B6D}",
+            "::{21EC2020-3AEA-1069-A2DD-08002B30309D}",
+        ] {
+            assert!(settings(name), "{name}");
+        }
+        let folders = [r"C:\Control Panel", DIR, "search-ms:displayname=plans"];
+        for name in HOMES.into_iter().chain(folders) {
+            assert!(!settings(name), "{name}");
         }
     }
     const HERE: isize = 7;

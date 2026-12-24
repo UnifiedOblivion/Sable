@@ -16,6 +16,7 @@ mod classic;
 mod find;
 mod list;
 mod sealed;
+mod system;
 mod typing;
 mod ways;
 mod words;
@@ -225,6 +226,8 @@ pub enum Risk {
     Unnamed,
     /// Writes over words that are there.
     Replaces,
+    /// Changes something in Windows' own settings.
+    Setting,
 }
 /// What working a control asks of the person.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -582,10 +585,19 @@ struct Ward {
     /// Nobody can see it: in the tray, minimized or cloaked. Such a window
     /// tells its state late.
     hidden: bool,
+    /// It is a window of Windows' own settings.
+    system: bool,
 }
 impl Ward {
     fn window(&self) -> HWND {
         HWND(self.app.window as _)
+    }
+    /// What working this control in this window asks of the person.
+    fn care(&self, s: &list::Seen, work: &Work, terms: &Terms) -> Care {
+        match self.system {
+            true => system::care(&self.exe, s.about(), work, &*terms.weigh),
+            false => words::care(s.about(), work, &*terms.weigh),
+        }
     }
 }
 /// The whole of it. That a window is private stands at the very end, behind
@@ -709,6 +721,7 @@ fn ward(app: App, excluded: &[String]) -> Done<Ward> {
         .map_or(0, |t| t.as_secs());
     Ok(Ward {
         app,
+        system: system::is(&exe, &class, h),
         exe,
         version,
         class,
