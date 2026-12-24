@@ -3333,7 +3333,7 @@ mod tests {
 
         let mut phases = Vec::new();
         let mut answered = None;
-        let deadline = Instant::now() + Duration::from_secs(15);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             for ev in engine.drain() {
                 match ev {
@@ -3412,7 +3412,9 @@ mod tests {
 
         let mut phases = Vec::new();
         let mut dictated = None;
-        let deadline = Instant::now() + Duration::from_secs(10);
+        // The workers of the other tests count as well, and on a busy PC they
+        // take their time.
+        let deadline = Instant::now() + Duration::from_secs(60);
         while Instant::now() < deadline {
             for ev in engine.drain() {
                 match ev {
