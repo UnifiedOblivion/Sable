@@ -366,12 +366,14 @@ impl Stream {
 pub fn same_streams(a: &[Stream], b: &[Stream]) -> bool {
     a.len() == b.len() && a.iter().all(|s| b.contains(s))
 }
+wire! {
 /// What to put on a copy: attributes and times, as the first has them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dress {
     pub attrs: Option<u32>,
     pub written: Option<u64>,
     pub created: Option<u64>,
+}
 }
 
 /// One thing asked of Windows' own engine. `to` is a name in a folder.
@@ -458,6 +460,8 @@ pub enum Step {
     FlushRestored,
     /// What went to the bin, before it is written down where it lies.
     FlushBinned,
+    /// What went from the bin for good, before the notes about it go.
+    FlushEmptied,
     /// What Windows wrote into a protected folder, where anybody may.
     FlushDirect,
     /// What a new worker finds, before it writes down what it saw.
@@ -468,6 +472,8 @@ pub enum Step {
     /// The final file, before it is proven again.
     FlushAgain,
     FlushRecord,
+    /// What was cut off the journal because it could not be flushed.
+    FlushCut,
     /// The journal that a new worker finds, before anything relies on it.
     FlushFound,
     /// A new journal, before it takes the place of the last one.
@@ -480,6 +486,18 @@ pub enum Step {
     /// Of the streams of a folder.
     ProofOfFolder,
     ProofAgain,
+    /// An old file that was set aside still is what the user gave up.
+    ProofOfAside,
+    /// The old files of a job fit into the bin together, and not only each.
+    RoomInBin,
+    /// What is renamed is the file that was chosen.
+    SameFile,
+    /// A temporary file from before is still the one on record.
+    SameTemp,
+    /// "Replace" was said to the file that was shown.
+    SameOld,
+    /// A lost drive is not given up while an old file is away from its place.
+    StaysWithOld,
     /// The number is that of the `Record`.
     Record(u8),
 }
@@ -495,6 +513,8 @@ pub fn takes(sys: &dyn Sys, step: Step) -> bool {
 
 /// Called with the bytes done so far. False stops the copy.
 pub type Told<'a> = &'a (dyn Fn(u64) -> bool + Sync);
+/// The same for many at once: the bytes, and how many of them have an answer.
+pub type ToldOfAll<'a> = &'a (dyn Fn(u64, u32) -> bool + Sync);
 
 /// Windows, or a test standing in for it.
 pub trait Sys: Send + Sync {
@@ -544,13 +564,24 @@ pub trait Sys: Send + Sync {
     /// Find a file by its ID on this folder's volume.
     fn by_id(&self, near: &Folder, id: u128) -> Res<Option<Found>>;
     /// Windows' engine. One result for each order, in order. With `asking` it
-    /// may ask for an administrator, once for all of them.
-    fn shell(&self, orders: &[Order], asking: bool, told: Told) -> Vec<Res<Arrived>>;
+    /// may ask for an administrator, once for all of them. `waits` is called
+    /// when somebody else of Sable has the turn for more than a moment.
+    fn shell(
+        &self,
+        orders: &[Order],
+        asking: bool,
+        told: ToldOfAll,
+        waits: &dyn Fn(),
+    ) -> Vec<Res<Arrived>>;
     /// Whether Windows lets this user make symbolic links.
     fn may_link(&self) -> bool;
     /// Free bytes for this user.
     fn space(&self, at: &Folder) -> Res<u64>;
     fn bin(&self, at: &Folder) -> Res<BinRoom>;
+    /// The folders in which Windows keeps what this user has thrown away: that
+    /// of the drive of this path, or those of all fixed drives. Whether there
+    /// is one yet is not said.
+    fn bins(&self, drive: Option<&Path>) -> Vec<PathBuf>;
     /// Drives that are never changed from now on, whatever is asked.
     fn never(&self, drives: Vec<VolumeId>);
     /// Who has it open. Empty when Windows cannot say.

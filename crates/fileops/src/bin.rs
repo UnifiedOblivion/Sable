@@ -34,9 +34,28 @@ pub fn came_from(place: &Path) -> Option<PathBuf> {
     let note = std::fs::read(place.with_file_name(std::ffi::OsString::from_wide(&note))).ok()?;
     note_says(&note)
 }
+/// The name of the note about something with this name in a bin: `$R…` has
+/// `$I…`. Nothing for all else that lies there.
+pub fn note_of(name: &Name) -> Option<Name> {
+    let mut note = name.units().to_vec();
+    let is = matches!(note[..], [0x24, 0x52 | 0x72, _, ..]);
+    note[1..].iter_mut().take(1).for_each(|u| *u = b'I'.into());
+    Name::known(&note).filter(|_| is)
+}
+/// No note is longer than a path can be.
+pub const LONGEST: usize = 1 << 17;
+/// A note as Windows writes it.
+#[cfg(test)]
+pub fn note(from: &Path) -> Vec<u8> {
+    let path: Vec<u16> = wide(from.as_os_str()).into_iter().chain([0]).collect();
+    let head = [2u64.to_le_bytes(), [0; 8], [0; 8]].concat();
+    let text = path.iter().flat_map(|u| u.to_le_bytes());
+    let units = (path.len() as u32).to_le_bytes();
+    head.into_iter().chain(units).chain(text).collect()
+}
 /// The note: a version, the size, when, and the path. The first version had
 /// room for 260 units, the second says how many there are.
-fn note_says(note: &[u8]) -> Option<PathBuf> {
+pub fn note_says(note: &[u8]) -> Option<PathBuf> {
     let version = u64::from_le_bytes(note.get(..8)?.try_into().ok()?);
     let text = match version {
         1 => note.get(24..)?,
@@ -143,5 +162,15 @@ mod tests {
         assert_eq!(note_says(&two[..40]), None);
         assert_eq!(note_says(&head(3)), None);
         assert_eq!(note_says(b""), None);
+        assert_eq!(note(Path::new(r"C:\a\é.txt")), two);
+    }
+    #[test]
+    fn what_lies_in_a_bin_has_a_note() {
+        let note = |s: &str| note_of(&Name::text(s).unwrap()).map(|n| n.to_string());
+        assert_eq!(note("$RABC123.txt").as_deref(), Some("$IABC123.txt"));
+        assert_eq!(note("$RABC123").as_deref(), Some("$IABC123"));
+        for no in ["$IABC123.txt", "desktop.ini", "$R", "R", "$", "x$RABC"] {
+            assert_eq!(note(no), None, "{no}")
+        }
     }
 }

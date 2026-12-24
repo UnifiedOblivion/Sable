@@ -193,6 +193,7 @@ pub fn recycle(paths: &[PathBuf], owner: HWND) -> bool {
                 op.SetOwnerWindow(owner)?
             }
             op.DeleteItems(&items)?;
+            let _turn = turn::Turn::take(|| ());
             op.PerformOperations()?;
             Ok(!op.GetAnyOperationsAborted()?.as_bool())
         })()
