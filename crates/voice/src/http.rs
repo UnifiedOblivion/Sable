@@ -84,9 +84,10 @@ pub enum Think {
     Hard,
 }
 
-/// Hard only where the person asks for it. Everything else that is asked gets
-/// a little: more of it brings more confident wrong answers, and none at all
-/// is not measured yet.
+/// Hard only where the person asks for it. Everything else gets a little at
+/// the most: more of it brings more confident wrong answers. A question that
+/// needs neither the web nor a picture is answered as well without any, and a
+/// fifth sooner (16 questions, 2026-12-23).
 pub fn think(prompt: &str) -> Think {
     let text = prompt.to_lowercase();
     let hard = [
@@ -350,11 +351,12 @@ fn a_model_thinks_only_where_it_helps_or_was_asked() {
     };
     let blank = ScreenContext::default();
     let room = |body: &Value| body["max_tokens"].as_u64().unwrap();
-    for web in [false, true] {
-        let body = sent(&blank, "Who won the race?", web);
-        assert_eq!(body["reasoning"]["effort"], "low");
-        assert!(room(&body) > 1200);
-    }
+    let plain = sent(&blank, "Who won the race?", false);
+    assert_eq!(plain["reasoning"]["effort"], "none");
+    assert!(room(&plain) >= 1200);
+    let web = sent(&blank, "Who won the race?", true);
+    assert_eq!(web["reasoning"]["effort"], "low");
+    assert!(room(&web) > 1200);
     let hard = sent(&blank, "Think hard. Who wrote Dune?", false);
     assert_eq!(hard["reasoning"]["effort"], "high");
     // Four fifths may go into thinking, and an answer still has its room.
@@ -493,6 +495,8 @@ impl AskRequest<'_> {
         let mut wanted = think(self.prompt);
         if self.screen.crop.is_some() && self.previous.is_none() {
             wanted = wanted.max(Think::Own)
+        } else if wanted == Think::Little && !self.web_search {
+            wanted = Think::Not
         }
         thinking(&mut body, wanted);
         if cloud {
@@ -894,7 +898,8 @@ pub fn build_edit_payload(model: &str, instruction: &str, selection: &str) -> Va
         {"role":"system","content":cleanup::EDIT},
         {"role":"user","content":json!({"instruction":instruction,"selection":selection}).to_string()}
     ]});
-    thinking(&mut body, Think::Little);
+    // Twelve of twelve were right either way, and half as long without.
+    thinking(&mut body, Think::Not);
     body
 }
 

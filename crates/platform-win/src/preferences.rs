@@ -2073,7 +2073,7 @@ impl Default for Preferences {
             speech_volume: 65,
             windows_voice: String::new(),
             eleven_voice: "SAz9YHcvj6GT2YYXdXww".into(),
-            eleven_model: "eleven_flash_v2_5".into(),
+            eleven_model: "eleven_v4_turbo".into(),
             router_voice: "sarah".into(),
             router_speech_model: "elevenlabs/eleven-v4-turbo".into(),
             sound_volume: 22,
