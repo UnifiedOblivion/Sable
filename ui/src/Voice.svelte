@@ -410,7 +410,7 @@
 </section>
 <section>
   <div class="row">
-    <div>What Ask may do<small>Acts on this PC, web search and what is sent for each have a page of their own.</small></div>
+    <div>What Ask can do<small>Actions on this PC, web search and privacy settings have their own page.</small></div>
     <button class="add" onclick={() => jump('ask_acts')}>Open Ask<Icon name="right" size={13}/></button>
   </div>
 </section>

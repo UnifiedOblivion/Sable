@@ -251,7 +251,7 @@
   {#each samples as [icon,label,say]}
     <div class="row sample" class:off={!spoken}><Icon name={icon} size={16}/><span>{label}</span><small>{say}</small></div>
   {/each}
-  <div class="row"><div>What else Ask can do<small>{spoken?'Apps, volume, music and settings, by voice or typed in Search.':'Ask may not act on this PC now. Turn it on to add these by voice.'}</small></div><button class="add" onclick={ask}>Open Ask<Icon name="right" size={13}/></button></div>
+  <div class="row"><div>What else Ask can do<small>{spoken?'Apps, volume, media and settings, by voice or typed in Search.':'Ask can’t act on this PC right now. Turn it on to add these by voice.'}</small></div><button class="add" onclick={ask}>Open Ask<Icon name="right" size={13}/></button></div>
 </section>
 <style>
   form{padding:14px 16px 16px}

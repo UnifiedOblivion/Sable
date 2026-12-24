@@ -19,27 +19,27 @@
   const cloud = $derived(prefs.voice_mode === 'Cloud')
 
   const kinds: { name: string; icon: string; say: string; what: [icon: string, label: string, say?: string][] }[] = [
-    { name: 'At once', icon: 'check', say: 'Everyday things, with Undo where there is a way back.', what: [
+    { name: 'Right away', icon: 'check', say: 'Everyday actions, with Undo when a change can be reversed. An app that asks you something stays open.', what: [
       ['app', 'Open, close and place apps', '“Put Notepad on the left”'],
-      ['sound', 'Volume, brightness, music', '“Set Slack volume to 30%”'],
-      ['gear', 'Settings of Sable and Windows', '“Set hover lift to 75%”'],
+      ['sound', 'Volume, brightness and media', '“Set Slack to 30%”'],
+      ['gear', 'Sable and Windows settings', '“Set hover lift to 75%”'],
       ['bell', 'Notes, reminders and timers', '“Start a timer for 25 minutes”'],
-      ['search', 'Find something in an app', '“Search Notepad for release notes”'],
+      ['search', 'Search inside an app', '“Search Notepad for release notes”'],
     ] },
-    { name: 'Asks first', icon: 'chat', say: 'One question on the Notch, with the exact target. A yes is good once.', what: [
-      ['mail', 'Send or post'], ['trash', 'Delete, or empty the bin'], ['save', 'Close with unsaved work'],
-      ['power', 'Restart, shut down, sign out'], ['download', 'Install something'], ['pen', 'Change text that is there'],
+    { name: 'Asks first', icon: 'chat', say: 'One prompt in the Notch with the exact target. Approval applies once.', what: [
+      ['mail', 'Send or post'], ['trash', 'Delete, or empty Recycle Bin'], ['save', 'Force quit an app'],
+      ['power', 'Restart, shut down, sign out'], ['download', 'Install software'], ['pen', 'Replace existing text'],
     ] },
-    { name: 'Never', icon: 'lock', say: 'Sable opens the place, and this part stays yours.', what: [
-      ['key', 'Passwords and codes'], ['shield', 'Payments, administrator prompts'],
-      ['code', 'Typing into a terminal'], ['hide', 'Password managers, private windows'],
+    { name: 'Never', icon: 'lock', say: 'Sable can open the window, and leaves this part to you.', what: [
+      ['key', 'Passwords and security codes'], ['shield', 'Payments and admin prompts'],
+      ['code', 'Typing into a terminal'], ['hide', 'Password managers and private windows'],
     ] },
   ]
   const samples: [icon: string, label: string, say: string][] = [
     ['app', 'Apps', '“Open VS Code” · “Minimize this window” · “Quit Discord”'],
-    ['sound', 'Volume', '“Set Slack volume to 30%”'],
-    ['play', 'Local media', '“Find photos of London” · “Create a playlist of jazz”'],
-    ['gear', 'Sable', '“Set hover lift to 75%” · “Undo last setting”'],
+    ['sound', 'Volume', '“Turn the volume down” · “Set Slack to 30%” · “Mute Discord”'],
+    ['play', 'Media', '“Pause” · “Next song” · “Find photos of London” · “Create a playlist of jazz”'],
+    ['gear', 'Sable', '“Set hover lift to 75%” · “Turn on dark mode” · “Undo last setting”'],
     ['nib', 'Writing', '“Set the writing style for Slack to concise”'],
     ['timer', 'Timers', '“Start a timer for 25 minutes” · “Stop my timer”'],
   ]
@@ -47,7 +47,7 @@
   const consents: { value: Consent; label: string; desc: string }[] = [
     { value: 'Unasked', label: 'Ask me', desc: 'Sable asks once, the first time a request needs it.' },
     { value: 'Allowed', label: 'Allow', desc: 'Allowed from now on.' },
-    { value: 'Refused', label: 'Off', desc: 'Nothing is sent for it.' },
+    { value: 'Refused', label: 'Off', desc: 'Nothing is sent for this.' },
   ]
   const webs: { value: Prefs['voice_web_access']; label: string; desc: string }[] = [
     { value: 'Automatic', label: 'Automatic', desc: 'Ask decides when a question needs the web.' },
@@ -55,18 +55,18 @@
     { value: 'Off', label: 'Off', desc: 'No web search or research from the Ask shortcut.' },
   ]
   const web = $derived({
-    Automatic: 'Ask searches when a question needs current or outside facts, and starts a research report when you ask for one or the question needs sources weighed. Say “stop the research” to cancel a report.',
+    Automatic: 'Ask searches when a question needs current or specific facts, and starts a research report when you ask for one or the question needs multiple sources. Say “stop the research” to cancel a report.',
     WhenAsked: 'Start with “search the web” or “look up” for a quick answer, or “research” or “look into” for a report. Other questions get a direct answer.',
     Off: 'Ask answers from the model alone. Ask with Web Search in the menu still searches.',
   }[prefs.voice_web_access])
 
   // ---- What was done ----
   const ends: Record<Deed['how'], [icon: string, says: string]> = {
-    done: ['check', 'Done'], unseen: ['alert', 'Not confirmed'], failed: ['close', 'Not done'], stopped: ['stop', 'Stopped'], declined: ['minus', 'Not allowed'],
+    done: ['check', 'Done'], unseen: ['alert', 'Not confirmed'], failed: ['close', 'Failed'], stopped: ['stop', 'Stopped'], declined: ['minus', 'Declined'],
   }
   const sent: Record<Deed['sent'], string> = {
-    nothing: 'Nothing sent', voice: 'Sent: the recording, to write it down', words: 'Sent: your words',
-    controls: 'Sent: your words and the controls of one window', picture: 'Sent: your words and a picture of one window',
+    nothing: 'Nothing sent', voice: 'Sent: voice recording for transcription', words: 'Sent: your words',
+    controls: 'Sent: your words and one window’s controls', picture: 'Sent: your words and one window’s screenshot',
   }
   const FEW = 6
   let all = $state(false)
@@ -74,10 +74,10 @@
   const deeds = $derived(s.snapshot.deeds ?? [])
   const listed = $derived(all ? deeds : deeds.slice(0, FEW))
   const clock = $derived(new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', hour12: prefs.clock_format === 'Hour12' }))
-  const date = new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' })
+  const date = $derived(new Intl.DateTimeFormat(undefined, { weekday: 'short', day: 'numeric', month: 'short' }))
   function when(at: number) {
     const minutes = Math.floor((now - at) / 60000)
-    if (minutes < 1) return 'Just now'
+    if (minutes < 1) return 'Now'
     if (minutes < 60) return minutes + ' min ago'
     return (new Date(at).toDateString() === new Date(now).toDateString() ? '' : date.format(at) + ', ') + clock.format(at)
   }
@@ -89,17 +89,17 @@
     [11, 'answers', 'history', 'Ask history'],
     [12, 'memory', 'memory', 'Memory'],
     [4, 'voice_models', 'chip', 'Models'],
-    [4, 'voice_speak_replies', 'sound', 'Spoken answers'],
-    [4, 'voice_shortcuts', 'keyboard', 'Shortcut'],
+    [4, 'voice_speak_replies', 'sound', 'Spoken replies'],
+    [4, 'voice_shortcuts', 'keyboard', 'Shortcuts'],
   ]
 </script>
 
-<h2>What Ask may do</h2>
+<h2>What Ask can do</h2>
 <section>
   <div class="row lead" id="s-ask_acts" class:found={s.found === 'ask_acts'}>
     <span class="emblem"><ToolTile name="ask" size={36}/></span>
     <div>Let Ask act on this PC
-      <small>{acts ? 'Hold ' + prefs.hotkeys.ask + ' and say it, or type it in Search. Press the same keys to stop.' : 'Ask answers questions and changes nothing.'}</small></div>
+      <small>{acts ? 'Hold ' + prefs.hotkeys.ask + ' and speak, or type in Search. Press the same keys to stop. Only “Force quit” and risky actions ask first.' : 'Ask answers questions without changing anything on this PC.'}</small></div>
     <Switch label="Let Ask act on this PC" checked={acts} onchange={ask_acts => s.change({ ask_acts })}/>
   </div>
   <div class="kinds" class:off={!acts}>
@@ -116,43 +116,43 @@
     {/each}
   </div>
   <details class="tuning">
-    <summary>More to say<span></span><Icon name="down" size={15}/></summary>
+    <summary>More examples<span></span><Icon name="down" size={15}/></summary>
     <dl>
       {#each samples as [icon, label, say]}<div><dt><Icon name={icon} size={16}/>{label}</dt><dd>{say}</dd></div>{/each}
     </dl>
-    <p class="note">Find works in apps with an accessible search field. Media searches Pictures and Music by name, folder and the first 600 local files’ tags. Playlists are saved as M3U8 files in Music.</p>
+    <p class="note">Search inside an app needs an accessible Find field. Media searches Pictures and Music by name, folder and tags from the first 600 local files. Playlists save as M3U8 files in Music.</p>
   </details>
 </section>
 
 <h2>What leaves this PC</h2>
 <section>
-  <Row label="Your voice" hint={cloud ? 'The recording goes to your speech model, which writes it down. A request you type in Search has none.' : 'Written down on this PC.'}>
+  <Row label="Your voice" hint={cloud ? 'The recording goes to your speech model for transcription. Requests typed in Search send no audio.' : 'Transcribed on this PC.'}>
     <button class="add" onclick={() => s.jump(4, 'voice_mode')}>{cloud ? 'Cloud engine' : 'Local engine'}<Icon name="right" size={13}/></button>
   </Row>
   <Row id="ask_model_acts" label="Your words" off={!acts}
-    hint={prefs.ask_model_acts === 'Refused' ? 'Ask does only what Sable knows by itself. Questions still go to your Ask model.'
-      : 'Sable does what it knows by itself. For anything else ' + (cloud ? 'your words go to your Ask model, which picks' : 'the model on this PC picks') + ' from a fixed list of acts and cannot approve one.'}>
-    <Segmented label="Let the model choose acts" value={prefs.ask_model_acts} options={consents} onchange={ask_model_acts => s.change({ ask_model_acts })}/>
+    hint={prefs.ask_model_acts === 'Refused' ? 'Ask runs only built-in commands. Questions still go to your Ask model.'
+      : 'Sable handles built-in commands on this PC. For other phrasing, ' + (cloud ? 'your words go to your Ask model, which picks' : 'your local model picks') + ' from a fixed list of actions and can’t approve prompts.'}>
+    <Segmented label="Let the model choose actions" value={prefs.ask_model_acts} options={consents} onchange={ask_model_acts => s.change({ ask_model_acts })}/>
   </Row>
   <Row id="ask_inside_apps" label="One window" off={!acts || prefs.ask_model_acts === 'Refused'}
-    hint={prefs.ask_inside_apps === 'Refused' ? 'Ask does not work inside apps.'
-      : 'To work inside an app you named, the model gets the names of its buttons and fields. An app without names gives one picture of its window.'}>
+    hint={prefs.ask_inside_apps === 'Refused' ? 'Ask won’t interact with controls inside apps.'
+      : 'To work inside an app you named, the model receives the names of its buttons and fields. If an app has no readable names, it receives one screenshot of that window.'}>
     <Segmented label="Work inside apps" value={prefs.ask_inside_apps} options={consents} onchange={ask_inside_apps => s.change({ ask_inside_apps })}/>
   </Row>
-  <Row label="Text on screen" hint={prefs.screen_context_mode === 'Off' ? 'Questions go without it.' : 'The app’s name and the text near the cursor go ' + (cloud ? 'with a question.' : 'to the model on this PC with a question.')}>
+  <Row label="Text on screen" hint={prefs.screen_context_mode === 'Off' ? 'Questions are sent without screen context.' : 'The app’s name and text near your cursor are sent ' + (cloud ? 'with your question.' : 'to your local model with your question.')}>
     <button class="add" onclick={() => s.jump(4, 'screen_context')}>Screen context<Icon name="right" size={13}/></button>
   </Row>
-  <Toggle field="ask_song_search" label="A song’s name" off={!acts} hint={prefs.ask_song_search ? 'Goes to Apple’s public search when your player finds no clear match. No account and no key.' : 'Your player’s own search decides.'}/>
+  <Toggle field="ask_song_search" label="Song lookup" off={!acts} hint={prefs.ask_song_search ? 'Sends the song name to Apple’s public search when your player finds no clear match. No account or key needed.' : 'Only your player’s own search is used.'}/>
   {#if cloud}
-    <Row id="voice_web_access" label="A question for the web" hint={web + ' Only the question goes to the search: saved memories, screen data and connected tools stay out. OpenRouter bills each search, and a report runs several.'}>
+    <Row id="voice_web_access" label="Web search and research" hint={web + ' Only your question is sent: saved memories, screen context and connected tools stay out. OpenRouter bills each search, and a report runs several.'}>
       <Segmented label="Web search and research" value={prefs.voice_web_access} options={webs} onchange={voice_web_access => s.change({ voice_web_access })}/>
     </Row>
-    <Toggle field="ask_private_hosts" label="Only hosts that keep nothing" hint={prefs.ask_private_hosts ? 'Requests for acts go only to hosts that store none of them. When your model has no such host, Ask says so.' : 'Any host of your model may answer, also one that stores requests for a while.'}/>
+    <Toggle field="ask_private_hosts" label="Only hosts that store nothing" hint={prefs.ask_private_hosts ? 'Action requests go only to hosts that don’t store them. If your model has no such host, Ask tells you.' : 'Any host for your model may answer, including ones that store requests temporarily.'}/>
   {/if}
-  <p class="note never"><Icon name="lock" size={15}/><span><b>Never sent:</b> password fields, password managers, private windows and the list of your apps.</span></p>
+  <p class="note never"><Icon name="lock" size={15}/><span><b>Never sent:</b> password fields, password managers, private windows and your list of installed apps.</span></p>
 </section>
 
-<h2>What was done{#if deeds.length}<span>Kept until Sable closes</span>{/if}</h2>
+<h2>Recent actions{#if deeds.length}<span>Kept until Sable closes</span>{/if}</h2>
 <section id="s-deeds" class:found={s.found === 'deeds'}>
   {#if deeds.length}
     <ol>
@@ -172,7 +172,7 @@
       <button class="all" aria-expanded={all} onclick={() => all = !all}>{all ? 'Show fewer' : 'Show all ' + deeds.length}<Icon name={all ? 'up' : 'down'} size={14}/></button>
     {/if}
   {:else}
-    <Empty label="Nothing done yet" hint="Each act appears here with how it ended and what was sent for it."/>
+    <Empty label="No actions yet" hint="Each action appears here with its result and what was sent."/>
   {/if}
 </section>
 
