@@ -156,7 +156,8 @@ pub fn orders(said: &str, cx: &Context) -> Orders {
     let words = tokens(said);
     let whole = addressed(Part::new(said, &words));
     let parts = whole.parts();
-    if words.is_empty() || words.len() > LONGEST || parts.len() > 2 * MOST {
+    // Nothing that long is known to its last word.
+    if words.is_empty() || words.len() > LONGEST / 4 || parts.len() > 2 * MOST {
         return found;
     }
     // Which half of a change of mind is meant is for a model to read.

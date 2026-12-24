@@ -9,6 +9,7 @@
 //! `buy*` is a beginning, "get rid" two words beside each other, `=order` a
 //! name that is nothing but this word, and `~on` a word that only means it at
 //! the end of a part or right behind its first word.
+use std::{collections::HashMap, sync::LazyLock};
 
 /// Small letters without accents, split into words. An apostrophe joins.
 pub fn fold(s: &str) -> Vec<String> {
@@ -181,7 +182,13 @@ pub fn sound(name: &str) -> String {
             _ => letters.push(c),
         }
     }
-    let of = |c: char| SOUNDS.iter().find(|s| s.1.contains(c)).map(|s| s.0);
+    // A long request asks this of thousands of letters.
+    static KINDS: LazyLock<HashMap<char, char>> = LazyLock::new(|| {
+        let rows = SOUNDS.iter();
+        rows.flat_map(|(kind, all)| all.chars().map(|c| (c, *kind)))
+            .collect()
+    });
+    let of = |c: char| KINDS.get(&c).copied();
     let mut out = String::new();
     for (at, &c) in letters.iter().enumerate() {
         let next = letters.get(at + 1).copied().unwrap_or(' ');
@@ -205,10 +212,12 @@ pub fn sound(name: &str) -> String {
 /// Whether a word of another script sounds like this name. An ending may be
 /// behind it.
 pub fn sounds_like(word: &str, name: &str) -> bool {
-    let (word, name) = (sound(word), sound(name));
+    same_sound(&sound(word), &sound(name))
+}
+pub fn same_sound(word: &str, name: &str) -> bool {
     name.len() > 1
         && word
-            .strip_prefix(&name)
+            .strip_prefix(name)
             .is_some_and(|rest| rest.is_empty() || rest.len() == 1 && name.len() > 2)
 }
 /// Whether a word is written in letters that `sound` can read, and that no app

@@ -565,6 +565,7 @@ impl Request {
         let mut out = Vec::new();
         let names: Vec<String> = names.iter().map(|n| fold(n).concat()).collect();
         let keys: Vec<String> = names.iter().map(|n| crate::desktop::app_key(n)).collect();
+        let mut sounds: Option<Vec<String>> = None;
         for (n, part) in self.parts.iter().enumerate() {
             for at in part.from..part.to {
                 let mut whole = String::new();
@@ -579,7 +580,10 @@ impl Request {
                 let near = || names.iter().any(|n| inflected(word, n)).then_some(at + 1);
                 let heard = || {
                     let (to, word) = self.run(at)?;
-                    names.iter().any(|n| sounds_like(&word, n)).then_some(to)
+                    let word = sound(&word);
+                    let all =
+                        sounds.get_or_insert_with(|| names.iter().map(|n| sound(n)).collect());
+                    all.iter().any(|n| same_sound(&word, n)).then_some(to)
                 };
                 if let Some(to) = found.or_else(near).or_else(heard) {
                     out.push(self.place(n, at, to))
