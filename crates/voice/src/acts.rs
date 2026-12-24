@@ -317,6 +317,12 @@ pub enum At {
 /// hand all set it, and every step looks at it first.
 #[derive(Clone, Default)]
 pub struct Stop(Arc<(AtomicBool, Mutex<()>, Condvar)>);
+/// It travels with every act in a `VoiceEvent`, which can be printed.
+impl std::fmt::Debug for Stop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Stop({})", self.stopped())
+    }
+}
 impl Stop {
     pub fn stop(&self) {
         let (on, lock, bell) = &*self.0;

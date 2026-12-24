@@ -20,6 +20,7 @@ pub mod screens;
 pub mod seen;
 pub mod settings;
 pub mod shortcuts;
+pub mod sound;
 #[cfg(test)]
 mod stage;
 pub mod storage;

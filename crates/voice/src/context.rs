@@ -1,6 +1,6 @@
 //! One foreground snapshot per utterance. Never persist pixels, window titles or UIA text.
+pub(crate) use platform_win::hands::sealed as blocked;
 use platform_win::{
-    hands::sealed as blocked,
     preferences::{Preferences, ScreenContextMode},
     Bitmap, MemoryDc,
 };

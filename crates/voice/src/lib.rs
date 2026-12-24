@@ -6,6 +6,7 @@
 //! - Windows SpeechSynthesizer + WASAPI render (`tts`)
 //! - Zero-idle-thread voice pipeline (`pipeline`)
 //! - The closed list of what Ask can do on this PC (`acts`)
+//! - How a model picks from that list, and what holds it (`task`, `turns`)
 
 pub mod acts;
 pub mod bands;
@@ -18,6 +19,8 @@ pub mod local;
 pub mod memory;
 mod sapi;
 pub mod spoken_settings;
+pub mod task;
+pub mod turns;
 
 pub(crate) fn simulated() -> bool {
     cfg!(test)
