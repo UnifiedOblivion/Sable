@@ -436,7 +436,7 @@ impl Launcher {
         }
         if self.ask_row_is(e) {
             return if self.request {
-                "Done on this PC. The Notch says how it went"
+                "Runs on this PC. Shown in the Notch"
             } else {
                 "Answered in the Notch"
             }

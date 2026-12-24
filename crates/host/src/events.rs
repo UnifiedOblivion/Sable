@@ -582,7 +582,7 @@ impl App {
                     let words = self.bar.argument.as_deref().unwrap_or(&self.bar.query);
                     let words = words.trim().to_owned();
                     if words.is_empty() {
-                        self.bar.status = "Type what to ask".into();
+                        self.bar.status = "Type a question or request".into();
                         return Ok(());
                     }
                     self.bar.remember();
