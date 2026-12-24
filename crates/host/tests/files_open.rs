@@ -1,6 +1,8 @@
 //! `sable.exe --open` as Windows starts it, beside a Sable that runs, one that
 //! hangs, and none. The programs are the real ones, in a folder of the test's
 //! own, and nothing is opened: a debug build writes down what it would open.
+//! Any other build would open it, so there these tests are not there.
+#![cfg(debug_assertions)]
 #[allow(dead_code)]
 #[path = "../src/files/ask.rs"]
 mod ask;

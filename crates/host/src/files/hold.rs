@@ -1,26 +1,24 @@
-//! `sable.exe --hold-folders <process>`: beside a portable Sable that has
-//! folders, for as long as it runs.
+//! `sable.exe --hold-folders <process>`: beside a Sable that has folders, for
+//! as long as it runs.
 //!
-//! A portable copy can be deleted or carried away as soon as it is closed.
-//! Then every folder on the PC would ask for a program that is gone. So this
-//! waits for that Sable to end, however it ends, and for the end of the
-//! session, and gives folders back until it starts again.
+//! What lies where Sable was can change as soon as it is closed. A portable
+//! copy is deleted or carried away, an older version is put over a newer one
+//! and does not know `--open`. Then every folder on the PC would ask for a
+//! program that is gone. So this waits for that Sable to end, however it
+//! ends, and for the end of the session, and gives folders back until it
+//! starts again.
 use super::{
     held_here, leaving, serve,
-    take::{for_now, standing, End},
+    take::{for_now, End},
 };
-use platform_win::{
-    folders::claim::{Standing, Stay},
-    pipe::Pipe,
-    Process, Window,
-};
+use platform_win::{pipe::Pipe, Process, Window};
 use std::{
     os::windows::process::CommandExt,
     process::Command,
     time::{Duration, Instant},
 };
 use windows::{
-    core::{w, PCWSTR},
+    core::{w, HSTRING, PCWSTR},
     Win32::{
         Foundation::*,
         System::{LibraryLoader::GetModuleHandleW, Threading::*},
@@ -32,14 +30,10 @@ use windows::{
 /// update ends one and starts the next.
 const PAUSE: Duration = Duration::from_secs(5);
 
-/// Start it beside this process, where this copy has folders and may be
-/// carried away. It outlives this one, and is not waited for.
+/// Start it beside this process, where this copy has folders. It outlives this
+/// one, and is not waited for.
 pub fn watch_over() {
-    let while_running = |standing| {
-        let stay = Stay::WhileRunning;
-        matches!(standing, Standing::Held { stay: s, .. } if s == stay)
-    };
-    if !held_here() || !while_running(standing()) {
+    if !held_here() {
         return;
     }
     let start = |flags: PROCESS_CREATION_FLAGS| {
@@ -54,6 +48,16 @@ pub fn watch_over() {
 }
 pub fn run() -> i32 {
     let id = std::env::args().nth(2).and_then(|id| id.parse().ok());
+    // Folders can be turned off and on again as often as somebody likes, and
+    // one of these is enough for one Sable.
+    let name = HSTRING::from(format!(r"Local\Sable-holds-{}", id.unwrap_or_default()));
+    let (_only, there) = unsafe {
+        let only = CreateMutexW(None, false, &name).map(Process);
+        (only, GetLastError() == ERROR_ALREADY_EXISTS)
+    };
+    if there {
+        return End::Done as i32;
+    }
     let sable = id.and_then(|id| unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, id) }.ok());
     let window = window();
     if let Some(own) = &window {
@@ -72,7 +76,7 @@ pub fn run() -> i32 {
         }
     }
     drop(window);
-    for_now() as i32
+    for_now(answers) as i32
 }
 /// Answer for the window until that process has ended.
 fn until_gone(sable: &Process) {
@@ -93,15 +97,16 @@ fn pump() {
         }
     }
 }
-/// Whether another Sable of this folder answers by now.
+/// Whether a Sable of this folder answers. It hears nothing after this, and
+/// forgets it.
+fn answers() -> bool {
+    serve::name().is_some_and(|name| Pipe::connect(&name, Instant::now()).is_ok())
+}
+/// Whether another one has started before the pause is over.
 fn goes_on() -> bool {
-    let Some(name) = serve::name() else {
-        return false;
-    };
     let end = Instant::now() + PAUSE;
     while Instant::now() < end {
-        // It hears nothing after this, and forgets it.
-        if Pipe::connect(&name, Instant::now()).is_ok() {
+        if answers() {
             return true;
         }
         pump();
@@ -133,9 +138,9 @@ unsafe extern "system" fn procedure(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
         // Windows ends this process once it has answered, and asks for that
         // within five seconds. It takes a tenth of one. No other program can
         // be started any more by now, so it is done right here.
-        WM_ENDSESSION if w.0 != 0 => std::process::exit(for_now() as i32),
+        WM_ENDSESSION if w.0 != 0 => std::process::exit(for_now(|| false) as i32),
         // Somebody closes every Sable, as Sable Setup does.
-        WM_CLOSE => std::process::exit(for_now() as i32),
+        WM_CLOSE => std::process::exit(for_now(|| false) as i32),
         _ => DefWindowProcW(h, msg, w, l),
     }
 }

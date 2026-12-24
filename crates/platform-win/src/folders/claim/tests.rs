@@ -26,9 +26,13 @@ fn world() -> World<'static> {
 fn claim_of(exe: &str) -> Claim<'_> {
     Claim {
         exe,
-        stay: Stay::Installed,
+        copy: "1-1",
         classes: ALL,
     }
+}
+/// As a person asks for it: all of it, whoever has it.
+fn take(pen: &Pen, claim: &Claim, world: &World, ready: &mut dyn FnMut(&str) -> Step) -> Step {
+    super::take(pen, claim, &[], world, ready).map(|_| ())
 }
 fn takes(pen: &Pen) -> Step {
     take(pen, &claim_of(EXE), &world(), &mut |_| Ok(()))
@@ -183,18 +187,21 @@ fn gives_back_what_is_on_this_pc() {
 
 /// What happens to a Sable that was cut: the next one goes on with it.
 fn next_start(own: &Own) {
-    if matches!(Standing::read(&own.0), Standing::Held { .. }) {
+    if matches!(standing(own), Standing::Held { .. }) {
         mend(&own.0, &world()).unwrap()
     }
-    match Standing::read(&own.0) {
+    match standing(own) {
         Standing::Held { broken, .. } => assert!(!broken),
         Standing::Off => give_back(&own.0, &world()).unwrap(),
         Standing::Resting { .. } => {
             let claim = claim_of(EXE);
             let again = resume(&own.0, &claim, &world(), &mut |_| Ok(()));
-            assert_eq!(again, Ok(true))
+            assert_eq!(again.as_deref(), Ok(ALL))
         }
     }
+}
+fn standing(own: &Own) -> Standing {
+    Standing::read_in(&own.0, &world())
 }
 /// The same for each rival at once, for none of them knows of the others.
 fn for_each_rival(test: impl Fn(Rival) + Sync) {
@@ -209,7 +216,7 @@ fn back(pen: &Pen) -> Step {
     give_back(pen, &world())
 }
 fn rests(pen: &Pen) -> Step {
-    rest(pen, &world())
+    rest(pen, &world(), "1-1")
 }
 fn again(pen: &Pen) -> Step {
     let claim = claim_of(EXE);
@@ -411,7 +418,7 @@ fn who_took_folders_after_sable_keeps_them() {
         own.remove(&format!(r"{shell}\open"));
         own.put(&format!(r"{shell}\open"), &command(newer));
         own.put(shell, &Node::default().with(string("", "open")));
-        let Standing::Held { lost, broken, .. } = Standing::read(&own.0) else {
+        let Standing::Held { lost, broken, .. } = standing(&own) else {
             panic!("no longer held")
         };
         assert_eq!((lost, broken), (vec![Class::Folder], false));
@@ -461,7 +468,7 @@ fn what_has_gone_missing_is_written_again() {
     own.remove(r"Classes\Drive\shell");
     own.remove(r"Classes\CLSID");
     assert!(matches!(
-        Standing::read(&own.0),
+        standing(&own),
         Standing::Held { broken: true, .. }
     ));
     mend(&own.0, &world()).unwrap();
@@ -492,9 +499,13 @@ fn a_lost_copy_does_not_keep_folders() {
     assert_eq!(still_starts(EXE, &ask), Some(Class::Folder));
     // Another Sable's are not this one's.
     let held = state(&own);
-    strip(&own.0, r"C:\Other\sable.exe").unwrap();
+    let me = |exe: &Path| exe == Path::new(EXE);
+    let other = |exe: &Path| !me(exe);
+    assert!(starts_any(&own.0, &me) && !starts_any(&own.0, &other));
+    strip(&own.0, &other).unwrap();
     assert_eq!(state(&own), held);
-    strip(&own.0, EXE).unwrap();
+    strip(&own.0, &me).unwrap();
+    assert!(!starts_any(&own.0, &|_| true));
     assert_eq!(still_starts(EXE, &ask), None);
     for class in ["Directory", "Drive"] {
         let shell = own.0.read(&format!(r"Classes\{class}\shell")).unwrap();
@@ -508,46 +519,229 @@ fn a_lost_copy_does_not_keep_folders() {
     own.remove("Sable");
     own.remove(r"Classes\Drive\shell\open");
     own.put(r"Classes\Drive\shell\open", &command(RIVAL));
-    strip(&own.0, EXE).unwrap();
+    strip(&own.0, &me).unwrap();
     let shell = own.0.read(r"Classes\Drive\shell").unwrap();
     assert_eq!(shell.text("").as_deref(), Some("open"));
     assert_eq!(shell.keys, [("open".to_string(), command(RIVAL))]);
 }
 
-/// A portable copy that is not running, and one that starts again.
+/// A Sable that is not running, and one that starts again.
 #[test]
 fn a_rest_ends_as_it_began_unless_somebody_came() {
+    let newer = r"C:\Newer\newer.exe";
     for rival in RIVALS.into_iter().filter(|r| *r != Rival::Husk) {
         let own = Own::new();
         install(&own, rival, RIVAL);
         let before = state(&own);
         takes(&own.0).unwrap();
         let held = state(&own);
-        rest(&own.0, &world()).unwrap();
+        rests(&own.0).unwrap();
         assert_eq!(state(&own), before, "{rival:?}");
         let resting = |taken| Standing::Resting {
             exe: EXE.into(),
-            stay: Stay::Installed,
+            copy: "1-1".into(),
             taken,
         };
-        assert_eq!(Standing::read(&own.0), resting(false));
+        assert_eq!(standing(&own), resting(false));
         next_start(&own);
         assert_eq!(state(&own), held, "{rival:?}");
-        // Meanwhile somebody else has come.
-        rest(&own.0, &world()).unwrap();
-        own.remove(r"Classes\Drive\shell\open");
-        own.put(r"Classes\Drive\shell\open", &command(r"C:\Newer\newer.exe"));
+        // Meanwhile somebody else has come, for one of them.
+        rests(&own.0).unwrap();
+        let comes = |class: &str, verb: &str| {
+            let verb = format!(r"Classes\{class}\shell\{verb}");
+            own.remove(&verb);
+            own.put(&verb, &command(newer))
+        };
+        comes("Drive", "open");
         let theirs = state(&own);
-        assert_eq!(Standing::read(&own.0), resting(true));
+        assert_eq!(standing(&own), resting(false));
         let claim = claim_of(EXE);
-        let again = resume(&own.0, &claim, &world(), &mut |_| Ok(()));
-        assert_eq!(again, Ok(false));
+        let resumes = || resume(&own.0, &claim, &world(), &mut |_| Ok(()));
+        let has = resumes().unwrap();
+        assert!(has.len() == ALL.len() - 1 && !has.contains(&Class::Drive));
+        let open = |class: &str| own.0.read(&format!(r"Classes\{class}\shell\open"));
+        assert_eq!(open("Drive").unwrap(), command(newer), "{rival:?}");
+        assert!(has.iter().all(|class| starts(&own, *class)));
+        // For all of them, and then nothing is Sable's any more.
+        rests(&own.0).unwrap();
+        assert_eq!(state(&own), theirs, "{rival:?}");
+        for class in ["Directory", THIS_PC, BIN] {
+            comes(class, "open")
+        }
+        comes(registry::WIN_E, "opennewwindow");
+        let theirs = state(&own);
+        assert_eq!(standing(&own), resting(true));
+        assert_eq!(resumes(), Ok(vec![]));
         assert_eq!(state(&own), theirs);
         // Asked again by hand it takes them, and gives them back to the
         // newer one.
         takes(&own.0).unwrap();
         give_back(&own.0, &world()).unwrap();
         assert_eq!(state(&own), theirs);
+    }
+}
+/// Folders alone, by a program that came after Sable.
+fn newer_takes_folders(own: &Own) -> Node {
+    let shell = r"Classes\Directory\shell";
+    own.remove(&format!(r"{shell}\open"));
+    own.put(&format!(r"{shell}\open"), &command(r"C:\Newer\newer.exe"));
+    own.put(shell, &Node::default().with(string("", "open")));
+    own.0.read(&format!(r"{shell}\open")).unwrap()
+}
+fn starts(own: &Own, class: Class) -> bool {
+    let ask = |class: &str, verb: &str, what| written(&own.0, class, verb, what);
+    check(&[class], EXE, &ask).is_ok()
+}
+/// Sable left it alone while it ran. An update, or the next morning, is no
+/// reason to take it back.
+#[test]
+fn what_somebody_took_from_sable_stays_theirs_after_a_rest() {
+    for first in [Rival::None, Rival::Plain, Rival::OwnVerb] {
+        let own = Own::new();
+        install(&own, first, RIVAL);
+        takes(&own.0).unwrap();
+        let theirs = newer_takes_folders(&own);
+        for turn in 0..3 {
+            rests(&own.0).unwrap();
+            assert!(!starts(&own, Class::Drive), "{first:?}");
+            again(&own.0).unwrap();
+            let open = own.0.read(r"Classes\Directory\shell\open").unwrap();
+            assert_eq!(open, theirs, "{first:?}, {turn}");
+            assert!(starts(&own, Class::Drive) && starts(&own, Class::WinE));
+            // It is said, so that a person can ask for it back.
+            let Standing::Held { lost, broken, .. } = standing(&own) else {
+                panic!("no longer held")
+            };
+            assert_eq!((lost, broken), (vec![Class::Folder], false), "{first:?}");
+        }
+        give_back(&own.0, &world()).unwrap();
+        let open = own.0.read(r"Classes\Directory\shell\open").unwrap();
+        assert_eq!(open, theirs, "{first:?}");
+        assert!(nothing_kept(&own));
+    }
+}
+/// The other program is removed while Sable is closed. Its keys go with it,
+/// and that is nobody who has taken folders.
+#[test]
+fn a_program_that_goes_during_a_rest_takes_nothing() {
+    for rival in [Rival::Plain, Rival::Odd, Rival::Code, Rival::OwnVerb] {
+        let own = Own::new();
+        install(&own, rival, RIVAL);
+        takes(&own.0).unwrap();
+        rests(&own.0).unwrap();
+        own.remove("Classes");
+        assert!(matches!(
+            standing(&own),
+            Standing::Resting { taken: false, .. }
+        ));
+        again(&own.0).unwrap();
+        assert!(ALL.iter().all(|class| starts(&own, *class)), "{rival:?}");
+        give_back(&own.0, &world()).unwrap();
+        assert_eq!(state(&own), Node::default(), "{rival:?}");
+    }
+}
+/// Turned off, and Windows refused the last of it. Sable is closed then, and
+/// started: it stays off.
+#[test]
+fn a_rest_does_not_undo_that_it_was_turned_off() {
+    let own = Own::new();
+    install(&own, Rival::Plain, RIVAL);
+    let before = state(&own);
+    own.0.stop(None);
+    takes(&own.0).unwrap();
+    own.0.stop(None);
+    give_back(&own.0, &world()).unwrap();
+    for at in 1..own.0.writes() {
+        own.0.stop(None);
+        takes(&own.0).unwrap();
+        own.0.stop(Some(Stop::After(at)));
+        assert_eq!(give_back(&own.0, &world()), Err(Fault::Cut));
+        own.0.stop(None);
+        rests(&own.0).unwrap();
+        assert_eq!(state(&own), before, "{at}");
+        assert_eq!(standing(&own), Standing::Off, "{at}");
+    }
+}
+/// A later Sable takes more than the one before it did. What somebody had
+/// taken from that one is still not taken.
+#[test]
+fn what_is_new_is_taken_as_well() {
+    let own = Own::new();
+    install(&own, Rival::Plain, RIVAL);
+    let before = state(&own);
+    let older = Claim {
+        classes: &[Class::Folder, Class::Drive],
+        ..claim_of(EXE)
+    };
+    take(&own.0, &older, &world(), &mut |_| Ok(())).unwrap();
+    let Standing::Held { has, lost, .. } = standing(&own) else {
+        panic!("it is not held")
+    };
+    assert_eq!((has, lost), (older.classes.to_vec(), vec![]));
+    let grows = |lost: &[Class]| {
+        let claim = claim_of(EXE);
+        super::take(&own.0, &claim, lost, &world(), &mut |_| Ok(())).unwrap()
+    };
+    assert_eq!(grows(&[]), ALL);
+    give_back(&own.0, &world()).unwrap();
+    assert_eq!(state(&own), before);
+    take(&own.0, &older, &world(), &mut |_| Ok(())).unwrap();
+    let theirs = newer_takes_folders(&own);
+    assert_eq!(grows(&[Class::Folder]), ALL[1..]);
+    let open = own.0.read(r"Classes\Directory\shell\open").unwrap();
+    assert_eq!(open, theirs);
+}
+/// The note is gone, folders are taken once more, and the power goes in the
+/// middle of that. Whatever is left then, the next start puts right.
+#[test]
+fn a_cut_without_a_note_leaves_no_verb_behind() {
+    let own = Own::new();
+    let begin = || {
+        own.0.stop(None);
+        own.remove("Sable");
+        own.remove("Classes");
+        install(&own, Rival::Plain, RIVAL);
+        takes(&own.0).unwrap();
+        own.remove("Sable");
+        own.0.stop(None)
+    };
+    begin();
+    takes(&own.0).unwrap();
+    for at in 0..own.0.writes() {
+        begin();
+        own.0.stop(Some(Stop::After(at)));
+        assert_eq!(takes(&own.0), Err(Fault::Cut));
+        own.0.stop(None);
+        next_start(&own);
+        let held = matches!(standing(&own), Standing::Held { .. });
+        if !held {
+            strip(&own.0, &|_| true).unwrap()
+        }
+        for class in ALL {
+            assert_eq!(starts(&own, *class), held, "{at}: {class:?}");
+        }
+        assert_eq!(starts_any(&own.0, &|_| true), held, "{at}");
+    }
+}
+/// A cleaner has removed Sable's note, and it takes folders once more. Its
+/// own verbs are not what was there before.
+#[test]
+fn sable_never_takes_folders_from_itself() {
+    for exe in [EXE, r"C:\Elsewhere\sable.exe"] {
+        let own = Own::new();
+        install(&own, Rival::Plain, RIVAL);
+        take(&own.0, &claim_of(exe), &world(), &mut |_| Ok(())).unwrap();
+        own.remove("Sable");
+        takes(&own.0).unwrap();
+        assert!(ALL.iter().all(|class| starts(&own, *class)));
+        give_back(&own.0, &world()).unwrap();
+        let ask = |class: &str, verb: &str, what| written(&own.0, class, verb, what);
+        assert_eq!(still_starts("sable.exe", &ask), None, "{exe}");
+        for class in ["Directory", "Drive"] {
+            let shell = own.0.read(&format!(r"Classes\{class}\shell")).unwrap();
+            let left: Vec<_> = shell.keys.iter().map(|k| &*k.0).collect();
+            assert_eq!((left, shell.values), (vec!["OpenInRival"], vec![]));
+        }
     }
 }
 #[test]
@@ -685,6 +879,7 @@ fn folders_open_at_every_stop() {
                     let said = judge.says(class.name(), verb).unwrap_or_default();
                     let known = said == class.command(EXE)
                         || said == format!("\"{RIVAL}\" \"%1\"")
+                        || said == r"C:\Newer\newer.exe"
                         || said == CODE_OF_RIVAL
                         || EXPLORERS.iter().any(|e| said.eq_ignore_ascii_case(e));
                     assert!(
@@ -719,7 +914,7 @@ fn folders_open_at_every_stop() {
         assert_eq!(step(&|| takes(&own.0)), ours);
         assert_eq!(check(ALL, EXE, &ask_windows), Ok(()));
         assert_eq!(still_starts(EXE, &ask_windows), Some(Class::Folder));
-        assert_eq!(step(&|| rest(&own.0, &world)), before);
+        assert_eq!(step(&|| rests(&own.0)), before);
         let again = || resume(&own.0, &claim, &world, &mut |_| Ok(())).map(|_| ());
         assert_eq!(step(&again), ours);
         // The program has moved. Windows starts it where it is now.
@@ -733,6 +928,17 @@ fn folders_open_at_every_stop() {
         assert_eq!(step(&|| give_back(&own.0, &world)), before);
         assert_eq!(still_starts(EXE, &ask_windows), None);
         assert_eq!(check(ALL, EXE, &ask_windows), Err(Class::Folder));
+        // A newer program takes folders from Sable, which then rests and
+        // starts again without them.
+        step(&|| takes(&own.0));
+        newer_takes_folders(&own);
+        step(&|| rests(&own.0));
+        step(&again);
+        // Somebody removes the note, and folders are taken once more.
+        own.remove("Sable");
+        assert_eq!(step(&|| takes(&own.0)), ours);
+        own.remove("Sable");
+        step(&|| strip(&own.0, &|_| true));
         own.0.after(None);
         unsafe {
             let _ = RegOverridePredefKey(HKEY_CLASSES_ROOT, None);
@@ -765,7 +971,7 @@ fn the_file_gives_folders_back_without_sable() {
             .unwrap();
         std::fs::remove_file(&file).unwrap();
         assert!(imported.status.success(), "{imported:?}");
-        assert_eq!(Standing::read(&own.0), Standing::Off);
+        assert_eq!(standing(&own), Standing::Off);
         let judge = Judge::new(&own);
         judge.look();
         for (class, verb) in ASKED {
@@ -782,7 +988,8 @@ fn the_file_gives_folders_back_without_sable() {
 fn the_file_for_the_real_classes_names_them() {
     let kept = Kept {
         exe: EXE.into(),
-        stay: Stay::Installed,
+        copy: "1-1".into(),
+        lost: vec![],
         whole: true,
         held: true,
         leaving: false,

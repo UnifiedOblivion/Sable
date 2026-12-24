@@ -43,10 +43,13 @@ impl Serving {
     pub fn start(name: String, show: Show) -> Option<Self> {
         let end = End::new().ok()?;
         let ended = end.clone();
+        // It answers from here on, if nobody has the name. Whoever watches
+        // over folders for the Sable before this one asks for that.
+        let first = Server::new(&name, end.clone()).ok();
         let worker = std::thread::Builder::new()
             .name("folders asked for".into())
             .spawn(move || {
-                if let Some(server) = taken(&name, &ended) {
+                if let Some(server) = first.or_else(|| taken(&name, &ended)) {
                     serve(server, &show)
                 }
             })

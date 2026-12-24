@@ -204,10 +204,16 @@ impl Root {
     /// The one this run was given, or the real one. Nothing where it was given
     /// one that is none: such a run must not go on with the real classes.
     pub fn of_this_run() -> Option<Self> {
-        match std::env::var(TEST_ROOT) {
-            Ok(name) => Self::test(&name),
-            Err(std::env::VarError::NotPresent) => Some(Self::real()),
-            Err(_) => None,
+        let tested = cfg!(test) || cfg!(debug_assertions);
+        Self::given(tested, std::env::var(TEST_ROOT))
+    }
+    /// Only a build for tests is given one. Any program can set this for the
+    /// user, and Sable would then say that all is given back.
+    fn given(tested: bool, name: Result<String, std::env::VarError>) -> Option<Self> {
+        match name {
+            Ok(name) if tested => Self::test(&name),
+            Err(std::env::VarError::NotUnicode(_)) if tested => None,
+            _ => Some(Self::real()),
         }
     }
     pub fn is_real(&self) -> bool {
@@ -575,6 +581,23 @@ mod tests {
         // Not as the shell, and not as part of some other work.
         for other in ["", "--open", "--files", "--give-backs", "give-back"] {
             assert!(!may_write(sable, other, false), "{other}");
+        }
+    }
+    /// Set for the user, it would have made the uninstaller believe that
+    /// folders were given back.
+    #[test]
+    fn a_sable_that_people_use_is_given_no_other_root() {
+        use std::env::VarError;
+        let odd = || VarError::NotUnicode(std::ffi::OsString::new());
+        for name in [
+            Ok("ab-12".to_string()),
+            Err(VarError::NotPresent),
+            Err(odd()),
+        ] {
+            assert_eq!(Root::given(false, name.clone()), Some(Root::real()));
+            let real = name == Err(VarError::NotPresent);
+            let tested = Root::given(true, name);
+            assert_eq!(tested.is_some_and(|root| root.is_real()), real);
         }
     }
     #[test]

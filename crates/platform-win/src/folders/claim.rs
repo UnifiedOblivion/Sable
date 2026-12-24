@@ -108,6 +108,19 @@ impl Spot {
             verb: (!verb.is_empty()).then(|| verb.into()),
         })
     }
+    fn class(&self) -> Option<Class> {
+        let shell = |class: &Class| format!(r"{}\shell", class.key());
+        Class::ALL
+            .into_iter()
+            .find(|class| shell(class).eq_ignore_ascii_case(&self.shell))
+    }
+    /// The Sable that this verb starts, wherever that is or was.
+    fn sable(&self, root: &Root) -> Option<PathBuf> {
+        let line = root.read(&format!(r"{}\command", self.at()))?.text("")?;
+        let (exe, rest) = split(&line)?;
+        let is = self.verb.is_some() && named(&exe, "sable.exe") && rest.starts_with("--open");
+        is.then_some(exe)
+    }
     fn look(&self, root: &Root) -> Option<Node> {
         let node = root.read(&self.at())?;
         match self.verb {
@@ -159,14 +172,6 @@ fn ours(class: Class, spot: &Spot, exe: &str) -> Node {
     }
 }
 
-/// How long a copy of Sable holds folders.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stay {
-    /// Sable Setup put it there, and its uninstaller gives folders back.
-    Installed,
-    /// Only while it runs: a portable copy can be gone the next moment.
-    WhileRunning,
-}
 /// What is there of each spot, and what was.
 struct Slot {
     spot: Spot,
@@ -176,7 +181,10 @@ struct Slot {
 /// What Sable keeps for the way back.
 struct Kept {
     exe: String,
-    stay: Stay,
+    /// See `Claim::copy`.
+    copy: String,
+    /// Not taken, because somebody had taken these from Sable before.
+    lost: Vec<Class>,
     /// Without this nothing had been changed yet.
     whole: bool,
     /// Everything was written once. From then on what differs is someone
@@ -203,7 +211,8 @@ impl Kept {
         };
         Some(Self {
             exe: node.text("Exe").unwrap_or_default(),
-            stay: stay_of(&node),
+            copy: node.text("Copy").unwrap_or_default(),
+            lost: lost_in(&node),
             whole: flag("Whole"),
             held: flag("Held"),
             leaving: flag("Leaving"),
@@ -214,8 +223,9 @@ impl Kept {
     fn node(&self) -> Node {
         let mut node = Node::default()
             .with(string("Exe", &self.exe))
-            .with(list("Made", &self.made))
-            .with(number("Stay", self.stay as u32));
+            .with(string("Copy", &self.copy))
+            .with(names_of("Lost", &self.lost))
+            .with(list("Made", &self.made));
         for (i, slot) in self.slots.iter().enumerate() {
             let mut key = Node::default()
                 .with(string("At", &slot.spot.text()))
@@ -266,6 +276,18 @@ impl Kept {
             Whose::Theirs
         }
     }
+    /// What Sable has taken, whoever has it by now.
+    fn has(&self) -> Vec<Class> {
+        let spots = self.slots.iter().filter_map(|slot| slot.spot.class());
+        each_once(spots)
+    }
+    /// What somebody else has taken from it.
+    fn lost(&self, root: &Root) -> Vec<Class> {
+        let theirs = |slot: &&Slot| self.whose(root, slot) == Whose::Theirs;
+        let now = self.slots.iter().filter(theirs);
+        let now = now.filter_map(|slot| slot.spot.class());
+        each_once(self.lost.iter().copied().chain(now))
+    }
     /// What becomes of a spot on the way back. Nothing where it stays as it
     /// is.
     fn back<'a>(&'a self, root: &Root, slot: &'a Slot, world: &World) -> Option<Option<&'a Node>> {
@@ -311,11 +333,23 @@ enum Whose {
     Untouched,
     Theirs,
 }
-fn stay_of(node: &Node) -> Stay {
-    match node.number("Stay") {
-        Some(1) => Stay::WhileRunning,
-        _ => Stay::Installed,
+fn each_once(all: impl Iterator<Item = Class>) -> Vec<Class> {
+    let mut once = vec![];
+    for class in all {
+        if !once.contains(&class) {
+            once.push(class)
+        }
     }
+    once
+}
+fn names_of(name: &str, classes: &[Class]) -> Value {
+    let keys: Vec<_> = classes.iter().map(|class| class.key().into()).collect();
+    list(name, &keys)
+}
+fn lost_in(node: &Node) -> Vec<Class> {
+    let names = node.value("Lost").map(listed).unwrap_or_default();
+    let named = |name: &String| Class::ALL.into_iter().find(|c| c.key() == name);
+    names.iter().filter_map(named).collect()
 }
 
 /// What has to be known of the PC to say whether a program still opens
@@ -407,7 +441,9 @@ fn is_class(id: &str) -> bool {
 /// Who takes folders, and which.
 pub struct Claim<'a> {
     pub exe: &'a str,
-    pub stay: Stay,
+    /// What tells this copy of Sable from any other. It stays the same where
+    /// the copy is moved.
+    pub copy: &'a str,
     pub classes: &'a [Class],
 }
 /// Give a verb what it is to hold, so that Windows never meets half of it.
@@ -508,25 +544,41 @@ fn forget(pen: &Pen, at: &str) -> Step {
 }
 
 /// Take folders. `ready` is called with the text of `Give folders back.reg`
-/// once the way back is on the disk and before anything has changed.
-pub fn take(pen: &Pen, claim: &Claim, world: &World, ready: &mut dyn FnMut(&str) -> Step) -> Step {
+/// once the way back is on the disk and before anything has changed. What is
+/// `lost` was taken from Sable by somebody, and stays theirs until a person
+/// asks for it. The answer is what was taken.
+pub fn take(
+    pen: &Pen,
+    claim: &Claim,
+    lost: &[Class],
+    world: &World,
+    ready: &mut dyn FnMut(&str) -> Step,
+) -> Step<Vec<Class>> {
+    let classes = claim.classes.iter().filter(|class| !lost.contains(class));
+    let classes: Vec<_> = classes.copied().collect();
+    if classes.is_empty() {
+        return Ok(classes);
+    }
     // Whatever a Sable holds now goes back first, so that what is copied is
     // never Sable's own. That is also how a copy that has moved goes on.
+    // Without a note there is nothing to give back, and the verbs only go.
     give_back_only(pen, world)?;
+    strip(pen, &|_| true)?;
     let slot = |(class, spot): (Class, Spot)| Slot {
         was: spot.look(pen),
         ours: ours(class, &spot, claim.exe),
         spot,
     };
-    let above = above(claim.classes);
+    let above = above(&classes);
     let kept = Kept {
         exe: claim.exe.into(),
-        stay: claim.stay,
+        copy: claim.copy.into(),
+        lost: lost.into(),
         whole: false,
         held: false,
         leaving: false,
         made: above.into_iter().filter(|at| !pen.has(at)).collect(),
-        slots: spots(claim.classes).into_iter().map(slot).collect(),
+        slots: spots(&classes).into_iter().map(slot).collect(),
     };
     pen.clear(BEFORE)?;
     pen.put(BEFORE, &kept.node())?;
@@ -549,7 +601,7 @@ pub fn take(pen: &Pen, claim: &Claim, world: &World, ready: &mut dyn FnMut(&str)
         // All of it or nothing. Where this fails too, the next start does it.
         give_back_only(pen, world)?
     }
-    written
+    written.map(|()| classes)
 }
 /// Finish what was cut, in the direction it was going, and write again what
 /// has gone missing. What somebody else has claimed since is theirs.
@@ -595,20 +647,25 @@ fn give_back_only(pen: &Pen, world: &World) -> Step {
     }
     forget(pen, BEFORE)
 }
-/// Take away every verb that starts this program and is still there after
-/// folders were given back. That is so where somebody has removed the copy of
-/// what was before. Nobody is put back then, so Windows itself answers.
-pub fn strip(pen: &Pen, exe: &str) -> Step {
-    let start = format!("\"{exe}\" --open").to_lowercase();
-    let is_ours = |spot: &Spot| {
-        let line = spot.look(pen).and_then(|n| n.key("command")?.text(""));
-        line.is_some_and(|line| line.to_lowercase().starts_with(&start))
-    };
+/// Whether any verb starts one of these copies of Sable.
+pub fn starts_any(root: &Root, of: &dyn Fn(&Path) -> bool) -> bool {
+    let all = spots(&Class::ALL);
+    all.iter()
+        .any(|(_, s)| s.sable(root).is_some_and(|e| of(&e)))
+}
+/// Take away every verb that starts one of these copies of Sable and is still
+/// there after folders were given back. That is so where somebody has removed
+/// the copy of what was before. Nobody is put back then, so Windows itself
+/// answers.
+pub fn strip(pen: &Pen, of: &dyn Fn(&Path) -> bool) -> Step {
     let all: Vec<_> = spots(&Class::ALL).into_iter().map(|s| s.1).collect();
     let ours: Vec<_> = all
         .iter()
-        .filter(|s| s.verb.is_some() && is_ours(s))
+        .filter(|s| s.sable(pen).is_some_and(|exe| of(&exe)))
         .collect();
+    if ours.is_empty() {
+        return Ok(());
+    }
     // First what a double click means, where that is the verb that goes.
     let chosen = |spot: &&Spot| {
         let open = |s: &&Spot| s.shell == spot.shell && s.verb.as_deref() == Some("open");
@@ -627,15 +684,20 @@ pub fn strip(pen: &Pen, exe: &str) -> Step {
 }
 /// Give folders back for as long as Sable does not run, or is being replaced.
 /// How they look afterwards is written down first: at the next start that
-/// tells whether anybody else has taken them meanwhile.
-pub fn rest(pen: &Pen, world: &World) -> Step {
-    let Some(kept) = Kept::read(pen).filter(|kept| kept.whole) else {
+/// tells whether anybody else has taken them meanwhile. `copy` is what this
+/// copy of Sable is known by now, for an update may have replaced it.
+pub fn rest(pen: &Pen, world: &World, copy: &str) -> Step {
+    // One that was turned off, and cut before the end of that, stays off.
+    let Some(kept) = Kept::read(pen).filter(|kept| kept.whole && !kept.leaving) else {
         return give_back_only(pen, world);
     };
+    let lost = kept.lost(pen);
     let mut node = Node::default()
         .with(string("Exe", &kept.exe))
-        .with(number("Stay", kept.stay as u32));
-    for (i, slot) in kept.slots.iter().enumerate() {
+        .with(string("Copy", copy))
+        .with(names_of("Lost", &lost));
+    let rests = |slot: &&Slot| slot.spot.class().is_some_and(|c| !lost.contains(&c));
+    for (i, slot) in kept.slots.iter().filter(rests).enumerate() {
         let left = match kept.back(pen, slot, world) {
             Some(to) => to.cloned(),
             None => slot.spot.look(pen),
@@ -652,34 +714,49 @@ pub fn rest(pen: &Pen, world: &World) -> Step {
     pen.flush("Sable")?;
     give_back_only(pen, world)
 }
-/// Take folders again after a rest. False where somebody else has taken them
-/// meanwhile, and then nothing is changed.
+/// Take folders again after a rest, but for what somebody else has taken
+/// before it or meanwhile. The answer is what was taken. Where that is
+/// nothing, nothing is changed.
 pub fn resume(
     pen: &Pen,
     claim: &Claim,
     world: &World,
     ready: &mut dyn FnMut(&str) -> Step,
-) -> Step<bool> {
+) -> Step<Vec<Class>> {
     // The rest itself may have been cut.
     give_back_only(pen, world)?;
-    if !as_left(pen) {
-        return Ok(false);
-    }
-    take(pen, claim, world, ready).map(|_| true)
-}
-fn as_left(root: &Root) -> bool {
-    let Some(node) = root.read(RESTING) else {
-        return false;
+    let Some(node) = pen.read(RESTING) else {
+        return Ok(vec![]);
     };
-    node.keys.iter().all(|(_, key)| {
-        let Some(spot) = key.text("At").and_then(|at| Spot::parse(&at)) else {
-            return false;
-        };
-        match (spot.look(root), key.key("left")) {
-            (Some(now), Some(left)) => now.same(left),
-            (now, left) => now.is_none() && left.is_none(),
+    take(pen, claim, &taken_since(pen, &node, world), world, ready)
+}
+/// What is somebody else's after a rest. One that has only gone, and left its
+/// keys or none, has taken nothing.
+fn taken_since(root: &Root, node: &Node, world: &World) -> Vec<Class> {
+    let taken = |key: &Node| {
+        let spot = key.text("At").and_then(|at| Spot::parse(&at))?;
+        let now = spot.look(root)?;
+        let as_left = key.key("left").is_some_and(|left| now.same(left));
+        (!as_left && spot.is_somebodys(root, &now, world)).then(|| spot.class())?
+    };
+    let now = node.keys.iter().filter_map(|(_, key)| taken(key));
+    each_once(lost_in(node).into_iter().chain(now))
+}
+impl Spot {
+    /// Whether there is a program behind this. For a choice that is the one
+    /// behind the verb it names.
+    fn is_somebodys(&self, root: &Root, now: &Node, world: &World) -> bool {
+        if self.verb.is_some() {
+            return world.answers(&self.text(), now);
         }
-    })
+        let verb = now.text("").unwrap_or_default();
+        let at = format!(r"{}\{verb}", self.shell);
+        let named = !verb.is_empty() && !verb.eq_ignore_ascii_case("none");
+        named
+            && root
+                .read(&format!(r"Classes\{at}"))
+                .is_some_and(|node| world.answers(&at, &node))
+    }
 }
 
 /// How things stand, as far as the registry tells. Reading it changes nothing.
@@ -689,8 +766,11 @@ pub enum Standing {
     Off,
     Held {
         exe: PathBuf,
-        stay: Stay,
-        /// Taken by somebody else since.
+        /// See `Claim::copy`.
+        copy: String,
+        /// All that it has taken.
+        has: Vec<Class>,
+        /// Taken from it by somebody else, now or before it last started.
         lost: Vec<Class>,
         /// Something is missing, or was never finished.
         broken: bool,
@@ -698,44 +778,43 @@ pub enum Standing {
     /// Given back until that Sable starts again.
     Resting {
         exe: PathBuf,
-        stay: Stay,
-        /// Somebody else has taken folders meanwhile.
+        copy: String,
+        /// Somebody else has all of it by now.
         taken: bool,
     },
 }
 impl Standing {
     pub fn read(root: &Root) -> Self {
+        Self::read_in(root, &World::real())
+    }
+    fn read_in(root: &Root, world: &World) -> Self {
         if let Some(kept) = Kept::read(root).filter(|kept| kept.whole) {
-            let class = |spot: &Spot| {
-                let shell = |class: &Class| format!(r"{}\shell", class.key());
-                Class::ALL
-                    .into_iter()
-                    .find(|class| shell(class).eq_ignore_ascii_case(&spot.shell))
-            };
-            let (mut lost, mut broken) = (vec![], !kept.held || kept.leaving);
-            for slot in &kept.slots {
-                match kept.whose(root, slot) {
-                    Whose::Ours => {}
-                    Whose::Theirs => lost.extend(class(&slot.spot)),
-                    _ => broken = true,
-                }
-            }
-            lost.dedup();
+            let whose = |slot| kept.whose(root, slot);
+            let sound = |slot| matches!(whose(slot), Whose::Ours | Whose::Theirs);
             let aside =
                 |class: &Class| root.has(&format!(r"Classes\{}\shell\{ASIDE}", class.key()));
             return Self::Held {
+                has: kept.has(),
+                lost: kept.lost(root),
+                broken: !kept.held
+                    || kept.leaving
+                    || !kept.slots.iter().all(sound)
+                    || Class::ALL.iter().any(aside),
                 exe: kept.exe.into(),
-                stay: kept.stay,
-                broken: broken || Class::ALL.iter().any(aside),
-                lost,
+                copy: kept.copy,
             };
         }
         match root.read(RESTING) {
-            Some(node) if node.number("Whole") == Some(1) => Self::Resting {
-                exe: node.text("Exe").unwrap_or_default().into(),
-                stay: stay_of(&node),
-                taken: !as_left(root),
-            },
+            Some(node) if node.number("Whole") == Some(1) => {
+                let spots = node.keys.iter().filter_map(|(_, key)| key.text("At"));
+                let mut had = spots.filter_map(|at| Spot::parse(&at)?.class());
+                let taken = taken_since(root, &node, world);
+                Self::Resting {
+                    exe: node.text("Exe").unwrap_or_default().into(),
+                    copy: node.text("Copy").unwrap_or_default(),
+                    taken: had.all(|class| taken.contains(&class)),
+                }
+            }
             _ => Self::Off,
         }
     }
