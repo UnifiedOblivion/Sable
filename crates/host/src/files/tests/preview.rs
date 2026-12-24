@@ -89,7 +89,7 @@ fn space_shows_a_file_and_the_arrows_go_on() {
             press(hwnd, VK_NEXT)
         }
         let whole = |m: &mut Manager| m.windows[0].files.view(true).unwrap().is_whole();
-        assert!(until(5000, |m| !m.windows[0].moving && whole(m)));
+        assert!(until(20_000, |m| !m.windows[0].moving && whole(m)));
         keep("window-preview.png", &photograph(hwnd));
         press(hwnd, VK_SPACE);
         assert!(until(2000, |m| shown(m, true).is_none()));

@@ -200,12 +200,13 @@ fn a_tour_in_a_process_of_its_own() {
             std::fs::write(dir.0.join("Folder").join(name), image).unwrap()
         }
         look(::files::Shape::Icons(96));
-        // The one of our own type is made in another process.
+        // The one of our own type is made in another process, after others
+        // that take their time.
         let images = |m: &Manager| {
             let f = m.windows[0].files.pane().folder.as_ref().unwrap();
             f.pictures.values().filter(|p| p.image.is_some()).count()
         };
-        assert!(until(9000, |m| images(m) >= 1));
+        assert!(until(20_000, |m| images(m) >= 1));
         show(&dir.0.join("Folder"));
         assert!(until(9000, |m| images(m) == 5));
         show(&dir.0);

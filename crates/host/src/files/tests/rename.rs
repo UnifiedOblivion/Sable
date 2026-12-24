@@ -149,7 +149,9 @@ fn a_file_in_use_keeps_its_name_and_says_so() {
         // The box is back with what was written in it.
         let note = |m: &Manager| m.windows[0].files.naming().and_then(|n| n.note.clone());
         let why = words::refused(Refusal::Busy, "");
-        assert!(until(3000, |m| note(m).as_ref() == Some(&why)));
+        // A reader hears of it with the next picture.
+        assert!(until(3000, |m| note(m).as_ref() == Some(&why)
+            && !m.windows[0].dirty));
         manager(|m| {
             assert_eq!(written(m).as_deref(), Some("new.txt"));
             let t = heard(m);
@@ -238,9 +240,10 @@ fn many_files_get_their_names_as_one_change() {
                 m.windows[0].dirty = true
             });
         };
+        let drawn = || assert!(until(3000, |m| !m.windows[0].dirty));
         put(0, "other");
         put(1, "2");
-        settle(50);
+        drawn();
         let lines = |m: &Manager| {
             let t = heard(m);
             let list = t.items.iter().position(|e| e.id == NAMES);
@@ -257,7 +260,7 @@ fn many_files_get_their_names_as_one_change() {
         put(0, "n*");
         put(2, "n1");
         put(3, "n2");
-        settle(50);
+        drawn();
         let all = manager(|m| lines(m)).unwrap();
         let twice = words::bad_line(::files::names::Bad::Twice);
         assert_eq!(all[0], (words::renamed("n1.txt", "nn2.txt"), twice.into()));
@@ -268,7 +271,7 @@ fn many_files_get_their_names_as_one_change() {
         put(2, "");
         put(3, "");
         put(0, "n?");
-        settle(50);
+        drawn();
         manager(|m| {
             let t = heard(m);
             let mut ids: Vec<i32> = t.items.iter().map(|e| e.id).collect();
