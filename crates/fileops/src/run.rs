@@ -1218,10 +1218,13 @@ impl<'a> Run<'a> {
     fn rename_again(&mut self, n: usize) -> Go {
         let (from, to) = (self.from(n), self.to(n));
         let was = self.item(n).was.unwrap_or_default();
+        let s = &self.job.state[n];
         let known = recover::Known {
             carry: false,
-            forward: self.forward(n),
-            cancelled: self.job.cancelled || self.job.state[n].skip,
+            // That it was to be parked keeps nobody from ending it. When it has
+            // that name, the disk says so.
+            forward: self.sofar.keep[n] || s.to_bin || s.aside,
+            cancelled: self.job.cancelled || s.skip,
         };
         // It had arrived. Where the user has put it since is their affair.
         if self.job.state[n].placed.is_some() {
@@ -1231,7 +1234,7 @@ impl<'a> Run<'a> {
             self.end(n, End::Done);
             return Ok(());
         }
-        let target = match self.folder(to.folder, Will::Change)? {
+        let target = match self.folder(to.folder, self.will(n))? {
             Ok(f) => f,
             Err(f) if f.why() == Why::Missing => return Ok(()),
             Err(f) => return self.not_seen(n, f),
@@ -3435,7 +3438,7 @@ impl<'a> Run<'a> {
             self.item(n).was.unwrap_or_default(),
         );
         let (Ok(a), Ok(b)) = (
-            self.folder(from.folder, Will::Change)?,
+            self.folder(from.folder, self.will(n))?,
             self.folder(to.folder, Will::Take)?,
         ) else {
             return Ok(false);
