@@ -300,6 +300,10 @@ impl Frame {
                 .iter()
                 .any(|w| self.text.contains(w))
     }
+    /// Whether one of the apps it was given (`among`) is in the request.
+    pub fn names_an_app(&self) -> bool {
+        self.said.names_an_app()
+    }
     /// Whether the request leans on what was said before it: "more about her".
     pub fn points_back(&self) -> bool {
         self.says(grammar::POINTS) || self.says(grammar::EARLIER)

@@ -82,9 +82,8 @@ pub struct PipelineConfig {
     /// transcription model, where `voice_send_names` allows it.
     pub names: crate::names::Known,
     pub previous: Option<(String, String)>,
-    /// Whether that answer may go along to a search or a report: nothing in
-    /// it came from this PC. `Engine` sets it, from what it saw arrive.
-    pub previous_travels: bool,
+    /// What that answer was made of. `Engine` sets it, from what it saw arrive.
+    pub previous_from: Origin,
     pub previous_id: Option<u64>,
     pub preferences: Preferences,
     pub edit_target: Option<(isize, u32, String)>,
@@ -139,7 +138,7 @@ impl Default for PipelineConfig {
             stop: Stop::default(),
             typed: None,
             previous: None,
-            previous_travels: false,
+            previous_from: Origin::Here,
             previous_id: None,
             apps: Default::default(),
             names: Default::default(),
@@ -161,6 +160,21 @@ impl Default for PipelineConfig {
             live_preview: true,
         }
     }
+}
+
+/// What a model had in front of it when it wrote an answer. A later search or
+/// report takes along only one from `Away`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Origin {
+    /// A window, a connected service, an image or the memory may be in it.
+    #[default]
+    Here,
+    /// Text of the screen went with a question that was not about it. The
+    /// question makes sense without the answer, so nobody has to hear that a
+    /// search left that out.
+    Beside,
+    /// The question alone, or the web.
+    Away,
 }
 
 /// Where an answer may be read out.
@@ -303,9 +317,7 @@ pub enum VoiceEvent {
         answer: String,
         sources: Vec<(String, String)>,
         artifact: Option<Artifact>,
-        /// Something in it may have come from a window, a connected service,
-        /// an image or the memory. No later search takes it along.
-        stays: bool,
+        from: Origin,
     },
     Notice(String),
     Error(String),
@@ -332,9 +344,9 @@ pub struct Engine {
     cancel: Arc<AtomicBool>,
     stop: Stop,
     last_open_ms: Option<f64>,
-    /// Answers that may go along to a search, as marks of their texts. One
-    /// that is not here, from before a restart as well, stays on this PC.
-    travel: std::collections::VecDeque<u64>,
+    /// Where the last answers came from, by marks of their texts. One that is
+    /// not known, from before a restart as well, counts as from this PC.
+    known: std::collections::VecDeque<(u64, Origin)>,
 }
 
 impl Engine {
@@ -355,7 +367,7 @@ impl Engine {
             cancel: Arc::new(AtomicBool::new(false)),
             stop: Stop::default(),
             last_open_ms: None,
-            travel: Default::default(),
+            known: Default::default(),
         }
     }
 
@@ -365,13 +377,23 @@ impl Engine {
         text.trim().hash(&mut mark);
         mark.finish()
     }
-    /// Keeps in mind that this text came from the web or from a model that was
-    /// given nothing of this PC. A follow-up may then search with it.
-    pub fn may_travel(&mut self, text: &str) {
-        self.travel.push_back(Self::mark(text));
-        if self.travel.len() > 200 {
-            self.travel.pop_front();
+    /// Keeps in mind where a text came from that a follow-up may go on from.
+    pub fn came(&mut self, text: &str, from: Origin) {
+        self.known.push_back((Self::mark(text), from));
+        if self.known.len() > 200 {
+            self.known.pop_front();
         }
+    }
+    /// The same text can come twice, and then the stricter one counts.
+    fn origin(&self, text: &str) -> Origin {
+        let mark = Self::mark(text);
+        let all = self.known.iter().filter(|k| k.0 == mark).map(|k| k.1);
+        all.reduce(|a, b| match (a, b) {
+            (Origin::Here, _) | (_, Origin::Here) => Origin::Here,
+            (Origin::Away, Origin::Away) => Origin::Away,
+            _ => Origin::Beside,
+        })
+        .unwrap_or_default()
     }
 
     pub fn phase(&self) -> Phase {
@@ -413,11 +435,7 @@ impl Engine {
                     self.reference = None;
                     self.stabilizer = Stabilizer::default();
                 }
-                VoiceEvent::Answered {
-                    answer,
-                    stays: false,
-                    ..
-                } => self.may_travel(answer),
+                VoiceEvent::Answered { answer, from, .. } => self.came(answer, *from),
                 _ => {}
             }
             out.push(ev);
@@ -737,8 +755,8 @@ impl Engine {
     ) {
         self.stop = Stop::default();
         config.stop = self.stop.clone();
-        let earlier = config.previous.as_ref().map(|(_, a)| Self::mark(a));
-        config.previous_travels = earlier.is_some_and(|mark| self.travel.contains(&mark));
+        let earlier = config.previous.as_ref().map(|(_, a)| self.origin(a));
+        config.previous_from = earlier.unwrap_or_default();
         let cancel = self.cancel.clone();
         self.mode = Some(mode);
         self.phase = Phase::Thinking;
@@ -1582,13 +1600,12 @@ fn run_pipeline(
             // earlier question is theirs, and goes along.
             let online_prompt = cleanup::format(&text, CleanupStyle::Clean, &blank);
             let earlier = config.previous.clone().map(|(question, answer)| {
-                let answer = config.previous_travels.then_some(answer);
+                let answer = (config.previous_from == Origin::Away).then_some(answer);
                 (question, answer.unwrap_or_default())
             });
-            let left_out = earlier
-                .as_ref()
-                .is_some_and(|(_, answer)| answer.is_empty())
-                && crate::task::frame::Frame::of(&text, None, &[]).points_back();
+            let frame = crate::task::frame::Frame::of(&text, None, &[]).among(config.apps.keys());
+            let left_out =
+                earlier.is_some() && config.previous_from == Origin::Here && frame.points_back();
             if config.live_preview {
                 emit(
                     tx,
@@ -1854,10 +1871,26 @@ fn run_pipeline(
             } else {
                 0
             };
-            // A search was given nothing of this PC, so its answer has none.
-            let given = !request.screen.prompt().is_empty()
-                || config.previous.is_some() && !config.previous_travels;
-            let stays = own_words || image || !searched && (tools || memories > 0 || given);
+            let from = if own_words || image {
+                Origin::Here
+            } else if searched {
+                // It was given nothing of this PC, so its answer has none.
+                Origin::Away
+            } else if tools || memories > 0 {
+                Origin::Here
+            } else if config.previous.is_some() {
+                // "And when was that" makes no sense by itself either.
+                match config.previous_from {
+                    Origin::Beside if frame.points_back() => Origin::Here,
+                    from => from,
+                }
+            } else if request.screen.prompt().is_empty() {
+                Origin::Away
+            } else if frame.about_the_screen() || frame.points_here() || frame.names_an_app() {
+                Origin::Here
+            } else {
+                Origin::Beside
+            };
             let answer_text = reply.text.clone();
             trace::mark(Stage::Told);
             if let Some(how) = ended {
@@ -1885,7 +1918,7 @@ fn run_pipeline(
                         answer: reply.text,
                         sources: reply.sources,
                         artifact,
-                        stays,
+                        from,
                     },
                 );
             }

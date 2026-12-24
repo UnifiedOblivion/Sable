@@ -29,6 +29,7 @@
     { name: 'Asks first', icon: 'chat', say: 'One prompt in the Notch with the exact target. Approval applies once.', what: [
       ['mail', 'Send or post'], ['trash', 'Delete, or empty Recycle Bin'], ['save', 'Force quit an app'],
       ['power', 'Restart, shut down, sign out'], ['download', 'Install software'], ['pen', 'Replace existing text'],
+      ['nib', 'Write what isn’t word for word yours'],
     ] },
     { name: 'Never', icon: 'lock', say: 'Sable can open the window, and leaves this part to you.', what: [
       ['key', 'Passwords and security codes'], ['shield', 'Payments and admin prompts'],
@@ -99,7 +100,7 @@
   <div class="row lead" id="s-ask_acts" class:found={s.found === 'ask_acts'}>
     <span class="emblem"><ToolTile name="ask" size={36}/></span>
     <div>Let Ask act on this PC
-      <small>{acts ? 'Hold ' + prefs.hotkeys.ask + ' and speak, or type in Search. Press the same keys to stop. Only “Force quit” and risky actions ask first.' : 'Ask answers questions without changing anything on this PC.'}</small></div>
+      <small>{acts ? 'Hold ' + prefs.hotkeys.ask + ' and speak, or type in Search. Press the same keys to stop. Everyday actions run right away, and the ones below ask first.' : 'Ask answers questions without changing anything on this PC.'}</small></div>
     <Switch label="Let Ask act on this PC" checked={acts} onchange={ask_acts => s.change({ ask_acts })}/>
   </div>
   <div class="kinds" class:off={!acts}>
@@ -126,7 +127,7 @@
 
 <h2>What leaves this PC</h2>
 <section>
-  <Row label="Your voice" hint={cloud ? 'The recording goes to your speech model for transcription. Requests typed in Search send no audio.' : 'Transcribed on this PC.'}>
+  <Row label="Your voice" hint={cloud ? 'The recording goes to your speech model for transcription' + (prefs.voice_send_names ? ', with up to 40 names from your dictionary, your apps and your playlists' : '') + '. Requests typed in Search send no audio.' : 'Transcribed on this PC.'}>
     <button class="add" onclick={() => s.jump(4, 'voice_mode')}>{cloud ? 'Cloud engine' : 'Local engine'}<Icon name="right" size={13}/></button>
   </Row>
   <Row id="ask_model_acts" label="Your words" off={!acts}
@@ -136,7 +137,7 @@
   </Row>
   <Row id="ask_inside_apps" label="One window" off={!acts || prefs.ask_model_acts === 'Refused'}
     hint={prefs.ask_inside_apps === 'Refused' ? 'Ask won’t interact with controls inside apps.'
-      : 'To work inside an app you named, the model receives the names of its buttons and fields. If an app has no readable names, it receives one screenshot of that window.'}>
+      : 'To work inside an app you named, the model receives the names of its buttons and fields and the rows of its lists: mail subjects, chats and file names, for example. It never receives a screenshot.'}>
     <Segmented label="Work inside apps" value={prefs.ask_inside_apps} options={consents} onchange={ask_inside_apps => s.change({ ask_inside_apps })}/>
   </Row>
   <Row label="Text on screen" hint={prefs.screen_context_mode === 'Off' ? 'Questions are sent without screen context.' : 'The app’s name and text near your cursor are sent ' + (cloud ? 'with your question.' : 'to your local model with your question.')}>
@@ -144,12 +145,12 @@
   </Row>
   <Toggle field="ask_song_search" label="Song lookup" off={!acts} hint={prefs.ask_song_search ? 'Sends the song name to Apple’s public search when your player finds no clear match. No account or key needed.' : 'Only your player’s own search is used.'}/>
   {#if cloud}
-    <Row id="voice_web_access" label="Web search and research" hint={web + ' Only your question is sent: saved memories, screen context and connected tools stay out. OpenRouter bills each search, and a report runs several.'}>
+    <Row id="voice_web_access" label="Web search and research" hint={web + ' Only your question is sent: saved memories, screen context and connected tools stay out. A follow-up also sends your earlier question, and the earlier answer only if nothing in it can come from this PC. OpenRouter bills each search, and a report runs several.'}>
       <Segmented label="Web search and research" value={prefs.voice_web_access} options={webs} onchange={voice_web_access => s.change({ voice_web_access })}/>
     </Row>
-    <Toggle field="ask_private_hosts" label="Only hosts that store nothing" hint={prefs.ask_private_hosts ? 'Action requests go only to hosts that don’t store them. If your model has no such host, Ask tells you.' : 'Any host for your model may answer, including ones that store requests temporarily.'}/>
+    <Toggle field="ask_private_hosts" label="Only hosts that store nothing" hint={prefs.ask_private_hosts ? 'What you ask goes only to hosts that don’t store it, the recording included. If a model has no such host, Ask tells you. Dictation recordings, live words and spoken replies aren’t covered.' : 'Any host for your model may answer, including ones that store requests temporarily.'}/>
   {/if}
-  <p class="note never"><Icon name="lock" size={15}/><span><b>Never sent:</b> password fields, password managers, private windows and your list of installed apps.</span></p>
+  <p class="note never"><Icon name="lock" size={15}/><span><b>Never sent:</b> password fields, password managers and private windows. Only an area you circle yourself is sent as you see it.</span></p>
 </section>
 
 <h2>Recent actions{#if deeds.length}<span>Kept until Sable closes</span>{/if}</h2>

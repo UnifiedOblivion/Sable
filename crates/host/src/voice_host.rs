@@ -5,9 +5,12 @@
 use super::*;
 use native::VOICE_EVENT;
 use std::sync::Arc;
-use voice::pipeline::{EditChoice, Engine, Mode, Phase, PipelineConfig, VoiceEvent};
+use voice::pipeline::{EditChoice, Engine, Mode, Origin, Phase, PipelineConfig, VoiceEvent};
 use voice::tts::Cue;
 pub const WRITE_ESCAPE: i32 = 0x51b;
+
+#[cfg(test)]
+mod tests;
 
 /// Tracks an active modifier-only chord gesture (`Ctrl+Win`, `Ctrl+Win+Shift`, `RightCtrl`, ...)
 /// delivered by `WH_KEYBOARD_LL` so hold >= 280 ms finishes on release, tap < 280 ms stays
@@ -154,6 +157,8 @@ impl App {
                 Default::default()
             },
             previous: None,
+            // The engine knows, and sets it as it starts.
+            previous_from: Default::default(),
             memory: Default::default(),
             previous_id: self.previous_turn.as_ref().and(self.reply_id),
             preferences: self.bar.prefs.clone(),
@@ -848,6 +853,12 @@ impl App {
             island.review_marks = Default::default();
             island.pressed = None;
             island.mood = avatar::Mood::Thinking;
+            if island.asking {
+                // Ask goes on with its own lines, and the text is not one.
+                island.live_preview = None;
+                island.numbers_changed = false;
+                island.reply_question.clear()
+            }
             let _ = reply.send(choice);
             self.mark_notches();
         }
@@ -966,6 +977,14 @@ impl App {
 
         let events = self.voice_engine.drain();
         for ev in events {
+            // Ask waits for the answer to a review, and says nothing while it
+            // does. What comes now comes after it: nobody answered in time.
+            if self.edit_review.is_some()
+                && self.island().asking
+                && !matches!(ev, VoiceEvent::Context(_) | VoiceEvent::Hypothesis(_))
+            {
+                self.decide_edit(EditChoice::Cancel)
+            }
             match ev {
                 VoiceEvent::Known { spoken } => self.deed_known(spoken),
                 VoiceEvent::Act { act, stop, reply } => self.act(act, stop, acts::To::Run(reply)),
@@ -1184,19 +1203,35 @@ impl App {
                     numbers_changed,
                     reply,
                 } => {
-                    let marks = island::ReviewMarks::compare(&original, &revision);
+                    // Ask shows a text here that is too long for a question,
+                    // to be written into a field or sent. There is no older
+                    // one to compare it with, and a yes to it is always there.
+                    let asked = self.island().asking;
+                    let marks = if asked {
+                        Default::default()
+                    } else {
+                        island::ReviewMarks::compare(&original, &revision)
+                    };
                     self.edit_review = Some((original, reply));
-                    unsafe {
-                        let _ =
-                            RegisterHotKey(None, WRITE_ESCAPE, MOD_NOREPEAT, VK_ESCAPE.0 as u32);
+                    // A test takes no key from whoever is at the PC.
+                    if !cfg!(test) {
+                        unsafe {
+                            let _ = RegisterHotKey(
+                                None,
+                                WRITE_ESCAPE,
+                                MOD_NOREPEAT,
+                                VK_ESCAPE.0 as u32,
+                            );
+                        }
                     }
-                    let copy_only = self.bar.prefs.voice_insert_mode == InsertBehavior::CopyOnly;
+                    let copy_only =
+                        !asked && self.bar.prefs.voice_insert_mode == InsertBehavior::CopyOnly;
                     let island = self.island_mut();
                     island.reviewing = true;
                     island.review_marks = marks;
                     island.numbers_changed = numbers_changed;
                     island.copy_only = copy_only;
-                    island.editing = true;
+                    island.editing = !asked;
                     island.pressed = None;
                     island.reply_question = instruction;
                     island.mood = avatar::Mood::Idle;
@@ -1301,6 +1336,8 @@ impl App {
                     answer,
                     artifact,
                     sources,
+                    // The engine keeps it in mind for a follow-up.
+                    from: _,
                 } => {
                     // "It" is not what an answer spoke of.
                     self.acts.moved_on();
@@ -1401,6 +1438,10 @@ impl App {
                 let voice::research::Finished {
                     report, artifact, ..
                 } = *done;
+                // It came from the web, so a follow-up may go back there with
+                // it: with the lines on the card, or from Ask history.
+                self.voice_engine.came(&report.summary, Origin::Away);
+                self.voice_engine.came(&report.body, Origin::Away);
                 let n = report.sources.len();
                 let status = format!(
                     "Research ready · {n} {}",

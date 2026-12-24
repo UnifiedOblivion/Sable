@@ -592,15 +592,28 @@ fn what_came_from_this_pc_stays_out_of_a_later_search() {
             ..Default::default()
         })
     };
-    for with in [&screen as &dyn Fn(&mut PipelineConfig), &memory] {
+    let screen: &dyn Fn(&mut PipelineConfig) = &screen;
+    let (memory, faust) = (&memory, "who wrote Faust");
+    for (first, with, says) in [
+        (&["what does this say"][..], screen, true),
+        (&["what does Discord mean by this"], screen, true),
+        (&[faust], memory, true),
+        // The screen went along with each question by itself. This one was not
+        // about it, goes along, and says what "that" is.
+        (&[faust], screen, false),
+        // It does not say so here.
+        (&[faust, "and when was that"], screen, true),
+        (&[faust, "who is Goethe"], screen, false),
+    ] {
         let model = model();
-        let (answer, _) = talk(&model, &["who wrote Faust", next], with);
+        let questions = [first, &[next]].concat();
+        let (answer, _) = talk(&model, &questions, with);
         let search = last(&model);
         assert!(
             !search.contains("In plain words.") && !search.contains("4471"),
             "{search}"
         );
-        assert!(answer.contains("left out"), "{answer}");
+        assert_eq!(answer.contains("left out"), says, "{first:?}: {answer}");
     }
     let service = |config: &mut PipelineConfig| config.connectors = vec![fixture()];
     let model = model();

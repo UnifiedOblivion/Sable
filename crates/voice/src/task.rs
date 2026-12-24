@@ -7,7 +7,7 @@ use crate::{
     connectors::{Kit, Reply},
     desktop::app_key,
     http::{self, AskRequest, Piece, Routed, Think, Transport, VoiceError, WebNeed},
-    pipeline::{Consenting, PipelineConfig, VoiceEvent},
+    pipeline::{Consenting, Origin, PipelineConfig, VoiceEvent},
     trace::{self, Stage},
     turns::{self, Clock, End, Limit, Next, TICK},
     whole,
@@ -541,7 +541,7 @@ pub(crate) fn run(
         frame.has_read();
     }
     // One that may hold what stood in a window counts as that window does.
-    if config.previous.is_some() && !config.previous_travels {
+    if config.previous.is_some() && config.previous_from != Origin::Away {
         frame.has_looked()
     }
     let mut tools = tools::schemas(p.ask_inside_apps != Consent::Refused);
@@ -708,6 +708,12 @@ impl turns::Tools for Run<'_> {
             return match reply {
                 Reply::Result(text) => Next::Back(text),
                 Reply::Error(text) => Next::Failed(text),
+                Reply::Unsure { why, name } => {
+                    let says = format!("Sent to {name}, but it did not confirm");
+                    self.line(&says, None, At::Unseen);
+                    self.done += 1;
+                    Next::Failed(why)
+                }
                 Reply::Declined if self.config.stop.stopped() => Next::End(Over::Stopped),
                 Reply::Declined => Next::End(self.declined("Cancelled. Nothing was sent.")),
             };

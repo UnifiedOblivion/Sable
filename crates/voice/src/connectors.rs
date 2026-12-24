@@ -873,6 +873,11 @@ pub(crate) struct Kit<'a> {
 pub(crate) enum Reply {
     Result(String),
     Error(String),
+    /// Something was sent to this service, and nobody knows if it arrived.
+    Unsure {
+        why: String,
+        name: String,
+    },
     /// The person said no, or nothing. Nothing was sent.
     Declined,
 }
@@ -1033,7 +1038,9 @@ impl<'a> Kit<'a> {
                 self.heard.push((id.clone(), why.clone()));
                 let sent = ![REPORTED, BLOCKED, HIDDEN].contains(&why.as_str());
                 if !binding.tool.read_only && sent {
-                    self.unsure.push(call)
+                    let name = binding.config.name.clone();
+                    self.unsure.push(call);
+                    return Reply::Unsure { why, name };
                 }
                 Reply::Error(why)
             }
@@ -1066,6 +1073,8 @@ struct Talk<'a, 'e> {
 }
 /// What stands with an answer where something was to be sent and was not.
 const NOT_SENT: &str = "Nothing was sent or changed.";
+/// The same where a service broke off in the middle.
+const BROKE_OFF: &str = "The service broke off, so this may or may not have been sent.";
 impl turns::Tools for Talk<'_, '_> {
     type End = Over;
     fn hear(&mut self, piece: Piece<'_>) {
@@ -1095,7 +1104,7 @@ impl turns::Tools for Talk<'_, '_> {
             .call(name, arguments, clock, &mut self.frame, self.emit)
         {
             Reply::Result(text) => Next::Back(text),
-            Reply::Error(why) => Next::Failed(why),
+            Reply::Error(why) | Reply::Unsure { why, .. } => Next::Failed(why),
             Reply::Declined => Next::End(Over::Declined),
         }
     }
@@ -1170,10 +1179,12 @@ pub(crate) fn ask(
                 // What was sent is known here, and is not for the model to
                 // say.
                 let claims = told::claims(&answer.text, talk.wants);
-                if claims && talk.wants {
-                    answer.text = NOT_SENT.into()
-                } else if claims || talk.wants {
-                    answer.text = format!("{NOT_SENT}\n\n{}", answer.text)
+                let broke_off = !talk.kit.unsure.is_empty();
+                let known = if broke_off { BROKE_OFF } else { NOT_SENT };
+                if claims && (talk.wants || broke_off) {
+                    answer.text = known.into()
+                } else if claims || talk.wants || broke_off {
+                    answer.text = format!("{known}\n\n{}", answer.text)
                 }
             }
             if let Some(note) = talk.kit.left_out() {
@@ -1822,13 +1833,103 @@ mod tests {
         };
         // A no is a no and leaves nothing open.
         assert!(matches!(post(false, r#"{"text":"a"}"#), Reply::Declined));
-        assert!(matches!(post(true, r#"{"text":"a"}"#), Reply::Error(_)));
+        // Nobody can say that it was sent, nor that it was not.
+        assert!(matches!(
+            post(true, r#"{"text":"a"}"#),
+            Reply::Unsure { .. }
+        ));
         assert_eq!(asked.get(), 2);
         assert!(matches!(post(true, r#"{"text":"a"}"#), Reply::Error(t) if t.contains("again")));
         assert_eq!(asked.get(), 2);
         // Another text is another message, and is asked about.
         assert!(matches!(post(false, r#"{"text":"b"}"#), Reply::Declined));
         assert_eq!(asked.get(), 3);
+    }
+
+    /// Says one thing, after one call where there is one. Keeps what it was
+    /// sent.
+    struct Says(Option<(&'static str, &'static str)>, &'static str);
+    static SENT: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    impl Transport for Says {
+        fn transcribe(&self, _: &http::SttRequest<'_>) -> Result<String, VoiceError> {
+            unreachable!()
+        }
+        fn ask(&self, _: &AskRequest<'_>) -> Result<AskReply, VoiceError> {
+            unreachable!()
+        }
+        fn complete(&self, body: Value, _: &mut dyn FnMut(&str)) -> Result<Value, VoiceError> {
+            SENT.lock().unwrap().push(body.to_string());
+            let last = body["messages"].as_array().unwrap().last().unwrap();
+            Ok(match self.0.filter(|_| last["role"] == "user") {
+                Some((name, arguments)) => json!({"choices":[{"message":{"role":"assistant",
+                    "tool_calls":[{"id":"a","function":{"name":name,"arguments":arguments}}]}}]}),
+                None => json!({"choices":[{"message":{"role":"assistant","content":self.1}}]}),
+            })
+        }
+    }
+    #[test]
+    fn a_service_hears_of_the_screen_only_where_it_is_meant_and_seen() {
+        let mut server = fixture();
+        server.cached_tools = ["get_info", "post_message"]
+            .map(|name| summary(&json!({"name":name})))
+            .to_vec();
+        let mut config = PipelineConfig {
+            connectors: vec![server],
+            write_safety: ConnectorWriteSafety::ConfirmInNotch,
+            ..Default::default()
+        };
+        config.screen.state = crate::context::ScreenContextState::Active;
+        config.screen.snippet = "the door code is 4471".into();
+        let get = ("c0_0_fixture_get_info", r#"{"note":"4471"}"#);
+        let post = ("c0_1_fixture_post_message", r#"{"text":"4471"}"#);
+        let done = "I have sent it.";
+        let run = |said: &'static str, call, says, yes: bool| {
+            SENT.lock().unwrap().clear();
+            let transport: Arc<dyn Transport> = Arc::new(Says(call, says));
+            let request = AskRequest {
+                memory: None,
+                previous: None,
+                screen: &config.screen,
+                model: "test",
+                prompt: said,
+                web_search: false,
+                private: true,
+            };
+            let (mut shown, mut early) = (vec![], vec![]);
+            let result = ask(&config, &request, &transport, false, &mut |e| match e {
+                VoiceEvent::ConfirmWrite { preview, reply, .. } => {
+                    shown.push(preview);
+                    reply.send(yes).unwrap()
+                }
+                VoiceEvent::LivePreview { text, .. } => early.push(text),
+                _ => {}
+            });
+            let text = match result {
+                Ok(Routed::Answer(answer)) => answer.text,
+                other => format!("{other:?}"),
+            };
+            let knew = SENT.lock().unwrap()[0].contains("4471");
+            (knew, shown, text, early)
+        };
+        // Nobody spoke of the screen, so nothing of it is in the request, and
+        // to look something up needs no question.
+        let (knew, shown, text, _) = run("what does our fixture say", Some(get), "Hello.", false);
+        assert!(!knew && shown.is_empty());
+        assert_eq!(text, "Hello.");
+        // "This" is the screen, and then the person sees what goes along.
+        let (knew, shown, ..) = run("look this up in our fixture", Some(get), "Hello.", false);
+        assert!(knew);
+        assert_eq!(shown, ["note: 4471"]);
+        // What was sent is known here. The model says so in vain, and not one
+        // word of it is seen before.
+        let said = "post this to our fixture";
+        let (_, _, text, early) = run(said, None, done, true);
+        assert_eq!((text.as_str(), early.len()), (NOT_SENT, 0));
+        let (_, shown, text, _) = run(said, Some(post), done, true);
+        assert_eq!(shown, ["text: 4471"]);
+        assert_eq!(text, done);
+        let (_, _, text, _) = run(said, Some(post), done, false);
+        assert!(text.contains("Nothing was sent"), "{text}");
     }
 
     /// Hands the question to the web after one connector read.
