@@ -4,19 +4,28 @@
 //! until the program is armed, whatever stands behind it.
 use crate::{
     desktop::{self, Ended, Forced, Leaving},
+    hold,
     media::asks::{Answer, Players, Which},
     native,
 };
 use platform_win::{
     discovery::{self, Application},
+    hands::{self, Terms, View},
     hardware::{self, AudioDevice, MediaKey},
     insert::WindowIdentity,
+    places::{self, Placed, Spot},
     sound::{self, Change, Flow, Headset, Heard, Moved, Roles, Source, Want, Why},
     tune::{self, Setting, Value},
 };
-use std::hash::{DefaultHasher, Hash, Hasher};
-use voice::acts::{Key, Outcome, Stop};
-use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::*};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
+};
+use voice::acts::{Key, Outcome, Place, Stop};
+use windows::Win32::{
+    Foundation::{HWND, RECT},
+    UI::WindowsAndMessaging::*,
+};
 
 /// A window with the process it belongs to.
 pub type Window = (usize, u32);
@@ -68,6 +77,46 @@ pub enum Shown {
     Normal,
     Full,
 }
+/// How a window is shown, and its edges: left, top, right and bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stands(pub Shown, pub [i32; 4]);
+impl Stands {
+    /// Whether it is where it was left. Some apps settle by a few pixels
+    /// afterwards, and nobody moves a window by so little.
+    pub fn still(&self, left: &Self) -> bool {
+        let near = |(a, b): (&i32, &i32)| a.abs_diff(*b) <= 8;
+        self.0 == left.0 && (self.0 == Shown::Small || self.1.iter().zip(&left.1).all(near))
+    }
+}
+/// What puts a window back.
+#[derive(Clone, Copy, Debug)]
+pub enum Stood {
+    Here(Spot),
+    #[cfg(test)]
+    Told(Window, Stands),
+}
+#[derive(Clone, Copy, Debug)]
+pub enum Put {
+    Done(Stood),
+    Already,
+    /// Asked for once, and not seen to follow.
+    Unseen(Stood),
+}
+impl From<Placed> for Put {
+    fn from(placed: Placed) -> Self {
+        match placed {
+            Placed::Done { back } => Self::Done(Stood::Here(back)),
+            Placed::Already => Self::Already,
+            Placed::Unseen { back } => Self::Unseen(Stood::Here(back)),
+        }
+    }
+}
+fn app_at(window: Window) -> hands::App {
+    hands::App {
+        window: window.0 as isize,
+        pid: window.1,
+    }
+}
 
 pub trait Pc: Send + Sync {
     /// Gives every app the windows it has open now.
@@ -78,8 +127,46 @@ pub trait Pc: Send + Sync {
     fn start(&self, app: &Application) -> bool;
     fn forward(&self, window: Window) -> bool;
     /// Nothing where the window is gone or belongs to an administrator.
-    fn shown(&self, window: Window) -> Option<Shown>;
-    fn show(&self, window: Window, how: Shown) -> bool;
+    fn stands(&self, window: Window) -> Option<Stands>;
+    /// Moves it and waits until it is there.
+    fn place(&self, window: Window, to: Place) -> Result<Put, hands::Why>;
+    fn put_back(&self, stood: &Stood) -> Result<Put, hands::Why>;
+
+    /// The controls of a window, as a numbered list. With a word, those that
+    /// have it in their name.
+    fn look(&self, window: Window, word: Option<&str>, terms: &Terms) -> Result<View, hands::Why>;
+    fn find(
+        &self,
+        window: Window,
+        name: &str,
+        kind: hands::Kind,
+        terms: &Terms,
+    ) -> Result<hands::Found, hands::Why>;
+    /// Works one control of the last list, once. `yes` is the person's own,
+    /// to exactly this.
+    fn work(
+        &self,
+        view: u32,
+        on: u16,
+        work: &hands::Work,
+        yes: bool,
+        terms: &Terms,
+    ) -> Result<hands::Worked, hands::Why>;
+    /// The same with real keys, where nothing else reaches the field. The
+    /// person is told first.
+    fn type_in(
+        &self,
+        view: u32,
+        on: u16,
+        text: &str,
+        yes: bool,
+        terms: &Terms,
+    ) -> Result<hands::Worked, hands::Why>;
+    /// Whether a control of that name comes in time.
+    fn appears(&self, window: Window, name: &str, terms: &Terms) -> Result<bool, hands::Why>;
+    /// Shows the person in which window Sable works.
+    fn works(&self, window: Window);
+
     /// Whether that window is still there, and still of the same process.
     fn same(&self, window: &Seen) -> bool;
     fn close(&self, leaving: &Leaving) -> (Outcome, Option<Ended>);
@@ -118,6 +205,9 @@ pub trait Pc: Send + Sync {
 /// This PC itself.
 pub struct Windows {
     pub players: Players,
+    /// The line round a window that Sable works in. Without one nothing is
+    /// typed.
+    pub line: Option<Arc<hold::Line>>,
 }
 fn wait(stop: &Stop) -> impl Fn(std::time::Duration) -> bool + '_ {
     |time| stop.wait(time)
@@ -152,13 +242,15 @@ impl Pc for Windows {
     fn forward(&self, window: Window) -> bool {
         hardware::armed() && discovery::focus_window(window.0, window.1)
     }
-    fn shown(&self, window: Window) -> Option<Shown> {
+    fn stands(&self, window: Window) -> Option<Stands> {
         let h = HWND(window.0 as _);
         let known = WindowIdentity::inspect(h).filter(|w| w.pid == window.1 && !w.elevated);
         if known.is_none() || !discovery::window_ok(window.0, window.1) {
             return None;
         }
-        Some(unsafe {
+        let mut r = RECT::default();
+        let how = unsafe {
+            GetWindowRect(h, &mut r).ok()?;
             if IsIconic(h).as_bool() {
                 Shown::Small
             } else if IsZoomed(h).as_bool() {
@@ -166,23 +258,70 @@ impl Pc for Windows {
             } else {
                 Shown::Normal
             }
-        })
+        };
+        Some(Stands(how, [r.left, r.top, r.right, r.bottom]))
     }
-    fn show(&self, window: Window, how: Shown) -> bool {
-        if !hardware::armed() || self.shown(window).is_none() {
-            return false;
+    // From here on each asks by itself whether it is armed.
+    fn place(&self, window: Window, to: Place) -> Result<Put, hands::Why> {
+        let to = match to {
+            Place::Minimized => places::To::Minimized,
+            Place::Maximized => places::To::Maximized,
+            Place::Restored => places::To::Restored,
+            Place::Left => places::To::Left,
+            Place::Right => places::To::Right,
+            Place::NextScreen => places::To::NextScreen,
+            Place::OnTop => places::To::OnTop,
+            Place::NotOnTop => places::To::NotOnTop,
+        };
+        places::place(app_at(window), to).map(Put::from)
+    }
+    fn put_back(&self, stood: &Stood) -> Result<Put, hands::Why> {
+        match stood {
+            Stood::Here(spot) => places::put_back(spot).map(Put::from),
+            #[cfg(test)]
+            Stood::Told(..) => Err(hands::Why::Gone),
         }
-        let h = HWND(window.0 as _);
-        unsafe {
-            let how = match how {
-                Shown::Full => SW_MAXIMIZE,
-                Shown::Normal => SW_RESTORE,
-                // Windows brings the next window forward. That is right only
-                // where this one was in front.
-                Shown::Small if GetForegroundWindow() == h => SW_MINIMIZE,
-                Shown::Small => SW_SHOWMINNOACTIVE,
-            };
-            ShowWindowAsync(h, how).as_bool()
+    }
+
+    fn look(&self, window: Window, word: Option<&str>, terms: &Terms) -> Result<View, hands::Why> {
+        hands::look(app_at(window), word, terms)
+    }
+    fn find(
+        &self,
+        window: Window,
+        name: &str,
+        kind: hands::Kind,
+        terms: &Terms,
+    ) -> Result<hands::Found, hands::Why> {
+        hands::find(app_at(window), name, &[kind], terms)
+    }
+    fn work(
+        &self,
+        view: u32,
+        on: u16,
+        work: &hands::Work,
+        yes: bool,
+        terms: &Terms,
+    ) -> Result<hands::Worked, hands::Why> {
+        hands::work(view, on, work.clone(), yes, terms)
+    }
+    fn type_in(
+        &self,
+        view: u32,
+        on: u16,
+        text: &str,
+        yes: bool,
+        terms: &Terms,
+    ) -> Result<hands::Worked, hands::Why> {
+        let line = self.line.clone().ok_or(hands::Why::Unshown)?;
+        hands::type_in(view, on, text, yes, line, terms)
+    }
+    fn appears(&self, window: Window, name: &str, terms: &Terms) -> Result<bool, hands::Why> {
+        hands::appears(app_at(window), name, terms)
+    }
+    fn works(&self, window: Window) {
+        if let Some(line) = &self.line {
+            line.works(HWND(window.0 as _))
         }
     }
     fn same(&self, window: &Seen) -> bool {

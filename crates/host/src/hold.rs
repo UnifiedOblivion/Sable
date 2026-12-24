@@ -253,6 +253,8 @@ impl Line {
     }
     /// A ring round the control that is worked next, or that is asked about.
     /// In screen pixels.
+    // The hands do not say yet where a control is.
+    #[allow(dead_code)]
     pub fn ring(&self, control: Option<(Rect, bool)>) {
         if let Some(up) = held(&self.up).as_ref() {
             up.ask(Ask::Ring(control));

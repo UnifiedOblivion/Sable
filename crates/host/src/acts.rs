@@ -24,6 +24,7 @@ use voice::{
 };
 use work::{Held, Here, Way, Worked};
 
+mod inside;
 mod later;
 mod notch;
 mod pc;
@@ -35,6 +36,8 @@ mod tests;
 
 /// In a proof, in a test, and where the person has switched it off.
 pub const OFF: &str = "Windows actions are disabled";
+/// To a run that would go on where the person has taken the keyboard.
+const YOURS: &str = "The keyboard is yours. Say “go on” for the rest";
 /// "It" is the last thing done for so long. Later nobody means that.
 const IT: Duration = Duration::from_secs(300);
 /// How many changes can still be taken back.
@@ -93,6 +96,11 @@ pub struct Acts {
     held: Option<(u64, Held, Act)>,
     asked: Option<Asked>,
     last: Option<(Instant, Last)>,
+    /// The window that was read last, for the steps in it.
+    viewed: Option<inside::Viewed>,
+    /// The request that the person's own hand ended. Nothing more is worked
+    /// for that one.
+    touched: Option<u64>,
     /// Ends what was begun by a button of the Notch and has no run.
     hand: Stop,
     /// Such an act, while the person is asked which of these is meant.
@@ -168,9 +176,13 @@ impl Acts {
             },
         ))
     }
-    fn remember(&mut self, act: &Act, app: Option<String>) {
+    fn remember(&mut self, act: &Act, app: Option<String>, outcome: &Outcome) {
         let mut last = Last::of(act);
         last.app = app.or(last.app);
+        if let Outcome::Not { offer: Some(o), .. } = outcome {
+            // What is left of the steps in a window waits for a "go on".
+            last.rest = matches!(*o.act, Act::Work { .. }).then(|| (*o.act).clone());
+        }
         // The ones that were not chosen are "the other one".
         if let (Some(asked), Some(app)) = (self.asked.take(), &last.app) {
             if asked.answers.contains(app) && asked.values.is_none() {
@@ -226,19 +238,24 @@ impl App {
         let armed = hardware::armed() || cfg!(test) && self.acts.pc.is_some();
         armed && self.bar.writable && self.bar.prefs.desktop_actions
     }
-    fn here(&self, stop: Stop) -> Here {
-        let players = &self.media.players;
-        let pc = self.acts.pc.clone();
-        Here {
-            pc: pc.unwrap_or_else(|| {
-                Arc::new(pc::Windows {
-                    players: players.clone(),
-                })
+    /// `inside` is for what works in the window of an app, with the line round
+    /// it. Only this thread can make that line.
+    fn here(&mut self, stop: Stop, inside: bool) -> Here {
+        let pc = match self.acts.pc.clone() {
+            Some(pc) => pc,
+            None => Arc::new(pc::Windows {
+                players: self.media.players.clone(),
+                line: inside.then(|| self.deed_hold()),
             }),
+        };
+        Here {
+            pc,
             apps: self.bar.inventory.apps.clone(),
             front: self.voice_target.as_ref().map(pc::Seen::of),
             stop,
             hides_taskbar: self.bar.prefs.hide_windows_taskbar,
+            excluded: self.bar.prefs.screen_context_excluded_apps.clone(),
+            viewed: self.acts.viewed.clone().filter(|_| inside),
             known: OnceCell::new(),
         }
     }
@@ -280,8 +297,12 @@ impl App {
         if let Some(worked) = self.sables_own(&act) {
             return self.came(act, worked, to);
         }
+        let inside = matches!(act, Act::Work { .. });
+        if inside && self.acts.touched == Some(self.acts.request) {
+            return self.answer_act(&act, not(YOURS), to);
+        }
         let value = self.acts.value_of(&act);
-        let here = self.here(stop);
+        let here = self.here(stop, inside);
         let what = act.clone();
         self.begin_act(act, to, move || match value {
             Some((s, value)) => work::setting(&here, s, &value).unwrap_or_else(|no| *no),
@@ -298,7 +319,7 @@ impl App {
         if !self.may_act() {
             return self.answer_act(&act, not(OFF), to);
         }
-        let here = self.here(stop);
+        let here = self.here(stop, held.inside());
         match held {
             held if yes => self.begin_act(act, to, move || work::agreed(&here, held)),
             Held::Keep(..) => self.begin_act(act, to, move || work::declined(&here, held)),
@@ -346,7 +367,15 @@ impl App {
             app,
             ended,
             own,
+            viewed,
+            touched,
         } = worked;
+        if viewed.is_some() {
+            self.acts.viewed = viewed
+        }
+        if touched {
+            self.acts.touched = Some(self.acts.request)
+        }
         if let Some((patch, says)) = own {
             let (came, change) = self.patch_spoken(patch, says);
             outcome = came;
@@ -368,6 +397,8 @@ impl App {
             if self.acts.changes.len() > KEPT {
                 self.acts.changes.remove(0);
             }
+            // One that was stopped half way has done something as well.
+            self.acts.acted = Some(self.acts.request);
             if let Outcome::Done { undo, .. } = &mut outcome {
                 *undo = Some(Undo(number))
             }
@@ -404,7 +435,7 @@ impl App {
                     );
                     front.then(|| self.front_app()).flatten()
                 });
-                self.acts.remember(&act, app)
+                self.acts.remember(&act, app, &outcome)
             }
         }
         self.answer_act(&act, outcome, to)
@@ -521,11 +552,8 @@ impl App {
         if others.is_empty() {
             return self.answer_act(&act, work::together(all), to);
         }
-        let here = self.here(stop);
-        self.begin_act(act, to, move || {
-            all.push(work::take_back(&here, Way::All(others)).outcome);
-            work::together(all).into()
-        })
+        let here = self.here(stop, others.iter().any(Way::inside));
+        self.begin_act(act, to, move || work::all_back(&here, all, others))
     }
     fn own_back(&mut self, way: Way) -> Outcome {
         match way {

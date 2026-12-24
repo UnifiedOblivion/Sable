@@ -3,7 +3,7 @@
 //! What touches Sable's own settings runs in a process of its own, with a
 //! data folder of its own.
 use super::{
-    pc::{Front, Pc, Seen, Shown, Window, Windows},
+    pc::{Front, Pc, Put, Seen, Shown, Stands, Stood, Window, Windows},
     *,
 };
 use crate::{
@@ -12,6 +12,7 @@ use crate::{
     settings_held::apart,
 };
 use hardware::{AudioDevice, MediaKey};
+use platform_win::hands::{self, Care, Found, Item, Kind, Risk, State as Control, Terms, View};
 use sound::{Flow, Headset, Heard, Moved, Roles, Source, Want, Why};
 use std::{
     result::Result,
@@ -19,12 +20,23 @@ use std::{
 };
 use voice::acts::{Class, Key, Level, Music, Of, Place, Power, Step, Then, Work};
 
+mod inside;
+
 /// The pretended PC as it stands.
 #[derive(Default)]
 struct Room {
     apps: Vec<discovery::Application>,
     front: Front,
-    shown: Vec<(Window, Shown)>,
+    stands: Vec<(Window, Stands)>,
+    /// What is in the window of Discord, and the number of its last list.
+    controls: Vec<Item>,
+    list: u32,
+    /// Windows has put the app to sleep.
+    asleep: bool,
+    /// The person touches the keyboard while Sable types.
+    touch: bool,
+    /// How often the person was shown in which window Sable works.
+    line: usize,
     level: f32,
     muted: bool,
     silent: bool,
@@ -37,6 +49,17 @@ struct Room {
     stuck: bool,
     /// Everything that was asked to change.
     log: Vec<String>,
+}
+const SCREEN: [i32; 4] = [0, 0, 1920, 1080];
+const ACTS: Care = Care::Ask(Risk::Acts);
+fn control(n: u16, kind: Kind, name: &str, state: Control, care: Care) -> Item {
+    Item {
+        n,
+        kind,
+        name: name.into(),
+        state,
+        care,
+    }
 }
 #[derive(Clone, Default)]
 struct Stand(Arc<Mutex<Room>>);
@@ -66,7 +89,17 @@ impl Stand {
                 app("Sublime Merge", None),
             ],
             front: Front::at((9, 9), 0),
-            shown: vec![((1, 7), Shown::Normal), ((2, 7), Shown::Full)],
+            stands: vec![
+                ((1, 7), Stands(Shown::Normal, [100, 100, 900, 700])),
+                ((2, 7), Stands(Shown::Full, SCREEN)),
+            ],
+            controls: vec![
+                control(1, Kind::Switch, "Mute", Control::Off, Care::Free),
+                control(2, Kind::Field, "Message", Control::Empty, Care::Free),
+                control(3, Kind::Button, "Send", Control::None, ACTS),
+                control(4, Kind::Button, "Delete", Control::None, ACTS),
+                control(5, Kind::Button, "Emoji", Control::None, Care::Free),
+            ],
             level: 0.4,
             devices: vec![
                 device("a", "Speakers (Desk)", true),
@@ -138,19 +171,165 @@ impl Pc for Stand {
         }
         true
     }
-    fn shown(&self, window: Window) -> Option<Shown> {
+    fn stands(&self, window: Window) -> Option<Stands> {
         let room = self.room();
-        let known = room.shown.iter().find(|(w, _)| *w == window);
-        known.map(|(_, shown)| *shown)
+        let known = room.stands.iter().find(|(w, _)| *w == window);
+        known.map(|(_, stands)| *stands)
     }
-    fn show(&self, window: Window, how: Shown) -> bool {
-        self.note(format!("show {} {how:?}", window.0));
-        let mut room = self.room();
-        if !room.stuck {
-            let there = room.shown.iter_mut().find(|(w, _)| *w == window);
-            there.unwrap().1 = how
+    fn place(&self, window: Window, to: Place) -> Result<Put, hands::Why> {
+        let was = self.stands(window).ok_or(hands::Why::Gone)?;
+        let [_, _, right, bottom] = SCREEN;
+        let is = match to {
+            Place::Minimized => Stands(Shown::Small, was.1),
+            Place::Maximized => Stands(Shown::Full, SCREEN),
+            Place::Left => Stands(Shown::Normal, [0, 0, right / 2, bottom]),
+            Place::Right => Stands(Shown::Normal, [right / 2, 0, right, bottom]),
+            Place::NextScreen => return Err(hands::Why::OneScreen),
+            _ => Stands(Shown::Normal, was.1),
+        };
+        if is == was {
+            return Ok(Put::Already);
         }
-        true
+        self.note(format!("place {} {to:?}", window.0));
+        let mut room = self.room();
+        let back = Stood::Told(window, was);
+        if room.stuck {
+            return Ok(Put::Unseen(back));
+        }
+        let there = room.stands.iter_mut().find(|(w, _)| *w == window);
+        there.unwrap().1 = is;
+        Ok(Put::Done(back))
+    }
+    fn put_back(&self, stood: &Stood) -> Result<Put, hands::Why> {
+        let Stood::Told(window, was) = stood else {
+            panic!("a real window")
+        };
+        self.note(format!("put back {} {:?}", window.0, was.0));
+        let now = self.stands(*window).ok_or(hands::Why::Gone)?;
+        let mut room = self.room();
+        let there = room.stands.iter_mut().find(|(w, _)| w == window);
+        there.unwrap().1 = *was;
+        Ok(Put::Done(Stood::Told(*window, now)))
+    }
+
+    fn look(&self, window: Window, word: Option<&str>, _: &Terms) -> Result<View, hands::Why> {
+        let mut room = self.room();
+        // It wakes once its window is in front.
+        room.asleep &= room.front.window != window;
+        if room.asleep {
+            return Err(hands::Why::Asleep);
+        }
+        room.list += 1;
+        let has = |i: &&Item| word.is_none_or(|w| i.name.contains(w));
+        let mut items: Vec<_> = room.controls.iter().filter(has).cloned().collect();
+        let matched = !items.is_empty();
+        if !matched {
+            items = room.controls.clone()
+        }
+        Ok(View {
+            id: room.list,
+            items,
+            left_out: 0,
+            matched,
+        })
+    }
+    fn find(
+        &self,
+        window: Window,
+        name: &str,
+        kind: Kind,
+        terms: &Terms,
+    ) -> Result<Found, hands::Why> {
+        let mut view = self.look(window, None, terms)?;
+        view.items.retain(|i| i.name == name && i.kind == kind);
+        Ok(match view.items.len() {
+            0 => Found::Missing,
+            1 => Found::One(view),
+            _ => Found::Many(view),
+        })
+    }
+    fn work(
+        &self,
+        view: u32,
+        on: u16,
+        work: &hands::Work,
+        yes: bool,
+        _: &Terms,
+    ) -> Result<hands::Worked, hands::Why> {
+        use hands::{Change, Work, Worked};
+        let mut room = self.room();
+        if view != room.list {
+            return Err(hands::Why::Old);
+        }
+        let at = room.controls.iter().position(|i| i.n == on);
+        let at = at.ok_or(hands::Why::Changed)?;
+        let item = room.controls[at].clone();
+        let name = item.name;
+        if let (Care::Ask(risk), false) = (item.care, yes) {
+            let kind = item.kind;
+            return Ok(Worked::Asks { name, kind, risk });
+        }
+        if let Work::Write(_) = work {
+            return Ok(Worked::Keys { name });
+        }
+        let now = match work {
+            Work::Switch(true) => Control::On,
+            Work::Switch(false) => Control::Off,
+            _ => item.state.clone(),
+        };
+        if matches!(work, Work::Switch(_)) && now == item.state {
+            return Ok(Worked::Already { name });
+        }
+        room.log.push(format!("{work:?} {name}"));
+        if room.stuck {
+            return Ok(Worked::Unseen { name });
+        }
+        let back = match work {
+            Work::Switch(on) => Some(Work::Switch(!on)),
+            _ => None,
+        };
+        let change = match work {
+            Work::Switch(_) => Change::State {
+                before: item.state.word().into(),
+                after: now.word().into(),
+            },
+            _ => Change::Opened,
+        };
+        room.controls[at].state = now;
+        Ok(Worked::Seen { name, change, back })
+    }
+    fn type_in(
+        &self,
+        view: u32,
+        on: u16,
+        text: &str,
+        _: bool,
+        _: &Terms,
+    ) -> Result<hands::Worked, hands::Why> {
+        use hands::{Change, Work, Worked};
+        let mut room = self.room();
+        assert_eq!(view, room.list);
+        if std::mem::take(&mut room.touch) {
+            return Ok(Worked::Stopped { typed: 0 });
+        }
+        let item = room.controls.iter_mut().find(|i| i.n == on).unwrap();
+        let name = item.name.clone();
+        item.state = Control::Full;
+        room.log.push(format!("type {text:?} into {name}"));
+        Ok(Worked::Seen {
+            name,
+            change: Change::State {
+                before: "empty".into(),
+                after: "has text".into(),
+            },
+            back: Some(Work::Write(String::new())),
+        })
+    }
+    fn appears(&self, _: Window, name: &str, _: &Terms) -> Result<bool, hands::Why> {
+        Ok(self.room().controls.iter().any(|i| i.name == name))
+    }
+    fn works(&self, _: Window) {
+        self.room().line += 1
     }
     fn same(&self, _: &Seen) -> bool {
         true
@@ -609,6 +788,7 @@ fn unarmed_no_act_changes_the_pc() {
     // And each door by itself.
     let pc = Windows {
         players: Default::default(),
+        line: None,
     };
     let stop = Stop::default();
     let app = discovery::Application {
@@ -622,7 +802,27 @@ fn unarmed_no_act_changes_the_pc() {
         front: None,
         stop: &stop,
     };
-    assert!(!pc.start(&app) && !pc.forward((1, 1)) && !pc.show((1, 1), Shown::Small));
+    assert!(!pc.start(&app) && !pc.forward((1, 1)));
+    let off = hands::Why::Unarmed;
+    let terms = voice::hands::terms(vec![], &stop);
+    assert_eq!(pc.place((1, 1), Place::Left).unwrap_err(), off);
+    assert_eq!(pc.look((1, 1), None, &terms).unwrap_err(), off);
+    let found = pc.find((1, 1), "Send", Kind::Button, &terms);
+    assert_eq!(found.unwrap_err(), off);
+    let press = hands::Work::Press;
+    assert_eq!(pc.work(1, 1, &press, true, &terms).unwrap_err(), off);
+    assert_eq!(pc.appears((1, 1), "Send", &terms).unwrap_err(), off);
+    // No line, no hands. With one it is the line that is refused.
+    let typed = pc.type_in(1, 1, "x", true, &terms);
+    assert_eq!(typed.unwrap_err(), hands::Why::Unshown);
+    let line = Some(shell(&Stand::new()).deed_hold());
+    let lined = Windows {
+        players: Default::default(),
+        line,
+    };
+    let typed = lined.type_in(1, 1, "x", true, &terms);
+    assert_eq!(typed.unwrap_err(), off);
+    lined.works((1, 1));
     assert!(!pc.open("https://example.com") && !pc.page("ms-settings:") && !pc.keep(1));
     assert!(!pc.media_key(MediaKey::PlayPause));
     assert_eq!(pc.close(&leaving).0, not(OFF));
@@ -831,8 +1031,16 @@ fn everything_that_can_go_back_does() {
                 app: name("Spotify"),
                 to: Place::Minimized,
             },
-            vec!["show 2 Small"],
-            vec!["show 2 Full"],
+            vec!["place 2 Minimized"],
+            vec!["put back 2 Full"],
+        ),
+        (
+            Act::Place {
+                app: name("Discord"),
+                to: Place::Left,
+            },
+            vec!["place 1 Left"],
+            vec!["put back 1 Normal"],
         ),
         (
             Act::Media {
@@ -1022,6 +1230,8 @@ fn every_setting_has_the_page_that_is_offered() {
         front: None,
         stop: Stop::default(),
         hides_taskbar: false,
+        excluded: vec![],
+        viewed: None,
         known: OnceCell::new(),
     };
     for s in tune::rows() {
@@ -1044,21 +1254,11 @@ fn what_has_no_hands_yet_says_so() {
     let stand = Stand::new();
     let mut app = shell(&stand);
     for act in every() {
-        let later = matches!(
-            act,
-            Act::Music { .. } | Act::Look { .. } | Act::Work { .. } | Act::Cannot { .. }
-        );
-        if later {
+        if matches!(act, Act::Music { .. } | Act::Cannot { .. }) {
             let came = ask(&mut app, &[act]).remove(0);
             assert!(says(&came).starts_with("Sable can’t"), "{came:?}");
         }
     }
-    let left = Act::Place {
-        app: name("Discord"),
-        to: Place::Left,
-    };
-    let came = ask(&mut app, &[left]).remove(0);
-    assert_eq!(came, not("Sable can’t move windows yet"));
     assert!(stand.log().is_empty());
     app.bar.writable = false;
 }

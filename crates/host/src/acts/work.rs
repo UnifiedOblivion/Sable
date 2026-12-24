@@ -1,12 +1,13 @@
 //! One act on a worker: from its class to the outcome that was read back.
 //! Nothing here touches the window thread or Sable's own state.
-use super::{already, done, later, not, pc::*, sounds, unseen, OFF};
+use super::{already, done, inside, later, not, pc::*, sounds, unseen, OFF};
 use crate::{
     desktop::{Ended, Forced, Leaving},
     media::asks::Back,
 };
 use platform_win::{
     discovery::Application,
+    hands::{Terms, Why},
     sound::{Change, Headset, Moved, Source},
     tune::{self, Kind, Part, Risk, Setting, Value, Want},
 };
@@ -43,6 +44,10 @@ pub struct Here {
     pub stop: Stop,
     /// Sable itself keeps the Windows taskbar away.
     pub hides_taskbar: bool,
+    /// Apps the person has closed to Sable's eyes.
+    pub excluded: Vec<String>,
+    /// The window that was read last.
+    pub viewed: Option<inside::Viewed>,
     pub known: OnceCell<Apps>,
 }
 
@@ -62,6 +67,10 @@ pub struct Worked {
     /// A setting of Sable's own does what was asked: the change, and what
     /// to say of it.
     pub own: Option<(serde_json::Value, String)>,
+    /// A window that was read, for the steps in it.
+    pub viewed: Option<inside::Viewed>,
+    /// The person's own hand ended it. Only they start it again.
+    pub touched: bool,
 }
 impl From<Outcome> for Worked {
     fn from(outcome: Outcome) -> Self {
@@ -73,11 +82,13 @@ impl From<Outcome> for Worked {
             app: None,
             ended: None,
             own: None,
+            viewed: None,
+            touched: false,
         }
     }
 }
 impl Worked {
-    fn of(mut self, app: &str) -> Self {
+    pub fn of(mut self, app: &str) -> Self {
         self.app = Some(app.to_owned());
         self
     }
@@ -100,6 +111,16 @@ pub enum Held {
     Setting(&'static Setting, Value),
     /// A change of the screen that goes back by itself.
     Keep(u64, String),
+    /// Steps in a window, of which the first was asked about.
+    Rest(inside::Rest),
+    /// A field that goes back to what was in it, and what goes back after it.
+    Back(inside::Control, Vec<Way>),
+}
+impl Held {
+    /// Whether it leads into the window of an app.
+    pub fn inside(&self) -> bool {
+        matches!(self, Self::Rest(_) | Self::Back(..))
+    }
 }
 /// How to take one change back.
 pub enum Way {
@@ -110,8 +131,11 @@ pub enum Way {
     Tune(u64),
     /// Start an app again that was closed.
     Open(Application),
-    /// Each window with how it was and how it is now.
-    Shown(Vec<(Window, Shown, Shown)>, String),
+    /// Each window with what puts it back, and how it was left. One that had
+    /// not followed yet was left no way in particular.
+    Placed(Vec<(Window, Stood, Option<Stands>)>, String),
+    /// A control inside a window.
+    Control(inside::Control),
     /// A setting of Sable's own: before, and after.
     Own(serde_json::Value, serde_json::Value),
     /// A note, a reminder, an alarm or a timer that was made.
@@ -121,8 +145,22 @@ pub enum Way {
     /// Several, the last change first.
     All(Vec<Way>),
 }
+impl Way {
+    /// Whether it leads into the window of an app.
+    pub fn inside(&self) -> bool {
+        match self {
+            Self::Control(_) => true,
+            Self::All(ways) => ways.iter().any(Self::inside),
+            _ => false,
+        }
+    }
+}
 
 impl Here {
+    /// What the hands may read, and what stops them.
+    pub fn terms(&self) -> Terms {
+        voice::hands::terms(self.excluded.clone(), &self.stop)
+    }
     /// The apps as they are now. Looked at once in an act, and only where it
     /// names one.
     pub fn known(&self) -> &Apps {
@@ -226,7 +264,7 @@ fn ask(here: &Here, act: &Act) -> Result<Worked, Not> {
         _ => Ok(later::yet("do that")),
     }
 }
-fn question(asks: String, yes: String, held: Held) -> Worked {
+pub fn question(asks: String, yes: String, held: Held) -> Worked {
     let no = match held {
         Held::Keep(..) => "Put it back",
         _ => "Don’t",
@@ -260,6 +298,11 @@ pub fn agreed(here: &Here, held: Held) -> Worked {
             true => Worked::from(done(says)).with(Some(Way::Tune(change))),
             false => not("It had gone back already").into(),
         },
+        Held::Rest(rest) => inside::go(here, rest, true),
+        Held::Back(control, rest) => {
+            let first = inside::control_back(here, control, true);
+            all_back(here, vec![first.outcome], rest)
+        }
     }
 }
 /// The person said no, or nothing.
@@ -290,7 +333,8 @@ fn carry_out(here: &Here, act: &Act) -> Result<Worked, Not> {
         Act::Link { to } => link(here, to)?,
         Act::Photos { of } => here.pc.files(true, of, &here.stop).into(),
         Act::Songs { of } => here.pc.files(false, of, &here.stop).into(),
-        Act::Look { .. } | Act::Work { .. } => later::hands(here, act),
+        Act::Look { app, find, .. } => inside::look(here, app, find.as_deref())?,
+        Act::Work { view, steps } => inside::work(here, *view, steps),
         Act::Cannot { page, .. } => {
             let mut no = later::yet("do that");
             let found = page.as_deref().map(tune::pages).unwrap_or_default();
@@ -313,7 +357,7 @@ fn carry_out(here: &Here, act: &Act) -> Result<Worked, Not> {
 
 // ---- Apps and their windows ----
 
-fn open(here: &Here, said: &str) -> Result<Worked, Not> {
+pub fn open(here: &Here, said: &str) -> Result<Worked, Not> {
     let (name, app) = here.app(said, Among::Installed)?;
     Ok(bring(here, app)?.of(&name))
 }
@@ -377,7 +421,7 @@ fn leave(
 }
 /// The windows of an app, or the one in front as Ask began, and what to call
 /// it.
-fn windows_of(here: &Here, app: Option<&str>) -> Result<(Vec<Window>, String), Not> {
+pub fn windows_of(here: &Here, app: Option<&str>) -> Result<(Vec<Window>, String), Not> {
     let Some(said) = app else {
         let front = here.front.as_ref().filter(|w| here.pc.same(w));
         let Some(w) = front else {
@@ -405,57 +449,61 @@ fn windows_of(here: &Here, app: Option<&str>) -> Result<(Vec<Window>, String), N
     Ok((windows, name))
 }
 fn place(here: &Here, app: Option<&str>, to: Place) -> Result<Worked, Not> {
-    let (how, word) = match to {
-        Place::Minimized => (Shown::Small, "minimized"),
-        Place::Maximized => (Shown::Full, "maximized"),
-        Place::Restored => (Shown::Normal, "back in its size"),
-        _ => return later::place(here, app, to),
+    let is = match to {
+        Place::Minimized => "is minimized",
+        Place::Maximized => "is maximized",
+        Place::Restored => "is back in its size",
+        Place::Left => "is on the left half",
+        Place::Right => "is on the right half",
+        Place::NextScreen => "is on the next display",
+        Place::OnTop => "stays on top",
+        Place::NotOnTop => "no longer stays on top",
     };
     let (mut windows, name) = windows_of(here, app)?;
-    let state = |w: &Window| here.pc.shown(*w);
-    if how != Shown::Small {
+    if to != Place::Minimized {
         // Of several the one that is small is wanted back, and the one on top
         // is meant for the rest.
-        let small = windows.iter().position(|w| state(w) == Some(Shown::Small));
-        let at = small.filter(|_| how == Shown::Normal).unwrap_or(0);
+        let small = |w: &Window| here.pc.stands(*w).is_some_and(|s| s.0 == Shown::Small);
+        let at = windows.iter().position(small);
+        let at = at.filter(|_| to == Place::Restored).unwrap_or(0);
         windows = vec![windows[at]];
     }
-    let states: Vec<_> = windows
-        .iter()
-        .filter_map(|w| Some((*w, state(w)?)))
-        .collect();
-    if states.is_empty() {
-        let says = format!("Windows won’t let Sable change {name}. It may run as administrator");
-        return Ok(not(&says).into());
-    }
-    let turned: Vec<_> = states
-        .into_iter()
-        .filter(|(w, was)| *was != how && here.pc.show(*w, how))
-        .collect();
-    if turned.is_empty() {
-        let all = windows.iter().all(|w| state(w) == Some(how));
-        return Ok(match all {
-            true => already(&format!("{name} is {word} already")),
-            false => not(&format!("Windows didn’t let Sable change {name}")),
+    let (mut back, mut followed, mut refused) = (vec![], true, None);
+    for window in windows {
+        if here.stop.stopped() {
+            break;
         }
-        .into());
+        let (stood, left) = match here.pc.place(window, to) {
+            Ok(Put::Done(stood)) => (stood, here.pc.stands(window)),
+            Ok(Put::Unseen(stood)) => {
+                followed = false;
+                (stood, None)
+            }
+            Ok(Put::Already) => continue,
+            Err(why) => {
+                refused = Some(why);
+                continue;
+            }
+        };
+        back.push((window, stood, left))
     }
-    // One that was small comes back as large as it was before that.
-    let is = |now: Option<Shown>| match how {
-        Shown::Normal => now.is_some_and(|now| now != Shown::Small),
-        how => now == Some(how),
+    let outcome = match (back.is_empty(), refused) {
+        _ if here.stop.stopped() => Outcome::Stopped,
+        (_, Some(why)) => no(why),
+        (true, None) if to == Place::NotOnTop => already(&format!("{name} doesn’t stay on top")),
+        (true, None) => already(&format!("{name} {is} already")),
+        (false, _) if followed => done(format!("{name} {is}")),
+        _ => unseen(format!("{name} was asked, and doesn’t follow yet")),
     };
-    let there = here.until(FOLLOWS, LOOK, || turned.iter().all(|(w, _)| is(state(w))))?;
-    let back = turned
-        .iter()
-        .map(|(w, was)| (*w, *was, state(w).unwrap_or(how)))
-        .collect();
-    let says = format!("{name} is {word}");
-    Ok(match there {
-        true => Worked::from(done(says)).with(Some(Way::Shown(back, name.clone()))),
-        false => unseen(format!("{name} was asked, and doesn’t follow yet")).into(),
+    let back = (!back.is_empty()).then(|| Way::Placed(back, name.clone()));
+    Ok(Worked::from(outcome).with(back).of(&name))
+}
+/// Why nothing was done, in the words of the hands.
+pub fn no(why: Why) -> Outcome {
+    match why {
+        Why::Unarmed => not(OFF),
+        why => not(why.says().trim_end_matches('.')),
     }
-    .of(&name))
 }
 fn find(here: &Here, app: Option<&str>, text: &str) -> Result<Worked, Not> {
     let (windows, name) = windows_of(here, app)?;
@@ -707,35 +755,54 @@ pub fn take_back(here: &Here, way: Way) -> Worked {
             };
             bring(here, &app).unwrap_or_else(|no| *no)
         }
-        Way::Shown(windows, name) => shown_back(here, &windows, &name)
-            .unwrap_or_else(|no| *no)
-            .outcome
-            .into(),
-        Way::All(ways) => {
-            let all = ways.into_iter().map(|way| take_back(here, way).outcome);
-            together(all.collect()).into()
-        }
+        Way::Placed(windows, name) => placed_back(here, &windows, &name).into(),
+        Way::Control(control) => inside::control_back(here, control, false),
+        Way::All(ways) => all_back(here, vec![], ways),
         // Sable's own, taken back on the thread that holds them.
         Way::Own(..) | Way::Entry(_) | Way::Timer(..) => not(OFF).into(),
     }
 }
-fn shown_back(here: &Here, windows: &[(Window, Shown, Shown)], name: &str) -> Result<Worked, Not> {
-    let mut all = windows.iter();
-    if !all.all(|(w, _, now)| here.pc.shown(*w) == Some(*now)) {
-        return Ok(theirs(name).into());
+/// One after another, up to one that is asked about first. The rest waits for
+/// the answer with it.
+pub fn all_back(here: &Here, mut all: Vec<Outcome>, ways: Vec<Way>) -> Worked {
+    let mut ways = ways.into_iter();
+    while let Some(way) = ways.next() {
+        let mut worked = take_back(here, way);
+        if let Some(Held::Back(_, rest)) = &mut worked.held {
+            rest.extend(ways);
+            return worked;
+        }
+        all.push(worked.outcome)
     }
-    for (w, was, _) in windows {
-        here.pc.show(*w, *was);
+    together(all).into()
+}
+fn placed_back(here: &Here, windows: &[(Window, Stood, Option<Stands>)], name: &str) -> Outcome {
+    // Where one was moved by hand since, the person has them as they want.
+    let still = |(window, _, left): &(Window, Stood, Option<Stands>)| {
+        left.is_none_or(|left| {
+            let now = here.pc.stands(*window);
+            now.is_none_or(|now| now.still(&left))
+        })
+    };
+    if !windows.iter().all(still) {
+        return theirs(name);
     }
-    let there = here.until(FOLLOWS, LOOK, || {
-        let mut all = windows.iter();
-        all.all(|(w, was, _)| here.pc.shown(*w) == Some(*was))
-    })?;
-    Ok(match there {
-        true => done(format!("{name} is as it was")),
-        false => unseen(format!("{name} was asked, and doesn’t follow yet")),
+    let (mut there, mut refused) = (true, None);
+    for (_, stood, _) in windows {
+        if here.stop.stopped() {
+            return Outcome::Stopped;
+        }
+        match here.pc.put_back(stood) {
+            Ok(Put::Done(_) | Put::Already) => {}
+            Ok(Put::Unseen(_)) => there = false,
+            Err(why) => refused = Some(why),
+        }
     }
-    .into())
+    match refused {
+        Some(why) => no(why),
+        None if there => done(format!("{name} is as it was")),
+        None => unseen(format!("{name} was asked, and doesn’t follow yet")),
+    }
 }
 /// Somebody changed it since, and what they made of it stays.
 pub fn theirs(what: &str) -> Outcome {

@@ -64,7 +64,9 @@ You can also say “Set status indicators to still,” “Set indicator color to
 
 ## Control Sable and Windows
 
-Start a fresh **Ask** with **Ctrl+Win+Shift**. Direct commands run on the PC after transcription. Cloud transcription can still send speech to your provider. Sable does not execute commands from a model reply, an image or a follow-up question.
+Start a fresh **Ask** with **Ctrl+Win+Shift**. Sable understands the requests below on this PC, after transcription, and several in one sentence: “Open Slack, turn Spotify down and lock my PC.” Cloud transcription can still send speech to your provider. For other wording Ask lets your model choose what to do, once you have allowed that. Only your own words count: text in a window, a page, an image or an earlier answer never changes anything.
+
+The Notch says what happened after Sable has looked. **Undo** stands beside it for a moment where a change can be taken back, and takes back all that the request changed. Sable asks first where something can’t be taken back.
 
 | Goal | Say |
 | --- | --- |
@@ -77,10 +79,15 @@ Start a fresh **Ask** with **Ctrl+Win+Shift**. Direct commands run on the PC aft
 | Reverse a voice change | “Undo last setting” works during the same session if the setting hasn’t changed again. “Undo” right after a change does the same. |
 | Open or manage an app | “Open VS Code”, “Minimize this window”, “Close this window” or “Quit Discord”. An app that asks whether to save stays open and comes to the front. |
 | End an app that doesn’t answer | “Force quit Discord”. Sable asks first, because unsaved work is lost. |
+| Place a window | “Put Discord on the left”, “Move Slack to the other screen” or “Keep this window on top” |
+| Change a setting of Windows | “Turn on night light”, “Switch the sound to my headphones” or “Set the brightness to 40 percent” |
+| Lock, sleep or restart | “Lock my PC” or “Restart the PC”. Sable asks first, except for locking and turning off the screen. |
+| Work inside an app | “Mute me in Discord”. Your model reads the names of the controls in that one window, once you have allowed that. Your first key or movement stops Sable while it types. Say “Go on” for the rest. |
+| Go on from the last request | “And Discord too”, “a bit more”, “the other one” or “Undo that” |
 | Search inside an app | “Search Notepad for release notes”. Sable needs an accessible Find field. |
 | Change the PC’s volume | “Turn the volume down”, “Set the volume to 30 percent” or “Mute” |
 | Adjust one app | “Set Slack to 30 percent”, “Turn Slack down” or “Mute Slack”. The app needs an active audio session. |
-| Control what plays | “Pause”, “Play”, “Next song” or “Previous song” |
+| Control what plays | “Pause”, “Next song”, “Skip to 2:10”, “Shuffle” or “Play this song on repeat” |
 | Find media | “Find photos of London” or “Make a playlist of jazz” |
 
 Media search checks the Windows Pictures or Music folder, including subfolders, with a limit of 25,000 entries and 500 matches. It checks file and folder names and samples descriptive tags from up to 600 local files for up to four seconds. It doesn’t analyze image contents. Explorer selects the first matching photo. Each playlist is a new M3U8 file in Music.

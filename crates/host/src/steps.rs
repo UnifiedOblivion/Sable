@@ -581,6 +581,8 @@ impl App {
         true
     }
     /// The microphone is open for an answer in words, or no longer is.
+    // Nothing listens for a yes or a no yet.
+    #[allow(dead_code)]
     pub fn deed_hears(&mut self, open: bool) {
         self.deed_steps_mut().hear(open);
         self.deed_shown()

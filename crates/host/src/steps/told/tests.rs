@@ -285,6 +285,29 @@ fn a_typed_request_asks_first_then_says_how_it_ended_and_what_else_there_is() {
     assert_eq!((steps.mark(), steps.key()), (At::Left, None));
     assert_eq!(app.deeds.records[0].how, How::Declined);
 }
+/// The list of what was done says what had left the PC for it.
+#[test]
+fn what_was_understood_here_never_left_the_pc() {
+    let (_com, mut app) = shell();
+    for (mode, known, sent) in [
+        (VoiceMode::Cloud, Some(false), Sent::Nothing),
+        (VoiceMode::Cloud, Some(true), Sent::Voice),
+        (VoiceMode::Cloud, None, Sent::Words),
+        (VoiceMode::Local, Some(true), Sent::Nothing),
+        (VoiceMode::Local, None, Sent::Nothing),
+    ] {
+        app.bar.prefs.voice_mode = mode;
+        if let Some(spoken) = known {
+            app.deed_known(spoken)
+        }
+        app.deed_run(vec![doing("Opening Steam")]);
+        done(&mut app, None);
+        app.deed_run(vec![seen("Steam is open")]);
+        app.deed_ran("Steam is open.".into(), Ended::Done);
+        assert_eq!(app.deeds.records[0].sent, sent, "{known:?}");
+        app.deed_over()
+    }
+}
 #[test]
 fn an_answer_still_comes_on_its_card() {
     let (_com, mut app) = shell();
