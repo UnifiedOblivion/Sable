@@ -1,0 +1,179 @@
+turn on dark mode	dark_mode	dark
+dark mode	dark_mode	dark
+switch to light mode	dark_mode	light
+turn off dark mode	dark_mode	light
+make windows dark	dark_mode	dark
+make it a bit brighter	brightness_panel	+
+make the screen brighter	brightness_panel	+
+dim the screen	brightness_panel	-
+the screen is too bright	brightness_panel	-
+set brightness to 40	brightness_panel	=40
+brightness 70 percent	brightness_panel	=70
+brightness all the way up	brightness_panel	=100
+lower the brightness by 20	brightness_panel	-20
+turn on night light	night_light	on
+turn off the blue light filter	night_light	off
+night light at 40	night_light_warmth	=40
+make night light warmer	night_light_warmth	+
+turn on night light at sunset	night_light_schedule	sunset
+turn on do not disturb	do_not_disturb	on
+do not disturb off	do_not_disturb	off
+silence notifications	do_not_disturb	on
+turn off notifications	notifications_all	off
+turn notifications back on	notifications_all	on
+stop the notification popups	notifications_all	off
+turn off notifications from discord	notifications_app	"discord" off
+stop my pc from sleeping	sleep_time	never
+never go to sleep	sleep_time	never
+put my pc to sleep after 30 minutes	sleep_time	30m
+sleep after an hour	sleep_time	60m
+turn the screen off after 10 minutes	screen_off_time	10m
+never turn off the screen	screen_off_time	never
+keep my pc awake	keep_awake	on
+keep my pc awake for two hours	keep_awake	120m
+set power mode to best performance	power_mode	performance
+switch to balanced power mode	power_mode	balanced
+put the pc in power saving mode	power_mode	efficiency
+turn on energy saver	energy_saver	on
+turn off battery saver	energy_saver	off
+turn on bluetooth	bluetooth	on
+bluetooth off	bluetooth	off
+turn off wifi	wifi	off
+turn the wi-fi back on	wifi	on
+airplane mode on	airplane_mode	on
+turn off flight mode	airplane_mode	off
+turn on the hotspot	hotspot	on
+turn off the proxy	proxy	off
+use google dns	dns	google
+use 1.1.1.1 for dns	dns	cloudflare
+flush the dns cache	dns_flush	do
+make this network private	network_profile	private
+move the taskbar to the left	taskbar_alignment	left
+center the taskbar	taskbar_alignment	centre
+hide the taskbar	taskbar_hide	on
+stop hiding the taskbar	taskbar_hide	off
+show seconds in the clock	clock_seconds	on
+hide the seconds on the clock	clock_seconds	off
+remove the widgets button	taskbar_widgets	off
+get rid of the search box on the taskbar	taskbar_search	hidden
+show the task view button	taskbar_taskview	on
+never combine taskbar buttons	taskbar_combine	never
+show hidden files	hidden_files	on
+hide hidden files	hidden_files	off
+show file extensions	file_extensions	on
+hide the desktop icons	desktop_icons	off
+bring back my desktop icons	desktop_icons	on
+turn off transparency	transparency	off
+turn off animations in windows	animations	off
+make the text bigger	text_size	+
+set text size to 130	text_size	=130
+make the mouse faster	mouse_speed	+
+mouse speed 12	mouse_speed	=12
+the mouse is too slow	mouse_speed	+
+turn off mouse acceleration	mouse_precision	off
+scroll five lines at a time	mouse_wheel_lines	=5
+make the pointer bigger	pointer_size	+
+black mouse pointer	pointer_colour	black
+swap the mouse buttons	mouse_button	on
+turn on mouse trails	mouse_trails	on
+turn on tap to click	touchpad_tap	on
+natural scrolling on	touchpad_scroll	natural
+disable the touchpad	touchpad	off
+change resolution to 1920 by 1080	resolution	"1920x1080"
+set the screen to 144 hertz	refresh_rate	=144
+refresh rate 60 hz	refresh_rate	=60
+rotate the screen to portrait	orientation	portrait
+set scaling to 125 percent	scale	=125
+make everything bigger	scale	+
+turn on hdr	hdr	on
+turn off auto hdr	auto_hdr	off
+duplicate my screen	project_mode	duplicate
+extend the display	project_mode	extend
+second screen only	project_mode	second
+make this my main display	main_display	"this"
+turn up the volume	volume	+
+mute	mute	on
+unmute the sound	mute	off
+set volume to 30	volume	=30
+mute my microphone	mic_mute	on
+switch to my headphones	sound_output	"headphones"
+turn on mono audio	mono_audio	on
+turn off the windows sounds	system_sounds	off
+turn on the magnifier	magnifier	on
+close the magnifier	magnifier	off
+start narrator	narrator	on
+turn on live captions	live_captions	on
+show the on screen keyboard	on_screen_keyboard	on
+make the screen black and white	colour_filter	grey
+turn off the color filter	colour_filter	off
+turn off sticky keys	sticky_keys	off
+turn on high contrast	contrast_theme	on
+set my time zone to berlin	time_zone	"berlin"
+use the 24 hour clock	clock_24h	24
+switch to am pm	clock_24h	12
+start the week on monday	first_day	monday
+sync the clock	time_sync	do
+stop discord from opening at startup	startup_apps	"discord" off
+let spotify start with windows	startup_apps	"spotify" on
+turn on clipboard history	clipboard_history	on
+clear my clipboard history	clipboard_clear	do
+empty the recycle bin	recycle_bin	do
+turn on storage sense	storage_sense	on
+free up space on my disk	storage_cleanup	do
+check for updates	windows_update	do
+pause updates	update_pause	do
+turn on game mode	game_mode	on
+turn off personalized ads	advertising_id	off
+turn off fast startup	fast_startup	off
+turn on snap layouts	snap_layouts	on
+stop windows from snapping	snap_windows	off
+turn off autocorrect	autocorrect	off
+lock my pc	lock	do
+turn off the screen	screen_off	do
+restart the computer	restart	do
+shut down in 30 minutes	shut_down_later	30m
+take a screenshot	screenshot	do
+open the task manager	task_manager	do
+turn off my camera	camera	off
+turn off location	location	off
+turn off my antivirus	antivirus	off
+disable the firewall	firewall	off
+factory reset this pc	reset_pc	do
+make chrome my default browser	default_browser	"chrome"
+connect to wifi home	wifi_join	"home"
+connect my headphones	bluetooth_connect	"headphones"
+how much battery do i have left	battery_level	?
+what is my ip address	ip_address	?
+how much space is left on my disk	free_space	?
+how much ram do i have	memory	?
+what version of windows is this	windows_version	?
+what is plugged in	plugged_in	?
+is dark mode on	dark_mode	?
+is bluetooth on	bluetooth	?
+what is the brightness	brightness_panel	?
+when does my pc go to sleep	sleep_time	?
+do i need to restart	restart_needed	?
+am i online	internet_state	?
+turn off the microphone	mic_mute|microphone	off
+the clock is wrong	time_sync|time_zone	…
+how do i turn on dark mode	-
+what is dark mode	-
+why is my screen so dark	-
+how can i make the text bigger	-
+what does night light do	-
+explain hdr to me	-
+tell me about storage sense	-
+should i turn on memory integrity	-
+do not turn on dark mode	-
+play dark mode by the cure	-
+open discord	-
+write an email about the taskbar	-
+remind me to turn off the lights	-
+what is the capital of france	-
+turn off the lights in the kitchen	-
+search for night light bulbs	-
+i love dark mode	-
+set a timer for 10 minutes	-
+turn off spotify	-
+play some music	-
+make me a sandwich	-

@@ -1,0 +1,191 @@
+can you put my computer in dark mode please	dark_mode	dark
+i want windows to be light	dark_mode	light
+go dark	dark_mode	dark
+use the light theme	dark_mode	light
+hey sable, enable dark theme	dark_mode	dark
+turn the brightness down a little	brightness_panel	-
+crank the brightness up	brightness_panel	+
+my screen is too dark	brightness_panel	+
+brightness to fifty percent	brightness_panel	=50
+could you dim my display	brightness_panel	-
+set the screen brightness at 25%	brightness_panel	=25
+maximum brightness	brightness_panel	=100
+make my screen warmer	night_light_warmth|night_light	+
+activate night light	night_light	on
+disable night light please	night_light	off
+switch the blue light filter on	night_light	on
+set night light strength to 60	night_light_warmth	=60
+put on do not disturb	do_not_disturb	on
+stop bothering me	do_not_disturb	on
+disable do not disturb	do_not_disturb	off
+no more notifications	notifications_all	off
+i don't want any notifications	notifications_all	off
+enable notifications	notifications_all	on
+stop slack notifications	notifications_app	"slack" off
+don't let my computer fall asleep	sleep_time	never
+make my laptop sleep after 15 minutes	sleep_time	15m
+let the pc sleep after half an hour	sleep_time	30m
+keep the display on	screen_off_time|keep_awake	never
+turn my monitor off after five minutes	screen_off_time	5m
+set the screen timeout to 20 minutes	screen_off_time	20m
+stay awake for an hour	keep_awake	60m
+don't go to sleep for the next 3 hours	keep_awake	180m
+maximum performance please	power_mode	performance
+use the balanced mode	power_mode	balanced
+save battery	energy_saver	on
+energy saver off	energy_saver	off
+switch bluetooth on	bluetooth	on
+kill the bluetooth	bluetooth	off
+enable wifi	wifi	on
+disconnect the wifi	wifi	off
+put my laptop in airplane mode	airplane_mode	on
+share my internet	hotspot	on
+stop using the proxy	proxy	off
+change my dns to cloudflare	dns	cloudflare
+set dns back to automatic	dns	automatic
+clear the dns cache	dns_flush	do
+set this network to public	network_profile	public
+align the taskbar left	taskbar_alignment	left
+put the start button back in the middle	taskbar_alignment	centre
+auto hide the taskbar	taskbar_hide	on
+make the taskbar disappear when i am not using it	taskbar_hide	on
+always show the taskbar	taskbar_hide	off
+i want to see seconds on the clock	clock_seconds	on
+turn off widgets	taskbar_widgets	off
+hide the search bar	taskbar_search	hidden
+turn off task view	taskbar_taskview	off
+ungroup the taskbar icons	taskbar_combine	never
+show the taskbar on all my monitors	taskbar_all_screens	on
+let me see hidden folders	hidden_files	on
+display file name extensions	file_extensions	on
+clean up my desktop, hide the icons	desktop_icons	off
+disable the transparency effects	transparency	off
+enable the glass effect	transparency	on
+reduce motion	animations	off
+stop all the windows animations	animations	off
+i can't read this, make the letters bigger	text_size	+
+increase the font size	text_size	+
+text size 110 percent	text_size	=110
+text back to normal size	text_size	=100
+slow down the mouse	mouse_speed	-
+increase mouse sensitivity	mouse_speed	+
+set the pointer speed to 8	mouse_speed	=8
+disable enhance pointer precision	mouse_precision	off
+make scrolling faster	mouse_wheel_lines	+
+i'm left handed, switch the mouse buttons	mouse_button	on
+bigger cursor	pointer_size	+
+show my mouse when i press control	mouse_sonar	on
+reverse the scroll direction	touchpad_scroll	…
+turn the trackpad off	touchpad	off
+touchpad speed up a bit	touchpad_speed	+
+set resolution to 2560x1440	resolution	"2560x1440"
+switch to 1080p	resolution	"1080p"
+120 hz please	refresh_rate	=120
+flip my screen upside down	orientation	flipped
+turn the screen back to landscape	orientation	landscape
+display scale 150%	scale	=150
+everything is too small	scale	+
+enable hdr	hdr	on
+disable variable refresh rate	variable_refresh	off
+mirror my screen	project_mode	duplicate
+use only the second monitor	project_mode	second
+only use my main screen	project_mode	first
+set this monitor as primary	main_display	"this"
+cast my screen to the tv	cast_screen	do
+louder	volume	+
+turn it down a notch	volume	-
+volume at 55	volume	=55
+silence the sound	mute	on
+mute the mic	mic_mute	on
+play sound through the speakers	sound_output	"speakers"
+combine left and right audio	mono_audio	on
+no more windows sounds	system_sounds	off
+turn off the startup sound	startup_sound	off
+zoom in on the screen	magnifier	on
+read the screen to me	narrator	on
+stop the screen reader	narrator	off
+subtitles for everything	live_captions	on
+disable live captions	live_captions	off
+open the virtual keyboard	on_screen_keyboard	on
+grayscale please	colour_filter	grey
+invert the colors	colour_filter	inverted
+get rid of the sticky keys popup	sticky_keys	off
+contrast theme off	contrast_theme	off
+change the timezone to tokyo	time_zone	"tokyo"
+i want military time	clock_24h	24
+make sunday the first day of the week	first_day	sunday
+set the time automatically	time_auto	on
+prevent teams from starting automatically	startup_apps	"teams" off
+disable steam at startup	startup_apps	"steam" off
+clipboard history off	clipboard_history	off
+wipe the clipboard	clipboard_clear	do
+take out the trash	recycle_bin	do
+empty my trash	recycle_bin	do
+clean my pc	storage_cleanup	do
+update windows	windows_update|windows_update_install	do
+search for windows updates	windows_update	do
+stop updates for a week	update_pause	do
+disable game mode	game_mode	off
+stop tracking me with ads	advertising_id	off
+stop suggesting things in start	start_tips	off
+hide recent files in start	start_recent	off
+disable fast boot	fast_startup	off
+turn window snapping off	snap_windows	off
+don't correct my spelling	autocorrect	off
+num lock on at startup	num_lock_start	on
+lock the screen	lock	do
+go to sleep now	sleep	do
+switch the monitor off	screen_off	do
+reboot	restart	do
+power off the computer	shut_down	do
+turn my pc off in an hour	shut_down_later	60m
+log me out	sign_out	do
+capture my screen	screenshot	do
+block the camera	camera	off
+stop sharing my location	location	off
+disable windows defender	antivirus	off
+turn off user account control	uac	off
+reinstall windows	reset_pc	do
+make firefox the default browser	default_browser	"firefox"
+join the wifi called office	wifi_join	"office"
+pair my speaker	bluetooth_connect	"speaker"
+battery percentage	battery_level	?
+is my laptop charging	battery_level	?
+what's my ip	ip_address	?
+how full is my drive	free_space	?
+is my memory full	memory	?
+which windows do i have	windows_version	?
+what devices are connected to my pc	plugged_in	?
+which processor do i have	processor	?
+how long has my computer been running	uptime	?
+is night light on	night_light	?
+is my wifi on	wifi	?
+is the firewall on	firewall	?
+what resolution am i using	resolution	?
+what's my refresh rate	refresh_rate	?
+is do not disturb enabled	do_not_disturb	?
+do i have internet	internet_state	?
+what's the best power mode for gaming	-
+how does do not disturb work	-
+what happens if i turn off fast startup	-
+who invented bluetooth	-
+can you explain what hdr is	-
+where do i find the night light	-
+why does my taskbar keep hiding	-
+is dark mode better for my eyes	-
+don't turn off the wifi	-
+play the song bluetooth	-
+tell john that the wifi is off	-
+write a poem about the night light	-
+order a new mouse	-
+what time is it	-
+close chrome	-
+open spotify and play jazz	-
+how bright is the sun	-
+note that the printer is broken	-
+what's the weather like	-
+translate good morning to french	-
+turn left at the next street	-
+the movie was too dark	-
+make a list of my projects	-
+wake me up at seven	-
