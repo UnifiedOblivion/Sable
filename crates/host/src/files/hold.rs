@@ -30,10 +30,12 @@ use windows::{
 /// update ends one and starts the next.
 const PAUSE: Duration = Duration::from_secs(5);
 
-/// Start it beside this process, where this copy has folders. It outlives this
-/// one, and is not waited for.
-pub fn watch_over() {
-    if !held_here() {
+/// Start it beside this process, where this copy has folders or is about to
+/// take them. It is there before they are taken: this process may be closed
+/// in the middle of that, and the one that takes them goes on. It outlives
+/// this one, and is not waited for.
+pub fn watch_over(soon: bool) {
+    if !soon && !held_here() {
         return;
     }
     let start = |flags: PROCESS_CREATION_FLAGS| {

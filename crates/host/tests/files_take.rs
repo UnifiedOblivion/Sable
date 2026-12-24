@@ -454,6 +454,24 @@ fn one_process_watches_over_one_sable() {
     assert!(ended && !first_ended);
     assert!(!pc.asks_a_sable());
 }
+/// The process that takes folders goes on when the Sable that wanted them is
+/// closed meanwhile. The one that watches was there before it.
+#[test]
+fn a_sable_closed_while_it_takes_folders_gives_them_back() {
+    let pc = Pc::new();
+    pc.rival();
+    let (before, sable) = (pc.classes(), pc.exe());
+    let mut runs = pc.runs("waits");
+    let args = ["--hold-folders", &runs.id().to_string()];
+    let mut holds = pc.command(&sable, &args).spawn().unwrap();
+    assert!(within(5, || window_of(holds.id()).is_some()));
+    runs.kill().unwrap();
+    runs.wait().unwrap();
+    assert_eq!(pc.run(&sable, &["--take-folders"]), DONE);
+    assert_ne!(pc.classes(), before);
+    assert!(holds.wait().unwrap().success());
+    assert_eq!(pc.classes(), before);
+}
 /// Setup 0.8.0 knows nothing of folders, and what it installs ends with
 /// "Usage" when it is asked for one. It asks every window of Sable's to close,
 /// waits until no Sable runs, and puts its own program there.

@@ -83,22 +83,25 @@ impl App {
         let wanted = held || self.bar.prefs.replace_explorer;
         self.handover.sync(wanted, live, folders::recover, start)
     }
-    /// Once at start: put right what was left half done, take folders again
-    /// after a rest, and watch over them where this copy may be carried away.
+    /// Once at start: take folders again after a rest, put right what was left
+    /// half done, and have somebody watch over them until this Sable ends.
     /// A Sable that never had folders finds nothing in one look, and no
     /// thread or process is started for it.
     pub fn look_after_folders(&mut self) {
-        if self.bar.writable && files::take::is_known() {
-            self.change_folders(|| {
-                let end = if files::take::needs_again() {
-                    carry_out(Wish::Again)
-                } else {
-                    End::Done
-                };
-                files::watch_over();
-                end
-            })
+        if !self.bar.writable || !files::take::is_known() {
+            return;
         }
+        // It listens before Windows is told to ask it.
+        self.handover.here = self.handover.here.take().or_else(files::Here::new);
+        self.change_folders(|| {
+            let again = files::take::needs_again();
+            files::watch_over(again);
+            if again {
+                carry_out(Wish::Again)
+            } else {
+                End::Done
+            }
+        })
     }
     /// The switch in Settings.
     pub fn open_folders_here(&mut self, on: bool) {
@@ -113,12 +116,12 @@ impl App {
             let Some(probe) = probe else {
                 return End::Refused;
             };
+            files::watch_over(true);
             let end = carry_out(Wish::Take);
             if end == End::Done && !probe.arrives() {
                 carry_out(Wish::GiveBack);
                 return End::Unheard;
             }
-            files::watch_over();
             end
         })
     }
