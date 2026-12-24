@@ -44,56 +44,53 @@ fn theme(k: PCWSTR) -> Option<u32> {
 pub fn reduced_transparency() -> bool {
     theme(w!("EnableTransparency")) == Some(0)
 }
+/// The other look for apps and Windows together, written by the one place
+/// that writes it. Half of it is taken back.
 fn dark() -> Option<()> {
-    let apps = w!("AppsUseLightTheme");
-    let system = w!("SystemUsesLightTheme");
-    let old = theme(apps)?;
-    let v = u32::from(old == 0);
-    let set = |key, n: u32| unsafe {
-        RegSetKeyValueW(
-            HKEY_CURRENT_USER,
-            THEME,
-            key,
-            REG_DWORD.0,
-            Some((&raw const n).cast()),
-            4,
-        )
-        .ok()
-    };
-    set(apps, v).ok()?;
-    if set(system, v).is_err() {
-        let _ = set(apps, old);
-        return None;
+    use hardware::{Action, Scope};
+    let was = theme(w!("AppsUseLightTheme"))? == 0;
+    let set = |scope, dark| hardware::apply(&Action::DarkMode { scope, dark }, &Default::default());
+    if set(Scope::Both, !was) {
+        return Some(());
     }
-    unsafe {
-        SendMessageTimeoutW(
-            HWND_BROADCAST,
-            WM_SETTINGCHANGE,
-            WPARAM(0),
-            LPARAM(w!("ImmersiveColorSet").as_ptr() as isize),
-            SMTO_ABORTIFHUNG,
-            200,
-            None,
-        );
-    }
-    Some(())
+    set(Scope::Apps, was);
+    None
 }
 fn radio(i: usize) -> Option<(Radio, bool)> {
-    let kind = match i {
+    let r = radio_of(match i {
         0 => RadioKind::WiFi,
         1 => RadioKind::Bluetooth,
         _ => return None,
-    };
+    })?;
+    match r.State().ok()? {
+        RadioState::On => Some((r, true)),
+        RadioState::Off => Some((r, false)),
+        _ => None,
+    }
+}
+/// The radio of a kind: one that is on or off before one that is neither.
+pub(crate) fn radio_of(kind: RadioKind) -> Option<Radio> {
+    let mut other = None;
     for r in Radio::GetRadiosAsync().ok()?.join().ok()? {
         if r.Kind() == Ok(kind) {
-            match r.State().ok()? {
-                RadioState::On => return Some((r, true)),
-                RadioState::Off => return Some((r, false)),
-                _ => {}
+            match r.State() {
+                Ok(RadioState::On | RadioState::Off) => return Some(r),
+                _ => other = Some(r),
             }
         }
     }
-    None
+    other
+}
+/// Switch a radio. Only what the person asked for gets here.
+pub(crate) fn set_radio(radio: &Radio, on: bool) -> Option<()> {
+    if !hardware::armed() {
+        return None;
+    }
+    if Radio::RequestAccessAsync().ok()?.join().ok()? != RadioAccessStatus::Allowed {
+        return None;
+    }
+    let to = if on { RadioState::On } else { RadioState::Off };
+    (radio.SetStateAsync(to).ok()?.join().ok()? == RadioAccessStatus::Allowed).then_some(())
 }
 fn endpoint(flow: EDataFlow) -> Result<IMMDevice> {
     unsafe {
@@ -115,41 +112,53 @@ fn friendly_of(device: &IMMDevice) -> Result<String> {
         name
     }
 }
-fn brightness(set: Option<u32>) -> Option<u32> {
-    struct Monitors(Vec<PHYSICAL_MONITOR>);
-    impl Drop for Monitors {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = DestroyPhysicalMonitors(&self.0);
-            }
+/// The monitors behind a screen, open for questions over their cable.
+pub(crate) struct Monitors(Vec<PHYSICAL_MONITOR>);
+impl Drop for Monitors {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyPhysicalMonitors(&self.0);
         }
     }
-    unsafe {
-        let h = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
+}
+impl Monitors {
+    pub(crate) fn of(h: HMONITOR) -> Option<Self> {
         let mut n = 0;
-        GetNumberOfPhysicalMonitorsFromHMONITOR(h, &mut n).ok()?;
-        let mut handles = vec![PHYSICAL_MONITOR::default(); n as usize];
-        GetPhysicalMonitorsFromHMONITOR(h, &mut handles).ok()?;
-        let monitors = Monitors(handles);
-        for m in &monitors.0 {
-            let (mut lo, mut value, mut hi) = (0, 0, 0);
-            if GetMonitorBrightness(m.hPhysicalMonitor, &mut lo, &mut value, &mut hi) == 0
-                || hi <= lo
-            {
-                continue;
-            }
-            if let Some(p) = set {
-                value = lo + ((hi - lo) as f64 * p as f64 / 100.).round() as u32;
-                if SetMonitorBrightness(m.hPhysicalMonitor, value) == 0 {
-                    return None;
-                }
-            }
-            return Some(
-                ((value.clamp(lo, hi) - lo) as f64 * 100. / (hi - lo) as f64).round() as u32,
-            );
+        unsafe {
+            GetNumberOfPhysicalMonitorsFromHMONITOR(h, &mut n).ok()?;
+            let mut handles = vec![PHYSICAL_MONITOR::default(); n as usize];
+            GetPhysicalMonitorsFromHMONITOR(h, &mut handles).ok()?;
+            Some(Self(handles))
         }
     }
-    None
+    /// The first that answers: its handle, and the least, the present and
+    /// the most of its brightness or its contrast.
+    pub(crate) fn ask(&self, contrast: bool) -> Option<(HANDLE, [u32; 3])> {
+        self.0.iter().find_map(|m| {
+            let (mut lo, mut value, mut hi) = (0, 0, 0);
+            let h = m.hPhysicalMonitor;
+            let answered = unsafe {
+                if contrast {
+                    GetMonitorContrast(h, &mut lo, &mut value, &mut hi)
+                } else {
+                    GetMonitorBrightness(h, &mut lo, &mut value, &mut hi)
+                }
+            };
+            (answered != 0 && hi > lo).then_some((h, [lo, value, hi]))
+        })
+    }
+}
+fn brightness(set: Option<u32>) -> Option<u32> {
+    let h = unsafe { MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY) };
+    let monitors = Monitors::of(h)?;
+    let (monitor, [lo, mut value, hi]) = monitors.ask(false)?;
+    if let Some(p) = set {
+        value = lo + ((hi - lo) as f64 * p as f64 / 100.).round() as u32;
+        if unsafe { SetMonitorBrightness(monitor, value) } == 0 {
+            return None;
+        }
+    }
+    Some(((value.clamp(lo, hi) - lo) as f64 * 100. / (hi - lo) as f64).round() as u32)
 }
 pub fn read() -> States {
     let mut s = unknown();
@@ -261,15 +270,7 @@ pub fn apply(i: usize, value: &str) -> Option<()> {
         },
         Action::Toggle(index) => {
             let (r, enabled) = radio(index)?;
-            if Radio::RequestAccessAsync().ok()?.join().ok()? != RadioAccessStatus::Allowed {
-                return None;
-            }
-            let next = if enabled {
-                RadioState::Off
-            } else {
-                RadioState::On
-            };
-            (r.SetStateAsync(next).ok()?.join().ok()? == RadioAccessStatus::Allowed).then_some(())
+            set_radio(&r, !enabled)
         }
         Action::Level(3, n) => brightness(Some(n)).map(|_| ()),
         Action::Level(_, n) => unsafe {
