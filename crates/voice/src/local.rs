@@ -2,7 +2,7 @@
 //! Only catalog entries have write paths. PATH workers are read-only.
 use crate::{
     context::ScreenContext,
-    http::{self, AskReply, AskRequest, CleanupRequest, SttRequest, Transport, VoiceError},
+    http::{self, AskReply, AskRequest, CleanupRequest, Piece, SttRequest, Transport, VoiceError},
     sapi,
 };
 use platform_win::{
@@ -449,8 +449,21 @@ pub struct Local {
 impl Transport for Local {
     fn complete(
         &self,
-        mut body: serde_json::Value,
+        body: serde_json::Value,
         delta: &mut dyn FnMut(&str),
+    ) -> Result<serde_json::Value, VoiceError> {
+        self.chat(body, 90, &mut |piece| {
+            if let Piece::Text(text) = piece {
+                delta(text)
+            }
+            true
+        })
+    }
+    fn chat(
+        &self,
+        mut body: serde_json::Value,
+        seconds: u64,
+        on: &mut dyn FnMut(Piece<'_>) -> bool,
     ) -> Result<serde_json::Value, VoiceError> {
         let p = &self.prefs;
         if p.local_llm_mode != LocalLlmMode::LocalServer
@@ -461,17 +474,10 @@ impl Transport for Local {
             ));
         }
         body["model"] = p.local_llm_model.clone().into();
-        if let Some(map) = body.as_object_mut() {
-            map.remove("plugins");
-            map.remove("provider");
-            map.remove("reasoning");
-        }
-        http::stream_chat(
-            &format!("{}/chat/completions", p.local_llm_url.trim_end_matches('/')),
-            None,
-            body,
-            delta,
-        )
+        let url = format!("{}/chat/completions", p.local_llm_url.trim_end_matches('/'));
+        http::ask_local(http::for_local(body), |body| {
+            http::chat_at(&url, None, body, seconds, on)
+        })
     }
     fn transcribe(&self, r: &SttRequest<'_>) -> Result<String, VoiceError> {
         let p = &self.prefs;

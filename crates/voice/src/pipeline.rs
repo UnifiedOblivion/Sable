@@ -1177,8 +1177,9 @@ fn run_pipeline(
                 } else {
                     asked.as_str()
                 };
-                let body =
+                let mut body =
                     crate::http::build_edit_payload(model, polish.unwrap_or(asked), selection);
+                crate::http::settle(&mut body, config.preferences.ask_private_hosts);
                 match transport
                     .complete(body, &mut |_| {})
                     .ok()
@@ -1453,6 +1454,7 @@ fn run_pipeline(
                             context: config.previous.clone(),
                             depth,
                             model: config.research_model.clone(),
+                            private: config.preferences.ask_private_hosts,
                         }),
                     );
                     format!(
@@ -1476,6 +1478,7 @@ fn run_pipeline(
                 },
                 prompt: &prompt,
                 web_search,
+                private: config.preferences.ask_private_hosts,
             };
             let first = if let Some(cmd) = desktop {
                 let mut immediate = None;

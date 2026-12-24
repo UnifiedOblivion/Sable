@@ -232,6 +232,8 @@ pub struct Job {
     pub context: Option<(String, String)>,
     pub depth: Depth,
     pub model: String,
+    /// Only hosts that keep nothing of it may write the report.
+    pub private: bool,
 }
 
 fn instructions(b: &Budget, today: &str) -> String {
@@ -285,7 +287,7 @@ pub fn payload(job: &Job, today: &str) -> Value {
         ),
         None => job.question.clone(),
     };
-    json!({
+    let mut body = json!({
         "model": job.model,
         "messages": [
             {"role": "system", "content": instructions(&b, today)},
@@ -303,7 +305,9 @@ pub fn payload(job: &Job, today: &str) -> Value {
             "max_characters": b.characters,
         }}],
         "max_tool_calls": b.searches,
-    })
+    });
+    crate::http::settle(&mut body, job.private);
+    body
 }
 
 // ---------- the stream ----------
@@ -1264,8 +1268,10 @@ mod tests {
             context: None,
             depth: Depth::Standard,
             model: "lab/analyst".into(),
+            private: true,
         };
         let body = payload(&job, "Friday 18 December 2026");
+        assert_eq!(body["provider"]["zdr"], true);
         assert_eq!(body["messages"].as_array().unwrap().len(), 2);
         assert_eq!(body["messages"][1]["content"], job.question);
         assert!(body["messages"][0]["content"]
@@ -1415,6 +1421,7 @@ According to the state office [3], gas is cheaper. A guess. And made up says so.
             context: None,
             depth: Depth::Quick,
             model: "lab/analyst".into(),
+            private: true,
         }
     }
 
