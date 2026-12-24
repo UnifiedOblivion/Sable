@@ -937,6 +937,10 @@ pub mod trial {
                     -small
                 })
             }
+            // Windows holds no value yet, and "a bit more" works all the same.
+            (Kind::Level { step, .. }, None) if door.start().is_some() => {
+                Value::By((step / 2).max(1))
+            }
             (Kind::Minutes { .. }, Some(Value::Minutes(n))) => {
                 Value::Minutes(if n == 0 { 60 } else { n + 1 })
             }

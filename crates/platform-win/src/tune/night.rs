@@ -108,13 +108,18 @@ fn skip(b: &[u8], at: &mut usize, kind: u8) -> Option<()> {
 }
 impl Record {
     fn parse(b: &[u8]) -> Option<Self> {
-        let rest = b.strip_prefix(&HEAD)?.strip_prefix(&FRONT)?;
-        let mut at = 0;
-        let time = varint(rest, &mut at)?;
-        let rest = &rest[at..];
+        let rest = b.strip_prefix(&HEAD)?;
+        let (time, rest) = match rest.strip_prefix(&FRONT) {
+            Some(rest) => {
+                let mut at = 0;
+                (varint(rest, &mut at)?, rest.get(at..)?)
+            }
+            // Night light was never on here: no time either.
+            None => (0, rest.strip_prefix(&FRONT[..5])?),
+        };
         // Never used yet: the frame is there and holds nothing.
         let Some(list) = rest.strip_prefix(&LIST) else {
-            return rest.iter().all(|b| [0, 0x2a].contains(b)).then_some(Self {
+            return (rest == [0x2a, 0, 0, 0]).then_some(Self {
                 time,
                 fields: vec![],
             });
@@ -354,15 +359,23 @@ mod tests {
     #[test]
     fn a_record_that_is_cut_or_unknown_is_not_understood() {
         for end in 0..EXAMPLE.len() {
-            let cut = Record::parse(&EXAMPLE[..end]);
-            // The frame alone, before the list begins, is a record that was
-            // never used.
-            assert!(cut.is_none_or(|r| r.fields.is_empty() && end < 18), "{end}");
+            assert_eq!(Record::parse(&EXAMPLE[..end]), None, "{end}");
         }
         let mut odd = EXAMPLE;
         // A text, which these never hold.
         odd[23] = 9;
         assert_eq!(Record::parse(&odd), None);
+    }
+    /// As Windows makes it before night light was ever on: the frame, without
+    /// a time and with nothing in it.
+    #[test]
+    fn a_record_that_was_never_used_is_off_and_takes_the_first_use() {
+        let new = [0x43, 0x42, 1, 0, 0x0a, 2, 1, 0, 0x2a, 0x2a, 0, 0, 0];
+        let mut record = Record::parse(&new).unwrap();
+        assert_eq!(record, Record::default());
+        record.set(0, INT32, Some(vec![0]));
+        record.time = 7;
+        assert_eq!(Record::parse(&record.bytes()), Some(record));
     }
     #[test]
     fn it_is_on_while_its_first_field_is_there() {
