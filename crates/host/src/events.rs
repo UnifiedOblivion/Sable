@@ -2185,7 +2185,7 @@ impl App {
                         }
                         // These wake the loop. What they announce is taken
                         // below, once a pass, so none is lost to a drag.
-                        ARTIFACT_READY | CAPTURE_EVENT | VOICE_EVENT => {}
+                        ARTIFACT_READY | CAPTURE_EVENT | VOICE_EVENT | looking::FOUND => {}
                         // The same for a worker that is done: see `collect`.
                         SETTINGS_READY
                         | CONTROL_READY

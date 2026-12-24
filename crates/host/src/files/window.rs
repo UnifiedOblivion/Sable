@@ -37,7 +37,7 @@ mod input;
 mod kept;
 #[cfg(test)]
 mod lab;
-mod looks;
+pub mod looks;
 mod menu;
 mod outside;
 mod pictures;
@@ -51,6 +51,7 @@ mod turns;
 mod weigh;
 mod work;
 use hear::{News, Watched};
+pub use input::order_of_dates;
 use kept::Kept;
 use outside::Asked;
 use turns::Turns;

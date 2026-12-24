@@ -5,6 +5,11 @@ use super::{
     scan::{spots, Spot},
     *,
 };
+use ::files::{
+    glance::{self, Glance},
+    preview::Press,
+    words,
+};
 use platform_win::agents::{Session, Status};
 
 mod notch;
@@ -522,12 +527,82 @@ pub fn widget_list(widget: &widgets::Widget, (x, y): (f32, f32), frame: Frame) -
     }
     list.finish()
 }
+/// What came last into a folder, above its tile, or the one of its files that
+/// is looked at.
+pub fn folder_list(card: &Glance, frame: Frame) -> Tree {
+    use glance::Spot::*;
+    let mut list = List::new(Part::List, &card.name, frame);
+    let mut spots = card.spots();
+    // The card has first what lies on top of something else.
+    spots.sort_by_key(|(spot, at)| match spot {
+        File(i) | Eye(i) => (*i, matches!(spot, Eye(_)) as i32),
+        Body => (0, 0),
+        In(_) => (1, at.y as i32),
+        Back | Open => (2, at.x as i32),
+        Whole => (usize::MAX, 0),
+    });
+    let place = |i: usize| Some((i as i32 + 1, card.len() as i32));
+    if let Some(says) = card.says() {
+        let (w, h) = frame.area();
+        list.text(0, "says", says, (0., 0., w, h / 2.))
+    }
+    for (spot, r) in spots {
+        let at = (r.x, r.y, r.w, r.h);
+        let what = Some(What::Preview(window_preview::Spot::Folder(spot)));
+        let e = match spot {
+            File(i) | Eye(i) => {
+                let Some((name, said)) = card.spoken(i) else {
+                    continue;
+                };
+                // The keyboard stays with a file when others come.
+                let whose = card.file(i).map_or("".into(), |f| f.0.to_string_lossy());
+                if spot == Eye(i) {
+                    let key = format!("look {whose}");
+                    list.add(0, Part::Button, &key, glance::look_at(&name), at)
+                } else {
+                    let e = list.add(0, Part::ListItem, &format!("file {whose}"), name, at);
+                    (e.help, e.place) = (said, place(i));
+                    e.chosen = Some(card.over == Some(spot));
+                    e
+                }
+            }
+            Whole => {
+                let name = glance::open(&card.name);
+                let e = list.add(0, Part::Button, "whole", name, at);
+                e.help = card.count().into();
+                e
+            }
+            Body => {
+                let (name, reads) = card.look_spoken().unwrap_or_default();
+                let e = list.add(0, Part::ListItem, "body", name, at);
+                (e.value, e.place) = (reads, card.looks_at().and_then(place));
+                e.chosen = Some(true);
+                // Something to press may be in the middle of it.
+                e.point.y = e.bounds.top + 4;
+                e
+            }
+            In(Press::Fetch) => list.add(0, Part::Button, "fetch", words::FETCH.into(), at),
+            In(_) => continue,
+            Back => list.add(0, Part::Button, "back", glance::BACK.into(), at),
+            Open => list.add(0, Part::Button, "open", glance::OPEN.into(), at),
+        };
+        e.what = what
+    }
+    let mut tree = list.finish();
+    tree.focus = card.over.and_then(|spot| {
+        let at = Some(What::Preview(window_preview::Spot::Folder(spot)));
+        tree.items.iter().find(|e| e.what == at).map(|e| e.id)
+    });
+    tree
+}
 /// The windows of an app, above its tile.
 pub fn preview_list(card: &window_preview::Card, frame: Frame) -> Tree {
     use window_preview::Spot::{Close, Tile};
     let mut list = List::new(Part::List, &card.name, frame);
     for s in spots(frame.area(), (8., 8.), |x, y| card.hit(x, y)) {
-        let (Tile(i) | Close(i)) = s.what;
+        let (Tile(i) | Close(i)) = s.what else {
+            continue;
+        };
         let facts = &card.tiles[i].facts;
         let title = if facts.title.is_empty() {
             &card.name
@@ -605,6 +680,9 @@ impl App {
         if self.previews.hwnd() == Some(hwnd) {
             if let Some((card, window, scale)) = self.previews.card() {
                 return preview_list(card, Frame { window, scale });
+            }
+            if let Some((card, window, scale)) = self.previews.glance() {
+                return folder_list(card, Frame { window, scale });
             }
         }
         if capture::overlay::hwnd() == Some(hwnd) {

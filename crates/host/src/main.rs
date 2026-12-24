@@ -37,6 +37,7 @@ mod launcher;
 #[cfg(test)]
 mod linked;
 mod live;
+mod looking;
 mod media;
 mod memory;
 mod menu;
@@ -449,6 +450,8 @@ struct App {
     renderer: Rc<Renderer>,
     bar: Launcher,
     previews: window_preview::Previews,
+    /// Folders and files the shell looks into without a window of Files.
+    looking: looking::Looking,
     /// What the Dock's shortcuts and widgets show, and the work behind it.
     items: items::Items,
 
@@ -628,6 +631,7 @@ impl App {
             renderer: Rc::new(Renderer::new()?),
             bar: Launcher::new(live),
             previews: Default::default(),
+            looking: Default::default(),
             items: Default::default(),
 
             hw: Default::default(),

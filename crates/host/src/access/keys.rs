@@ -5,6 +5,7 @@
 //! window it came from. The keys walk the same list a screen reader reads,
 //! and pressing one of its elements does what a click there does.
 use super::*;
+use ::files::glance::Spot as At;
 use dock::Dock;
 use island::Control;
 use menu::Action;
@@ -599,6 +600,9 @@ impl App {
             return Ok(());
         };
         let (what, preview) = (k.what, k.preview);
+        if let What::Preview(Spot::Folder(spot)) = what {
+            return self.keys_in_folder(spot, key, ctrl, shift, held);
+        }
         match key {
             VK_ESCAPE if preview.is_some() => {
                 self.keys_preview_done();
@@ -623,6 +627,17 @@ impl App {
             VK_F10 if shift => return self.keys_menu(),
             _ => {}
         }
+        // The card of a folder that is not there yet is not waited for by
+        // somebody who goes on.
+        if preview.is_some() && !matches!(what, What::Preview(_)) && key != VK_UP {
+            if let Some(k) = &mut self.access.keys {
+                k.preview = None
+            }
+            self.close_preview(false)
+        }
+        let Some(k) = &self.access.keys else {
+            return Ok(());
+        };
         if let (Place::Notch(_), Some(i)) = (k.place, self.deed_digit(key)) {
             // The window it is done to has the keyboard back first.
             if !held && self.deed_steps().settled() {
@@ -673,18 +688,25 @@ impl App {
         }
         Ok(())
     }
-    /// The windows of the app the keyboard is on, above its tile.
+    /// The windows of the app the keyboard is on, above its tile, or what came
+    /// last into the folder there.
     fn keys_preview(&mut self, tile: usize) -> Result<()> {
         let Some(Place::Dock(s)) = k_place(self) else {
             return Ok(());
         };
-        let dock = self.screens[s].dock();
-        let app = dock.apps.get(tile.wrapping_sub(dock.suite_count()));
-        if !self.bar.prefs.window_previews || app.is_none_or(|a| a.windows == 0) {
+        let key = cockpit::tile_key(s, tile);
+        if !self.bar.prefs.window_previews || !self.has_preview(key) {
             return Ok(());
         }
-        let key = cockpit::tile_key(s, tile);
         self.previews.phase = window_preview::Phase::Open { tile: key };
+        if self.folder_under(key).is_some() {
+            // The keyboard goes up when there is a card to go to.
+            if let Some(k) = &mut self.access.keys {
+                k.preview = Some(key)
+            }
+            self.open_folder_card(key, now());
+            return Ok(());
+        }
         self.open_preview(key)?;
         let Some(k) = self
             .access
@@ -705,14 +727,135 @@ impl App {
             return;
         };
         let Some(key) = k.preview.take() else { return };
-        k.what = What::Tile(cockpit::tile_of(key).1);
         self.close_preview(false);
+        self.keys_onto(What::Tile(cockpit::tile_of(key).1))
+    }
+    /// Put the keyboard on something, wherever it was.
+    fn keys_onto(&mut self, what: What) {
+        let Some(k) = &mut self.access.keys else {
+            return;
+        };
+        k.what = what;
         let Some(tree) = self.keys_tree() else { return };
-        let what = self.access.keys.as_ref().map(|k| k.what);
-        if let Some(e) = tree.items.iter().find(|e| e.what == what) {
+        if let Some(e) = tree.items.iter().find(|e| e.what == Some(what)) {
             self.keys_to(&tree, e)
         }
         self.keys_told()
+    }
+    /// The card of a folder is there. The keyboard goes onto it where it is
+    /// what asked for it.
+    pub fn keys_on_card(&mut self, tile: usize, spot: At) {
+        let keys = self.access.keys.as_ref();
+        if keys.is_some_and(|k| k.preview == Some(tile)) {
+            self.keys_onto(What::Preview(Spot::Folder(spot)))
+        }
+    }
+    /// A key on the card of a folder. The newest file is on top, and the
+    /// folder at the foot, nearest to the Dock.
+    fn keys_in_folder(
+        &mut self,
+        on: At,
+        key: VIRTUAL_KEY,
+        ctrl: bool,
+        shift: bool,
+        held: bool,
+    ) -> Result<()> {
+        let Some((card, ..)) = self.previews.glance() else {
+            self.keys_preview_done();
+            return Ok(());
+        };
+        if ctrl && key == VK_C {
+            let file = card.of(on).and_then(|i| card.file(i));
+            if let Some(file) = file.map(|f| f.0.to_path_buf()).filter(|_| !held) {
+                self.copy_files(vec![file])
+            }
+            return Ok(());
+        }
+        if matches!(key, VK_RETURN | VK_SPACE) && held {
+            return Ok(());
+        }
+        if let Some(i) = card.looks_at() {
+            return self.keys_in_file(i, on, key, shift);
+        }
+        let row = |i: usize| match i < card.len() {
+            true => At::File(i),
+            false => At::Whole,
+        };
+        let at = card.of(on).unwrap_or(card.len());
+        let to = match key {
+            VK_ESCAPE => None,
+            VK_DOWN if on == At::Whole => None,
+            VK_DOWN => Some(row(at + 1)),
+            VK_UP => Some(row(at.saturating_sub(1))),
+            VK_HOME => Some(row(0)),
+            VK_END => Some(At::Whole),
+            VK_RIGHT if on == At::File(at) => Some(At::Eye(at)),
+            VK_LEFT if on == At::Eye(at) => Some(At::File(at)),
+            VK_TAB if on == At::Whole => Some(row(0)),
+            VK_TAB => Some(At::Whole),
+            VK_SPACE | VK_RETURN if on == At::Eye(at) => return self.keys_look(at),
+            VK_SPACE if on != At::Whole => return self.keys_look(at),
+            VK_SPACE | VK_RETURN => return self.keys_press(false),
+            _ => return Ok(()),
+        };
+        match to {
+            Some(to) => self.keys_onto(What::Preview(Spot::Folder(to))),
+            None => self.keys_preview_done(),
+        }
+        Ok(())
+    }
+    /// Look into a file of the card that the keyboard is on.
+    fn keys_look(&mut self, i: usize) -> Result<()> {
+        self.card_press(At::Eye(i))?;
+        self.keys_onto(What::Preview(Spot::Folder(At::Body)));
+        Ok(())
+    }
+    /// A key while a file is looked at. The arrows go on to the next one.
+    fn keys_in_file(&mut self, i: usize, on: At, key: VIRTUAL_KEY, shift: bool) -> Result<()> {
+        let glides = !self.reduce;
+        match key {
+            VK_SPACE | VK_RETURN if on == At::Open => return self.keys_press(false),
+            VK_RETURN if on == At::Body => {
+                self.keys_onto(What::Preview(Spot::Folder(At::Open)));
+                return self.keys_press(false);
+            }
+            VK_ESCAPE | VK_SPACE | VK_RETURN if key == VK_ESCAPE || !matches!(on, At::In(_)) => {
+                self.card_press(At::Back)?;
+                self.keys_onto(What::Preview(Spot::Folder(At::File(i))))
+            }
+            VK_SPACE | VK_RETURN => {
+                self.card_press(on)?;
+                self.keys_onto(What::Preview(Spot::Folder(At::Body)))
+            }
+            VK_UP | VK_LEFT | VK_DOWN | VK_RIGHT => {
+                let on = matches!(key, VK_DOWN | VK_RIGHT);
+                if self.previews.change(|g| g.look_on(on, now())) == Some(true) {
+                    self.keys_onto(What::Preview(Spot::Folder(At::Body)))
+                }
+            }
+            VK_PRIOR | VK_NEXT => {
+                self.previews.change(|g| g.page(key == VK_NEXT, glides));
+            }
+            VK_HOME | VK_END => {
+                self.previews.change(|g| g.end(key == VK_END));
+            }
+            VK_TAB => {
+                let Some(tree) = self.keys_tree() else {
+                    return Ok(());
+                };
+                let all: Vec<_> = tree.items.iter().filter_map(|e| e.what).collect();
+                let at = all.iter().position(|w| Some(*w) == self.keys_what());
+                let by = if shift { all.len() - 1 } else { 1 };
+                if let Some(at) = at {
+                    self.keys_onto(all[(at + by) % all.len()])
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn keys_what(&self) -> Option<What> {
+        self.access.keys.as_ref().map(|k| k.what)
     }
     fn keys_press(&mut self, ctrl: bool) -> Result<()> {
         let Some(k) = &self.access.keys else {
@@ -751,7 +894,12 @@ impl App {
                 tile.is_some_and(|t| t.kind == ItemKind::Widget)
             }
             (_, What::Instrument(_)) => true,
-            (_, What::Preview(spot)) => matches!(spot, Spot::Close(_)),
+            (_, What::Preview(spot)) => match spot {
+                Spot::Close(_) => true,
+                // What opens takes the keyboard with it.
+                Spot::Folder(spot) => !matches!(spot, At::File(_) | At::Whole | At::Open),
+                Spot::Tile(_) => false,
+            },
             (Place::Notch(s), What::Notch(control)) => {
                 let island = self.screens[s].island();
                 match control {

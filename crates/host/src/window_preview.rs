@@ -5,7 +5,14 @@
 //! of another app. Two windows make the card. The lower one holds the panel
 //! and the thumbnails. The upper one is drawn over them with the rounded
 //! corners, rings, titles and the close button a thumbnail cannot have.
+//!
+//! Over a folder the same card shows what came last into it, which is drawn
+//! by [`glance`] on the upper window. Who reads the folder: `folder_look`.
 use super::*;
+use ::files::{
+    glance::{self, Glance},
+    Skin,
+};
 use platform_win::discovery::{self as apps, WindowFacts};
 use std::sync::Arc;
 use windows::{
@@ -43,8 +50,12 @@ pub const GROW: f32 = 26.;
 const TRAVEL: f32 = 22.;
 /// Muted rose of the close button.
 const ROSE: u32 = 0xe87c86;
-/// Space kept between the card and the edges of the screen.
+/// Space kept between the card and the edges of the screen, and between the
+/// card and its icon.
 const MARGIN: f32 = 12.;
+const LIFT: f32 = 10.;
+/// How far a step of the wheel goes.
+const WHEEL: f32 = 72.;
 
 /// Where the pointer is in the life of a preview.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -145,7 +156,7 @@ impl Phase {
         *self = next;
         change
     }
-    #[cfg(test)]
+    /// The tile whose card is open.
     pub fn tile(self) -> Option<usize> {
         match self {
             Self::Open { tile } | Self::Leaving { tile, .. } | Self::Switching { tile, .. } => {
@@ -156,6 +167,14 @@ impl Phase {
     }
     pub fn active(self) -> bool {
         self != Self::Idle
+    }
+    /// The tile it may open next, and since when the pointer rests there.
+    pub fn next(self) -> Option<(usize, f64)> {
+        match self {
+            Self::Arming { tile, since } => Some((tile, since)),
+            Self::Switching { pending, since, .. } => Some((pending, since)),
+            _ => None,
+        }
     }
 }
 
@@ -366,6 +385,8 @@ impl Drop for Tile {
 pub enum Spot {
     Tile(usize),
     Close(usize),
+    /// On the card of a folder.
+    Folder(glance::Spot),
 }
 /// Paints a picture into tile `usize` where a still has no compositor.
 pub type StandIn<'a> = &'a dyn Fn(&Canvas, usize, Rect);
@@ -383,7 +404,10 @@ pub struct Pose {
 }
 impl Pose {
     pub fn rest(card: &Card, x: f32, y: f32, icon: f32) -> Self {
-        let (w, h) = (card.layout.w, card.layout.h);
+        Self::of((card.layout.w, card.layout.h), x, y, icon)
+    }
+    /// At rest, around something that is so large.
+    pub fn of((w, h): (f32, f32), x: f32, y: f32, icon: f32) -> Self {
         Self {
             panel: Rect { x, y, w, h },
             icon,
@@ -401,11 +425,11 @@ impl Pose {
         SEED + (1. - SEED) * self.grown
     }
     /// Where what is on the card starts on the panel. It keeps to the middle
-    /// and to the foot while the panel has another size.
-    fn origin(self, card: &Card) -> (f32, f32) {
+    /// and to the foot while the panel has another size than its own.
+    fn origin(self, (w, h): (f32, f32)) -> (f32, f32) {
         (
-            self.panel.x + (self.panel.w - card.layout.w) / 2.,
-            self.panel.y + self.panel.h - card.layout.h,
+            self.panel.x + (self.panel.w - w) / 2.,
+            self.panel.y + self.panel.h - h,
         )
     }
     /// The part of the panel that shows what is on it.
@@ -429,14 +453,88 @@ impl Pose {
     }
     /// Draw on the panel, as large as it is now. `on` starts at the panel's
     /// corner and `over` at the corner of what is on it, inside its edges.
-    fn draw(self, c: &Canvas, card: &Card, on: impl FnOnce(), over: impl FnOnce()) {
+    fn draw(self, c: &Canvas, size: (f32, f32), on: impl FnOnce(), over: impl FnOnce()) {
         let ((px, py), k) = (self.root(), self.scale());
         c.stretch(px, py, k, k, || {
             c.local(self.panel.x, self.panel.y, 1., on);
-            let (x, y) = self.origin(card);
+            let (x, y) = self.origin(size);
             let r = self.within();
             c.clip(r.x, r.y, r.w, r.h, || c.local(x, y, 1., over))
         })
+    }
+    /// The panel with the point that reaches for the icon, from its corner.
+    fn draw_panel(self, c: &Canvas, skin: Palette) {
+        let (w, h) = (self.panel.w, self.panel.h);
+        let path = outline(w, h, self.root().0 - self.panel.x);
+        let Some(body) = c.path_shape(RADIUS, 0., &path, true) else {
+            return;
+        };
+        let b = (0., 0., w, h + TAIL);
+        c.inked(false, || {
+            c.cast_shadow(&body, (0., 0., w, h), RADIUS, 14., skin);
+            c.keyline(&body, skin);
+            c.material(&body, b, skin);
+            c.material_edge(&body, b, skin)
+        })
+    }
+}
+/// What is on the card of a folder, for the upper window. The lower one has
+/// the panel alone.
+pub fn draw_folder(c: &Canvas, glance: &Glance, skin: Palette, pose: Pose) {
+    let skin = Skin::on(skin, skin.widget_accent);
+    let files = || c.fade(pose.ink, || glance.draw(c, &skin));
+    pose.draw(c, glance.size(), || {}, files)
+}
+/// What the card shows.
+enum Face {
+    Windows(Card),
+    Folder(Box<Glance>),
+}
+impl Face {
+    fn size(&self) -> (f32, f32) {
+        match self {
+            Self::Windows(card) => card.size(),
+            Self::Folder(glance) => glance.size(),
+        }
+    }
+    /// What the pointer or the keyboard is on.
+    fn over(&self) -> Option<Spot> {
+        match self {
+            Self::Windows(card) => card.hover,
+            Self::Folder(glance) => glance.over.map(Spot::Folder),
+        }
+    }
+    fn choose(&mut self, spot: Option<Spot>, keyed: bool) {
+        match self {
+            Self::Windows(card) => (card.hover, card.keyed) = (spot, keyed),
+            Self::Folder(glance) => {
+                glance.over = match spot {
+                    Some(Spot::Folder(spot)) => Some(spot),
+                    _ => None,
+                };
+                glance.keyed = keyed
+            }
+        }
+    }
+    fn hit(&self, x: f32, y: f32) -> Option<Spot> {
+        match self {
+            Self::Windows(card) => card.hit(x, y),
+            Self::Folder(glance) => glance.hit(x, y).map(Spot::Folder),
+        }
+    }
+    fn ring(&self) -> Option<crate::access::Ring> {
+        match self {
+            Self::Windows(card) => card.ring(),
+            Self::Folder(glance) => {
+                let at = glance.place(glance.over.filter(|_| glance.keyed)?)?;
+                Some(crate::access::Ring {
+                    x: at.x,
+                    y: at.y,
+                    w: at.w,
+                    h: at.h,
+                })
+            }
+        }
     }
 }
 /// The panel's outline, with the point that reaches for the icon.
@@ -479,11 +577,15 @@ pub struct Card {
     pub keyed: bool,
 }
 impl Card {
+    fn size(&self) -> (f32, f32) {
+        (self.layout.w, self.layout.h)
+    }
     /// The box of what the keyboard is on.
     pub fn ring(&self) -> Option<crate::access::Ring> {
         let r = match self.hover.filter(|_| self.keyed)? {
             Spot::Tile(i) => self.tile(i).0,
             Spot::Close(i) => self.close(i),
+            Spot::Folder(_) => return None,
         };
         Some(crate::access::Ring {
             x: r.x,
@@ -580,20 +682,6 @@ impl Card {
     }
     /// The panel and everything under the pictures.
     pub fn draw_base(&self, c: &Canvas, skin: Palette, pose: Pose) {
-        let panel = || {
-            let (w, h) = (pose.panel.w, pose.panel.h);
-            let path = outline(w, h, pose.root().0 - pose.panel.x);
-            let Some(body) = c.path_shape(RADIUS, 0., &path, true) else {
-                return;
-            };
-            let b = (0., 0., w, h + TAIL);
-            c.inked(false, || {
-                c.cast_shadow(&body, (0., 0., w, h), RADIUS, 14., skin);
-                c.keyline(&body, skin);
-                c.material(&body, b, skin);
-                c.material_edge(&body, b, skin)
-            })
-        };
         let tiles = || {
             let _ink = c.pale_scope(skin.light);
             c.fade(pose.ink, || {
@@ -602,7 +690,7 @@ impl Card {
                 }
             })
         };
-        pose.draw(c, self, panel, tiles)
+        pose.draw(c, self.size(), || pose.draw_panel(c, skin), tiles)
     }
     /// The plate of a chosen tile, and what stands where a picture will be.
     fn draw_well(&self, c: &Canvas, skin: Palette, i: usize) {
@@ -659,6 +747,55 @@ impl Card {
         }
         c.text_center(label, bx + lead, by + 9., wide - lead, 10.5, 1, LIGHT)
     }
+    /// Have the compositor put the windows' pictures where they are now.
+    fn show_pictures(&self, pose: Pose, scale: f32, alpha: f32) {
+        let (left, top) = pose.origin(self.size());
+        for (i, tile) in self.tiles.iter().enumerate() {
+            let Some(thumb) = tile.thumbnail else {
+                continue;
+            };
+            let mut whole = self.picture(i);
+            (whole.x, whole.y) = (whole.x + left, whole.y + top);
+            let (sw, sh) = tile.source.unwrap_or((16, 10));
+            // The compositor does not cut a picture at the edges of the
+            // card. Of one that lies partly past them it is asked for the
+            // part that shows.
+            let shows = common(whole, pose.within());
+            let part = shows.unwrap_or(whole);
+            let cut = |at: f32, from: f32, whole: f32, size: i32| {
+                ((at - from) / whole.max(1.) * size as f32).round() as i32
+            };
+            let dest = pose.now(part);
+            let px = |v: f32| (v * scale).round() as i32;
+            let _ = unsafe {
+                DwmUpdateThumbnailProperties(
+                    thumb,
+                    &DWM_THUMBNAIL_PROPERTIES {
+                        dwFlags: DWM_TNP_RECTDESTINATION
+                            | DWM_TNP_RECTSOURCE
+                            | DWM_TNP_OPACITY
+                            | DWM_TNP_VISIBLE
+                            | DWM_TNP_SOURCECLIENTAREAONLY,
+                        rcDestination: RECT {
+                            left: px(dest.x),
+                            top: px(dest.y),
+                            right: px(dest.x + dest.w),
+                            bottom: px(dest.y + dest.h),
+                        },
+                        rcSource: RECT {
+                            left: cut(part.x, whole.x, whole.w, sw),
+                            top: cut(part.y, whole.y, whole.h, sh),
+                            right: cut(part.x + part.w, whole.x, whole.w, sw),
+                            bottom: cut(part.y + part.h, whole.y, whole.h, sh),
+                        },
+                        opacity: (alpha * pose.ink).round() as u8,
+                        fVisible: shows.is_some().into(),
+                        fSourceClientAreaOnly: false.into(),
+                    },
+                )
+            };
+        }
+    }
     /// The edges of the chosen tile. Its plate has the rim its card has, and
     /// the picture is framed in the accent: that is the window a click opens.
     fn choose(c: &Canvas, skin: Palette, tile: Rect, picture: Rect) {
@@ -711,7 +848,7 @@ impl Card {
                 c.fade(pose.ink, || self.draw_head(c, skin, i))
             }
         };
-        pose.draw(c, self, || {}, tiles)
+        pose.draw(c, self.size(), || {}, tiles)
     }
     /// What stands on the card at rest, and nothing of the panel: the page in
     /// Settings draws that itself. `live` paints a window's picture.
@@ -819,7 +956,7 @@ fn flip_if(pale: bool, n: u32) -> u32 {
 
 /// The two windows of an open preview and what they show.
 struct Shown {
-    card: Card,
+    face: Face,
     tile: usize,
     /// Card position on screen, in pixels, and the scale it is drawn at.
     place: RECT,
@@ -855,6 +992,32 @@ impl Panel {
             icon: mix(self.icon, to.icon),
         }
     }
+}
+/// Where a card of this size goes, in pixels: over its icon, and all of it
+/// in the work area.
+fn place((w, h): (f32, f32), anchor: (f32, f32), work: RECT, scale: f32) -> RECT {
+    let (w, h) = ((w * scale).round() as i32, (h * scale).round() as i32);
+    let edge = (MARGIN * scale) as i32;
+    let left = ((anchor.0 - w as f32 / 2.).round() as i32).clamp(
+        work.left + edge,
+        (work.right - edge - w).max(work.left + edge),
+    );
+    let bottom = (anchor.1 - LIFT * scale).round() as i32;
+    let top = (bottom - h).max(work.top);
+    RECT {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
+    }
+}
+/// The most a card over this icon may take, in units.
+pub fn room(anchor: (f32, f32), work: RECT, scale: f32) -> (f32, f32) {
+    let high = (anchor.1 - work.top as f32) / scale;
+    (
+        (work.right - work.left) as f32 / scale - 2. * MARGIN,
+        high - LIFT - MARGIN,
+    )
 }
 impl Shown {
     fn rest(&self) -> Panel {
@@ -1009,15 +1172,9 @@ impl Previews {
     }
     /// Tiles showing a live picture, and tiles in all.
     pub fn counts(&self) -> (usize, usize) {
-        self.shown.as_ref().map_or((0, 0), |s| {
-            (
-                s.card
-                    .tiles
-                    .iter()
-                    .filter(|t| t.thumbnail.is_some())
-                    .count(),
-                s.card.tiles.len(),
-            )
+        self.card().map_or((0, 0), |(card, ..)| {
+            let live = card.tiles.iter().filter(|t| t.thumbnail.is_some());
+            (live.count(), card.tiles.len())
         })
     }
     /// Where the card is on screen.
@@ -1030,10 +1187,46 @@ impl Previews {
     /// The card with its place and scale, and the window its targets are on,
     /// for the keyboard and for a screen reader.
     pub fn card(&self) -> Option<(&Card, RECT, f32)> {
-        self.shown
-            .as_ref()
-            .filter(|s| !s.closing)
-            .map(|s| (&s.card, s.place, s.scale))
+        let s = self.shown.as_ref().filter(|s| !s.closing)?;
+        match &s.face {
+            Face::Windows(card) => Some((card, s.place, s.scale)),
+            Face::Folder(_) => None,
+        }
+    }
+    /// The same for the card of a folder.
+    pub fn glance(&self) -> Option<(&Glance, RECT, f32)> {
+        let s = self.shown.as_ref().filter(|s| !s.closing)?;
+        match &s.face {
+            Face::Folder(glance) => Some((glance, s.place, s.scale)),
+            Face::Windows(_) => None,
+        }
+    }
+    /// What the card of a folder has to know, and the tickets nobody waits
+    /// for.
+    pub fn wants(&mut self) -> (Vec<::files::preview::Ask>, Vec<u64>) {
+        match self.shown.as_mut().map(|s| &mut s.face) {
+            Some(Face::Folder(glance)) => glance.wants(),
+            _ => Default::default(),
+        }
+    }
+    /// The card of a folder, to change something on it. It is drawn again,
+    /// and goes to its new size where it has another one after that.
+    pub fn change<T>(&mut self, change: impl FnOnce(&mut Glance) -> T) -> Option<T> {
+        let t = self.travel.x;
+        let s = self.shown.as_mut().filter(|s| !s.closing)?;
+        let Face::Folder(glance) = &mut s.face else {
+            return None;
+        };
+        let was = glance.size();
+        let done = change(glance);
+        self.dirty = true;
+        if glance.size() != was {
+            let from = s.panel(t);
+            s.place = place(s.face.size(), s.icon, s.work, s.scale);
+            (s.from, s.fresh) = (Some(from), true);
+            self.travel = Spring::new(1.)
+        }
+        Some(done)
     }
     pub fn hwnd(&self) -> Option<HWND> {
         self.wins.as_ref().map(|w| w[1].0)
@@ -1041,7 +1234,7 @@ impl Previews {
     /// Put the keyboard on a tile, or on the close button of one.
     pub fn choose(&mut self, spot: Option<Spot>) {
         if let Some(s) = &mut self.shown {
-            (s.card.hover, s.card.keyed) = (spot, spot.is_some());
+            s.face.choose(spot, spot.is_some());
             self.dirty = true
         }
     }
@@ -1075,18 +1268,9 @@ impl Previews {
         edges: (f32, f32, f32),
         trusted: bool,
     ) -> Result<bool> {
-        if self.wins.is_none() {
-            // The lower window first, so the upper one is created above it.
-            self.wins = Some([window()?, window()?])
-        }
-        let base = self.wins.as_ref().unwrap()[0].0;
+        let base = self.lower()?;
         // Drop the previous card's thumbnails before registering new ones.
-        // The new card goes on from where that one was, on the same display.
-        let last = self
-            .shown
-            .take()
-            .filter(|s| s.work == work && s.scale == scale)
-            .map(|s| (s.panel(self.travel.x), s.tile));
+        let last = self.leave(work, scale);
         let tiles: Vec<Tile> = windows
             .iter()
             .enumerate()
@@ -1124,25 +1308,51 @@ impl Previews {
         }
         let room = (work.right - work.left) as f32 / scale - 2. * MARGIN;
         let card = Card::new(name, icon, tiles, edges, room);
-        let (w, h) = (
-            (card.layout.w * scale).round() as i32,
-            (card.layout.h * scale).round() as i32,
-        );
-        let left = ((anchor.0 - w as f32 / 2.).round() as i32).clamp(
-            work.left + (MARGIN * scale) as i32,
-            (work.right - (MARGIN * scale) as i32 - w).max(work.left),
-        );
-        let bottom = (anchor.1 - 10. * scale).round() as i32;
-        let top = (bottom - h).max(work.top);
+        self.arrive(Face::Windows(card), tile, anchor, work, scale, last);
+        Ok(true)
+    }
+    /// The same for a folder and what came last into it.
+    pub fn show_folder(
+        &mut self,
+        tile: usize,
+        glance: Box<Glance>,
+        anchor: (f32, f32),
+        work: RECT,
+        scale: f32,
+    ) -> Result<()> {
+        self.lower()?;
+        let last = self.leave(work, scale);
+        self.arrive(Face::Folder(glance), tile, anchor, work, scale, last);
+        Ok(())
+    }
+    /// The lower of the two windows, which are made for the first card.
+    fn lower(&mut self) -> Result<HWND> {
+        if self.wins.is_none() {
+            // It comes first, so the upper one is created above it.
+            self.wins = Some([window()?, window()?])
+        }
+        Ok(self.wins.as_ref().unwrap()[0].0)
+    }
+    /// Take the card away that is there. The next one goes on from where it
+    /// was, on the same display.
+    fn leave(&mut self, work: RECT, scale: f32) -> Option<(Panel, usize)> {
+        let was = self.shown.take()?;
+        let same = was.work == work && was.scale == scale;
+        same.then(|| (was.panel(self.travel.x), was.tile))
+    }
+    fn arrive(
+        &mut self,
+        face: Face,
+        tile: usize,
+        anchor: (f32, f32),
+        work: RECT,
+        scale: f32,
+        last: Option<(Panel, usize)>,
+    ) {
         self.shown = Some(Shown {
-            card,
+            place: place(face.size(), anchor, work, scale),
+            face,
             tile,
-            place: RECT {
-                left,
-                top,
-                right: left + w,
-                bottom: top + h,
-            },
             scale,
             icon: anchor,
             closing: false,
@@ -1159,8 +1369,7 @@ impl Previews {
             self.reveal = Spring::default();
             self.grow = Spring::default()
         }
-        self.dirty = true;
-        Ok(true)
+        self.dirty = true
     }
     /// Start closing. `now` skips the fade.
     pub fn hide(&mut self, now: bool) {
@@ -1197,47 +1406,58 @@ impl Previews {
     pub fn hover(&mut self, screen: Option<(i32, i32)>) -> Option<Spot> {
         let s = self.shown.as_mut()?;
         let spot = screen.and_then(|(x, y)| {
-            s.card.hit(
+            s.face.hit(
                 (x - s.place.left) as f32 / s.scale,
                 (y - s.place.top) as f32 / s.scale,
             )
         });
-        if s.card.hover != spot {
-            (s.card.hover, s.card.keyed) = (spot, false);
+        if s.face.over() != spot {
+            s.face.choose(spot, false);
             self.dirty = true
         }
         spot
     }
-    pub fn scroll(&mut self, notches: f32) {
-        if let Some(s) = &mut self.shown {
-            let to = (s.card.scroll - notches * 72.).clamp(0., s.card.layout.scroll);
-            if to != s.card.scroll {
-                s.card.scroll = to;
-                self.dirty = true
+    /// A turn of the wheel. What is in a file glides by a whole step of it,
+    /// where things may move.
+    pub fn scroll(&mut self, notches: f32, glides: bool) {
+        let whole = glides && notches.fract() == 0.;
+        self.dirty |= match self.shown.as_mut().map(|s| &mut s.face) {
+            Some(Face::Windows(card)) => {
+                let to = (card.scroll - notches * WHEEL).clamp(0., card.layout.scroll);
+                std::mem::replace(&mut card.scroll, to) != to
             }
+            Some(Face::Folder(glance)) => glance.turn(f64::from(-notches * WHEEL), whole),
+            None => false,
         }
     }
     /// The window behind a spot, for a click.
     pub fn target(&self, spot: Spot) -> Option<(usize, u32)> {
-        let (Spot::Tile(i) | Spot::Close(i)) = spot;
-        self.shown
-            .as_ref()?
-            .card
-            .tiles
-            .get(i)
-            .map(|t| (t.raw, t.pid))
+        let (Spot::Tile(i) | Spot::Close(i)) = spot else {
+            return None;
+        };
+        let tile = self.card()?.0.tiles.get(i)?;
+        Some((tile.raw, tile.pid))
     }
     /// Draw and place the card. Returns whether it is still moving.
     pub fn paint(
         &mut self,
         renderer: &Renderer,
         skin: Palette,
+        t: f64,
         dt: f32,
         instant: bool,
     ) -> Result<bool> {
-        let Some(s) = self.shown.as_ref() else {
+        let Some(s) = self.shown.as_mut() else {
             return Ok(false);
         };
+        if let Face::Folder(glance) = &mut s.face {
+            self.dirty |= glance.wake_at().is_some_and(|at| at <= t);
+            self.dirty |= glance.step(dt.into(), t);
+            if self.dirty {
+                // What it finds out it has to know is asked for after this.
+                glance.lay(s.scale, renderer, t)
+            }
+        }
         let Some(wins) = self.wins.as_ref() else {
             return Ok(false);
         };
@@ -1268,66 +1488,29 @@ impl Previews {
         let b = s.bounds(self.travel.x);
         let pose = s.pose(b, self.grow.x, self.travel.x);
         let alpha = (255. * self.reveal.x).round() as u8;
-        let card = &s.card;
-        renderer.frame(&mut self.cache[0], b, s.scale, |c| {
-            card.draw_base(c, skin, pose)
+        let face = &s.face;
+        renderer.frame(&mut self.cache[0], b, s.scale, |c| match face {
+            Face::Windows(card) => card.draw_base(c, skin, pose),
+            Face::Folder(_) => pose.draw(c, face.size(), || pose.draw_panel(c, skin), || {}),
         })?;
         renderer.frame(&mut self.cache[1], b, s.scale, |c| {
-            card.draw_over(c, skin, pose, None);
-            if let Some(ring) = card.ring() {
-                let (w, h) = (card.layout.w, card.layout.h);
+            match face {
+                Face::Windows(card) => card.draw_over(c, skin, pose, None),
+                Face::Folder(glance) => draw_folder(c, glance, skin, pose),
+            }
+            if let Some(ring) = face.ring() {
+                let (w, h) = face.size();
                 let within = crate::access::Ring { x: 0., y: 0., w, h };
-                let (x, y) = pose.origin(card);
+                let (x, y) = pose.origin((w, h));
                 c.local(x, y, 1., || {
                     crate::access::draw_ring(c, skin, skin.widget_accent, ring, Some(within))
                 })
             }
         })?;
-        let (left, top) = pose.origin(card);
+        if let Face::Windows(card) = &s.face {
+            card.show_pictures(pose, s.scale, f32::from(alpha))
+        }
         unsafe {
-            for (i, tile) in card.tiles.iter().enumerate() {
-                let Some(thumb) = tile.thumbnail else {
-                    continue;
-                };
-                let mut whole = card.picture(i);
-                (whole.x, whole.y) = (whole.x + left, whole.y + top);
-                let (sw, sh) = tile.source.unwrap_or((16, 10));
-                // The compositor does not cut a picture at the edges of the
-                // card. Of one that lies partly past them it is asked for
-                // the part that shows.
-                let shows = common(whole, pose.within());
-                let part = shows.unwrap_or(whole);
-                let cut = |at: f32, from: f32, whole: f32, size: i32| {
-                    ((at - from) / whole.max(1.) * size as f32).round() as i32
-                };
-                let dest = pose.now(part);
-                let px = |v: f32| (v * s.scale).round() as i32;
-                let _ = DwmUpdateThumbnailProperties(
-                    thumb,
-                    &DWM_THUMBNAIL_PROPERTIES {
-                        dwFlags: DWM_TNP_RECTDESTINATION
-                            | DWM_TNP_RECTSOURCE
-                            | DWM_TNP_OPACITY
-                            | DWM_TNP_VISIBLE
-                            | DWM_TNP_SOURCECLIENTAREAONLY,
-                        rcDestination: RECT {
-                            left: px(dest.x),
-                            top: px(dest.y),
-                            right: px(dest.x + dest.w),
-                            bottom: px(dest.y + dest.h),
-                        },
-                        rcSource: RECT {
-                            left: cut(part.x, whole.x, whole.w, sw),
-                            top: cut(part.y, whole.y, whole.h, sh),
-                            right: cut(part.x + part.w, whole.x, whole.w, sw),
-                            bottom: cut(part.y + part.h, whole.y, whole.h, sh),
-                        },
-                        opacity: (f32::from(alpha) * pose.ink).round() as u8,
-                        fVisible: shows.is_some().into(),
-                        fSourceClientAreaOnly: false.into(),
-                    },
-                );
-            }
             for (i, w) in wins.iter().enumerate() {
                 self.cache[i].as_ref().unwrap().submit(w.0, b, alpha)?;
                 if !IsWindowVisible(w.0).as_bool() {

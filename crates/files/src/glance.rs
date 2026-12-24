@@ -253,6 +253,19 @@ impl Glance {
     pub fn file(&self, i: usize) -> Option<(&Path, bool)> {
         self.files.get(i).map(|f| (&*f.path, f.is.folder))
     }
+    /// What it looks like in somebody's hand.
+    pub fn in_hand(&self, i: usize) -> Option<Arc<Image>> {
+        let file = self.files.get(i)?;
+        let picture = file.picture.as_ref().map(|(image, _)| image);
+        picture.or(file.icon.as_ref()).cloned()
+    }
+    /// Where the keyboard begins: on the newest file, or else on the folder.
+    pub fn first(&self) -> Spot {
+        match self.files.is_empty() {
+            true => Spot::Whole,
+            false => Spot::File(0),
+        }
+    }
     /// The file a spot is about.
     pub fn of(&self, spot: Spot) -> Option<usize> {
         match spot {
@@ -344,6 +357,21 @@ impl Glance {
         };
         look.view.page(down, whole);
         true
+    }
+    /// To its beginning, or its end.
+    pub fn end(&mut self, last: bool) {
+        if let Some(look) = &mut self.look {
+            look.view.end(last)
+        }
+    }
+    /// Where the thumb of its bar begins, and to have it begin elsewhere.
+    pub fn thumb(&self) -> Option<f32> {
+        self.look.as_ref()?.view.thumb().map(|at| at.y)
+    }
+    pub fn pull(&mut self, y: f32) {
+        if let Some(look) = &mut self.look {
+            look.view.thumb_to(y)
+        }
     }
     pub fn press(&mut self, what: Press) {
         if let Some(look) = &mut self.look {

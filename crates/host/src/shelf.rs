@@ -875,6 +875,16 @@ impl App {
         }
         done
     }
+    /// Put files on the clipboard. They do not come to the Shelf from there.
+    pub fn copy_files(&mut self, files: Vec<PathBuf>) {
+        let busy = self.bar.writable && clipboard::files(self.search.hwnd(), &files).is_err();
+        self.bar.shelf.copied = Some(Copied::Files(files));
+        self.notice(if busy {
+            "Clipboard busy. Try again."
+        } else {
+            "Copied"
+        })
+    }
     fn clip_text(&mut self, text: &str) {
         self.bar.shelf.copied = Some(Copied::Text(text.to_owned()));
         if self.bar.writable && clipboard::text(self.search.hwnd(), text).is_err() {
@@ -1135,15 +1145,7 @@ impl App {
                 Made::Text | Made::Transcript | Made::Note => self.clip_text(&full_text(&a)),
                 _ => {
                     if let Some(f) = file {
-                        let list = [f];
-                        self.bar.shelf.copied = Some(Copied::Files(list.to_vec()));
-                        let busy = self.bar.writable
-                            && clipboard::files(self.search.hwnd(), &list).is_err();
-                        self.notice(if busy {
-                            "Clipboard busy. Try again."
-                        } else {
-                            "Copied"
-                        })
+                        self.copy_files(vec![f])
                     }
                 }
             },

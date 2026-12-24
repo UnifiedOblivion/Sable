@@ -369,12 +369,12 @@ pub(super) fn previews(app: &mut App) -> AnyResult<Value> {
             true,
         )?;
         app.previews
-            .paint(&app.renderer, app.palettes[MENU], 1., true)?;
+            .paint(&app.renderer, app.palettes[MENU], now(), 1., true)?;
         let counts = app.previews.counts();
         if let Some(p) = app.previews.place() {
             app.previews.hover(Some((p.left + 60, p.top + 70)));
             app.previews
-                .paint(&app.renderer, app.palettes[MENU], 0.016, true)?;
+                .paint(&app.renderer, app.palettes[MENU], now(), 0.016, true)?;
         }
         pump();
         app.previews.hide(true);

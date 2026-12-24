@@ -23,6 +23,9 @@ pub struct Handover<W = Watch> {
     work: Option<live::Worker<End>>,
     /// Why the last of these did not come about.
     trouble: Option<&'static str>,
+    /// As if folders opened in Sable, with nobody told of it.
+    #[cfg(test)]
+    pub pretends: bool,
 }
 impl<W> Default for Handover<W> {
     fn default() -> Self {
@@ -31,6 +34,8 @@ impl<W> Default for Handover<W> {
             here: None,
             work: None,
             trouble: None,
+            #[cfg(test)]
+            pretends: false,
         }
     }
 }
@@ -64,6 +69,15 @@ impl Handover {
     }
 }
 impl App {
+    /// Folders open in Sable, for somebody who chose that. What only a file
+    /// manager in the shell can do is there for them and unseen by others.
+    pub fn uses_files(&self) -> bool {
+        #[cfg(test)]
+        if self.handover.pretends {
+            return true;
+        }
+        self.handover.here.is_some()
+    }
     /// At start, when the setting changes, and when folders are taken or
     /// given back.
     pub fn sync_handover(&mut self) {
