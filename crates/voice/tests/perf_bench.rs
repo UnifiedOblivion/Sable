@@ -36,4 +36,25 @@ fn perf_bench_voice() {
     }
     let us = t.elapsed().as_secs_f64() * 1e6 / 1000.0;
     println!("voice_cleanup_dictation: {us:.2} us/call");
+
+    // The check of a cleanup, for a short take, two minutes and half an hour.
+    let said = "um so the dentist moved my appointment to three thirty on Monday, no, on Tuesday, \
+                so I leave the office early and the report goes to Thomas before lunch. ";
+    let answer =
+        "The dentist moved my appointment to 3:30 on Tuesday, so I leave the office early \
+                  and the report goes to Thomas before lunch. ";
+    for (times, turns) in [(1, 200), (10, 20), (160, 1)] {
+        let (said, answer) = (said.repeat(times), answer.repeat(times));
+        let (said, answer) = (said.trim(), answer.trim());
+        let t = Instant::now();
+        for _ in 0..turns {
+            let used = cleanup::accepted(said, answer, prefs.cleanup_strength);
+            assert_eq!(used.as_deref(), Some(answer));
+        }
+        let ms = t.elapsed().as_secs_f64() * 1e3 / turns as f64;
+        println!(
+            "voice_cleanup_check of {} words: {ms:.3} ms",
+            said.split(' ').count()
+        );
+    }
 }

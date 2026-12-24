@@ -143,8 +143,32 @@ impl App {
         }
         keys
     }
+    /// What may be said by name in a take. The likeliest come first in each
+    /// list. The tracks for apps and sound add what they know here: apps by
+    /// how lately they were used, and the playlists of the players.
+    fn names_now(&self) -> voice::names::Known {
+        let p = &self.bar.prefs;
+        if !p.voice_send_names || p.voice_mode != VoiceMode::Cloud {
+            return Default::default();
+        }
+        let (open, installed): (Vec<_>, Vec<_>) = self
+            .bar
+            .inventory
+            .apps
+            .iter()
+            .partition(|a| !a.windows.is_empty());
+        let names =
+            |apps: Vec<&discovery::Application>| apps.iter().map(|a| a.name.clone()).collect();
+        voice::names::Known {
+            open: names(open),
+            installed: names(installed),
+            playlists: Vec::new(),
+            own: p.dictionary.iter().map(|w| w.written.clone()).collect(),
+        }
+    }
     pub fn voice_config(&self) -> PipelineConfig {
         PipelineConfig {
+            names: self.names_now(),
             known_apps: if matches!(self.voice_engine.mode(), Some(Mode::Ask { .. })) {
                 self.known_apps()
             } else {

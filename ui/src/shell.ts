@@ -305,6 +305,7 @@ export type Prefs = {
   screen_context_ocr_fallback: boolean
   screen_context_auto_style: boolean
   screen_context_excluded_apps: string[]
+  voice_send_names: boolean; voice_live_router: boolean
   hotkeys: HotkeyPrefs
 }
 export const motionRate = { Swift:1.7,Snappy: 1.4, Brisk:1.18,Balanced: 1,Gentle:.86, Fluid: .72,Relaxed:.58 }
@@ -313,9 +314,10 @@ export const notchScale = { Small:.82,Compact: .9, Balanced: 1, Expansive: 1.12,
 export const sideScale = {...notchScale,ExtraLarge:1.6,Max:1.9}
 export const hoverDelay = { Instant: 60, Quick:130,Natural: 220, Deliberate: 420,Patient:700 }
 
-export type WhisperModel = 'TinyEn' | 'BaseEn' | 'SmallEn' | 'LargeV3Turbo'
+export type WhisperModel = 'TinyEn' | 'BaseEn' | 'SmallEn' | 'LargeV3Turbo' | 'ParakeetV3'
 export function whisperAvailable(voice: VoiceStatus, model: WhisperModel) {
-  return voice.library.some(e => e.asset === 'Runtime' && e.installed) &&
+  // Parakeet counts as installed only with its program beside it.
+  return (model === 'ParakeetV3' || voice.library.some(e => e.asset === 'Runtime' && e.installed)) &&
     voice.library.some(e => e.asset !== 'Runtime' && e.asset.Model === model && e.installed)
 }
 export type Asset = 'Runtime' | { Model: WhisperModel }
