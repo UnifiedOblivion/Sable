@@ -281,8 +281,17 @@ fn dotted_folder(c: &Canvas, size: f32, hue: u32) {
 pub fn paper(c: &Canvas, p: Palette, at: Rect, depth: f32) {
     const R: f32 = 10.;
     let (x, y, w, h) = (at.x, at.y, at.w, at.h);
-    if c.theme().is_none() {
-        c.shadow(x, y, w, h, R, depth)
+    let cast = || c.shadow(x, y, w, h, R, depth);
+    if c.theme().is_none() && p.light && p.alpha < 1. {
+        // Only beside it: through a pale sheet its own shadow is seen, and
+        // makes it grey.
+        const PAST: f32 = 24.;
+        c.clip(x - PAST, y - PAST, w + 2. * PAST, PAST, cast);
+        c.clip(x - PAST, y + h, w + 2. * PAST, PAST, cast);
+        c.clip(x - PAST, y, PAST, h, cast);
+        c.clip(x + w, y, PAST, h, cast)
+    } else if c.theme().is_none() {
+        cast()
     }
     c.inked(false, || {
         let sheet = [(0., p.raised, p.alpha), (1., p.base, p.alpha)];

@@ -59,11 +59,11 @@ impl Skin {
             body = reading(body);
             let mut sheet = body;
             sheet.alpha = 0.62;
-            if !sheet.light {
-                // Deeper than the glass around it, so that names stand out.
-                sheet.raised = mix(sheet.raised, INK, 0.66);
-                sheet.base = mix(sheet.base, INK, 0.8)
-            }
+            // Deeper than the glass around it, or paler where that is pale, so
+            // that names stand out.
+            let far = if sheet.light { WHITE } else { INK };
+            sheet.raised = mix(sheet.raised, far, if sheet.light { 0.86 } else { 0.66 });
+            sheet.base = mix(sheet.base, far, if sheet.light { 0.76 } else { 0.8 });
             sheet
         } else if body.style == InterfaceStyle::Sable && !body.contrast {
             body.lifted().lifted()

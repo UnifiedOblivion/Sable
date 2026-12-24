@@ -97,6 +97,7 @@ fn ask(ending: &str, px: u32) -> Kind {
     waits::may();
     // Without one the shell answers for some types and not for others.
     let _apartment = Apartment::enter();
+    let blank = blank();
     let name: String = if ending.is_empty() {
         "file".into()
     } else {
@@ -125,7 +126,7 @@ fn ask(ending: &str, px: u32) -> Kind {
                 // An app from the Store is not asked by the call above, and
                 // its files come out as blank sheets. A name without an
                 // ending belongs to no app, and its sheet is blank.
-                let ask = !ending.is_empty() && info.iIcon == blank();
+                let ask = !ending.is_empty() && info.iIcon == blank;
                 let stored = ask.then(|| of_an_app(&name, px));
                 stored.flatten().or_else(|| from_sheet(info.iIcon, px))
             })
@@ -133,7 +134,9 @@ fn ask(ending: &str, px: u32) -> Kind {
             .map(Arc::new),
     }
 }
-/// The place of the blank sheet among Windows' icons.
+/// The place of the blank sheet among Windows' icons. Asked before anything
+/// else, and by one thread while the others wait: the shell makes its sheets
+/// of icons with the first question, and whoever asks meanwhile gets none.
 fn blank() -> i32 {
     static BLANK: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
     *BLANK.get_or_init(|| {
@@ -213,12 +216,33 @@ pub fn own_icon(path: &Path, px: u32) -> Option<Image> {
     if kept_out(path) {
         return None;
     }
+    blank();
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
         icon_of(&item, px)
     }
 }
 
+/// Several threads ask for the first icons of a process at once.
+#[test]
+fn the_first_icons_are_there_for_all_who_ask() {
+    let gate = std::sync::Barrier::new(8);
+    let missing: Vec<String> = std::thread::scope(|s| {
+        let ask = |hand: usize| {
+            gate.wait();
+            let all = ["", "txt", "nosuch", "zip", "mp3", "json"];
+            let mut all = all.into_iter().cycle().skip(hand % 3).take(6);
+            let none = all.find(|e| ask(e, 16).icon.is_none());
+            none.map(|e| format!("{e:?} for {hand}"))
+        };
+        let hands: Vec<_> = (0..8).map(|hand| s.spawn(move || ask(hand))).collect();
+        hands
+            .into_iter()
+            .filter_map(|h| h.join().unwrap())
+            .collect()
+    });
+    assert!(missing.is_empty(), "no icon: {missing:?}")
+}
 /// Every type looks as the same file does when Windows is asked about it.
 #[test]
 fn a_type_looks_like_a_file_of_it() {
