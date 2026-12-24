@@ -97,6 +97,8 @@ struct Frame {
     scale: f32,
     zones: Zones,
     tracked: bool,
+    /// A button is down, and the pointer is ours until it is let go.
+    held: bool,
     over: Option<Caption>,
     pressed: Option<Caption>,
     /// The first half of a letter Windows sends in two.
@@ -447,6 +449,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK | WM_MBUTTONDBLCLK | WM_XBUTTONDBLCLK
             );
             SetCapture(hwnd);
+            frame(hwnd, |f| f.held = true);
             let (x, y) = at(l);
             tell(hwnd, Event::Down(button(w, msg), x, y, 1 + u8::from(twice)));
             return LRESULT(isize::from(matches!(
@@ -459,13 +462,20 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
                 // One of the window's own buttons was pressed, and left.
                 return tell(hwnd, Event::Released(None));
             }
-            // The first button let go ends it, so nothing stays held.
+            // The first button let go ends it, so nothing stays held. Windows
+            // says at once that the pointer is another's now, and that is not
+            // the news it is when somebody takes it.
+            frame(hwnd, |f| f.held = false);
             let _ = ReleaseCapture();
             let (x, y) = at(l);
             tell(hwnd, Event::Up(button(w, msg), x, y));
             return LRESULT(isize::from(msg == WM_XBUTTONUP));
         }
-        WM_CAPTURECHANGED if l.0 != hwnd.0 as isize => return tell(hwnd, Event::Lost),
+        WM_CAPTURECHANGED if l.0 != hwnd.0 as isize => {
+            if frame(hwnd, |f| std::mem::take(&mut f.held)) == Some(true) {
+                return tell(hwnd, Event::Lost);
+            }
+        }
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             let turn = (w.0 >> 16) as i16 as f32 / WHEEL_DELTA as f32;
             let event = if msg == WM_MOUSEWHEEL {
@@ -593,6 +603,7 @@ pub fn window(size: (f32, f32), beside: Option<HWND>, place: Option<(i32, i32)>)
                 scale: scale(hwnd),
                 zones: Zones::default(),
                 tracked: false,
+                held: false,
                 over: None,
                 pressed: None,
                 half: None,
