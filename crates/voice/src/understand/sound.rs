@@ -57,6 +57,10 @@ fn it(cx: &Context) -> Option<Of> {
 }
 fn owner(p: Part, cx: &Context) -> Option<Of> {
     let p = p.after(&["the", "my"]).unwrap_or(p);
+    // The program of the clock is called "Time", and nobody turns that down.
+    if p.is(&["time", "date"]) {
+        return None;
+    }
     if p.is(&[
         "pc",
         "computer",

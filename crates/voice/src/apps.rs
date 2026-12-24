@@ -2,7 +2,10 @@
 //! that names one: opening, closing, windows, sound and players.
 //!
 //! Nothing here leaves the PC, and nothing is sent to a model.
-use crate::desktop::app_key as key;
+use crate::{
+    desktop::app_key as key,
+    task::frame::{foreign, sounds_like},
+};
 use platform_win::discovery::{self, Application};
 use std::{collections::HashSet, path::Path};
 
@@ -359,6 +362,12 @@ const COMMON: &[&str] = &[
     "test",
 ];
 
+/// The words of a name that can stand for the whole of it: "Photoshop".
+pub(crate) fn telling(name: &str) -> impl Iterator<Item = String> {
+    let all = words(name).into_iter();
+    all.filter(|w| w.chars().count() > 3 && !COMMON.contains(&w.as_str()))
+}
+
 impl Apps {
     /// `running` are the names of the programs that run now, for those that
     /// have no window.
@@ -432,6 +441,8 @@ impl Apps {
             }),
             self.pick(|k| fits(&k) && long >= 5 && near(&plain, &k.plain)),
             self.pick(|k| fits(&k) && long >= 6 && sound(&plain) == sound(&k.plain)),
+            // "Дискорд" and "디스코드".
+            self.pick(|k| fits(&k) && foreign(&plain) && sounds_like(&plain, &k.plain)),
         ] {
             if !guess.is_empty() {
                 return self.answer(guess, &q, 1);

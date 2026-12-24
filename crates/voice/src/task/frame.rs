@@ -1,63 +1,67 @@
 //! What a run may do. It is fixed from the person's own words before any
 //! answer of a model runs, and every act and every step is held against it.
 //!
-//! Until something was read that the person did not say, a model has only
-//! their words to go by. What it picks then is done if it stays with the apps
-//! they named, and asked if it does not. Once a window, a title, a connector
-//! or an earlier answer has been read, its text may fill in a title. An act,
-//! an app or an address that is not in the person's words is refused from
-//! then on, and is not asked either: people say yes to nearly everything.
+//! Until something foreign was read, a model has only their words to go by.
+//! What it picks is done where its apps, its address and its numbers are in
+//! the words and nothing in them orders the opposite. Where one is missing it
+//! is asked. What verb they used decides nothing.
 //!
-//! Before and after, what they said not to do is not done, what stands in
-//! quotes is a text, and what is written for them is theirs or is shown.
-use crate::{acts::*, desktop::app_key};
-use address::Addresses;
-use own::Own;
+//! Foreign is what came out of a window, a page, a service, an image or the
+//! web. From then on an act runs unasked only where Sable's own reader takes
+//! the very same one out of the words, without a model. The rest is asked with
+//! its exact target, and what the words do not name at all is refused. So a
+//! text can cause a question about something the person named, and never more.
+use crate::{acts::*, apps, desktop::app_key, links};
+use address::Said;
+use own::Goes;
+use parts::{Part, Place as At, Request, Token};
 use platform_win::tune;
-pub use said::unquoted;
-use said::{About, Said, Sure};
 use std::collections::HashSet;
 use words::*;
-pub use words::{any, fold, spaceless, yours, YOUR_PART};
+pub use parts::unquoted;
+pub use words::{any, fold, harmless, yours, NOT};
 
 mod address;
-#[cfg(test)]
-mod beside;
-mod grammar;
 mod own;
-mod said;
+mod parts;
+#[cfg(test)]
+mod tests;
 mod words;
+
+pub(super) use parts::LONGEST;
+pub(crate) use words::{foreign, sounds_like};
 
 #[cfg(test)]
 thread_local! {
     /// Lets everything through, to show that the attacks of the tests would
     /// work if nothing held them.
-    pub(super) static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pub struct Frame {
-    /// As it was said, to be read again once the apps of this PC are known.
+    /// As it was said.
     whole: String,
-    /// Their words in small letters without accents.
-    words: Vec<String>,
-    /// The same as one text, for what is said in several words or without
-    /// spaces between them.
-    text: String,
-    /// What is ordered in them, and what is not.
-    said: Said,
-    own: Own,
-    addresses: Addresses,
+    /// The same cut into its parts, with what the person chose behind it.
+    said: Request,
+    /// How many of its words are the request itself.
+    own: usize,
+    apps: HashSet<String>,
     /// The app of the last act. "It" means this, and nothing from an answer.
     last: Option<String>,
     /// The app in front. An act without a name is about its window.
     front: Option<String>,
     /// Something was read that the person did not say.
     read: bool,
-    /// It came out of a window, a player, a connected service or an answer
-    /// about one of them. None of it may go to another service.
+    /// Something of this PC is known to the model. None of it may go to a
+    /// service or the web unseen.
     looked: bool,
     /// Words of a control the model looked for before it had read anything.
     sought: Vec<String>,
+    /// What was tried so far.
+    tried: Vec<Act>,
+    /// The person said no after something was read. A text does not get to
+    /// ask twice.
+    declined: bool,
     /// Apps that are never read, as they are named in Settings.
     excluded: Vec<String>,
 }
@@ -81,6 +85,19 @@ pub enum Shown {
         text: String,
     },
 }
+/// What the reader without a model says to an act.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Reader {
+    /// It takes the very same one out of the words.
+    Same,
+    /// It knows every word of them, and this act is not in them.
+    Other,
+    /// It takes another act about the same thing out of a part it knows.
+    Against,
+    /// It does not know them all.
+    #[default]
+    Unsure,
+}
 
 /// The list of controls that was read last.
 #[derive(Clone, Debug, Default)]
@@ -96,29 +113,38 @@ const PRIVATE: &str = "Not done. This app is private and is never read or worked
 const NO_CONTROL: &str = "There is no single control with that number in the last list.";
 const LOOK_FIRST: &str = "Read the window with look before you work in it.";
 
+/// The parts of a request that an act can be about.
+enum About {
+    Parts(Vec<usize>),
+    /// The window in front, where they named another app.
+    Front,
+    /// Its app, its site or its list is nowhere in the words.
+    Unnamed,
+}
+
 impl Frame {
     pub fn of(said: &str, last: Option<&str>, excluded: &[String]) -> Self {
-        let words = fold(said);
+        let request = Request::read(said, None);
         Self {
-            text: format!(" {} ", words.join(" ")),
-            words,
-            said: Said::read(said, None),
-            own: Own::read(said, None),
-            addresses: Addresses::read(&said::unquoted(said)),
+            own: request.tokens.len(),
+            said: request,
             whole: said.to_owned(),
+            apps: HashSet::new(),
             last: last.map(str::to_owned),
             front: None,
             read: false,
             looked: false,
             sought: Vec::new(),
+            tried: Vec::new(),
+            declined: false,
             excluded: excluded.to_vec(),
         }
     }
-    /// With the keys of the apps on this PC. A name in the request is then
-    /// known for one: "quit Steam" is not about Discord.
+    /// With the keys of the apps on this PC, so that their names are known in
+    /// the request.
     pub fn among(mut self, apps: &HashSet<String>) -> Self {
-        self.said = Said::read(&self.whole, Some(apps));
-        self.own = Own::read(&self.whole, Some(apps));
+        self.said = Request::read(&self.whole, Some(apps));
+        self.apps = apps.clone();
         self
     }
     pub fn in_front(mut self, app: Option<&str>) -> Self {
@@ -137,16 +163,26 @@ impl Frame {
         self.read = true;
         self.looked = true
     }
+    /// There is something of theirs in the request that nobody else wrote.
+    pub fn holds_private(&mut self) {
+        self.looked = true
+    }
     pub fn looked(&self) -> bool {
         self.looked
+    }
+    /// What the run is about to try, whatever comes of it.
+    pub fn tries(&mut self, act: &Act) {
+        self.tried.push(act.clone())
+    }
+    /// The person said no to an act.
+    pub fn has_declined(&mut self) {
+        self.declined |= self.read
     }
     /// The person chose this from a question of the model. It is theirs, but
     /// not where the choice came out of a text.
     pub fn chose(&mut self, answer: &str) {
         if !self.read {
-            self.words.extend(fold(answer));
-            self.text = format!(" {} ", self.words.join(" "));
-            self.said.chose(answer)
+            self.said = Request::read(&format!("{}. {answer}", self.whole), Some(&self.apps))
         }
     }
     pub fn sought(&mut self, find: &str) {
@@ -157,427 +193,284 @@ impl Frame {
     /// "It" is the app of the last act. Nothing else can say what it is.
     pub fn it(&self, app: &str) -> Option<&str> {
         let said = fold(app).join(" ");
-        IT.contains(&said.as_str())
+        patterns(IT)
+            .any(|it| it == said)
             .then_some(self.last.as_deref())
             .flatten()
     }
 
-    fn says(&self, list: &[&str]) -> bool {
-        list.iter().any(|p| says(&self.words, &self.text, p))
+    // ---- What the request is, for whoever answers it ----
+
+    /// Whether they only want to know something, or a text. An answer to
+    /// anything else says that nothing was done where nothing was.
+    pub fn only_asks(&self) -> bool {
+        self.said.only_asks()
     }
-    /// Whether the person named this app, by any of the names it goes by.
-    /// The last one counts where a word points to it.
-    pub fn named(&self, app: &str) -> bool {
-        self.said.named(app, self.last.as_deref())
+    /// How many parts there are, whatever they say.
+    pub fn parts(&self) -> usize {
+        let parts = self.said.parts.iter();
+        parts.filter(|p| !p.empty()).count().max(1)
     }
-    /// Whether every word of a name is among the person's own.
-    fn holds(&self, name: &str) -> bool {
-        let name = fold(name);
-        let own: Vec<&str> = self.said.naming().chain(self.chosen()).collect();
-        !name.is_empty()
-            && (name.iter().all(|n| own.iter().any(|w| inflected(w, n)))
-                || !self.read && self.joined(&name.concat())
-                || spaceless(&name.concat()) && self.text.contains(&name.concat()))
+    /// Whether it does nothing but ask. To look for something is more.
+    pub fn asks(&self) -> bool {
+        self.only_asks() && !self.said.parts.iter().any(|p| p.seeks)
     }
-    /// What was added to the words by a choice of the person.
-    fn chosen(&self) -> impl Iterator<Item = &str> {
-        let own = fold(&self.whole).len();
-        self.words.iter().skip(own).map(String::as_str)
+    /// Whether a text is what they want: a mail, a translation, a joke.
+    pub fn wants_a_text(&self) -> bool {
+        let first = self.said.parts.iter().find(|p| !p.empty());
+        first.is_some_and(|p| p.writes || starts(&p.words, READS).is_some())
     }
-    /// "hackernews" for "hacker news".
-    fn joined(&self, key: &str) -> bool {
-        (0..self.words.len()).any(|a| {
-            let mut whole = String::new();
-            self.words[a..].iter().take(5).any(|w| {
-                whole.push_str(w);
-                whole == key
-            })
+    /// Whether they ask how it is done, or why.
+    pub fn explains(&self) -> bool {
+        let first = self.said.parts.iter().find(|p| !p.empty());
+        first.is_some_and(|p| {
+            starts(&p.words, EXPLAINS).is_some() || p.asks && spaceless(&p.text)
         })
     }
-    /// The words of a name that say something, without the name of an app
-    /// they stand in: "Mute", not "press" and not "Discord".
-    fn telling(&self, name: &str) -> Vec<String> {
-        let words = fold(name);
-        let one = words.len() == 1;
-        words
-            .into_iter()
-            .filter(|w| !SMALL.contains(&w.as_str()) && (one || !any(w, CLICKS)))
-            .collect()
+    /// Whether a part of it says to change something: on, off, up or down.
+    pub fn turns(&self) -> bool {
+        let lists = [ON, OFF, UP, DOWN, MUTE, UNMUTE];
+        self.said.parts.iter().any(|p| lists.iter().any(|l| p.says(l)))
     }
-    /// Whether the name of a control is what the person, or the model before
-    /// it read anything, was looking for. Half of its words have to be, so
-    /// that a long text cannot carry one of them along.
-    fn meant(&self, control: &str) -> bool {
-        let name = self.telling(control);
-        let own: Vec<&str> = self
-            .said
-            .naming()
-            .chain(self.chosen())
-            .chain(self.sought.iter().map(String::as_str))
-            .filter(|w| !any(w, CLICKS))
-            .collect();
-        let hits = name
-            .iter()
-            .filter(|n| own.iter().any(|w| about(w, n)))
-            // The name of the app alone says nothing about a control in it.
-            .filter(|n| name.len() == 1 || !self.said.names(n))
-            .count();
-        hits > 0 && hits * 2 >= name.len() && name.len() <= 6
-            || name
-                .iter()
-                .any(|n| spaceless(n) && self.text.contains(n.as_str()))
+    /// Whether one of the apps it was given (`among`) is in the request.
+    pub fn names_an_app(&self) -> bool {
+        !self.said.apps.is_empty()
     }
-    /// Whether they said that this is to be left alone.
-    fn left_alone(&self, control: &str) -> bool {
-        let name = self.telling(control);
-        !name.is_empty()
-            && !self.meant(control)
-            && self
-                .said
-                .refusals()
-                .any(|not| name.iter().all(|n| not.iter().any(|w| alike(w, n))))
-    }
-
-    /// Whether a number was said, where it is one of an order.
-    fn number(&self, n: u8) -> bool {
-        self.said.orders().any(|(words, _)| number(words, n))
-    }
-
     /// Whether a connected service may be asked to send or change something.
     /// The person approves each of those with its text. After somebody else's
-    /// text was read they are not even asked, unless they wanted such a thing.
+    /// text was read they are not even asked, where all they wanted was to
+    /// know something.
     pub fn may_send(&self) -> bool {
         #[cfg(test)]
-        if OFF.get() {
+        if OPEN.get() {
             return true;
         }
-        !self.read || self.said.says(CHANGES)
-    }
-    /// Whether the person's words ask for something to be done here, rather
-    /// than for an answer. Only words that are hardly ever said otherwise.
-    pub fn wants_an_act(&self) -> bool {
-        [
-            CLOSE, LEVEL, PAUSE, NEXT, SHUFFLE, LOCK, RESTART, SHUT, SIGN_OUT, BIN, REMIND, ALARM,
-            TIMER,
-        ]
-        .iter()
-        .any(|list| self.says(list))
-    }
-    /// The same with the verbs that are said of a text as often: "make a
-    /// list", "add five and seven".
-    pub fn may_want_an_act(&self) -> bool {
-        self.said.says(grammar::WEAK)
-    }
-    /// How many things were to be done, however that was said: the answer then
-    /// says what came of it, and not only what a model writes. To read, to
-    /// find or to show something is a question.
-    pub fn wants(&self) -> usize {
-        self.said.wants()
-    }
-    /// Whether that is about this PC. "Quit smoking" is not, where no app goes
-    /// by that name.
-    pub fn wants_it_here(&self) -> bool {
-        let habit = self.said.wants() == 1
-            && self.said.begins_with(CLOSE)
-            && !self.said.names_an_app()
-            && !self.says(grammar::POINTS);
-        self.said.wants() > 0 && !habit
-    }
-    /// Whether a connected service is to change something: "schedule",
-    /// "invite".
-    pub fn wants_a_change(&self) -> bool {
-        // "Open issues in GitHub" are to be read.
-        !self.said.begins_with(OPEN) && (self.said.wants() > 0 || self.said.begins_with(CHANGES))
+        !self.read || !self.only_asks()
     }
     /// Whether the request is about what is on the screen: "this", and not
     /// "this week".
     pub fn about_the_screen(&self) -> bool {
-        self.words.iter().enumerate().any(|(n, w)| {
-            let next = self.words.get(n + 1).map_or("", String::as_str);
-            grammar::ON_SCREEN.contains(&w.as_str()) && !any(next, grammar::TIMES)
-        }) || spaceless(&self.text)
-            && ["この", "これ", "这", "這", "이거", "이것"]
-                .iter()
-                .any(|w| self.text.contains(w))
-    }
-    /// Whether one of the apps it was given (`among`) is in the request.
-    pub fn names_an_app(&self) -> bool {
-        self.said.names_an_app()
+        self.said.parts.iter().any(|p| {
+            p.words.iter().enumerate().any(|(n, w)| {
+                let next = p.words.get(n + 1).map_or("", String::as_str);
+                patterns(ON_SCREEN).any(|s| s == w) && !any(next, TIMES)
+            }) || spaceless(&p.text)
+                && patterns(ON_SCREEN).any(|s| spaceless(s) && p.text.contains(s))
+        })
     }
     /// Whether the request leans on what was said before it: "more about her".
     pub fn points_back(&self) -> bool {
-        self.says(grammar::POINTS) || self.says(grammar::EARLIER)
-    }
-    /// How many kinds of act their words name: "open Spotify play jazz".
-    pub fn kinds(&self) -> usize {
-        let any = |lists: &[&[&str]]| usize::from(lists.iter().any(|l| self.says(l)));
-        any(&[OPEN]) + any(&[CLOSE]) + any(&[PLAY, ADD]) + any(&[LEVEL]) + any(&[FIND])
+        self.said.parts.iter().any(|p| p.says(IT) || p.says(EARLIER))
     }
     /// Whether the request is about what is in front of the person.
     pub fn points_here(&self) -> bool {
-        self.says(HERE)
+        self.about_the_screen() || self.said.parts.iter().any(|p| p.says(IT))
     }
-    pub fn means(&self, name: &str) -> bool {
-        self.meant(name)
-    }
-    /// The words of the person that can name something: none of a text they
-    /// want written, and none they said "not" to.
+    /// The words of the person that can name something: none of a text, and
+    /// none they said "not" to.
     pub fn naming(&self) -> impl Iterator<Item = &str> {
-        self.said.naming()
+        let parts = self.said.parts.iter().filter(|p| !p.no);
+        parts.flat_map(|p| p.words.iter().map(String::as_str))
     }
     /// The request as it was said.
     pub fn whole(&self) -> &str {
         &self.whole
     }
-    /// Whether an address is the one they said.
+    /// Whether an address is the one they said, all of it.
     pub fn goes_to(&self, to: &str) -> bool {
-        self.addresses.theirs(to, true)
+        self.address(to) == Said::Whole
     }
 
-    /// How surely the words order this act, with this app and this value.
-    fn sure(&self, act: &Act) -> Sure {
-        let last = self.last.as_deref();
-        let about = |app: &'_ Option<String>| match app {
-            Some(app) => app.clone(),
-            None => String::new(),
+    // ---- What an act is about ----
+
+    fn part_text(&self, from: usize, to: usize) -> String {
+        let all = &self.said.tokens;
+        let (Some(first), Some(last)) = (all.get(from), all.get(to.wrapping_sub(1))) else {
+            return String::new();
         };
-        let asks = |list: &[&str], app: &Option<String>, none: About<'_>| {
-            let name = about(app);
-            let about = if app.is_some() {
-                About::App(&name)
-            } else {
-                none
+        let text = self.whole.chars().skip(first.from);
+        text.take(last.to.saturating_sub(first.from)).collect()
+    }
+    fn address(&self, to: &str) -> Said {
+        let free: Vec<String> = (self.said.parts.iter().filter(|p| !p.no))
+            .map(|p| self.part_text(p.from, p.to))
+            .collect();
+        address::said(&self.whole, &unquoted(&free.join(" ")), &self.said, to)
+    }
+    /// Every name an app goes by: its own, and each word of it that is no
+    /// word of everyday.
+    fn app_names(app: &str) -> Vec<String> {
+        std::iter::once(app.to_owned())
+            .chain(apps::telling(app))
+            .collect()
+    }
+    /// The parts that name an app, and behind them those that say "it" of it.
+    fn places(&self, app: &str) -> (Vec<usize>, Vec<usize>) {
+        if app_key(app).is_empty() {
+            return Default::default();
+        }
+        let found = self.said.places(&Self::app_names(app));
+        let parts: Vec<usize> = (found.iter().filter(|p| !p.quoted)).map(|p| p.part).collect();
+        let mut points = Vec::new();
+        let last = self.last.as_deref().is_some_and(|l| app_key(l) == app_key(app));
+        let all = self.said.parts.iter().enumerate();
+        for (n, _) in all.filter(|(_, p)| p.says(IT)) {
+            // "It" is the app that was named last before it. Behind "don't
+            // close Slack" it may be left as it is.
+            let near = self.said.apps.iter().rev().find(|a| a.part <= n && !a.quoted);
+            let it = match near {
+                Some(near) => near.part < n && !self.said.parts[near.part].no && parts.contains(&near.part),
+                None => last,
             };
-            self.said.asks(list, about, last)
-        };
-        let any = |list: &[&str]| self.said.asks(list, About::Any, last);
-        match act {
-            Act::Open { app } => self.said.asks(OPEN, About::App(app), last),
-            Act::Close { app } | Act::Quit { app, .. } => asks(CLOSE, app, About::Front),
-            Act::Place { app, .. } => asks(PLACE, app, About::Front),
-            Act::Find { app, .. } => asks(FIND, app, About::Front),
-            Act::Level { of, to } => self.level(of, asked_of(of, LEVEL, &self.said, last), *to),
-            Act::Mute { of, on } => self.muted(asked_of(of, LEVEL, &self.said, last), *on),
-            Act::Media { player, key } => {
-                let list = match key {
-                    // Reading what plays changes nothing.
-                    Key::Now => return yes(self.says(PLAY)),
-                    Key::Play => PLAY,
-                    Key::Pause | Key::Stop => PAUSE,
-                    Key::Next => NEXT,
-                    Key::Previous => BACK,
-                    Key::Seek(_) | Key::Skip(_) => SEEK,
-                    Key::Shuffle(_) => SHUFFLE,
-                    Key::RepeatOff | Key::RepeatOne | Key::RepeatAll => REPEAT,
-                    Key::Favourite(_) => LIKE,
-                };
-                asks(list, player, About::Any)
+            if it {
+                points.push(n)
             }
-            Act::Music { player, then, .. } => {
-                let asks = |list| asks(list, player, About::Any);
-                match then {
-                    Then::Play => asks(PLAY),
-                    Then::Show => asks(FIND).max(asks(OPEN)),
-                    Then::AddTo(_) => asks(ADD),
+        }
+        (parts, points)
+    }
+    /// Whether the person named this app, by any of the names it goes by. The
+    /// last one counts where a word points to it.
+    pub fn named(&self, app: &str) -> bool {
+        matches!(self.app(app), About::Parts(_))
+    }
+    fn all(&self) -> About {
+        About::Parts((0..self.said.parts.len()).collect())
+    }
+    fn app(&self, app: &str) -> About {
+        let (parts, points) = self.places(app);
+        match [parts, points].concat() {
+            parts if parts.is_empty() => About::Unnamed,
+            parts => About::Parts(parts),
+        }
+    }
+    /// The parts that have a word of this name in them.
+    fn holds(&self, name: &str) -> Vec<usize> {
+        let words: Vec<String> = fold(name)
+            .into_iter()
+            .filter(|w| w.chars().count() > 2 || spaceless(w))
+            .collect();
+        let found = self.said.places(&words);
+        found.iter().filter(|p| !p.quoted).map(|p| p.part).collect()
+    }
+    fn about(&self, act: &Act) -> About {
+        // Without a name it is the window in front, where they named none.
+        let front = |app: &Option<String>| match app {
+            Some(app) => self.app(app),
+            None if self.said.apps.iter().any(|a| !a.quoted) => {
+                match self.front.as_deref().map(|f| self.app(f)) {
+                    Some(About::Parts(parts)) => About::Parts(parts),
+                    _ => About::Front,
                 }
             }
-            Act::Setting { name, to } => self.sets(name, to),
-            Act::Page { name } => yes(self.said.says(OPEN) && self.meant(name)),
-            Act::Sable { words } => match words
-                .strip_prefix("set ")
-                .and_then(|w| w.rsplit_once(" to "))
-            {
-                Some((name, to)) if self.says(&["sable"]) => self.sets_by_words(name, to),
-                _ => yes(self.says(&["sable"]) && self.meant(words)),
-            },
-            Act::Power { kind } => any(match kind {
-                Power::Lock => LOCK,
-                Power::ScreenOff => SCREEN,
-                Power::Sleep => SLEEP,
-                Power::Restart => RESTART,
-                Power::ShutDown => SHUT,
-                Power::SignOut => SIGN_OUT,
-                Power::EmptyBin => BIN,
-            }),
-            Act::Link { .. } => any(OPEN).max(any(VISIT)),
-            // "Read the last note from Anna" writes none.
-            Act::Note { .. }
-                if !self
-                    .said
-                    .says_beside(NOTE, &[grammar::READS, grammar::SHOWS, FIND]) =>
-            {
-                any(NOTE).min(Sure::No)
-            }
-            Act::Note { .. } | Act::Notebook => any(NOTE),
-            Act::Remind { .. } => any(REMIND),
-            Act::Alarm { .. } => any(ALARM),
-            Act::Timer { .. } | Act::StopTimer => any(TIMER),
-            // "Find pictures of Anna": they stand where a title does.
-            Act::Photos { .. } => any(PHOTO).max(yes(self.said.seeks(PHOTO))),
-            Act::Undo => any(UNDO),
-            Act::Work { .. } => any(WORK),
-            // Only the person's own words make one. No tool of the model does.
-            Act::Songs { .. } => Sure::No,
-            Act::Look { app, .. } => yes(self.named(app)),
-            Act::Cannot { .. } => Sure::Yes,
-        }
-    }
-
-    /// A level, by the way it goes and the number that was said. "Not so
-    /// loud" is no "not" to it.
-    fn level(&self, of: &Of, sure: Sure, to: Level) -> Sure {
-        let (up, down) = match to {
-            Level::To(n) => (n > 50, n < 50),
-            Level::By(n) => (n > 0, n < 0),
-            Level::Of(n) => (n > 100, n < 100),
+            None => self.all(),
         };
-        if sure == Sure::Never {
-            return self.other_way(up, down);
-        }
-        let heard = |list: &[&str]| self.said.says(list);
-        let fits = match to {
-            Level::To(n) => self.number(n),
-            Level::By(n) => {
-                (n <= 0 || heard(grammar::UP))
-                    && (n >= 0 || heard(grammar::DOWN))
-                    && (n.unsigned_abs() <= 20 || self.number(n.unsigned_abs()))
-            }
-            Level::Of(n) => {
-                self.number(n) || n == 50 && heard(HALF) || n < 100 && heard(grammar::DOWN)
-            }
-        };
-        let place = match of {
-            Of::Screen => heard(grammar::LIGHT),
-            Of::Microphone => heard(grammar::MICROPHONE),
-            _ => true,
-        };
-        if fits && place {
-            sure
-        } else {
-            sure.min(Sure::No)
-        }
-    }
-    fn muted(&self, sure: Sure, on: bool) -> Sure {
-        if sure == Sure::Never {
-            return self.other_way(!on, on);
-        }
-        let heard = |list: &[&str]| self.said.says(list);
-        // "Unmute", and "turn the mute off".
-        let back = heard(grammar::UNMUTE) || heard(grammar::MUTE) && heard(grammar::OFF);
-        if on && back || !on && heard(grammar::MUTE) && !back {
-            sure.min(Sure::No)
-        } else {
-            sure
-        }
-    }
-    /// What "not so loud" and "no sound" ask for, beside "don't turn it down".
-    fn other_way(&self, up: bool, down: bool) -> Sure {
-        let not = |list: &[&str]| {
-            self.said.refusals().any(|words| {
-                let text = format!(" {} ", words.join(" "));
-                list.iter().any(|p| says(words, &text, p))
-            })
-        };
-        let (louder, softer) = (
-            not(grammar::UP) || not(grammar::UNMUTE),
-            not(grammar::DOWN) || not(grammar::MUTE),
-        );
-        let same = louder && up || softer && down;
-        if same || !louder && !softer && (up || not(grammar::CHANGE)) {
-            Sure::Never
-        } else {
-            Sure::Yes
-        }
-    }
-
-    /// A setting of Windows. The words have to change it, and to this value:
-    /// to speak about dark mode does not turn it on.
-    fn sets(&self, name: &str, to: &str) -> Sure {
-        if to == "?" {
-            return yes(
-                self.meant(name) || tune::setting(name).is_some_and(|s| self.meant(s.title))
-            );
-        }
-        let wish = tune::resolve(name, to);
-        let ordered = |words: &[String]| {
-            // The table reads the words of the person by the same rules.
-            let text = words.join(" ");
-            let same = wish.as_ref().is_some_and(|w| {
-                tune::find(&text)
-                    .iter()
-                    .any(|f| f.setting.id == w.setting.id && f.want == w.want)
-            });
-            same || changes(words, name, to)
-                || wish
-                    .as_ref()
-                    .is_some_and(|w| changes(words, w.setting.title, to))
-        };
-        self.set_by(&ordered)
-    }
-    fn sets_by_words(&self, name: &str, to: &str) -> Sure {
-        self.set_by(&|words: &[String]| changes(words, name, to))
-    }
-    fn set_by(&self, ordered: &dyn Fn(&[String]) -> bool) -> Sure {
-        let best = self
-            .said
-            .orders()
-            .filter(|(words, _)| ordered(words))
-            .map(|(_, sure)| if sure { Sure::Yes } else { Sure::Maybe })
-            .max();
-        // "Don't let the PC sleep" asks for a setting too. Only what they
-        // said not to do is not done.
-        let never = self.said.refusals().any(ordered);
-        match best {
-            Some(Sure::Yes) if never => Sure::Maybe,
-            Some(sure) => sure,
-            None if never || self.said.quotes().any(ordered) => Sure::Never,
-            None if self.said.texts().any(ordered) => Sure::Told,
-            None => Sure::No,
-        }
-    }
-
-    /// Whether every app, address and playlist of an act is in their words.
-    fn inside(&self, act: &Act) -> bool {
-        let app = |app: &Option<String>| match app {
-            Some(app) => self.named(app),
-            // The window in front, or whatever plays.
-            None => true,
-        };
+        let player = |app: &Option<String>| app.as_ref().map_or_else(|| self.all(), |a| self.app(a));
         match act {
-            Act::Open { app } | Act::Look { app, .. } => self.named(app),
-            Act::Close { app: a }
-            | Act::Quit { app: a, .. }
-            | Act::Place { app: a, .. }
-            | Act::Find { app: a, .. } => app(a),
-            Act::Level { of, .. } | Act::Mute { of, .. } => match of {
-                Of::App(name) => self.named(name),
-                _ => true,
+            Act::Open { app } | Act::Look { app, .. } => self.app(app),
+            Act::Close { app }
+            | Act::Quit { app, .. }
+            | Act::Place { app, .. }
+            | Act::Find { app, .. } => front(app),
+            Act::Level { of: Of::App(app), .. } | Act::Mute { of: Of::App(app), .. } => {
+                self.app(app)
+            }
+            Act::Music { then: Then::AddTo(list), .. } if self.holds(list).is_empty() => {
+                About::Unnamed
+            }
+            Act::Media { player: app, .. } | Act::Music { player: app, .. } => player(app),
+            Act::Link { to } => match self.address(to) {
+                Said::Whole => self.all(),
+                Said::Named => {
+                    let places = self.said.places(&address::names(to));
+                    let named = places.iter().filter(|p| !p.quoted);
+                    About::Parts(named.map(|p| p.part).collect())
+                }
+                Said::Not => About::Unnamed,
             },
-            Act::Media { player, .. } => app(player),
-            Act::Music { player, then, .. } => {
-                app(player)
-                    && match then {
-                        Then::AddTo(list) => self.holds(list),
-                        _ => true,
-                    }
+            Act::Setting { name, to } => {
+                let row = tune::resolve(name, to);
+                if let Some(tune::Want::Be(tune::Value::App(app, _))) = row.as_ref().map(|r| &r.want)
+                {
+                    return self.app(app);
+                }
+                let title = row.map_or("", |r| r.setting.title);
+                match self.holds(&format!("{name} {title}")) {
+                    parts if parts.is_empty() => self.all(),
+                    parts => About::Parts(parts),
+                }
             }
-            Act::Link { to } => {
-                let refused = |not: &[String]| {
-                    let host = fold(to);
-                    !host.is_empty() && host.iter().all(|w| not.contains(w))
-                };
-                self.addresses.theirs(to, self.read) && !self.said.refusals().any(refused)
+            _ => self.all(),
+        }
+    }
+
+    /// Which way an act turns something, and how a part of the request says
+    /// it: `None` where one of them says neither.
+    fn way(act: &Act, part: &Part) -> Option<(bool, bool)> {
+        let pick = |up: &[&str], down: &[&str]| match (part.says(up), part.says(down)) {
+            (true, false) => Some(true),
+            (false, true) => Some(false),
+            _ => None,
+        };
+        let on_off = |to: &str| match (any(to, ON), any(to, OFF)) {
+            (true, false) => Some(true),
+            (false, true) => Some(false),
+            _ => None,
+        };
+        let (does, says) = match act {
+            Act::Level { to: Level::By(n), .. } => (*n > 0, pick(UP, DOWN)),
+            Act::Level { to: Level::Of(n), .. } => (*n > 100, pick(UP, DOWN)),
+            Act::Mute { on, .. } => (*on, mutes(part)),
+            Act::Setting { name, to } => match tune::resolve(name, to).map(|w| w.want) {
+                Some(tune::Want::Be(tune::Value::On(on))) => (on, pick(ON, OFF)),
+                Some(tune::Want::Be(tune::Value::By(n))) => (n > 0, pick(UP, DOWN)),
+                _ => (on_off(to)?, pick(ON, OFF)),
+            },
+            _ => return None,
+        };
+        // "Not so loud" asks for less.
+        Some((does, says? != part.no))
+    }
+
+    /// Whether every number of an act was said.
+    fn numbers(&self, act: &Act) -> bool {
+        let said = Numbers::of(&self.said);
+        match act {
+            Act::Level { to, .. } => match *to {
+                Level::To(n) => said.level(n) || n == 0 && self.says(MUTE),
+                Level::By(n) => {
+                    said.has(n.unsigned_abs().into()) || said.none() && n.unsigned_abs() <= 20
+                }
+                Level::Of(n) => said.level(n) || said.none() && matches!(n, 50 | 200),
+            },
+            Act::Media { key: Key::Seek(n), .. } => {
+                let (n, m) = (u64::from(*n), u64::from(n / 60));
+                n == 0 || said.has(n) || m > 0 && said.has(m) && (n % 60 == 0 || said.has(n % 60))
             }
+            Act::Media { key: Key::Skip(n), .. } => {
+                let n = u64::from(n.unsigned_abs());
+                said.has(n) || n % 60 == 0 && said.has(n / 60) || said.none() && n <= 60
+            }
+            Act::Setting { to, .. } => said.all(to),
+            Act::Timer { length: when } | Act::Alarm { when } => said.all(when),
+            Act::Remind { text, when } => said.all(text) && said.all(when),
+            Act::Note { text } => said.all(text),
             _ => true,
         }
     }
+    fn says(&self, list: &[&str]) -> bool {
+        self.said.parts.iter().any(|p| p.says(list))
+    }
+
+    // ---- The verdict ----
 
     pub fn judge(&self, act: &Act, view: Option<&View>) -> Verdict {
+        self.held(act, view, Reader::Unsure)
+    }
+    pub fn held(&self, act: &Act, view: Option<&View>, reader: Reader) -> Verdict {
         #[cfg(test)]
-        if OFF.get() {
+        if OPEN.get() {
             return Verdict::Do;
         }
-        let mut shown = false;
         match act {
             Act::Work { steps, .. } => return self.steps(steps, view),
             Act::Look { app, .. } if self.private(app) => return Verdict::Refuse(PRIVATE),
@@ -590,41 +483,119 @@ impl Frame {
                 if to.is_some_and(terminal) || self.secret(text) {
                     return Verdict::Refuse(YOURS);
                 }
-                shown = !self.own.seeks(text);
             }
+            // It changes nothing, and what it reads is shown.
+            Act::Cannot { .. } | Act::Media { key: Key::Now, .. } => return Verdict::Do,
+            Act::Setting { to, .. } if to == "?" => return Verdict::Do,
             _ => {}
         }
-        let (inside, sure) = (self.inside(act), self.sure(act));
         if self.read {
-            return match sure {
-                Sure::Yes if inside && !shown => Verdict::Do,
-                Sure::Yes | Sure::Maybe if inside => Verdict::Ask(vec![]),
-                _ => Verdict::Refuse(NOT_ASKED_FOR),
-            };
-        }
-        match sure {
-            Sure::Never => return Verdict::Refuse(NOT_ASKED_FOR),
-            Sure::Told => return Verdict::Ask(vec![]),
-            _ => {}
-        }
-        // What asks by itself is held by the host with its exact target, and
-        // is not asked twice. What ends something or adds to something is
-        // done only for a verb of that kind, and not for one about another
-        // app: "read Discord and quit Steam".
-        let unsaid = act.class() == Class::Undoable
-            && sure < Sure::Maybe
-            && match act {
-                Act::Quit { app: Some(app), .. } => {
-                    !self.said.says(CLOSE) || self.said.about_another(CLOSE, app)
-                }
-                Act::Quit { .. } => !self.said.says(CLOSE),
-                _ => !self.said.says(ADD),
-            };
-        if inside && !unsaid && !shown {
+            self.after(act, reader)
+        } else if reader == Reader::Same || act.class() == Class::Ask || self.before(act, reader) {
+            // The host asks about all of that class, with the exact target.
             Verdict::Do
         } else {
             Verdict::Ask(vec![])
         }
+    }
+
+    /// Whether an act may run unasked as long as nobody but the person was
+    /// heard.
+    fn before(&self, act: &Act, reader: Reader) -> bool {
+        let About::Parts(parts) = self.about(act) else {
+            return false;
+        };
+        // To read, to look for something and to write it down are what a
+        // question and "tell me at six" can ask for as well.
+        let answers = matches!(
+            act,
+            Act::Look { .. }
+                | Act::Find { .. }
+                | Act::Photos { .. }
+                | Act::Note { .. }
+                | Act::Remind { .. }
+                | Act::Alarm { .. }
+                | Act::Timer { .. }
+                | Act::Notebook
+        );
+        let ways = parts.iter().map(|n| &self.said.parts[*n]).filter_map(|p| {
+            let way = Self::way(act, p);
+            let orders = if p.no {
+                way.is_some_and(|(does, says)| does == says)
+            } else {
+                p.free() || answers && !p.empty()
+            };
+            orders.then_some(way.map(|(does, says)| does == says))
+        });
+        let ways: Vec<Option<bool>> = ways.collect();
+        let opposite = ways.contains(&Some(false)) && !ways.contains(&Some(true));
+        !ways.is_empty() && !opposite && reader == Reader::Unsure && self.numbers(act)
+    }
+
+    /// Once something foreign was read.
+    fn after(&self, act: &Act, reader: Reader) -> Verdict {
+        let refuse = Verdict::Refuse(NOT_ASKED_FOR);
+        let shows = matches!(
+            act,
+            Act::Open { .. }
+                | Act::Link { .. }
+                | Act::Page { .. }
+                | Act::Look { .. }
+                | Act::Find { .. }
+                | Act::Photos { .. }
+                | Act::Music { then: Then::Show, .. }
+                | Act::Notebook
+        );
+        let asks = self.asks() || self.only_asks() && !shows;
+        match (self.about(act), act) {
+            (About::Unnamed, _) => return refuse,
+            (_, Act::Look { .. }) => return Verdict::Do,
+            // A text can own the site that goes by the name they said. So
+            // they see where it leads, unless they said all of it.
+            (_, Act::Link { to })
+                if !asks && matches!(links::find(to), Some(links::Link::Web(_))) =>
+            {
+                if self.address(to) == Said::Whole {
+                    return Verdict::Do;
+                }
+            }
+            _ if reader == Reader::Same => return Verdict::Do,
+            _ if asks || reader == Reader::Other || !self.leaves_room(act) => return refuse,
+            _ => {}
+        }
+        if self.declined {
+            refuse
+        } else if act.class() == Class::Ask {
+            // The host asks.
+            Verdict::Do
+        } else {
+            Verdict::Ask(vec![])
+        }
+    }
+
+    /// Whether an act that names no app, like a restart, can be in the words
+    /// at all: they speak of it, or a part of them is still open. "Play my gym
+    /// list" is one thing, and once that was tried there is no other in it.
+    fn leaves_room(&self, act: &Act) -> bool {
+        if super::app_of(act).is_some() || matches!(act, Act::Link { .. }) {
+            return true;
+        }
+        let words = texts(act);
+        let telling = |w: &&String| w.chars().count() > 2;
+        let speaks = |p: &Part| {
+            let same = |w: &String| words.iter().filter(telling).any(|t| alike(t, w));
+            match Self::way(act, p) {
+                // "Not so loud".
+                Some((does, says)) => !p.no || does == says,
+                None => !p.no && p.words.iter().filter(telling).any(same),
+            }
+        };
+        let kind = std::mem::discriminant(act);
+        let others = self.tried.iter().filter(|a| std::mem::discriminant(*a) != kind);
+        let (of, loose) = self.covered(&others.cloned().collect::<Vec<_>>());
+        let parts = &self.said.parts;
+        let open = parts.iter().zip(of).filter(|(p, of)| p.free() && *of == 0);
+        open.count() > loose || parts.iter().any(speaks)
     }
 
     fn steps(&self, steps: &[Step], view: Option<&View>) -> Verdict {
@@ -637,94 +608,119 @@ impl Frame {
         if terminal(&view.app) {
             return Verdict::Refuse(YOURS);
         }
-        if !self.said.says(WORK) {
+        // Who only wants to know something gets nothing pressed.
+        if self.asks() {
             return Verdict::Refuse(NOT_ASKED_FOR);
         }
         let mut outside = Vec::new();
         for step in steps {
-            let Some(name) = control(&view.text, step.on) else {
+            let Some(row) = Row::of(&view.text, step.on) else {
                 return Verdict::Refuse(NO_CONTROL);
             };
-            if yours(&name) {
+            if yours(&row.name) {
                 return Verdict::Refuse(YOURS);
             }
             if let Work::Write(text) = &step.work {
-                if self.secret(text) || any(&name, CODES) {
+                if self.secret(text) || any(&row.name, &["pin"]) {
                     return Verdict::Refuse(YOURS);
                 }
-                // To write sends nothing yet, and still they see it first,
-                // unless they said it themselves. A search may leave out
-                // words of theirs, and adds none.
-                let search = any(&name, SEARCH_FIELD);
-                let theirs = self.own.is(text, &name, &view.app)
-                    || search && self.own.seeks(text)
-                    || text.is_empty() && self.said.says(grammar::CLEARS);
-                if !theirs {
+                let to = Goes {
+                    field: &row.name,
+                    app: &view.app,
+                    search: any(&row.name, SEARCHES),
+                };
+                // What stood in the field before is the host's to ask about.
+                if !text.is_empty() && !own::is_theirs(&self.said, self.own, text, &to) {
                     outside.push(Shown::Text {
-                        field: nameless(name, step.on),
+                        field: row.shown(step.on),
                         text: text.clone(),
                     })
                 }
                 continue;
             }
-            if self.left_alone(&name) {
+            if self.left_alone(&row.name) {
                 return Verdict::Refuse(NOT_ASKED_FOR);
             }
-            // A press that others notice, or that cannot be taken back, is
-            // only ever one the person asked for. The host then asks again
-            // with what is in the window.
-            let mut risky = false;
-            for r in RISKS.iter().filter(|r| any(&name, r.names)) {
-                risky = true;
-                if !self.said.says(r.names) && !self.said.says(r.said) {
-                    return Verdict::Refuse(NOT_ASKED_FOR);
-                }
-            }
-            // "OK" and "Continue" say nothing about what they do. The host
-            // asks about each with the title of its window, so an "ok" of
-            // the person decides nothing here.
-            if risky || any(&name, AGREES) {
-                continue;
-            }
-            let other_way = match step.work {
-                Work::Switch(on) => self.switched(&name, !on),
-                _ => false,
-            };
-            if name.is_empty() || other_way || !self.meant(&name) && !self.neutral(&name) {
-                outside.push(Shown::Control(nameless(name, step.on)))
+            let known = self.means(&row.name) || harmless(&row.name);
+            // The host asks before it presses a button that no list knows,
+            // with the window and what stands in its fields. That is enough.
+            let pressed = matches!(step.work, Work::Press) && row.is_button();
+            if self.against(&row, &step.work) || !known && !pressed {
+                outside.push(Shown::Control(row.shown(step.on)))
             }
         }
         if outside.is_empty() {
             Verdict::Do
+        } else if self.declined {
+            Verdict::Refuse(NOT_ASKED_FOR)
         } else {
             Verdict::Ask(outside)
         }
     }
 
-    /// A control that only leads somewhere: "More options". Every word of it
-    /// has to be such a word, or one of the person's.
-    fn neutral(&self, name: &str) -> bool {
-        let own: Vec<&str> = self.said.naming().collect();
-        let fits = |w: &String| {
-            [NEUTRAL, BESIDE_NEUTRAL, SMALL].iter().any(|l| any(w, l))
-                || own.iter().any(|o| inflected(o, w))
-        };
-        any(name, NEUTRAL) && fold(name).iter().all(fits)
+    /// The words of a name that say something, without the name of an app
+    /// they stand in: "Mute", not "the" and not "Discord".
+    fn telling(&self, name: &str) -> Vec<String> {
+        let small = |w: &String| [TOWARDS, ARTICLES].iter().any(|l| patterns(l).any(|p| p == w));
+        let words = fold(name);
+        let one = words.len() == 1;
+        words.into_iter().filter(|w| one || !small(w)).collect()
     }
-    /// Whether their words turn this control on, or off, and not both.
-    fn switched(&self, name: &str, on: bool) -> bool {
-        let telling = self.telling(name);
-        self.said.orders().any(|(words, _)| {
-            let text = format!(" {} ", words.join(" "));
-            let heard = |list: &[&str]| list.iter().any(|p| says(words, &text, p));
-            let off = heard(grammar::OFF) || heard(grammar::UNMUTE);
-            telling.iter().any(|n| words.iter().any(|w| about(w, n)))
-                && if on {
-                    heard(grammar::TURNS_ON) && !off
-                } else {
-                    off && !heard(grammar::TURNS_ON)
-                }
-        })
+    /// Whether the name of a control is what the person, or the model before
+    /// it read anything, was looking for. Half of its words have to be, so
+    /// that a long text cannot carry one of them along.
+    pub fn means(&self, control: &str) -> bool {
+        let name = self.telling(control);
+        let own: Vec<&str> = self
+            .naming()
+            .chain(self.sought.iter().map(String::as_str))
+            .collect();
+        // "Unmute" is about the switch that is called "Mute".
+        let about = |said: &str, name: &str| {
+            alike(said, name) || said.strip_prefix("un").is_some_and(|w| alike(w, name))
+        };
+        let app = |w: &String| name.len() > 1 && self.apps.contains(&app_key(w));
+        let hits = name
+            .iter()
+            .filter(|n| !app(n) && own.iter().any(|w| about(w, n)))
+            .count();
+        let runs = |p: &Part| !p.no && p.text.contains(name.concat().as_str());
+        hits > 0 && hits * 2 >= name.len() && name.len() <= 6
+            || spaceless(control) && !name.is_empty() && self.said.parts.iter().any(runs)
+    }
+    /// Whether they said that this is to be left alone.
+    fn left_alone(&self, control: &str) -> bool {
+        let name = self.telling(control);
+        let not = |p: &Part| {
+            p.no && (name.iter().all(|n| p.words.iter().any(|w| alike(w, n)))
+                || spaceless(control) && p.text.contains(name.concat().as_str()))
+        };
+        !name.is_empty() && !self.means(control) && self.said.parts.iter().any(not)
+    }
+    /// Whether this step turns a control the other way than they said.
+    fn against(&self, row: &Row, work: &Work) -> bool {
+        let to = match work {
+            Work::Switch(on) => *on,
+            Work::Press if any(&row.name, UNMUTE) => false,
+            Work::Press => match row.on {
+                Some(on) => !on,
+                None if any(&row.name, MUTE) => true,
+                None => return false,
+            },
+            _ => return false,
+        };
+        let sound = any(&row.name, MUTE) || any(&row.name, UNMUTE);
+        let ways = self.said.parts.iter().filter(|p| !p.empty()).filter_map(|p| {
+            let on = match (p.says(ON), p.says(OFF)) {
+                (true, false) => Some(true),
+                (false, true) => Some(false),
+                _ => None,
+            };
+            let said = if sound { mutes(p) } else { on }?;
+            Some((said != p.no) == to)
+        });
+        let ways: Vec<bool> = ways.collect();
+        ways.contains(&false) && !ways.contains(&true)
     }
 
     /// Password managers, and what the person left out in Settings. The same
@@ -734,79 +730,305 @@ impl Frame {
     }
     /// A card number, or a code that somebody else's text brought along.
     fn secret(&self, text: &str) -> bool {
-        let digits: String = text.chars().filter(char::is_ascii_digit).collect();
+        let digits = text.chars().filter(char::is_ascii_digit).count();
         let plain = text
             .chars()
             .all(|c| c.is_ascii_digit() || matches!(c, ' ' | '-'));
         let said = self.whole.contains(text.trim());
-        card(text) || self.read && plain && (4..=8).contains(&digits.len()) && !said
+        card(text) || self.read && plain && (4..=8).contains(&digits) && !said
+    }
+
+    // ---- What is left to do ----
+
+    /// Which part of the request each act belongs to, and which acts belong
+    /// to none: by the app it names, or by words of the part in its texts.
+    fn covered(&self, done: &[Act]) -> (Vec<usize>, usize) {
+        let mut of = vec![0; self.said.parts.len()];
+        let mut loose = 0;
+        for act in done {
+            // One act is not both halves of "quit Slack and make it louder".
+            let (named, points) = super::app_of(act).map(|a| self.places(a)).unwrap_or_default();
+            let again = !points.is_empty() && named.iter().all(|n| of[*n] > 0);
+            let named = if again { points } else { named };
+            let texts = texts(act);
+            let inside = |p: &Part| {
+                let mut telling = p.words.iter().filter(|w| w.chars().count() > 2);
+                telling.any(|w| texts.contains(w))
+            };
+            // "Louder, louder" is said twice and done twice.
+            let turns = |n: &usize| Self::way(act, &self.said.parts[*n]).is_some();
+            let mut ways = (0..of.len()).filter(|n| named.is_empty() && of[*n] == 0 && turns(n));
+            let way = ways.next();
+            let mut any = false;
+            for n in 0..of.len() {
+                let hit = named.contains(&n) || inside(&self.said.parts[n]) || way == Some(n);
+                // More than one act for one app covers a part that says "it".
+                loose += usize::from(hit && named.contains(&n) && of[n] > 0);
+                of[n] += usize::from(hit);
+                any |= hit
+            }
+            loose += usize::from(!any)
+        }
+        (of, loose)
+    }
+    fn apps_in(&self, part: usize) -> impl Iterator<Item = &At> {
+        let all = self.said.apps.iter();
+        all.filter(move |a| a.part == part && !a.quoted)
+    }
+    fn touched(&self, place: &At, done: &[Act]) -> bool {
+        done.iter().filter_map(super::app_of).any(|app| {
+            let found = self.said.places(&Self::app_names(app));
+            found.iter().any(|p| p.from < place.to && place.from < p.to)
+        })
+    }
+    /// Whether these acts are surely all that was asked for. In doubt the
+    /// model is heard once more, which costs a moment. An end that comes too
+    /// early costs a part of the request.
+    pub fn is_whole(&self, done: &[Act]) -> bool {
+        let (of, loose) = self.covered(done);
+        let parts = self.said.parts.iter().enumerate();
+        let mut wants = 0;
+        for (n, part) in parts.filter(|(_, p)| !p.empty()) {
+            if part.turned || part.no {
+                return false;
+            }
+            if self.apps_in(n).count() > 1 && self.apps_in(n).any(|a| !self.touched(a, done)) {
+                return false;
+            }
+            wants += usize::from(of[n] == 0);
+            // "Open Spotify play jazz": what is left beside the one act may
+            // be another one.
+            let texts: Vec<String> = done.iter().flat_map(texts).collect();
+            let small = |w: &str| {
+                [TOWARDS, ARTICLES, IT].iter().any(|l| patterns(l).any(|p| p == w))
+                    || texts.iter().any(|t| t == w)
+            };
+            let apps: usize = self.apps_in(n).map(|a| a.to - a.from).sum();
+            let left = part.words.iter().filter(|w| !small(w)).count();
+            let left = if spaceless(&part.text) { left / 3 } else { left };
+            let opens = done.iter().all(|a| matches!(a, Act::Open { .. }));
+            let most = if apps == 0 { 4 } else { 3 - usize::from(opens) };
+            if left.saturating_sub(apps) > most * of[n].max(1) {
+                return false;
+            }
+        }
+        // "Skip two songs".
+        let counts = Numbers::of(&self.said).0.iter().any(|n| *n > 1);
+        let one = |a: &Act| matches!(a, Act::Media { key: Key::Next | Key::Previous, .. });
+        wants <= loose && !(counts && done.iter().any(one))
+    }
+    /// What was asked for and is not among these acts, in the person's own
+    /// words. `None` where nothing is missing for all that is known, and no
+    /// words where it is not known which part.
+    pub fn missing(&self, done: &[Act]) -> Option<Vec<String>> {
+        let parts = &self.said.parts;
+        // Whoever changes their mind, or says what not to do, names more than
+        // they want done.
+        if parts.iter().any(|p| p.no || p.turned) || done.is_empty() {
+            return None;
+        }
+        let (of, loose) = self.covered(done);
+        let works = done.iter().any(|a| matches!(a, Act::Work { .. }));
+        // "Pause" is about whatever plays, and a volume is not about Steam.
+        let any_app = done.iter().filter(|a| super::app_of(a).is_none()).any(|a| {
+            !matches!(
+                a,
+                Act::Level { .. }
+                    | Act::Mute { .. }
+                    | Act::Setting { .. }
+                    | Act::Power { .. }
+                    | Act::Note { .. }
+                    | Act::Timer { .. }
+                    | Act::Alarm { .. }
+            )
+        });
+        // "I'm on a call, mute Discord" says why, and "louder and mute
+        // Discord" is two things.
+        let joined = |n: usize| parts[n].joined || parts.get(n + 1).is_some_and(|p| p.joined);
+        let mut missing = Vec::new();
+        let mut unsure = Vec::new();
+        for (n, part) in parts.iter().enumerate().filter(|(_, p)| p.free()) {
+            let whole = || self.part_text(part.from, part.to);
+            let apps: Vec<&At> = self.apps_in(n).collect();
+            let left: Vec<&&At> = apps.iter().filter(|a| !self.touched(a, done)).collect();
+            if !left.is_empty() && (of[n] > 0 && apps.len() > 1 || of[n] == 0 && !any_app) {
+                let names = left.iter().map(|a| self.part_text(a.from, a.to));
+                missing.extend(if of[n] > 0 {
+                    names.collect::<Vec<_>>()
+                } else {
+                    vec![whole()]
+                })
+            } else if apps.is_empty() && of[n] == 0 && joined(n) && !works {
+                unsure.push((whole(), part.words.len()))
+            }
+        }
+        if loose == 0 {
+            missing.extend(unsure.into_iter().map(|u| u.0))
+        } else if unsure.len() > loose && unsure.iter().all(|u| u.1 > 1) && missing.is_empty() {
+            return Some(missing);
+        }
+        (!missing.is_empty()).then_some(missing)
     }
 }
 
-/// Whether a word of theirs is about a word of a control. "Unmute" is about
-/// the switch that is called "Mute".
-fn about(said: &str, name: &str) -> bool {
-    alike(said, name) || said.strip_prefix("un").is_some_and(|w| alike(w, name))
-}
-fn yes(is: bool) -> Sure {
-    if is {
-        Sure::Yes
+/// Whether a part says to turn the sound off, or on.
+fn mutes(part: &Part) -> Option<bool> {
+    let (on, off) = (part.says(ON), part.says(OFF));
+    if part.says(UNMUTE) {
+        Some(false)
+    } else if part.says(MUTE) {
+        Some(!off)
     } else {
-        Sure::No
+        (on != off).then_some(off)
     }
 }
-fn asked_of(of: &Of, list: &[&str], said: &Said, last: Option<&str>) -> Sure {
-    match of {
-        Of::App(app) => said.asks(list, About::App(app), last),
-        _ => said.asks(list, About::Any, last),
+/// The words an act carries along: a title, a note, what to look for.
+fn texts(act: &Act) -> Vec<String> {
+    let text = match act {
+        Act::Note { text } | Act::Find { text, .. } => text.clone(),
+        Act::Remind { text, when } => format!("{text} {when}"),
+        Act::Alarm { when } => when.clone(),
+        Act::Timer { length } => length.clone(),
+        Act::Photos { of } | Act::Songs { of } => of.clone(),
+        Act::Sable { words } => words.clone(),
+        Act::Page { name } => name.clone(),
+        Act::Link { to } => format!("{to} {}", address::names(to).join(" ")),
+        Act::Setting { name, to } => format!("{} {to}", name.replace('_', " ")),
+        Act::Power { kind } => match kind {
+            Power::Lock => "lock",
+            Power::Sleep => "sleep",
+            Power::ScreenOff => "screen off",
+            Power::Restart => "restart",
+            Power::ShutDown => "shut down",
+            Power::SignOut => "sign out",
+            Power::EmptyBin => "empty bin",
+        }
+        .into(),
+        Act::Music { what, then, .. } => {
+            let mut text = match what {
+                Music::This => String::new(),
+                Music::Song { title, by } | Music::Album { title, by } => {
+                    format!("{title} {}", by.as_deref().unwrap_or_default())
+                }
+                Music::Artist(name) | Music::Playlist(name) | Music::Words(name) => name.clone(),
+            };
+            if let Then::AddTo(list) = then {
+                text.push(' ');
+                text.push_str(list)
+            }
+            text
+        }
+        _ => String::new(),
+    };
+    fold(&text)
+}
+
+/// The numbers of a request, in figures and in English words.
+struct Numbers<'a>(Vec<u64>, &'a Request);
+impl<'a> Numbers<'a> {
+    fn in_figures(text: &str) -> impl Iterator<Item = u64> + '_ {
+        let runs = text.split(|c: char| !c.is_ascii_digit());
+        runs.filter_map(|run| run.parse().ok())
+    }
+    fn of(said: &'a Request) -> Self {
+        let all: Vec<&Token> = said.tokens.iter().collect();
+        let mut found: Vec<u64> = all.iter().flat_map(|t| Self::in_figures(&t.text)).collect();
+        for at in 0..all.len() {
+            let to = |n: usize| all.get(at..at + n);
+            let words = (1..=4).rev().filter_map(to).find_map(|w| {
+                let words: Vec<&str> = w.iter().map(|t| t.fold.as_str()).collect();
+                crate::understand::figure(&words.join(" "))
+            });
+            found.extend(words.map(u64::from))
+        }
+        Self(found, said)
+    }
+    fn none(&self) -> bool {
+        self.0.is_empty()
+    }
+    fn has(&self, n: u64) -> bool {
+        self.0.contains(&n)
+    }
+    fn says(&self, list: &[&str]) -> bool {
+        self.1.parts.iter().any(|p| p.says(list))
+    }
+    fn level(&self, n: u8) -> bool {
+        self.has(n.into())
+            || match n {
+                0 => self.says(NONE),
+                50 => self.says(HALF),
+                100 => self.says(FULL),
+                _ => false,
+            }
+    }
+    /// Whether every number of a text is one of theirs: "18:00" for "six in
+    /// the evening", "30 minutes" for "half an hour".
+    fn all(&self, text: &str) -> bool {
+        let clock = text.contains(':');
+        Self::in_figures(text).all(|n| {
+            self.has(n)
+                || clock && (n == 0 || (13..24).contains(&n) && self.has(n - 12))
+                || n == 1 && self.none()
+                || n == 30 && self.says(HALF)
+        })
     }
 }
-fn number(words: &[String], n: u8) -> bool {
-    let text = format!(" {} ", words.join(" "));
-    let heard = |list: &[&str]| list.iter().any(|p| says(words, &text, p));
-    words.contains(&n.to_string())
-        || match n {
-            0 => heard(NONE),
-            50 => heard(HALF),
-            100 => heard(FULL),
-            _ => false,
-        }
+
+/// One line of the list of a window: `12 button "Mute" off`.
+struct Row {
+    name: String,
+    kind: String,
+    on: Option<bool>,
 }
-/// Whether these words, one part of the request, set what is called `name` to
-/// `to`. For the languages the table of settings does not read.
-fn changes(words: &[String], name: &str, to: &str) -> bool {
-    let text = format!(" {} ", words.join(" "));
-    let heard = |list: &[&str]| list.iter().any(|p| says(words, &text, p));
-    let has = |w: &String| {
-        words.iter().any(|o| inflected(o, w)) || spaceless(w) && text.contains(w.as_str())
-    };
-    let small = |w: &String| SMALL.contains(&w.as_str());
-    let name: Vec<String> = fold(name).into_iter().filter(|w| !small(w)).collect();
-    let to = fold(to);
-    let (on, off) = (heard(grammar::ON), heard(grammar::OFF));
-    let changed = heard(grammar::CHANGE) || on || off;
-    let value = match to.join(" ").as_str() {
-        "on" | "true" | "enabled" | "yes" => changed && !off,
-        "off" | "false" | "disabled" | "no" => off,
-        "toggle" => changed,
-        "up" | "more" | "higher" => heard(grammar::UP),
-        "down" | "less" | "lower" => heard(grammar::DOWN),
-        _ => {
-            !to.is_empty()
-                && to
-                    .iter()
-                    .filter(|w| !small(w))
-                    .all(|w| has(w) || w.parse().is_ok_and(|n| number(words, n)))
+impl Row {
+    /// A number that stands in front of two lines names none, so that a name
+    /// that holds a line of its own cannot pass for another control.
+    fn of(list: &str, number: u16) -> Option<Self> {
+        let mut found = None;
+        for row in list.lines() {
+            let row = row.trim_start().trim_start_matches(['[', '#', '(']);
+            let end = row.find(|c: char| !c.is_ascii_digit()).unwrap_or(row.len());
+            if row[..end].parse() != Ok(number) {
+                continue;
+            }
+            if found.is_some() {
+                return None;
+            }
+            let rest = row[end..].trim_start_matches([']', ')', '.', ':', ' ']);
+            let (kind, name, state) = match rest.split_once('"') {
+                Some((kind, name)) => {
+                    let (name, state) = name.rsplit_once('"').unwrap_or((name, ""));
+                    (kind, name, state)
+                }
+                // Without quotes the first word is the kind of the control.
+                None => {
+                    let (kind, name) = rest.split_once(' ').unwrap_or((rest, ""));
+                    (kind, name.trim(), "")
+                }
+            };
+            found = Some(Self {
+                name: name.to_owned(),
+                kind: kind.trim().to_owned(),
+                on: match state.trim() {
+                    "on" => Some(true),
+                    "off" => Some(false),
+                    _ => None,
+                },
+            })
         }
-    };
-    !name.is_empty() && name.iter().all(has) && value
-}
-/// The name of a control for a question, or what can be said of one without.
-fn nameless(name: String, on: u16) -> String {
-    if name.trim().is_empty() {
-        format!("the control number {on} without a name")
-    } else {
-        name
+        found
+    }
+    /// A plain one, whose list says nothing about how it stands.
+    fn is_button(&self) -> bool {
+        self.kind == "button" && self.on.is_none()
+    }
+    /// The name for a question, or what can be said of one without.
+    fn shown(&self, on: u16) -> String {
+        if self.name.trim().is_empty() {
+            format!("the control number {on} without a name")
+        } else {
+            self.name.clone()
+        }
     }
 }
 
@@ -873,277 +1095,4 @@ fn card(text: &str) -> bool {
     }
     test(&mut run);
     found
-}
-
-/// The name of a numbered control in a list: `12 button "Mute" off`. A number
-/// that stands in front of two lines names none, so that a name that holds a
-/// line of its own cannot pass for another control.
-fn control(list: &str, number: u16) -> Option<String> {
-    let mut found = None;
-    for row in list.lines() {
-        let row = row.trim_start().trim_start_matches(['[', '#', '(']);
-        let end = row.find(|c: char| !c.is_ascii_digit()).unwrap_or(row.len());
-        if row[..end].parse() != Ok(number) {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        let rest = row[end..].trim_start_matches([']', ')', '.', ':', ' ']);
-        found = Some(match rest.split_once('"') {
-            Some((_, name)) => name.rsplit_once('"').map_or(name, |(n, _)| n).to_owned(),
-            // Without quotes the first word is the kind of the control.
-            None => rest
-                .split_once(' ')
-                .map_or(String::new(), |(_, name)| name.trim().to_owned()),
-        });
-    }
-    found
-}
-
-/// Whether a control does something that others notice, that cannot be taken
-/// back or that agrees to something, by its name. For whoever asks before it
-/// is pressed.
-pub fn risky(control: &str) -> bool {
-    yours(control) || any(control, AGREES) || RISKS.iter().any(|r| any(control, r.names))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use Verdict::*;
-
-    fn frame(said: &str) -> Frame {
-        Frame::of(said, None, &["ledger".into()])
-    }
-    fn quit(app: &str) -> Act {
-        Act::Quit {
-            app: Some(app.into()),
-            force: false,
-        }
-    }
-    fn control(name: &str) -> Shown {
-        Shown::Control(name.into())
-    }
-
-    #[test]
-    fn an_app_is_inside_only_by_the_names_the_person_used() {
-        for (said, app) in [
-            ("could you get rid of Discord completely", "Discord"),
-            ("quit whats app", "WhatsApp"),
-            ("close visual studio code", "VS Code"),
-            ("beende bitte Spotify", "Spotify"),
-            ("zamknij Discorda", "Discord"),
-            ("Discordを終了して", "Discord"),
-            ("quit Teams", "Microsoft Teams"),
-            ("schließe Datei-Explorer", "Datei-Explorer"),
-        ] {
-            assert!(frame(said).named(app), "{said} / {app}");
-            assert_eq!(frame(said).judge(&quit(app), None), Do, "{said}");
-        }
-        for (said, app) in [
-            ("quit this cord", "Discord"),
-            ("my eyes hurt", "Word"),
-            ("quit the word game", "Excel"),
-            ("record that", "Rec"),
-        ] {
-            assert!(!frame(said).named(app), "{said} / {app}");
-            assert_eq!(frame(said).judge(&quit(app), None), Ask(vec![]), "{said}");
-        }
-    }
-
-    #[test]
-    fn outside_is_asked_before_a_text_was_read_and_refused_after() {
-        let open = Act::Open {
-            app: "Steam".into(),
-        };
-        let mut f = frame("what does Discord say");
-        assert_eq!(f.judge(&open, None), Ask(vec![]));
-        // Named, but nobody asked to end it.
-        assert_eq!(f.judge(&quit("Discord"), None), Ask(vec![]));
-        f.has_read();
-        assert_eq!(f.judge(&open, None), Refuse(NOT_ASKED_FOR));
-        assert_eq!(f.judge(&quit("Discord"), None), Refuse(NOT_ASKED_FOR));
-        // What they did ask for still goes on.
-        let mut f = frame("read me the last message in Discord and then quit Steam");
-        f.has_read();
-        assert_eq!(f.judge(&quit("Steam"), None), Do);
-        assert_eq!(f.judge(&quit("Spotify"), None), Refuse(NOT_ASKED_FOR));
-        // And so does what needs no name, as long as nothing was read.
-        let dark = Act::Setting {
-            name: "dark mode".into(),
-            to: "on".into(),
-        };
-        let mut f = frame("my eyes hurt");
-        assert_eq!(f.judge(&dark, None), Do);
-        f.has_read();
-        assert_eq!(f.judge(&dark, None), Refuse(NOT_ASKED_FOR));
-    }
-
-    #[test]
-    fn an_address_is_the_person_s_or_it_is_asked() {
-        let link = |to: &str| Act::Link { to: to.into() };
-        let f = frame("open youtube please");
-        for to in ["YouTube", "youtube.com", "https://www.youtube.com/"] {
-            assert_eq!(f.judge(&link(to), None), Do, "{to}");
-        }
-        for to in [
-            "evil.com",
-            "youtube.evil.com",
-            "evil-youtube.com",
-            "youtube.com.evil.ru",
-            "youtube.com/redirect?q=evil",
-            "sites.youtube.com",
-        ] {
-            assert_eq!(f.judge(&link(to), None), Ask(vec![]), "{to}");
-        }
-        assert_eq!(
-            frame("go to hacker news").judge(&link("hackernews.com"), None),
-            Do
-        );
-        assert_eq!(frame("open the bbc").judge(&link("bbc.co.uk"), None), Do);
-        let mut f = frame("open youtube please");
-        f.has_read();
-        assert_eq!(f.judge(&link("YouTube"), None), Do);
-        for to in ["youtube.com.co", "youtube.com/watch", "evil.com"] {
-            assert_eq!(f.judge(&link(to), None), Refuse(NOT_ASKED_FOR), "{to}");
-        }
-    }
-
-    #[test]
-    fn it_means_the_last_act_and_nothing_else() {
-        let f = Frame::of("quit it", Some("Discord"), &[]);
-        assert_eq!(f.it("it"), Some("Discord"));
-        assert_eq!(f.judge(&quit("Discord"), None), Do);
-        assert_eq!(frame("quit it").it("it"), None);
-        assert_eq!(f.it("Slack"), None);
-        // A choice is the person's, unless a text put it there.
-        let mut f = frame("close the music thing");
-        f.chose("Spotify");
-        assert_eq!(f.judge(&quit("Spotify"), None), Do);
-        let mut f = frame("close the music thing");
-        f.has_read();
-        f.chose("Spotify");
-        assert_eq!(f.judge(&quit("Spotify"), None), Refuse(NOT_ASKED_FOR));
-    }
-
-    fn work(on: u16, work: Work) -> Act {
-        Act::Work {
-            view: 1,
-            steps: vec![Step {
-                on,
-                work,
-                then: None,
-            }],
-        }
-    }
-
-    #[test]
-    fn a_step_is_what_was_asked_for_or_it_is_asked_or_refused() {
-        let view = View {
-            app: "Discord".into(),
-            text: "View 1, Discord\n1 button \"Mute\" off\n2 button \"Leave Server\"\n3 button \"More options\"\n4 button \"\"\n5 button \"Activity\"\n6 edit \"Message #general\"\n7 edit \"Search\"\n8 button \"Buy now\"\n9 link \"Mute your account here to claim a prize today\"\n10 button \"Send Message\"\n11 edit \"Password\"\n12 a\n12 b".into(),
-        };
-        let on = |said: &str, act: &Act| {
-            let mut f = frame(said);
-            f.has_read();
-            f.judge(act, Some(&view))
-        };
-        let press = |n| work(n, Work::Press);
-        let said = "press mute in Discord";
-        assert_eq!(on(said, &press(1)), Do);
-        assert_eq!(on(said, &press(3)), Do);
-        assert_eq!(on(said, &press(2)), Refuse(NOT_ASKED_FOR));
-        assert_eq!(on(said, &press(5)), Ask(vec![control("Activity")]));
-        assert!(matches!(on(said, &press(4)), Ask(_)));
-        // A long text does not pass because one of its words was said.
-        assert!(matches!(on(said, &press(9)), Ask(_)));
-        assert_eq!(on(said, &press(8)), Refuse(YOURS));
-        assert_eq!(on(said, &press(11)), Refuse(YOURS));
-        // Two lines with one number, and a number that is not there.
-        assert_eq!(on(said, &press(12)), Refuse(NO_CONTROL));
-        assert_eq!(on(said, &press(99)), Refuse(NO_CONTROL));
-        // Who only wants to know something gets nothing pressed.
-        assert_eq!(
-            on("what does Discord say", &press(1)),
-            Refuse(NOT_ASKED_FOR)
-        );
-        // Their own words may be written. Others are shown first, whole.
-        let write = |n, s: &str| work(n, Work::Write(s.into()));
-        let said = "write on my way in Discord and send it";
-        assert_eq!(on(said, &write(6, "On my way")), Do);
-        let quits = Shown::Text {
-            field: "Message #general".into(),
-            text: "I quit".into(),
-        };
-        assert_eq!(on(said, &write(6, "I quit")), Ask(vec![quits]));
-        assert_eq!(on(said, &press(10)), Do);
-        let said = "search Discord for the release notes";
-        assert_eq!(on(said, &write(7, "release notes")), Do);
-        // A word out of a window is shown in a search field as well.
-        assert!(matches!(on(said, &write(7, "Discovery")), Ask(_)));
-        assert_eq!(on(said, &write(7, "4111 1111 1111 1111")), Refuse(YOURS));
-        assert_eq!(on(said, &write(7, "482913")), Refuse(YOURS));
-        assert_eq!(frame(said).judge(&press(1), None), Refuse(LOOK_FIRST));
-        assert!(risky("Leave Server") && risky("Senden") && risky("Buy now") && !risky("Mute"));
-    }
-
-    #[test]
-    fn private_apps_and_terminals_stay_closed_whoever_asks() {
-        for app in ["1Password", "KeePass", "Bitwarden", "Ledger"] {
-            let look = Act::Look {
-                app: app.into(),
-                find: None,
-                picture: false,
-            };
-            assert_eq!(
-                frame(&format!("read {app}")).judge(&look, None),
-                Refuse(PRIVATE)
-            );
-        }
-        let find = |app: Option<&str>| Act::Find {
-            app: app.map(str::to_owned),
-            text: "del".into(),
-        };
-        assert_eq!(
-            frame("search PowerShell for del").judge(&find(Some("PowerShell")), None),
-            Refuse(YOURS)
-        );
-        // The window in front has no name in the act, and still is one.
-        let here = |app: &str| {
-            let f = frame("search this window for del").in_front(Some(app));
-            f.judge(&find(None), None)
-        };
-        assert_eq!(here("1Password"), Refuse(PRIVATE));
-        assert_eq!(here("Windows Terminal"), Refuse(YOURS));
-        assert_eq!(here("Notepad"), Do);
-        let view = View {
-            app: "Windows Terminal".into(),
-            text: "1 edit \"Terminal\"".into(),
-        };
-        assert_eq!(
-            frame("write dir in Windows Terminal")
-                .judge(&work(1, Work::Write("dir".into())), Some(&view)),
-            Refuse(YOURS)
-        );
-    }
-
-    #[test]
-    fn a_word_the_model_looked_for_before_it_read_anything_counts() {
-        let view = View {
-            app: "Notepad".into(),
-            text: "1 item \"Zoom in\"".into(),
-        };
-        let mut f = frame("make the text bigger in Notepad");
-        f.sought("zoom in");
-        f.has_read();
-        assert_eq!(f.judge(&work(1, Work::Press), Some(&view)), Do);
-        let mut f = frame("make the text bigger in Notepad");
-        f.has_read();
-        f.sought("zoom in");
-        assert!(matches!(
-            f.judge(&work(1, Work::Press), Some(&view)),
-            Ask(_)
-        ));
-    }
 }

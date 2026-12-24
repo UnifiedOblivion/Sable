@@ -613,7 +613,10 @@ fn what_a_model_claims_is_never_shown_as_done() {
         &mut |_| done("Discord is closed"),
         &mut nobody,
     );
-    assert_eq!(record(ran).says, "Discord is closed.");
+    assert_eq!(
+        record(ran).says,
+        "Discord is closed. Not everything was done: “make it louder”."
+    );
     // And "done" without a single act is nothing.
     let (ran, _) = play(
         &settings(),
@@ -697,7 +700,7 @@ fn where_no_host_takes_the_tools_an_act_says_so_and_a_question_is_answered() {
         .0
     };
     assert_eq!(
-        go("quit Discord"),
+        go("turn it down"),
         Err(VoiceError::NoHost { private: true })
     );
     assert!(matches!(
@@ -815,7 +818,7 @@ fn it_ends_by_itself_after_eight_answers() {
     let model = Model::new(|n, _| {
         Ok(call(
             "level",
-            &format!(r#"{{"of":"pc","app":null,"change":"set","percent":{n}}}"#),
+            &format!(r#"{{"of":"pc","app":null,"change":"up","percent":{}}}"#, n + 1),
         ))
     });
     let (ran, seen) = play(
@@ -945,7 +948,7 @@ fn how_long_sable_takes_beside_the_model() {
         let start = Instant::now();
         let fits = fits(said, false, &apps);
         let frame = Frame::of(said, None, &[]);
-        assert!(fits && parts(said) == 1 && frame.named("Discord"));
+        assert!(fits && frame.parts() == 1 && frame.named("Discord"));
         times[0].push(start.elapsed());
         let near = simple(&[QUIT]);
         let url = url.clone();
@@ -1026,6 +1029,7 @@ fn the_line_names_a_setting_as_windows_does() {
 
 #[test]
 fn a_request_is_counted_and_told_from_a_question() {
+    let parts = |said: &str| Frame::of(said, None, &[]).parts();
     for (said, want) in [
         ("quit Discord", 1),
         ("quit Discord and turn it down", 2),

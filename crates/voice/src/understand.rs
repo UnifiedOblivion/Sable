@@ -14,13 +14,14 @@ use crate::{
     acts::*,
     apps::{Among, Apps, Found},
     desktop::current_window,
-    links, spoken_settings, task,
+    links, spoken_settings,
+    task::{self, frame::Reader},
 };
 use platform_win::{preferences::Preferences, tune};
 
 mod part;
 mod sound;
-use part::{figure, percent, tokens, Part, Word};
+use part::{percent, tokens, Part, Word};
 
 /// What the words are held against.
 pub struct Context<'a> {
@@ -80,8 +81,30 @@ pub fn understand(said: &str, cx: &Context) -> Option<Vec<Act>> {
         // done is not done.
         return setting(called, cx).map(|act| vec![act]);
     }
-    let whole = peeled(whole)?;
-    if let Some(act) = one(whole, cx).or_else(|| as_well(called, whole, cx)) {
+    let acts = orders_of(called, cx)
+        .or_else(|| as_well(called, peeled(whole)?, cx).map(|act| vec![act]))
+        .or_else(|| unknown(called, peeled(whole)?).map(|act| vec![act]))?;
+    // "Close Steam, actually Discord" takes something back, and which of the
+    // two is meant is for a model. A title or a note may well say "no".
+    let quotes = |act: &Act| {
+        matches!(
+            act,
+            Act::Note { .. } | Act::Remind { .. } | Act::Find { .. } | Act::Link { .. }
+        ) || matches!(act, Act::Music { .. } | Act::Photos { .. } | Act::Songs { .. })
+    };
+    (!turns(called) || called.is(OTHER) || acts.iter().all(quotes)).then_some(acts)
+}
+/// Whether they change their mind on the way.
+fn turns(p: Part) -> bool {
+    const BACK: &[&str] = &[
+        "no", "nope", "actually", "sorry", "wait", "scratch", "kidding", "mean", "meant",
+    ];
+    p.words.len() > 1 && p.from(1).has(BACK)
+}
+/// What is ordered in a stretch of a request that only orders.
+fn orders_of(called: Part, cx: &Context) -> Option<Vec<Act>> {
+    let whole = peeled(called)?;
+    if let Some(act) = one(whole, cx) {
         return Some(vec![act]);
     }
     if let Some(name) = whole.after(&["restart", "relaunch", "reopen"]) {
@@ -97,7 +120,238 @@ pub fn understand(said: &str, cx: &Context) -> Option<Vec<Act>> {
             }
         }
     }
-    several(whole, cx).or_else(|| unknown(called, whole).map(|act| vec![act]))
+    several(whole, cx)
+}
+
+/// What the words order without a model, for a request that a model works on.
+#[derive(Clone, Debug, Default)]
+pub struct Orders {
+    acts: Vec<Act>,
+    /// Every word is spoken for: what is not among the acts was not ordered.
+    all: bool,
+}
+/// Reads a request part by part. What only wants to know something may stand
+/// beside what orders something: "read Discord and quit Steam".
+pub fn orders(said: &str, cx: &Context) -> Orders {
+    const QUOTES: [char; 12] = [
+        '"', '“', '”', '„', '«', '»', '‘', '「', '『', '《', '‹', '`',
+    ];
+    let mut found = Orders::default();
+    if said.len() > 8000 || said.contains([';', '\n', '\r']) || said.contains(QUOTES) {
+        return found;
+    }
+    // "'Quit Steam' or something" is what somebody said.
+    if said.starts_with('\'') || said.contains(" '") {
+        return found;
+    }
+    let words = tokens(said);
+    let whole = addressed(Part::new(said, &words));
+    let parts = whole.parts();
+    if words.is_empty() || words.len() > LONGEST || parts.len() > 2 * MOST {
+        return found;
+    }
+    found.all = !turns(whole);
+    let reads: Vec<bool> = parts.iter().map(|p| reads(p.1, cx)).collect();
+    let named: Vec<Option<String>> = parts.iter().map(|p| names(p.1, cx)).collect();
+    // "It" is the app that was named last before it.
+    let orders = |run: Part, n: usize| {
+        let near = named[..n].iter().flatten().next_back();
+        let last = near.filter(|_| run.has(&["it", "that"])).map(|app| Last {
+            app: Some(app.clone()),
+            ..Default::default()
+        });
+        let last = last.as_ref().or(cx.last);
+        orders_of(run, &Context { last, ..*cx })
+    };
+    let mut n = 0;
+    while n < parts.len() {
+        let to = (n..parts.len()).find(|k| reads[*k]).unwrap_or(parts.len());
+        if to == n {
+            n += 1;
+            continue;
+        }
+        let run = whole.to(part_end(whole, parts[to - 1].1)).from(parts[n].0);
+        if let Some(acts) = orders(run, n) {
+            found.acts.extend(acts)
+        } else {
+            // Not all of it is known. What is still tells where a model turns
+            // round what was said.
+            found.all = false;
+            for k in n..to {
+                found.acts.extend(orders(parts[k].1, k).unwrap_or_default())
+            }
+        }
+        n = to
+    }
+    found
+}
+/// The app that a part names last.
+fn names(p: Part, cx: &Context) -> Option<String> {
+    (0..p.words.len()).rev().find_map(|at| {
+        let rest = p.from(at);
+        (1..=rest.words.len().min(4))
+            .rev()
+            .filter(|n| !rest.to(*n).is(PRONOUNS))
+            .find_map(|n| app(rest.to(n), Among::Exactly, cx))
+    })
+}
+/// The place in `whole` where one of its parts ends.
+fn part_end(whole: Part, part: Part) -> usize {
+    let last = part.words.last();
+    let at = |w: &Word| last.is_some_and(|l| std::ptr::eq(w, l));
+    whole.words.iter().position(at).map_or(0, |n| n + 1)
+}
+/// Whether a part wants to have something read out and nothing else: "what
+/// does Discord say", "read me the last message from Anna in Slack". Every
+/// word has to be one that such a part has, the name of an app, or one name
+/// behind a "from".
+fn reads(p: Part, cx: &Context) -> bool {
+    const VERBS: &[&str] = &[
+        "read out", "read me", "read", "show me", "show", "tell me", "check", "look at",
+        "look in", "look into", "what does", "what do", "what did", "what's", "what is", "whats",
+        "who", "summarize",
+    ];
+    const WORDS: &[&str] = &[
+        "the", "a", "my", "me", "last", "latest", "newest", "new", "first", "next", "unread",
+        "recent", "message", "messages", "mail", "mails", "email", "emails", "chat", "chats",
+        "channel", "post", "posts", "conversation", "in", "on", "from", "by", "of", "to", "what",
+        "it", "is", "says", "say", "said", "wrote", "write", "there", "here", "window", "today",
+        "aloud", "out", "loud",
+    ];
+    let p = peeled(p).unwrap_or(p);
+    let Some(mut rest) = p.after(VERBS) else {
+        return p.is(&["read it", "read that", "read this"]);
+    };
+    while !rest.words.is_empty() {
+        let named = (1..=rest.words.len().min(4))
+            .rev()
+            .find(|n| app(rest.to(*n), Among::Exactly, cx).is_some());
+        let from = rest.words.len() > 1 && rest.to(1).is(&["from", "by"]);
+        let other = |p: Part| !p.has(&["now", "nobody", "not", "no", "never", "anyone"]);
+        rest = match named {
+            Some(n) => rest.from(n),
+            None if from && other(rest.from(1).to(1)) => rest.from(2),
+            None if rest.to(1).has(WORDS) => rest.from(1),
+            None => return false,
+        }
+    }
+    true
+}
+impl Orders {
+    /// How an act of a model stands to them. `read` where something foreign
+    /// was read: then only a request that is known to its last word counts.
+    pub fn on(&self, act: &Act, read: bool, cx: &Context) -> Reader {
+        let any = |is: &dyn Fn(&Act) -> bool| self.acts.iter().any(is);
+        let same = any(&|a| same(a, act, cx));
+        // Most people say "close" for both. To quit is more than that word
+        // says, and so it is not the very same.
+        let quits = matches!(act, Act::Quit { force: false, .. })
+            && any(&|a| matches!(a, Act::Close { .. }) && same_app(a, act, cx));
+        // The words of a note may be put another way.
+        let kind = std::mem::discriminant(act);
+        let words = matches!(act, Act::Note { .. } | Act::Remind { .. } | Act::Music { .. })
+            && any(&|a| std::mem::discriminant(a) == kind);
+        if same && (self.all || !read) || quits && !read {
+            Reader::Same
+        } else if !same && any(&|a| rivals(a, act, cx)) {
+            Reader::Against
+        } else if self.all && !words {
+            Reader::Other
+        } else {
+            Reader::Unsure
+        }
+    }
+    pub fn acts(&self) -> &[Act] {
+        &self.acts
+    }
+}
+/// An app by the name this PC has for it, whatever it was called.
+fn settled(name: &str, cx: &Context) -> String {
+    [Among::Running, Among::Installed]
+        .into_iter()
+        .find_map(|among| match cx.apps.find(name, among) {
+            Found::One(name) => Some(name),
+            _ => None,
+        })
+        .unwrap_or_else(|| name.to_lowercase())
+}
+fn same_app(a: &Act, b: &Act, cx: &Context) -> bool {
+    let name = |act| task::app_of(act).map(|n| settled(n, cx));
+    name(a) == name(b)
+}
+/// Whether two acts do the same to the same thing. `ours` is the reader's.
+fn same(ours: &Act, act: &Act, cx: &Context) -> bool {
+    let low = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    match (ours, act) {
+        // To close less than was asked for loses nothing.
+        (Act::Quit { .. }, Act::Close { .. }) => same_app(ours, act, cx),
+        (Act::Level { of: a, to: x }, Act::Level { of: b, to: y }) => {
+            let of = a == b || matches!((a, b), (Of::App(_), Of::App(_))) && same_app(ours, act, cx);
+            let step = |a: i8, b: i8| a.signum() == b.signum() && b.unsigned_abs() <= 20;
+            of && (x == y || matches!((x, y), (Level::By(a), Level::By(b)) if step(*a, *b)))
+        }
+        (Act::Setting { name: a, to: x }, Act::Setting { name: b, to: y }) => {
+            let ours = tune::resolve(a, x);
+            // "Dark mode" and "on" make sense only together.
+            let text = format!("{b} {y}");
+            let theirs = match tune::resolve(b, y) {
+                Some(w) if w.want == tune::Want::Unsaid => {
+                    match setting(Part::new(&text, &tokens(&text)), cx) {
+                        Some(Act::Setting { name, to }) => tune::resolve(&name, &to),
+                        _ => None,
+                    }
+                }
+                theirs => theirs,
+            };
+            match (ours, theirs) {
+                (Some(a), Some(b)) => a.setting.id == b.setting.id && a.want == b.want,
+                _ => low(a, b) && low(x, y),
+            }
+        }
+        (Act::Link { to: a }, Act::Link { to: b }) => {
+            links::find(b).is_some() && links::named(a) == links::named(b)
+        }
+        (Act::Timer { length: a }, Act::Timer { length: b })
+        | (Act::Alarm { when: a }, Act::Alarm { when: b })
+        | (Act::Note { text: a }, Act::Note { text: b })
+        | (Act::Photos { of: a }, Act::Photos { of: b }) => low(a, b),
+        (Act::Remind { text: a, when: x }, Act::Remind { text: b, when: y }) => {
+            low(a, b) && low(x, y)
+        }
+        _ => {
+            let name = |act: &Act| match task::app_of(act) {
+                Some(app) => task::choose(act.clone(), settled(app, cx)),
+                None => act.clone(),
+            };
+            // `choose` puts a title in place of the name for music.
+            ours == act || !matches!(act, Act::Music { .. }) && name(ours) == name(act)
+        }
+    }
+}
+/// Whether an act is about the same thing as one the words order, and is
+/// another one.
+fn rivals(ours: &Act, act: &Act, cx: &Context) -> bool {
+    match (ours, act) {
+        (
+            Act::Open { .. } | Act::Close { .. } | Act::Quit { .. },
+            Act::Open { .. } | Act::Close { .. } | Act::Quit { .. },
+        )
+        | (Act::Place { .. }, Act::Place { .. })
+        | (
+            Act::Level { of: Of::App(_), .. } | Act::Mute { of: Of::App(_), .. },
+            Act::Level { of: Of::App(_), .. } | Act::Mute { of: Of::App(_), .. },
+        ) => same_app(ours, act, cx),
+        (Act::Setting { name: a, to: x }, Act::Setting { name: b, to: y }) => {
+            let id = |n: &str, to: &str| tune::resolve(n, to).map(|w| w.setting.id);
+            id(a, x).is_some() && id(a, x) == id(b, y)
+        }
+        (Act::Level { of: a, .. } | Act::Mute { of: a, .. }, Act::Level { of: b, .. } | Act::Mute { of: b, .. }) => a == b,
+        _ => false,
+    }
+}
+/// A number in figures or in English words.
+pub(crate) fn figure(text: &str) -> Option<u32> {
+    part::figure(Part::new(text, &tokens(text)))
 }
 /// "Force quit Foo", "quit the Foo app", "quit Foo on my PC", where no app
 /// goes by that name. A model could only say that it has no way to quit one.
@@ -413,7 +667,9 @@ fn kept(p: Part) -> Option<Act> {
         return Some(Act::Note { text: text.said() });
     }
     if let Some(p) = p.after(&["remind me"]) {
-        return Some(remind(p));
+        // "Remind me why I should" wants to be told.
+        let asks = p.to(1).is(&["why"]) || p.to(1).is(&["how"]) || p.to(1).is(&["who"]);
+        return (!asks).then(|| remind(p));
     }
     if let Some(when) = p.after(&[
         "set an alarm",
@@ -1012,7 +1268,7 @@ fn moment(p: Part) -> Option<Key> {
     }
     let count = |p: Part| match p.is(&["a", "an", "one"]) {
         true => Some(1),
-        false => figure(p),
+        false => part::figure(p),
     };
     const SECONDS: &[&str] = &["seconds", "second", "secs", "sec"];
     let minutes = to.words.iter().position(|w| {
@@ -1055,7 +1311,7 @@ fn skip(p: Part) -> Option<Key> {
     let n = if n.is(&["a", "an", "one"]) {
         1
     } else {
-        figure(n)?
+        part::figure(n)?
     };
     let seconds = match unit.keys().as_str() {
         "second" | "seconds" | "sec" | "secs" => n,
@@ -1450,11 +1706,34 @@ fn page(p: Part, cx: &Context) -> Option<Act> {
         name: page.name.clone(),
     })
 }
+/// Whether the words only tell how something is, or speak of what is on the
+/// screen: "the wifi is off", "I don't want dark mode", "make this text
+/// bigger". That it is "too bright" asks for less.
+fn tells(p: Part) -> bool {
+    const IS: &[&str] = &[
+        "is", "are", "was", "were", "isn't", "aren't", "wasn't", "keeps", "turns", "goes", "stays",
+        "stopped", "won't", "doesn't",
+    ];
+    const ORDERS: &[&str] = &["make", "keep", "set", "turn", "let", "check", "be", "don't", "never"];
+    const HERE: &[&str] = &[
+        "pc", "computer", "laptop", "machine", "screen", "display", "monitor", "device",
+    ];
+    let first = p.words.len().min(1);
+    let states = !p.to(first).has(ORDERS) && p.from(first).has(IS) && !p.has(&["too", "so"]);
+    let points = (0..p.words.len()).any(|n| {
+        let next = p.from(n + 1);
+        p.to(n + 1).from(n).is(&["this"]) && !next.to(next.words.len().min(1)).has(HERE)
+    });
+    states || points || p.after(&["i don't", "i dont", "i do not"]).is_some()
+}
 fn setting(p: Part, cx: &Context) -> Option<Act> {
     // On a condition, or with an exception: more than the table can do.
     if p.has(&[
         "when", "if", "unless", "until", "once", "while", "except", "but", "without",
     ]) {
+        return None;
+    }
+    if tells(p) {
         return None;
     }
     // "Dark mode inside Obsidian" is that app's own.
@@ -1507,7 +1786,11 @@ fn setting(p: Part, cx: &Context) -> Option<Act> {
         // The table knows many words for one thing, and "open it again" is
         // near "start again" there. What ends work takes its own word, and
         // "it" was never the whole PC.
-        "restart" | "shut_down" | "sign_out" | "sleep" if p.has(&["it", "that"]) => return None,
+        "restart" | "shut_down" | "sign_out" | "sleep" | "lock" if p.has(&["it", "that"]) => {
+            return None
+        }
+        // "Tom locked himself out" and "I have to go" order nothing.
+        "lock" if !p.has(&["lock"]) => return None,
         "restart" if !p.has(&["restart", "reboot"]) => return None,
         "shut_down" if !p.has(&["shut", "shutdown", "power", "off", "down"]) => return None,
         "sign_out" if !p.has(&["sign", "log", "signout", "logout"]) => return None,

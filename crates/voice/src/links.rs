@@ -117,6 +117,25 @@ pub fn find(said: &str) -> Option<Link> {
     }
     address(said).map(Link::Web)
 }
+/// What people call the site or the folder this leads to, where it is one of
+/// those above.
+pub fn names(to: &str) -> Vec<String> {
+    let plain = |a: &str| a.trim_start_matches("www.").to_owned();
+    match find(to) {
+        Some(Link::Web(address)) => {
+            let host = plain(address.trim_start_matches("https://").trim_end_matches('/'));
+            let site = SITES.iter().find(|s| plain(s.1) == host);
+            site.map_or(vec![], |s| s.0.iter().map(|n| n.to_string()).collect())
+        }
+        Some(Link::Folder(folder)) => {
+            let known = FOLDERS.iter().filter(|f| f.1 == folder);
+            known
+                .flat_map(|f| [f.0.to_owned(), f.0.trim_end_matches('s').to_owned()])
+                .collect()
+        }
+        None => vec![],
+    }
+}
 /// "reddit.com", "www.reddit.com/r/rust", "reddit dot com" or a whole address.
 fn address(said: &str) -> Option<String> {
     let said = said.replace(" dot ", ".").replace(" slash ", "/");

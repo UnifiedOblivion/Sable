@@ -3,7 +3,7 @@
 //! `platform_win`, which cannot see the lists of this crate.
 use crate::{
     acts::Stop,
-    task::frame::{risky, yours},
+    task::frame::{harmless, yours},
 };
 use platform_win::hands::{Terms, Weight};
 use std::sync::Arc;
@@ -16,14 +16,15 @@ pub fn terms(excluded: Vec<String>, stop: &Stop) -> Terms {
         weigh: Arc::new(weigh),
     }
 }
-/// By the one list that a model's steps are held against too.
+/// By the lists that a model's steps are held against too. Only what is known
+/// to hurt nobody is free, so a name in a language no list has is asked about.
 fn weigh(name: &str) -> Weight {
     if yours(name) {
         Weight::Yours
-    } else if risky(name) {
-        Weight::Asks
-    } else {
+    } else if harmless(name) {
         Weight::Free
+    } else {
+        Weight::Asks
     }
 }
 
@@ -44,7 +45,10 @@ mod tests {
             ("I'm not a robot", Weight::Yours),
             ("Mute", Weight::Free),
             ("Wiedergeben", Weight::Free),
-            ("", Weight::Free),
+            // In no list, and so it is asked about.
+            ("Repost", Weight::Asks),
+            ("Siųsti", Weight::Asks),
+            ("", Weight::Asks),
         ] {
             assert_eq!(weigh(name), weight, "{name}");
         }
@@ -97,9 +101,8 @@ mod tests {
             "Poista mykistys",
             "Çal",
             "Kapat",
-            "Pin to top",
             "Exit full screen",
-            "通話履歴",
+            "再生",
             "搜尋",
             "Přehrát",
             "Keresés",

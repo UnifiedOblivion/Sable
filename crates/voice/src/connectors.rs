@@ -840,7 +840,7 @@ fn chosen<'a, 's>(
     said: &'s str,
     acting: bool,
 ) -> impl Iterator<Item = (usize, &'a ConnectorConfig)> + use<'a, 's> {
-    let ours = !acting && any(said, OURS) && !Frame::of(said, None, &[]).wants_an_act();
+    let ours = !acting && any(said, OURS) && Frame::of(said, None, &[]).only_asks();
     config.connectors.iter().enumerate().filter(move |(_, c)| {
         c.cached_tools
             .iter()
@@ -1166,7 +1166,7 @@ pub(crate) fn ask(
     let mut talk = Talk {
         config,
         kit,
-        wants: frame.wants_a_change(),
+        wants: !frame.only_asks(),
         frame,
         router,
         emit,
