@@ -706,4 +706,21 @@ fn measure() {
     print("headsets read", turns(&mut |_| drop(headsets())));
     let _com = Apartment::enter();
     println!("devices followed to a driver: {}", parts(|_| true).len());
+    // Waits that were dropped leave no thread and no handle behind.
+    let wait = || {
+        drop(when_heard(
+            AppId::default(),
+            Want::To(1),
+            FIRST_SOUND,
+            |_| {},
+        ))
+    };
+    let rest = || {
+        std::thread::sleep(Duration::from_secs(1));
+        Stats::read().unwrap().handles
+    };
+    (0..5).for_each(|_| wait());
+    let before = rest();
+    (0..30).for_each(|_| wait());
+    println!("handles before 30 waits {before}, after {}", rest());
 }
