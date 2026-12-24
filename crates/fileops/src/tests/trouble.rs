@@ -8,7 +8,7 @@ use std::{
     os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicU64, AtomicUsize, Ordering::*},
+        atomic::{AtomicUsize, Ordering::*},
         Arc, Mutex,
     },
 };
@@ -204,14 +204,11 @@ fn in_the_job(every: usize) -> u64 {
             }
         }
     }
-    let count = AtomicU64::new(0);
-    all_of(some_of(jobs, every), |(case, plan)| {
-        if let Err(why) = bothered(case, &plan) {
-            panic!("{}, {plan:?}: {why}", case.name)
-        }
-        count.fetch_add(1, Relaxed);
-    });
-    count.into_inner()
+    check_all(some_of(jobs, every), |(case, plan)| {
+        bothered(case, &plan)
+            .map(|_| 1)
+            .map_err(|why| format!("{}, {plan:?}: {why}", case.name))
+    })
 }
 /// The same in the repair of a job that was cut, after `some` of its calls.
 /// Every time another kind of trouble, at every so many calls.
@@ -221,9 +218,9 @@ fn in_the_repair(some: usize, every: u64) -> u64 {
         let cuts = 1..=calls(case, part);
         jobs.extend(cuts.flat_map(|n| [false, true].map(|alone| (case, part, n, alone))))
     }
-    let count = AtomicU64::new(0);
     let turn = AtomicUsize::new(std::process::id() as usize);
-    all_of(some_of(jobs, some), |(case, part, cut, alone)| {
+    check_all(some_of(jobs, some), |(case, part, cut, alone)| {
+        let mut count = 0;
         let mut files = victims(case);
         if files.is_empty() {
             // Only folders. Nobody gets hold of those here.
@@ -242,16 +239,16 @@ fn in_the_repair(some: usize, every: u64) -> u64 {
                     file: files[file].clone(),
                 };
                 let came = bothered(case, &plan)
-                    .unwrap_or_else(|why| panic!("{}, {plan:?}: {why}", case.name));
-                count.fetch_add(1, Relaxed);
+                    .map_err(|why| format!("{}, {plan:?}: {why}", case.name))?;
+                count += 1;
                 if !came {
                     break;
                 }
                 n += every
             }
         }
-    });
-    count.into_inner()
+        Ok(count)
+    })
 }
 #[test]
 fn trouble_at_some_calls() {

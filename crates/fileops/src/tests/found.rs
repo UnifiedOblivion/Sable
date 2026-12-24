@@ -1159,6 +1159,45 @@ fn n7_a_source_that_is_back_from_the_bin() {
         }
     }
 }
+/// N8: a file went to the bin and its process ended. The next one is refused
+/// an answer when it asks where the file is. That is no reason to call it lost,
+/// or to say that it stayed.
+#[test]
+fn n8_the_disk_does_not_say_where_it_is() {
+    for name in ["to the bin", "moved into a protected folder"] {
+        let case = case(name);
+        let begun = |stop: Option<u64>| {
+            let set = set(case, Kind::Copy);
+            let rules = Rules {
+                stop: stop.map(Stop::After),
+                ..(case.rules)(&set.room)
+            };
+            let log = go(case, Kind::Copy, &set, rules).unwrap().lab.log();
+            (set, log)
+        };
+        let log = begun(None).1;
+        let last = log.iter().rfind(|l| l.call == Call::Shell).unwrap().n;
+        for code in [5, 32] {
+            for n in 1.. {
+                let (set, _) = begun(Some(last));
+                let rules = Rules {
+                    fail: Some((n, code)),
+                    ..(case.rules)(&set.room)
+                };
+                let mut over = false;
+                if let Ok(w) = World::new(&set.room, rules) {
+                    let _ = w.repair(case.answer);
+                    over = w.lab.count() < n
+                }
+                repaired(case.gone, case, &set)
+                    .unwrap_or_else(|why| panic!("{name}, {code} at {n}: {why}"));
+                if over {
+                    break;
+                }
+            }
+        }
+    }
+}
 /// N5: half of what is written on a folder is there after a cut. It is written
 /// over, and what somebody else has put there is not.
 #[test]

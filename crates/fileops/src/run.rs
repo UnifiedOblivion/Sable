@@ -155,6 +155,10 @@ pub struct Run<'a> {
     /// Items with something to say that is not on record yet.
     unsaid: BTreeSet<usize>,
 }
+/// Whether this is still that file, as far as the drive can tell.
+fn is_it(now: &Look, was: &Stamp) -> bool {
+    now.stamp.same_file(was) || (was.id == 0 && now.stamp.unchanged(was))
+}
 /// Whether a new worker may believe this note of an earlier one. Where
 /// something lies now is looked at again.
 fn lasts(note: &Note, item: &Item, state: &State) -> bool {
@@ -866,6 +870,17 @@ impl<'a> Run<'a> {
         }
         Ok(())
     }
+    /// A file of the user's was to go, and the disk does not say whether it did
+    /// or where it is. Neither is guessed: the user says when to look again.
+    fn not_told(&mut self, n: usize, fault: Fault) -> Go {
+        self.unless_gone(&fault.into())?;
+        if self.job.state[n].skip {
+            self.fail(n, fault);
+            return Ok(());
+        }
+        self.sofar.unseen[n] = true;
+        self.wait_for(n, Clash::Stuck(fault.code))
+    }
     /// What the disk says about a new file, for the table in `recover`.
     fn file_again(&mut self, n: usize) -> Go {
         let (from, to) = (self.from(n), self.to(n));
@@ -1150,38 +1165,34 @@ impl<'a> Run<'a> {
         let from = self.from(n);
         let was = self.item(n).was.unwrap_or_default();
         let begun = self.job.state[n].removing || self.job.state[n].to_bin;
-        let (f, there) = match self.folder(from.folder, Will::Take)? {
-            Ok(f) => {
-                let there = self.there(&f, &from.name);
-                (f, there)
-            }
+        let seen = match self.folder(from.folder, Will::Take)? {
+            Ok(f) => self.there(&f, &from.name).map(|l| (f, l)),
             // Its folder went after it.
-            Err(f) if f.why() == Why::Missing && begun => match self.near(from.folder)? {
-                Some(near) => (near, Ok(None)),
-                None => {
-                    self.fail(n, f);
-                    return Ok(());
-                }
-            },
+            Err(f) if f.why() == Why::Missing && begun => {
+                self.near(from.folder)?.map(|near| (near, None)).ok_or(f)
+            }
+            Err(f) => Err(f),
+        };
+        let (f, there) = match seen {
+            Ok(seen) => seen,
+            Err(f) if begun => return self.not_told(n, f),
             Err(f) => {
                 self.fail(n, f);
                 return Ok(());
             }
         };
-        if there.as_ref().is_ok_and(|l| {
-            l.is_some_and(|l| l.stamp.same_file(&was) || (was.id == 0 && l.stamp.unchanged(&was)))
-        }) {
+        if there.is_some_and(|l| is_it(&l, &was)) {
             self.fail(n, Trouble::Left);
             return Ok(());
         }
         if self.job.state[n].bin.is_none() {
-            if let Some(found) = self.in_bin(&f, &was) {
-                self.put(vec![Record::InBin(vec![(n as u32, found)])])?;
+            match self.in_bin(&f, &was) {
+                Ok(Some(found)) => self.put(vec![Record::InBin(vec![(n as u32, found)])])?,
+                Ok(None) => {}
+                Err(f) => return self.not_told(n, f),
             }
         }
-        if let (Err(f), None) = (there, &self.job.state[n].bin) {
-            self.fail(n, f)
-        } else if self.item(n).act == Act::Recycle && self.job.state[n].bin.is_none() {
+        if self.item(n).act == Act::Recycle && self.job.state[n].bin.is_none() {
             self.fail(n, Trouble::Lost)
         } else {
             if self.item(n).act == Act::Unmake && self.job.state[n].bin.is_some() {
@@ -1198,23 +1209,39 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         let (from, to) = (self.from(n), self.to(n));
-        let (Some(a), Some(b)) = (
-            self.folder_for(n, from.folder, Will::Read)?,
-            self.folder_for(n, to.folder, Will::Read)?,
-        ) else {
-            return Ok(());
-        };
         // It was compared, and its source was on its way to the bin.
-        let was = self.item(n).was.unwrap_or_default();
         let removing = self.job.state[n].removing;
+        let (a, b) = match (
+            self.folder(from.folder, Will::Read)?,
+            self.folder(to.folder, Will::Read)?,
+        ) {
+            (Ok(a), Ok(b)) => (a, b),
+            (Err(f), _) | (_, Err(f)) if removing && f.why() != Why::Missing => {
+                return self.not_told(n, f)
+            }
+            (Err(f), _) | (_, Err(f)) => {
+                self.fail(n, f);
+                return Ok(());
+            }
+        };
+        let was = self.item(n).was.unwrap_or_default();
         // Or on its way back, for the reason below, when it was cut again.
-        let back = self.came_back(&a, &was).filter(|_| removing);
+        let mut back = None;
+        if removing {
+            back = match self.came_back(&a, &was) {
+                Ok(back) => back,
+                Err(f) => return self.not_told(n, f),
+            }
+        }
         if let Some(name) = back.clone().filter(|name| *name != from.name) {
             self.note(n, Note::OldNamed(name))
         }
         if removing && back.is_none() {
-            let source = self.job.state[n].source.clone();
-            let lies = source.or_else(|| self.in_bin(&a, &was));
+            let lies = match (self.job.state[n].source.clone(), self.in_bin(&a, &was)) {
+                (Some(source), _) => Some(source),
+                (None, Ok(found)) => found,
+                (None, Err(f)) => return self.not_told(n, f),
+            };
             // Nobody could flush it, so a power cut may have taken it all the
             // same. Then its source comes back.
             if let Some(bin) = &lies {
@@ -1224,7 +1251,11 @@ impl<'a> Run<'a> {
                     return Ok(());
                 }
             }
-            if lies.is_some() || self.there(&a, &from.name).is_ok_and(|l| l.is_none()) {
+            let there = match self.there(&a, &from.name) {
+                Err(f) if lies.is_none() => return self.not_told(n, f),
+                there => there.ok().flatten(),
+            };
+            if lies.is_some() || !there.is_some_and(|l| is_it(&l, &was)) {
                 let lies = lies.map(|at| (n as u32, at)).into_iter().collect();
                 self.put(vec![Record::SourceBinned(lies)])?;
                 self.note(n, Note::Unproven);
@@ -1280,24 +1311,19 @@ impl<'a> Run<'a> {
             .filter(|f| f.volume.id == volume)
             .map(Arc::new))
     }
-    fn in_bin(&self, near: &Folder, stamp: &Stamp) -> Option<Binned> {
-        self.sys
-            .by_id(near, stamp.id)
-            .ok()
-            .flatten()
-            .filter(|f| f.bin && f.at.stamp.same_file(stamp))
-            .map(|f| f.at)
+    /// Where this file lies in the bin, if it does. A failure is not a no.
+    fn in_bin(&self, near: &Folder, stamp: &Stamp) -> Res<Option<Binned>> {
+        let found = self.patiently(|| self.sys.by_id(near, stamp.id))?;
+        let lies = found.filter(|f| f.bin && f.at.stamp.same_file(stamp));
+        Ok(lies.map(|f| f.at))
     }
     /// The name an old file has in its folder. Before a cut it may have come
     /// back under another one, with no time left to write that down.
-    fn came_back(&self, at: &Folder, stamp: &Stamp) -> Option<Name> {
-        let found = self.sys.by_id(at, stamp.id).ok().flatten()?;
-        let here = found
-            .at
-            .place
-            .parent()
-            .is_some_and(|p| same_path(p, &at.place));
-        Name::of(&found.at.place).filter(|_| here && found.at.stamp.same_file(stamp))
+    fn came_back(&self, at: &Folder, stamp: &Stamp) -> Res<Option<Name>> {
+        let found = self.patiently(|| self.sys.by_id(at, stamp.id))?;
+        let here = |f: &Found| f.at.place.parent().is_some_and(|p| same_path(p, &at.place));
+        let back = found.filter(|f| here(f) && f.at.stamp.same_file(stamp));
+        Ok(back.and_then(|f| Name::of(&f.at.place)))
     }
     /// The move to the bin is on record, and the drive has not kept it: the old
     /// file is at its name, and has to go there once more.
@@ -1312,11 +1338,12 @@ impl<'a> Run<'a> {
             self.job.state[n].bin = None
         }
     }
-    /// Write down where the old file lies, if that was not done in time.
+    /// Write down where the old file lies, if that was not done in time. When
+    /// the disk does not say, only Undo is refused for that later.
     fn find_old(&mut self, n: usize, near: &Folder) -> Go {
         if let Some(old) = self.item(n).old {
             if old.goes == Goes::Bin && self.job.state[n].bin.is_none() {
-                if let Some(at) = self.in_bin(near, &old.stamp) {
+                if let Ok(Some(at)) = self.in_bin(near, &old.stamp) {
                     self.put(vec![Record::InBin(vec![(n as u32, at)])])?
                 }
             }
@@ -2601,9 +2628,9 @@ impl<'a> Run<'a> {
             Ok(_) => Ok(None),
             // Windows did not say, so the disk is asked.
             Err(f) if f.code == NO_ANSWER => match self.in_bin(at, was) {
-                Some(b) => Ok(Some(b)),
-                None if matches!(self.there(at, name), Ok(None)) => Ok(None),
-                None => Err(f),
+                Ok(Some(b)) => Ok(Some(b)),
+                _ if matches!(self.there(at, name), Ok(None)) => Ok(None),
+                _ => Err(f),
             },
             Err(f) => Err(f),
         };
@@ -2631,6 +2658,9 @@ impl<'a> Run<'a> {
             let first = self.first(n);
             let name = aside_name(self.job.id);
             let Ok(at) = self.folder(to.folder, Will::Change)? else {
+                if stays {
+                    self.note(n, Note::OldAside(name))
+                }
                 continue;
             };
             let sys = self.sys;
@@ -2639,8 +2669,8 @@ impl<'a> Run<'a> {
             let file = match file {
                 Ok(f) => f,
                 Err(f) if f.why() == Why::Missing => {
-                    let new = self.came_back(&at, &old.stamp).filter(|new| *new != first);
-                    if let Some(new) = new.filter(|_| stays) {
+                    let new = self.came_back(&at, &old.stamp).ok().flatten();
+                    if let Some(new) = new.filter(|new| *new != first && stays) {
                         self.note(n, Note::OldNamed(new))
                     }
                     continue;
@@ -2677,17 +2707,20 @@ impl<'a> Run<'a> {
                 self.sofar.ends[n],
                 Some(End::Failed(_) | End::Cancelled | End::Skipped)
             ) && s.placed.is_none();
-            let (Some(old), Some(bin), true) = (self.item(n).old, s.bin.clone(), failed) else {
+            let known = s.bin.is_some();
+            let old = self.item(n).old.filter(|o| o.goes == Goes::Bin);
+            let (Some(old), true) = (old, failed && (known || s.to_bin)) else {
                 continue;
             };
-            debug_assert!(old.goes == Goes::Bin);
             let at = At {
                 name: self.first(n),
                 ..self.to(n)
             };
-            match self.out_of_bin(&at, &bin)? {
+            match self.out_of_bin(&at, &old.stamp)? {
                 Ok(name) if name == at.name => {}
                 Ok(name) => self.note(n, Note::OldNamed(name)),
+                // It was to go there, and nobody has ever seen it there.
+                Err(Trouble::NotInBin) if !known => {}
                 Err(why) => self.note(n, Note::OldInBin(why)),
             }
         }
@@ -3293,7 +3326,7 @@ impl<'a> Run<'a> {
             if self.item(n).old.is_some() && self.make_way(vec![n])?.is_empty() {
                 continue;
             }
-            match self.out_of_bin(&to, &back)? {
+            match self.out_of_bin(&to, &back.stamp)? {
                 Ok(name) => {
                     if name != to.name {
                         self.note(n, Note::Named(name))
@@ -3307,20 +3340,24 @@ impl<'a> Run<'a> {
         Ok(())
     }
     /// One file comes back to a name. By its ID, wherever in the bin it is.
-    fn out_of_bin(&mut self, to: &At, back: &Binned) -> Go<Result<Name, Trouble>> {
+    fn out_of_bin(&mut self, to: &At, stamp: &Stamp) -> Go<Result<Name, Trouble>> {
         let at = match self.folder(to.folder, Will::Change)? {
             Ok(f) => f,
             Err(f) => return Ok(Err(f.into())),
         };
         if self
             .there(&at, &to.name)
-            .is_ok_and(|l| l.is_some_and(|l| l.stamp.same_file(&back.stamp)))
+            .is_ok_and(|l| l.is_some_and(|l| l.stamp.same_file(stamp)))
         {
             return Ok(Ok(to.name.clone()));
         }
-        let Some(found) = self.in_bin(&at, &back.stamp) else {
-            let name = self.came_back(&at, &back.stamp);
-            return Ok(name.ok_or(Trouble::NotInBin));
+        let found = match self.in_bin(&at, stamp) {
+            Ok(Some(found)) => found,
+            Ok(None) => {
+                let name = self.came_back(&at, stamp).map_err(Trouble::from);
+                return Ok(name.and_then(|name| name.ok_or(Trouble::NotInBin)));
+            }
+            Err(f) => return Ok(Err(f.into())),
         };
         match self.there(&at, &to.name) {
             Ok(None) => {}
@@ -3349,13 +3386,12 @@ impl<'a> Run<'a> {
         // Windows has said that it came. Only another file, or none, says no.
         if self
             .there(&at, &name)
-            .is_ok_and(|l| !l.is_some_and(|l| l.stamp.same_file(&back.stamp)))
+            .is_ok_and(|l| !l.is_some_and(|l| l.stamp.same_file(stamp)))
         {
-            let still = self.in_bin(&at, &back.stamp).is_some();
-            return Ok(Err(if still {
-                Trouble::Unknown
-            } else {
-                Trouble::Lost
+            return Ok(Err(match self.in_bin(&at, stamp) {
+                Ok(Some(_)) => Trouble::Unknown,
+                Ok(None) => Trouble::Lost,
+                Err(f) => f.into(),
             }));
         }
         self.flush_all(Step::FlushRestored)?;
@@ -3365,11 +3401,11 @@ impl<'a> Run<'a> {
     /// to that one. It gets its name again, or `name (2)`, or the user hears
     /// that it is in the bin.
     fn wrong_one_back(&mut self, n: usize, at: &At, bin: &Binned) -> Go {
-        let mut back = self.out_of_bin(at, bin)?;
+        let mut back = self.out_of_bin(at, &bin.stamp)?;
         if back == Err(Trouble::Taken) {
             if let Ok(folder) = self.folder(at.folder, Will::Change)? {
                 let name = self.free(&folder, &at.name);
-                back = self.out_of_bin(&At { name, ..*at }, bin)?
+                back = self.out_of_bin(&At { name, ..*at }, &bin.stamp)?
             }
         }
         match back {
@@ -3390,7 +3426,7 @@ impl<'a> Run<'a> {
                 continue;
             }
             from.name = item.old_name.clone().unwrap_or(from.name);
-            match self.out_of_bin(&from, &back)? {
+            match self.out_of_bin(&from, &back.stamp)? {
                 Ok(name) if name != from.name => self.note(n, Note::OldNamed(name)),
                 Ok(_) => {}
                 Err(why) => self.note(n, Note::OldInBin(why)),
