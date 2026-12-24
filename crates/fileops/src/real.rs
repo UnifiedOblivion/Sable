@@ -45,13 +45,26 @@ impl Real {
         }
     }
     fn volume(&self, handle: HANDLE, place: &Path, dos: &Path) -> Res<Arc<Volume>> {
-        let root: PathBuf = place.components().take(2).collect();
         let serial = id_info(handle).map(|i| i.VolumeSerialNumber);
+        self.volume_with(handle, place, dos, serial)
+    }
+    /// A reader has one name for every card that is put into it. A drive that
+    /// has no long serial number is asked for its short one each time.
+    fn volume_with(
+        &self,
+        handle: HANDLE,
+        place: &Path,
+        dos: &Path,
+        serial: Option<u64>,
+    ) -> Res<Arc<Volume>> {
+        let root: PathBuf = place.components().take(2).collect();
         let mut known = self.volumes.lock().unwrap();
-        if let Some(v) = known.get(&root) {
-            if serial.is_none_or(|s| s == v.id.serial) {
-                return Ok(v.clone());
-            }
+        let same = |serial: &u64| {
+            let v = known.get(&root);
+            v.filter(|v| v.id.serial == *serial).cloned()
+        };
+        if let Some(v) = serial.as_ref().and_then(same) {
+            return Ok(v);
         }
         let (mut short, mut flags, mut fs) = (0u32, 0u32, [0u16; 32]);
         unsafe {
@@ -65,6 +78,10 @@ impl Real {
             )
         }
         .map_err(|e| from(Call::Folder, &e))?;
+        let serial = serial.unwrap_or(short.into());
+        if let Some(v) = same(&serial) {
+            return Ok(v);
+        }
         let fs = String::from_utf16_lossy(&fs);
         let fs = match fs.trim_end_matches('\0') {
             "NTFS" => Fs::Ntfs,
@@ -80,10 +97,10 @@ impl Real {
         let mut sector = 0;
         let _ = unsafe { GetDiskFreeSpaceW(&slashed(&root), None, Some(&mut sector), None, None) };
         let v = Arc::new(Volume {
-            id: identity(&root, serial.unwrap_or(short.into())),
+            id: identity(&root, serial),
             fs,
             local,
-            bin: kind == 3 && matches!(fs, Fs::Ntfs | Fs::Refs) && letter(dos).is_some(),
+            bin: kind == 3 && matches!(fs, Fs::Ntfs | Fs::Refs) && has_letter(place, dos),
             sector: sector.max(4096),
             read_only: flags & 0x8_0000 != 0,
             streams: flags & 0x4_0000 != 0,
@@ -182,6 +199,12 @@ impl Real {
 fn letter(dos: &Path) -> Option<String> {
     let text = plain(dos).to_string_lossy().into_owned();
     (text.as_bytes().get(1) == Some(&b':')).then(|| format!("{}\\", &text[..2]))
+}
+/// Whether the letter of this path is the one of its drive. A drive that is
+/// mounted in a folder shows that of another one, whose bin is not its own.
+fn has_letter(place: &Path, dos: &Path) -> bool {
+    let below = |p: &Path| p.components().skip(2).collect::<PathBuf>();
+    letter(dos).is_some() && below(place) == below(dos)
 }
 fn guid_of(root: &Path) -> Option<u128> {
     let text = root.to_string_lossy();
@@ -956,7 +979,13 @@ impl Sys for Real {
         };
         read.is_ok() && on != 0
     }
-    fn shell(&self, orders: &[Order], asking: bool, told: Told) -> Vec<Res<Arrived>> {
+    fn shell(
+        &self,
+        orders: &[Order],
+        asking: bool,
+        told: ToldOfAll,
+        waits: &dyn Fn(),
+    ) -> Vec<Res<Arrived>> {
         let refuse = |o: &Order| match o {
             Order::Restore { bin, .. } => self.guard.bin(bin).is_err(),
             _ => false,
@@ -968,7 +997,7 @@ impl Sys for Real {
                 .collect();
         }
         self.shell
-            .run(orders, asking, told, &|at: &Folder, path: &Path| {
+            .run(orders, asking, told, waits, &|at: &Folder, path: &Path| {
                 // What the bin's own report says is there, by handle.
                 let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
                 let path = verbatim(path)?;
@@ -1010,6 +1039,17 @@ impl Sys for Real {
             Some(root) => bin::room(Path::new(&root), &at.volume),
             None => BinRoom { on: false, free: 0 },
         })
+    }
+    fn bins(&self, drive: Option<&Path>) -> Vec<PathBuf> {
+        let Some(user) = platform_win::pipe::user_id() else {
+            return vec![];
+        };
+        let roots = match drive {
+            Some(path) => letter(path).into_iter().map(PathBuf::from).collect(),
+            None => platform_win::recycle::roots(),
+        };
+        let bin = |root: PathBuf| root.join("$Recycle.Bin").join(&user);
+        roots.into_iter().map(bin).collect()
     }
     fn holders(&self, at: &Folder, name: &Name) -> Vec<Holder> {
         let path = HSTRING::from(plain(&at.dos.join(name.os())).as_os_str());
@@ -1116,4 +1156,50 @@ fn link_names(place: &Path) -> Vec<PathBuf> {
         let _ = FindClose(find);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lab::Room;
+
+    /// The drive of the room stands for a reader: another card is in it, and
+    /// the last one is still remembered. `None` is what a stick says about its
+    /// long serial number.
+    #[test]
+    fn another_card_in_the_same_reader() {
+        let room = Room::new("card");
+        let sys = Real::new(Guard::only(room.path()).unwrap());
+        let at = sys.folder(room.path(), Will::Read).unwrap();
+        let ask = |serial| {
+            sys.volume_with(at.raw(), &at.place, &at.dos, serial)
+                .unwrap()
+        };
+        let long = at.volume.id.serial;
+        assert_eq!(ask(Some(long)).id, at.volume.id);
+        let now = ask(None);
+        assert_eq!(now.id.serial, long & 0xffff_ffff, "the short one");
+        for v in sys.volumes.lock().unwrap().values_mut() {
+            let mut last = (**v).clone();
+            last.id.serial = 7;
+            *v = Arc::new(last)
+        }
+        assert_eq!(ask(None).id, now.id);
+        // Asked twice, it is the one that is remembered.
+        assert!(Arc::ptr_eq(&ask(None), &ask(None)));
+    }
+    #[test]
+    fn a_drive_that_is_mounted_in_a_folder_has_no_letter() {
+        let has = |place: &str, dos: &str| has_letter(Path::new(place), Path::new(dos));
+        let drive = r"\\?\Volume{0a}\";
+        assert!(has(&format!(r"{drive}x\y"), r"\\?\C:\x\y") && has(drive, r"\\?\C:\"));
+        for (rest, dos) in [
+            ("x", r"\\?\C:\mnt\x"),
+            ("", r"\\?\C:\mnt"),
+            (r"x\y", r"\\?\UNC\server\share\x\y"),
+            ("x", drive),
+        ] {
+            assert!(!has(&format!("{drive}{rest}"), dos), "{dos}")
+        }
+    }
 }

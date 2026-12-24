@@ -6,7 +6,7 @@
 //! does not know the answer. Then the test asks what always has to hold:
 //! nothing is lost, nothing foreign is there, nothing of ours is left.
 use super::{changes::Until, stops::old_files_are_there, world::*};
-use crate::{job::*, lab::*, names::*, plan::*, run::*};
+use crate::{job::*, lab::*, names::*, plan::*, run::*, sys::Sys};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -480,7 +480,9 @@ impl<'a> Life<'a> {
             30..=54 => self.bring(true),
             55..=69 => self.rename(),
             70..=74 => self.new_folder(),
-            75..=82 => self.away(),
+            75..=80 => self.away(),
+            81..=84 => self.back(),
+            85 => self.empty(),
             _ => self.turn(),
         }
     }
@@ -805,6 +807,68 @@ impl<'a> Life<'a> {
             return Err(format!("{ask:?} asked as well: {:?}", draft.questions));
         }
         self.done(&ask, draft, Some(now), gone)
+    }
+
+    /// Some of what is in the bins, to wherever it was, whoever put it there.
+    fn back(&mut self) -> Result<(), String> {
+        self.binned();
+        let all: Vec<_> = self.bin.keys().cloned().collect();
+        if all.is_empty() {
+            return Ok(());
+        }
+        let most = 1 + self.dice.below(4);
+        let what: BTreeSet<_> = (0..most).map(|_| self.dice.of(&all).clone()).collect();
+        let ask = Ask::Restore(what.into_iter().collect());
+        let mut draft = self.world().engine.plan(0, &ask);
+        // Where a file has the name of a folder by now that it was in, it has
+        // to stay.
+        let stays = |(at, ended): &(PathBuf, Ended)| {
+            let at = at.strip_prefix(self.room.path()).unwrap_or(at);
+            let at = at.to_string_lossy().replace('\\', "/");
+            let mut above = at.match_indices('/').map(|(n, _)| &at[..n]);
+            let file = |p: &str| find(&self.model.files, p).is_some_and(|p| !p.ends_with('/'));
+            ended.end == End::Failed(Trouble::Folder) && above.any(file)
+        };
+        if !draft.ended.iter().all(stays) || draft.refused.is_some() {
+            return Err(format!("{ask:?}: {:?}, {:?}", draft.ended, draft.refused));
+        }
+        let mut gone = vec![];
+        for q in draft.questions.clone() {
+            let answer = *self.dice.of(&q.answers);
+            if let (Answer::Replace, Clash::Taken(_, _, _, false)) = (answer, &q.clash) {
+                gone.push(fs::read_to_string(q.to.unwrap()).unwrap())
+            }
+            draft.answer(&*self.world().lab, &[(q.id, answer)])
+        }
+        self.done(&ask, draft, None, gone)
+    }
+    /// One bin or all of them. What the user sees stays as it is.
+    fn empty(&mut self) -> Result<(), String> {
+        self.binned();
+        let drive = (self.dice.below(2) == 0).then(|| self.room.at(self.dice.of(&TOPS)));
+        let bins = self.world().lab.bins(drive.as_deref());
+        let ask = Ask::EmptyBin(drive);
+        let mut draft = self.world().engine.plan(0, &ask);
+        let there = |b: &(&PathBuf, &Vec<String>)| bins.iter().any(|at| b.0.starts_with(at));
+        let all: Vec<_> = self.bin.iter().filter(there).collect();
+        let (count, size) = (
+            all.len(),
+            all.iter().flat_map(|b| b.1).map(String::len).sum(),
+        );
+        let mut gone: Vec<_> = all.into_iter().flat_map(|b| b.1).cloned().collect();
+        let asked: Vec<_> = draft.questions.iter().map(|q| &q.clash).collect();
+        let sum = |n: usize| Clash::EmptyBin(count as u32, n as u64);
+        if asked != Vec::from_iter((count > 0).then(|| sum(size)).as_ref()) {
+            return Err(format!("{ask:?} of {count} with {size} asked {asked:?}"));
+        }
+        for q in draft.questions.clone() {
+            let answer = *self.dice.of(&q.answers);
+            if answer == Answer::Skip {
+                gone.clear()
+            }
+            draft.answer(&*self.world().lab, &[(q.id, answer)])
+        }
+        self.done(&ask, draft, Some(self.model.files.clone()), gone)
     }
 
     /// Carry it out, and compare. Now and then the process ends in the middle

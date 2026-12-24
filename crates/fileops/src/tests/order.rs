@@ -30,7 +30,7 @@ struct Places {
 fn places(job: &Job, n: usize) -> Places {
     let item = &job.plan.items[n];
     let at = |at: &At, name: &crate::names::Name| {
-        let folder = &job.plan.folders[at.folder as usize].shown;
+        let folder = &job.plan.folders[at.folder as usize].place;
         key(&folder.join(name.os()))
     };
     let old = item.old.and(job.old_name(n));
@@ -85,6 +85,8 @@ struct Reader {
     contents: BTreeMap<String, (VolumeId, bool)>,
     /// Names that were given or taken away since the last flush of a drive.
     names: HashMap<VolumeId, Vec<String>>,
+    /// All that was removed.
+    removed: BTreeSet<String>,
     /// New files on a stick that were not flushed again under their name.
     on_stick: BTreeMap<String, String>,
     /// The same from before a cut, when nobody knows whether they were.
@@ -227,7 +229,8 @@ impl Reader {
                 let at = key(&l.at);
                 self.removes(&at)
                     .or_else(|why| bad(&why.unwrap_or("no record allows it".into())))?;
-                self.name(l.volume, &l.at)
+                self.name(l.volume, &l.at);
+                self.removed.insert(at);
             }
             Call::MakeFolder => {
                 let at = key(&l.at);
@@ -303,6 +306,21 @@ impl Reader {
     /// What stands against it, or nothing in it when nothing allows it.
     fn removes(&self, at: &str) -> Result<(), Option<String>> {
         let is = |p: &Option<String>| p.as_deref() == Some(at);
+        // Windows' note about something in the bin goes after that has gone.
+        if let Some((bin, name)) = at.rsplit_once("\\$i") {
+            let file = format!("{bin}\\$r{name}");
+            let known = |_: &Job, i: &Item, _: &State, p: &Places| {
+                i.known.is_some() && p.from.as_ref() == Some(&file)
+            };
+            if self.any(known) {
+                let left = self.names.values().flatten().any(|n| *n == file);
+                return if self.removed.contains(&file) && !left {
+                    Ok(())
+                } else {
+                    Err(Some("what it is about is not gone on the disk".into()))
+                };
+            }
+        }
         let mut why = None;
         let good = self.any(|j, i, _, p| {
             is(&p.temp)

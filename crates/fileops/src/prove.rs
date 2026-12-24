@@ -20,7 +20,7 @@ impl Aligned {
     }
 }
 /// Fill as much as there is.
-fn fill(sys: &dyn Sys, file: &File, at: u64, into: &mut [u8]) -> Res<usize> {
+pub fn fill(sys: &dyn Sys, file: &File, at: u64, into: &mut [u8]) -> Res<usize> {
     let mut done = 0;
     while done < into.len() {
         match sys.read(file, at + done as u64, &mut into[done..])? {
@@ -94,37 +94,77 @@ pub fn same(sys: &dyn Sys, a: &File, b: &File, told: Told) -> Res<bool> {
     }
 }
 
-/// For drives where a file has no lasting ID.
-pub fn hash(sys: &dyn Sys, file: &File) -> Res<[u8; 32]> {
-    struct Hash(BCRYPT_HASH_HANDLE);
-    impl Drop for Hash {
-        fn drop(&mut self) {
-            unsafe {
-                let _ = BCryptDestroyHash(self.0);
-            }
+struct Hash(BCRYPT_HASH_HANDLE);
+impl Drop for Hash {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = BCryptDestroyHash(self.0);
         }
     }
-    let fault = |s: windows::Win32::Foundation::NTSTATUS| {
+}
+impl Hash {
+    fn said(s: windows::Win32::Foundation::NTSTATUS) -> Res<()> {
         if s.is_ok() {
             Ok(())
         } else {
             Err(Fault::new(Call::Read, s.0 as u32))
         }
-    };
-    let mut hash = Hash(BCRYPT_HASH_HANDLE::default());
-    fault(unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut hash.0, None, None, 0) })?;
+    }
+    fn new() -> Res<Self> {
+        let mut hash = Self(BCRYPT_HASH_HANDLE::default());
+        let new = unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut hash.0, None, None, 0) };
+        Self::said(new).map(|()| hash)
+    }
+    fn add(&mut self, part: &[u8]) -> Res<()> {
+        Self::said(unsafe { BCryptHashData(self.0, part, 0) })
+    }
+    fn end(self) -> Res<[u8; 32]> {
+        let mut out = [0; 32];
+        Self::said(unsafe { BCryptFinishHash(self.0, &mut out, 0) }).map(|()| out)
+    }
+}
+/// For drives where a file has no lasting ID.
+pub fn hash(sys: &dyn Sys, file: &File) -> Res<[u8; 32]> {
+    hash_until(sys, file, &|_| true)
+}
+fn hash_until(sys: &dyn Sys, file: &File, told: Told) -> Res<[u8; 32]> {
+    let mut hash = Hash::new()?;
     let (mut part, mut at) = (vec![0; PART], 0);
     loop {
         let n = sys.read(file, at, &mut part)?;
         if n == 0 {
-            break;
+            return hash.end();
         }
-        fault(unsafe { BCryptHashData(hash.0, &part[..n], 0) })?;
+        hash.add(&part[..n])?;
         at += n as u64;
+        if !told(at) {
+            return Err(Fault::new(Call::Read, 1235));
+        }
     }
-    let mut out = [0; 32];
-    fault(unsafe { BCryptFinishHash(hash.0, &mut out, 0) })?;
-    Ok(out)
+}
+/// The same over everything a file has: its content, what it leads to if it is
+/// a link, and each stream with its name.
+pub fn hash_of_all(
+    sys: &dyn Sys,
+    file: &File,
+    streams: &[(Stream, File)],
+    told: Told,
+) -> Res<[u8; 32]> {
+    let mut hash = Hash::new()?;
+    if file.look.link() {
+        hash.add(&sys.link_data(file)?)?
+    } else {
+        hash.add(&hash_until(sys, file, told)?)?
+    }
+    let mut streams: Vec<_> = streams.iter().collect();
+    streams.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+    for (stream, file) in streams {
+        // The name has no zero in it, so it ends where it ends.
+        let name = stream.name.iter().chain(&[0]);
+        hash.add(&name.flat_map(|u| u.to_le_bytes()).collect::<Vec<_>>())?;
+        hash.add(&hash_until(sys, file, told)?)?
+    }
+    hash.end()
 }
 /// Whether what has this name is still what a stamp says. Without an ID and
 /// with a hash on record, the content is read.
@@ -139,27 +179,6 @@ pub fn is(sys: &dyn Sys, at: &Folder, name: &Name, stamp: &Stamp) -> Res<bool> {
         }
         _ => Ok(true),
     }
-}
-/// The original of a copy, held open, if it is there unchanged. Only then may
-/// the copy go for good. Without an ID, another file of its size and time
-/// could stand there, and nobody has its hash: the two are compared.
-pub fn original(
-    sys: &dyn Sys,
-    (at, name): (&Folder, &Name),
-    stamp: &Stamp,
-    (beside, copy): (&Folder, &Name),
-) -> Option<File> {
-    let file = sys
-        .open(at, name, How::Read)
-        .ok()
-        .filter(|f| f.stamp().unchanged(stamp))?;
-    if stamp.id == 0 {
-        let copy = sys.open(beside, copy, How::Read).ok()?;
-        same(sys, &file, &copy, &|_| true)
-            .ok()
-            .filter(|same| *same)?;
-    }
-    Some(file)
 }
 /// Two whole trees, for what Windows' engine wrote and nobody could flush.
 /// Says what differs first.

@@ -1,8 +1,15 @@
 //! Section 15 of the safety rules: the same files with our engine and with
 //! Windows', in turn, on this PC.
-use super::world::*;
-use crate::{guard::*, lab::*, plan::*, real::Real, sys::*};
-use std::{fs, io::Write, time::Instant};
+use super::{
+    worker::{report, worker, Window},
+    world::*,
+};
+use crate::{guard::*, lab::*, plan::*, real::Real, sys::*, talk::Hear};
+use std::{
+    fs,
+    io::Write,
+    time::{Duration, Instant},
+};
 
 const ROUNDS: usize = 3;
 
@@ -52,7 +59,8 @@ fn by_windows(sys: &Real, room: &Room, from: &str, to: &str) {
             to: (&home, &name(to)),
         }],
         false,
-        &|_| true,
+        &|_, _| true,
+        &|| (),
     );
     assert!(r[0].is_ok(), "{r:?}");
 }
@@ -122,6 +130,43 @@ fn turns(what: &str, make: fn(&Room, &str)) {
             all[ROUNDS - 1]
         );
     }
+}
+/// What it costs that a window hears of every batch from the inside: the same
+/// job through the worker with two windows, and with nobody who watches.
+#[test]
+#[ignore = "a measurement, for a PC with nothing else to do"]
+fn speed_with_somebody_who_watches() {
+    let room = Room::new("watched");
+    small(&room, "a");
+    fs::create_dir(room.at("b")).unwrap();
+    let rules = || Rules {
+        threads: 4,
+        quick: false,
+        ..two_drives(&room)
+    };
+    let ask = || Ask::Copy(vec![room.at("a")], room.at("b"), false);
+    let (mut alone, mut watched, mut words) = (vec![], vec![], 0);
+    for _ in 0..ROUNDS {
+        let world = World::new(&room, rules()).unwrap();
+        alone.push(millis(|| {
+            assert!(world.job(&ask(), replace).unwrap().all_done())
+        }));
+        drop(world);
+        fs::remove_dir_all(room.at("b/a")).unwrap();
+        let (_, w) = worker(&room, rules(), 300);
+        let (one, other) = (Window::of(&room), Window::of(&room));
+        other.client.resume();
+        watched.push(millis(|| {
+            let n = one.client.ask(ask());
+            assert_eq!(report(one.next_end(n)).done, 10_101)
+        }));
+        let heard = std::iter::from_fn(|| other.any(Duration::from_millis(100)));
+        words += heard.filter(|h| matches!(h.1, Hear::Progress(..))).count();
+        drop((one, other));
+        w.join().unwrap().unwrap();
+        fs::remove_dir_all(room.at("b/a")).unwrap();
+    }
+    println!("10,000 small files: {alone:?} ms alone, {watched:?} ms watched, {words} words");
 }
 #[test]
 #[ignore = "a measurement, for a PC with nothing else to do"]
