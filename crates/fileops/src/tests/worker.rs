@@ -376,6 +376,67 @@ fn there_is_one_worker() {
     assert_eq!(second.join().unwrap().unwrap(), work::Left::Another);
     assert_eq!(first.join().unwrap().unwrap(), work::Left::Idle);
 }
+/// Setup asks the program to end while a job is at work, or while one waits
+/// for its user. The worker goes, and the next one brings both to their end.
+#[test]
+fn a_worker_that_is_asked_to_leave() {
+    let room = Arc::new(Room::new("leaves"));
+    let names: Vec<_> = (0..40).map(|n| format!("a/{n}")).collect();
+    let mut all: Vec<_> = names.iter().map(|n| (n.as_str(), "content")).collect();
+    all.extend([("c/1", "one"), ("b/1", "old"), ("d/", "")]);
+    files(&room, &all);
+    let slow = |r: &Room| Rules {
+        hook: Some(Box::new(|_, _, _| {
+            std::thread::sleep(Duration::from_millis(1))
+        })),
+        ..two_drives(r)
+    };
+    let (to, leave) = channel::<work::Leave>();
+    let to = std::sync::Mutex::new(to);
+    let (went, first) = channel();
+    let went = std::sync::Mutex::new(went);
+    let at = room.clone();
+    let start = move || {
+        let _ = fs::create_dir(at.at("home"));
+        let (lab, home) = (Lab::new(at.path(), slow(&at)), at.at("home"));
+        let to = to.lock().unwrap().clone();
+        let w = std::thread::spawn(move || {
+            let idle = Duration::from_millis(400);
+            let asked = |l| to.send(l).unwrap();
+            work::run_with(lab, &home, idle, crate::pipe::Server::accept, asked)
+        });
+        went.lock().unwrap().send(w).unwrap();
+        Ok(())
+    };
+    let window = Window::new(&room, start);
+    let asks = window
+        .client
+        .ask(Ask::Copy(vec![room.at("c/1")], room.at("b"), false));
+    assert!(matches!(window.next(asks), Hear::Asked(..)));
+    let from = names.iter().map(|n| room.at(n)).collect();
+    let n = window.client.ask(Ask::Move(from, room.at("d")));
+    assert!(matches!(window.next(n), Hear::Begun(..)));
+    let mut leave = leave.recv().unwrap();
+    // No at first, or yes at once when it was just between two steps.
+    let until = Instant::now() + SOON;
+    while !leave() {
+        assert!(Instant::now() < until, "it does not go");
+        std::thread::sleep(Duration::from_millis(5))
+    }
+    let first_one = first.recv().unwrap();
+    assert_eq!(first_one.join().unwrap().unwrap(), work::Left::Asked);
+    // The window starts the next one by itself.
+    assert_eq!(report(window.end(n, replace)).done, 40);
+    assert_eq!(report(window.end(asks, both)).done, 1);
+    drop(window);
+    assert_eq!(
+        first.recv().unwrap().join().unwrap().unwrap(),
+        work::Left::Idle
+    );
+    clean(&room).unwrap();
+    assert_eq!(fs::read_dir(room.at("d")).unwrap().count(), 40);
+    assert_eq!(fs::read_dir(room.at("a")).unwrap().count(), 0);
+}
 /// The worker dies in the middle of a job. The window starts another one,
 /// which repairs first, and the window hears how it ended.
 #[test]

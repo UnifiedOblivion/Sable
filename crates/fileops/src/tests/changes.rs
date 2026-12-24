@@ -246,6 +246,49 @@ pub fn begun(world: &World, case: &Case, room: &Room) -> Result<JobId, Trouble> 
     draft.answer(&*world.lab, &answers);
     world.engine.begin(draft).map(|b| b.0)
 }
+/// Says that the program has to end when so many calls have been made.
+struct Leaves(Arc<Lab>, u64);
+impl Watch for Leaves {
+    fn leave(&self) -> bool {
+        self.0.count() >= self.1
+    }
+}
+/// Setup wants the program to go, at any call. The job stops soon after, and
+/// the next worker brings it to its end as if nothing had been.
+fn asked_to_leave(every: usize) -> u64 {
+    let mut jobs = vec![];
+    for (case, _) in parts().into_iter().filter(|p| p.1 == Kind::Copy) {
+        jobs.extend((1..=calls(case, Kind::Copy)).map(|n| (case, n)))
+    }
+    check_all(some_of(jobs, every), |(case, n)| {
+        let set = set(case, Kind::Copy);
+        let world = World::new(&set.room, (case.rules)(&set.room)).unwrap();
+        let id = begun(&world, case, &set.room).unwrap();
+        let outcome = world.engine.run(id, &Leaves(world.lab.clone(), n), false);
+        let left = match outcome {
+            Outcome::Settled(_) => 0,
+            Outcome::Halted(Trouble::Left) => 1,
+            other => return Err(format!("{}, left at {n}: {other:?}", case.name)),
+        };
+        drop(world);
+        in_one_of_two_places(case, &set)
+            .and_then(|()| repaired(case.gone, case, &set))
+            .and_then(|()| came_to_its_end(case, &set, Kind::Copy))
+            .map_err(|why| format!("{}, left at {n}: {why}", case.name))?;
+        Ok(left)
+    })
+}
+#[test]
+fn asked_to_leave_at_some_calls() {
+    let count = asked_to_leave(7);
+    println!("{count} times left");
+    assert!(count > 0);
+}
+#[test]
+#[ignore = "takes minutes"]
+fn asked_to_leave_at_every_call() {
+    println!("{} times left", asked_to_leave(1));
+}
 /// T3: the user ends the job, and then its process ends as well, at every
 /// call that comes after.
 fn stopped_after_cancel(every: usize) -> u64 {

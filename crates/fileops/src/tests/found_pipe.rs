@@ -275,14 +275,13 @@ fn w18_an_error_in_accept_does_not_end_the_worker() {
     let lab = Lab::new(room.path(), slow);
     let (home, fails) = (room.at("home"), AtomicU32::new(0));
     let w = std::thread::spawn(move || {
-        work::run_with(lab, &home, QUIET, |server, ms| {
-            // The first window comes. After that it fails a few times.
-            match fails.fetch_add(1, SeqCst) {
-                0 => server.accept(5000),
-                1..=5 => Err(io::Error::from_raw_os_error(1450)),
-                _ => server.accept(ms),
-            }
-        })
+        // The first window comes. After that it fails a few times.
+        let accept = |server: &mut Server, ms| match fails.fetch_add(1, SeqCst) {
+            0 => server.accept(5000),
+            1..=5 => Err(io::Error::from_raw_os_error(1450)),
+            _ => server.accept(ms),
+        };
+        work::run_with(lab, &home, QUIET, accept, |_| {})
     });
     let window = Window::of(&room);
     let n = window

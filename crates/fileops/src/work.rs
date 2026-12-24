@@ -239,6 +239,8 @@ struct State {
 }
 pub struct Worker {
     engine: Engine,
+    /// The program was asked to end.
+    leaving: AtomicBool,
     state: Mutex<State>,
     news: Condvar,
     me: Weak<Worker>,
@@ -274,6 +276,9 @@ impl Watch for Watcher<'_> {
     }
     fn stop(&self) -> bool {
         self.cancel.load(Relaxed)
+    }
+    fn leave(&self) -> bool {
+        self.worker.leaving.load(Relaxed)
     }
 }
 
@@ -715,6 +720,9 @@ impl Worker {
     /// everybody has to start another worker.
     fn may_end(&self, idle: Duration) -> bool {
         let mut state = self.state();
+        if state.closing {
+            return state.running == 0;
+        }
         let open = !state.windows.is_empty();
         let busy = |e: &Entry| match e.phase {
             Phase::Working => true,
@@ -726,20 +734,37 @@ impl Worker {
         if state.running > 0 || state.repairs > 0 || !quiet || state.jobs.values().any(busy) {
             return false;
         }
-        state.closing = true;
-        state.windows.values().for_each(|w| w.close());
-        self.news.notify_all();
+        self.close(&mut state);
         true
     }
+    fn close(&self, state: &mut State) {
+        state.closing = true;
+        state.windows.values().for_each(|w| w.close());
+        self.news.notify_all()
+    }
+    /// Setup wants to replace the program, or the user signs out. Nothing
+    /// begins any more, and what is at work stops at its next safe place: it
+    /// stays open, and the next worker goes on with it. True when nothing is
+    /// at work and the process is about to end.
+    fn leave(&self) -> bool {
+        self.leaving.store(true, Relaxed);
+        let mut state = self.state();
+        self.close(&mut state);
+        state.running == 0
+    }
 }
+/// What is called when the program is asked to end, again and again until it
+/// says yes.
+pub type Leave = Box<dyn FnMut() -> bool + Send>;
 
 /// Where the journal and the lock are, below Sable's own data.
 pub fn home(data: &Path) -> PathBuf {
     data.join("files")
 }
 /// All of `sable.exe --files-work`. Changes nothing unless the process was
-/// armed, which only the program itself does.
-pub fn main(data: &Path) -> io::Result<()> {
+/// armed, which only the program itself does. `when_asked` gets what is to be
+/// called when the program has to end.
+pub fn main(data: &Path, when_asked: impl FnOnce(Leave)) -> io::Result<()> {
     use windows::Win32::System::Diagnostics::Debug::*;
     // It would write everywhere without asking, and no window could reach it.
     if elevated() {
@@ -756,7 +781,8 @@ pub fn main(data: &Path) -> io::Result<()> {
     };
     let home = home(data);
     std::fs::create_dir_all(&home)?;
-    run(Arc::new(crate::Real::new(guard)), &home, IDLE).map(|_| ())
+    let sys = Arc::new(crate::Real::new(guard));
+    run_with(sys, &home, IDLE, Server::accept, when_asked).map(|_| ())
 }
 
 /// What became of a worker.
@@ -766,18 +792,22 @@ pub enum Left {
     Another,
     /// It had nothing more to do.
     Idle,
+    /// It was asked to.
+    Asked,
 }
 /// Be the worker, until there has been nothing to do for `idle`. Blocks. The
 /// folder `home` has to be there; it holds the lock and the journal.
 pub fn run(sys: Arc<dyn Sys>, home: &Path, idle: Duration) -> io::Result<Left> {
-    run_with(sys, home, idle, Server::accept)
+    run_with(sys, home, idle, Server::accept, |_| {})
 }
-/// With the way in which windows are let in, for a test where that fails.
+/// With the way in which windows are let in, for a test where that fails, and
+/// with a way to hear that the program has to end.
 pub(crate) fn run_with(
     sys: Arc<dyn Sys>,
     home: &Path,
     idle: Duration,
     accept: impl Fn(&mut Server, u32) -> io::Result<Option<Pipe>>,
+    when_asked: impl FnOnce(Leave),
 ) -> io::Result<Left> {
     let name = name(home);
     // One that is just ending still holds the lock for a moment.
@@ -796,10 +826,13 @@ pub(crate) fn run_with(
     let mut server = Server::new(&name)?;
     let worker = Arc::new_cyclic(|me| Worker {
         engine,
+        leaving: AtomicBool::new(false),
         state: Mutex::default(),
         news: Condvar::new(),
         me: me.clone(),
     });
+    let asked = Arc::downgrade(&worker);
+    when_asked(Box::new(move || asked.upgrade().is_none_or(|w| w.leave())));
     let open = worker.engine.open_jobs();
     {
         let mut state = worker.state();
@@ -823,7 +856,8 @@ pub(crate) fn run_with(
             Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
         if worker.may_end(idle) {
-            return Ok(Left::Idle);
+            let asked = worker.leaving.load(Relaxed);
+            return Ok(if asked { Left::Asked } else { Left::Idle });
         }
     }
 }
