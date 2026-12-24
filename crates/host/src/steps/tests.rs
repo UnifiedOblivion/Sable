@@ -246,13 +246,13 @@ fn every_way_to_stop_ends_the_run_at_once() {
         assert_eq!(app.deeds.chosen.take(), Some(Chosen::Stop));
         let steps = app.deed_steps();
         assert!(!steps.running());
-        assert_eq!(steps.words(), "Stopped. One step was done.");
+        assert_eq!(steps.words(), "Stopped. 1 step completed.");
         assert_eq!(steps.run[1].mark, At::Unseen);
         assert!(!app.voice_engine.is_active(), "it does not listen instead");
         // What acts says the same a moment later. It is not told twice.
         let records = app.deeds.records.len();
         app.deed_outcome(&quit(), Outcome::Stopped, Sent::Words);
-        assert_eq!(app.deed_steps().words(), "Stopped. One step was done.");
+        assert_eq!(app.deed_steps().words(), "Stopped. 1 step completed.");
         assert_eq!(app.deeds.records.len(), records);
         assert_eq!(app.deeds.records[0].sent, Sent::Words);
         assert!(!app.deed_stop());

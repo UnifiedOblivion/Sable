@@ -105,7 +105,7 @@ impl App {
         }
         let scale = there.map_or(1., |s| s.scale);
         // The key is only named where it is Sable's.
-        let key = if self.deeds.escape { "Esc ends" } else { "" };
+        let key = if self.deeds.escape { "Esc stops" } else { "" };
         let steps = self.deed_steps();
         let (says, face) = (steps.words(), steps.face().cloned());
         let is = format!("{says}\n{key}\n{scale}\n{}", face.is_some());
@@ -163,7 +163,7 @@ impl App {
         hands.app = app.clone();
         self.deed_step(
             Line {
-                says: format!("Using the keyboard in {app}"),
+                says: format!("Typing in {app}"),
                 app: Some(app),
                 at: acts::At::Doing,
             },
@@ -183,7 +183,7 @@ impl App {
             Ended::Touched => {
                 if goes_on {
                     let app = Some(self.deeds.hands.app.clone());
-                    let says = "The keyboard is yours".into();
+                    let says = "Paused for you".into();
                     let at = acts::At::Doing;
                     self.deed_step(Line { says, app, at }, At::Doing, false)
                 }

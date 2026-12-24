@@ -539,9 +539,9 @@ impl App {
         }
         let done = steps.run.iter().filter(|s| s.mark == At::Seen).count();
         let next = match done {
-            0 => "Nothing was done.".to_owned(),
-            1 => "One step was done.".to_owned(),
-            n => format!("{n} steps were done."),
+            0 => "Nothing changed.".to_owned(),
+            1 => "1 step completed.".to_owned(),
+            n => format!("{n} steps completed."),
         };
         let says = format!("Stopped. {next}");
         self.deed_end(&Act::Undo, says, At::Left, None)
@@ -774,7 +774,7 @@ impl App {
                 let run = matches!(self.deeds.asked, Some(Asked::Run { .. }));
                 self.deed_answer(None);
                 if !run && !self.deed_steps().running() {
-                    let says = "No answer. Nothing was done.";
+                    let says = "No response. Nothing changed.";
                     self.deed_end(&Act::Undo, says.into(), At::Left, None)
                 }
                 return;

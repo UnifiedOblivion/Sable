@@ -6,7 +6,7 @@ use voice::pipeline::Consenting;
 use voice::task::{Ended, Instead};
 
 /// A name for the stronger model that fits on a button.
-const STRONGER: &str = "Stronger model";
+const STRONGER: &str = "Try stronger";
 
 /// What is known of a run while it is told.
 #[derive(Default)]
@@ -199,7 +199,7 @@ impl App {
             return;
         }
         if let Some(instead) = self.deeds.told.later.take() {
-            let says = "Nothing was changed on this PC";
+            let says = "Nothing changed on this PC";
             self.deed_end(&Act::Undo, says.into(), At::Left, None);
             self.deeds.told.ended = true;
             self.deed_instead(instead)

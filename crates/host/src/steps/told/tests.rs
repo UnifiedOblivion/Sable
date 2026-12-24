@@ -195,7 +195,7 @@ fn a_new_take_ends_the_run_and_its_question() {
     assert_eq!(rx.try_recv(), Err(TryRecvError::Disconnected));
     let steps = app.deed_steps();
     assert!(!steps.running() && !steps.asks());
-    assert_eq!(steps.words(), "Stopped. One step was done.");
+    assert_eq!(steps.words(), "Stopped. 1 step completed.");
     // A question before the first step leaves nothing behind.
     let _rx = asks(&mut app, true, &["Allow", "Don’t allow"]);
     app.cancel_voice_inner(false);

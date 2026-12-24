@@ -211,7 +211,7 @@ impl Sheet {
                     | WS_EX_TOOLWINDOW
                     | WS_EX_NOACTIVATE,
                 CLASS,
-                w!("Sable works here"),
+                w!("Sable is working here"),
                 WS_POPUP,
                 at.l,
                 at.t,

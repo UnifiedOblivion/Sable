@@ -36,7 +36,7 @@ fn it_is_read_on_the_notch_before_the_line_may_close() {
     let rx = takes(&mut app);
     let steps = app.deed_steps();
     assert!(steps.running() && steps.grip() == Grip::Closed);
-    assert_eq!(steps.words(), "Using the keyboard in Notepad");
+    assert_eq!(steps.words(), "Typing in Notepad");
     // Said, and not yet drawn: nobody has read it.
     app.deed_read();
     assert_eq!(rx.try_recv(), Err(TryRecvError::Empty));
@@ -56,7 +56,7 @@ fn the_notch_shows_whose_the_keys_are() {
     let _rx = takes(&mut app);
     app.deed_let_go(Ended::Touched);
     assert_eq!(app.deed_steps().grip(), Grip::Open);
-    assert_eq!(app.deed_steps().words(), "The keyboard is yours");
+    assert_eq!(app.deed_steps().words(), "Paused for you");
     // It served the step it was for, and is no line of the list.
     app.deed_line(line("Wrote it", acts::At::Seen));
     assert_eq!(app.deed_steps().run.len(), 1);
@@ -92,13 +92,13 @@ fn every_notch_says_it_and_can_end_it() {
         let steps = &app.screens[other].island().steps;
         (steps.running(), steps.words(), steps.grip())
     };
-    let says = "Using the keyboard in Notepad".to_owned();
+    let says = "Typing in Notepad".to_owned();
     assert_eq!(there(&app), (true, says.clone(), Grip::Closed));
     assert_eq!(app.deed_steps().words(), says);
     // The stop there is the stop here.
     app.deed_press(Control::StopRun);
     assert_eq!(there(&app), (false, String::new(), Grip::Free));
-    assert_eq!(app.deed_steps().words(), "Stopped. Nothing was done.");
+    assert_eq!(app.deed_steps().words(), "Stopped. Nothing changed.");
     assert_eq!(app.deeds.chosen, Some(Chosen::Stop));
 }
 
@@ -187,7 +187,7 @@ fn a_display_without_a_notch_has_the_words_on_the_line() {
                 assert!(there.is_none());
                 return;
             };
-            assert!(says.starts_with("Using the keyboard in Notepad"));
+            assert!(says.starts_with("Typing in Notepad"));
             let scale = app.screens[at].scale;
             assert_eq!(image.height, (PLATE * scale).ceil() as u32);
             assert!(image.width > image.height * 5);
