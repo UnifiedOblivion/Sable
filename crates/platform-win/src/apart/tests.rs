@@ -141,7 +141,7 @@ fn a_drive_goes_by_its_number_and_an_old_one_by_its_letter() {
     assert_eq!(left(&list, &[('C', 0x2a), ('E', 2), ('F', 3)]), "D");
     // A share has no number of Windows', only one of its own.
     let share = Entry::new(written((0, 9)), Some('F'), String::new());
-    assert_eq!(left(&[share.clone()], &[]), "F");
+    assert_eq!(left(std::slice::from_ref(&share), &[]), "F");
     assert_eq!(
         share.key(),
         "00000000000000000000000000000000-0000000000000009"

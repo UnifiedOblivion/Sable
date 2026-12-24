@@ -88,6 +88,8 @@ struct Making {
     /// The question to the engine, once Sable's own list is written.
     asked: Option<u128>,
 }
+/// The newest list and its number, for whoever writes it down.
+type Newest = (u64, Vec<Entry>);
 /// The drives that are left alone, as the engine has them.
 enum List {
     /// It has not answered yet.
@@ -120,8 +122,7 @@ pub struct Page {
     list: List,
     making: Option<Making>,
     count: u64,
-    /// The newest list, for whoever writes it down.
-    waits: Arc<Mutex<Option<(u64, Vec<Entry>)>>>,
+    waits: Arc<Mutex<Option<Newest>>>,
     /// The last list could not be kept.
     refused: bool,
     /// Something is left alone that was not, or the other way round.
@@ -642,8 +643,8 @@ mod tests {
         let state = until(&mut page, known);
         assert!(never(&state).is_empty());
         let row = |state: &Value, id: &str| {
-            let rows = state["drives"].as_array().unwrap().iter();
-            rows.cloned().find(|d| d["id"] == id)
+            let mut rows = state["drives"].as_array().unwrap().iter();
+            rows.find(|d| d["id"] == id).cloned()
         };
         // Those that nobody can do without cannot be chosen.
         let windows = std::env::var_os("SystemRoot").unwrap();
