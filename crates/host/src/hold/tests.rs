@@ -430,12 +430,28 @@ fn a_picture_of_the_window_holds_no_line() {
             ReleaseDC(None, screen);
             px
         };
-        let before = picture();
-        assert!(before.iter().any(|p| p & 0xffffff != 0), "an empty picture");
+        // The window is there before it has painted: a frame round black. And
+        // a picture can catch one control half drawn. So the one to compare
+        // with is mostly not black, and the same three times over.
+        let end = Instant::now() + ms(3000);
+        let before = loop {
+            let one = picture();
+            let black = one.iter().filter(|p| **p & 0xffffff == 0).count();
+            if black < one.len() / 2 && picture() == one && picture() == one {
+                break one;
+            }
+            assert!(Instant::now() < end, "no picture of a painted window");
+            std::thread::sleep(ms(20));
+        };
         let (line, _) = line(Motion::Full);
         let pass = line.take(window, "App").unwrap();
-        let other = before.iter().zip(picture()).filter(|(a, b)| **a != *b);
-        assert_eq!(other.count(), 0, "the line is in the picture");
+        // The closed line stands still: were it in one picture, it would be in
+        // every one of these.
+        assert!(
+            (0..5).any(|_| picture() == before),
+            "the line is in the picture"
+        );
+        assert!(pass.valid() && round(window), "it was closed all the while");
         // Nor is any of it the app's: it is nobody's child and nobody's own.
         for (l, _) in lines() {
             unsafe {
