@@ -175,7 +175,7 @@ fn learn(cache: PathBuf) {
         // Behind everything the person does.
         use windows::Win32::System::Threading::*;
         let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
-        let _own = crate::Apartment::enter();
+        let _own = com();
         if let Some(text) = lists()
             .first()
             .and_then(|p| std::fs::read_to_string(p).ok())

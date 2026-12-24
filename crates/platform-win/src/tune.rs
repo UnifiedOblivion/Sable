@@ -29,7 +29,7 @@ mod words;
 
 pub use child::serve;
 pub use index::{pages, Page};
-pub use journal::{last, Change};
+pub use journal::{last, Change, Stage};
 pub use words::{find, resolve};
 
 const TABLE: &str = include_str!("tune/settings.tsv");
@@ -423,6 +423,18 @@ static ONE: Mutex<()> = Mutex::new(());
 fn alone() -> std::sync::MutexGuard<'static, ()> {
     ONE.lock().unwrap_or_else(|e| e.into_inner())
 }
+/// COM for as long as somebody asks or changes something. What makes the
+/// components of Windows is kept from its first use on, for every thread, but
+/// their code went with the last thread that left COM, and the next question
+/// ran into nothing: a crash. So it stays from the first question on. That is
+/// a count, and no thread.
+fn com() -> crate::Apartment {
+    static KEPT: std::sync::Once = std::sync::Once::new();
+    KEPT.call_once(|| {
+        let _ = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() };
+    });
+    crate::Apartment::enter()
+}
 /// The build of this Windows.
 pub fn build() -> u32 {
     static BUILD: OnceLock<u32> = OnceLock::new();
@@ -435,7 +447,7 @@ pub fn build() -> u32 {
 
 /// Read a setting. Changes nothing.
 pub fn read(s: &Setting) -> Outcome {
-    let _own = crate::Apartment::enter();
+    let _own = com();
     if let Some(part) = s.part() {
         return Outcome::Elsewhere(part);
     }
@@ -476,7 +488,7 @@ fn state(s: &Setting) -> Res<(Box<dyn Door>, String)> {
 /// Make a setting what was asked. `yes` is the person's answer to `Ask`, and
 /// comes from nobody else.
 pub fn change(s: &'static Setting, want: &Value, yes: bool, wait: Wait) -> Outcome {
-    let _own = crate::Apartment::enter();
+    let _own = com();
     if let Some(part) = s.part() {
         return Outcome::Elsewhere(part);
     }
@@ -720,7 +732,7 @@ pub fn open(page: &str) -> bool {
 /// Put a change back: this one, or the last that still can. Only while the
 /// setting is what Sable made it. What somebody changed since is theirs.
 pub fn undo(change: Option<u64>, wait: Wait) -> Outcome {
-    let _own = crate::Apartment::enter();
+    let _own = com();
     let _alone = alone();
     let Some(journal) = journal::Journal::here() else {
         return Outcome::Not {
@@ -796,7 +808,7 @@ fn back(
 /// Keep a screen change that would go back by itself. False when it is too
 /// late for that.
 pub fn keep(change: u64) -> bool {
-    let _own = crate::Apartment::enter();
+    let _own = com();
     let _alone = alone();
     if !clock::cancel(clock::Key::Return(change)) {
         return false;
@@ -821,7 +833,7 @@ pub fn recover() {
     let Some(journal) = journal::Journal::here().filter(|_| hardware::armed()) else {
         return;
     };
-    let _own = crate::Apartment::enter();
+    let _own = com();
     let _alone = alone();
     for entry in journal.open() {
         let door =
@@ -889,19 +901,17 @@ fn may() -> Res<()> {
 /// taken back, by the same code that people get.
 pub mod trial {
     use super::*;
-    /// The exact state, as the door that would be used says it.
-    pub fn exact(s: &Setting) -> Res<String> {
-        let _own = crate::Apartment::enter();
-        let door = s
-            .ways()
-            .into_iter()
-            .find(|d| !d.read_only())
-            .ok_or(Fault::Page)?;
-        door.read(None)
+    /// The exact state by every door that answers, whichever of them made the
+    /// change: what is put back has to look the same through all of them. The
+    /// value names the app or the place where the row alone does not.
+    pub fn exact(s: &Setting, want: Option<&Value>) -> Option<Vec<String>> {
+        let _own = com();
+        let all: Vec<_> = s.ways().iter().filter_map(|d| d.read(want).ok()).collect();
+        (!all.is_empty()).then_some(all)
     }
     /// A value that is not the present one and close to it.
     pub fn other(s: &Setting) -> Option<Value> {
-        let _own = crate::Apartment::enter();
+        let _own = com();
         let (door, now) = s
             .ways()
             .into_iter()

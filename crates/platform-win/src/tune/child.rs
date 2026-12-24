@@ -408,7 +408,7 @@ pub fn elevated(s: &Setting, state: &str) -> Res<()> {
 }
 /// The other side of it.
 fn as_admin(row: &str, state: &str) -> i32 {
-    let _own = crate::Apartment::enter();
+    let _own = com();
     let Some(s) = setting(row).filter(|s| permitted(s, state)) else {
         return REFUSED;
     };
@@ -470,6 +470,13 @@ pub mod tests {
             "hang" => std::thread::sleep(Duration::from_secs(30)),
             "fall" => end(-1073741819),
             "chatter" => println!("what is this"),
+            "again" => {
+                for id in ["transparency", "text_size", "scroll_bars"].repeat(3) {
+                    let s = setting(id).unwrap();
+                    assert!(matches!(read(s), Outcome::Read { .. }), "{id}");
+                }
+                println!("ok=again");
+            }
             _ => child(&job.split('\n').map(str::to_owned).collect::<Vec<_>>()),
         }
     }
@@ -499,6 +506,15 @@ pub mod tests {
         play(Some("chatter"), || {
             assert_eq!(ask(&["get", "x"]), Err(Fault::Failed(0)))
         });
+    }
+    /// In a process of its own, where no other thread keeps COM: what makes
+    /// Windows' components is kept from its first use on, and their code went
+    /// with the last thread that left. The next question was a crash.
+    #[test]
+    fn a_second_question_finds_windows_code_still_there() {
+        play(Some("again"), || {
+            assert_eq!(ask(&["get", "x"]), Ok("again".into()))
+        })
     }
     #[test]
     fn a_stop_ends_the_wait_at_once() {
