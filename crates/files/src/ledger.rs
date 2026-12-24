@@ -153,7 +153,9 @@ impl Places {
         all
     }
 }
-pub(crate) const HEAD: f32 = 44.;
+const HEAD: f32 = 44.;
+/// The same where there is hardly any room.
+const LOW: f32 = 34.;
 const FOOT: f32 = 46.;
 const BUTTON: f32 = 30.;
 const SMALL: f32 = 26.;
@@ -696,8 +698,14 @@ impl Files {
         let Some(mut b) = self.ledger.take() else {
             return;
         };
-        let list = l.panes[self.at_pane().min(l.panes.len() - 1)].list;
-        let p = self.places_of(&mut b, list);
+        let pane = &l.panes[self.at_pane().min(l.panes.len() - 1)];
+        let mut list = pane.list;
+        // From the names of the columns to the foot of the window.
+        let all = Rect::new(list.x, pane.sheet.y, list.w, l.foot.foot() - pane.sheet.y);
+        let p = self.places_of(&mut b, list, all);
+        if p.at.y < list.y {
+            list = all
+        }
         if p.open {
             let mut press = |what: Press, at: Rect, name: &str| {
                 l.add(Spot::Ledger(what), at, name);
@@ -722,15 +730,15 @@ impl Files {
         l.ledger = Some(p);
         self.ledger = Some(b)
     }
-    fn places_of(&self, b: &mut Ledger, list: Rect) -> Places {
+    /// It lies over the list, or over `all` where that has no room for one
+    /// question.
+    fn places_of(&self, b: &mut Ledger, list: Rect, all: Rect) -> Places {
         let r = &self.renderer;
-        let at = b.sheet.lay(list);
+        let mut at = b.sheet.lay(list);
         let wide_of = |name: &str| r.line_width(name, TEXT, 1).ceil();
         let inner = Rect::new(at.x + INSET + 4., at.y, at.w - 2. * INSET - 8., at.h);
         let mut p = Places {
-            at,
             open: !b.sheet.is_leaving(),
-            title: Rect::new(inner.x, at.y, inner.w, HEAD),
             wide: inner.w >= 760.,
             ..Default::default()
         };
@@ -748,10 +756,15 @@ impl Files {
         let before = if many { label + BETWEEN } else { 0. };
         let two = before + room(false) + room(true) > inner.w;
         let high = if two { FOOT + BUTTON + BETWEEN } else { FOOT };
+        let mut head = HEAD;
+        if at.h < head + b.row_high(p.wide) + high {
+            (at, head) = (b.sheet.lay(all), LOW)
+        }
         // A few rows leave the folder below them in sight.
         let rows = b.say.rows.len() as f32 * b.row_high(p.wide);
-        let at = b.sheet.no_higher(HEAD + rows + 2. + high);
+        let at = b.sheet.no_higher((head + rows + 2. + high).min(at.h));
         p.at = at;
+        p.title = Rect::new(inner.x, at.y, inner.w, head);
         let y = at.foot() - high + 8.;
         let last = at.foot() - FOOT + 8.;
         if many {
@@ -776,7 +789,7 @@ impl Files {
             }
         }
         found.sort_by_key(|f| f.0);
-        p.list = Rect::new(at.x, at.y + HEAD, at.w, (at.h - HEAD - high).max(0.));
+        p.list = Rect::new(at.x, at.y + head, at.w, (at.h - head - high).max(0.));
         b.top = b.top.clamp(0., b.most(&p));
         let line = f64::from(b.row_high(p.wide));
         let from = (b.top / line) as usize;
@@ -1033,6 +1046,30 @@ pub(crate) mod tests {
         letter(&mut s, '1', CTRL);
         s.f.key(Key::Enter, NONE, false);
         assert_eq!(answers(&mut s).len(), 50_000)
+    }
+    /// The largest text on a small display: what tells the two files of a
+    /// question apart is in sight all the same.
+    #[test]
+    fn a_very_low_window_has_room_for_a_question() {
+        let mut s = stage(three());
+        s.f.size = (546., 307.);
+        s.f.lay();
+        let b = s.f.ledger.as_ref().unwrap();
+        let l = s.f.layout.ledger.as_ref().unwrap();
+        let row = b.whole(l, 0);
+        assert!(b.sides(l, row).iter().all(|r| r.foot() <= l.list.foot()));
+        assert!(l.at.foot() <= 307. && l.at.y >= s.f.layout.panes[0].sheet.y);
+        // Nothing below it can be pressed.
+        let foot = (l.at.x + 1., 300.);
+        assert_eq!(s.f.spot(foot), Some(Spot::Ledger(Press::Sheet)));
+        // With more room it lies over the files alone.
+        s.f.size = (900., 600.);
+        s.f.lay();
+        let (l, list) = (
+            s.f.layout.ledger.as_ref().unwrap(),
+            s.f.layout.panes[0].list,
+        );
+        assert!(l.at.y > list.y && l.at.foot() < list.foot())
     }
     #[test]
     fn it_goes_with_its_folder_and_answers_nothing() {

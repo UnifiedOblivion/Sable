@@ -58,6 +58,43 @@ const GRAIN: f32 = 48.;
 /// What the words of the folder keep at the left. With less they are left out.
 const LEAST: f32 = 120.;
 
+/// So many letters of a name are left at least, to know it by.
+const TOLD_BY: usize = 12;
+/// The words in so much room. A long name in them gives way in its middle, for
+/// what is said about the file matters more. Nothing where all of it fits, or
+/// where there is no name.
+pub(crate) fn fitted(text: &str, room: f32, wide: impl Fn(&str) -> f32) -> Option<String> {
+    if wide(text) <= room {
+        return None;
+    }
+    // Between “ and ”. Of several names the longest.
+    let names = text.match_indices('“').filter_map(|(i, sign)| {
+        let from = i + sign.len();
+        Some((from, from + text[from..].find('”')?))
+    });
+    let (from, to) = names.max_by_key(|(from, to)| to - from)?;
+    let name: Vec<char> = text[from..to].chars().collect();
+    let with = |letters: usize| {
+        let tail = letters * 2 / 5;
+        let (head, tail) = (&name[..letters - tail], &name[name.len() - tail..]);
+        let part = |all: &[char]| all.iter().collect::<String>();
+        let (before, after) = (&text[..from], &text[to..]);
+        format!("{before}{}…{}{after}", part(head), part(tail))
+    };
+    let (mut few, mut many) = (TOLD_BY, name.len());
+    if many <= few {
+        return None;
+    }
+    while many - few > 1 {
+        let half = (few + many) / 2;
+        match wide(&with(half)) <= room {
+            true => few = half,
+            false => many = half,
+        }
+    }
+    Some(with(few))
+}
+
 impl Files {
     pub fn doing(&self) -> Option<&Doing> {
         self.doing.as_ref()
@@ -128,6 +165,34 @@ impl Files {
                 (end - from >= LEAST).then_some(end)
             }
             None => Some(right),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_name_gives_way_and_the_reason_stays() {
+        let wide = |text: &str| text.chars().count() as f32;
+        let text = "“Annual report 2025, final version.docx” is left. Word is using it";
+        assert_eq!(fitted(text, 80., wide), None);
+        let short = fitted(text, 48., wide).unwrap();
+        assert_eq!(short, "“Annual repor…on.docx” is left. Word is using it");
+        // Some of it is always there, and then the end of the words goes.
+        let least = fitted(text, 20., wide).unwrap();
+        assert!(least.starts_with("“Annual r…docx” is left"), "{least}");
+        // The longer one of two, and no letter is cut in half.
+        let two = "Moving “a.txt” to “ä🙂ööööööööööööööööööööö”";
+        let short = fitted(two, 40., wide).unwrap();
+        assert!(short.starts_with("Moving “a.txt” to “ä🙂ö") && wide(&short) <= 40.);
+        for plain in [
+            "Copying 1,204 files to Archive",
+            "“a.txt” copied",
+            "“no end",
+        ] {
+            assert_eq!(fitted(plain, 5., wide), None)
         }
     }
 }

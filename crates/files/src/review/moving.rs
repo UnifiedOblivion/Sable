@@ -133,20 +133,19 @@ fn sheet(s: &mut Stage, say: Sayings) {
     }
 }
 
-pub fn moving(l: &Look, scale: f32) {
-    let mut s = stage(scale);
-    s.f.motion = false;
-    s.show(AT, &project());
-    // The line, in every state it has.
+/// The line, in every state it has.
+fn lines() -> [(&'static str, Doing); 4] {
     let report = "“Annual report 2025, final version with comments from everyone.docx”";
-    let works = doing(
-        "Copying 1,204 files to Archive",
-        "41%, 212 MB/s, 3 minutes left",
-        Some(0.41),
-        &[(Step::Cancel, "Cancel")],
-    );
-    let lines = [
-        ("works", works.clone()),
+    [
+        (
+            "works",
+            doing(
+                "Copying 1,204 files to Archive",
+                "41%, 212 MB/s, 3 minutes left",
+                Some(0.41),
+                &[(Step::Cancel, "Cancel")],
+            ),
+        ),
         (
             "waits",
             doing(
@@ -181,12 +180,36 @@ pub fn moving(l: &Look, scale: f32) {
                 )
             },
         ),
-    ];
-    let waits = lines[1].1.clone();
-    for (name, line) in lines {
+    ]
+}
+/// The largest text of Windows on a display of 1366 by 768: no window has less
+/// room for all of this.
+fn large(l: &Look) {
+    let mut s = stage(2.25);
+    s.f.motion = false;
+    s.f.size = (546., 307.);
+    s.show(AT, &project());
+    for (name, line) in lines() {
+        s.f.set_doing(Some(line));
+        picture(&mut s, l, &format!("moving-large-{name}"))
+    }
+    s.f.set_doing(None);
+    sheet(&mut s, taken());
+    picture(&mut s, l, "moving-large-asks");
+    s.f.key(Key::Escape, NONE, false);
+    sheet(&mut s, trouble());
+    picture(&mut s, l, "moving-large-more")
+}
+
+pub fn moving(l: &Look, scale: f32) {
+    let mut s = stage(scale);
+    s.f.motion = false;
+    s.show(AT, &project());
+    for (name, line) in lines() {
         s.f.set_doing(Some(line));
         picture(&mut s, l, &format!("moving-line-{name}"))
     }
+    let [(_, works), (_, waits), ..] = lines();
     s.f.set_doing(Some(works.clone()));
     // Files that were cut, and some of them chosen.
     let cut = ["Cargo.toml", "Cargo.lock", "docs", "Desert at dawn.jpg"];
@@ -251,6 +274,9 @@ pub fn moving(l: &Look, scale: f32) {
     sheet(&mut s, trouble());
     picture(&mut s, l, "moving-trouble");
     s.f.key(Key::Escape, NONE, false);
+    if scale == 2. {
+        large(l)
+    }
     if scale != 1. {
         return;
     }

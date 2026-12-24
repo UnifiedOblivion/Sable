@@ -1,7 +1,10 @@
 //! The line at the foot about a job that changes files. It is as quiet as the
 //! rest of the foot, unless somebody has to do something about it.
 use super::{line, marks, Skin};
-use crate::{doing::WORDS, Files, Rect, Spot};
+use crate::{
+    doing::{fitted, WORDS},
+    Files, Rect, Spot,
+};
 use render::{mix, Canvas, Cut, InterfaceStyle, Line, TABULAR, WHITE};
 
 impl Files {
@@ -16,9 +19,23 @@ impl Files {
         } else {
             mix(s.quiet(), WHITE, 0.45)
         };
+        let wide = |text: &str| self.renderer.line_width(text, WORDS, 0).ceil();
+        let short = fitted(&d.what, l.what.w, wide);
         c.line_of(Line {
-            cut: Cut::Middle,
-            ..line(&d.what, l.what.x, y, l.what.w, WORDS, ink)
+            // Once the name has given way, what is said begins with the reason.
+            cut: if short.is_some() {
+                Cut::End
+            } else {
+                Cut::Middle
+            },
+            ..line(
+                short.as_deref().unwrap_or(&d.what),
+                l.what.x,
+                y,
+                l.what.w,
+                WORDS,
+                ink,
+            )
         });
         if let (Some(at), Some(share)) = (l.bar, d.share) {
             draw_bar(c, s, at, share)

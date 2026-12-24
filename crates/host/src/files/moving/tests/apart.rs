@@ -448,7 +448,8 @@ fn run(what: &str, files: Vec<PathBuf>) {
             SetClipboardData(kind, Some(HANDLE(wants.u.hGlobal.0))).unwrap();
             CloseClipboard().unwrap();
             say("ready");
-            std::thread::sleep(Duration::from_secs(60))
+            // Windows asks its window, which has to answer.
+            told();
         },
         // Has the clipboard open and does not let go of it.
         "holds" => unsafe {
