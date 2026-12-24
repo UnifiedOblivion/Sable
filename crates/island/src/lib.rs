@@ -12,6 +12,7 @@ mod panel;
 pub mod paper;
 mod review;
 mod status;
+pub mod steps;
 #[cfg(test)]
 mod tests;
 mod tray;
@@ -39,7 +40,11 @@ pub enum State {
     Glance,
     Active,
     Expanded,
+    /// The resting line with a sheet under it: what Ask has done so far, or
+    /// what it has to be told. See `steps`.
+    Steps,
 }
+/// The states a Notch can be put in as it is. `Steps` needs something to show.
 pub const STATES: [State; 4] = [State::Rest, State::Glance, State::Active, State::Expanded];
 impl State {
     /// The largest each state gets on its own. A resting Notch is as wide as
@@ -50,6 +55,7 @@ impl State {
             Self::Glance => (252., 40.),
             Self::Active => (372., 64.),
             Self::Expanded => (452., 244.),
+            Self::Steps => (420., 178.),
         }
     }
 }
@@ -99,6 +105,17 @@ pub enum Control {
     Command(usize),
     /// A cell of the Shelf grid.
     Item(usize),
+    /// The line of what Ask does: it opens the steps, and closes them.
+    Steps,
+    StopRun,
+    Undo,
+    /// The nearest thing to what could not be done.
+    Offer,
+    /// An answer to Ask's question, by its place. The first is the safe one
+    /// where the question is whether something may be done.
+    Answer(usize),
+    /// None of the answers.
+    Dismiss,
 }
 /// Cells the Shelf grid has room for: four across, two down.
 pub const SHELF: usize = 8;
@@ -599,6 +616,8 @@ pub struct Island {
     /// one, and how long one too long for its room has been running past.
     pub title_wide: (f32, f32),
     pub title_at: f32,
+    /// What Ask does for the person.
+    pub steps: steps::Steps,
 }
 impl Default for Island {
     fn default() -> Self {
@@ -740,6 +759,7 @@ impl Default for Island {
             compare: Spring::new(1.),
             title_wide: (0., 0.),
             title_at: 0.,
+            steps: Default::default(),
         };
         island.seat_tabs(0., true);
         island
@@ -844,6 +864,7 @@ impl Island {
             State::Rest | State::Glance => Some(Control::Expand),
             State::Active => self.voice_control(x, y),
             State::Expanded => self.panel_control(x, y),
+            State::Steps => self.deed_control(x, y),
         }
     }
     /// The control id and value to apply when a level slider is let go.
@@ -870,7 +891,17 @@ impl Island {
                 .notice
                 .as_deref()
                 .map_or(State::Glance.size(), notice::size),
-            state => state.size(),
+            State::Steps => self.deed_size(self.line_wide()),
+            State::Active => State::Active.size(),
+        }
+    }
+    /// How far down the hardware goes for a Notch that is to be `height`
+    /// tall.
+    fn bar_target(&self, height: f32) -> f32 {
+        match self.state {
+            State::Expanded => HEAD,
+            State::Steps => self.deed_head(),
+            _ => height,
         }
     }
     /// Carry the lozenge and the names to the chosen view.
@@ -905,10 +936,7 @@ impl Island {
             }
         };
         let (across, down) = (settle(0.94, 0.31), settle(0.97, 0.2));
-        let bar = match self.state {
-            State::Expanded => HEAD,
-            _ => height,
-        };
+        let bar = self.bar_target(height);
         let (w, h) = if grow {
             (20., 18.5 * hold)
         } else {
@@ -956,6 +984,9 @@ impl Island {
             self.icon_time = (self.icon_time + motion) % 628.3185
         }
         stepped |= meter;
+        let (moves, passes) = self.step_deed(motion, instant, animated);
+        moving |= moves;
+        stepped |= passes;
 
         let bloom = if self.dropping { 1. } else { 0. };
         let give = if self.calm { 0.999 } else { 0.67 };
@@ -969,13 +1000,10 @@ impl Island {
             1.
         };
         moving |= self.float.step(float, 15., dt, reduce);
-        moving |= self.peek_alpha.fade(
-            self.peek && resting && self.hover.target == Some(Control::Expand),
-            0.24,
-            0.35,
-            dt,
-            instant,
-        );
+        let near = matches!(self.hover.target, Some(Control::Expand | Control::Steps));
+        moving |= self
+            .peek_alpha
+            .fade(self.peek && resting && near, 0.24, 0.35, dt, instant);
         moving |= self.grow(motion, reduce);
         moving |= self.ease_levels(
             dt,
@@ -1035,7 +1063,9 @@ impl Island {
         let whole = self.views.settled() && self.state == State::Active;
         moving |= self.moods.step(self.mood, dt / 0.26, instant || !whole);
         let lives = self.activities();
-        let whole = self.views.settled() && self.state == State::Rest;
+        // The line stays as a sheet comes out under it, so it goes on
+        // changing meanwhile.
+        let whole = self.on_line();
         moving | self.lives.step(lives, dt / 0.32, instant || !whole)
     }
     /// The clocks of marks that move once and then stop.
@@ -1315,6 +1345,7 @@ impl Island {
             step: match self.state {
                 State::Expanded if self.tab == 0 => self.track_step(),
                 State::Expanded => 0,
+                State::Rest | State::Steps if self.steps.works() => self.steps.pass(),
                 _ => self.meter_step(),
             },
         })
@@ -1337,7 +1368,7 @@ impl Island {
             self.draw_edge(c, &body, &path, p);
         }
         let (from, to, t) = self.views.views();
-        if self.views.settled() {
+        if self.views.settled() || self.on_line() {
             self.state_view(c, p, to, (w, top), skip_moving)
         } else {
             // The body cuts off what it has no room for yet.
@@ -1356,6 +1387,10 @@ impl Island {
     }
     /// The words, or the card of a connector, that hang under the head.
     fn under_head(&self, c: &Canvas, p: Palette, (w, h): (f32, f32), top: f32) {
+        if self.steps.open.x > 0.005 {
+            let _body = c.clip_scope(MIDDLE - w / 2. + 2., top, w - 4., h);
+            c.local(0., top, 1., || self.deed_sheet(c, p))
+        }
         if self.preview_reveal.x > 0.005 {
             let _body = c.clip_scope(MIDDLE - w / 2. + 2., top, w - 4., h);
             c.local(0., top, 1., || match &self.connector {
@@ -1388,7 +1423,7 @@ impl Island {
         skip_moving: bool,
     ) {
         match state {
-            State::Rest => {
+            State::Rest | State::Steps => {
                 let (_own, p) = body::on_hardware(c, p);
                 self.draw_line(c, p, w, skip_moving)
             }

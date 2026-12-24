@@ -368,6 +368,7 @@ impl Island {
         if !std::mem::take(&mut self.needs_measure) {
             return;
         }
+        self.measure_deed(c);
         let title = |size: f32| c.measure(&self.player.title, size, 1);
         self.title_wide = (title(17.), title(14.));
         let Some(lp) = &self.live_preview else { return };

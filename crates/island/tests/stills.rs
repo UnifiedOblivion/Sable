@@ -5,7 +5,7 @@
 //! `cargo test -p island --test stills -- --ignored --nocapture`
 //! `SABLE_SKIN` keeps to the skins whose names it is a part of.
 use avatar::Mood;
-use island::*;
+use island::{steps::*, *};
 use render::*;
 use std::sync::Arc;
 
@@ -579,6 +579,426 @@ fn rest(n: usize, s: &Skin) -> Island {
     i.update(1., true);
     i.update(FRAME, false);
     i
+}
+/// Stands in for the icon of an app that is installed.
+fn app(top: u32, foot: u32, sign: Glyph) -> Arc<Image> {
+    let (r, _) = headless(16, 16).unwrap();
+    let icon = r.snapshot(96., 96., 1., |c| {
+        let face = [(0., top, 1.), (1., foot, 1.)];
+        c.linear(6., 6., 84., 84., 24., false, &face);
+        c.glyph(sign, 24., 24., 48., 0xffffff)
+    });
+    Arc::new(icon.unwrap())
+}
+struct Apps {
+    chat: Arc<Image>,
+    music: Arc<Image>,
+    write: Arc<Image>,
+}
+fn apps() -> &'static Apps {
+    static APPS: std::sync::OnceLock<Apps> = std::sync::OnceLock::new();
+    APPS.get_or_init(|| Apps {
+        chat: app(0x6b78ff, 0x4450d8, Glyph::Reply),
+        music: app(0xff6a7e, 0xe0294c, Glyph::Music),
+        write: app(0x4b9bff, 0x1f58c8, Glyph::File),
+    })
+}
+fn of(img: &Arc<Image>) -> Option<Face> {
+    Some(Face::Image(img.clone()))
+}
+fn step(says: &str, face: Option<Face>, mark: At) -> Step {
+    Step {
+        says: says.into(),
+        face,
+        mark,
+    }
+}
+fn done(says: &str, face: Option<Face>, key: Option<Key>) -> End {
+    End {
+        says: says.into(),
+        face,
+        mark: At::Seen,
+        key,
+        ..Default::default()
+    }
+}
+/// Seconds that had gone when the picture was taken.
+fn after(i: &mut Island, gone: f32, long: f32) {
+    i.steps.span = Span {
+        at: None,
+        gone,
+        long,
+    }
+}
+const DEEDS: usize = 14;
+/// What Ask did and does, on the resting line.
+fn deed(n: usize, s: &Skin) -> Island {
+    let mut i = rest(1, s);
+    let a = apps();
+    let now = std::time::Instant::now();
+    let moon = Some(Face::Glyph(Glyph::Moon));
+    let undo = Some(Key::Undo);
+    match n {
+        0 => i.steps.end(done("Dark mode is on", moon, None), now, 0.),
+        1 => i
+            .steps
+            .end(done("Discord closed", of(&a.chat), undo), now, 10.),
+        2 | 3 | 4 => {
+            if n == 3 {
+                i.set_player(track("Evening Walk"))
+            }
+            if n == 4 {
+                i.agents.now = 100;
+                i.agents.rows = agents()[1..2].into();
+                i.agents.priority = AgentEarPriority::AlwaysShow
+            }
+            i.steps
+                .end(done("Discord closed", of(&a.chat), undo), now, 10.);
+            i.steps.fold();
+            after(&mut i, 4., 10.)
+        }
+        5 => i.steps.step(step(
+            "Searching Apple Music for Discovery",
+            of(&a.music),
+            At::Doing,
+        )),
+        6 => {
+            i.agents.now = 100;
+            i.agents.rows = agents()[..1].into();
+            i.steps
+                .step(step("Reading the window", of(&a.write), At::Doing))
+        }
+        7 => i.steps.end(
+            End {
+                says: "Discord is still open".into(),
+                next: "It may be asking you something.".into(),
+                face: of(&a.chat),
+                mark: At::Failed,
+                key: Some(Key::Offer("Show it".into())),
+            },
+            now,
+            0.,
+        ),
+        8 => i.steps.end(
+            End {
+                says: "Added Discovery to Road Trip".into(),
+                next: "Apple Music hasn’t confirmed it.".into(),
+                face: of(&a.music),
+                mark: At::Unseen,
+                key: Some(Key::Offer("Open playlist".into())),
+            },
+            now,
+            0.,
+        ),
+        9 => i.steps.end(
+            End {
+                says: "Sable can’t change the default browser. Windows keeps that for you.".into(),
+                mark: At::Failed,
+                ..Default::default()
+            },
+            now,
+            0.,
+        ),
+        10 => {
+            for (says, mark) in [("Opened Apple Music", At::Seen), ("x", At::Failed)] {
+                i.steps.step(step(says, of(&a.music), mark))
+            }
+            i.steps.end(
+                End {
+                    says: "Stopped after 2 of 4 steps".into(),
+                    next: "Not done: add it to Road Trip.".into(),
+                    face: of(&a.music),
+                    mark: At::Failed,
+                    key: None,
+                },
+                now,
+                0.,
+            )
+        }
+        11 => {
+            i.readout.countdown = Some(Countdown {
+                id: 1,
+                seconds: 833,
+                total: 1500,
+            });
+            i.steps
+                .end(done("Apple Music at 30%", of(&a.music), undo), now, 10.);
+            after(&mut i, 1., 10.)
+        }
+        12 => i.steps.end(
+            End {
+                says: "Volume at 40%".into(),
+                next: "Couldn’t read it back.".into(),
+                face: Some(Face::Glyph(Glyph::Volume)),
+                mark: At::Unseen,
+                key: None,
+            },
+            now,
+            0.,
+        ),
+        _ => {
+            i.style = NotchStyle::FloatingPill;
+            i.steps
+                .end(done("Word closed", of(&a.write), undo), now, 10.);
+            i.hover.target = Some(Control::Undo);
+            after(&mut i, 6., 10.)
+        }
+    }
+    i
+}
+const ASKED: usize = 10;
+/// The line with its sheet: questions, choices and the steps of a run.
+fn asked(n: usize, s: &Skin) -> Island {
+    let mut i = rest(1, s);
+    i.state = State::Steps;
+    let a = apps();
+    let now = std::time::Instant::now();
+    let may = |no: &str, yes: &str| Ask::May {
+        no: no.into(),
+        yes: yes.into(),
+    };
+    let answer = |name: &str, face: &Arc<Image>| Answer {
+        name: name.into(),
+        face: Some(face.clone()),
+    };
+    let run = |i: &mut Island, many: usize| {
+        let all = [
+            ("Opened Apple Music", At::Seen),
+            ("Searched for Discovery", At::Seen),
+            ("Chose the album by Daft Punk", At::Seen),
+            ("Opened the menu of the song", At::Seen),
+            ("Added it to Road Trip", At::Unseen),
+            ("Turned the volume down to 30%", At::Seen),
+            ("Closed the window", At::Failed),
+        ];
+        for (says, mark) in &all[..many] {
+            i.steps.step(step(says, of(&a.music), *mark))
+        }
+    };
+    match n {
+        0 => i.steps.ask(
+            "Restart this PC now?".into(),
+            Some(Face::Glyph(Glyph::Restart)),
+            may("Not now", "Restart"),
+            now,
+            30.,
+        ),
+        1 => i.steps.ask(
+            "Send “On my way, I will be there in ten minutes” to the open chat with Alex Morgan?"
+                .into(),
+            of(&a.chat),
+            may("Don’t send", "Send"),
+            now,
+            30.,
+        ),
+        2 => {
+            run(&mut i, 2);
+            i.steps.ask(
+                "Delete the playlist “Road Trip” from Apple Music?".into(),
+                None,
+                may("Keep it", "Delete"),
+                now,
+                30.,
+            );
+            i.hover.target = Some(Control::Answer(0))
+        }
+        3 => {
+            i.steps.ask(
+                "Quit Word? “Report” has not been saved.".into(),
+                of(&a.write),
+                may("Keep open", "Quit anyway"),
+                now,
+                30.,
+            );
+            i.steps.hear(true)
+        }
+        4 | 5 => {
+            let mut names = vec![
+                answer("Microsoft Teams", &a.chat),
+                answer("Microsoft Teams (work or school)", &a.write),
+                answer("Teams Meeting Recorder", &a.music),
+            ];
+            names.truncate(n - 2);
+            i.steps
+                .ask("Which Teams?".into(), None, Ask::Which(names), now, 30.);
+            i.hover.target = Some(Control::Answer(1))
+        }
+        6 => {
+            run(&mut i, 3);
+            i.steps.step(step(
+                "Adding it to the playlist Road Trip",
+                of(&a.music),
+                At::Doing,
+            ))
+        }
+        7 => {
+            run(&mut i, 7);
+            i.steps.end(
+                End {
+                    says: "Stopped after 5 of 7 steps".into(),
+                    face: of(&a.music),
+                    mark: At::Failed,
+                    ..Default::default()
+                },
+                now,
+                0.,
+            )
+        }
+        8 => {
+            run(&mut i, 2);
+            i.steps
+                .end(done("Playing Discovery", of(&a.music), None), now, 0.)
+        }
+        _ => {
+            i.style = NotchStyle::FloatingPill;
+            i.steps.ask(
+                "Empty the Recycle Bin? 214 files are gone for good.".into(),
+                Some(Face::Glyph(Glyph::Trash)),
+                may("Keep them", "Empty"),
+                now,
+                30.,
+            )
+        }
+    }
+    if i.steps.ask.is_some() {
+        after(&mut i, [9., 20., 3., 15., 12., 2., 0., 0., 0., 26.][n], 30.)
+    }
+    i
+}
+/// As the shell shows it once it has come to rest.
+fn seat(mut i: Island, c: &Canvas) -> Island {
+    i.update(1., true);
+    i.measure_preview(c);
+    i.update(1., true);
+    for _ in 0..70 {
+        i.update(FRAME, false);
+    }
+    i
+}
+/// The movements of Ask's line, a row of moments for each.
+const MOVES: usize = 6;
+const MOMENTS: [f32; 10] = [0., 0.05, 0.1, 0.15, 0.2, 0.26, 0.34, 0.45, 0.6, 0.9];
+fn moved(n: usize, moment: f32, s: &Skin, c: &Canvas) -> Island {
+    let a = apps();
+    let now = std::time::Instant::now();
+    let done = |says: &str| {
+        let undo = Some(Key::Undo);
+        done(says, of(&a.chat), undo)
+    };
+    let doing = |says: &str| step(says, of(&a.music), At::Doing);
+    let mut i = rest(1, s);
+    let ask = |i: &mut Island| {
+        i.steps.ask(
+            "Delete the playlist “Road Trip”?".into(),
+            None,
+            Ask::May {
+                no: "Keep it".into(),
+                yes: "Delete".into(),
+            },
+            now,
+            30.,
+        );
+        i.state = State::Steps
+    };
+    // Where it comes from.
+    match n {
+        0 => {}
+        1 => i.steps.end(done("Discord closed"), now, 10.),
+        2 | 3 => i.steps.step(doing("Opening Apple Music")),
+        4 => {
+            i.steps.step(doing("Opening Apple Music"));
+            ask(&mut i);
+            after(&mut i, 4., 30.)
+        }
+        _ => {
+            i.steps
+                .step(step("Opened Apple Music", of(&a.music), At::Seen));
+            i.steps.step(doing("Searching for Discovery"));
+            i.state = State::Steps
+        }
+    }
+    let mut i = seat(i, c);
+    // Where it goes to.
+    match n {
+        0 => i.steps.end(done("Discord closed"), now, 10.),
+        1 => i.steps.fold(),
+        2 => i.steps.step(doing("Searching for Discovery")),
+        3 => {
+            ask(&mut i);
+            after(&mut i, moment, 30.)
+        }
+        4 => {
+            i.steps.end(done("Playlist deleted"), now, 10.);
+            i.state = State::Rest
+        }
+        _ => {
+            i.steps.run[1].mark = At::Seen;
+            i.steps.run[1].says = "Searched for Discovery".into();
+            i.steps.step(doing("Choosing the album"))
+        }
+    }
+    let mut left = moment;
+    while left > 0. {
+        i.update(FRAME.min(left), false);
+        if i.needs_measure {
+            i.needs_measure = false;
+            i.measure_preview(c)
+        }
+        left -= FRAME
+    }
+    i
+}
+#[test]
+#[ignore]
+fn moves() {
+    let Some(dir) = folder() else { return };
+    for (name, s) in skins(SKINS.len()) {
+        sheet(
+            &dir.join(format!("moves-{name}.png")),
+            (5, MOVES * MOMENTS.len()),
+            (500., 140.),
+            1.,
+            &s,
+            |c, n| {
+                let moment = MOMENTS[n % MOMENTS.len()];
+                moved(n / MOMENTS.len(), moment, &s, c).draw(c, s.palette)
+            },
+        )
+    }
+}
+#[test]
+#[ignore]
+fn deeds() {
+    let Some(dir) = folder() else { return };
+    for (name, s) in skins(SKINS.len()) {
+        for (scale, file) in [(1., "deeds-100"), (2., "deeds")] {
+            sheet(
+                &dir.join(format!("{file}-{name}.png")),
+                (2, DEEDS),
+                (500., 66.),
+                scale,
+                &s,
+                |c, n| seat(deed(n, &s), c).draw(c, s.palette),
+            );
+        }
+    }
+}
+#[test]
+#[ignore]
+fn questions() {
+    let Some(dir) = folder() else { return };
+    for (name, s) in skins(SKINS.len()) {
+        for (scale, file) in [(1., "asked-100"), (2., "asked")] {
+            sheet(
+                &dir.join(format!("{file}-{name}.png")),
+                (2, ASKED),
+                (500., 214.),
+                scale,
+                &s,
+                |c, n| seat(asked(n, &s), c).draw(c, s.palette),
+            );
+        }
+    }
 }
 fn folder() -> Option<std::path::PathBuf> {
     let dir = std::path::PathBuf::from(std::env::var_os("SABLE_STILLS")?);
