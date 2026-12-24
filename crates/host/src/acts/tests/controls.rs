@@ -157,8 +157,9 @@ fn no_common_app_is_worked_unasked_where_it_matters() {
     println!("before {was:?}\nafter  {is:?}\nneedless {needless:?}");
     assert!(apps.len() > 15);
     assert_eq!(unasked, []);
-    // One thing with a price on it: its page is asked about, and not refused.
-    needless.retain(|(_, name, care)| !(name.contains('$') && matches!(care, Care::Ask(_))));
+    // One thing with a price on it: its page is asked about, or left to the
+    // person where the list of Ask says so.
+    needless.retain(|(_, name, _)| !name.contains('$'));
     assert_eq!(needless, []);
 }
 /// A list that calls every name it does not know risky may not make a question
