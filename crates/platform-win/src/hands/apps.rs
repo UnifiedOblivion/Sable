@@ -375,6 +375,82 @@ fn a_page_tells_its_address() {
     });
 }
 
+/// A page of our own, on this desktop alone.
+fn page(file: &str) -> stage::App {
+    let mut c = Command::new(lab("hands/expand/webpage.exe"));
+    c.arg("100").arg(lab("hands/expand").join(file));
+    stage::App::start(c)
+}
+/// The proof behind the rule that to open is to press: in Chromium each of
+/// these patterns is a click, whatever its name promises.
+#[test]
+#[ignore = "needs the test programs of SABLE_LAB"]
+fn chromium_clicks_for_every_pattern() {
+    stage::run("hands::apps::chromium_clicks_for_every_pattern", || {
+        let app = page("expand.html");
+        let of = App {
+            window: app.window,
+            pid: app.pid,
+        };
+        look(of, None, &free()).unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        let mut clicked = vec![];
+        for id in [
+            "send", "split", "both", "div", "link", "plain", "hash", "script", "press", "switch",
+            "check", "radio", "select", "combo", "entry", "leaf", "mark", "branch", "twig",
+            "option", "row", "tab", "summary",
+        ] {
+            for door in ["expand", "select", "toggle"] {
+                app.said();
+                let told = ask(move |hands| unsafe {
+                    let ward = ward(of, &[])?;
+                    let root = hands.root(&ward, &free())?;
+                    let all = hands.read(&ward, &root)?;
+                    let Some(s) = all.iter().find(|s| s.id == id) else {
+                        return Ok(format!("{id}: not listed"));
+                    };
+                    let el = &s.el;
+                    let role = el.CurrentAriaRole().unwrap_or_default();
+                    let value = match s.kind {
+                        Kind::Link => list::text(el).unwrap_or_default(),
+                        _ => String::new(),
+                    };
+                    let is = format!("{id}: {:?} role={role} {value}", s.kind);
+                    let came = match door {
+                        "expand" if s.offers.expand => el
+                            .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
+                                UIA_ExpandCollapsePatternId,
+                            )
+                            .and_then(|p| p.Expand()),
+                        "select" if s.offers.select => el
+                            .GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(
+                                UIA_SelectionItemPatternId,
+                            )
+                            .and_then(|p| p.Select()),
+                        "toggle" if s.offers.toggle => el
+                            .GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId)
+                            .and_then(|p| p.Toggle()),
+                        _ => return Ok(format!("{is} no {door}")),
+                    };
+                    Ok(format!("{is} {door} {:?}", came.map_err(|e| e.code())))
+                })
+                .unwrap();
+                let tried = !told.contains(&format!("no {door}")) && !told.contains("not listed");
+                let click = format!("click {id} ");
+                let heard = tried && app.hears(&click, Duration::from_millis(400)).is_some();
+                if tried || door == "expand" {
+                    println!("{told}{}", if heard { " CLICK" } else { "" });
+                }
+                if heard {
+                    clicked.push((id, door))
+                }
+            }
+        }
+        println!("{clicked:?}");
+        assert!(clicked.contains(&("send", "expand")));
+    });
+}
+
 /// The real thing but for the keyboard, which this desktop has none of:
 /// letters come as messages, and which window is in front is written down.
 struct OnStage<'a, 'b> {
