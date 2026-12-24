@@ -1,7 +1,7 @@
 //! Where everything is. The pointer, the keyboard, a screen reader and the
 //! drawing all go by the same list, so what is seen is what is pressed.
-use crate::{path::Crumb, words, Choice, Field, Files, Pane};
-use platform_win::listing::By;
+use crate::{path::Crumb, words, Cell, Choice, Field, Files, Pane, Section};
+use platform_win::listing::{By, Place};
 use render::Renderer;
 use std::ops::Range;
 
@@ -55,8 +55,16 @@ pub enum Spot {
     ClearFilter(usize),
     Split,
     Pin(usize),
+    /// By its number in [`Place::ALL`].
+    Place(usize),
     Drive(usize),
+    /// The button that takes this drive out.
+    Eject(usize),
     Fold,
+    /// One thing on the page of a pane, and the button that takes out the
+    /// drive it is.
+    Cell(usize, usize),
+    Out(usize, usize),
     Column(usize, By),
     /// The line behind a column, to make it wider or narrower.
     Edge(usize, By),
@@ -96,6 +104,11 @@ pub struct PaneLayout {
     pub rows: Range<usize>,
     /// Where the name of each row in sight ends.
     pub names: Vec<f32>,
+    /// What is on a page, also what is out of sight, with the line over each
+    /// section and how high all of it is.
+    pub cells: Vec<Cell>,
+    pub heads: Vec<(Section, Rect)>,
+    pub high: f32,
 }
 #[derive(Clone, Debug, Default)]
 pub struct Layout {
@@ -157,6 +170,7 @@ impl Files {
         }
         self.lay_choices(&mut l);
         self.layout = l;
+        self.settle_pages();
         self.show_carets();
         // What the pointer is over changes when things move under it.
         self.over = self.pointer.and_then(|p| self.spot(p))
@@ -262,12 +276,14 @@ impl Files {
             };
             let filter = Rect::new(tools - wide - 2., y, wide, 28.);
             let path = Rect::new(from, y, (filter.x - 4. - from).max(0.), 28.);
+            // A page has no columns, and all of the sheet.
+            let head = if pane.page.is_some() { 0. } else { HEAD };
             let mut p = PaneLayout {
                 path,
                 filter,
                 sheet,
-                header: Rect { h: HEAD, ..sheet },
-                list: Rect::new(sheet.x, sheet.y + HEAD, sheet.w, high - HEAD),
+                header: Rect { h: head, ..sheet },
+                list: Rect::new(sheet.x, sheet.y + head, sheet.w, high - head),
                 ..Default::default()
             };
             self.lay_crumbs(l, &mut p, i, r);
@@ -324,7 +340,9 @@ impl Files {
             c.at = Rect::new(x, p.path.y + 2., wide(c).min(end - x), 24.);
             l.add(Spot::Crumb(i, k), c.at, c.name.clone());
             x = c.at.right();
-            if x + BETWEEN <= end {
+            // No folder is reached through the bin.
+            let ends = Place::of(&c.path) == Some(Place::Bin);
+            if x + BETWEEN <= end && !ends {
                 let at = Rect::new(x, p.path.y + 2., BETWEEN, 24.);
                 l.add(Spot::Inside(i, k), at, words::inside(&c.name));
                 x += BETWEEN
@@ -336,31 +354,43 @@ impl Files {
         let shared = self.shared.borrow();
         let folded = self.is_folded();
         let (x, w) = (GAP, l.side.w - GAP - 4.);
-        let head = if folded { 0. } else { HEAD };
-        let mut y = l.side.y + head;
-        let mut add = |l: &mut Layout, spot, high: f32, name: String| {
-            let at = Rect::new(x, y, w, high);
-            // What has no room is left out whole.
-            if at.foot() <= l.side.foot() {
-                l.add(spot, at, name)
+        let mut y = l.side.y;
+        let mut group = |l: &mut Layout, high: f32, all: Vec<(Spot, String)>| {
+            if all.is_empty() {
+                return;
             }
-            y += high
-        };
-        for (i, pin) in shared.pins.iter().enumerate() {
-            let name = words::home(pin.home).to_owned();
-            add(l, Spot::Pin(i), PLACE, name)
-        }
-        y += if folded { 8. } else { 4. + head };
-        let mut add = |l: &mut Layout, spot, high: f32, name: String| {
-            let at = Rect::new(x, y, w, high);
-            if at.foot() <= l.side.foot() {
-                l.add(spot, at, name)
+            if y > l.side.y {
+                y += if folded { 8. } else { 4. }
             }
-            y += high
+            y += if folded { 0. } else { HEAD };
+            for (spot, name) in all {
+                let at = Rect::new(x, y, w, high);
+                y += high;
+                // What has no room is left out whole.
+                if at.foot() <= l.side.foot() {
+                    l.add(spot, at, name)
+                }
+            }
         };
+        let pins = shared.pins.iter().enumerate();
+        let pins = pins.map(|(i, p)| (Spot::Pin(i), shared.name_of(&p.path)));
+        group(l, PLACE, pins.collect());
+        let places = Place::ALL.into_iter().enumerate();
+        let places = places.map(|(i, p)| (Spot::Place(i), words::place(p).to_owned()));
+        group(l, PLACE, places.collect());
+        let drives = shared.drives.iter().enumerate();
+        let named = drives.map(|(i, d)| (Spot::Drive(i), words::drive(&d.label, d.letter)));
+        group(l, if folded { PLACE } else { DRIVE }, named.collect());
         for (i, d) in shared.drives.iter().enumerate() {
-            let name = words::drive(&d.label, d.letter);
-            add(l, Spot::Drive(i), if folded { PLACE } else { DRIVE }, name)
+            let line = l.controls.iter().find(|c| c.spot == Spot::Drive(i));
+            if let Some(at) = line.map(|c| c.at).filter(|_| d.comes_out && !folded) {
+                let at = Rect::new(at.right() - 30., at.mid() - 13., 26., 26.);
+                l.add(
+                    Spot::Eject(i),
+                    at,
+                    words::eject(&words::drive(&d.label, d.letter)),
+                )
+            }
         }
         l.add(
             Spot::Fold,
@@ -370,12 +400,20 @@ impl Files {
     }
     fn lay_sheet(&self, l: &mut Layout, i: usize, r: &Renderer) {
         let pane = &self.panes()[i];
+        if pane.page.is_some() && !pane.is_slow(self.now) {
+            return self.lay_page(l, i, r);
+        }
         let p = &mut l.panes[i];
-        p.columns = columns(pane, p.sheet);
+        // A folder that takes long is waited for on the page before it.
+        if pane.page.is_none() {
+            p.columns = columns(pane, p.sheet)
+        }
+        let bin = Place::of(pane.shown_path(self.now)) == Some(Place::Bin);
         let mut found = vec![];
         for (by, x, w) in &p.columns {
             let at = Rect::new(*x, p.header.y, *w, HEAD);
-            found.push((Spot::Column(i, *by), at, words::column(*by).to_owned()))
+            let name = words::column(*by, bin).to_owned();
+            found.push((Spot::Column(i, *by), at, name))
         }
         for (k, (by, x, w)) in p.columns.iter().enumerate() {
             // The name has what is left. The line before a column moves it.
@@ -407,17 +445,23 @@ impl Files {
                     .collect();
                 p.thumb = thumb(p.list, f.top, f.most(row, p.list.h))
             }
-            _ => {
-                if let Some(state) = self.state(i) {
-                    let w = r.line_width(state.step, TEXT, 1) + 28.;
-                    let at = step_of(p.list, w, !state.more.is_empty());
-                    found.push((Spot::Step(i), at, state.step.to_owned()))
-                }
-            }
+            _ => found.extend(self.lay_state(i, p.list, r)),
         }
         for (spot, at, name) in found {
             l.add(spot, at, name)
         }
+    }
+    /// The next step of a pane that has nothing to show.
+    pub(crate) fn lay_state(
+        &self,
+        i: usize,
+        list: Rect,
+        r: &Renderer,
+    ) -> Option<(Spot, Rect, String)> {
+        let state = self.state(i)?;
+        let w = r.line_width(state.step, TEXT, 1) + 28.;
+        let at = step_of(list, w, !state.more.is_empty());
+        Some((Spot::Step(i), at, state.step.to_owned()))
     }
     fn lay_choices(&self, l: &mut Layout) {
         let Some(a) = &self.address else { return };
@@ -495,7 +539,7 @@ impl Files {
     }
 }
 impl Layout {
-    fn add(&mut self, spot: Spot, at: Rect, name: impl Into<String>) {
+    pub(crate) fn add(&mut self, spot: Spot, at: Rect, name: impl Into<String>) {
         self.controls.push(Control {
             spot,
             at,
@@ -508,7 +552,14 @@ fn columns(pane: &Pane, sheet: Rect) -> Vec<(By, f32, f32)> {
     let room = sheet.w - 8. - BAR_ROOM;
     let mut on: Vec<_> = pane.columns.0.iter().filter(|c| c.on).copied().collect();
     let left = |on: &[crate::Column]| room - on.iter().map(|c| c.width).sum::<f32>();
-    for by in [By::Kind, By::Modified, By::Size] {
+    // Of a file in the bin it matters most where it was.
+    let bin = on.iter().any(|c| c.by == By::From);
+    let gives_way = if bin {
+        [By::Kind, By::Size, By::Modified, By::From]
+    } else {
+        [By::Kind, By::Modified, By::Size, By::From]
+    };
+    for by in gives_way {
         if left(&on) < NAME {
             on.retain(|c| c.by != by)
         }
@@ -523,7 +574,7 @@ fn columns(pane: &Pane, sheet: Rect) -> Vec<(By, f32, f32)> {
         })
         .collect()
 }
-fn thumb(list: Rect, top: f64, most: f64) -> Option<Rect> {
+pub(crate) fn thumb(list: Rect, top: f64, most: f64) -> Option<Rect> {
     if most <= 0. {
         return None;
     }

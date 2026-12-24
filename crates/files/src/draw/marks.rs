@@ -2,10 +2,12 @@
 //! figures.
 use super::{line, Skin};
 use crate::{Rect, Spot};
+use platform_win::listing::{Home, Listing, Place, ALWAYS, AWAY};
 use render::{
     mix, Canvas, Glyph, Image, InterfaceStyle, Line, Palette, Path, RingGauge, Tone, INK, TABULAR,
     WHITE,
 };
+use std::sync::Arc;
 
 fn key(kind: u64, a: u32, b: u32) -> u64 {
     kind << 56 ^ (a as u64) << 28 ^ b as u64
@@ -160,9 +162,56 @@ pub fn grid(c: &Canvas, s: &Skin, at: Rect) {
         })
     })
 }
+/// An icon of Windows', in its own colours.
+pub fn icon(c: &Canvas, icon: &Arc<Image>, at: (f32, f32), size: f32, alpha: f32) {
+    let pale = c.is_pale();
+    let _own = c.own_colours();
+    if pale && is_white(icon) {
+        // Made for a dark taskbar. It gets one to stand on.
+        c.fill(at.0, at.1, size, size, 4., 0x3a3a44, alpha)
+    }
+    c.fade(alpha, || c.put(icon, at))
+}
+/// The mark of a place that is no folder.
+pub fn of_place(place: Place) -> Glyph {
+    match place {
+        Place::Home => Glyph::House,
+        Place::Pc => Glyph::Chip,
+        Place::Bin => Glyph::Trash,
+    }
+}
+/// The mark of a folder everyone has.
+pub fn of_home(home: Option<Home>) -> Glyph {
+    match home {
+        Some(Home::Desktop) => Glyph::Display,
+        Some(Home::Downloads) => Glyph::Download,
+        Some(Home::Documents) => Glyph::File,
+        Some(Home::Pictures) => Glyph::Image,
+        Some(Home::Music) => Glyph::Music,
+        Some(Home::Videos) => Glyph::Film,
+        Some(Home::Profile) | None => Glyph::Folder,
+    }
+}
+/// What a cloud's program has said of a file: that it is online only, on
+/// this PC as well, or here for good. The last is the first one filled.
+pub fn cloud(c: &Canvas, s: &Skin, list: &Listing, i: usize, (x, y): (f32, f32), ink: u32) {
+    const SIZE: f32 = 14.;
+    if list.is(i, AWAY) {
+        return c.glyph_stamp(Glyph::Cloud, x, y, SIZE, ink);
+    }
+    if !list.is(i, ALWAYS) {
+        return c.glyph_stamp(Glyph::Check, x, y, SIZE, ink);
+    }
+    let square = s.is(InterfaceStyle::Dither) || c.theme().is_some();
+    let r = if square { 2. } else { SIZE / 2. };
+    c.fill(x, y, SIZE, SIZE, r, ink, 0.9);
+    let hole = s.sheet.base;
+    let _own = c.pale_scope(false);
+    c.glyph_stamp(Glyph::Check, x + 2., y + 2., SIZE - 4., hole)
+}
 /// An icon with nothing in it that shows on a pale sheet. Most are known by
 /// their first pixels not to be one.
-pub fn is_white(icon: &Image) -> bool {
+fn is_white(icon: &Image) -> bool {
     let (pixels, _) = icon.pixels.as_chunks::<4>();
     let mut solid = pixels.iter().filter(|p| p[3] > 160);
     solid.all(|p| p[..3].iter().all(|c| *c as u32 * 255 > 215 * p[3] as u32))
@@ -419,7 +468,7 @@ pub fn gauge(c: &Canvas, s: &Skin, at: Rect, used: f32) {
                     x: half,
                     y: half,
                     r: at.h / 2. - 2.,
-                    width: 2.5,
+                    width: (at.h / 8.).max(2.5),
                     value: used / 500.,
                     done: 0.,
                 };

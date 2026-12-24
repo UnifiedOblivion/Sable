@@ -1,10 +1,16 @@
 //! What each key does. The keys are Windows' own wherever it has one.
 use crate::{field::Did, pane::Slide, words, Deed, Files, Key, Mods, Part, Row, Spot, Want, Whole};
-use platform_win::listing::{By, Sort, FOLDER};
+use platform_win::listing::{By, Place, Sort, FOLDER};
 
 impl Deed {
+    /// It changes what lies in the bin, which is for the engine to do.
+    pub(crate) fn is_act(self) -> bool {
+        matches!(self, Self::Restore | Self::EmptyBin)
+    }
     /// Those that can be found behind `>`, in the order they are listed.
-    pub(crate) const LISTED: [Self; 37] = [
+    pub(crate) const LISTED: [Self; 42] = [
+        Self::Restore,
+        Self::EmptyBin,
         Self::NewTab,
         Self::NewWindow,
         Self::CloseTab,
@@ -34,6 +40,9 @@ impl Deed {
         Self::Back,
         Self::Forward,
         Self::Up,
+        Self::Go(Place::Home),
+        Self::Go(Place::Pc),
+        Self::Go(Place::Bin),
         Self::EditPath,
         Self::Commands,
         Self::NextTab,
@@ -50,6 +59,7 @@ impl Deed {
             (Key::Left, false, false, true) => Self::Back,
             (Key::Right, false, false, true) => Self::Forward,
             (Key::Up, false, false, true) => Self::Up,
+            (Key::Home, false, false, true) => Self::Go(Place::Home),
             (Key::F(5), ..) | (Key::Letter('R'), true, false, false) => Self::Refresh,
             (Key::Letter('T'), true, false, false) => Self::NewTab,
             (Key::Letter('W'), true, false, false) | (Key::F(4), true, false, false) => {
@@ -132,6 +142,9 @@ impl Files {
             if c == ' ' && !self.pane().is_finding(now) {
                 return;
             }
+            if self.has_page() {
+                return self.find_cell(c);
+            }
             if let Some(row) = self.pane_mut().find(c, now) {
                 self.go_to(row, Mods::default())
             }
@@ -156,7 +169,11 @@ impl Files {
             // From the filter on to what it has left.
             Key::Enter | Key::Down | Key::Tab if !m.ctrl && !m.alt => {
                 self.part = Part::List;
-                if self
+                if self.has_page() {
+                    if self.cell_on(self.at_pane()).is_none() {
+                        self.go_to_cell(self.at_pane(), 0)
+                    }
+                } else if self
                     .pane()
                     .folder
                     .as_ref()
@@ -221,6 +238,9 @@ impl Files {
         }
     }
     fn list_key(&mut self, key: Key, m: Mods, again: bool) {
+        if self.has_page() {
+            return self.page_key(key, m, again);
+        }
         let (row, view) = (self.row.height(), self.view(self.at_pane()));
         let Some(f) = self.pane().folder.as_ref() else {
             // A state offers its next step to the keyboard too.
@@ -318,6 +338,7 @@ impl Files {
                 self.show(&path, vec![])
             }
             None if !p.filter.text.is_empty() => self.clear_filter(),
+            None if Place::of(&p.path).is_some() => self.act(Deed::Go(Place::Home)),
             None => self.go_up(),
         }
     }
@@ -335,11 +356,16 @@ impl Files {
             }
             return Some(state);
         }
+        if let Some(page) = &p.page {
+            return self.page_state(page, &p.filter.text);
+        }
         let f = p.folder.as_ref()?;
         if !f.rows.is_empty() {
             return None;
         }
-        Some(if f.filter.trim().is_empty() {
+        Some(if f.filter.trim().is_empty() && f.is_bin() {
+            words::empty_bin()
+        } else if f.filter.trim().is_empty() {
             words::empty(f.list.len())
         } else {
             words::no_match(&f.filter)
@@ -354,6 +380,13 @@ impl Files {
         let mut picked = f.picked();
         if picked.is_empty() {
             picked.extend(f.cursor)
+        }
+        if f.is_bin() {
+            // Opened from there it would be changed where nobody finds it.
+            if !picked.is_empty() {
+                self.note = Some(words::RESTORE_FIRST.into())
+            }
+            return;
         }
         let is_folder = |i: &u32| f.list.is(*i as usize, FOLDER);
         let (folders, files): (Vec<u32>, Vec<u32>) = picked.iter().partition(|i| is_folder(i));
@@ -444,7 +477,7 @@ impl Files {
                 _ => Row::High,
             }),
             Deed::Fit => {
-                for by in [By::Modified, By::Kind, By::Size] {
+                for by in [By::From, By::Modified, By::Kind, By::Size] {
                     self.fit(self.at_pane(), by)
                 }
             }
@@ -452,8 +485,24 @@ impl Files {
             Deed::NextPart => self.next_part(false),
             Deed::PreviousPart => self.next_part(true),
             Deed::Terminal => {
-                let here = self.pane().path.clone();
+                let here = self.shared.borrow().base(&self.pane().path);
                 self.want(Want::Start("wt", here))
+            }
+            Deed::Go(place) => self.show(&place.path(), vec![]),
+            Deed::Restore => {
+                let f = self.pane().folder.as_ref();
+                let what: Vec<_> = f.map_or(vec![], |f| {
+                    let binned = |i: u32| f.list.binned(i as usize).cloned();
+                    f.picked().into_iter().filter_map(binned).collect()
+                });
+                if !what.is_empty() && self.shared.borrow().acts {
+                    self.want(Want::Restore(what))
+                }
+            }
+            Deed::EmptyBin => {
+                if self.shared.borrow().acts {
+                    self.want(Want::EmptyBin)
+                }
             }
             Deed::Sort(by) => self.sort(self.at_pane(), by),
             Deed::Show(by) => {
@@ -496,9 +545,18 @@ impl Files {
     }
     fn copy_path(&mut self) {
         let pane = self.pane();
-        let picked = pane.folder.as_ref().map_or(vec![], |f| {
+        let mut picked = pane.folder.as_ref().map_or(vec![], |f| {
             f.picked().into_iter().map(|i| f.path_of(i)).collect()
         });
+        picked.extend(
+            pane.page
+                .as_ref()
+                .and_then(|p| Some(p.on.as_ref()?.1.clone())),
+        );
+        if picked.is_empty() && Place::of(&pane.path).is_some() {
+            // A place has no path that would lead another program there.
+            return;
+        }
         let quoted = |p: &std::path::Path| format!("\"{}\"", p.display());
         let text = if picked.is_empty() {
             quoted(&pane.path)
@@ -543,6 +601,9 @@ impl Files {
     /// The folder is looked at in this way from now on.
     pub(crate) fn keep_view(&mut self) {
         let p = self.pane();
+        if p.page.is_some() {
+            return;
+        }
         let view = crate::View {
             sort: p.sort(),
             columns: p.columns.clone(),
@@ -570,7 +631,8 @@ impl Files {
             (Part::Bar, Spot::Up) => self.can(Deed::Up),
             (Part::Bar, Spot::Crumb(i, _) | Spot::Inside(i, _)) => i == pane,
             (Part::Bar, Spot::Split) => true,
-            (Part::Side, Spot::Pin(_) | Spot::Drive(_) | Spot::Fold) => true,
+            (Part::Side, Spot::Pin(_) | Spot::Place(_) | Spot::Drive(_)) => true,
+            (Part::Side, Spot::Eject(_) | Spot::Fold) => true,
             (Part::Header, Spot::Column(i, _)) => i == pane,
             _ => false,
         };
@@ -584,7 +646,7 @@ impl Files {
             .get(self.place.min(stops.len().saturating_sub(1)))
             .copied()
     }
-    fn next_part(&mut self, back: bool) {
+    pub(crate) fn next_part(&mut self, back: bool) {
         const ROUND: [Part; 6] = [
             Part::List,
             Part::Side,
@@ -678,6 +740,7 @@ mod tests {
                 "Left" => key = Some(Key::Left),
                 "Right" => key = Some(Key::Right),
                 "Up" => key = Some(Key::Up),
+                "Home" => key = Some(Key::Home),
                 "Tab" => key = Some(Key::Tab),
                 "Plus" => key = Some(Key::Plus),
                 f if f.len() > 1 && f.starts_with('F') => key = f[1..].parse().ok().map(Key::F),

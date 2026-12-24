@@ -111,6 +111,9 @@ pub enum Glyph {
     // What a small optical mark is drawn as, where no other glyph says it.
     Record,
     Chip,
+    // The places of Files.
+    House,
+    Eject,
 }
 impl Glyph {
     /// The mark of a kind of widget, the same on every surface.
@@ -163,7 +166,7 @@ impl Glyph {
         Self::Minus, Self::Resize, Self::Unlock, Self::Eye, Self::Hide, Self::Grip,
         Self::Characters, Self::Cells, Self::ViewChange, Self::Marten, Self::Sphere,
         Self::Sign, Self::TextSize, Self::Reader, Self::Bell, Self::Download, Self::MicOff,
-        Self::Up, Self::Down, Self::Record, Self::Chip,
+        Self::Up, Self::Down, Self::Record, Self::Chip, Self::House, Self::Eject,
     ];
 }
 impl Canvas<'_> {

@@ -4,9 +4,9 @@
 //! found and read one at a time on the reader's own thread.
 use super::*;
 use crate::access::{self, Element, Long, Sought, Tree, Verb, What};
-use ::files::{Chosen, Folder, Reach};
+use ::files::{Chosen, Folder, Reach, Section};
 use access::Part;
-use platform_win::listing::{By, Listing, Sort, AWAY, FOLDER, HIDDEN, LINK};
+use platform_win::listing::{By, Listing, Sort, FOLDER, HIDDEN, LINK};
 use std::{
     collections::HashMap,
     sync::{Arc, OnceLock},
@@ -51,6 +51,10 @@ fn number(spot: Spot) -> Option<i32> {
         Spot::Column(p, by) => (19, p, by as usize),
         Spot::Step(p) => (20, p, 0),
         Spot::Choice(i) => (21, 0, i),
+        Spot::Place(i) => (22, 0, i),
+        Spot::Eject(i) => (23, 0, i),
+        Spot::Cell(p, i) => (24, p, i),
+        Spot::Out(p, i) => (25, p, i),
         _ => return None,
     };
     Some(kind << 20 | (pane as i32 & 1) << 19 | (i as i32 & 0x7ffff))
@@ -132,23 +136,25 @@ impl Rows {
                         text.push_str(&kind.words)
                     }
                 }
+                By::From => {
+                    if let Some(folder) = self.list.was_in(i) {
+                        text = folder.to_string_lossy().into_owned()
+                    }
+                }
                 _ => {}
             }
             if !text.is_empty() {
                 said.push(text)
             }
         }
-        for (is, word) in [
-            (is(FOLDER), words::FOLDER),
-            (is(LINK), words::LINK),
-            (is(AWAY), words::NOT_HERE),
-            (is(HIDDEN), words::HIDDEN),
-            (self.cut.has(entry), words::CUT),
-        ] {
-            if is {
-                said.push(word.into())
-            }
-        }
+        let marks = [
+            is(FOLDER).then_some(words::FOLDER),
+            is(LINK).then_some(words::LINK),
+            words::cloud(&self.list, i),
+            is(HIDDEN).then_some(words::HIDDEN),
+            self.cut.has(entry).then_some(words::CUT),
+        ];
+        said.extend(marks.into_iter().flatten().map(String::from));
         said.join(", ")
     }
     fn element(&self, row: usize) -> Option<Element> {
@@ -262,7 +268,7 @@ impl Maker<'_> {
                 let open = f.address.as_ref().filter(|a| a.pane == p);
                 e.value = Some(match open.filter(|a| a.under.is_none()) {
                     Some(a) => a.field.text.clone(),
-                    None => f.panes()[p].shown_path(f.now).display().to_string(),
+                    None => f.path_text(f.panes()[p].shown_path(f.now)),
                 });
                 e.help = words::PATH_HINT.into()
             }
@@ -278,14 +284,44 @@ impl Maker<'_> {
                 e.chosen = Some(at == Some(i))
             }
             Spot::Fold => e.open = Some(!f.is_folded()),
-            Spot::Pin(_) | Spot::Drive(_) => {
+            Spot::Pin(_) | Spot::Place(_) | Spot::Drive(_) => {
                 let here = f.pane().shown_path(f.now);
                 if f.leads_to(spot).is_some_and(|p| p == here) {
                     e.chosen = Some(true)
                 }
+                if let Spot::Drive(i) = spot {
+                    e.help = self.room_of(i)
+                }
+            }
+            Spot::Cell(p, k) => {
+                let Some(cell) = f.cell_at(p, k) else { return };
+                let same = |c: &&::files::Cell| c.section == cell.section;
+                let all = f.layout.panes[p].cells.iter();
+                let before = all.clone().take(k).filter(same).count();
+                e.place = Some((before as i32 + 1, all.filter(same).count() as i32));
+                e.chosen = Some(f.cell_on(p) == Some(k));
+                e.help = match cell.section {
+                    Section::Drives => self.room_of(cell.of),
+                    // What it is, and where.
+                    section => {
+                        let holder = cell.path.parent().unwrap_or(Path::new(""));
+                        let of = match section {
+                            Section::Used => words::USED,
+                            _ => words::PINNED,
+                        };
+                        format!("{of}, {}", holder.display())
+                    }
+                }
             }
             _ => {}
         }
+    }
+    /// What is known of the room of a drive.
+    fn room_of(&self, drive: usize) -> String {
+        let shared = self.files.shared.borrow();
+        shared.drives.get(drive).map_or(String::new(), |d| {
+            words::room(d, shared.ejecting.contains(&d.root), true)
+        })
     }
     fn pane(&mut self, i: usize, long: &mut Vec<Arc<dyn Long>>) {
         let files = self.files;
@@ -293,18 +329,30 @@ impl Maker<'_> {
             return;
         };
         let name = files.name_of(p.shown_path(files.now));
-        let head = blank(HEADER + i as i32, Part::Toolbar, words::COLUMNS);
-        let head = self.put(0, head, l.header);
-        let mine = |s: Spot| matches!(s, Spot::Column(p, _) if p == i);
-        self.controls(head, Part::Button, mine);
+        if p.page.is_none() {
+            let head = blank(HEADER + i as i32, Part::Toolbar, words::COLUMNS);
+            let head = self.put(0, head, l.header);
+            let mine = |s: Spot| matches!(s, Spot::Column(p, _) if p == i);
+            self.controls(head, Part::Button, mine)
+        }
         if let Some(state) = files.state(i) {
             let words = [state.title, state.more].join(" ");
             let text = blank(STATE + i as i32, Part::Text, words.trim());
             self.put(0, text, l.list);
             return self.controls(0, Part::Button, |s| s == Spot::Step(i));
         }
-        let list = blank(LIST + i as i32, Part::List, words::files_in(&name));
+        let called = match p.page {
+            Some(_) => name,
+            None => words::files_in(&name),
+        };
+        let list = blank(LIST + i as i32, Part::List, called);
         let list = self.put(0, list, l.list);
+        if p.page.is_some() {
+            let mine = |s: Spot| matches!(s, Spot::Cell(p, _) if p == i);
+            self.controls(list, Part::ListItem, mine);
+            let out = |s: Spot| matches!(s, Spot::Out(p, _) if p == i);
+            return self.controls(0, Part::Button, out);
+        }
         let Some(f) = p.folder.as_ref() else { return };
         let rows = Rows::of(files, i, f);
         let seen = l.rows.clone();
@@ -336,6 +384,12 @@ fn focus(f: &Files) -> Option<i32> {
     }
     let pane = f.at_pane();
     match f.part {
+        ::files::Part::List if f.pane().page.is_some() && f.state(pane).is_none() => {
+            match f.cell_on(pane) {
+                Some(k) => number(Spot::Cell(pane, k)),
+                None => Some(LIST + pane as i32),
+            }
+        }
         ::files::Part::List => match f.pane().folder.as_ref() {
             Some(folder) if f.state(pane).is_none() => match folder.cursor {
                 Some(entry) => Some(row_number(&folder.list, entry, pane)),
@@ -392,7 +446,12 @@ fn tree(files: &Files, from: (i32, i32)) -> Tree {
         }
     }
     let places = m.put(0, blank(PLACES, Part::Toolbar, words::PLACES), l.side);
-    let place = |s: Spot| matches!(s, Spot::Pin(_) | Spot::Drive(_) | Spot::Fold);
+    let place = |s: Spot| {
+        matches!(
+            s,
+            Spot::Pin(_) | Spot::Place(_) | Spot::Drive(_) | Spot::Eject(_) | Spot::Fold
+        )
+    };
     m.controls(places, Part::Button, place);
     let mut long = vec![];
     for i in 0..files.panes().len() {
@@ -482,11 +541,98 @@ fn asked(f: &mut Files, id: i32, verb: Verb) {
         return;
     };
     match verb {
+        // On a page, one thing can be chosen without being opened.
+        Verb::Choose if matches!(spot, Spot::Cell(..)) => f.reach(spot),
         Verb::Press | Verb::Choose | Verb::Flip => f.reach_press(spot),
         // The one thing that opens and closes is the bar at the side.
         Verb::Open(on) if on == f.is_folded() => f.reach_press(spot),
         Verb::Focus => f.reach(spot),
         Verb::Write(text) => f.reach_write(spot, &text),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use platform_win::listing::{Drive, DriveKind, Used};
+
+    /// Home as a screen reader has it: a list whose things say what they are,
+    /// where they are, and which of how many.
+    #[test]
+    fn a_page_is_read_as_a_list() {
+        super::super::stage::on_stage(read_a_page)
+    }
+    fn read_a_page() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let mut f = Files::new(shared.clone(), Rc::new(Renderer::new().unwrap()));
+        let pin = |path: &str| Pin {
+            home: None,
+            path: path.into(),
+        };
+        let mut known = shared.borrow_mut();
+        known.pins = vec![pin(r"C:\Work"), pin(r"C:\Work\Pictures")];
+        known.drives = vec![Drive {
+            root: r"E:\".into(),
+            letter: 'E',
+            label: "Stick".into(),
+            kind: DriveKind::Removable,
+            room: Some((1 << 30, 1 << 34)),
+            comes_out: true,
+        }];
+        known.used = vec![Used {
+            path: r"C:\Work\plan.docx".into(),
+            folder: false,
+            time: 1,
+        }];
+        drop(known);
+        f.show(&Place::Home.path(), vec![]);
+        f.lay();
+        f.key(::files::Key::Down, Default::default(), false);
+        f.key(::files::Key::Right, Default::default(), false);
+        f.lay();
+        let t = tree(&f, (0, 0));
+        let list = t.items.iter().position(|e| e.id == LIST).unwrap();
+        assert_eq!(
+            (t.items[list].part, &*t.items[list].name),
+            (Part::List, "Home")
+        );
+        // A page has no columns.
+        assert!(!t.items.iter().any(|e| e.id == HEADER));
+        let on = t.items.iter().filter(|e| e.parent == list);
+        let read = |e: &Element| (e.name.clone(), e.place, e.chosen, e.help.clone());
+        let on: Vec<_> = on.map(read).collect();
+        let room = words::room(&shared.borrow().drives[0], false, true);
+        let all = [
+            ("Work", (1, 2), false, format!(r"{}, C:\", words::PINNED)),
+            (
+                "Pictures",
+                (2, 2),
+                true,
+                format!(r"{}, C:\Work", words::PINNED),
+            ),
+            ("Stick (E:)", (1, 1), false, room),
+            (
+                "plan.docx",
+                (1, 1),
+                false,
+                format!(r"{}, C:\Work", words::USED),
+            ),
+        ];
+        let all = all
+            .map(|(name, place, chosen, help)| (name.to_string(), Some(place), Some(chosen), help));
+        assert_eq!(on, all);
+        // The keyboard is on what is chosen, and everything has a number.
+        let focus = t.focus.unwrap();
+        let at = t.items.iter().find(|e| e.id == focus).unwrap();
+        assert_eq!(at.name, "Pictures");
+        let mut ids: Vec<i32> = t.items.iter().map(|e| e.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), t.items.len());
+        // The button that takes the drive out says which one, at the side and
+        // on the page.
+        let out = words::eject("Stick (E:)");
+        assert_eq!(t.items.iter().filter(|e| e.name == out).count(), 2)
     }
 }

@@ -1,6 +1,7 @@
 //! A folder in memory: every name end to end, and a column for each thing
 //! that is known of a file. Nothing here owns a string of its own, so a
 //! million files are a handful of blocks of some fifty bytes a file.
+use super::Binned;
 use std::collections::HashMap;
 
 pub const FOLDER: u8 = 1;
@@ -10,6 +11,10 @@ pub const SYSTEM: u8 = 4;
 pub const LINK: u8 = 8;
 /// Its content is not on this PC. Reading it would fetch it.
 pub const AWAY: u8 = 16;
+/// A cloud keeps it, and it is on this PC as well.
+pub const HERE: u8 = 32;
+/// It is to stay on this PC, whatever room the cloud's program wants.
+pub const ALWAYS: u8 = 64;
 
 #[derive(Clone, Debug)]
 pub struct Listing {
@@ -29,6 +34,8 @@ pub struct Listing {
     kinds: Vec<Box<[u8]>>,
     known: HashMap<Box<[u8]>, u16>,
     last: (u64, u16),
+    /// For each file, where this is the bin. Empty for every folder.
+    pub(super) binned: Vec<Binned>,
 }
 impl Default for Listing {
     fn default() -> Self {
@@ -43,6 +50,7 @@ impl Default for Listing {
             kinds: vec![Box::default()],
             known: HashMap::new(),
             last: (0, 0),
+            binned: vec![],
         }
     }
 }
@@ -114,6 +122,24 @@ pub fn widen(src: &[u8], out: &mut Vec<u16>) {
                 0xdc00 + ((c - 0x10000) & 1023) as u16,
             ])
         }
+    }
+}
+
+/// What a cloud's program has said about a file, from its attributes alone.
+/// Asking for more could fetch it.
+fn cloud(attributes: u32, tag: u32) -> u8 {
+    // It is fetched by opening it, by reading it, or comes from a tape.
+    if attributes & 0x0044_1000 != 0 {
+        return AWAY;
+    }
+    // Kept here for good, or free to go when there is no room.
+    let (stays, may_go) = (attributes & 0x0008_0000 != 0, attributes & 0x0010_0000 != 0);
+    // The sixteen tags of files that are kept in step with a cloud.
+    let kept = attributes & 0x400 != 0 && tag & 0xffff_0fff == 0x9000_001a;
+    match (kept || stays || may_go, stays) {
+        (true, true) => HERE | ALWAYS,
+        (true, false) => HERE,
+        _ => 0,
     }
 }
 
@@ -225,7 +251,7 @@ impl Listing {
                 | flag(e.attributes & 4 != 0, SYSTEM)
                 // The bit of a tag that says it stands for another name.
                 | flag(e.attributes & 0x400 != 0 && e.tag & 0x2000_0000 != 0, LINK)
-                | flag(e.attributes & 0x0044_1000 != 0, AWAY),
+                | cloud(e.attributes, e.tag),
         );
     }
     /// Give back the room that was held for more.
@@ -372,6 +398,36 @@ mod tests {
         assert_eq!(list.extension(list.kind(0)), "txt");
         assert_eq!(list.kind(0), list.kind(1));
         assert_eq!(list.kind(3), 0)
+    }
+    /// Windows' own numbers for what a cloud's program says of a file.
+    #[test]
+    fn the_state_of_a_cloud_file_comes_from_its_attributes() {
+        const TAG: u32 = 0x9000_701a;
+        for (attributes, tag, state) in [
+            (0x20, 0, 0),
+            // Another kind of link, and a number that means nothing here.
+            (0x420, 0xa000_000c, LINK),
+            (0x20, TAG, 0),
+            (0x420, TAG, HERE),
+            (0x0008_0420, TAG, HERE | ALWAYS),
+            (0x0010_0020, 0, HERE),
+            (0x0040_1620, TAG, AWAY),
+            (0x0050_0420, TAG, AWAY),
+            (0x0004_0410, TAG, AWAY | FOLDER),
+            // Wanted here for good, and still on its way.
+            (0x0048_0420, TAG, AWAY),
+            (0x1000, 0, AWAY),
+        ] {
+            let mut list = Listing::default();
+            list.push(
+                &[65],
+                Found {
+                    tag,
+                    ..found(attributes, 1)
+                },
+            );
+            assert_eq!(list.flags[0], state, "{attributes:x}")
+        }
     }
     #[test]
     fn a_file_is_followed_through_a_rename_and_a_rewrite() {

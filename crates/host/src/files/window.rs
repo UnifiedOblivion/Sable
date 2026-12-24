@@ -17,7 +17,9 @@ use super::{
     *,
 };
 use ::files::{words, Files, Pin, Shared, Skin, Spot, Tab, Want, Whole};
-use platform_win::listing::{self, Home, Moment, Opened, Trouble, TypesWatch, Watch, Whereabouts};
+use platform_win::listing::{
+    self, Home, Moment, Opened, Place, Trouble, TypesWatch, Watch, Whereabouts,
+};
 use render::chain::{Card, Composer, Engine, Screen};
 use std::{
     cell::RefCell,
@@ -26,6 +28,7 @@ use std::{
     time::Instant,
 };
 
+mod act;
 mod events;
 mod frame;
 mod hear;
@@ -54,6 +57,10 @@ use work::Work;
 const PATIENCE: f64 = 0.15;
 /// After this long without a touch everything that can be let go is.
 const REST: f64 = 30.;
+/// This long after the last picture the device gives back what it keeps for
+/// the next one: some five MiB for every window. That one takes a fifth of a
+/// millisecond longer then.
+const DRAWN: f64 = 1.;
 /// The process ends this long after its last window. Until then the next one
 /// opens in a fraction of the time. While folders open in Sable it stays.
 const LINGER: f64 = 60.;
@@ -63,6 +70,9 @@ const COMMON: [&str; 16] = [
     "txt", "pdf", "png", "jpg", "zip", "docx", "xlsx", "pptx", "mp3", "mp4", "html", "json", "csv",
     "md", "gif", "ini",
 ];
+/// Windows is asked for the pinned folders and the drives no more often than
+/// this.
+const AGAIN: f64 = 2.;
 /// What is left of the time somebody outside waits when a window is shown
 /// without its folder. Then the folder may still come, and the window does.
 const LAST_CALL: f64 = 0.04;
@@ -160,6 +170,12 @@ struct Manager {
     backdrop: Option<Backdrop>,
     motion: bool,
     kept: Kept,
+    /// Whoever changes files for the windows. None until that is built.
+    engine_of_files: Option<Box<dyn act::Engine>>,
+    /// When Windows was last asked for the pinned folders and the drives, and
+    /// whether there was no window for a while since.
+    looked: f64,
+    stale: bool,
     watched: Vec<Watched>,
     /// Hears when Sable's settings change.
     settings: Option<Watch>,
@@ -168,6 +184,9 @@ struct Manager {
     /// When something was last pressed, moved or scrolled.
     touched: f64,
     rested: bool,
+    /// When the last picture was drawn, until the device has given back what
+    /// it kept.
+    drew: Option<f64>,
     /// Windows moves a window in a loop of its own, so ours stands still.
     looping: bool,
     /// Wakes this thread between two pictures, to the half millisecond.
@@ -196,6 +215,17 @@ fn said<T>(what: Result<T>) -> Option<T> {
     what.inspect_err(|e| eprintln!("Files: {e}")).ok()
 }
 
+/// The folder or the place that is asked for, and what is chosen in it.
+fn leads_to(ask: &Ask) -> (PathBuf, Vec<std::ffi::OsString>) {
+    let place = match ask {
+        Ask::Folder(folder) => return (folder.clone(), vec![]),
+        Ask::Select { folder, names } => return (folder.clone(), names.clone()),
+        Ask::Home => Place::Home,
+        Ask::Place(ask::Place::ThisPc) => Place::Pc,
+        Ask::Place(ask::Place::Bin) => Place::Bin,
+    };
+    (place.path(), vec![])
+}
 /// What is read before there is a window.
 #[derive(Default)]
 struct Begin {
@@ -248,11 +278,15 @@ impl Manager {
             motion: true,
             prefs,
             kept: begin.kept,
+            engine_of_files: None,
+            looked: now(),
+            stale: false,
             watched: vec![],
             settings: None,
             types: None,
             touched: now(),
             rested: false,
+            drew: None,
             looping: false,
             clock: Process(unsafe {
                 CreateWaitableTimerExW(
@@ -327,19 +361,42 @@ impl Manager {
 
     /// Open a window for what someone wants to see.
     fn ask(&mut self, ask: Ask) -> Result<HWND> {
-        let home = || self.shared.borrow().profile.clone().unwrap_or_default();
-        let (folder, names) = match ask {
-            Ask::Folder(folder) => (folder, vec![]),
-            Ask::Select { folder, names } => (folder, names),
-            // Their own pages come with the stage that reads them.
-            Ask::Home | Ask::Place(_) => (home(), vec![]),
-        };
+        let hwnd = self.open(ask)?;
+        self.reveal_pages();
+        Ok(hwnd)
+    }
+    /// The same, and it is shown later.
+    fn open(&mut self, ask: Ask) -> Result<HWND> {
+        let (folder, names) = leads_to(&ask);
         let hwnd = self.window(None, self.kept.size, None)?;
         if let Some(i) = self.at(hwnd) {
             self.windows[i].files.show(&folder, names)
         }
         self.serve(hwnd);
         Ok(hwnd)
+    }
+    /// Show the windows that open with a page. Nothing is read for one, but
+    /// it is not shown before there is something on it.
+    fn reveal_pages(&mut self) {
+        let shared = self.shared.borrow();
+        if shared.pins.is_empty() || shared.drives.is_empty() {
+            return;
+        }
+        drop(shared);
+        // From the last to the first, for one that comes too late is gone.
+        for i in (0..self.windows.len()).rev() {
+            let w = &self.windows[i];
+            if w.waits.is_some() && w.files.pane().page.is_some() {
+                self.reveal(i);
+            }
+        }
+    }
+    /// A page came up: see what is new. Whoever goes to and fro asks once.
+    fn look(&mut self) {
+        if now() - self.looked > AGAIN {
+            self.looked = now();
+            self.work.places()
+        }
     }
     /// Go once through all that the first window needs, with one that nobody
     /// ever sees. What Windows loads and compiles for it is there then when
@@ -361,29 +418,24 @@ impl Manager {
         if asked.is_over() {
             return;
         }
-        let there = match &ask {
-            Ask::Folder(folder) => self.showing(folder),
-            Ask::Select { folder, .. } => self.showing(folder),
-            Ask::Home | Ask::Place(_) => None,
-        };
+        let (folder, names) = leads_to(&ask);
+        // Win+E opens one more each time, as it always has.
+        let there = (ask != Ask::Home).then(|| self.showing(&folder)).flatten();
         let Some(i) = there else {
-            let made = said(self.ask(ask)).and_then(|hwnd| self.at(hwnd));
+            let made = said(self.open(ask)).and_then(|hwnd| self.at(hwnd));
             let Some(w) = made.map(|i| &mut self.windows[i]) else {
                 return asked.refuse();
             };
             (w.own, w.errand) = (false, Some(asked.number));
-            return w.waits_for(asked);
+            w.waits_for(asked);
+            return self.reveal_pages();
         };
         let w = &mut self.windows[i];
         let hwnd = w.hwnd;
         w.errand = None;
         w.files.now = now();
         w.dirty = true;
-        match ask {
-            Ask::Folder(folder) => w.files.turn_to(&folder),
-            Ask::Select { folder, names } => w.files.point_out(&folder, names),
-            _ => false,
-        };
+        w.files.point_out(&folder, names);
         if w.waits.is_some() {
             w.waits_for(asked)
         } else if asked.may_show(hwnd) {
@@ -427,7 +479,8 @@ impl Manager {
         files.size = (pixels.0 as f32 / scale, pixels.1 as f32 / scale);
         files.now = now();
         files.lay();
-        self.empty = None;
+        // Drives may have come and gone while nobody here would have heard.
+        self.stale |= self.empty.take().is_some_and(|e| now() - e > AGAIN);
         self.touched = now();
         self.rested = false;
         self.windows.push(Win {
@@ -536,9 +589,15 @@ impl Manager {
         }
         let (tools, skin) = ((&*self.renderer, &self.engine, &self.composer), self.skin);
         let drawn = w.screen.frame(tools, pixels, scale, |c| f.draw(c, &skin));
+        // Behind the one in use it stays as it is, most often for long, and
+        // needs nothing for a next picture.
+        if !f.active && !w.moving && f.over.is_none() {
+            w.screen.trim()
+        }
         #[cfg(test)]
         w.log.push((at, now()));
         self.turns.drawn(w.hwnd, at);
+        self.drew = Some(at);
         self.find_icons();
         self.drawn_for_access(i);
         if drawn.is_err() && self.engine.lost() {
@@ -597,6 +656,7 @@ impl Manager {
             .chain([
                 self.turns.next(self.engine.warp, still),
                 (!resting).then_some(self.touched + REST),
+                self.drew.map(|t| t + DRAWN),
                 self.empty
                     .filter(|_| self.keeper.is_none())
                     .map(|e| e + LINGER),
@@ -627,6 +687,9 @@ impl Manager {
             }
         }
         self.take_turns();
+        if self.drew.take_if(|t| *t + DRAWN <= at).is_some() {
+            self.engine.trim()
+        }
         if !self.rested && self.touched + REST <= at {
             self.go_to_rest()
         }
@@ -669,6 +732,7 @@ impl Manager {
         }
         self.serve_all();
         self.engine.trim();
+        self.drew = None;
         let _ = release_free_heap();
     }
 }

@@ -6,6 +6,7 @@ use crate::{
     mouse::FILTER_TEXT,
     words, Choice, Deed, Field, Files, Part, Rect, Spot,
 };
+use platform_win::listing::Place;
 use render::{mix, Canvas, Glyph, InterfaceStyle, Line, WHITE};
 
 /// The red of a close button, as Windows has it.
@@ -39,14 +40,12 @@ impl Files {
             _ if hot => mix(s.quiet(), WHITE, 0.5),
             _ => s.quiet(),
         };
-        marks::folder(
-            c,
-            s,
-            at.x + 8.,
-            at.mid() - 8.,
-            16.,
-            if on { 1. } else { 0.7 },
-        );
+        let t = &self.tabs[i];
+        let (x, y) = (at.x + 8., at.mid() - 8.);
+        match Place::of(t.panes[t.pane].shown_path(self.now)) {
+            Some(place) => c.glyph_stamp(marks::of_place(place), x, y, 16., ink),
+            None => marks::folder(c, s, x, y, 16., if on { 1. } else { 0.7 }),
+        }
         let shows_close = close.filter(|_| on || hot);
         let right = shows_close.map_or(at.right() - 8., |c| c.x - 4.);
         let from = at.x + 32.;
@@ -272,9 +271,10 @@ impl Files {
             match choice {
                 Choice::Folder { name, text } => {
                     let (x, y) = (row.x + 8., row.mid() - 8.);
-                    match theme {
-                        Some(_) => c.glyph_stamp(Glyph::Folder, x, y, 16., ink),
-                        None => marks::folder(c, s, x, y, 16., 1.),
+                    match (words::place_called(text), theme) {
+                        (Some(place), _) => c.glyph_stamp(marks::of_place(place), x, y, 16., quiet),
+                        (_, Some(_)) => c.glyph_stamp(Glyph::Folder, x, y, 16., ink),
+                        _ => marks::folder(c, s, x, y, 16., 1.),
                     }
                     let w = c.renderer().line_width(name, TEXT, 0).min(row.w - 48.);
                     c.line_of(line(name, row.x + 32., row.mid(), row.w - 40., TEXT, ink));

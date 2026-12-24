@@ -1,20 +1,9 @@
 //! The places at the side: the pinned folders and the drives.
-use super::{line, marks, Skin};
+use super::{line, marks, page, Skin};
 use crate::{layout::TEXT, words, Files, Rect, Spot};
-use platform_win::listing::{DriveKind, Home};
-use render::{mix, Canvas, Glyph, InterfaceStyle, Line, TABULAR, WHITE};
+use platform_win::listing::Place;
+use render::{mix, Canvas, InterfaceStyle, Line, TABULAR, WHITE};
 
-fn glyph(home: Home) -> Glyph {
-    match home {
-        Home::Desktop => Glyph::Display,
-        Home::Downloads => Glyph::Download,
-        Home::Documents => Glyph::File,
-        Home::Pictures => Glyph::Image,
-        Home::Music => Glyph::Music,
-        Home::Videos => Glyph::Film,
-        Home::Profile => Glyph::Folder,
-    }
-}
 impl Files {
     pub(super) fn draw_side(&self, c: &Canvas, s: &Skin) {
         let shared = self.shared.borrow();
@@ -23,6 +12,7 @@ impl Files {
         if !folded {
             for (spot, name) in [
                 (Spot::Pin(0), words::PINNED),
+                (Spot::Place(0), words::PLACES),
                 (Spot::Drive(0), words::DRIVES),
             ] {
                 if let Some(first) = self.control(spot) {
@@ -45,9 +35,23 @@ impl Files {
             };
             let on = best == Some(&pin.path);
             let ink = self.draw_place(c, s, Spot::Pin(i), at, on);
-            c.glyph_stamp(glyph(pin.home), at.x + 8., at.mid() - 8., 16., ink.1);
+            let mark = marks::of_home(pin.home);
+            c.glyph_stamp(mark, at.x + 8., at.mid() - 8., 16., ink.1);
             if !folded {
-                let name = words::home(pin.home);
+                let name = shared.name_of(&pin.path);
+                c.line_of(line(&name, at.x + 32., at.mid(), at.w - 40., TEXT, ink.0));
+            }
+        }
+        for (i, place) in Place::ALL.into_iter().enumerate() {
+            let Some(at) = self.control(Spot::Place(i)).map(|c| c.at) else {
+                continue;
+            };
+            let on = Place::of(here) == Some(place);
+            let ink = self.draw_place(c, s, Spot::Place(i), at, on);
+            let mark = marks::of_place(place);
+            c.glyph_stamp(mark, at.x + 8., at.mid() - 8., 16., ink.1);
+            if !folded {
+                let name = words::place(place);
                 c.line_of(line(name, at.x + 32., at.mid(), at.w - 40., TEXT, ink.0));
             }
         }
@@ -57,7 +61,16 @@ impl Files {
             };
             let on = best.is_none() && within(&d.root);
             let ink = self.draw_place(c, s, Spot::Drive(i), at, on);
-            self.draw_drive(c, s, d, at, ink, folded)
+            let ejecting = shared.ejecting.contains(&d.root);
+            let button = self.control(Spot::Eject(i)).is_some();
+            let room = Rect {
+                w: at.w - if button { 28. } else { 0. },
+                ..at
+            };
+            self.draw_drive(c, s, (d, ejecting), room, ink, folded);
+            if button {
+                self.draw_eject(c, s, Spot::Eject(i), ejecting)
+            }
         }
     }
     /// What a place stands on, and the ink for its name and its mark.
@@ -104,14 +117,12 @@ impl Files {
         &self,
         c: &Canvas,
         s: &Skin,
-        d: &platform_win::listing::Drive,
+        (d, ejecting): (&platform_win::listing::Drive, bool),
         at: Rect,
         (ink, mark): (u32, u32),
         folded: bool,
     ) {
-        let used = d
-            .room
-            .map(|(free, all)| 1. - free as f32 / all.max(1) as f32);
+        let used = page::used(d);
         let ring = s.is(InterfaceStyle::Sable) && c.theme().is_none();
         let mid = if folded { at.mid() } else { at.y + 13. };
         match used.filter(|_| ring) {
@@ -120,12 +131,8 @@ impl Files {
                 marks::gauge(c, s, Rect::new(at.x + 6., mid - 10., 20., 20.), used)
             }
             None => {
-                let g = match d.kind {
-                    DriveKind::Network => Glyph::Network,
-                    _ => Glyph::Drive,
-                };
                 let y = if folded || ring { at.mid() } else { mid };
-                c.glyph_stamp(g, at.x + 8., y - 8., 16., mark)
+                c.glyph_stamp(page::of_drive(d), at.x + 8., y - 8., 16., mark)
             }
         }
         if folded {
@@ -135,18 +142,15 @@ impl Files {
         let name = words::drive(&d.label, d.letter);
         c.line_of(line(&name, x, mid, w, TEXT, ink));
         let low = at.y + 28.;
-        let Some((free, _)) = d.room else {
-            // It has not answered yet, and may never.
-            c.line_of(line(words::NO_ANSWER, x, low, w, 11., s.faint()));
-            return;
-        };
-        let free = words::free(free);
+        let free = words::room(d, ejecting, false);
         let wide = c.renderer().line_width(&free, 11., TABULAR);
         let text = Line {
             weight: TABULAR,
             ..line(&free, x, low, w, 11., s.faint())
         };
-        if ring || c.theme().is_some() {
+        // A bar too short to say anything is left out.
+        let none = used.is_none() || ejecting || w - wide < 34.;
+        if ring || c.theme().is_some() || none {
             c.line_of(text);
             return;
         }

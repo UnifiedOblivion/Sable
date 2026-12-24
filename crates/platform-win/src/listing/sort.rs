@@ -24,6 +24,8 @@ pub enum By {
     Modified,
     Kind,
     Size,
+    /// The folder a file in the bin was in.
+    From,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sort {
@@ -202,6 +204,26 @@ pub fn by_name(list: &Listing) -> Vec<u32> {
     });
     items.into_iter().map(|i| i.1).collect()
 }
+/// The place of the folder each file in the bin was in, among all of them.
+fn origins(list: &Listing) -> Vec<u32> {
+    let mut all: Vec<(Vec<u8>, usize)> = (0..list.len())
+        .map(|i| {
+            let mut of = vec![];
+            let folder = list.was_in(i).map(|f| f.to_string_lossy().into_owned());
+            let wide: Vec<u16> = folder.unwrap_or_default().encode_utf16().collect();
+            key(&wide, &mut of);
+            (of, i)
+        })
+        .collect();
+    all.sort_unstable();
+    let mut places = vec![0; all.len()];
+    let mut place = 0;
+    for (at, (of, i)) in all.iter().enumerate() {
+        place += u32::from(at > 0 && all[at - 1].0 != *of);
+        places[*i] = place
+    }
+    places
+}
 /// The entries as a column wants them. `names` is their order by name, which
 /// settles what is equal. `kinds` is the place of each extension's words
 /// among all of them. Folders stay first in both directions.
@@ -218,8 +240,14 @@ pub fn arranged(list: &Listing, names: &[u32], sort: Sort, kinds: &[u32]) -> Vec
         }
         return order;
     }
+    let folders_of = if sort.by == By::From {
+        origins(list)
+    } else {
+        vec![]
+    };
     let value = |i: usize| match sort.by {
         By::Name => 0,
+        By::From => folders_of.get(i).copied().unwrap_or(0) as u64,
         By::Modified => list.time(i) as u64,
         By::Kind => kinds.get(list.kind(i) as usize).copied().unwrap_or(0) as u64,
         By::Size => list.size(i),

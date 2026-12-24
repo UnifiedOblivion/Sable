@@ -6,21 +6,27 @@
 //! none of it may run on a thread that owns a window. See [`waits`].
 use super::*;
 
+mod bin;
+mod eject;
 mod entries;
 mod kinds;
 mod moment;
 mod open;
 mod places;
+mod quick;
 mod read;
 mod sort;
 mod typed;
 pub mod waits;
 mod watch;
+pub use bin::*;
+pub use eject::*;
 pub use entries::*;
 pub use kinds::*;
 pub use moment::*;
 pub use open::*;
 pub use places::*;
+pub use quick::*;
 pub use read::*;
 pub use sort::*;
 pub use typed::*;

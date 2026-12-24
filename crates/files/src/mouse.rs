@@ -5,7 +5,7 @@ use crate::{
     layout::{INSET, TEXT, TITLE},
     Chosen, Deed, Files, Mods, Part, Rect, Spot, Want, Whole,
 };
-use platform_win::listing::{By, FOLDER};
+use platform_win::listing::{By, Place, FOLDER};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -171,6 +171,8 @@ impl Files {
                     if !self.pane().folder.as_ref().is_some_and(chosen) {
                         self.press_row(row, Mods::default())
                     }
+                } else if let Some(Spot::Cell(i, k)) = over {
+                    self.choose_cell(i, k)
                 } else if let Some(Spot::Blank(_)) = over {
                     self.clear_choice()
                 }
@@ -189,6 +191,9 @@ impl Files {
         pane.slide = None;
         if let Some(f) = &mut pane.folder {
             f.chosen.clear()
+        }
+        if let Some(page) = &mut pane.page {
+            page.on = None
         }
     }
     fn left(&mut self, over: Option<Spot>, at: (f32, f32), clicks: u8, m: Mods) {
@@ -209,8 +214,13 @@ impl Files {
                     Hold::Nothing
                 }
             }
+            // Ctrl opens it in a tab, as it does at the side.
+            Spot::Cell(i, k) if clicks > 1 || m.ctrl => return self.open_cell(i, k, m.ctrl),
+            Spot::Cell(i, k) => return self.choose_cell(i, k),
             Spot::Beside(i, _) | Spot::Blank(i) => {
-                let Some(f) = &self.pane().folder else { return };
+                let Some(f) = &self.pane().folder else {
+                    return self.clear_choice();
+                };
                 let list = self.layout.panes[i].list;
                 let hold = Hold::Band {
                     pane: i,
@@ -339,7 +349,7 @@ impl Files {
                 let room = l.list.h - 8. - l.thumb.map_or(0., |t| t.h);
                 let part = ((at.1 - grip - l.list.y - 4.) / room.max(1.)).clamp(0., 1.);
                 let p = &mut self.panes_mut()[pane];
-                let most = p.folder.as_ref().map_or(0., |f| f.most(row, view));
+                let most = p.most(row, view);
                 p.scroll_to((part as f64 * most).round(), row, view)
             }
             Hold::Edge {
@@ -472,7 +482,9 @@ impl Files {
             Spot::Column(i, by) => self.sort(i, by),
             Spot::Step(i) => self.next_step(i),
             Spot::Choice(i) => self.take_choice(i),
-            Spot::Crumb(..) | Spot::Pin(_) | Spot::Drive(_) => {
+            Spot::Cell(i, k) => self.open_cell(i, k, m.ctrl),
+            Spot::Eject(_) | Spot::Out(..) => self.eject(spot),
+            Spot::Crumb(..) | Spot::Pin(_) | Spot::Place(_) | Spot::Drive(_) => {
                 if let Some(path) = self.leads_to(spot) {
                     if m.ctrl {
                         self.open_tab(&path, true)
@@ -489,9 +501,19 @@ impl Files {
         match spot {
             Spot::Crumb(i, k) => Some(self.layout.panes.get(i)?.crumbs.get(k)?.path.clone()),
             Spot::Pin(i) => Some(self.shared.borrow().pins.get(i)?.path.clone()),
+            Spot::Place(i) => Some(Place::ALL.get(i)?.path()),
             Spot::Drive(i) => Some(self.shared.borrow().drives.get(i)?.root.clone()),
+            Spot::Cell(i, k) => {
+                let cell = self.cell_at(i, k)?;
+                let shared = self.shared.borrow();
+                let folder = cell.used(&shared).is_none_or(|u| u.folder);
+                folder.then(|| cell.path.clone())
+            }
             Spot::Row(i, row) | Spot::Beside(i, row) => {
                 let f = self.panes().get(i)?.folder.as_ref()?;
+                if f.is_bin() {
+                    return None;
+                }
                 let entry = f.entry(row)?;
                 f.list.is(entry as usize, FOLDER).then(|| f.path_of(entry))
             }
@@ -606,6 +628,8 @@ fn pane_of(spot: Spot) -> Option<usize> {
         | Spot::Inside(i, _)
         | Spot::Column(i, _)
         | Spot::Edge(i, _)
+        | Spot::Cell(i, _)
+        | Spot::Out(i, _)
         | Spot::Row(i, _)
         | Spot::Beside(i, _) => Some(i),
         _ => None,

@@ -2,7 +2,7 @@
 //! are told to it, and what it wants done is read back.
 use super::*;
 use crate::folder::tests::loaded;
-use platform_win::listing::{Drive, DriveKind, Home, Typed};
+use platform_win::listing::{Drive, DriveKind, Home, Typed, Used};
 
 pub(crate) const NONE: Mods = Mods {
     ctrl: false,
@@ -27,11 +27,11 @@ impl Stage {
         let shared = Shared {
             pins: vec![
                 Pin {
-                    home: Home::Desktop,
+                    home: Some(Home::Desktop),
                     path: r"C:\Users\one\Desktop".into(),
                 },
                 Pin {
-                    home: Home::Downloads,
+                    home: Some(Home::Downloads),
                     path: r"C:\Users\one\Downloads".into(),
                 },
             ],
@@ -42,6 +42,7 @@ impl Stage {
                 label: "System".into(),
                 kind: DriveKind::Fixed,
                 room: Some((1 << 37, 1 << 39)),
+                comes_out: false,
             }],
             ..Default::default()
         };
@@ -70,6 +71,29 @@ impl Stage {
         self.f.lay();
         path.expect("a folder was asked for")
     }
+    /// The same for the bin: files by where they were.
+    pub fn answer_bin(&mut self, files: &[File]) {
+        let wants = self.f.wants().into_iter();
+        let mut reads = wants.filter_map(|w| match w {
+            Want::Read { ticket, sort, .. } => Some((ticket, sort)),
+            _ => None,
+        });
+        let (ticket, sort) = reads.next().expect("the bin was asked for");
+        let list = Listing::sample_bin(files.iter().copied());
+        let names = platform_win::listing::by_name(&list);
+        let order = platform_win::listing::arranged(&list, &names, sort, &[]);
+        let l = Loaded {
+            path: Place::Bin.path(),
+            list: Arc::new(list),
+            names: Arc::new(names),
+            order: Arc::new(order),
+            sort,
+            at: None,
+            free: None,
+        };
+        assert!(self.f.loaded(ticket, Ok(l)));
+        self.f.lay()
+    }
     pub fn show(&mut self, path: &str, files: &[File]) {
         self.f.show(Path::new(path), vec![]);
         self.answer(files);
@@ -94,7 +118,7 @@ impl Stage {
         }
         self.f.lay()
     }
-    fn middle(&self, spot: Spot) -> (f32, f32) {
+    pub fn middle(&self, spot: Spot) -> (f32, f32) {
         let at = self
             .f
             .control(spot)
@@ -250,7 +274,7 @@ fn the_path_is_written_and_followed() {
         let all = &s.f.layout.panes[0].crumbs;
         all.iter().map(|c| c.name.clone()).collect()
     };
-    assert_eq!(crumbs(&s), ["Home", "Projects", "Sable"]);
+    assert_eq!(crumbs(&s), ["one", "Projects", "Sable"]);
     s.key(Key::Letter('L'), CTRL);
     let a = s.f.address.as_ref().unwrap();
     assert_eq!(a.field.chosen(), r"C:\Users\one\Projects\Sable");
@@ -502,18 +526,288 @@ fn many_files_are_opened_only_after_a_yes() {
     s.key(Key::Enter, NONE);
     assert!(matches!(&s.f.wants()[..], [Want::Open(f)] if f.len() == 40))
 }
+/// What the page in sight has on it.
+fn on_page(s: &Stage) -> Vec<&str> {
+    let cells = &s.f.layout.panes[s.f.at_pane()].cells;
+    cells.iter().map(|c| c.name.as_str()).collect()
+}
+fn chosen_cell(s: &Stage) -> Option<&str> {
+    let pane = s.f.at_pane();
+    let k = s.f.cell_on(pane)?;
+    s.f.cell_at(pane, k).map(|c| c.name.as_str())
+}
+/// More places than one: a drive that comes out, and things used before.
+fn furnish(s: &mut Stage) {
+    let mut shared = s.f.shared.borrow_mut();
+    shared.pins.push(Pin {
+        home: None,
+        path: r"C:\Work".into(),
+    });
+    let stick = Drive {
+        root: r"E:\".into(),
+        letter: 'E',
+        label: "Stick".into(),
+        kind: DriveKind::Removable,
+        room: Some((1 << 30, 1 << 34)),
+        comes_out: true,
+    };
+    shared.drives.push(stick);
+    let used = |path: &str, folder| Used {
+        path: path.into(),
+        folder,
+        time: 1,
+    };
+    shared.used = vec![
+        used(r"C:\Work\plan.docx", false),
+        used(r"C:\Work\Old", true),
+        used(r"C:\Else\plum.txt", false),
+    ];
+    drop(shared);
+    s.f.lay()
+}
+#[test]
+fn home_and_this_pc_are_pages_that_are_there_at_once() {
+    let mut s = Stage::new();
+    furnish(&mut s);
+    s.show(r"C:\work", &FEW);
+    s.key(Key::Home, ALT);
+    // Nothing is read. Windows is only asked what is new.
+    assert!(matches!(&s.f.wants()[..], [Want::Look]));
+    assert_eq!((s.f.title(0), s.f.pane().back.len()), ("Home".into(), 1));
+    let all = [
+        "Desktop",
+        "Downloads",
+        "Work",
+        "System (C:)",
+        "Stick (E:)",
+        "plan.docx",
+        "Old",
+        "plum.txt",
+    ];
+    assert_eq!(on_page(&s), all);
+    assert_eq!(s.f.status().0, "8 items");
+    // The first key goes to what is first. Up and down go line by line.
+    s.key(Key::Down, NONE);
+    s.key(Key::Right, NONE);
+    assert_eq!(chosen_cell(&s), Some("Downloads"));
+    s.key(Key::Down, NONE);
+    assert_eq!(chosen_cell(&s), Some("Stick (E:)"));
+    assert_eq!(s.f.status().0, "1.00 GB free of 16.0 GB");
+    s.key(Key::Down, NONE);
+    s.key(Key::Down, NONE);
+    assert_eq!(chosen_cell(&s), Some("Old"));
+    // A word that is typed, and one letter again and again.
+    s.f.now += 5.;
+    s.text("plu");
+    assert_eq!(chosen_cell(&s), Some("plum.txt"));
+    s.f.now += 5.;
+    s.text("p");
+    s.text("p");
+    assert_eq!(chosen_cell(&s), Some("plum.txt"));
+    s.key(Key::Enter, NONE);
+    let file = PathBuf::from(r"C:\Else\plum.txt");
+    assert!(matches!(&s.f.wants()[..], [Want::Open(f)] if f[..] == [file]));
+    // It is as it was when one comes back to it.
+    s.key(Key::Up, NONE);
+    s.key(Key::Enter, NONE);
+    assert_eq!(s.answer(&FEW), Path::new(r"C:\Work\Old"));
+    s.key(Key::Left, ALT);
+    assert_eq!(chosen_cell(&s), Some("Old"));
+    assert_eq!((s.f.pane().back.len(), s.f.pane().forward.len()), (1, 1));
+    s.key(Key::Right, ALT);
+    assert_eq!(s.answer(&FEW), Path::new(r"C:\Work\Old"));
+    // A filter leaves some of it, or says that it leaves nothing.
+    s.key(Key::Left, ALT);
+    s.key(Key::Letter('F'), CTRL);
+    s.text("wo");
+    assert_eq!(on_page(&s), ["Work"]);
+    s.text("nder");
+    assert_eq!(s.f.state(0).unwrap().step, words::CLEAR_FILTER);
+    s.press(Spot::Step(0));
+    assert_eq!(on_page(&s).len(), 8);
+    // What goes elsewhere while it is chosen is chosen no longer.
+    s.text("Dow");
+    s.f.shared.borrow_mut().pins.remove(1);
+    s.f.lay();
+    assert_eq!((chosen_cell(&s), on_page(&s).len()), (None, 7))
+}
+#[test]
+fn up_from_a_drive_leads_to_this_pc() {
+    let mut s = Stage::new();
+    furnish(&mut s);
+    s.show(r"E:\Photos", &FEW);
+    s.press(Spot::Up);
+    s.answer(&FEW);
+    assert!(s.f.can(Deed::Up));
+    s.press(Spot::Up);
+    assert_eq!(s.f.title(0), "This PC");
+    assert_eq!(on_page(&s), ["System (C:)", "Stick (E:)"]);
+    assert_eq!(chosen_cell(&s), Some("Stick (E:)"));
+    assert!(!s.f.can(Deed::Up));
+    // The arrow behind its name lists the drives, without a question.
+    s.f.wants();
+    s.press(Spot::Inside(0, 0));
+    assert_eq!(s.f.address.as_ref().unwrap().choices.len(), 2);
+    assert!(s.f.wants().is_empty());
+    s.key(Key::Escape, NONE);
+    // The box says what the place is called, and takes that name.
+    s.key(Key::Letter('L'), CTRL);
+    assert_eq!(s.f.address.as_ref().unwrap().field.text, "This PC");
+    s.text("recycle bin");
+    s.key(Key::Enter, NONE);
+    let bin = Place::Bin.path();
+    assert!(
+        matches!(s.f.wants().last(), Some(Want::Read { path, sort, .. })
+            if *path == bin && sort.by == By::Modified && sort.down)
+    );
+    // Twice opens, once chooses, and Ctrl opens a tab behind.
+    s.press(Spot::Place(1));
+    s.f.wants();
+    let at = s.middle(Spot::Cell(0, 1));
+    s.click(at, NONE);
+    assert_eq!(chosen_cell(&s), Some("Stick (E:)"));
+    s.click(at, CTRL);
+    assert_eq!((s.f.tabs.len(), s.f.tab), (2, 0));
+    s.f.down(Button::Left, at, 2, NONE);
+    s.f.up(Button::Left, at, NONE);
+    s.answer(&FEW);
+    assert_eq!(s.f.title(0), "Stick (E:)")
+}
+#[test]
+fn a_drive_is_asked_to_go_once_and_what_was_on_it_leaves() {
+    let mut s = Stage::new();
+    furnish(&mut s);
+    s.show(r"E:\Photos", &FEW);
+    s.f.open_tab(Path::new(r"C:\Work"), false);
+    s.answer(&FEW);
+    // Only the one that comes out has the button.
+    assert!(s.f.control(Spot::Eject(0)).is_none());
+    s.press(Spot::Eject(1));
+    s.press(Spot::Eject(1));
+    let root = PathBuf::from(r"E:\");
+    assert!(matches!(&s.f.wants()[..], [Want::Eject(r)] if *r == root));
+    let held = Ejected::Held(vec!["Paint".into(), "Word".into()]);
+    s.f.ejected("Stick (E:)", &held);
+    let said = "Paint and Word are still using Stick (E:)";
+    assert_eq!(s.f.status(), (said.into(), true));
+    // It went. The tab behind that showed it is at This PC now.
+    s.f.shared.borrow_mut().ejecting.clear();
+    assert!(!s.f.drive_gone(&root));
+    assert_eq!(
+        (s.f.title(0), s.f.title(1)),
+        ("This PC".into(), "Work".into())
+    );
+    // The same button on the page.
+    s.f.choose_tab(0);
+    s.f.lay();
+    s.f.wants();
+    s.press(Spot::Out(0, 1));
+    assert!(matches!(&s.f.wants()[..], [Want::Eject(r)] if *r == root))
+}
+#[test]
+fn the_bin_shows_where_things_were_and_opens_none_of_them() {
+    let mut s = Stage::new();
+    s.f.show(&Place::Bin.path(), vec![]);
+    let bin = [
+        (r"C:\Work\old plan.txt", 10, 30, 0),
+        (r"C:\Else\Sketches", 0, 50, 0x10),
+        (r"C:\Work\b.txt", 5, 40, 0),
+    ];
+    s.answer_bin(&bin);
+    // What went last comes first, folders before files as everywhere.
+    assert_eq!(s.names(), ["Sketches", "b.txt", "old plan.txt"]);
+    let name = |s: &Stage, by| s.f.control(Spot::Column(0, by)).unwrap().name.clone();
+    assert_eq!(name(&s, By::Modified), "Deleted");
+    assert_eq!(name(&s, By::From), "Original location");
+    s.press(Spot::Column(0, By::From));
+    assert_eq!(s.names(), ["Sketches", "b.txt", "old plan.txt"]);
+    s.click(s.row(1, false), NONE);
+    s.key(Key::Enter, NONE);
+    let wants = s.f.wants();
+    assert!(!wants.iter().any(|w| matches!(w, Want::Open(_))));
+    assert_eq!(s.f.status(), (words::RESTORE_FIRST.into(), true));
+    // Its path is the one it had.
+    s.f.act(Deed::CopyPath);
+    let path = "\"C:\\Work\\b.txt\"";
+    assert!(matches!(&s.f.wants()[..], [Want::Copy(t)] if t == path));
+    // Nobody restores or empties anything until there is somebody who can.
+    let find = |s: &mut Stage| {
+        s.f.write_path(Some(">empty the"));
+        let n = s.f.address.as_ref().unwrap().choices.len();
+        s.f.leave_address();
+        n
+    };
+    s.f.act(Deed::Restore);
+    s.f.act(Deed::EmptyBin);
+    assert!(find(&mut s) == 0 && s.f.wants().is_empty());
+    s.f.shared.borrow_mut().acts = true;
+    assert_eq!(find(&mut s), 1);
+    s.f.act(Deed::Restore);
+    s.f.act(Deed::EmptyBin);
+    assert!(
+        matches!(&s.f.wants()[..], [Want::Restore(b), Want::EmptyBin]
+        if b.len() == 1 && b[0].from == Path::new(r"C:\Work\b.txt"))
+    );
+    s.f.show(&Place::Bin.path(), vec![]);
+    s.answer_bin(&[]);
+    assert_eq!(s.f.state(0).unwrap().step, words::GO_HOME);
+    s.press(Spot::Step(0));
+    assert_eq!(s.f.title(0), "Home")
+}
+#[test]
+fn a_page_scrolls_to_what_the_keyboard_is_on() {
+    let mut s = Stage::new();
+    furnish(&mut s);
+    s.f.size = (560., 380.);
+    s.f.act(Deed::Go(Place::Home));
+    s.f.lay();
+    let l = |s: &Stage| s.f.layout.panes[0].clone();
+    assert!(l(&s).thumb.is_some());
+    s.key(Key::End, NONE);
+    let (page, last) = (l(&s), l(&s).cells.last().unwrap().at);
+    assert!(last.foot() <= page.list.foot() && last.y > page.list.y);
+    assert!(s.f.pane().top().unwrap() > 0.);
+    s.key(Key::Home, NONE);
+    // With the line over it.
+    assert_eq!(s.f.pane().top(), Some(0.));
+    s.f.pointer = Some((400., 300.));
+    s.f.wheel(1., 3., NONE);
+    while s.f.step(1. / 144.) {}
+    assert_eq!(s.f.pane().top(), Some(84.));
+    // Half of a tile at the edge can be pressed, and nothing moves for it.
+    s.f.lay();
+    let cut = l(&s)
+        .cells
+        .iter()
+        .position(|c| c.at.y < page.list.y && c.at.foot() > page.list.y);
+    if let Some(k) = cut {
+        s.click(s.middle(Spot::Cell(0, k)), NONE);
+        assert_eq!((s.f.cell_on(0), s.f.pane().top()), (Some(k), Some(84.)))
+    }
+}
 #[test]
 fn what_lies_in_a_window_never_lies_on_something_else() {
+    lies_apart(false);
+    lies_apart(true)
+}
+fn lies_apart(pages: bool) {
     let mut s = Stage::new();
     let names = many(50);
-    s.show(
-        r"C:\Users\one\a\rather\long\way\down\to\where\the\files\are",
-        &of(&names),
-    );
+    if pages {
+        furnish(&mut s);
+        s.f.act(Deed::Go(Place::Home))
+    } else {
+        s.show(
+            r"C:\Users\one\a\rather\long\way\down\to\where\the\files\are",
+            &of(&names),
+        )
+    }
     for split in [false, true] {
         if split {
             s.f.act(Deed::Split);
-            s.answer(&of(&names));
+            if !pages {
+                s.answer(&of(&names));
+            }
         }
         for tabs in 0..3 {
             for _ in 0..tabs * 12 {
@@ -532,6 +826,8 @@ fn what_lies_in_a_window_never_lies_on_something_else() {
                         s,
                         Spot::CloseTab(_)
                             | Spot::ClearFilter(_)
+                            | Spot::Eject(_)
+                            | Spot::Out(..)
                             | Spot::Crumb(..)
                             | Spot::Inside(..)
                             | Spot::Edge(..)

@@ -1,5 +1,6 @@
 //! Tabs, and the two panes a tab can have.
-use crate::{pane::Then, words, Files, Pane, Part, Want, Whole};
+use crate::{is_root, pane::Then, words, Files, Pane, Part, Want, Whole};
+use platform_win::listing::Place;
 use std::{ffi::OsString, path::Path};
 
 pub struct Tab {
@@ -186,10 +187,13 @@ impl Files {
         self.part = Part::List;
         self.wants.extend(wants)
     }
-    /// The folder above, with the one a person comes from chosen in it.
+    /// The folder above, with the one a person comes from chosen in it. The
+    /// drives lie in This PC.
     pub(crate) fn go_up(&mut self) {
         let path = self.pane().shown_path(self.now).to_owned();
-        if let Some(above) = path.parent() {
+        if is_root(&path) {
+            self.show(&Place::Pc.path(), vec![path.into()])
+        } else if let Some(above) = above(&path) {
             let from = path.file_name().map(Into::into);
             self.show(above, from.into_iter().collect())
         }
@@ -200,8 +204,15 @@ impl Files {
         match deed {
             crate::Deed::Back => !pane.back.is_empty(),
             crate::Deed::Forward => !pane.forward.is_empty(),
-            crate::Deed::Up => pane.shown_path(self.now).parent().is_some(),
+            crate::Deed::Up => {
+                let here = pane.shown_path(self.now);
+                is_root(here) || above(here).is_some()
+            }
             _ => true,
         }
     }
+}
+/// The folder that holds another. Nothing holds a place.
+fn above(path: &Path) -> Option<&Path> {
+    path.parent().filter(|p| !p.as_os_str().is_empty())
 }

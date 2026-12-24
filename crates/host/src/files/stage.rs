@@ -74,12 +74,16 @@ pub fn beside<T: Send>(work: impl FnOnce() -> T + Send) -> T {
 /// The windows of this thread with the first of them, which shows a folder.
 /// Sable's settings on this PC are not read.
 pub fn open(folder: &Path, prefs: Preferences) -> HWND {
+    begin(Ask::Folder(folder.into()), prefs)
+}
+/// The same with whatever is asked for.
+pub fn begin(ask: Ask, prefs: Preferences) -> HWND {
     let mut m = Manager::new(None, Post::new().unwrap()).unwrap();
     m.show = SW_SHOWNA;
     m.turns.cards = false;
     m.prefs = prefs;
     m.dress(None);
-    let hwnd = m.ask(Ask::Folder(folder.into())).unwrap();
+    let hwnd = m.ask(ask).unwrap();
     MANAGER.set(Some(m));
     hwnd
 }

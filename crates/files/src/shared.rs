@@ -1,7 +1,7 @@
 //! What all windows know together: how each folder is looked at, the types
-//! of files met so far, the pinned folders and the drives.
+//! of files met so far, the pinned folders, the drives and what was used last.
 use crate::{words, Columns};
-use platform_win::listing::{Drive, Home, Kind, Sort};
+use platform_win::listing::{By, Drive, Home, Kind, Place, Sort, Used};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -12,6 +12,18 @@ use std::{
 pub struct View {
     pub sort: Sort,
     pub columns: Columns,
+}
+impl View {
+    /// The bin, until it has a view of its own: what went last is on top.
+    pub fn bin() -> Self {
+        Self {
+            sort: Sort {
+                by: By::Modified,
+                down: true,
+            },
+            columns: Columns::bin(),
+        }
+    }
 }
 /// The folders that are looked at in a way of their own.
 #[derive(Default)]
@@ -34,7 +46,10 @@ impl Views {
                 return view.clone();
             }
         }
-        View::default()
+        match Place::of(path) {
+            Some(Place::Bin) => View::bin(),
+            _ => View::default(),
+        }
     }
     pub fn set(&mut self, path: &Path, view: View) {
         self.used += 1;
@@ -56,7 +71,8 @@ impl Views {
 /// A folder at the side.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Pin {
-    pub home: Home,
+    /// What it is for, where Windows gives everyone one.
+    pub home: Option<Home>,
     pub path: PathBuf,
 }
 /// Types by their ending and the size of their icon in pixels.
@@ -84,6 +100,13 @@ pub struct Shared {
     pub pins: Vec<Pin>,
     pub profile: Option<PathBuf>,
     pub drives: Vec<Drive>,
+    /// Drives that Windows is asked to let go at this moment.
+    pub ejecting: Vec<PathBuf>,
+    /// The folders and files used last. None where Windows is told to keep
+    /// no list of them.
+    pub used: Vec<Used>,
+    /// Somebody is there who changes files, so the bin can be emptied.
+    pub acts: bool,
     /// Show files that are marked as hidden.
     pub hidden: bool,
     /// The day is written before the month, and hours run to 24.
@@ -93,11 +116,12 @@ pub struct Shared {
 impl Shared {
     /// What a folder is called: its own name, or that of the place it is.
     pub fn name_of(&self, path: &Path) -> String {
-        if let Some(pin) = self.pins.iter().find(|p| p.path == path) {
-            return words::home(pin.home).into();
+        let mut pins = self.pins.iter().filter(|p| p.path == path);
+        if let Some(home) = pins.find_map(|p| p.home) {
+            return words::home(home).into();
         }
-        if self.profile.as_deref() == Some(path) {
-            return words::home(Home::Profile).into();
+        if let Some(place) = Place::of(path) {
+            return words::place(place).into();
         }
         match path.file_name() {
             Some(name) => name.to_string_lossy().into_owned(),
@@ -111,6 +135,16 @@ impl Shared {
         let name = root.to_string_lossy();
         name.trim_end_matches('\\').into()
     }
+    /// Where programs are started and names begin that are typed in a place:
+    /// no folder lies in one, so there it is the user's own.
+    pub fn base(&self, here: &Path) -> PathBuf {
+        let own = Place::of(here).and(self.profile.as_deref());
+        own.unwrap_or(here).into()
+    }
+}
+/// The top folder of a drive with a letter: This PC lies above it.
+pub fn is_root(path: &Path) -> bool {
+    path.parent().is_none() && path.as_os_str().len() == 3
 }
 
 #[test]
@@ -137,16 +171,29 @@ fn a_view_is_inherited_until_a_folder_has_its_own() {
 #[test]
 fn a_folder_has_the_name_of_its_place() {
     let shared = Shared {
-        pins: vec![Pin {
-            home: Home::Downloads,
-            path: r"C:\Users\one\Stuff".into(),
-        }],
+        pins: vec![
+            Pin {
+                home: Some(Home::Downloads),
+                path: r"C:\Users\one\Stuff".into(),
+            },
+            Pin {
+                home: None,
+                path: r"C:\Work".into(),
+            },
+        ],
         profile: Some(r"C:\Users\one".into()),
         ..Default::default()
     };
     let name = |p: &str| shared.name_of(Path::new(p));
     assert_eq!(name(r"C:\Users\one\Stuff"), "Downloads");
-    assert_eq!(name(r"C:\Users\one"), "Home");
+    assert_eq!(name(r"C:\Work"), "Work");
+    assert_eq!(name(r"C:\Users\one"), "one");
+    for place in Place::ALL {
+        assert_eq!(shared.name_of(&place.path()), words::place(place));
+        assert_eq!(shared.base(&place.path()), Path::new(r"C:\Users\one"));
+        assert!(!is_root(&place.path()))
+    }
+    assert!(is_root(Path::new(r"C:\")) && !is_root(Path::new(r"\\a\b\")));
     assert_eq!(name(r"C:\Users"), "Users");
     assert_eq!(name(r"C:\"), "C:");
     assert_eq!(name(r"\\server\share\"), r"\\server\share")

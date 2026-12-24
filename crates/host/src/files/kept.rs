@@ -2,7 +2,7 @@
 //! looked at, how high the rows are, and how big the last window was. It is a
 //! file of its own beside Sable's settings, which only Sable writes.
 use files::{Column, Columns, Files, Row, Shared, View};
-use platform_win::listing::{By, Sort};
+use platform_win::listing::{By, Place, Sort};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -38,11 +38,12 @@ impl Default for Kept {
         }
     }
 }
-const LETTERS: [(By, char); 4] = [
+const LETTERS: [(By, char); 5] = [
     (By::Name, 'n'),
     (By::Modified, 'm'),
     (By::Kind, 'k'),
     (By::Size, 's'),
+    (By::From, 'f'),
 ];
 fn letter(by: By) -> char {
     LETTERS.iter().find(|l| l.0 == by).map_or('n', |l| l.1)
@@ -124,9 +125,19 @@ impl Look {
                 on: *on || by == By::Name,
             })
         }
-        (columns.0.len() == LETTERS.len()).then_some(View {
+        // The bin has one more than a folder: where a file was.
+        let bin = Place::of(Path::new(&self.path)) == Some(Place::Bin);
+        let of = if bin {
+            Columns::bin()
+        } else {
+            Columns::default()
+        };
+        let has = |by| columns.0.iter().any(|c| c.by == by);
+        let sort = by(self.by)?;
+        let whole = columns.0.len() == of.0.len() && of.0.iter().all(|c| has(c.by));
+        (whole && has(sort)).then_some(View {
             sort: Sort {
-                by: by(self.by)?,
+                by: sort,
                 down: self.down,
             },
             columns,
@@ -149,6 +160,9 @@ fn what_is_kept_comes_back_and_nonsense_does_not() {
     };
     view.columns.move_to(By::Size, 0);
     shared.views.set(Path::new(r"C:\Photos"), view.clone());
+    let mut thrown = View::bin();
+    thrown.sort.by = By::From;
+    shared.views.set(&Place::Bin.path(), thrown.clone());
     let look = |views: &files::Views| Kept {
         hidden: true,
         folders: views
@@ -174,11 +188,14 @@ fn what_is_kept_comes_back_and_nonsense_does_not() {
     read.share(&mut again);
     assert!(again.hidden);
     assert_eq!(again.views.of(Path::new(r"C:\Photos\May")), view);
+    assert_eq!(again.views.of(&Place::Bin.path()), thrown);
     // A file from another time, or one somebody wrote into.
     for bad in [
         r#"{"size":[1e99,5]}"#,
         r#"{"size":[-4,5],"later":{"a":1}}"#,
         r#"{"folders":[{"path":"c:\\x","by":"z","down":false,"columns":[]}]}"#,
+        r#"{"folders":[{"path":"c:\\x","by":"f","down":false,"columns":
+            [["n",0,true],["m",148,true],["k",176,true],["s",88,true]]}]}"#,
     ] {
         let kept = serde_json::from_str::<Kept>(bad).unwrap_or_default();
         let mut shared = Shared::default();

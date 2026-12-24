@@ -1,6 +1,6 @@
 //! One pane: the folder it shows, the one it is on its way to, and where it
 //! has been. The old folder stays in sight until the new one is whole.
-use crate::{ticket, Field, Folder, Loaded, View, Want};
+use crate::{ticket, Field, Folder, Loaded, Page, View, Want};
 use platform_win::listing::{By, Listing, Sort, Trouble};
 use std::{
     ffi::OsString,
@@ -31,6 +31,22 @@ impl Default for Columns {
     }
 }
 impl Columns {
+    /// Those of the bin, where a person looks for what they threw away: what
+    /// it was called, where it was, and when it went.
+    pub fn bin() -> Self {
+        let column = |by, width| Column {
+            by,
+            width,
+            on: true,
+        };
+        Self(vec![
+            column(By::Name, 0.),
+            column(By::From, 240.),
+            column(By::Modified, 148.),
+            column(By::Kind, 160.),
+            column(By::Size, 88.),
+        ])
+    }
     pub fn get_mut(&mut self, by: By) -> Option<&mut Column> {
         self.0.iter_mut().find(|c| c.by == by)
     }
@@ -49,6 +65,8 @@ pub struct Visit {
     pub top: f64,
     pub chosen: Vec<OsString>,
     pub cursor: Option<OsString>,
+    /// How a place that is no folder was left.
+    pub(crate) page: Option<Page>,
 }
 /// More names than this are not remembered with a folder.
 const NAMES: usize = 1000;
@@ -88,6 +106,8 @@ pub(crate) struct Slide {
 pub struct Pane {
     pub path: PathBuf,
     pub folder: Option<Folder>,
+    /// In the place of a folder: Home or This PC.
+    pub page: Option<Page>,
     pub trouble: Option<Trouble>,
     pub going: Option<Going>,
     /// What is in sight is only what was read of it so far.
@@ -116,6 +136,7 @@ impl Pane {
         Self {
             path: PathBuf::new(),
             folder: None,
+            page: None,
             trouble: None,
             going: None,
             partly: false,
@@ -209,6 +230,7 @@ impl Pane {
         }
         let mut visit = Visit {
             path: self.path.clone(),
+            page: self.page.clone(),
             ..Default::default()
         };
         if let Some(f) = &self.folder {
@@ -233,6 +255,7 @@ impl Pane {
             _ => self.visit(),
         });
         self.folder = None;
+        self.page = None;
         self.trouble = None;
         self.partly = false;
         stop
@@ -250,6 +273,18 @@ impl Pane {
         let mut wants = vec![];
         if let Some(old) = self.going.take() {
             wants.push(Want::Stop(old.ticket))
+        }
+        if let Some(page) = Page::of(&visit) {
+            // Nothing is read for it, so it is there already.
+            if then != Then::Again || self.page.is_none() {
+                self.land(then, visit.path, view);
+                self.folder = None;
+                self.trouble = None;
+                self.partly = false;
+                self.page = Some(page)
+            }
+            wants.push(Want::Look);
+            return wants;
         }
         let ticket = ticket();
         wants.push(Want::Read {
@@ -321,7 +356,7 @@ impl Pane {
         let Some(going) = self.going.take() else {
             return vec![];
         };
-        if self.folder.is_none() && self.trouble.is_none() {
+        if self.folder.is_none() && self.page.is_none() && self.trouble.is_none() {
             // There was nothing before it to stay at.
             self.path = going.path;
             self.trouble = Some(Trouble::Away)
@@ -397,38 +432,8 @@ impl Pane {
             }
             return None;
         }
-        let was = self.visit();
-        let elsewhere = was.path != going.path;
-        let push = |all: &mut Vec<Visit>| {
-            if !was.path.as_os_str().is_empty() {
-                all.push(was);
-                if all.len() > VISITS {
-                    all.remove(0);
-                }
-            }
-        };
-        match going.then {
-            // A folder opened once more from itself is not one more step.
-            Then::New if elsewhere => {
-                push(&mut self.back);
-                self.forward.clear()
-            }
-            Then::Back => {
-                self.back.pop();
-                push(&mut self.forward)
-            }
-            Then::Forward => {
-                self.forward.pop();
-                push(&mut self.back)
-            }
-            _ => {}
-        }
-        self.path = going.path;
-        self.rest = None;
-        self.columns = going.view.columns;
-        self.filter = Field::default();
-        self.glide = None;
-        self.slide = None;
+        self.land(going.then, going.path, going.view);
+        self.page = None;
         match answer {
             Ok(new) => {
                 let mut f = Folder::new(new, hidden);
@@ -452,6 +457,42 @@ impl Pane {
             }
         }
         None
+    }
+    /// It is somewhere else now. Where it was goes on the way back or forward.
+    fn land(&mut self, then: Then, path: PathBuf, view: View) {
+        let was = self.visit();
+        let elsewhere = was.path != path;
+        let push = |all: &mut Vec<Visit>| {
+            if !was.path.as_os_str().is_empty() {
+                all.push(was);
+                if all.len() > VISITS {
+                    all.remove(0);
+                }
+            }
+        };
+        match then {
+            // A folder opened once more from itself is not one more step.
+            Then::New if elsewhere => {
+                push(&mut self.back);
+                self.forward.clear()
+            }
+            Then::Back => {
+                self.back.pop();
+                push(&mut self.forward)
+            }
+            Then::Forward => {
+                self.forward.pop();
+                push(&mut self.back)
+            }
+            _ => {}
+        }
+        self.path = path;
+        self.order = None;
+        self.rest = None;
+        self.columns = view.columns;
+        self.filter = Field::default();
+        self.glide = None;
+        self.slide = None
     }
     /// Put the rows in another order. A short folder is there at once. A
     /// long one, or one whose types may not be known, keeps its rows until
@@ -498,48 +539,68 @@ impl Pane {
     /// A letter on the list: go to the next file whose name begins with what
     /// was typed. The same letter again goes on to the next one.
     pub(crate) fn find(&mut self, c: char, now: f64) -> Option<usize> {
+        let at = self.folder.as_ref()?.cursor_row();
+        let sought = self.sought(c, now);
+        let f = self.folder.as_ref()?;
+        let from = |next| at.map_or(0, |r| r + usize::from(next));
+        let mut sought = sought.into_iter().flatten();
+        sought.find_map(|(text, next)| f.find_from(&text, from(next)))
+    }
+    /// What a letter makes of the word that is typed: what to look for, first
+    /// one and then the other, and whether from the next name on.
+    pub(crate) fn sought(&mut self, c: char, now: f64) -> [Option<(String, bool)>; 2] {
         if now - self.typed_at > WORD {
             self.typed.clear()
         }
         self.typed_at = now;
-        let f = self.folder.as_ref()?;
-        let at = f.cursor_row();
         self.typed.push(c);
-        let same = self.typed.chars().all(|t| t == c);
-        let after = at.map_or(0, |r| r + 1);
-        if same && self.typed.chars().count() > 1 {
-            // A name may begin with the same letter twice.
-            let whole = f.find_from(&self.typed, at.unwrap_or(0));
-            return whole.or_else(|| f.find_from(&c.to_string(), after));
-        }
-        let from = if self.typed.chars().count() == 1 {
-            after
-        } else {
-            at.unwrap_or(0)
-        };
-        f.find_from(&self.typed, from)
+        let one = self.typed.chars().count() == 1;
+        // A name may begin with the same letter twice.
+        let same = !one && self.typed.chars().all(|t| t == c);
+        let next = same.then(|| (c.to_string(), true));
+        [Some((self.typed.clone(), one)), next]
     }
     /// A word is being typed on the list, so a space belongs to it.
     pub(crate) fn is_finding(&self, now: f64) -> bool {
         !self.typed.is_empty() && now - self.typed_at <= WORD
     }
 
+    /// How far it is scrolled, a folder or a page.
+    pub fn top(&self) -> Option<f64> {
+        let page = self.page.as_ref().map(|p| p.top);
+        page.or(self.folder.as_ref().map(|f| f.top))
+    }
+    fn top_mut(&mut self) -> Option<&mut f64> {
+        match (&mut self.page, &mut self.folder) {
+            (Some(p), _) => Some(&mut p.top),
+            (_, Some(f)) => Some(&mut f.top),
+            _ => None,
+        }
+    }
+    /// How far it can be scrolled.
+    pub(crate) fn most(&self, row: f32, view: f32) -> f64 {
+        match (&self.page, &self.folder) {
+            (Some(p), _) => p.most(view),
+            (_, Some(f)) => f.most(row, view),
+            _ => 0.,
+        }
+    }
     pub(crate) fn scroll_to(&mut self, top: f64, row: f32, view: f32) {
         self.glide = None;
-        if let Some(f) = &mut self.folder {
-            f.top = top.clamp(0., f.most(row, view))
+        let most = self.most(row, view);
+        if let Some(at) = self.top_mut() {
+            *at = top.clamp(0., most)
         }
     }
     /// A turn of the wheel. Whole notches glide there, so the eye keeps its
     /// place. The small steps of a touchpad are followed as they come.
     pub(crate) fn wheel(&mut self, by: f64, whole: bool, row: f32, view: f32) {
-        let Some(f) = &mut self.folder else { return };
-        let to = (self.glide.unwrap_or(f.top) + by).clamp(0., f.most(row, view));
+        let Some(top) = self.top() else { return };
         if whole {
-            self.glide = Some(to)
+            let to = self.glide.unwrap_or(top) + by;
+            self.glide = Some(to.clamp(0., self.most(row, view)))
         } else {
-            self.glide = None;
-            f.top = (f.top + by).clamp(0., f.most(row, view))
+            self.scroll_to(top + by, row, view)
         }
     }
     pub(crate) fn reveal(&mut self, at: usize, row: f32, view: f32) {
@@ -551,14 +612,14 @@ impl Pane {
     /// Move what is on its way. True while there is more to come. `px` is a
     /// pixel in units.
     pub(crate) fn step(&mut self, now: f64, dt: f64, px: f64) -> bool {
-        if let (Some(to), Some(f)) = (self.glide, &mut self.folder) {
-            let left = to - f.top;
+        if let (Some(to), Some(top)) = (self.glide, self.top_mut()) {
+            let left = to - *top;
             // The last pixels go in whole ones, or the end would crawl.
             let by = left * (1. - (-dt / GLIDE).exp());
             let by = by.abs().max(px).min(left.abs()) * left.signum();
-            f.top += by;
-            if (to - f.top).abs() < px / 2. {
-                f.top = to;
+            *top += by;
+            if (to - *top).abs() < px / 2. {
+                *top = to;
                 self.glide = None
             }
         }

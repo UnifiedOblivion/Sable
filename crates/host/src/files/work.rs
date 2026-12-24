@@ -31,6 +31,9 @@ const PART: Duration = Duration::from_millis(80);
 /// More answers than this are not waited for at once. A server that is gone
 /// takes half a minute, and a person types on.
 const TYPED: usize = 6;
+/// The shell has this long to say what is pinned. Then the folders everybody
+/// has stand there until it does.
+const SHELL: Duration = Duration::from_millis(200);
 
 /// What will be seen of a folder first.
 #[derive(Clone, Copy, Debug)]
@@ -197,28 +200,65 @@ impl Work {
             }
         })
     }
-    /// Hear of every change in a folder that was read.
+    /// Hear of every change in a folder that was read. The bin is several, one
+    /// on each drive.
     pub fn watch(&self, path: PathBuf, at: Option<Whereabouts>, since: Option<i64>) {
         let post = self.post.clone();
         away("watching", move || {
-            let (to, changed) = (post.clone(), path.clone());
-            let tell = move || to.send(News::Changed(changed.clone()));
-            let watch = watch(&path, at, since, tell);
-            post.send(News::Watching(path, watch))
+            let tell = || {
+                let (to, changed) = (post.clone(), path.clone());
+                move || to.send(News::Changed(changed.clone()))
+            };
+            let all = if Place::of(&path) == Some(Place::Bin) {
+                let one = |bin: PathBuf| {
+                    let since = written(&bin);
+                    let read = read(&bin, &AtomicBool::new(false), |_| ());
+                    watch(&bin, read.ok().and_then(|r| r.1), since, tell())
+                };
+                bin_folders().into_iter().filter_map(one).collect()
+            } else {
+                watch(&path, at, since, tell()).into_iter().collect()
+            };
+            post.send(News::Watching(path, all))
         })
     }
-    /// The places at the side. A drive that does not answer keeps none of the
-    /// others waiting.
+    /// What stands at the side and on the pages. A drive that does not answer
+    /// keeps none of the others waiting, and neither does the shell.
     pub fn places(&self) {
         let post = self.post.clone();
         away("places", move || {
-            let path = |home: Home| Some((home, home.path()?));
-            post.send(News::Pins(
-                Home::PINNED.into_iter().filter_map(path).collect(),
-                Home::Profile.path(),
-            ))
+            let known = |home: Home| Some((Some(home), home.path()?));
+            let homes: Vec<_> = Home::PINNED.into_iter().filter_map(known).collect();
+            let (send, answer) = mpsc::channel();
+            away("quick", move || {
+                let _ = send.send(quick());
+            });
+            let mut quick = answer.recv_timeout(SHELL).ok();
+            if quick.is_none() {
+                post.send(News::Pins(homes.clone()));
+                quick = answer.recv().ok()
+            }
+            let quick = quick.flatten().unwrap_or_default();
+            let named = |path: PathBuf| {
+                let home = homes.iter().find(|h| h.1 == path);
+                (home.and_then(|h| h.0), path)
+            };
+            let pins: Vec<_> = quick.pins.into_iter().map(named).collect();
+            post.send(News::Used(quick.used));
+            // Somebody who has taken all of them off gets those of everyone.
+            post.send(News::Pins(if pins.is_empty() { homes } else { pins }))
         });
         self.drives()
+    }
+    /// Ask Windows to let a drive go. Whoever calls has let go of it, and
+    /// what was still reading there is given a moment to notice.
+    pub fn eject(&self, hwnd: HWND, root: PathBuf) {
+        let (post, hwnd) = (self.post.clone(), hwnd.0 as isize);
+        away("eject", move || {
+            std::thread::sleep(Duration::from_millis(150));
+            let how = eject(&root);
+            post.send(News::Ejected(hwnd, root, how))
+        })
     }
     pub fn drives(&self) {
         let post = self.post.clone();
@@ -343,6 +383,10 @@ pub fn load(
     sofar: impl FnMut(&Listing),
 ) -> Result<Ready, Trouble> {
     let began = Instant::now();
+    if Place::of(path) == Some(Place::Bin) {
+        let whole = (read_bin(stop)?, None);
+        return Ok(ready(path, whole, sort, view, icons, stop, began));
+    }
     let since = written(path);
     let whole = read(path, stop, sofar)?;
     Ok(Ready {
@@ -409,7 +453,8 @@ fn first_icons(l: &Loaded, v: View, icons: &Arc<Icons>) -> (Vec<(Box<str>, Kind)
             wait += usize::from(icons.kind(ending, v.px, &send, &mut kinds))
         }
         if has_own_icon(ending) && !l.list.is(i, AWAY) {
-            let path = l.path.join(l.list.part(i));
+            let binned = l.list.binned(i).map(|b| b.place.clone());
+            let path = binned.unwrap_or_else(|| l.path.join(l.list.part(i)));
             wait += usize::from(icons.own(&l.list, entry, path, v.px, &send, &mut own))
         }
     }

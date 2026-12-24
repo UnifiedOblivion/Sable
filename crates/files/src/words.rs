@@ -1,6 +1,8 @@
 //! Every word the window shows or a screen reader says, in one place.
 use crate::Deed;
-use platform_win::listing::{By, Home, Moment, Trouble};
+use platform_win::listing::{
+    By, Drive, DriveKind, Ejected, Home, Listing, Moment, Place, Trouble, ALWAYS, AWAY, HERE,
+};
 use std::fmt::Write;
 
 pub const NEW_TAB: &str = "New tab";
@@ -24,26 +26,71 @@ pub const CLOSE: &str = "Close";
 pub const TABS: &str = "Tabs";
 pub const FILES: &str = "Files";
 pub const COLUMNS: &str = "Columns";
-pub const THIS_PC: &str = "This PC";
 pub const FOLDER: &str = "Folder";
 pub const HIDDEN: &str = "hidden";
-pub const NOT_HERE: &str = "online only";
+/// What a cloud's program says of a file.
+pub const ONLINE_ONLY: &str = "online only";
+pub const HERE_TOO: &str = "on this PC too";
+pub const KEPT_HERE: &str = "always kept on this PC";
 pub const LINK: &str = "link";
 pub const CUT: &str = "cut";
+/// Over the folders and files that were used last.
+pub const USED: &str = "Recent";
 
 pub const NO_ANSWER: &str = "No answer yet";
+/// A drive for discs or cards, without one.
+pub const NOTHING_IN: &str = "Nothing in it";
+pub const EJECTING: &str = "Ejecting";
 pub const GO_BACK: &str = "Go back";
 pub const GO_UP: &str = "Go up";
+pub const GO_HOME: &str = "Go to Home";
+/// A file in the bin was to be opened.
+pub const RESTORE_FIRST: &str = "This is in the Recycle Bin. Restore it to open it";
 
-pub fn column(by: By) -> &'static str {
+/// The words over a column. In the bin the date is that of the day on which a
+/// file went there.
+pub fn column(by: By, bin: bool) -> &'static str {
     match by {
         By::Name => "Name",
+        By::Modified if bin => "Deleted",
         By::Modified => "Modified",
         By::Kind => "Type",
         By::Size => "Size",
+        By::From => "Original location",
     }
 }
-/// What a screen reader calls the parts that have no words on them.
+/// What a cloud's program has said of a file, for whoever cannot see its mark.
+pub fn cloud(list: &Listing, i: usize) -> Option<&'static str> {
+    let states = [(AWAY, ONLINE_ONLY), (ALWAYS, KEPT_HERE), (HERE, HERE_TOO)];
+    let mut states = states.into_iter().filter(|s| list.is(i, s.0));
+    states.next().map(|s| s.1)
+}
+/// How much room a drive has, or why nobody knows. `long` says of how much.
+pub fn room(d: &Drive, ejecting: bool, long: bool) -> String {
+    match d.room {
+        _ if ejecting => EJECTING.into(),
+        Some((free, all)) if long => free_of(free, all),
+        Some((free, _)) => self::free(free),
+        // It has not answered yet, and may never.
+        None if matches!(d.kind, DriveKind::Fixed | DriveKind::Network) => NO_ANSWER.into(),
+        None => NOTHING_IN.into(),
+    }
+}
+/// A place that is no folder.
+pub fn place(place: Place) -> &'static str {
+    match place {
+        Place::Home => "Home",
+        Place::Pc => "This PC",
+        Place::Bin => "Recycle Bin",
+    }
+}
+/// The place somebody writes by its name.
+pub fn place_called(text: &str) -> Option<Place> {
+    let named = |p: &Place| place(*p).to_lowercase() == text.trim().to_lowercase();
+    Place::ALL.into_iter().find(named)
+}
+/// What a screen reader calls the parts that have no words on them. The
+/// first also stands over the places at the side.
 pub const PLACES: &str = "Places";
 pub const SUGGESTIONS: &str = "Suggestions";
 pub const STATUS: &str = "Status";
@@ -53,8 +100,8 @@ pub fn files_in(name: &str) -> String {
 /// What it adds to the column the files are sorted by.
 pub fn sorted(by: By, down: bool) -> &'static str {
     match (by, down) {
-        (By::Name | By::Kind, false) => "sorted, A to Z",
-        (By::Name | By::Kind, true) => "sorted, Z to A",
+        (By::Name | By::Kind | By::From, false) => "sorted, A to Z",
+        (By::Name | By::Kind | By::From, true) => "sorted, Z to A",
         (By::Modified, false) => "sorted, oldest first",
         (By::Modified, true) => "sorted, newest first",
         (By::Size, false) => "sorted, smallest first",
@@ -107,6 +154,12 @@ pub fn deed(deed: Deed) -> (&'static str, &'static str) {
         Deed::NextPart => ("Next part of the window", "F6"),
         Deed::PreviousPart => ("Previous part of the window", "Shift+F6"),
         Deed::Terminal => ("Open a terminal here", ""),
+        Deed::Go(Place::Home) => ("Go to Home", "Alt+Home"),
+        Deed::Go(Place::Pc) => ("Go to This PC", ""),
+        Deed::Go(Place::Bin) => ("Go to the Recycle Bin", ""),
+        Deed::Restore => ("Restore what is selected", ""),
+        Deed::EmptyBin => ("Empty the Recycle Bin", ""),
+        Deed::Sort(By::From) => ("Sort by original location", ""),
         Deed::Sort(By::Name) => ("Sort by name", ""),
         Deed::Sort(By::Modified) => ("Sort by date", ""),
         Deed::Sort(By::Kind) => ("Sort by type", ""),
@@ -124,7 +177,7 @@ pub fn home(home: Home) -> &'static str {
         Home::Pictures => "Pictures",
         Home::Music => "Music",
         Home::Videos => "Videos",
-        Home::Profile => "Home",
+        Home::Profile => "Your folder",
     }
 }
 pub fn drive(label: &str, letter: char) -> String {
@@ -171,6 +224,37 @@ pub fn free(bytes: u64) -> String {
     size(bytes, &mut out);
     out.push_str(" free");
     out
+}
+/// How much of a drive is free, where there is room to say it.
+pub fn free_of(free: u64, all: u64) -> String {
+    let mut out = self::free(free);
+    out.push_str(" of ");
+    size(all, &mut out);
+    out
+}
+/// The button that takes a drive out.
+pub fn eject(drive: &str) -> String {
+    format!("Eject {drive}")
+}
+/// What came of taking a drive out.
+pub fn ejected(drive: &str, how: &Ejected) -> String {
+    match how {
+        Ejected::Done => format!("You can take {drive} out now"),
+        Ejected::Held(who) => match &who[..] {
+            [] => format!("Another program is still using {drive}"),
+            [one] => format!("{one} is still using {drive}"),
+            [some @ .., last] => {
+                format!("{} and {last} are still using {drive}", some.join(", "))
+            }
+        },
+        Ejected::Failed(code) => {
+            format!("Windows can’t eject {drive}. It gives error {code}")
+        }
+    }
+}
+/// A drive went away by itself while its files were in sight.
+pub fn drive_gone(drive: &str) -> String {
+    format!("{drive} is not here any more")
 }
 pub fn reading(n: usize) -> String {
     if n == 0 {
@@ -260,6 +344,13 @@ pub fn empty(hidden: usize) -> State {
             n => format!("It holds {} hidden files. Ctrl+H shows them.", counted(n)),
         },
         step: GO_UP,
+    }
+}
+pub fn empty_bin() -> State {
+    State {
+        title: "The Recycle Bin is empty".into(),
+        more: String::new(),
+        step: GO_HOME,
     }
 }
 pub fn no_match(filter: &str) -> State {

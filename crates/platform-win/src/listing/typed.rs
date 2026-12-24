@@ -85,10 +85,20 @@ fn expanded(text: &str) -> String {
     }
     String::from_utf16_lossy(&out[..len.saturating_sub(1).min(out.len())])
 }
+/// The folder that text is typed from. No folder lies in a place, so there
+/// it is the user's own.
+fn base(here: &Path) -> PathBuf {
+    let own = Place::of(here).and_then(|_| Home::Profile.path());
+    own.unwrap_or_else(|| here.into())
+}
 /// Follow typed text. `here` is the folder on screen.
 pub fn follow_typed(text: &str, here: &Path) -> Typed {
     waits::may();
     let plain = text.trim();
+    if let Some(place) = Place::typed(plain) {
+        return Typed::Folder(place.path());
+    }
+    let here = &*base(here);
     for program in ["cmd", "wt", "powershell", "pwsh"] {
         if plain.eq_ignore_ascii_case(program) && !here.join(plain).exists() {
             return Typed::Program(program);
@@ -142,6 +152,7 @@ fn named(text: &str) -> Option<PathBuf> {
 /// does. Each comes back as the whole text to take its place.
 pub fn completions(text: &str, here: &Path, most: usize) -> Vec<String> {
     waits::may();
+    let here = &*base(here);
     let text = text.trim_start().trim_start_matches('"');
     let cut = text.rfind(['\\', '/']).map_or(0, |i| i + 1);
     let (front, start) = text.split_at(cut);
@@ -217,6 +228,16 @@ mod tests {
         assert!(windows
             .as_os_str()
             .eq_ignore_ascii_case(std::env::var_os("WINDIR").unwrap()));
+        for (typed, place) in [
+            ("shell:recyclebinfolder", Place::Bin),
+            ("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", Place::Pc),
+        ] {
+            assert_eq!(follow_typed(typed, &dir), Typed::Folder(place.path()))
+        }
+        // From a place a name is one in the user's own folder.
+        let from = follow_typed("no such folder here", &Place::Home.path());
+        let own = Home::Profile.path().unwrap();
+        assert_eq!(from, Typed::Trouble(Trouble::Gone(own)));
         assert_eq!(completions("in", &dir, 9), ["inner", "inside out"]);
         let front = format!("{}\\INN", dir.display());
         assert_eq!(

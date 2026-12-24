@@ -215,6 +215,12 @@ impl Manager {
     #[cfg(test)]
     pub fn hand_over(&mut self, card: Card) -> Result<()> {
         self.turns.card = Some(card);
+        // One that is to be drawn holds the change up until it is.
+        for i in 0..self.windows.len() {
+            if self.windows[i].dirty {
+                self.draw(i)?
+            }
+        }
         while self.turns.is_open() {
             self.hand_on()?
         }

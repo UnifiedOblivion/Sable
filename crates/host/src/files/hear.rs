@@ -1,7 +1,7 @@
 //! What the workers leave in the inbox, and the watch over the folders in
 //! sight.
 use super::*;
-use platform_win::listing::{Drive, Typed};
+use platform_win::listing::{Drive, Ejected, Typed, Used};
 use std::sync::Arc;
 
 /// A folder that changes all the time is read again this often at most.
@@ -24,7 +24,7 @@ pub enum News {
     /// By the window it was opened from.
     Opened(isize, PathBuf, Opened),
     Paste(isize, String),
-    Watching(PathBuf, Option<Watch>),
+    Watching(PathBuf, Vec<Watch>),
     /// Something changed in a folder.
     Changed(PathBuf),
     /// Windows says from now on when a type gets another icon.
@@ -33,15 +33,20 @@ pub enum News {
     Settling(Watch),
     Settled,
     Settings(Option<Box<Preferences>>),
-    Pins(Vec<(Home, PathBuf)>, Option<PathBuf>),
+    Pins(Vec<(Option<Home>, PathBuf)>),
+    /// What was used last.
+    Used(Vec<Used>),
     Drives(Vec<Drive>),
     Drive(Drive),
+    /// What came of taking a drive out, for the window that asked.
+    Ejected(isize, PathBuf, Ejected),
 }
 /// A folder in sight, and who hears of its changes.
 pub struct Watched {
     path: PathBuf,
-    /// Held for as long as the folder is in sight.
-    watch: Option<Watch>,
+    /// Held for as long as the folder is in sight. None yet, one, or for the
+    /// bin one on each drive.
+    watch: Vec<Watch>,
     /// When it was last read, and how long that took.
     read: (f64, f64),
     /// Something changed since.
@@ -50,7 +55,7 @@ pub struct Watched {
 impl Watched {
     #[cfg(test)]
     pub fn is_on(&self) -> bool {
-        self.watch.is_some()
+        !self.watch.is_empty()
     }
     #[cfg(test)]
     pub fn read_at(&self) -> f64 {
@@ -162,35 +167,90 @@ impl Manager {
                     self.dress(ContrastTheme::current())
                 }
             }
-            News::Pins(pins, profile) => {
+            News::Pins(pins) => {
                 let pin = |(home, path)| Pin { home, path };
-                let mut shared = self.shared.borrow_mut();
-                shared.pins = pins.into_iter().map(pin).collect();
-                shared.profile = profile;
-                drop(shared);
-                self.draw_all()
+                let pins: Vec<Pin> = pins.into_iter().map(pin).collect();
+                self.known(|shared| std::mem::replace(&mut shared.pins, pins.clone()) != pins);
+                self.reveal_pages()
             }
-            News::Drives(mut all) => {
-                let mut shared = self.shared.borrow_mut();
-                for d in &mut all {
-                    // What is known of it stays until it has answered anew.
-                    if let Some(old) = shared.drives.iter().find(|o| o.root == d.root) {
-                        (d.label, d.room) = (old.label.clone(), old.room)
-                    }
-                }
-                shared.drives = all;
-                drop(shared);
-                self.draw_all()
+            News::Used(used) => {
+                self.known(|shared| std::mem::replace(&mut shared.used, used.clone()) != used)
             }
-            News::Drive(d) => {
-                let mut shared = self.shared.borrow_mut();
-                if let Some(old) = shared.drives.iter_mut().find(|o| o.root == d.root) {
-                    *old = d
+            News::Drives(all) => self.drives_are(all),
+            News::Drive(d) => self.known(|shared| {
+                let mut all = shared.drives.iter_mut();
+                let old = all.find(|o| o.root == d.root && **o != d);
+                old.map(|old| *old = d).is_some()
+            }),
+            News::Ejected(hwnd, root, how) => {
+                let name = self.shared.borrow().name_of(&root);
+                self.shared.borrow_mut().ejecting.retain(|r| *r != root);
+                if how == Ejected::Done {
+                    self.leave_drive(&root)
                 }
-                drop(shared);
-                self.draw_all()
+                if let Some(i) = self.at(HWND(hwnd as _)) {
+                    self.windows[i].files.ejected(&name, &how)
+                }
+                // Where it stays, its folders are watched again.
+                self.serve_all();
+                self.draw_all();
+                self.work.drives()
             }
         }
+    }
+    /// Change what all windows know. They are drawn anew where it was news.
+    fn known(&mut self, change: impl FnOnce(&mut Shared) -> bool) {
+        let new = change(&mut self.shared.borrow_mut());
+        if new {
+            self.draw_all()
+        }
+    }
+    /// The drives there are now. What was on one that has gone leads nowhere.
+    fn drives_are(&mut self, mut all: Vec<Drive>) {
+        let mut shared = self.shared.borrow_mut();
+        for d in &mut all {
+            // What is known of it stays until it has answered anew.
+            if let Some(old) = shared.drives.iter().find(|o| o.root == d.root) {
+                (d.label, d.room) = (old.label.clone(), old.room);
+                d.comes_out = old.comes_out
+            }
+        }
+        let gone = |d: &&Drive| !all.iter().any(|a| a.root == d.root);
+        let gone = shared.drives.iter().filter(gone);
+        let gone: Vec<_> = gone
+            .map(|d| (d.root.clone(), words::drive(&d.label, d.letter)))
+            .collect();
+        shared.drives = all;
+        drop(shared);
+        for (root, name) in gone {
+            for w in &mut self.windows {
+                w.files.now = now();
+                if w.files.drive_gone(&root) {
+                    w.files.note = Some(words::drive_gone(&name))
+                }
+            }
+        }
+        self.serve_all();
+        self.draw_all();
+        self.reveal_pages()
+    }
+    fn leave_drive(&mut self, root: &Path) {
+        for w in &mut self.windows {
+            w.files.now = now();
+            w.files.drive_gone(root);
+        }
+    }
+    /// Take a drive out for a window. Nothing of ours may hold it: no folder
+    /// that is read, and none that is watched.
+    pub fn eject(&mut self, hwnd: HWND, root: PathBuf) {
+        for w in &mut self.windows {
+            for ticket in w.files.stop_on(&root) {
+                self.work.stop(ticket)
+            }
+        }
+        self.watch();
+        self.draw_all();
+        self.work.eject(hwnd, root)
     }
     fn opened(&mut self, hwnd: HWND, path: &Path, done: Opened) {
         let Some(i) = self.at(hwnd) else { return };
@@ -233,7 +293,10 @@ impl Manager {
         self.serve(self.windows[i].hwnd);
         self.reveal(i);
         // The first folder is in sight, so this keeps nobody waiting.
-        self.work.watch_settings()
+        self.work.watch_settings();
+        if std::mem::take(&mut self.stale) {
+            self.look()
+        }
     }
     /// A folder was read just now: hear of its changes from then on.
     fn fresh(&mut self, path: PathBuf, at: Option<Whereabouts>, since: Option<i64>, took: f64) {
@@ -257,7 +320,7 @@ impl Manager {
         self.work.watch(path.clone(), at, since);
         self.watched.push(Watched {
             path,
-            watch: None,
+            watch: vec![],
             read,
             due: false,
         })
@@ -265,9 +328,15 @@ impl Manager {
     /// Keep a watch on every folder in sight, and on no other.
     pub fn watch(&mut self) {
         let mut seen: Vec<(PathBuf, Option<Whereabouts>)> = vec![];
+        let ejecting = self.shared.borrow().ejecting.clone();
+        // A drive that is to go is held by nobody here. The bin may lie on it.
+        let held = |p: &Path| {
+            let bin = Place::of(p) == Some(Place::Bin) && !ejecting.is_empty();
+            bin || ejecting.iter().any(|root| p.starts_with(root))
+        };
         for w in self.windows.iter().filter(|w| !frame::minimized(w.hwnd)) {
             for f in w.files.in_sight() {
-                if !seen.iter().any(|s| s.0 == f.path) {
+                if !seen.iter().any(|s| s.0 == f.path) && !held(&f.path) {
                     seen.push((f.path.clone(), f.at))
                 }
             }

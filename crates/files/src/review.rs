@@ -3,7 +3,7 @@
 use crate::{tests::*, *};
 use platform_win::{
     contrast::ContrastTheme,
-    listing::{kind, now_ticks, Drive, DriveKind, Home},
+    listing::{kind, now_ticks, Drive, DriveKind, Home, Used},
 };
 use render::{InterfaceStyle, Material, Preferences, SurfaceId};
 
@@ -188,12 +188,12 @@ pub(crate) fn stage(scale: f32) -> Stage {
         path: format!(r"C:\Users\one\{name}").into(),
     };
     shared.pins = vec![
-        home(Home::Desktop, "Desktop"),
-        home(Home::Downloads, "Downloads"),
-        home(Home::Documents, "Documents"),
-        home(Home::Pictures, "Pictures"),
-        home(Home::Music, "Music"),
-        home(Home::Videos, "Videos"),
+        home(Some(Home::Desktop), "Desktop"),
+        home(Some(Home::Downloads), "Downloads"),
+        home(Some(Home::Documents), "Documents"),
+        home(Some(Home::Pictures), "Pictures"),
+        home(None, r"Projects\Sable"),
+        home(None, r"Projects\Summer film, first cut"),
     ];
     let drive = |letter: char, label: &str, kind, free: u64, all: u64| Drive {
         root: format!("{letter}:\\").into(),
@@ -201,13 +201,57 @@ pub(crate) fn stage(scale: f32) -> Stage {
         label: label.into(),
         kind,
         room: (all > 0).then_some((free << 30, all << 30)),
+        comes_out: kind == DriveKind::Removable,
     };
     shared.drives = vec![
         drive('C', "System", DriveKind::Fixed, 412, 931),
         drive('E', "Archive", DriveKind::Fixed, 96, 1863),
+        drive('F', "Stick", DriveKind::Removable, 21, 58),
         drive('N', "Studio", DriveKind::Network, 0, 0),
     ];
+    let used = |path: &str, hours: i64, folder| Used {
+        path: format!(r"C:\Users\one\{path}").into(),
+        folder,
+        time: now_ticks() - hours * HOUR,
+    };
+    shared.used = vec![
+        used(r"Projects\Sable\README.md", 0, false),
+        used(r"Projects\Sable\docs", 1, true),
+        used(r"Documents\Taxes\Quarterly numbers.xlsx", 3, false),
+        used(r"Pictures\Morocco\Desert at dawn.jpg", 26, false),
+        used(r"Downloads\setup.exe", 30, false),
+        used(r"Projects\Summer film, first cut\Interview.mp4", 49, false),
+        used(
+            r"Documents\Annual report 2025, final version with comments from everyone.docx",
+            24 * 9,
+            false,
+        ),
+        used(r"Music\Theme for strings.mp3", 24 * 33, false),
+    ];
     s
+}
+/// What somebody threw away, by where it was.
+fn bin() -> Vec<(&'static str, u64, i64, u32)> {
+    let ago = |hours: i64| now_ticks() - hours * HOUR;
+    vec![
+        (r"C:\Users\one\Downloads\setup.exe", 24_117_248, ago(2), 0),
+        (r"C:\Users\one\Projects\Old site", 0, ago(26), DIR),
+        (r"C:\Users\one\Desktop\notes.txt", 812, ago(1), 0),
+        (
+            r"C:\Users\one\Documents\Letters\Zeichnung für Köln (überarbeitet).pdf",
+            1_204_331,
+            ago(24 * 6),
+            0,
+        ),
+        (
+            r"E:\Pictures\2025\Morocco\Desert at dawn.jpg",
+            6_912_004,
+            ago(24 * 12),
+            0,
+        ),
+        (r"C:\Users\one\Music\Theme.mp3", 8_412_990, ago(24 * 40), 0),
+        (r"C:\backup 2025-12-01.zip", 734_003_200, ago(24 * 90), 0),
+    ]
 }
 pub(crate) fn picture(s: &mut Stage, l: &Look, name: &str) {
     let Some(dir) = std::env::var_os("SABLE_REVIEW") else {
@@ -322,15 +366,66 @@ fn scenes(l: &Look) {
     s.f.loaded(ticket.unwrap(), Err(gone));
     picture(&mut s, l, "gone")
 }
+/// Home, This PC and the bin, and a folder that a cloud keeps.
+fn places(l: &Look, scale: f32) {
+    let mut s = stage(scale);
+    s.f.act(Deed::Go(Place::Home));
+    s.f.lay();
+    s.key(Key::Home, NONE);
+    s.key(Key::Right, NONE);
+    let at = s.middle(Spot::Cell(0, 6));
+    s.f.moved(at, NONE);
+    picture(&mut s, l, "home");
+    if scale != 1. {
+        return;
+    }
+    s.f.act(Deed::Go(Place::Pc));
+    s.f.lay();
+    s.f.moved(s.middle(Spot::Out(0, 2)), NONE);
+    picture(&mut s, l, "pc");
+    // The drive is asked to go, and somebody holds it.
+    s.press(Spot::Out(0, 2));
+    let held = Ejected::Held(vec!["Paint".into()]);
+    s.f.ejected("Stick (F:)", &held);
+    s.f.open_tab(&Place::Bin.path(), false);
+    s.answer_bin(&bin());
+    s.click(s.row(2, false), NONE);
+    s.f.ejected("Stick (F:)", &held);
+    picture(&mut s, l, "bin");
+    // A small window with two panes, one of them at Home, and cloud marks.
+    let mut s = stage(1.);
+    s.f.size = (900., 560.);
+    let mut files = project();
+    for (i, f) in files.iter_mut().enumerate() {
+        // Online only, here as well, and kept here.
+        f.3 |= [0x40_0000, 0x10_0000, 0x8_0000][i % 3]
+    }
+    s.show(r"C:\Users\one\Cloud", &files);
+    s.key(Key::Letter('\\'), CTRL);
+    s.answer(&files);
+    s.f.act(Deed::Go(Place::Home));
+    s.f.lay();
+    picture(&mut s, l, "cloud")
+}
 macro_rules! looks {
     ($($name:ident: $i:expr),*) => {$(
         #[test]
         #[ignore = "Writes pictures to the folder in SABLE_REVIEW"]
         fn $name() {
-            window(&LOOKS[$i], 1.);
-            window(&LOOKS[$i], 1.5);
-            window(&LOOKS[$i], 2.);
-            scenes(&LOOKS[$i])
+            // One kind of picture by name, or all.
+            let only = std::env::var("SABLE_REVIEW_ONLY").ok();
+            let wanted = |name: &str| only.as_ref().is_none_or(|o| o == name);
+            for scale in [1., 1.5, 2.] {
+                if wanted("window") {
+                    window(&LOOKS[$i], scale)
+                }
+                if wanted("places") {
+                    places(&LOOKS[$i], scale)
+                }
+            }
+            if wanted("scenes") {
+                scenes(&LOOKS[$i])
+            }
         }
     )*};
 }

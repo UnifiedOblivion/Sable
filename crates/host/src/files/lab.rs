@@ -16,6 +16,37 @@ use windows::{
 extern "system" {
     fn QueryProcessCycleTime(process: HANDLE, cycles: *mut u64) -> i32;
     fn QueryThreadCycleTime(thread: HANDLE, cycles: *mut u64) -> i32;
+    fn GetModuleHandleExW(flags: u32, of: usize, module: *mut usize) -> i32;
+    fn GetModuleFileNameW(module: usize, name: *mut u16, len: u32) -> u32;
+}
+#[link(name = "ntdll")]
+extern "system" {
+    fn NtQueryInformationThread(t: HANDLE, what: i32, to: *mut usize, n: u32, r: *mut u32) -> i32;
+}
+/// The library a thread begins in, and what it was called.
+fn begins_in(thread: u32) -> String {
+    let (mut at, mut module, mut name) = (0, 0, [0; 260]);
+    unsafe {
+        let Ok(t) = OpenThread(THREAD_QUERY_INFORMATION, false, thread) else {
+            return "gone".into();
+        };
+        let t = OwnedHandle::from_raw_handle(t.0);
+        let t = HANDLE(t.as_raw_handle());
+        NtQueryInformationThread(
+            t,
+            9,
+            &mut at,
+            size_of::<usize>() as u32,
+            std::ptr::null_mut(),
+        );
+        // By an address in it, without holding it.
+        GetModuleHandleExW(6, at, &mut module);
+        let n = GetModuleFileNameW(module, name.as_mut_ptr(), 260) as usize;
+        let file = String::from_utf16_lossy(&name[..n]);
+        let called = GetThreadDescription(t).map(|s| s.to_string().unwrap_or_default());
+        let file = file.rsplit('\\').next().unwrap_or_default();
+        format!("{file}+{:x} {:?}", at - module, called.unwrap_or_default())
+    }
 }
 /// Processor cycles in a second, by which cycles become time.
 pub fn cycles_a_second() -> f64 {
@@ -343,7 +374,12 @@ fn lab_of_the_window() {
             100.,
             r.shown,
         );
-        for (when, mib) in [("in use", r.used), ("at rest", r.memory)] {
+        for (when, mib) in [
+            ("just drawn", r.most),
+            ("in use, a second later", r.drawn),
+            ("while the card draws", r.used),
+            ("at rest", r.memory),
+        ] {
             t.row(
                 &format!("{n} windows {when}, private memory"),
                 &format!("{most} MiB"),
@@ -364,7 +400,10 @@ fn lab_of_the_window() {
 
 struct Told {
     shown: f64,
-    /// Private memory while the card draws, and at rest.
+    /// Private memory when all windows were just drawn, a second later, while
+    /// the card draws a long movement, and at rest.
+    most: f64,
+    drawn: f64,
     used: f64,
     memory: f64,
     woke: usize,
@@ -418,6 +457,8 @@ fn child(folder: &Path, n: usize) -> Told {
     let mut next = || all.next().unwrap();
     Told {
         shown: next(),
+        most: next(),
+        drawn: next(),
         used: next(),
         memory: next(),
         woke: next() as usize,
@@ -502,10 +543,44 @@ fn the_windows_of_a_process() {
         for _ in 1..n {
             manager(|m| m.ask(Ask::Folder(folder.clone())).unwrap());
         }
-        until(8000, |m| {
-            m.windows.iter().all(|w| w.waits.is_none() && !w.dirty)
+        let still = |m: &mut Manager| m.windows.iter().all(|w| w.waits.is_none() && !w.dirty);
+        until(8000, still);
+        // One of them has the keyboard, as Windows would have it.
+        manager(|m| {
+            for w in m.windows.iter_mut().rev().skip(1) {
+                (w.files.active, w.dirty) = (false, true)
+            }
         });
-        step("all windows");
+        until(8000, still);
+        let most = step("all windows, just drawn");
+        settle((DRAWN * 1000.) as u64 + 200);
+        let drawn = step("all windows, a second later");
+        // What it costs to draw again after that, for the window in use.
+        for (what, sheets, device) in [
+            ("as it is", false, false),
+            ("without the sheets", true, false),
+            ("after a trim of the device", false, true),
+            ("without both", true, true),
+        ] {
+            let mut all = vec![];
+            for _ in 0..20 {
+                manager(|m| {
+                    if sheets {
+                        m.windows[0].screen.trim()
+                    }
+                    if device {
+                        m.engine.trim()
+                    }
+                    m.windows[0].log.clear();
+                    m.windows[0].dirty = true
+                });
+                assert!(until(2000, |m| !m.windows[0].log.is_empty()));
+                let (a, b) = manager(|m| m.windows[0].log[0]).unwrap();
+                all.push((b - a) * 1000.)
+            }
+            println!("the next picture {what}: {:.2} ms", middle_of(all))
+        }
+        manager(|m| m.windows.iter_mut().for_each(|w| w.files.active = true));
         // Something moves for long enough, and the card takes over.
         manager(|m| m.turns.cards = true);
         assert!(until(8000, |m| {
@@ -524,8 +599,24 @@ fn the_windows_of_a_process() {
         assert!(until(8000, |m| m.rested && m.engine.warp));
         settle(3000);
         step("at rest, with the processor again");
-        let (before, mut woke, mut cpu) = (threads(), 0, 0.);
         let me = unsafe { GetCurrentThreadId() };
+        // For whoever wants to see when something still runs.
+        if let Ok(seconds) = std::env::var("SABLE_LAB_REST") {
+            let mut was = threads();
+            for s in 0..seconds.parse().unwrap() {
+                unsafe {
+                    MsgWaitForMultipleObjectsEx(None, 1000, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
+                };
+                let now = threads();
+                for (id, n) in now.iter().filter(|t| t.0 != me && !was.contains(t)) {
+                    let old = was.iter().find(|t| t.0 == *id).map(|t| t.1);
+                    let ms = (n - old.unwrap_or(0)) as f64 / hz * 1000.;
+                    println!("second {s}: {} ran {ms:.2} ms", begins_in(*id))
+                }
+                was = now
+            }
+        }
+        let (before, mut woke, mut cpu) = (threads(), 0, 0.);
         // This thread sleeps as `turn` does when nothing is due.
         let (due, until) = manager(|m| m.plan()).unwrap();
         assert!(due.is_empty(), "a window at rest wants to be drawn");
@@ -542,7 +633,7 @@ fn the_windows_of_a_process() {
         }
         let memory = Stats::read().unwrap().private_mib;
         leave();
-        format!("{shown} {used} {memory} {woke} {cpu}")
+        format!("{shown} {most} {drawn} {used} {memory} {woke} {cpu}")
     });
     std::fs::write(out, told).unwrap()
 }

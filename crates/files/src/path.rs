@@ -2,7 +2,7 @@
 //! part. Written in, it takes a path, the name of a place or a folder, or,
 //! behind `>`, a command, and shows below what it has understood.
 use crate::{field::Did, ticket, words, Deed, Field, Files, Key, Mods, Part, Rect, Want};
-use platform_win::listing::{Trouble, Typed};
+use platform_win::listing::{Place, Trouble, Typed};
 use std::path::{Path, PathBuf};
 
 /// One part of the path.
@@ -60,16 +60,23 @@ impl Files {
         parts.reverse();
         parts
     }
+    /// A path as the box has it. A place goes by its name.
+    pub fn path_text(&self, path: &Path) -> String {
+        match Place::of(path) {
+            Some(place) => words::place(place).into(),
+            None => path.to_string_lossy().into_owned(),
+        }
+    }
     /// Open the box with the path in it, or with a text to begin with.
     pub fn write_path(&mut self, text: Option<&str>) {
-        let here = self.pane().shown_path(self.now).to_string_lossy();
+        let here = self.path_text(self.pane().shown_path(self.now));
         let field = match text {
             Some(text) => {
                 let mut field = Field::new(text.into());
                 field.mark = field.caret;
                 field
             }
-            None => Field::new(here.into_owned()),
+            None => Field::new(here),
         };
         let command = text.is_some();
         self.part = Part::Bar;
@@ -103,21 +110,29 @@ impl Files {
         if !text.ends_with('\\') {
             text.push('\\')
         }
+        // What lies in a place is known already.
+        let place = Place::of(&path);
+        let choices = place.map_or(vec![], |p| inside(&self.shared.borrow(), p));
+        if place.is_some() && choices.is_empty() {
+            return;
+        }
         self.address = Some(Address {
             pane,
             field: Field::default(),
-            choices: vec![],
+            choices,
             at: None,
             trouble: None,
             under: Some(x),
             completing: ticket,
             following: 0,
         });
-        self.want(Want::Complete {
-            ticket,
-            text,
-            here: path,
-        })
+        if place.is_none() {
+            self.want(Want::Complete {
+                ticket,
+                text,
+                here: path,
+            })
+        }
     }
     pub fn leave_address(&mut self) {
         if self.address.take().is_some() && self.part == Part::Bar {
@@ -135,7 +150,10 @@ impl Files {
         a.completing = 0;
         let text = a.field.text.clone();
         if let Some(start) = text.strip_prefix('>') {
-            a.choices = deeds(start).into_iter().map(Choice::Deed).collect();
+            // What is done with the bin is there where somebody can do it.
+            let acts = self.shared.borrow().acts && Place::of(&here) == Some(Place::Bin);
+            let found = deeds(start).into_iter().filter(|d| acts || !d.is_act());
+            a.choices = found.map(Choice::Deed).collect();
             a.choices.truncate(MOST);
             a.at = (!a.choices.is_empty()).then_some(0);
             return;
@@ -178,6 +196,10 @@ impl Files {
         let here = self.pane().path.clone();
         let ticket = ticket();
         if let Some(a) = self.address.as_mut() {
+            if let Some(place) = words::place_called(&text) {
+                self.tabs[self.tab].pane = a.pane;
+                return self.show(&place.path(), vec![]);
+            }
             a.following = ticket;
             self.want(Want::Follow { ticket, text, here })
         }
@@ -197,7 +219,7 @@ impl Files {
                 self.show(&folder, vec![name])
             }
             Typed::Program(name) => {
-                let here = self.pane().path.clone();
+                let here = self.shared.borrow().base(&self.pane().path);
                 self.leave_address();
                 self.want(Want::Start(name, here))
             }
@@ -242,7 +264,7 @@ impl Files {
             Key::Tab if !m.ctrl => match a.choices.get(a.at.unwrap_or(0)) {
                 Some(Choice::Folder { text, .. }) if a.under.is_none() => {
                     let mut text = text.clone();
-                    if !text.ends_with('\\') {
+                    if !text.ends_with('\\') && words::place_called(&text).is_none() {
                         text.push('\\')
                     }
                     a.field.all();
@@ -287,27 +309,41 @@ fn deeds(start: &str) -> Vec<Deed> {
     found.sort_by_key(|d| !words::deed(*d).0.to_lowercase().starts_with(first));
     found
 }
-/// The pinned folders and drives whose names begin with what was typed.
+/// The folders in a place: those that are pinned, or the drives.
+fn inside(shared: &crate::Shared, place: Place) -> Vec<Choice> {
+    let choice = |name: String, path: &Path| Choice::Folder {
+        name,
+        text: path.to_string_lossy().into_owned(),
+    };
+    let pins = shared.pins.iter();
+    let drives = shared.drives.iter();
+    match place {
+        Place::Home => pins
+            .map(|p| choice(shared.name_of(&p.path), &p.path))
+            .collect(),
+        Place::Pc => drives
+            .map(|d| choice(words::drive(&d.label, d.letter), &d.root))
+            .collect(),
+        Place::Bin => vec![],
+    }
+}
+/// The places, pinned folders and drives whose names begin with what was
+/// typed.
 fn places(shared: &crate::Shared, text: &str) -> Vec<Choice> {
     let wanted = text.trim().to_lowercase();
     if wanted.is_empty() {
         return vec![];
     }
-    let choice = |name: String, path: &Path| {
-        name.to_lowercase()
-            .starts_with(&wanted)
-            .then(|| Choice::Folder {
-                name,
-                text: path.to_string_lossy().into_owned(),
-            })
+    let places = Place::ALL.into_iter().map(|p| Choice::Folder {
+        name: words::place(p).into(),
+        text: words::place(p).into(),
+    });
+    let all = places
+        .chain(inside(shared, Place::Home))
+        .chain(inside(shared, Place::Pc));
+    let fits = |c: &Choice| match c {
+        Choice::Folder { name, .. } => name.to_lowercase().starts_with(&wanted),
+        Choice::Deed(_) => false,
     };
-    let pins = shared
-        .pins
-        .iter()
-        .filter_map(|p| choice(words::home(p.home).into(), &p.path));
-    let drives = shared
-        .drives
-        .iter()
-        .filter_map(|d| choice(words::drive(&d.label, d.letter), &d.root));
-    pins.chain(drives).collect()
+    all.filter(fits).collect()
 }

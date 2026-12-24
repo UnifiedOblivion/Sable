@@ -67,6 +67,10 @@ fn user() -> io::Result<(String, bool)> {
         Ok((sid, kind == TokenElevationTypeFull))
     }
 }
+/// This user as Windows writes them in the name of a folder: `S-1-5-21-…`.
+pub fn user_id() -> Option<String> {
+    user().ok().map(|u| u.0).filter(|id| !id.is_empty())
+}
 /// This was started "as administrator", by a user who normally is not one.
 pub fn elevated() -> bool {
     user().is_ok_and(|u| u.1)

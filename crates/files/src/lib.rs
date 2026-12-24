@@ -2,7 +2,7 @@
 //! to that, and how it is drawn. It knows no window of Windows' and asks
 //! nothing of a drive. What it wants done goes out as a [`Want`], and the
 //! answer comes back by its ticket, whenever that is.
-use platform_win::listing::{By, Listing, Moment, Sort, Trouble};
+use platform_win::listing::{Binned, By, Ejected, Listing, Moment, Place, Sort, Trouble};
 use render::{Image, Renderer};
 use std::{
     cell::RefCell,
@@ -22,6 +22,7 @@ mod folder;
 mod keys;
 mod layout;
 mod mouse;
+mod page;
 mod pane;
 mod path;
 mod reach;
@@ -38,10 +39,11 @@ pub use field::Field;
 pub use folder::{Folder, Loaded};
 pub use layout::{Control, Layout, PaneLayout, Rect, Spot, CAPTION, TITLE};
 pub use mouse::Button;
+pub use page::{Cell, Page, Section};
 pub use pane::{Column, Columns, Pane};
 pub use path::{Address, Choice};
 pub use reach::Reach;
-pub use shared::{Known, Pin, Shared, View, Views};
+pub use shared::{is_root, Known, Pin, Shared, View, Views};
 pub use tabs::Tab;
 
 /// The keys held down with another, or with a button.
@@ -105,6 +107,10 @@ pub enum Deed {
     NextPart,
     PreviousPart,
     Terminal,
+    Go(Place),
+    /// Take what is chosen out of the bin, back to where it was.
+    Restore,
+    EmptyBin,
     Sort(By),
     Show(By),
 }
@@ -131,6 +137,15 @@ pub enum Want {
     },
     /// Nobody waits for a ticket any more.
     Stop(u64),
+    /// A page came up: ask anew for the pinned folders, the drives and what
+    /// was used last.
+    Look,
+    /// Take a drive out. The answer is told by [`Files::ejected`].
+    Eject(PathBuf),
+    /// Both are for the engine that changes files, and it asks before it
+    /// empties anything.
+    Restore(Vec<Binned>),
+    EmptyBin,
     Order {
         ticket: u64,
         list: Arc<Listing>,
@@ -391,6 +406,13 @@ impl Files {
         let px = self.icon_px();
         let (mut own, mut kinds) = (vec![], Vec::<Box<str>>::new());
         for (pane, l) in self.panes().iter().zip(&self.layout.panes) {
+            for used in l.cells.iter().filter_map(|c| c.used(&shared)) {
+                let ending = page::ending(&used.path);
+                let known = used.folder || shared.kinds.of(&ending, px).is_some();
+                if !known && !kinds.iter().any(|k| **k == *ending) {
+                    kinds.push(ending.into())
+                }
+            }
             let Some(f) = &pane.folder else { continue };
             let mut files = vec![];
             for entry in l.rows.clone().filter_map(|r| f.entry(r)) {
@@ -409,7 +431,7 @@ impl Files {
                     && platform_win::listing::has_own_icon(ending)
                     && !f.icons.contains_key(&entry)
                 {
-                    files.push((entry, f.path_of(entry)))
+                    files.push((entry, f.lies_at(entry)))
                 }
             }
             if !files.is_empty() {
@@ -442,6 +464,38 @@ impl Files {
             wants.extend(pane.again(now))
         }
         self.wants.extend(wants)
+    }
+    /// What came of a [`Want::Eject`] from this window.
+    pub fn ejected(&mut self, drive: &str, how: &Ejected) {
+        self.note = Some(words::ejected(drive, how))
+    }
+    /// Stop reading on a drive that is asked to go, and say whom to tell. What
+    /// was there before stays in sight.
+    pub fn stop_on(&mut self, root: &Path) -> Vec<u64> {
+        let reads = |p: &&mut Pane| p.going.as_ref().is_some_and(|g| g.path.starts_with(root));
+        let panes = self.every_pane().filter(reads);
+        let wants: Vec<Want> = panes.flat_map(|p| p.stop()).collect();
+        let ticket = |w: Want| match w {
+            Want::Stop(ticket) => Some(ticket),
+            _ => None,
+        };
+        wants.into_iter().filter_map(ticket).collect()
+    }
+    /// A drive is there no more. What was on it goes to This PC, in every tab.
+    /// True where one of them was in sight.
+    pub fn drive_gone(&mut self, root: &Path) -> bool {
+        let now = self.now;
+        let (here, mut seen, mut wants) = (self.tab, false, vec![]);
+        for (i, tab) in self.tabs.iter_mut().enumerate() {
+            for pane in &mut tab.panes {
+                if pane.bound_for().starts_with(root) {
+                    seen |= i == here;
+                    wants.extend(pane.go(Place::Pc.path(), vec![], View::default(), now))
+                }
+            }
+        }
+        self.wants.extend(wants);
+        seen
     }
     /// The files in sight, and what is known of each folder.
     pub fn in_sight(&self) -> impl Iterator<Item = &Folder> {

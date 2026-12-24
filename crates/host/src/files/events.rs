@@ -1,6 +1,7 @@
 //! What Windows says to a window, handed on to what it shows, and what that
 //! wants done in return.
 use super::{
+    act::Act,
     frame::{Caption, Event, Pointer},
     *,
 };
@@ -26,7 +27,9 @@ impl Manager {
         match event {
             Event::News => return self.take_news(),
             Event::Look => return self.dress(ContrastTheme::current()),
-            Event::Drives => return self.work.drives(),
+            // Every window hears of it, and one of them asks.
+            Event::Drives if self.at(hwnd) == Some(0) => return self.work.drives(),
+            Event::Drives => return,
             Event::Types => return self.new_types(),
             Event::Asked => return self.answer_access(hwnd),
             Event::Loop(on) => {
@@ -108,7 +111,10 @@ impl Manager {
             Event::Move(x, y) => {
                 let was = f.over;
                 f.moved(unit(x, y), m);
-                let on_row = matches!(f.over, Some(Spot::Row(..) | Spot::Beside(..)));
+                let on_row = matches!(
+                    f.over,
+                    Some(Spot::Row(..) | Spot::Beside(..) | Spot::Cell(..))
+                );
                 changed = was != f.over || f.is_held() || light && on_row
             }
             Event::Leave | Event::Over(None) => f.leave(),
@@ -250,6 +256,10 @@ impl Manager {
             Want::Start(program, folder) => self.work.start(hwnd, program, folder),
             Want::Copy(text) => self.work.copy(hwnd, text),
             Want::Paste => self.work.paste(hwnd),
+            Want::Look => self.look(),
+            Want::Eject(root) => self.eject(hwnd, root),
+            Want::Restore(what) => self.act(Act::Restore(what)),
+            Want::EmptyBin => self.act(Act::EmptyBin),
             // The menu for the chosen files opens here, at this place of the
             // window. It is the next stage's.
             Want::Menu(..) => {}
@@ -280,6 +290,7 @@ impl Manager {
             }
             Whole::New(path) => {
                 self.kept.size = self.own_size(hwnd, &self.windows[i].files);
+                // The path of a place leads there as that of a folder does.
                 let ask = path.map_or(Ask::Home, Ask::Folder);
                 said(self.ask(ask));
             }

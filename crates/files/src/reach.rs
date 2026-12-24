@@ -71,6 +71,7 @@ impl Files {
                 }
                 return;
             }
+            Spot::Cell(pane, k) => return self.reach_cell(pane, k),
             _ => {}
         }
         for part in [Part::Tabs, Part::Bar, Part::Side, Part::Header] {

@@ -5,7 +5,7 @@ use crate::{
     layout::{state_y, BAR_ROOM, HEAD, INSET, TEXT},
     Files, Folder, PaneLayout, Part, Rect, Spot,
 };
-use platform_win::listing::{By, FOLDER, HIDDEN};
+use platform_win::listing::{By, Place, ALWAYS, AWAY, FOLDER, HERE, HIDDEN};
 use render::{mix, Canvas, Cut, Glyph, InterfaceStyle, Line, TABULAR, WHITE};
 
 /// The marks that turn text round or hide in it. A name is shown without
@@ -44,9 +44,15 @@ impl Files {
         let mine = i == self.at_pane();
         let s = &s.there();
         let _ink = c.pale_scope(s.sheet.light);
-        self.draw_header(c, s, i, l);
+        let page = self.panes()[i].page.is_some();
+        if !page {
+            self.draw_header(c, s, i, l)
+        }
         if let Some(state) = self.state(i) {
             return self.draw_state(c, s, i, &state);
+        }
+        if page {
+            return self.draw_page(c, s, i, l);
         }
         let Some(f) = &self.panes()[i].folder else {
             return;
@@ -80,6 +86,7 @@ impl Files {
     fn draw_header(&self, c: &Canvas, s: &Skin, i: usize, l: &PaneLayout) {
         let pane = &self.panes()[i];
         let sort = pane.sort();
+        let bin = Place::of(pane.shown_path(self.now)) == Some(Place::Bin);
         let moving = self.moving_column().filter(|m| m.0 == i);
         for (by, x, w) in l.columns.iter().copied() {
             let spot = Spot::Column(i, by);
@@ -97,7 +104,7 @@ impl Files {
             let right = by == By::Size;
             let from = x + if by == By::Name { INSET - 8. } else { 8. };
             let room = w - (from - x) - 8.;
-            let name = crate::words::column(by);
+            let name = crate::words::column(by, bin);
             let y = l.header.mid();
             let wide = c.renderer().line_width(name, 12., 0);
             let label = Line {
@@ -212,7 +219,7 @@ impl Files {
             }
         }
     }
-    fn draw_hover(&self, c: &Canvas, s: &Skin, at: Rect) {
+    pub(super) fn draw_hover(&self, c: &Canvas, s: &Skin, at: Rect) {
         if let Some(t) = c.theme() {
             return c.inked(false, || {
                 c.ring(
@@ -276,6 +283,12 @@ impl Files {
                 c.line_of(Line {
                     weight: TABULAR,
                     right: by == By::Size,
+                    // The end of a path says more than its middle.
+                    cut: if by == By::From {
+                        Cut::Middle
+                    } else {
+                        Cut::End
+                    },
                     ..line(text, x + 8., y, w - 16., 12., quiet)
                 });
             })
@@ -304,18 +317,23 @@ impl Files {
             let own = f.icons.get(&entry).and_then(Option::as_ref);
             let kind = || shared.kinds.of(ending, self.icon_px())?.icon.as_ref();
             if let Some(icon) = own.or_else(kind) {
-                let pale = c.is_pale();
-                let _own = c.own_colours();
-                if pale && marks::is_white(icon) {
-                    // Made for a dark taskbar. It gets one to stand on.
-                    c.fill(from, top, size, size, 4., 0x3a3a44, alpha)
-                }
-                c.fade(alpha, || c.put(icon, (from, top)))
+                marks::icon(c, icon, (from, top), size, alpha)
             }
         }
         let name = f.list.shown(e);
         let from = from + size + 8.;
         let mut room = x + w - 8. - from;
+        if f.list.is(e, AWAY | HERE | ALWAYS) {
+            // The marks stand under one another at the end of the column.
+            room -= 22.;
+            let at = x + w - 24.;
+            let ink = if c.theme().is_some() {
+                ink
+            } else {
+                mix(s.quiet(), WHITE, 0.15)
+            };
+            marks::cloud(c, s, &f.list, e, (at, y - 7.), ink)
+        }
         let mut text = &*name;
         let plain: String;
         if name.contains(turns) {
@@ -377,7 +395,7 @@ impl Files {
         }
         true
     }
-    fn draw_thumb(&self, c: &Canvas, i: usize, l: &PaneLayout) {
+    pub(super) fn draw_thumb(&self, c: &Canvas, i: usize, l: &PaneLayout) {
         let Some(t) = l.thumb else { return };
         let near = matches!(self.over, Some(Spot::Thumb(p) | Spot::Track(p, _)) if p == i);
         let (w, a) = if near { (6., 0.5) } else { (3., 0.2) };

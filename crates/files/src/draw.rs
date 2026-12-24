@@ -5,7 +5,7 @@ use crate::{
     layout::{BAR, FOOT, INSET, TITLE},
     words, Files, Part, Rect, Spot,
 };
-use platform_win::listing::{By, AWAY, FOLDER, LINK};
+use platform_win::listing::{By, FOLDER, LINK};
 use render::{
     mix, reading, Canvas, ContrastTheme, Cut, Glyph, InterfaceStyle, Line, Look, Palette,
     Preferences, DIM, INK, TABULAR, WHITE,
@@ -13,6 +13,7 @@ use render::{
 
 mod bars;
 mod marks;
+mod page;
 mod rows;
 mod side;
 
@@ -203,7 +204,7 @@ impl Files {
         let last = l
             .controls
             .iter()
-            .filter(|c| matches!(c.spot, Spot::Pin(_) | Spot::Drive(_)))
+            .filter(|c| matches!(c.spot, Spot::Pin(_) | Spot::Place(_) | Spot::Drive(_)))
             .map(|c| c.at.foot())
             .fold(l.side.y, f32::max);
         let two = self.panes().len() > 1;
@@ -306,6 +307,9 @@ impl Files {
             return (note.clone(), true);
         }
         let pane = self.pane();
+        if self.has_page() {
+            return (self.page_status(), false);
+        }
         let Some(f) = pane.folder.as_ref().filter(|_| !pane.is_slow(self.now)) else {
             return (String::new(), false);
         };
@@ -329,6 +333,11 @@ impl Files {
         let folder = f.list.is(i, FOLDER);
         match by {
             By::Name => out.push_str(&f.list.shown(i)),
+            By::From => {
+                if let Some(folder) = f.list.was_in(i) {
+                    out.push_str(&folder.to_string_lossy())
+                }
+            }
             By::Modified => {
                 let time = f.list.time(i);
                 // Nought is what a drive writes that keeps no dates.
@@ -357,7 +366,8 @@ impl Files {
         };
         let from = l.rows.start.saturating_sub(1000);
         let mut text = String::new();
-        let head = self.renderer.line_width(words::column(by), 12., 0) + 18.;
+        let head = words::column(by, f.is_bin());
+        let head = self.renderer.line_width(head, 12., 0) + 18.;
         f.rows[from..(l.rows.end + 1000).min(f.rows.len())]
             .iter()
             .map(|entry| {
@@ -376,9 +386,7 @@ impl Files {
         if f.list.is(i, LINK) {
             out.push(words::LINK)
         }
-        if f.list.is(i, AWAY) {
-            out.push(words::NOT_HERE)
-        }
+        out.extend(words::cloud(&f.list, i));
         if f.list.is(i, platform_win::listing::HIDDEN) {
             out.push(words::HIDDEN)
         }

@@ -1,6 +1,8 @@
 //! The windows themselves, on a desktop that is not shown.
 use super::{files::serve::Errand, stage::*, *};
 
+mod places;
+
 /// How far two pictures are apart: the largest step in any channel, and how
 /// many pixels differ by more than what an eye can see.
 fn apart(a: &Image, b: &Image) -> (u8, usize) {

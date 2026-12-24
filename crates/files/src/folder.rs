@@ -109,9 +109,23 @@ impl Folder {
     pub fn cursor_row(&self) -> Option<usize> {
         self.cursor.and_then(|c| self.row_of(c))
     }
-    /// The path of a file in it.
+    /// The path of a file in it, as a person knows it: one in the bin goes by
+    /// where it was.
     pub fn path_of(&self, entry: u32) -> PathBuf {
-        self.path.join(self.list.part(entry as usize))
+        match self.list.binned(entry as usize) {
+            Some(binned) => binned.from.clone(),
+            None => self.path.join(self.list.part(entry as usize)),
+        }
+    }
+    /// Where a file lies now, to look into it.
+    pub fn lies_at(&self, entry: u32) -> PathBuf {
+        match self.list.binned(entry as usize) {
+            Some(binned) => binned.place.clone(),
+            None => self.path_of(entry),
+        }
+    }
+    pub fn is_bin(&self) -> bool {
+        Place::of(&self.path) == Some(Place::Bin)
     }
     /// The chosen files, in the order they are shown.
     pub fn picked(&self) -> Vec<u32> {
