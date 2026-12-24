@@ -11,7 +11,9 @@ impl Deed {
         matches!(self, Self::Restore | Self::EmptyBin)
     }
     /// Those that can be found behind `>`, in the order they are listed.
-    pub(crate) const LISTED: [Self; 57] = [
+    pub(crate) const LISTED: [Self; 59] = [
+        Self::Undo,
+        Self::Redo,
         Self::Restore,
         Self::EmptyBin,
         Self::NewTab,
@@ -122,11 +124,14 @@ impl Deed {
             (Key::F(11), ..) => Self::FullScreen,
             (Key::F(6), false, false, false) => Self::NextPart,
             (Key::F(6), false, true, false) => Self::PreviousPart,
-            // The keys that change files are none of these. Those that stand
-            // in the menu are read there, and do something only where there
-            // is somebody who changes files. Ctrl+Z and Ctrl+Y take a change
-            // back: they do nothing yet. Space is the list's own, for a
-            // button is pressed with it and a word has it in the middle.
+            (Key::Letter('Z'), true, false, false) => Self::Undo,
+            (Key::Letter('Y'), true, false, false) | (Key::Letter('Z'), true, true, false) => {
+                Self::Redo
+            }
+            // The other keys that change files are none of these. They stand
+            // in the menu and are read there, and do something only where
+            // there is somebody who changes files. Space is the list's own,
+            // for a button is pressed with it and a word has it in the middle.
             _ => return None,
         })
     }
@@ -137,6 +142,11 @@ impl Files {
         self.by_keys = true;
         self.note = None;
         self.slow = None;
+        self.acted();
+        if self.well().is_some() && matches!(Deed::of(key, m), Some(Deed::Undo | Deed::Redo)) {
+            // Whoever writes means what is written, and no file.
+            return;
+        }
         if let Some(paths) = self.asking.take() {
             // The question is about these files only while it is in sight.
             match key {
@@ -149,6 +159,9 @@ impl Files {
             return self.let_loose();
         }
         if self.address.is_some() && self.address_key(key, m) {
+            return;
+        }
+        if self.ledger_key(key, m, again) {
             return;
         }
         if self.batch_key(key, m, again) || self.name_key(key, m, again) {
@@ -182,7 +195,7 @@ impl Files {
         }
         if self.well().is_some() {
             self.write(c.encode_utf8(text))
-        } else if self.part == Part::List && self.batch().is_none() {
+        } else if self.part == Part::List && self.batch().is_none() && self.ledger().is_none() {
             self.slow = None;
             let now = self.now;
             // A space by itself is kept for the preview.
@@ -523,6 +536,11 @@ impl Files {
                     self.want(Want::Change(Change::EmptyBin))
                 }
             }
+            Deed::Undo | Deed::Redo => {
+                if self.can.change {
+                    self.want(Want::Turn(deed == Deed::Redo))
+                }
+            }
             Deed::Sort(by) => self.sort(self.at_pane(), by),
             Deed::Group(by) => self.group(by),
             Deed::Show(by) => {
@@ -655,6 +673,7 @@ impl Files {
             (Part::Side, Spot::Pin(_) | Spot::Place(_) | Spot::Drive(_)) => true,
             (Part::Side, Spot::Eject(_) | Spot::Fold) => true,
             (Part::Header, Spot::Column(i, _)) => i == pane,
+            (Part::Foot, Spot::Doing(_)) => true,
             _ => false,
         };
         let all = self.layout.controls.iter().map(|c| c.spot);
@@ -668,8 +687,9 @@ impl Files {
             .copied()
     }
     pub(crate) fn next_part(&mut self, back: bool) {
-        const ROUND: [Part; 6] = [
+        const ROUND: [Part; 7] = [
             Part::List,
+            Part::Foot,
             Part::Side,
             Part::Tabs,
             Part::Bar,
@@ -798,12 +818,12 @@ mod tests {
         }
     }
     #[test]
-    fn no_key_that_changes_a_file_does_anything_yet() {
+    fn keys_that_change_files_are_read_with_the_menu() {
         let ctrl = Mods {
             ctrl: true,
             ..Default::default()
         };
-        for c in "CXVZY".chars() {
+        for c in "CXV".chars() {
             assert_eq!(Deed::of(Key::Letter(c), ctrl), None)
         }
         for key in [Key::F(2), Key::Delete] {

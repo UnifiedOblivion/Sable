@@ -107,11 +107,12 @@ impl Files {
             // Whoever writes a name is there already.
             Spot::Naming => return,
             Spot::Batch(what) => return self.reach_batch(what),
+            Spot::Ledger(what) => return self.reach_ledger(what),
             _ => {}
         }
         self.leave_name();
         self.close_batch();
-        for part in [Part::Tabs, Part::Bar, Part::Side, Part::Header] {
+        for part in [Part::Tabs, Part::Bar, Part::Side, Part::Header, Part::Foot] {
             let was = std::mem::replace(&mut self.part, part);
             if let Some(at) = self.stops().iter().position(|s| *s == spot) {
                 self.place = at;

@@ -55,6 +55,8 @@ pub fn act(act: Act) -> &'static str {
         Act::EmptyBin => "Empty the Recycle Bin",
     }
 }
+/// While nobody knows yet what the last change was.
+pub const UNDO: &str = "Undo";
 /// What had no room among the rows of other programs.
 pub fn rest(n: usize) -> String {
     format!("{n} more")
@@ -92,7 +94,9 @@ pub const OPEN_TAB_KEYS: &str = "Ctrl+Enter";
 /// Keys held together, as a row names them. A key that by itself moves or
 /// writes in the menu is none.
 pub fn keys_of(key: Key, m: Mods) -> Option<&'static str> {
-    const NAMED: [(Key, Mods, &str); 14] = [
+    const NAMED: [(Key, Mods, &str); 16] = [
+        (Key::Letter('Z'), CTRL, "Ctrl+Z"),
+        (Key::Letter('Y'), CTRL, "Ctrl+Y"),
         (Key::Letter('X'), CTRL, "Ctrl+X"),
         (Key::Letter('C'), CTRL, "Ctrl+C"),
         (Key::Letter('V'), CTRL, "Ctrl+V"),

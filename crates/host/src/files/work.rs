@@ -69,7 +69,7 @@ pub struct Work {
     data: Option<PathBuf>,
 }
 /// A thread for one question.
-fn away(name: &str, work: impl FnOnce() + Send + 'static) {
+pub fn away(name: &str, work: impl FnOnce() + Send + 'static) {
     let made = std::thread::Builder::new()
         .name(format!("sable-files-{name}"))
         .spawn(move || {

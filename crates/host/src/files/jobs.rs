@@ -10,7 +10,7 @@
 //! [`Jobs`] is made on the thread that shows them. What the worker says is
 //! kept until that thread calls [`Jobs::take_up`], which it does when it was
 //! rung. A process at rest has one thread asleep for this and no worker.
-use fileops::{client::Client, engine::Past, sys::Holder, talk::*, work};
+use fileops::{client::Client, engine::Past, names, sys::Holder, talk::*, work};
 use std::{
     collections::{HashMap, VecDeque},
     io,
@@ -50,7 +50,12 @@ pub struct About {
     /// The folder they go to.
     pub to: Option<PathBuf>,
     /// The job that is taken back, or done again.
-    of: Option<JobId>,
+    pub of: Option<JobId>,
+}
+/// The same for two paths that lead to one file: the worker answers in the
+/// letters of the disk, whichever it was asked with.
+pub fn key(path: &Path) -> Vec<u16> {
+    names::fold(&names::wide(names::plain(path).as_os_str()))
 }
 impl About {
     fn of(ask: &Ask) -> Self {
@@ -183,28 +188,23 @@ impl Job {
             _ => None,
         }
     }
-    /// The files that did not simply go well, each with what there is to say.
-    pub fn rest(&self) -> &[(PathBuf, Ended)] {
-        match &self.state {
-            State::Over(Over::Done(report)) => &report.rest,
-            _ => &[],
-        }
-    }
-    /// The user has to hear how it ended: something was not done, or was done
-    /// with a word to be said about it. What the user left out or ended is
-    /// none of that.
+    /// The user has to hear how it ended.
     pub fn has_trouble(&self) -> bool {
-        let told = |e: &Ended| {
-            let own = matches!(e.end, End::Skipped | End::Cancelled | End::Nothing);
-            !own || !e.notes.is_empty()
-        };
         match &self.state {
-            State::Over(Over::Done(report)) => report.rest.iter().any(|r| told(&r.1)),
+            State::Over(Over::Done(report)) => report.rest.iter().any(|r| is_told(&r.1)),
             State::Over(Over::Refused(_) | Over::Nobody(_)) => true,
             State::Halted(_) => true,
             _ => false,
         }
     }
+}
+
+/// Something was not done with a file, or was done with a word to be said
+/// about it. What the user left out or ended is none of that, nor is a name
+/// with a number: the file stands there, and is chosen.
+pub fn is_told(e: &Ended) -> bool {
+    let word = |n: &Note| !matches!(n, Note::Named(_));
+    matches!(e.end, End::Failed(_)) || e.notes.iter().any(word)
 }
 
 /// A step back, or forward again.
@@ -636,6 +636,7 @@ impl Jobs {
     }
     /// Which jobs use the drive this path is on. Comes back as
     /// [`Said::OnDrive`].
+    #[cfg_attr(not(test), expect(dead_code, reason = "for whoever takes a drive out"))]
     pub fn on_drive(&mut self, path: PathBuf) -> u128 {
         let number = self.client.on_drive(path);
         self.board.small.insert(number, Small::OnDrive);
@@ -647,6 +648,7 @@ impl Jobs {
             self.board.forget(number)
         }
     }
+    /// The user has read which files a damaged journal still named.
     pub fn seen_lost(&self) {
         self.client.seen_lost()
     }

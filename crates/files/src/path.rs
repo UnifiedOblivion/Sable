@@ -185,6 +185,7 @@ impl Files {
                 Deed::Sort(By::From) | Deed::Show(By::From) => bin,
                 Deed::Visits(false) => self.can(Deed::Back),
                 Deed::Visits(true) => self.can(Deed::Forward),
+                Deed::Undo | Deed::Redo => self.can(*d),
                 d => acts || !d.is_act(),
             };
             let found = deeds(start).into_iter().filter(there).take(MOST);

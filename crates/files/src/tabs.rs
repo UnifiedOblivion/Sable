@@ -208,6 +208,14 @@ impl Files {
                 let here = pane.shown_path(self.now);
                 is_root(here) || above(here).is_some()
             }
+            // The last change may be one of yesterday, which nobody has asked
+            // about yet.
+            crate::Deed::Undo => {
+                self.can.change && self.turns.as_ref().is_none_or(|t| t[0].is_some())
+            }
+            crate::Deed::Redo => {
+                self.can.change && self.turns.as_ref().is_some_and(|t| t[1].is_some())
+            }
             _ => true,
         }
     }

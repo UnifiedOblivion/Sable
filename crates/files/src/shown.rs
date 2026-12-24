@@ -59,6 +59,22 @@ impl Ground {
     }
 }
 impl Picture {
+    /// One that has just come, for a file in a list.
+    pub(crate) fn of(
+        list: &Listing,
+        entry: u32,
+        px: u32,
+        image: &Option<Arc<Image>>,
+        came: Option<f64>,
+    ) -> Self {
+        Self {
+            image: image.clone(),
+            px,
+            came,
+            of: (list.time(entry as usize), list.size(entry as usize)),
+            ground: image.as_ref().map_or(Ground::Seen, |i| Ground::of(i)),
+        }
+    }
     /// How much of it is seen by now.
     pub(crate) fn part(&self, now: f64) -> f32 {
         let since = |came: f64| ((now - came) / FADE).clamp(0., 1.) as f32;
@@ -187,8 +203,9 @@ impl Files {
     /// down, and then a page in the direction it is scrolled. What only
     /// passes by is not `worth` it.
     pub fn pictureless(&self, worth: bool) -> Vec<Iconless> {
+        // The sheet lies over the files, so what it compares goes first.
+        let mut all: Vec<_> = self.unseen_of_ledger().into_iter().collect();
         let shared = self.shared.borrow();
-        let mut all = vec![];
         for (i, (pane, l)) in self.panes().iter().zip(&self.layout.panes).enumerate() {
             let (Some(f), Some(px)) = (&pane.folder, pane.shape.picture(self.scale)) else {
                 continue;
@@ -243,6 +260,9 @@ impl Files {
         at_once: bool,
     ) -> bool {
         let came = (self.motion && !at_once).then_some(self.now);
+        if self.picture_of_ledger(list, *entry, *px, image, came) {
+            return true;
+        }
         let is_it = |p: &Pane| p.list().is_some_and(|l| Arc::ptr_eq(l, list));
         let here = self.panes().iter().position(is_it);
         let in_sight = here.is_some_and(|i| {
@@ -259,14 +279,9 @@ impl Files {
             return false;
         };
         let old = f.pictures.get(entry).filter(|p| p.image.is_some());
-        let picture = Picture {
-            image: image.clone(),
-            px: *px,
-            // One that takes the place of another is there at once.
-            came: old.map_or(came, |old| old.came),
-            of: (f.list.time(*entry as usize), f.list.size(*entry as usize)),
-            ground: image.as_ref().map_or(Ground::Seen, |i| Ground::of(i)),
-        };
+        // One that takes the place of another is there at once.
+        let came = old.map_or(came, |old| old.came);
+        let picture = Picture::of(&f.list, *entry, *px, image, came);
         let news = in_sight && (old.is_some() || image.is_some());
         if let Some(came) = picture.came.filter(|_| news) {
             pane.fades = pane.fades.max(came + FADE)

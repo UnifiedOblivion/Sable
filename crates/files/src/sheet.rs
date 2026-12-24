@@ -56,6 +56,10 @@ impl Sheet {
             None => now - self.since < OPENS,
         }
     }
+    /// It takes the place of one that is open, and need not come first.
+    pub fn is_there(&mut self) {
+        self.since = f64::MIN
+    }
     /// All over the files, so that none of them looks out at its side. Only
     /// the ends of the chosen one do.
     pub fn lay(&mut self, list: Rect) -> Rect {

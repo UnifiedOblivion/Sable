@@ -265,8 +265,11 @@ fn what_could_not_be_done_is_told() {
     let job = s.jobs.board.job(n).unwrap();
     assert!(job.has_trouble());
     assert_eq!(over(job), "1 item copied, 1 not");
-    let [(path, ended)] = job.rest() else {
-        panic!("{:?}", job.rest())
+    let State::Over(Over::Done(report)) = &job.state else {
+        panic!("{:?}", job.state)
+    };
+    let [(path, ended)] = &report.rest[..] else {
+        panic!("{report:?}")
     };
     assert_eq!(
         (path, ended.end.clone()),

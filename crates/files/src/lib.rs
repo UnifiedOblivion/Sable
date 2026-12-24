@@ -17,13 +17,16 @@ use std::{
 
 pub mod batch;
 mod chosen;
+mod doing;
 mod draw;
+mod expect;
 mod field;
 mod folder;
 mod grid;
 mod groups;
 mod keys;
 mod layout;
+pub mod ledger;
 pub mod menu;
 mod mouse;
 pub mod names;
@@ -48,7 +51,9 @@ mod well;
 pub mod words;
 pub use batch::Batch;
 pub use chosen::Chosen;
+pub use doing::{Doing, Step};
 pub use draw::Skin;
+pub use expect::Cut;
 pub use field::Field;
 pub use folder::{Folder, Loaded};
 pub use grid::{Grid, Room, Shape};
@@ -140,6 +145,9 @@ pub enum Deed {
     /// Take what is chosen out of the bin, back to where it was.
     Restore,
     EmptyBin,
+    /// Take the last change to files back, or do it again.
+    Undo,
+    Redo,
     Sort(By),
     /// Put the files together by something, or no longer.
     Group(Option<By>),
@@ -158,6 +166,8 @@ pub enum Part {
     Header,
     Side,
     Tabs,
+    /// The line about a job, below everything.
+    Foot,
 }
 /// What the window wants done by someone who may wait.
 pub enum Want {
@@ -206,6 +216,14 @@ pub enum Want {
     Menu(menu::Wish),
     /// Something that changes files. Nothing here ever does that itself.
     Change(menu::Change),
+    /// One change back, or with true forward again.
+    Turn(bool),
+    /// Something about the job with this number.
+    Step(u128, Step),
+    /// The same about one row of what it has told, by the row's own number.
+    About(u128, u32, Step),
+    /// What it asked is answered, each question by its number.
+    Answer(u128, Vec<(u32, ledger::Pick)>),
     /// Something that runs the code of other makers.
     Errand(menu::Errand),
     Window(Whole),
@@ -306,6 +324,8 @@ pub struct Files {
     pub address: Option<Address>,
     /// New names for several files.
     batch: Option<Batch>,
+    /// What a job asks, or has to tell.
+    ledger: Option<ledger::Ledger>,
     /// A file whose name was pressed once more, and when its box comes up
     /// unless that is the first half of a double click.
     slow: Option<(u32, f64)>,
@@ -317,6 +337,13 @@ pub struct Files {
     pub note: Option<String>,
     /// Files that wait for a yes before they are opened.
     asking: Option<Vec<PathBuf>>,
+    /// The job in the line at the foot.
+    doing: Option<Doing>,
+    /// What a step back would take back, and a step forward do again, as the
+    /// menu says it. None while nobody has asked what was done last.
+    pub turns: Option<[Option<String>; 2]>,
+    /// How often something was pressed, typed or scrolled here.
+    acts: u64,
     pub layout: Layout,
     /// Seconds by the clock of whoever owns the window.
     pub now: f64,
@@ -358,11 +385,15 @@ impl Files {
             beside: Beside::default(),
             address: None,
             batch: None,
+            ledger: None,
             slow: None,
             double: 0.5,
             active_since: 0.,
             note: None,
             asking: None,
+            doing: None,
+            turns: None,
+            acts: 0,
             layout: Layout::default(),
             now: 0.,
             today: Moment::now(),
@@ -451,13 +482,17 @@ impl Files {
     /// The answer to a [`Want::Read`]. False when nobody waits for it.
     pub fn loaded(&mut self, ticket: u64, answer: Result<Loaded, Trouble>) -> bool {
         let (hidden, room) = (self.shared.borrow().hidden, self.room(self.pane_of(ticket)));
+        let (acts, now, shared) = (self.acts, self.now, self.shared.clone());
         let waits = |p: &&mut Pane| p.going.as_ref().is_some_and(|g| g.ticket == ticket);
         let Some(pane) = self.every_pane().find(waits) else {
             return false;
         };
         // A filter that was there before the files goes on.
         let order = pane.arrive(answer, hidden, room);
+        pane.mark_cut(&shared.borrow());
+        let (named, folder) = (pane.meet(acts, now, room), pane.path.clone());
         self.wants.extend(order);
+        self.begin_name(named, &folder);
         true
     }
     /// The first files of a folder that takes long. The answer follows.

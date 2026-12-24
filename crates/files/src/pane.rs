@@ -159,6 +159,8 @@ pub struct Pane {
     pub(crate) slide: Option<Slide>,
     /// What it showed before its files were let go to save memory.
     rest: Option<Visit>,
+    /// What a job that is over has done to its folder.
+    pub(crate) expected: Option<crate::expect::Expected>,
 }
 impl Default for Pane {
     fn default() -> Self {
@@ -189,6 +191,7 @@ impl Pane {
             glide: None,
             slide: None,
             rest: None,
+            expected: None,
         }
     }
     /// The same folder in another pane, which reads it for itself.

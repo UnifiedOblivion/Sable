@@ -233,7 +233,7 @@ impl Manager {
     /// Have the guest show Windows' whole menu where ours would stand.
     /// `number` is that of ours, if one was open.
     pub fn show_whole(&mut self, owner: HWND, wish: Wish, scale: f32, number: Option<u128>) {
-        let can = self.menus.can();
+        let can = self.can();
         let bit = |(i, what): (usize, &Do)| u8::from(model::is_able(can, what)) << i;
         let others = &mut self.menus.others;
         let (Some(guest), Some(on)) = (&others.guest, target(&wish.on)) else {

@@ -4,8 +4,6 @@ pub mod ask;
 pub mod guest;
 mod here;
 mod hold;
-#[expect(dead_code, reason = "the windows and the Notch are joined to it next")]
-#[cfg_attr(not(test), expect(unused_imports, reason = "the same"))]
 pub mod jobs;
 pub mod leaving;
 pub mod open;

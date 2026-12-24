@@ -318,6 +318,8 @@ fn of_folder(files: &Files, can: Can) -> Vec<Row> {
         [
             only_if(can.change && can.paste, Row::act(Act::Paste, Glyph::Paste)),
             only_if(can.change, Row::act(Act::NewFolder, Glyph::Folder)),
+            only_if(files.can(Deed::Undo), turn(files, false)),
+            only_if(files.can(Deed::Redo), turn(files, true)),
         ]
         .into_iter()
         .flatten()
@@ -332,6 +334,20 @@ fn of_folder(files: &Files, can: Can) -> Vec<Row> {
         .collect(),
         only_if(can.guest, whole()).into_iter().collect(),
     ])
+}
+/// A step back, or forward again. It says what that is about.
+fn turn(files: &Files, redo: bool) -> Row {
+    let deed = if redo { Deed::Redo } else { Deed::Undo };
+    let name = files
+        .turns
+        .as_ref()
+        .and_then(|t| t[usize::from(redo)].clone());
+    let name = name.map_or(Cow::Borrowed(words::UNDO), Cow::Owned);
+    let mark = match redo {
+        true => Mark::None,
+        false => Mark::Glyph(Glyph::Return),
+    };
+    Row::new(Do::Deed(deed), name, mark, crate::words::deed(deed).1)
 }
 fn of_place(place: Option<Place>, can: Can) -> Vec<Row> {
     let open = vec![
