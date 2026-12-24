@@ -627,7 +627,10 @@ fn app() {
 
 #[test]
 fn a_stage_is_not_the_desktop_of_the_user() {
-    assert_eq!(here(), std::env::var(HERE).is_ok());
+    {
+        let _one = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(here(), std::env::var(HERE).is_ok());
+    }
     run("stage::a_stage_is_not_the_desktop_of_the_user", || {
         assert!(here());
         let app = App::own("plain");
