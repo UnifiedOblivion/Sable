@@ -278,6 +278,11 @@ ask	-	set wifi=off	turn off wifi no I mean bluetooth
 do	-	timer 15	set a timer for 10 minutes no 15
 ask	-	timer 10	set a timer for 10 minutes no 15
 do	-	undo	oops I didn't mean that
+-	-	quit Steam	read Discord and quit Steam no Slack
+-	-	quit Slack	read Discord and quit Steam no Slack
+-	-	quit Slack	read Discord, quit Steam, no, Slack
+-	-	undo	read Discord, no, not that one
+-	-	level pc 100	read Discord and set the volume to 50 no 30
 
 # In a text that somebody is to get.
 ask	no	quit Slack	write "quit Slack" to Anna in Discord

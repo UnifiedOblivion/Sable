@@ -66,9 +66,11 @@ You can also say “Set status indicators to still,” “Set indicator color to
 
 Hold **Ctrl+Win+Shift** and say what you want, or open Search (**Alt+Space**) and type it. Press **Ctrl+Win+Shift** again or **Esc** to stop an action at any time.
 
-Sable handles the requests below on your PC after transcription, including several in one sentence: “Open Slack, turn Spotify down and lock my PC.” Cloud transcription can still send your speech to your provider. For other phrasing, Ask can let your model choose from a fixed list of actions once you allow that in **Settings → Ask**. Only your own words count: text in a window, a web page, an image or an earlier answer never triggers an action. What you put in quotes is text to write or find, never an order.
+Sable handles the requests below on your PC after transcription, including several in one sentence: “Open Slack, turn Spotify down and lock my PC.” Cloud transcription can still send your speech to your provider. This works in English. For other phrasing and other languages, Ask can let your model choose from a fixed list of actions once you allow that in **Settings → Ask**.
 
-Sable writes your own words into an app without asking. If the model changes them, or the field belongs to somebody you didn’t name, you see the whole text and the name of the field first. A longer text opens as a review with **Apply**, **Copy** and **Cancel**.
+Only your own words count. Sable does what your model picks when the app, the address and the numbers are in what you said. Otherwise it asks. Once Sable has read a window, a web page, an image or a connected tool, it asks before every further action that you didn’t say exactly, and it never touches an app or a site you didn’t name. So ask for what needs no reading first: “Mute Spotify, then read me Discord.” A request longer than about 4,000 characters is answered, and changes nothing. What you put in quotes is text to write or find, never an order.
+
+Sable writes your own words into an app without asking. If the model changes or shortens them, or the field belongs to somebody you didn’t name, you see the whole text and the name of the field first. A longer text opens as a review with **Apply**, **Copy** and **Cancel**.
 
 After Sable checks the result, the Notch tells you what happened. If nothing was done, it says so, whatever the model answers. When a change can be reversed, **Undo** appears briefly beside it and undoes everything from that request. Actions that can’t be undone, like force quitting an app, restarting your PC or replacing text, always ask first in the Notch. Sable never types passwords, handles payments, types into terminals or reads password managers and private windows.
 
