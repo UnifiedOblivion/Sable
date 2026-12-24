@@ -358,14 +358,20 @@ fn wanted(want: Want, now: &Heard) -> (f32, bool) {
         Want::Of(n) => at * i32::from(n) / 100,
     }
     .clamp(0, 100);
-    // Louder ends a mute, as the volume keys do. Quieter leaves it.
-    let louder = to > at || matches!(want, Want::By(n) if n > 0);
+    // Louder, or a level by its figure, is asked for to be heard, and ends a
+    // mute as the volume keys do. Quieter leaves it.
+    let heard = match want {
+        Want::To(n) => n > 0,
+        Want::By(n) => n > 0,
+        Want::Of(n) => n > 100,
+        Want::Mute(_) => false,
+    };
     let level = if to == at {
         now.level
     } else {
         to as f32 / 100.
     };
-    (level, now.muted && !louder)
+    (level, now.muted && !heard)
 }
 /// One volume that can be set.
 enum Knob {

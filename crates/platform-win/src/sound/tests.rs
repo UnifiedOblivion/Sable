@@ -243,9 +243,11 @@ fn quieter_never_ends_in_silence() {
 #[test]
 fn a_mute_ends_with_louder_and_stays_with_quieter() {
     let muted = |want, now| wanted(want, &at(now, true)).1;
-    assert!(muted(Want::By(-10), 50) && muted(Want::To(20), 50) && muted(Want::Of(50), 50));
-    assert!(!muted(Want::By(10), 50) && !muted(Want::To(60), 50) && !muted(Want::By(5), 100));
-    assert!(muted(Want::To(50), 50) && !muted(Want::Mute(false), 50));
+    assert!(muted(Want::By(-10), 50) && muted(Want::To(0), 50) && muted(Want::Of(50), 50));
+    assert!(!muted(Want::By(10), 50) && !muted(Want::Of(200), 50) && !muted(Want::By(5), 100));
+    // "Set it to 30" is asked for to be heard at 30, from wherever it stood.
+    assert!(!muted(Want::To(20), 50) && !muted(Want::To(50), 50));
+    assert!(!muted(Want::Mute(false), 50));
     assert_eq!(wanted(Want::Mute(true), &at(37, false)), (0.37, true));
     let mut odd = at(50, false);
     odd.level = 0.5012;
