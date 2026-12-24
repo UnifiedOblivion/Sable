@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 windows = { workspace = true, features = [
     "Win32_Security_Authorization",
+    "Win32_System_Ioctl",
     "Win32_System_Pipes",
 ] }
 windows-core = "0.62"

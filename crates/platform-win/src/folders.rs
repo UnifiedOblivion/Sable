@@ -20,6 +20,7 @@ use windows::{
 
 mod arrival;
 pub mod claim;
+mod drives;
 mod explorer;
 mod leave;
 pub mod registry;
@@ -28,7 +29,8 @@ mod source;
 mod stand;
 mod veil;
 mod watch;
-pub use leave::{is_locked, is_near, to_explorer, Leaves};
+pub use drives::{is_built_in, is_locked, is_near};
+pub use leave::{to_explorer, Leaves};
 pub use stand::Waiting;
 pub use watch::{held, let_go_all, recover, Watch};
 
@@ -282,6 +284,11 @@ fn launch(program: &std::ffi::OsStr, args: &str) -> Option<Process> {
     };
     unsafe { ShellExecuteExW(&mut info) }.ok()?;
     Some(Process(info.hProcess))
+}
+/// Open a folder as a double click does: in the program Windows asks.
+pub fn as_windows_does(folder: &Path) -> bool {
+    let _com = Apartment::enter();
+    launch(folder.as_os_str(), "").is_some()
 }
 /// A window by its number, which unlike its handle can go between threads.
 fn handle(raw: isize) -> HWND {

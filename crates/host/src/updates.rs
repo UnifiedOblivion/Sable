@@ -265,24 +265,86 @@ fn stage(exe: &Path, release: &Release, data: &[u8]) -> Outcome<PathBuf> {
     }
     Ok(pending)
 }
-fn swap(exe: &Path, pending: &Path, launch: impl FnOnce(&Path) -> io::Result<()>) -> Outcome<()> {
+/// Put a file in the place of another, in one step: there is always one of
+/// the two under that name, also after a power cut. This is the way of Windows
+/// that minds nobody who only looks at the file. Its older one fails for each
+/// of them, and half the time beside a program that keeps looking. A virus
+/// scanner may still hold the file for itself, for a moment.
+fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    const TRIES: u32 = 20;
+    let mut last = fs::rename(from, to);
+    for _ in 1..TRIES {
+        if last.is_ok() || !from.exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        last = fs::rename(from, to)
+    }
+    last
+}
+/// Put the new version in place of the one that runs, and start it.
+///
+/// Every folder on this PC may ask for this program. The power can fail at
+/// any moment, and if there was no `sable.exe` then, no folder would open. So
+/// the old version is given a second name first, which also is what lets
+/// Windows replace a program that runs. A disk that has no second names takes
+/// two steps, and `make_room` lets nobody ask for this program meanwhile.
+fn swap(
+    exe: &Path,
+    pending: &Path,
+    make_room: impl FnOnce() -> bool,
+    launch: impl FnOnce(&Path) -> io::Result<()>,
+) -> Outcome<()> {
     let backup = exe.with_extension(format!("previous-{CURRENT}-{}.exe", std::process::id()));
-    move_unused(exe, &backup).map_err(|_| {
-        "Windows couldn’t move the running app. Close any other copies and try again."
-    })?;
-    let recovery = "Windows could not restore Sable. Open the previous version beside sable.exe.";
-    if move_unused(pending, exe).is_err() {
-        move_unused(&backup, exe).map_err(|_| recovery)?;
-        return Err("Windows blocked the update. Your version was restored.");
+    if fs::hard_link(exe, &backup).is_err() {
+        if !make_room() {
+            return Err("Windows couldn’t give your folders back for the update. Try again.");
+        }
+        return swap_in_two(exe, pending, &backup, launch);
+    }
+    if replace(pending, exe).is_err() {
+        let _ = fs::remove_file(&backup);
+        return Err("Windows blocked the update. Your version is unchanged.");
     }
     if launch(exe).is_err() {
-        move_unused(exe, pending)
-            .and_then(|_| move_unused(&backup, exe))
-            .map_err(|_| recovery)?;
+        // The same way back.
+        replace(&backup, exe).map_err(|_| RECOVERY)?;
         return Err("Couldn’t start the update. Your version was restored.");
     }
     clear_older(exe, &backup);
     Ok(())
+}
+const RECOVERY: &str =
+    "Windows could not restore Sable. Open the previous version beside sable.exe.";
+fn swap_in_two(
+    exe: &Path,
+    pending: &Path,
+    backup: &Path,
+    launch: impl FnOnce(&Path) -> io::Result<()>,
+) -> Outcome<()> {
+    move_unused(exe, backup).map_err(|_| {
+        "Windows couldn’t move the running app. Close any other copies and try again."
+    })?;
+    let recovery = RECOVERY;
+    if move_unused(pending, exe).is_err() {
+        move_unused(backup, exe).map_err(|_| recovery)?;
+        return Err("Windows blocked the update. Your version was restored.");
+    }
+    if launch(exe).is_err() {
+        move_unused(exe, pending)
+            .and_then(|_| move_unused(backup, exe))
+            .map_err(|_| recovery)?;
+        return Err("Couldn’t start the update. Your version was restored.");
+    }
+    clear_older(exe, backup);
+    Ok(())
+}
+/// On such a disk folders go back for the update, and the new version takes
+/// them again when it starts. True where that is done, or there was nothing
+/// to give back.
+fn give_folders_back() -> bool {
+    use crate::files::{held_here, take};
+    !held_here() || take::carry_out(take::Wish::ForNow) == take::End::Done
 }
 /// Each update leaves the version it replaced beside Sable. Keep the last one
 /// to go back to, and clear away those before it.
@@ -328,7 +390,7 @@ fn launch_verified(
 fn install(release: &Release, data: &[u8]) -> Outcome<()> {
     let exe = std::env::current_exe().map_err(|_| "Unable to find Sable.")?;
     let pending = stage(&exe, release, data)?;
-    let result = swap(&exe, &pending, |path| {
+    let result = swap(&exe, &pending, give_folders_back, |path| {
         launch_verified(path, release, |verified| {
             Command::new(verified)
                 .env(PARENT, std::process::id().to_string())
@@ -338,6 +400,10 @@ fn install(release: &Release, data: &[u8]) -> Outcome<()> {
     });
     if result.is_err() {
         let _ = fs::remove_file(pending);
+        // They were given back for an update that did not come about.
+        if crate::files::take::is_known() && crate::files::take::needs_again() {
+            crate::files::take::carry_out(crate::files::take::Wish::Again);
+        }
     }
     result
 }
@@ -607,7 +673,9 @@ mod tests {
                 digest: digest(&data).unwrap(),
             };
             let pending = stage(&exe, &release, &data).unwrap();
-            swap(&exe, &pending, |path| {
+            // Nobody has to make room where files can have two names.
+            let room = || panic!("it took two steps");
+            swap(&exe, &pending, room, |path| {
                 launch_verified(path, &release, |app| {
                     child(app, "new")
                         .env(PARENT, std::process::id().to_string())
@@ -636,8 +704,28 @@ mod tests {
             .unwrap();
         let previous = tmp.with_extension(format!("previous-{CURRENT}-{}.exe", process.id()));
         let stdout = process.stdout.take().unwrap();
-        assert!(process.wait().unwrap().success());
-        std::io::copy(&mut std::io::BufReader::new(stdout), &mut std::io::sink()).unwrap();
+        // A double click on a folder at any moment of it finds the program.
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let (looks, missing) = std::thread::scope(|threads| {
+            use std::sync::atomic::Ordering::SeqCst;
+            let looks = threads.spawn(|| {
+                let (mut looks, mut missing) = (0u32, 0u32);
+                while !done.load(SeqCst) {
+                    let there = fs::symlink_metadata(&tmp);
+                    missing += u32::from(there.is_err());
+                    looks += 1
+                }
+                (looks, missing)
+            });
+            let ended = process.wait();
+            let mut said = String::new();
+            let read = io::Read::read_to_string(&mut io::BufReader::new(stdout), &mut said);
+            done.store(true, SeqCst);
+            assert!(ended.unwrap().success() && read.is_ok(), "{said}");
+            looks.join().unwrap()
+        });
+        println!("looked for {looks} times, missing {missing} times");
+        assert!(looks > 1000 && missing == 0);
         assert_eq!(fs::read(tmp.with_extension("ok")).unwrap(), b"started");
         fs::remove_file(tmp.with_extension("ok")).unwrap();
         fs::remove_file(previous).unwrap();
@@ -755,14 +843,49 @@ mod tests {
         let theirs = dir.join("sable.previous-notes.txt");
         fs::write(&older, b"older").unwrap();
         fs::write(&theirs, b"notes").unwrap();
-        assert!(swap(&exe, &pending, |_| Err(io::Error::other(
-            "simulated failure"
-        )))
-        .is_err());
+        let room = || true;
+        let previous = exe.with_extension(format!("previous-{CURRENT}-{}.exe", std::process::id()));
+        let fails = |_: &Path| Err(io::Error::other("simulated failure"));
+        assert!(swap(&exe, &pending, room, fails).is_err());
         assert_eq!(fs::read(&exe).unwrap(), b"previous");
+        assert!(!previous.exists());
+        // The same on a disk where a file has one name.
+        fs::write(&pending, &bytes).unwrap();
+        assert!(swap_in_two(&exe, &pending, &previous, fails).is_err());
+        assert_eq!(fs::read(&exe).unwrap(), b"previous");
+        assert!(!previous.exists());
+        // Nothing to put in its place: it is left as it is.
+        fs::remove_file(&pending).unwrap();
+        let never = |_: &Path| panic!("nothing was there to be launched");
+        assert!(swap(&exe, &pending, room, never).is_err());
+        assert!(swap_in_two(&exe, &pending, &previous, never).is_err());
+        assert_eq!(fs::read(&exe).unwrap(), b"previous");
+        assert!(!previous.exists());
+        // Folders cannot be given back, so there is no moment without it.
+        fs::write(&previous, b"in the way").unwrap();
+        fs::write(&pending, &bytes).unwrap();
+        assert!(swap(&exe, &pending, || false, never).is_err());
+        assert_eq!(fs::read(&exe).unwrap(), b"previous");
+        fs::remove_file(&previous).unwrap();
+        // A virus scanner reads the program and lets nobody change it. It is
+        // waited for.
+        let hold = {
+            use std::os::windows::fs::OpenOptionsExt;
+            let mut how = fs::OpenOptions::new();
+            how.read(true).share_mode(1).open(&exe).unwrap()
+        };
+        std::thread::scope(|threads| {
+            threads.spawn(|| {
+                std::thread::sleep(Duration::from_millis(250));
+                drop(hold)
+            });
+            replace(&pending, &exe).unwrap()
+        });
+        assert_eq!(fs::read(&exe).unwrap(), bytes);
+        fs::write(&exe, b"previous").unwrap();
         bytes[700] = 1;
         fs::write(&pending, &bytes).unwrap();
-        assert!(swap(&exe, &pending, |path| launch_verified(
+        assert!(swap(&exe, &pending, room, |path| launch_verified(
             path,
             &r,
             |_| panic!("modified file launched")
@@ -772,7 +895,7 @@ mod tests {
         assert!(older.exists());
         bytes[700] = 0;
         fs::write(&pending, &bytes).unwrap();
-        swap(&exe, &pending, |path| {
+        swap(&exe, &pending, room, |path| {
             launch_verified(path, &r, |installed| {
                 assert_eq!(fs::read(installed).unwrap(), bytes);
                 assert!(fs::OpenOptions::new().write(true).open(installed).is_err());
@@ -780,7 +903,6 @@ mod tests {
             })
         })
         .unwrap();
-        let previous = exe.with_extension(format!("previous-{CURRENT}-{}.exe", std::process::id()));
         assert_eq!(fs::read(&previous).unwrap(), b"previous");
         assert!(!older.exists());
         fs::remove_file(theirs).unwrap();

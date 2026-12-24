@@ -478,6 +478,42 @@ fn what_has_gone_missing_is_written_again() {
     );
 }
 
+/// Sable's own note is gone, and with it what was there before. Its verbs go
+/// all the same, and nobody else's.
+#[test]
+fn a_lost_copy_does_not_keep_folders() {
+    let own = Own::new();
+    install(&own, Rival::Plain, RIVAL);
+    takes(&own.0).unwrap();
+    own.remove("Sable");
+    give_back(&own.0, &world()).unwrap();
+    let ask = |class: &str, verb: &str, what| written(&own.0, class, verb, what);
+    assert_eq!(check(ALL, EXE, &ask), Ok(()));
+    assert_eq!(still_starts(EXE, &ask), Some(Class::Folder));
+    // Another Sable's are not this one's.
+    let held = state(&own);
+    strip(&own.0, r"C:\Other\sable.exe").unwrap();
+    assert_eq!(state(&own), held);
+    strip(&own.0, EXE).unwrap();
+    assert_eq!(still_starts(EXE, &ask), None);
+    for class in ["Directory", "Drive"] {
+        let shell = own.0.read(&format!(r"Classes\{class}\shell")).unwrap();
+        let left: Vec<_> = shell.keys.iter().map(|k| &*k.0).collect();
+        assert_eq!((left, shell.values), (vec!["OpenInRival"], vec![]));
+    }
+    assert!(own.0.read(r"Classes\CLSID").is_none());
+    // A choice that is another program's stays with its verb.
+    let own = Own::new();
+    takes(&own.0).unwrap();
+    own.remove("Sable");
+    own.remove(r"Classes\Drive\shell\open");
+    own.put(r"Classes\Drive\shell\open", &command(RIVAL));
+    strip(&own.0, EXE).unwrap();
+    let shell = own.0.read(r"Classes\Drive\shell").unwrap();
+    assert_eq!(shell.text("").as_deref(), Some("open"));
+    assert_eq!(shell.keys, [("open".to_string(), command(RIVAL))]);
+}
+
 /// A portable copy that is not running, and one that starts again.
 #[test]
 fn a_rest_ends_as_it_began_unless_somebody_came() {

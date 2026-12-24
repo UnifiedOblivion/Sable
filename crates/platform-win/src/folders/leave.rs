@@ -11,10 +11,7 @@
 //! Sable of this session can see it.
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
-use windows::Win32::{
-    Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW},
-    System::{Memory::*, SystemInformation::GetTickCount64},
-};
+use windows::Win32::System::{Memory::*, SystemInformation::GetTickCount64};
 
 /// What goes to Explorer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,6 +77,9 @@ pub fn to_explorer(leaves: Leaves) -> bool {
         marks.leave(leaves.place().as_ref())
     }
     let _com = Apartment::enter();
+    // Without the right that this process has from a click or a key, the new
+    // window would open behind the others.
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
     ways(leaves).iter().any(start)
 }
 fn start(way: &Start) -> bool {
@@ -98,38 +98,6 @@ fn start(way: &Start) -> bool {
         ..Default::default()
     };
     unsafe { ShellExecuteExW(&mut info) }.is_ok()
-}
-
-// ---- What the disk says, before a window opens ----
-
-/// The root of the drive a path is on, or nothing for a share.
-fn drive(path: &Path) -> Option<HSTRING> {
-    use std::path::{Component, Prefix};
-    let Some(Component::Prefix(prefix)) = path.components().next() else {
-        return None;
-    };
-    match prefix.kind() {
-        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
-            Some(format!(r"{}:\", char::from(letter)).into())
-        }
-        _ => None,
-    }
-}
-/// Whether a path is on a drive of this PC, one that answers soon.
-pub fn is_near(path: &Path) -> bool {
-    // Removable, fixed, a disc, in memory. Not one of the network's, nor one
-    // that is not there.
-    const NEAR: [u32; 4] = [2, 3, 5, 6];
-    drive(path).is_some_and(|root| NEAR.contains(&unsafe { GetDriveTypeW(&root) }))
-}
-/// Whether a path is on a drive that wants its password first. Windows asks
-/// for that when Explorer opens it.
-pub fn is_locked(path: &Path) -> bool {
-    const LOCKED: i32 = 0x8031_0000_u32 as i32; // FVE_E_LOCKED_VOLUME
-    drive(path).is_some_and(|root| {
-        let asked = unsafe { GetVolumeInformationW(&root, None, None, None, None, None) };
-        asked.is_err_and(|e| e.code().0 == LOCKED)
-    })
 }
 
 // ---- Marks ----
@@ -361,17 +329,5 @@ mod tests {
         // The memory goes with the last one who holds it.
         drop((watcher, other));
         assert!(Marks::known(&name).is_none());
-    }
-    #[test]
-    fn only_a_drive_of_this_pc_is_near() {
-        let temp = std::env::temp_dir();
-        assert!(is_near(&temp) && !is_locked(&temp));
-        assert!(is_near(&Path::new(r"\\?\").join(&temp)));
-        for far in [r"\\nas\films", r"\\?\UNC\nas\films", r"plans", r"\plans"] {
-            assert!(
-                !is_near(Path::new(far)) && !is_locked(Path::new(far)),
-                "{far}"
-            );
-        }
     }
 }

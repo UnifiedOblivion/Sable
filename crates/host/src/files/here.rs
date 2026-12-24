@@ -6,19 +6,23 @@
 use super::{
     ask::Ask,
     serve::{name, Serving, Show, LIMIT},
-    show,
+    show, take,
 };
 use platform_win::{
-    folders::{claim::Standing, registry::Root, show_here, Waiting},
+    folders::{as_windows_does, claim::Standing, registry::Root, show_here, Waiting},
     pipe::elevated,
 };
-use std::{ffi::OsString, path::Path, sync::Arc, time::Instant};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::{mpsc, Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 /// Whether folders open with this very program, as far as Sable's own note in
 /// the registry says.
 pub fn held_here() -> bool {
-    let standing = Root::of_this_run().map(|root| Standing::read(&root));
-    let Some(Standing::Held { exe, .. }) = standing else {
+    let Standing::Held { exe, .. } = take::standing() else {
         return false;
     };
     let me = std::env::current_exe().unwrap_or_default();
@@ -28,6 +32,7 @@ pub fn held_here() -> bool {
 pub struct Here {
     serving: Option<Serving>,
     waiting: Arc<Waiting>,
+    probe: Probe,
 }
 impl Here {
     pub fn new() -> Option<Self> {
@@ -39,15 +44,24 @@ impl Here {
         Self::over(name()?, Arc::new(show::show))
     }
     fn over(name: String, show: Show) -> Option<Self> {
-        let waiting = Arc::<Waiting>::default();
-        let serving = Serving::start(name, selecting(show.clone(), waiting.clone()))?;
+        let (waiting, probe) = (Arc::<Waiting>::default(), Probe::default());
+        let shows = selecting(show.clone(), waiting.clone());
+        let expected = probe.clone();
+        let serving = Serving::start(
+            name,
+            Arc::new(move |ask, by| expected.came(ask).or_else(|| shows(ask, by))),
+        )?;
         show_here(Some(Arc::new(move |folder, names| {
             show(&meant(folder, names), Instant::now() + LIMIT)
         })));
         Some(Self {
             serving: Some(serving),
             waiting,
+            probe,
         })
+    }
+    pub fn probe(&self) -> Probe {
+        self.probe.clone()
     }
 }
 impl Drop for Here {
@@ -86,11 +100,54 @@ fn selecting(show: Show, waiting: Arc<Waiting>) -> Show {
     })
 }
 
+/// One folder that goes the whole way from Windows to here, to see that it
+/// arrives. No window opens for it.
+#[derive(Clone, Default)]
+pub struct Probe(Arc<Mutex<Option<Expected>>>);
+/// Which folder it is, and whom to tell.
+type Expected = (PathBuf, mpsc::Sender<()>);
+/// A program is started for it, and the disk may be busy.
+const ARRIVES: Duration = Duration::from_secs(8);
+impl Probe {
+    /// Blocks until it is here, or has not come.
+    pub fn arrives(&self) -> bool {
+        // Windows asks the real classes, and nobody else's.
+        let real = Root::of_this_run().is_some_and(|root| root.is_real());
+        !real || self.arrives_by(as_windows_does)
+    }
+    fn arrives_by(&self, open: impl FnOnce(&Path) -> bool) -> bool {
+        let Ok(id) = platform_win::agents::unique() else {
+            return false;
+        };
+        let folder = std::env::temp_dir().join(format!("Sable {id}"));
+        if std::fs::create_dir(&folder).is_err() {
+            return false;
+        }
+        let (tell, told) = mpsc::channel();
+        *self.expected() = Some((folder.clone(), tell));
+        let came = open(&folder) && told.recv_timeout(ARRIVES).is_ok();
+        *self.expected() = None;
+        let _ = std::fs::remove_dir(folder);
+        came
+    }
+    fn expected(&self) -> std::sync::MutexGuard<'_, Option<Expected>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn came(&self, ask: &Ask) -> Option<isize> {
+        let Ask::Folder(folder) = ask else {
+            return None;
+        };
+        let (_, tell) = self.expected().take_if(|known| known.0 == *folder)?;
+        tell.send(()).ok()?;
+        // Shown, as far as whoever asks has to know.
+        Some(0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::files::serve::{ask_running, Told};
-    use std::{sync::Mutex, time::Duration};
 
     #[test]
     fn folders_are_shown_here_until_it_ends() {
@@ -111,9 +168,18 @@ mod tests {
         while ask_running(&name, &ask, soon()) == Told::Nobody {
             std::thread::sleep(Duration::from_millis(1))
         }
+        // The one that is only to be seen arriving is not shown.
+        let probe = here.probe();
+        let came = probe.arrives_by(|probed| {
+            assert!(probed.is_dir());
+            ask_running(&name, &Ask::Folder(probed.into()), soon()) == Told::Shown
+        });
+        assert!(came);
+        // Windows starts somebody else, or nobody.
+        assert!(!probe.arrives_by(|_| false));
         // Sable's own "Show in folder", which starts nothing.
-        let file = folder.join("a.txt");
         let own = meant(Some(&folder), &["a.txt".into()]);
+        let file = folder.join("a.txt");
         assert!(matches!(&own, Ask::Select { folder: f, names } if f.join(&names[0]) == file));
         assert_eq!(meant(None, &[]), Ask::Home);
         assert_eq!(meant(Some(&folder), &[]), ask);

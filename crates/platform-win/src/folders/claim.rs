@@ -595,6 +595,36 @@ fn give_back_only(pen: &Pen, world: &World) -> Step {
     }
     forget(pen, BEFORE)
 }
+/// Take away every verb that starts this program and is still there after
+/// folders were given back. That is so where somebody has removed the copy of
+/// what was before. Nobody is put back then, so Windows itself answers.
+pub fn strip(pen: &Pen, exe: &str) -> Step {
+    let start = format!("\"{exe}\" --open").to_lowercase();
+    let is_ours = |spot: &Spot| {
+        let line = spot.look(pen).and_then(|n| n.key("command")?.text(""));
+        line.is_some_and(|line| line.to_lowercase().starts_with(&start))
+    };
+    let all: Vec<_> = spots(&Class::ALL).into_iter().map(|s| s.1).collect();
+    let ours: Vec<_> = all
+        .iter()
+        .filter(|s| s.verb.is_some() && is_ours(s))
+        .collect();
+    // First what a double click means, where that is the verb that goes.
+    let chosen = |spot: &&Spot| {
+        let open = |s: &&Spot| s.shell == spot.shell && s.verb.as_deref() == Some("open");
+        let means = spot.look(pen).and_then(|n| n.text(""));
+        spot.verb.is_none()
+            && means.is_some_and(|verb| verb.eq_ignore_ascii_case("open"))
+            && ours.iter().copied().any(|s| open(&s))
+    };
+    for spot in all.iter().filter(chosen).chain(ours.iter().copied()) {
+        write_spot(pen, spot, None)?
+    }
+    for at in above(&Class::ALL) {
+        pen.prune(&at)?
+    }
+    pen.flush("Classes")
+}
 /// Give folders back for as long as Sable does not run, or is being replaced.
 /// How they look afterwards is written down first: at the next start that
 /// tells whether anybody else has taken them meanwhile.
@@ -740,6 +770,22 @@ pub fn still_starts(exe: &str, ask: Asked) -> Option<Class> {
         let mut verbs = class.verbs().iter().copied().chain(chosen);
         verbs.any(|verb| starts(class, verb))
     })
+}
+/// The answers for a root that Windows does not ask: what is written there,
+/// and nothing of what the PC has for everyone.
+pub fn written(root: &Root, class: &str, verb: &str, what: ASSOCSTR) -> Option<String> {
+    let class = Class::ALL.into_iter().find(|c| c.name() == class)?;
+    let shell = format!(r"Classes\{}\shell", class.key());
+    let chosen = || root.read(&shell)?.text("");
+    let verb = Some(verb.to_string()).filter(|v| !v.is_empty());
+    let verb = verb.or_else(chosen)?;
+    let command = root.read(&format!(r"{shell}\{verb}\command"))?;
+    let name = if what == ASSOCSTR_DELEGATEEXECUTE {
+        CODE
+    } else {
+        ""
+    };
+    command.text(name).filter(|text| !text.is_empty())
 }
 /// Who opens each of these now, by name: nothing where that is Windows.
 pub fn who(class: Class) -> Option<String> {
