@@ -1154,7 +1154,7 @@ pub fn resolve(name: &str, to: &str) -> Option<Wish> {
 /// A value that is none of this setting, read as one sentence with its name:
 /// "dark mode" and "on", "sleep" and "never". Every word has to be explained,
 /// or "dark mode" and "aus" would turn it on. Where that is another setting,
-/// it is one that goes back.
+/// it is one that goes back or asks.
 fn together(s: &Setting, name: &str, to: &str) -> Option<Wish> {
     const WHOLE: f32 = 0.9;
     let found = find(&format!("{name} {to}"));
@@ -1162,8 +1162,9 @@ fn together(s: &Setting, name: &str, to: &str) -> Option<Wish> {
     let same = found.iter().filter(fits).find(|w| w.setting.id == s.id);
     same.or_else(|| {
         let [one] = &found[..] else { return None };
-        let back = one.setting.risk == Risk::Free && one.setting.back == Back::Undo;
-        Some(one).filter(fits).filter(|_| back)
+        let s = one.setting;
+        let mild = s.risk == Risk::Ask || s.risk == Risk::Free && s.back == Back::Undo;
+        Some(one).filter(fits).filter(|_| mild)
     })
     .cloned()
 }
@@ -1408,14 +1409,37 @@ pub mod tests {
             assert_eq!(is("dark_mode", on), dark(), "{on}");
             assert_eq!(is("light mode", on), light(), "{on}");
         }
-        for off in ["off", "disabled", "false", "aus", "выкл"] {
+        for off in ["off", "disabled", "false", "aus", "выкл", "not on"] {
             assert_eq!(is("dark mode", off), light(), "{off}");
             assert_eq!(is("Dark mode", off), light(), "{off}");
             assert_eq!(is("Bluetooth", off).1, be(Value::On(false)), "{off}");
         }
         // A word that nobody explained may be the one that says off.
-        for other in ["banana", "ausgeschaltet", "не надо", "no thanks later"] {
+        for other in [
+            "banana",
+            "ausgeschaltet",
+            "не надо",
+            "no thanks later",
+            "do not turn on",
+            "on nicht",
+            "on for Discord",
+        ] {
             assert_eq!(is("Dark mode", other).1, Want::Unsaid, "{other}");
+        }
+        // What ends the work now is not done for a time it does not know.
+        assert_eq!(
+            is("shut_down", "in 10 minutes"),
+            ("shut_down_later", be(Value::Minutes(10)))
+        );
+        for (name, to) in [
+            ("restart", "at 5"),
+            ("restart", "never"),
+            ("shut_down", "tomorrow"),
+            ("sign_out", "not"),
+            ("lock", "off"),
+            ("hibernate", "nie"),
+        ] {
+            assert_eq!(is(name, to), (name, Want::Unsaid), "{to}");
         }
         assert_eq!(is("sleep", "never"), ("sleep_time", be(Value::Minutes(0))));
         for (name, to) in [
