@@ -562,7 +562,7 @@ impl Players {
                 _ => STATE,
             };
         loop {
-            let words = Some(&before.playing).filter(|_| !titled);
+            let words = (!titled).then_some(&before.playing);
             let now = Facts::read(&session, words, stop);
             if followed(key, &before, now.as_ref(), sent.elapsed().as_secs_f32()) {
                 let back = now.as_ref().and_then(|now| back(key, &before, now));

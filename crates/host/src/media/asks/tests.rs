@@ -526,6 +526,32 @@ fn a_player_does_as_it_is_asked() {
         println!("{key:?}: {ms:.1} ms")
     }
 }
+/// The Notch goes on drawing the current player as before: its place in the
+/// song while it rests in one, and nothing once it stopped. The listener and
+/// the asks know the same players.
+#[test]
+#[ignore = "Shows a test player to Windows for a second"]
+fn the_notch_draws_what_it_drew() {
+    let mut monitor = super::super::Monitor::default();
+    monitor.start();
+    let own = Own::start("Drawn", "paused all");
+    let updates = monitor.updates.as_ref().unwrap();
+    let until = |test: &dyn Fn(&island::Player) -> bool| loop {
+        let player = updates.recv_timeout(Duration::from_secs(10));
+        let player = player.expect("the Notch was not told");
+        if test(&player) {
+            return player;
+        }
+    };
+    let drawn = until(&|p| p.title == SONGS[0] && p.duration > 0. && p.buttons == [true; 3]);
+    assert_eq!((drawn.artist.as_str(), drawn.duration), ("Sable", 200.));
+    assert!(drawn.position == 60. && drawn.rate == 0. && drawn.seek);
+    let ask = |key| monitor.players.ask(&own.which(), key, &Stop::default());
+    assert!(matches!(ask(Key::Play), Answer::Done { .. }));
+    assert_eq!(until(&|p| p.rate > 0.).title, SONGS[0]);
+    assert!(matches!(ask(Key::Stop), Answer::Done { .. }));
+    until(&|p| p.title.is_empty());
+}
 /// A player that takes its session away has stopped.
 #[test]
 #[ignore = "Shows a test player to Windows for a second"]
