@@ -42,6 +42,9 @@ pub struct Set {
     pub first: BTreeMap<String, String>,
     /// The job that is taken back or done again.
     pub id: JobId,
+    /// Below here the power may have taken any byte. That is a protected
+    /// folder: only Windows writes there, and nobody can flush it.
+    pub torn: Option<&'static str>,
 }
 pub fn set(case: &Case, part: Kind) -> Set {
     let room = Room::new("stops");
@@ -61,6 +64,7 @@ pub fn set(case: &Case, part: Kind) -> Set {
         before,
         first,
         id,
+        torn: None,
     }
 }
 /// The job that is cut. What it answers does not matter: its process is gone.
@@ -178,6 +182,7 @@ pub fn repaired(gone: &[&str], case: &Case, set: &Set) -> Result<(), String> {
 pub fn looked_after(gone: &[&str], case: &Case, set: &Set, told: bool) -> Result<(), String> {
     let world =
         World::new(&set.room, (case.rules)(&set.room)).map_err(|f| format!("no journal: {f:?}"))?;
+    let over = world.engine.open_jobs().is_empty();
     world
         .repair(case.answer)
         .map_err(|t| format!("repair: {t:?}"))?;
@@ -194,12 +199,15 @@ pub fn looked_after(gone: &[&str], case: &Case, set: &Set, told: bool) -> Result
         .copied()
         .chain(agreed.iter().map(String::as_str))
         .collect();
-    nothing_lost(&gone, &set.room, &set.before).map_err(said)?;
+    nothing_lost_but(&gone, &set.room, &set.before, set.torn).map_err(said)?;
     let ends = last.as_ref().and_then(|j| j.settled.clone());
     clean_but_for(&set.room, &ends.unwrap_or_default()).map_err(said)?;
     if !world.engine.open_jobs().is_empty() {
         return Err("a job is still open".into());
     }
+    // A job that was over before the power took some of it has said that this
+    // is not proven, and nobody looks at it again.
+    let told = told && !(over && set.torn.is_some());
     match &last {
         Some(Job {
             id,

@@ -7,7 +7,10 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        Arc, Mutex,
+    },
 };
 
 pub fn name(s: &str) -> Name {
@@ -110,6 +113,8 @@ pub struct World {
     pub engine: Engine,
     /// Contents that a yes has given up, as they were when it was said.
     pub agreed: Mutex<Vec<String>>,
+    /// The user heard before the job began that some of it cannot be done.
+    pub not_all: AtomicBool,
     /// The user says stop when so many calls have been made.
     pub cancel: Option<u64>,
 }
@@ -137,6 +142,7 @@ impl World {
             lab,
             engine,
             agreed: Mutex::default(),
+            not_all: AtomicBool::new(false),
             cancel: None,
         })
     }
@@ -159,6 +165,7 @@ impl World {
     }
     pub fn begin(&self, draft: Draft, answer: fn(&Question) -> Answer) -> Result<Report, Trouble> {
         let (id, not) = self.engine.begin(draft)?;
+        self.not_all.fetch_or(!not.is_empty(), SeqCst);
         let mut report = Report {
             id,
             not,
@@ -766,6 +773,15 @@ pub fn contents(tree: &BTreeMap<String, String>) -> BTreeSet<String> {
 /// of the user's or in the bin, whole, and no name of the user's holds
 /// anything else.
 pub fn nothing_lost(gone: &[&str], room: &Room, before: &BTreeSet<String>) -> Result<(), String> {
+    nothing_lost_but(gone, room, before, None)
+}
+/// The same, and below `torn` there may be half a file.
+pub fn nothing_lost_but(
+    gone: &[&str],
+    room: &Room,
+    before: &BTreeSet<String>,
+    torn: Option<&str>,
+) -> Result<(), String> {
     let now = tree(room.path());
     let mut found = BTreeSet::new();
     for (path, content) in &now {
@@ -776,6 +792,9 @@ pub fn nothing_lost(gone: &[&str], room: &Room, before: &BTreeSet<String>) -> Re
             continue;
         }
         if !before.contains(content) {
+            if torn.is_some_and(|t| path.starts_with(t)) {
+                continue;
+            }
             // A stream of a new folder or of a temporary file is not a name.
             return Err(format!(
                 "{path} holds {content:?}{}",

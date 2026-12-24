@@ -413,7 +413,16 @@ impl Disk {
     /// What is left in the memory of the disk after this was said to be on it.
     fn keep(&self, on_it: impl Fn(&Did) -> bool) {
         let mut did = self.did.lock().unwrap();
-        let (now, later): (Vec<_>, Vec<_>) = did.drain(..).partition(|d| on_it(d));
+        let mut now: Vec<bool> = did.iter().map(on_it).collect();
+        // A name is not on the disk without what had to happen before it: the
+        // folder it is in, and the last one of that name being away.
+        for n in (0..did.len()).rev().filter(|n| did[*n].is_name()) {
+            for m in 0..n {
+                now[m] |= now[n] && did[m].is_name() && did[n].needs(&did[m])
+            }
+        }
+        let mut now = now.into_iter();
+        let (now, later): (Vec<_>, Vec<_>) = did.drain(..).partition(|_| now.next().unwrap());
         *did = later;
         drop(did);
         now.iter().for_each(|d| self.bury(d))

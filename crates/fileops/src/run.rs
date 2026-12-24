@@ -1186,6 +1186,15 @@ impl<'a> Run<'a> {
             let was = self.item(n).was.unwrap_or_default();
             let source = self.job.state[n].source.clone();
             let lies = source.or_else(|| self.in_bin(&a, &was));
+            // Nobody could flush it, so a power cut may have taken it all the
+            // same. Then its source comes back.
+            if let Some(bin) = &lies {
+                if self.same_as_binned(bin, (&b, &to.name)) == Ok(false) {
+                    self.wrong_one_back(n, &from, bin)?;
+                    self.fail(n, Trouble::Differs);
+                    return Ok(());
+                }
+            }
             if lies.is_some() || self.there(&a, &from.name).is_ok_and(|l| l.is_none()) {
                 let lies = lies.map(|at| (n as u32, at)).into_iter().collect();
                 self.put(vec![Record::SourceBinned(lies)])?;
@@ -1207,6 +1216,16 @@ impl<'a> Run<'a> {
             Err(_) => self.fail(n, Trouble::Left),
         }
         Ok(())
+    }
+    /// Whether this is there and the same as what lies in the bin.
+    fn same_as_binned(&self, bin: &Binned, (at, name): (&Folder, &Name)) -> Result<bool, Trouble> {
+        if self.there(at, name)?.is_none() {
+            return Ok(false);
+        }
+        let place = bin.place.parent().zip(Name::of(&bin.place));
+        let (home, lies) = place.ok_or(Trouble::NotInBin)?;
+        let home = self.sys.folder(home, Will::Read)?;
+        prove::same_tree(self.sys, (&home, &lies), (at, name))
     }
     /// Any folder on the drive of this one, to ask that drive for an ID.
     fn near(&mut self, folder: u32) -> Go<Option<Arc<Folder>>> {

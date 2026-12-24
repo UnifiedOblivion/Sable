@@ -56,9 +56,25 @@ fn until_it_stops(cut: &Cut, set: &Set, without: Option<Step>) -> Arc<Lab> {
     }
     lab
 }
+/// A case whose drives may lose what nobody has flushed.
+fn set_torn(case: &Case, part: Kind) -> Set {
+    Set {
+        torn: protects(case).then_some("b/"),
+        ..set(case, part)
+    }
+}
+/// After the repair. What was lost in a protected folder is not there, and it
+/// is said: then the rest cannot come to its end as if nothing had been.
+fn well_again(case: &Case, part: Kind, set: &Set) -> Result<(), String> {
+    repaired(case.gone, case, set)?;
+    if set.torn.is_some() {
+        return Ok(());
+    }
+    came_to_its_end(case, set, part)
+}
 /// Everything that is asked after a power cut.
 pub fn survives(cut: &Cut, without: Option<Step>) -> Result<(), String> {
-    let (case, set) = (cut.case, set(cut.case, cut.part));
+    let (case, set) = (cut.case, set_torn(cut.case, cut.part));
     until_the_power_goes(cut, &set, without);
     in_one_of_two_places(case, &set).map_err(|e| format!("at the cut: {e}"))?;
     if cut.deaf {
@@ -72,8 +88,7 @@ pub fn survives(cut: &Cut, without: Option<Step>) -> Result<(), String> {
             .map_err(|t| format!("repair: {t:?}"))
             .and_then(|_| nothing_lost(case.gone, &set.room, &set.before));
     }
-    repaired(case.gone, case, &set)?;
-    came_to_its_end(case, &set, cut.part)
+    well_again(case, cut.part, &set)
 }
 /// Every cut of every case, with this seed for the first and one more for each
 /// that follows.
@@ -137,7 +152,7 @@ fn twice(some: usize, every: u64) -> (u64, u64) {
         first.fetch_add(1, Relaxed);
         let mut n = begin.fetch_add(1, Relaxed) as u64 % every + 1;
         for done in 1.. {
-            let set = set(cut.case, cut.part);
+            let set = set_torn(cut.case, cut.part);
             let before = until_it_stops(&cut, &set, None);
             let killed = (n + cut.seed).is_multiple_of(2);
             if !killed {
@@ -158,8 +173,7 @@ fn twice(some: usize, every: u64) -> (u64, u64) {
             lab.lose();
             in_one_of_two_places(cut.case, &set)
                 .map_err(|e| format!("at the second cut: {e}"))
-                .and_then(|()| repaired(cut.case.gone, cut.case, &set))
-                .and_then(|()| came_to_its_end(cut.case, &set, cut.part))
+                .and_then(|()| well_again(cut.case, cut.part, &set))
                 .map_err(|why| format!("{cut:?}, killed {killed}, then after {n}: {why}"))?;
             if !lab.stopped() {
                 return Ok(done);
@@ -203,7 +217,7 @@ fn pulled(every: usize) -> u64 {
     })
 }
 fn pulled_out(case: &Case, part: Kind, n: u64, d: u8) -> Result<(), String> {
-    let set = set(case, part);
+    let set = set_torn(case, part);
     let mut rules = forgetful(case, &set.room, n);
     let volume = rules.volumes.iter().find(|v| v.1.id.guid == u128::from(d));
     rules.pull = Some((n, volume.unwrap().1.id));
@@ -227,9 +241,13 @@ fn pulled_out(case: &Case, part: Kind, n: u64, d: u8) -> Result<(), String> {
             return Err(format!("it still waits: {why:?}"));
         }
     }
+    // It went while the job was planned, and the user has heard of that.
+    if world.not_all.load(SeqCst) {
+        drop(world);
+        return repaired(case.gone, case, &set);
+    }
     drop(world);
-    repaired(case.gone, case, &set)?;
-    came_to_its_end(case, &set, part)
+    well_again(case, part, &set)
 }
 #[test]
 fn a_drive_pulled_out_at_some_calls() {
@@ -268,11 +286,19 @@ pub fn spoiled(
         None => Ok(1),
     }
 }
-#[test]
-fn a_copy_that_is_not_one() {
+fn not_the_same(every: usize) -> u64 {
     let mut jobs = vec![];
     for (case, part) in parts() {
         jobs.extend((1..=calls(case, part)).flat_map(|n| [1, 2].map(|s| (case, part, n, s))))
     }
-    check_all(jobs, |job| spoiled(job, None));
+    check_all(some_of(jobs, every), |job| spoiled(job, None))
+}
+#[test]
+fn some_copies_that_are_none() {
+    println!("{} wrong bytes", not_the_same(7));
+}
+#[test]
+#[ignore = "takes minutes"]
+fn every_copy_that_is_none() {
+    println!("{} wrong bytes", not_the_same(1));
 }
