@@ -133,7 +133,7 @@ fn drag(name: &'static str, right: bool, hand: impl FnMut(HWND, &IDataObject) ->
     assert!(until(5000, |_| done.get()), "nothing was dragged");
 }
 /// From one place of the first window to another, with these keys.
-fn drag_to(name: &'static str, to: At, keys: u32) {
+pub fn drag_to(name: &'static str, to: At, keys: u32) {
     let right = keys & RIGHT != 0;
     drag(name, right, move |_, object| {
         let held = Held::new(object, 0);
@@ -177,6 +177,47 @@ fn a_file_goes_into_the_folder_it_is_let_go_over() {
         drag_to("b (2).txt", At::Named("Recycle Bin"), LEFT);
         comes(|m| shown(m).0 == ["Deep", "b.txt"] && no_jobs(m));
         assert_eq!(room.in_bin(), [room.at("here/b (2).txt")]);
+        leave();
+        room.end()
+    })
+}
+
+#[test]
+#[ignore = "A measurement, for a release build"]
+fn fifty_thousand_files_are_dragged() {
+    use std::time::Instant;
+    dragging(|| {
+        let room = Room::new("many");
+        let here = room.folder("here");
+        room.folder("here/Deep");
+        for i in 0..50_000 {
+            std::fs::write(here.join(format!("{i:05}.txt")), "").unwrap()
+        }
+        open_in(&room, "here");
+        assert!(until(20_000, |m| shown(m).0.len() == 50_001));
+        key(Key::Letter('A'), CTRL);
+        // The folder is none of them.
+        act(|f| {
+            let folder = f.pane_mut().folder.as_mut().unwrap();
+            let (list, first) = (folder.list.clone(), folder.rows[0]);
+            folder.chosen.set(&list, first, false)
+        });
+        let begun = Instant::now();
+        drag("00000.txt", false, move |_, object| {
+            let began = begun.elapsed();
+            let held = Held::new(object, 0);
+            let first = Instant::now();
+            assert_eq!(held.comes(At::Row("Deep"), LEFT), MOVE);
+            let first = first.elapsed();
+            let on = Instant::now();
+            for _ in 0..100 {
+                held.goes_on(At::Row("Deep"), LEFT);
+            }
+            let on = on.elapsed() / 100;
+            println!("Begun after {began:?}, over the window after {first:?}, on in {on:?}");
+            unsafe { held.target.DragLeave() }.unwrap();
+            NONE
+        });
         leave();
         room.end()
     })

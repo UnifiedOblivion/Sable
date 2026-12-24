@@ -46,6 +46,12 @@ fn others_in(process: u32) -> Vec<(PathBuf, String)> {
     }
     out
 }
+/// Those in this process that have no business in Files.
+pub fn strangers() -> Vec<(PathBuf, String)> {
+    let all = others_in(std::process::id());
+    let is_one = |one: &&(PathBuf, String)| !is_driver(one, &all) && !is_windows(&one.0);
+    all.iter().filter(is_one).cloned().collect()
+}
 /// The driver of the graphics card is in every program that draws with it,
 /// and nobody can draw without. It is no extension, and the one exception.
 /// Most of it is in the store of drivers, and some beside Windows' own.

@@ -270,6 +270,42 @@ fn the_right_button_asks_while_the_program_waits() {
     })
 }
 
+/// The law of the processes holds for all that is done here: files that are
+/// copied, dragged out, dropped, promised, made shortcuts of and undone.
+#[test]
+fn no_code_of_others_comes_with_what_is_moved() {
+    apart(|| {
+        let (room, files, _) = begin("law", &["a.txt", "b.docx"]);
+        manager(|m| m.moving.as_mut().unwrap().clip.listen(true));
+        key(Key::Letter('A'), CTRL);
+        key(Key::Letter('C'), CTRL);
+        assert!(until(5000, |_| platform_win::exchange::holds()));
+        key(Key::Letter('V'), CTRL);
+        comes(|m| no_jobs(m) && chosen(m) == ["x (2).txt"]);
+        for (what, files) in [
+            ("copies", files),
+            ("promises", vec!["letter.eml>words".into()]),
+            ("words", vec!["Some words".into()]),
+        ] {
+            let mut hand = Hand::new(what, &files);
+            assert_eq!(hand.over(At::Blank, LEFT), COPY);
+            hand.drops(At::Blank);
+            assert_eq!(hand.done(), COPY);
+            comes(no_jobs);
+            settle(300);
+            key(Key::Escape, PLAIN)
+        }
+        drag::drag_to("a.txt", At::Blank, LEFT | drag::ALT_KEY);
+        comes(|m| no_jobs(m) && shown(m).0.iter().any(|n| n.contains("Shortcut")));
+        key(Key::Letter('Z'), CTRL);
+        comes(|m| no_jobs(m) && !shown(m).0.iter().any(|n| n.contains("Shortcut")));
+        let strangers = crate::files_window::menu::tests::law::strangers();
+        assert!(strangers.is_empty(), "{strangers:#?}");
+        manager(|m| m.moving.as_mut().unwrap().clip.leave());
+        end(&room)
+    })
+}
+
 /// The window is closed while another program waits for its files to be
 /// copied. That goes on, and the answer comes.
 #[test]

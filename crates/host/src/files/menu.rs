@@ -15,7 +15,7 @@ mod hands;
 mod others;
 mod spoken;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 pub use hands::{Hands, OnlyCopies};
 
 /// Around the card, for the shadow it casts.
