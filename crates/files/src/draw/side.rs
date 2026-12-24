@@ -1,6 +1,9 @@
 //! The places at the side: the pinned folders and the drives.
 use super::{line, marks, page, Skin};
-use crate::{layout::TEXT, words, Files, Rect, Spot};
+use crate::{
+    layout::{HEAD, TEXT},
+    words, Files, Rect, Spot,
+};
 use platform_win::listing::Place;
 use render::{mix, Canvas, InterfaceStyle, Line, TABULAR, WHITE};
 
@@ -9,17 +12,23 @@ impl Files {
         let shared = self.shared.borrow();
         let here = self.pane().shown_path(self.now);
         let folded = self.is_folded();
+        // Those without room are scrolled out of sight.
+        let seen = |spot| self.control(spot).map(|c| c.at).filter(|at| at.h > 0.);
+        let top = self.layout.side.y;
         if !folded {
             for (spot, name) in [
                 (Spot::Pin(0), words::PINNED),
                 (Spot::Place(0), words::PLACES),
                 (Spot::Drive(0), words::DRIVES),
             ] {
-                if let Some(first) = self.control(spot) {
-                    let y = first.at.y - 13.;
-                    c.line_of(line(name, first.at.x + 8., y, 160., 11.5, s.faint()));
+                if let Some(first) = seen(spot).filter(|at| at.y - HEAD >= top - 0.5) {
+                    let y = first.y - 13.;
+                    c.line_of(line(name, first.x + 8., y, 160., 11.5, s.faint()));
                 }
             }
+        }
+        if let Some(t) = self.layout.side_thumb {
+            c.fill(t.right() - 3., t.y, 3., t.h, 1.5, WHITE, 0.2)
         }
         // The place one is in, or the nearest above it.
         let within = |p: &std::path::Path| here.starts_with(p);
@@ -30,7 +39,7 @@ impl Files {
             .max_by_key(|p| p.path.as_os_str().len())
             .map(|p| &p.path);
         for (i, pin) in shared.pins.iter().enumerate() {
-            let Some(at) = self.control(Spot::Pin(i)).map(|c| c.at) else {
+            let Some(at) = seen(Spot::Pin(i)) else {
                 continue;
             };
             let on = best == Some(&pin.path);
@@ -45,7 +54,7 @@ impl Files {
             }
         }
         for (i, place) in Place::ALL.into_iter().enumerate() {
-            let Some(at) = self.control(Spot::Place(i)).map(|c| c.at) else {
+            let Some(at) = seen(Spot::Place(i)) else {
                 continue;
             };
             let on = Place::of(here) == Some(place);
@@ -60,7 +69,7 @@ impl Files {
             }
         }
         for (i, d) in shared.drives.iter().enumerate() {
-            let Some(at) = self.control(Spot::Drive(i)).map(|c| c.at) else {
+            let Some(at) = seen(Spot::Drive(i)) else {
                 continue;
             };
             let on = best.is_none() && within(&d.root);

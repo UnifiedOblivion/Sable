@@ -16,6 +16,9 @@ use platform_win::{
 pub const WIDTHS: (f32, f32) = (240., 720.);
 const WIDTH: f32 = 340.;
 const FILES: f32 = 300.;
+/// How much wider a key makes it, and how far one scrolls what is in it.
+const WIDER: f32 = 16.;
+const LINES: f64 = 54.;
 
 /// The sheet over the list.
 pub struct Peek {
@@ -170,6 +173,10 @@ impl Files {
         if self.peek.as_ref().is_some_and(|p| self.is_over(&p.sheet)) {
             self.drop_peek()
         }
+        // The keyboard does not stay in a pane that is gone.
+        if self.part == Part::Look && !self.peeks() && l.beside.is_none() {
+            self.part = Part::List
+        }
         if !self.peeks() {
             return;
         }
@@ -225,6 +232,38 @@ impl Files {
             Key::Home | Key::End if scrolls => view.end(key == Key::End),
             // It is held, and has done what it does.
             Key::Space if again => {}
+            _ => return false,
+        }
+        true
+    }
+    /// There is one of them for the keyboard to go to.
+    pub(crate) fn looks_in(&self) -> bool {
+        self.peeks() || self.layout.beside.is_some()
+    }
+    /// The keys of the view the keyboard is in. The others go through the
+    /// buttons there.
+    pub(crate) fn look_key(&mut self, key: Key, m: Mods) -> bool {
+        let (whole, over) = (self.motion, self.peeks());
+        if key == Key::Escape && over {
+            self.close_peek();
+            self.part = Part::List;
+            return true;
+        }
+        if let (Key::Left | Key::Right, true, false) = (key, m.shift, over) {
+            // As wide as a key makes a column.
+            let by = if key == Key::Right { WIDER } else { -WIDER };
+            self.beside.width = (self.beside.width + by).clamp(WIDTHS.0, WIDTHS.1);
+            self.want(Want::Keep);
+            return true;
+        }
+        let Some(view) = self.view_mut(over).filter(|v| v.scrolls()) else {
+            return false;
+        };
+        match key {
+            Key::Up => view.turn(-LINES, whole),
+            Key::Down => view.turn(LINES, whole),
+            Key::PageUp | Key::PageDown => view.page(key == Key::PageDown, whole),
+            Key::Home | Key::End => view.end(key == Key::End),
             _ => return false,
         }
         true

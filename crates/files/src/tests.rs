@@ -7,6 +7,7 @@ mod choices;
 mod groups;
 mod icons;
 mod preview;
+mod reached;
 mod rename;
 
 pub(crate) const NONE: Mods = Mods {

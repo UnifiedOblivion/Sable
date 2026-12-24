@@ -1,7 +1,7 @@
 //! What each key does. The keys are Windows' own wherever it has one.
 use crate::{
-    groups::GROUPS, menu::Change, pane::Slide, words, Deed, Files, Key, Mods, Part, Row, Seen,
-    Shape, Spot, Want, Whole,
+    groups::GROUPS, menu::Change, pane::Slide, preview::Press, words, Deed, Files, Key, Mods, Part,
+    Row, Seen, Shape, Spot, Want, Whole,
 };
 use platform_win::listing::{By, Place, Sort, FOLDER};
 
@@ -201,6 +201,10 @@ impl Files {
         match key {
             Key::Escape => {
                 self.clear_filter();
+                return true;
+            }
+            Key::Tab if m.shift && !m.ctrl && !m.alt => {
+                self.next_part(true);
                 return true;
             }
             // From the filter on to what it has left.
@@ -660,6 +664,8 @@ impl Files {
             (Part::Side, Spot::Pin(_) | Spot::Place(_) | Spot::Drive(_)) => true,
             (Part::Side, Spot::Eject(_) | Spot::Fold) => true,
             (Part::Header, Spot::Column(i, _)) => i == pane,
+            (Part::Look, Spot::LookAt(over, Press::Fetch)) => over == self.peeks(),
+            (Part::Look, Spot::ClosePeek) => true,
             _ => false,
         };
         let all = self.layout.controls.iter().map(|c| c.spot);
@@ -673,8 +679,9 @@ impl Files {
             .copied()
     }
     pub(crate) fn next_part(&mut self, back: bool) {
-        const ROUND: [Part; 6] = [
+        const ROUND: [Part; 7] = [
             Part::List,
+            Part::Look,
             Part::Side,
             Part::Tabs,
             Part::Bar,
@@ -686,7 +693,13 @@ impl Files {
         for _ in ROUND {
             at = (at + if back { ROUND.len() - 1 } else { 1 }) % ROUND.len();
             self.part = ROUND[at];
-            if matches!(self.part, Part::List | Part::Filter) || !self.stops().is_empty() {
+            let there = match self.part {
+                Part::List | Part::Filter => true,
+                // It is read there, whether there is a button in it or not.
+                Part::Look => self.looks_in(),
+                _ => !self.stops().is_empty(),
+            };
+            if there {
                 break;
             }
         }
@@ -705,6 +718,9 @@ impl Files {
         let n = self.stops().len();
         let at = self.place.min(n.saturating_sub(1));
         if self.part == Part::Header && self.header_key(key, m) {
+            return;
+        }
+        if self.part == Part::Look && self.look_key(key, m) {
             return;
         }
         if let (Key::Down, Part::Bar) = (key, self.part) {

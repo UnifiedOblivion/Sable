@@ -623,6 +623,12 @@ fn focus(f: &Files) -> Option<i32> {
             _ => number(Spot::Step(pane)),
         },
         ::files::Part::Filter => number(Spot::Filter(pane)),
+        // A preview without a button is read: the words in sight, or what is
+        // known of the file.
+        ::files::Part::Look if f.stop_at().is_none() => {
+            let words = f.view(false).and_then(|v| v.reads());
+            Some(if words.is_some() { WORDS } else { LOOK })
+        }
         _ => f.stop_at().and_then(number),
     }
 }
@@ -1131,6 +1137,74 @@ mod tests {
             told(&mut h, &mut f);
             f.key(::files::Key::Enter, Default::default(), false);
             assert_eq!(told(&mut h, &mut f), [words::open_many(99)])
+        })
+    }
+    /// Whoever goes from file to file with the preview open has heard the row,
+    /// and hears of the preview only what the row does not say.
+    #[test]
+    fn a_preview_says_what_the_list_has_not() {
+        super::super::stage::on_stage(|| {
+            use ::files::{
+                preview::{Script, Told},
+                Key,
+            };
+            use platform_win::insides::{Coding, Text};
+            let (mut f, mut h) = (window(r"C:\Photos", &THREE), Heard::default());
+            f.motion = false;
+            told(&mut h, &mut f);
+            let answer = |f: &mut Files, lines: usize| {
+                f.lay();
+                let text = Text {
+                    text: "a line\n".repeat(lines),
+                    coding: Coding::Utf8,
+                    cut: false,
+                };
+                let body = Body::Text(Arc::new(Script::new(text, "")));
+                for want in f.wants() {
+                    if let Want::Peek(ask) = want {
+                        f.peeked(ask.ticket, Told::Body(body.clone()));
+                    }
+                }
+                f.lay()
+            };
+            let key = |f: &mut Files, key| {
+                f.key(key, Default::default(), false);
+                f.lay()
+            };
+            key(&mut f, Key::Down);
+            key(&mut f, Key::Space);
+            // Nothing is said of it before it is known.
+            assert!(told(&mut h, &mut f).is_empty());
+            answer(&mut f, 3);
+            let first = told(&mut h, &mut f);
+            assert!(
+                first[0].starts_with("one, ") && first.len() == 1,
+                "{first:?}"
+            );
+            key(&mut f, Key::Down);
+            assert!(told(&mut h, &mut f).is_empty());
+            answer(&mut f, 400);
+            let next = told(&mut h, &mut f);
+            assert!(
+                next[0].starts_with(&words::text_lines(400, false)),
+                "{next:?}"
+            );
+            assert!(!next[0].contains("two") && next.len() == 1);
+            key(&mut f, Key::Escape);
+            // The pane at the right has the keyboard, and its words are read.
+            f.act(Deed::Beside);
+            answer(&mut f, 400);
+            told(&mut h, &mut f);
+            key(&mut f, Key::F(6));
+            let read = |f: &Files| {
+                let t = tree(f, (0, 0));
+                let on = t.items.into_iter().find(|e| Some(e.id) == t.focus);
+                on.unwrap()
+            };
+            let (on, whole) = (read(&f), "a line\n".len());
+            assert_eq!((on.id, on.part), (WORDS, Part::Text));
+            assert!(on.name.starts_with("a line") && on.name.len() > 5 * whole);
+            assert!(told(&mut h, &mut f).is_empty())
         })
     }
     #[test]

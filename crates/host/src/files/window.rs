@@ -322,6 +322,10 @@ impl Manager {
     /// Take the look from Sable's settings and from Windows.
     fn dress(&mut self, theme: Option<ContrastTheme>) {
         let prefs = &self.prefs;
+        // A test says itself how large text is, whatever is set on this PC.
+        if !cfg!(test) {
+            frame::set_text_size(settings::text_size())
+        }
         self.motion = !prefs.effective_motion_reduction(reduced_motion());
         set_corners(prefs.corner_style);
         self.renderer.set_icon_accent(prefs.accent);

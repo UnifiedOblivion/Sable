@@ -300,8 +300,11 @@ impl Files {
         if matches!(self.part, Part::List | Part::Filter) {
             return;
         }
-        if let Some(at) = self.stop_at().and_then(|spot| self.control(spot)) {
-            marks::ring(c, s, at.at)
+        let stop = self.stop_at().and_then(|spot| self.control(spot));
+        // A preview without a button has the keyboard as a whole.
+        let whole = self.layout.beside.filter(|_| self.part == Part::Look);
+        if let Some(at) = stop.map(|c| c.at).or(whole) {
+            marks::ring(c, s, at)
         }
     }
     /// The face of a button under the pointer or a finger.

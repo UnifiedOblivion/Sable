@@ -23,11 +23,22 @@ fn on(v: bool) -> String {
 }
 const THEME: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
 fn theme(k: PCWSTR) -> Option<u32> {
+    number(THEME, k)
+}
+/// How large somebody has Windows make its text: 1, and up to 2.25.
+pub fn text_size() -> f32 {
+    let percent = number(
+        w!("Software\\Microsoft\\Accessibility"),
+        w!("TextScaleFactor"),
+    );
+    percent.unwrap_or(100).clamp(100, 225) as f32 / 100.
+}
+fn number(key: PCWSTR, k: PCWSTR) -> Option<u32> {
     let mut value = 0u32;
     unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            THEME,
+            key,
             k,
             RRF_RT_REG_DWORD,
             None,

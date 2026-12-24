@@ -160,6 +160,9 @@ pub enum Part {
     Header,
     Side,
     Tabs,
+    /// What is in a file: the sheet over the list while it is open, or else
+    /// the pane at the right.
+    Look,
 }
 /// What the window wants done by someone who may wait.
 pub enum Want {
@@ -293,6 +296,8 @@ pub struct Files {
     pub row: Row,
     /// The side bar shows icons only.
     pub folded: bool,
+    /// How far the places in it are scrolled.
+    side_top: f32,
     pub part: Part,
     /// Which of the part's controls the keyboard is on.
     pub place: usize,
@@ -356,6 +361,7 @@ impl Files {
             scale: 1.,
             row: Row::default(),
             folded: false,
+            side_top: 0.,
             part: Part::List,
             place: 0,
             by_keys: false,
