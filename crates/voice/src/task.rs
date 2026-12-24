@@ -27,7 +27,7 @@ use std::{
 };
 use tools::{Finish, Wish};
 
-pub(crate) mod asks;
+pub mod asks;
 pub mod frame;
 pub(crate) mod told;
 pub mod tools;
