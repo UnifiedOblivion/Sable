@@ -309,11 +309,13 @@ impl Draft {
                     let item = &mut self.plan.items[n];
                     (item.old, item.old_name) = (Some(Old { stamp, goes }), name);
                 }
-                // What comes back in its place still does.
-                (Answer::Yes, Clash::NoBin) if self.plan.items[n].act == Act::Unmake => {
-                    self.plan.items[n].act = Act::Delete
-                }
-                (Answer::Yes, Clash::NoBin) => self.for_good(sys, n),
+                (Answer::Yes, Clash::NoBin) => match &mut self.plan.items[n] {
+                    // It is about what gives way, for Redo of a Replace.
+                    Item { old: Some(old), .. } => old.goes = Goes::Aside,
+                    // What comes back in its place still does.
+                    item if item.act == Act::Unmake => item.act = Act::Delete,
+                    _ => self.for_good(sys, n),
+                },
                 (Answer::Yes, Clash::Encryption) => self.plan.items[n].open = true,
                 (Answer::Yes, Clash::Streams(names)) => self.plan.items[n].without = names.clone(),
                 _ => {}
@@ -359,10 +361,20 @@ impl Draft {
                 None,
             )
         });
-        if let Err(f) = r {
-            // All of it or nothing: a folder that is left holds what it held.
-            maker.draft.dropped[first..].fill(Drop::Quiet);
-            maker.end(shown, End::Failed(f.into()))
+        match r {
+            // For Undo, it still has to do with that item of the first job, and
+            // something may come back in its place.
+            Ok(top) => {
+                let items = &mut maker.draft.plan.items;
+                let was = items[n].clone();
+                let top = &mut items[top];
+                (top.origin, top.back, top.old_name) = (was.origin, was.back, was.old_name)
+            }
+            Err(f) => {
+                // All of it or nothing: a folder that is left holds what it held.
+                maker.draft.dropped[first..].fill(Drop::Quiet);
+                maker.end(shown, End::Failed(f.into()))
+            }
         }
         *self = maker.draft;
     }
@@ -396,6 +408,16 @@ impl Draft {
                 break;
             }
             more.into_iter().for_each(|n| self.dropped[n] = Drop::Quiet)
+        }
+        // Out of the bin, a folder is only made for what comes back into it.
+        let mut used = HashSet::new();
+        for n in (0..self.dropped.len()).rev() {
+            let made = self.plan.kind == Kind::Restore && self.plan.items[n].act == Act::Folder;
+            if made && !used.contains(&n) {
+                self.dropped[n] = Drop::Quiet
+            } else if self.dropped[n] == Drop::No {
+                used.extend(self.needs[n])
+            }
         }
         self.name_folders();
         for n in 0..self.plan.items.len() {
@@ -661,24 +683,8 @@ impl Maker<'_> {
         }
         Ok(())
     }
-    /// Into a folder that was seen in a list, or at its name. Opening it
-    /// follows links, so if a junction has taken its place since, that is no
-    /// longer the folder the user sees: what lies behind it is not in this
-    /// tree. While it is open nobody can put something else there.
     fn enter(&self, above: &Folder, name: &Name, seen: &Look, will: Will) -> Res<Arc<Folder>> {
-        let folder = self.sys.folder(&above.place.join(name.os()), will)?;
-        let now = self.sys.open(above, name, How::Look)?.look;
-        let id = folder.stamp.id;
-        let same = if id != 0 {
-            now.stamp.id == id && seen.stamp.id == id
-        } else {
-            same_path(&folder.place, &above.place.join(name.os()))
-        };
-        if now.folder() && same {
-            Ok(Arc::new(folder))
-        } else {
-            Err(Fault::new(Call::Folder, CHANGED))
-        }
+        enter(self.sys, above, name, seen, will).map(Arc::new)
     }
     /// What stands at a name, or nothing.
     fn there(&self, dst: &Dst, name: &Name) -> Res<Option<Look>> {
@@ -988,8 +994,7 @@ impl Maker<'_> {
             names: shell_reads_another(&shown) || shell_reads_another(&dst.shown.join(name.os())),
             ..Sum::default()
         };
-        let r = self.sum(&src.folder, name, look, &mut sum);
-        match r {
+        match sum.add(self.sys, &src.folder, name, look) {
             Err(f) => return self.fail(shown, f),
             // It would follow links, and take one name for another.
             Ok(()) if sum.links || sum.names => {
@@ -1032,19 +1037,6 @@ impl Maker<'_> {
         let n = self.draft.push(item, None);
         let twin = self.draft.names.get(&(dst.n, dst.key(name))).copied();
         self.takes(n, dst, name, there, twin);
-    }
-    fn sum(&self, above: &Folder, name: &Name, look: Look, sum: &mut Sum) -> Res<()> {
-        sum.links |= look.link();
-        sum.names |= name.shell_gets_wrong();
-        sum.size += look.stamp.size;
-        if look.folder() {
-            let folder = self.enter(above, name, &look, Will::Read)?;
-            sum.names |= folder.cased;
-            for e in self.sys.list(&folder)? {
-                self.sum(&folder, &e.name, e.look, sum)?
-            }
-        }
-        Ok(())
     }
 
     fn rename(&mut self, pairs: &[(PathBuf, Name)]) -> Res<()> {
@@ -1169,7 +1161,7 @@ impl Maker<'_> {
                 Some((_, room)) => *room,
                 None => self.sys.bin(&src.folder)?,
             };
-            if let Err(f) = self.sum(&src.folder, &name, look, &mut sum) {
+            if let Err(f) = sum.add(self.sys, &src.folder, &name, look) {
                 self.fail(path, f);
                 continue;
             }
@@ -1269,18 +1261,22 @@ impl Maker<'_> {
         let whole = verbatim(&root.join(rest)).filter(|_| from.is_absolute());
         whole.map(|p| plain(&p)).ok_or(Trouble::NoNote)
     }
-    /// Whether this folder is the bin of this user on its drive.
-    fn is_bin(&self, at: &Folder) -> bool {
-        let bins = self.sys.bins(Some(&at.dos));
-        bins.iter().any(|b| same_path(b, &plain(&at.dos)))
+    /// Whether this folder is the bin of this user that was asked for. A link in
+    /// its place leads to something else, and be it the bin of another drive.
+    fn is_bin(&self, asked: &Path, at: &Folder) -> bool {
+        let asked = plain(asked);
+        let bins = self.sys.bins(Some(&asked));
+        same_path(&asked, &plain(&at.dos)) && bins.iter().any(|b| same_path(b, &asked))
     }
     fn restore(&mut self, what: &[PathBuf]) -> Res<()> {
         let mut all = vec![];
-        let mut bins: HashMap<u32, bool> = HashMap::new();
+        let mut bins: HashMap<PathBuf, bool> = HashMap::new();
         for (path, src, name, look) in self.tops(what, Will::Take, false) {
-            let is_bin = *bins
-                .entry(src.n)
-                .or_insert_with(|| self.is_bin(&src.folder));
+            let asked = verbatim(&path).and_then(|p| Some(p.parent()?.to_owned()));
+            let asked = asked.unwrap_or_default();
+            let is_bin = bins.get(&asked).copied();
+            let is_bin = is_bin.unwrap_or_else(|| self.is_bin(&asked, &src.folder));
+            bins.insert(asked, is_bin);
             let from = if is_bin {
                 self.was_at(&src.folder, &name)
             } else {
@@ -1341,6 +1337,7 @@ impl Maker<'_> {
                 stamp: look.stamp,
                 place: src.folder.place.join(lies.os()),
             }),
+            known: Some(from.to_owned()),
             asked: Some(name.clone()),
             link: look.link(),
             folder: look.folder(),
@@ -1366,7 +1363,7 @@ impl Maker<'_> {
         let home = match found {
             Ok(folder) => {
                 // By a link on the way it may be another drive by now.
-                if folder.volume.id != drive {
+                if folder.volume.id != drive && takes(self.sys, Step::SameDrive) {
                     return Err(Trouble::Folder);
                 }
                 let dst = Dst {
@@ -1437,8 +1434,7 @@ impl Maker<'_> {
             let root = bin.parent().and_then(Path::parent).unwrap_or(&bin);
             let folder = self.sys.folder(&bin, Will::Take);
             let listed = folder.and_then(|f| {
-                // A link in its place leads to something that is no bin.
-                if !self.is_bin(&f) {
+                if !self.is_bin(&bin, &f) {
                     return Err(Fault::new(Call::Folder, CHANGED));
                 }
                 Ok((self.sys.list(&f)?, f))
@@ -1457,8 +1453,15 @@ impl Maker<'_> {
                 folder: Arc::new(folder),
             };
             for e in list {
-                let Ok(from) = self.was_at(&src.folder, &e.name) else {
-                    continue;
+                let from = match self.was_at(&src.folder, &e.name) {
+                    Ok(from) => from,
+                    Err(Trouble::NotInBin | Trouble::NoNote) => continue,
+                    // It is one of those the user means, and it stays. Where it
+                    // was, nobody can say just now.
+                    Err(why) => {
+                        self.fail(plain(&src.folder.dos.join(e.name.os())), why);
+                        continue;
+                    }
                 };
                 match self.one_for_good(&src, &e, &from) {
                     Ok(top) => tops.push(top),
@@ -1483,7 +1486,9 @@ impl Maker<'_> {
         let look = self.sys.open(&src.folder, &e.name, How::Look)?.look;
         let top = self.forever(src, &e.name, look, None).inspect_err(|_| {
             // All of it or nothing: a folder that is left holds what it held.
-            self.forget(items)
+            if takes(self.sys, Step::WholeFolder) {
+                self.forget(items)
+            }
         })?;
         self.draft.needs[items..top].fill(Some(top));
         self.draft.plan.items[top].known = Some(from.to_owned());
@@ -1496,11 +1501,46 @@ impl Maker<'_> {
         Ok(top)
     }
 }
+/// Into a folder that was seen in a list, or at its name. Opening it follows
+/// links, so if a junction has taken its place since, that is no longer the
+/// folder the user sees: what lies behind it is not in this tree. While it is
+/// open nobody can put something else there.
+fn enter(sys: &dyn Sys, above: &Folder, name: &Name, seen: &Look, will: Will) -> Res<Folder> {
+    let folder = sys.folder(&above.place.join(name.os()), will)?;
+    let now = sys.open(above, name, How::Look)?.look;
+    let id = folder.stamp.id;
+    let same = if id != 0 {
+        now.stamp.id == id && seen.stamp.id == id
+    } else {
+        same_path(&folder.place, &above.place.join(name.os()))
+    };
+    if now.folder() && same {
+        Ok(folder)
+    } else {
+        Err(Fault::new(Call::Folder, CHANGED))
+    }
+}
+/// All of one thing together, with everything in it.
 #[derive(Default)]
-struct Sum {
-    size: u64,
+pub(crate) struct Sum {
+    pub size: u64,
     links: bool,
     names: bool,
+}
+impl Sum {
+    pub fn add(&mut self, sys: &dyn Sys, above: &Folder, name: &Name, look: Look) -> Res<()> {
+        self.links |= look.link();
+        self.names |= name.shell_gets_wrong();
+        self.size += look.stamp.size;
+        if look.folder() {
+            let folder = enter(sys, above, name, &look, Will::Read)?;
+            self.names |= folder.cased;
+            for e in sys.list(&folder)? {
+                self.add(sys, &folder, &e.name, e.look)?
+            }
+        }
+        Ok(())
+    }
 }
 /// Windows' engine takes neither such a name nor such a path to the bin.
 pub(crate) fn fits_bin(path: &Path) -> bool {

@@ -1,7 +1,9 @@
 //! `Sys` as Windows does it. No decision is made here: each call does the one
 //! thing its name says, or fails with Windows' own number.
 use crate::{bin, guard::*, names::*, shell::Shell, sys::*};
+use platform_win::turn::Turn;
 use std::{
+    any::Any,
     collections::HashMap,
     ffi::OsString,
     mem::{size_of, zeroed},
@@ -978,6 +980,11 @@ impl Sys for Real {
             )
         };
         read.is_ok() && on != 0
+    }
+    fn turn(&self, may: May) -> Option<Box<dyn Any>> {
+        // The same thread can take it again, as `shell` does for each order.
+        let turn = Turn::take(|| may(true))?;
+        may(false).then(|| Box::new(turn) as Box<dyn Any>)
     }
     fn shell(
         &self,

@@ -36,7 +36,8 @@ pub enum Say {
     Holders = 8 (path: PathBuf),
     /// Which jobs use this drive. Nothing else of the worker does.
     OnDrive = 9 (path: PathBuf),
-    /// The user has seen what a damaged journal still named.
+    /// The user has seen what a damaged journal still named, and that there are
+    /// jobs of another version: after `Lost` and `Strange`.
     SeenLost = 10,
     /// The drives that are never changed. Without a list, only ask for it.
     Never = 11 (drives: Option<Vec<VolumeId>>),
@@ -101,6 +102,10 @@ pub enum Hear {
     /// is heard meanwhile. Over as soon as anything else is said about it, and
     /// said again when it is behind another one.
     Waits = 18 (behind: Option<u128>),
+    /// So many jobs were begun by another version of Sable, and this one cannot
+    /// read them: they may not have come to their end, and nobody goes on with
+    /// them here. That version does. Told once, until `SeenLost`.
+    Strange = 19 (count: u32),
 }
 }
 wire! {

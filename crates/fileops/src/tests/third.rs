@@ -63,6 +63,111 @@ fn redo_of_a_replace_asks_when_the_bin_is_too_small() {
     }
 }
 
+fn small(free: u64) -> Rules {
+    Rules {
+        bin: BinIs::Pretend(free),
+        ..Rules::default()
+    }
+}
+/// What was restored in place of another file goes for good after a yes, and the
+/// other one comes back. After a no nothing has happened.
+#[test]
+fn a_yes_to_undo_of_a_restore_without_room() {
+    let make = || {
+        let room = Room::new("t3-yes");
+        files(&room, &[("a/one.txt", "newer")]);
+        let all = [("1.txt", "a/one.txt", "one"), ("2.txt", "a/two.txt", "2")];
+        thrown(&room, "", &all);
+        let w = World::new(&room, plain_rules(&room)).unwrap();
+        let what = ["1.txt", "2.txt"].map(|n| lies(&room, "", n));
+        let r = w.job(&Ask::Restore(what.into()), replace).unwrap();
+        assert!(r.all_done());
+        drop(w);
+        // Room for one of them.
+        let w = World::new(&room, small(2)).unwrap();
+        (room, w, r.id)
+    };
+    let (room, w, id) = make();
+    let draft = w.engine.undo(2, id).unwrap();
+    let asked: Vec<_> = draft.questions.iter().map(|q| &q.from).collect();
+    assert_eq!(asked, [&room.at(r"a\one.txt")]);
+    let undone = w.turn(id, Kind::Undo).unwrap();
+    assert!(undone.all_done(), "{undone:#?}");
+    assert_eq!(shown(&seen(&room)), ["a/", "a/one.txt=newer"]);
+    let bin = w.lab.in_bin();
+    assert_eq!(bin.len(), 1, "{bin:?}");
+    assert!(!has(&room, "one"), "that is what the yes was for");
+    // It is gone, and the other one could be done again: all or nothing.
+    let not = w.turn(id, Kind::Redo).unwrap_err();
+    assert_eq!(not, [(room.at(r"a\one.txt"), Trouble::NotInBin)]);
+    clean(&room).unwrap();
+
+    let (room, w, id) = make();
+    let before = shown(&tree(room.path()));
+    let mut draft = w.engine.undo(2, id).unwrap();
+    let no = [(draft.questions[0].id, Answer::Skip)];
+    draft.answer(&*w.lab, &no);
+    let (id, _) = w.engine.begin(draft).unwrap();
+    let r = w.engine.run(id, &Unwatched, false);
+    assert!(matches!(r, Outcome::Settled(_)), "{r:?}");
+    assert_eq!(read(&room, "a/one.txt").as_deref(), Some("one"));
+    let still = before
+        .iter()
+        .filter(|l| l.contains("one") || l.contains("newer"));
+    let now = shown(&tree(room.path()));
+    assert!(still.into_iter().all(|l| now.contains(l)), "{now:?}")
+}
+/// A folder counts with all that was put into it since it was restored.
+#[test]
+fn a_restored_folder_that_has_grown() {
+    let room = Room::new("t3-grown");
+    thrown(&room, "", &[("1/in.txt", "a/d", "in")]);
+    files(&room, &[("a/", "")]);
+    let w = World::new(&room, plain_rules(&room)).unwrap();
+    let what = vec![lies(&room, "", "1")];
+    let r = w.job(&Ask::Restore(what), replace).unwrap();
+    drop(w);
+    let asks = |free| {
+        let w = World::new(&room, small(free)).unwrap();
+        let draft = w.engine.undo(2, r.id).unwrap();
+        draft.questions.iter().any(|q| q.clash == Clash::NoBin)
+    };
+    assert!(asks(1) && !asks(2));
+    files(&room, &[("a/d/more/new.txt", "a new and large one")]);
+    assert!(asks(2) && asks(20) && !asks(21));
+    // And with a yes all of it goes, as nothing of it can come back.
+    let w = World::new(&room, small(2)).unwrap();
+    let undone = w.turn(r.id, Kind::Undo).unwrap();
+    assert!(undone.all_done(), "{undone:#?}");
+    assert_eq!(shown(&seen(&room)), ["a/"]);
+    let not = w.turn(r.id, Kind::Redo).unwrap_err();
+    assert_eq!(not, [(room.at(r"a\d"), Trouble::NotInBin)])
+}
+/// With a yes, the old file of a Replace that is done again goes for good, and
+/// not before the new one is there.
+#[test]
+fn a_yes_to_redo_of_a_replace_without_room() {
+    let all = [("a/1", "new"), ("b/1", "an old and large file")];
+    let (room, w) = world("t3-again", &all, plain_rules);
+    let r = w.job(&copy(&room, &["a/1"], "b"), replace).unwrap();
+    w.turn(r.id, Kind::Undo).unwrap();
+    drop(w);
+    let w = World::new(&room, small(5)).unwrap();
+    let draft = w.engine.redo(2, r.id).unwrap();
+    let q = &draft.questions[0];
+    assert_eq!(
+        (&q.clash, q.to.as_ref()),
+        (&Clash::NoBin, Some(&room.at(r"b\1")))
+    );
+    let again = w.turn(r.id, Kind::Redo).unwrap();
+    assert!(again.all_done(), "{again:#?}");
+    assert_eq!(read(&room, "b/1").as_deref(), Some("new"));
+    assert!(!has(&room, "an old and large file"));
+    let not = w.turn(r.id, Kind::Undo).unwrap_err();
+    assert_eq!(not[0].1, Trouble::NotInBin);
+    clean(&room).unwrap()
+}
+
 /// The bin is being emptied, by a yes, and somebody takes a Replace back. Its
 /// old file is on its way out for good, so nothing may be changed.
 #[test]
@@ -102,8 +207,8 @@ fn the_source_of_an_unproven_move_stays_in_the_bin() {
         .job(&moved(&room, &["a/1"], "b"), replace)
         .unwrap()
         .all_done());
-    let shells = w.lab.log().into_iter().filter(|l| l.call == Call::Shell);
-    let last = shells.last().unwrap().n;
+    let log = w.lab.log();
+    let last = log.iter().rfind(|l| l.call == Call::Shell).unwrap().n;
     drop((room, w));
     let mut bad = vec![];
     for after in 0..6 {
@@ -161,7 +266,12 @@ fn what_could_not_be_read_in_the_bin_is_said() {
     let r = w.job(&Ask::EmptyBin(None), replace).unwrap();
     let report = w.engine.report(r.id).unwrap();
     assert_eq!(w.lab.in_bin().len(), 1);
-    assert!(!report.rest.is_empty(), "{report:?}")
+    assert!(!report.rest.is_empty(), "{report:?}");
+    // By its place in the bin, and the reason is not that it has no note.
+    let (at, ended) = &report.rest[0];
+    assert_eq!(*at, lies(&room, "", "2.txt"));
+    let busy = matches!(ended.end, End::Failed(Trouble::Busy(_)));
+    assert!(busy, "{report:?}")
 }
 
 /// The bin of one drive is a link to that of another. The question was about
@@ -212,7 +322,11 @@ fn a_folder_that_is_a_link_now() {
         .unwrap();
     let report = w.engine.report(r.id).unwrap();
     let elsewhere = read(&room, "c/one.txt").is_some();
-    assert!(!elsewhere || !report.rest.is_empty(), "{report:?} {r:?}")
+    assert!(!elsewhere || !report.rest.is_empty(), "{report:?} {r:?}");
+    // In full, as its name alone says nothing. And that is no trouble.
+    let at = room.at(r"c\one.txt");
+    assert_eq!(r.ends[0].notes, [Note::Elsewhere(at)]);
+    assert!(r.ends[0].well())
 }
 
 struct Stops(Instant, u64, Mutex<bool>);
@@ -372,22 +486,30 @@ fn whoever_waits_says_for_whom() {
     let turn = platform_win::turn::Turn::take(|| true).unwrap();
     let (_, w) = worker(&room, rules, 300);
     let window = Window::of(&room);
-    // Its order stands there as one with a question on the screen would.
     let first = window.client.ask(Ask::Recycle(vec![room.at("c/2")]));
-    std::thread::sleep(Duration::from_millis(500));
     let pair = (room.at("a/1"), name("2"));
     let second = window.client.ask(Ask::Rename(vec![pair]));
-    let says = |hear: Hear| {
+    let says = |any: &[(u128, Option<u128>)]| {
         let end = Instant::now() + SOON;
-        while window.any(SOON) != Some((second, hear.clone())) {
-            assert!(Instant::now() < end, "it does not say {hear:?}")
+        loop {
+            if let Some((number, Hear::Waits(behind))) = window.any(SOON) {
+                if any.contains(&(number, behind)) {
+                    return number;
+                }
+            }
+            assert!(Instant::now() < end, "it does not say one of {any:?}")
         }
     };
-    says(Hear::Waits(Some(first)));
-    on.store(true, std::sync::atomic::Ordering::SeqCst);
-    says(Hear::Waits(None));
+    let nobody = [(first, None), (second, None)];
+    let one = says(&nobody);
+    let other = if one == first { second } else { first };
+    says(&[(other, None)]);
     drop(turn);
-    assert_eq!(report(window.next_end(second)).done, 1);
+    // One of them goes in, and its order stands there as one with a question on
+    // the screen would.
+    let waits = says(&[(first, Some(second)), (second, Some(first))]);
+    on.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(report(window.next_end(waits)).done, 1);
     drop(window);
     w.join().unwrap().unwrap();
     assert_eq!(read(&room, "a/2").as_deref(), Some("one"));
@@ -578,14 +700,116 @@ fn no_administrator_is_asked_for_after_a_restart() {
     let w = World::new(&room, cut).unwrap();
     let _ = w.job(&ask(&room), replace);
     drop(w);
+    // Nobody is there, however often it starts.
+    for _ in 0..2 {
+        let w = World::new(&room, rules(&room)).unwrap();
+        let r = w.engine.run(w.engine.open_jobs()[0], &Unwatched, true);
+        let asked = w.lab.log().iter().any(|l| l.call == Call::Shell);
+        assert!(!asked, "{r:?}")
+    }
     let w = World::new(&room, rules(&room)).unwrap();
     let r = w.repair(replace).unwrap();
-    let asked = w.lab.log().iter().any(|l| l.call == Call::Shell);
-    assert!(!asked, "{r:?}")
+    assert_eq!(r[0].asked.len(), 1, "{r:?}");
+    assert_eq!(read(&room, "b/one.txt").as_deref(), Some("one"))
 }
-/// Taken out: a folder in the bin that cannot be read whole is left whole.
+/// Where a job that needs an administrator can be cut, with what is there
+/// before and what comes of it. All of `b` is protected.
+type Asks = (&'static [(&'static str, &'static str)], fn(&Room) -> Ask);
+const ASKS: [Asks; 4] = [
+    (&[("a/1", "1"), ("a/2", "2"), ("b/", "")], |r| {
+        copy(r, &["a/1", "a/2"], "b")
+    }),
+    (&[("a/1", "1"), ("a/2", "2"), ("b/", "")], |r| {
+        moved(r, &["a/1", "a/2"], "b")
+    }),
+    (&[("b/1", "1"), ("b/2", "2"), ("b/3", "3")], |r| {
+        let to = [("b/1", "4"), ("b/2", "5"), ("b/3", "6")];
+        Ask::Rename(to.map(|(at, new)| (r.at(at), name(new))).into())
+    }),
+    // One of them has a name of ours for a while.
+    (&[("b/1", "1"), ("b/2", "2")], |r| {
+        let to = [("b/1", "2"), ("b/2", "1")];
+        Ask::Rename(to.map(|(at, new)| (r.at(at), name(new))).into())
+    }),
+];
+/// Each of them is cut at every call, and a new worker comes. Without a word it
+/// has Windows do nothing, and asks once for all of it. With a yes the job comes
+/// to its end, with a no the rest stays, and a file under a name of ours is
+/// never left there: for that one there is only the yes.
 #[test]
-fn a_folder_that_cannot_be_read_is_left_whole() {
+fn a_cut_job_asks_once_before_windows_does() {
+    let rules = |r: &Room| Rules {
+        protected: vec![r.at("b")],
+        ..Rules::default()
+    };
+    let shell = |w: &World| w.lab.log().iter().any(|l| l.call == Call::Shell);
+    let hidden = |room: &Room| seen(room).keys().any(|p| p.to_string().contains(".sable"));
+    let (mut asked, mut only_yes) = (0, 0);
+    for (all, ask) in ASKS {
+        let (room, w) = world("t3-cut", all, rules);
+        let begun = w.lab.count();
+        w.job(&ask(&room), replace).unwrap();
+        let (calls, after) = (w.lab.count(), shown(&seen(&room)));
+        drop((room, w));
+        for n in begun + 1..=calls {
+            for how in ["yes", "no", "cancel"] {
+                let (room, w) = world("t3-cut", all, |r| Rules {
+                    stop: Some(Stop::After(n)),
+                    ..rules(r)
+                });
+                let _ = w.job(&ask(&room), replace);
+                drop(w);
+                let w = World::new(&room, rules(&room)).unwrap();
+                let Some(id) = w.engine.open_jobs().first().copied() else {
+                    continue;
+                };
+                if how == "cancel" {
+                    w.engine.cancel(id).unwrap()
+                }
+                let was = hidden(&room);
+                let mut r = w.engine.run(id, &Unwatched, true);
+                assert!(!shell(&w), "{how} after {n}: {r:?}");
+                if let Outcome::Waiting(q) = &r {
+                    let can = (&q[0].clash, &q[0].answers[..]);
+                    let (Clash::Asks(_), [Answer::Yes, rest @ ..]) = can else {
+                        panic!("{how} after {n}: {q:?}")
+                    };
+                    assert_eq!((q.len(), rest.is_empty()), (1, was), "{how} after {n}");
+                    asked += 1;
+                    only_yes += usize::from(was);
+                    let no = how == "no" && !was;
+                    let answer = if no { Answer::Skip } else { Answer::Yes };
+                    w.engine.answer(id, &[(q[0].id, answer)]).unwrap();
+                    r = w.engine.run(id, &Unwatched, false);
+                    assert_eq!(shell(&w), !no, "{how} after {n}: {r:?}");
+                } else {
+                    assert!(!was, "{how} after {n}: {r:?}")
+                }
+                // Half of a circle goes on where the other half was ended.
+                if let (Outcome::Waiting(q), "cancel", true) = (&r, how, was) {
+                    assert!(matches!(q[0].clash, Clash::Taken(..)), "{q:?}");
+                    let both = [(q[0].id, Answer::Both)];
+                    w.engine.answer(id, &both).unwrap();
+                    r = w.engine.run(id, &Unwatched, false)
+                }
+                let Outcome::Settled(ends) = r else {
+                    panic!("{how} after {n}: {r:?}")
+                };
+                assert!(!hidden(&room), "{how} after {n}: {ends:?}");
+                let left = |e: &Ended| e.end == End::Failed(Trouble::Left) || !e.notes.is_empty();
+                if how == "yes" && !ends.iter().any(left) {
+                    assert_eq!(shown(&seen(&room)), after, "{how} after {n}: {ends:?}")
+                }
+                drop(w);
+                clean(&room).unwrap()
+            }
+        }
+    }
+    assert!(asked > 20 && only_yes > 2, "{asked} {only_yes}")
+}
+/// Taken out: a folder in the bin that cannot be read whole is left whole. A
+/// scenario of `alone`, as the next one, and the tests are there.
+pub fn a_folder_that_cannot_be_read(without: Option<Step>) -> Result<(), String> {
     let room = Room::new("t3-whole");
     let all = [("2/a.txt", "a/d", "a"), ("2/z/in.txt", "a/d", "in")];
     thrown(&room, "", &all);
@@ -594,29 +818,37 @@ fn a_folder_that_cannot_be_read_is_left_whole() {
         &room,
         Rules {
             always: vec![(Call::List, r"$R2\z".into(), 5)],
+            without,
             ..Rules::default()
         },
     )
     .unwrap();
     let r = w.job(&Ask::EmptyBin(None), replace).unwrap();
-    assert_eq!(r.not.len(), 1, "{r:?}");
     let has = |id: &str| read(&room, &format!("{BIN}/$R{id}")).is_some();
-    assert!(has("2/a.txt") && has("2/z/in.txt") && !has("3.txt"))
+    let whole = has("2/a.txt") && has("2/z/in.txt") && !has("3.txt");
+    (r.not.len() == 1 && whole)
+        .then_some(())
+        .ok_or(format!("{r:?}, there is {:?}", w.lab.in_bin()))
 }
 /// Taken out: what was in a folder that leads to another drive by now stays in
 /// the bin. (The lab says so by the drive, as Windows' engine would copy.)
-#[test]
-fn a_folder_that_leads_to_another_drive_now() {
+pub fn a_folder_that_leads_to_another_drive(without: Option<Step>) -> Result<(), String> {
     let room = Room::new("t3-away");
     files(&room, &[("b/", "")]);
     junction(&room.at("a"), &room.at("b"));
     thrown(&room, "", &[("1.txt", "a/one.txt", "one")]);
-    let w = World::new(&room, two_drives(&room)).unwrap();
+    let rules = Rules {
+        without,
+        ..two_drives(&room)
+    };
+    let w = World::new(&room, rules).unwrap();
     let r = w
         .job(&Ask::Restore(vec![lies(&room, "", "1.txt")]), replace)
         .unwrap();
-    assert_eq!(r.not.len(), 1, "{r:?}");
-    assert!(read(&room, "b/one.txt").is_none() && w.lab.in_bin().len() == 1)
+    let stays = read(&room, "b/one.txt").is_none() && w.lab.in_bin().len() == 1;
+    (r.not.len() == 1 && stays)
+        .then_some(())
+        .ok_or(format!("{r:?}, there is {:?}", shown(&seen(&room))))
 }
 /// The same cut as in `the_source_of_an_unproven_move_stays_in_the_bin`, and
 /// nobody empties the bin: the repair sees that the target is not whole, and
