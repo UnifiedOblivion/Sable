@@ -256,10 +256,13 @@ pub fn tokens(s: &str) -> Vec<Token> {
 }
 
 impl Request {
-    /// `apps` are the keys of those on this PC.
     pub fn read(said: &str, apps: Option<&HashSet<String>>) -> Self {
+        Self::of(tokens(said), apps)
+    }
+    /// `apps` are the keys of those on this PC.
+    pub fn of(tokens: Vec<Token>, apps: Option<&HashSet<String>>) -> Self {
         let mut request = Self {
-            tokens: tokens(said),
+            tokens,
             ..Default::default()
         };
         request.cut();
@@ -645,6 +648,10 @@ fn asks(words: &[String], text: &str) -> bool {
 /// Whether there is a "not" in a part, or in so many of its first words. "Do
 /// not disturb" is a name.
 fn is_not(part: &Part, first: Option<usize>) -> bool {
+    let not = |p: &str| part.words.iter().any(|w| w == p) || spaceless(p) && part.text.contains(p);
+    if !patterns(NOT).any(not) {
+        return false;
+    }
     let mut text = part.text.clone();
     for name in patterns(NAMES_WITH_NO) {
         text = text.replace(&format!(" {name} "), " ")

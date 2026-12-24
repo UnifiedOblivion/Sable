@@ -145,7 +145,8 @@ impl Frame {
     /// With the keys of the apps on this PC, so that their names are known in
     /// the request.
     pub fn among(mut self, apps: &HashSet<String>) -> Self {
-        self.said = Request::read(&self.whole, Some(apps));
+        let tokens = std::mem::take(&mut self.said.tokens);
+        self.said = Request::of(tokens, Some(apps));
         self.apps = apps.clone();
         self
     }
