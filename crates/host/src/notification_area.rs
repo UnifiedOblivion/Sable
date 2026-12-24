@@ -15,6 +15,9 @@ fn with_explorer<T>(read: impl FnOnce(&IUIAutomation) -> Result<T>) -> Result<T>
                     if let Ok(a) = uia.cast::<IUIAutomation2>() {
                         let _ = a.SetConnectionTimeout(800);
                         let _ = a.SetTransactionTimeout(800);
+                        // On by default, and gives the keyboard to the
+                        // taskbar for every icon that is worked.
+                        let _ = a.SetAutoSetFocus(false);
                     }
                     read(&uia)
                 });
@@ -398,6 +401,10 @@ fn run(job: Job) -> Result<IconList> {
             return Err(E_FAIL.into());
         };
         let el = &icons[i].1 .0;
+        // The person has just clicked in Sable, so Sable may let the app of
+        // this icon come forward. A menu that is not in front does not close
+        // with a click beside it.
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
         if menu {
             if el
                 .cast::<IUIAutomationElement3>()
