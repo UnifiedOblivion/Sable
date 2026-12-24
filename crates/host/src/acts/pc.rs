@@ -13,7 +13,7 @@ use platform_win::{
     discovery::{self, Application},
     hands::{
         self,
-        player::{Order, Said},
+        player::{Order, Said, Still},
         Terms, View,
     },
     hardware::{self, AudioDevice, MediaKey},
@@ -218,11 +218,13 @@ pub trait Pc: Send + Sync {
         parts: &'static Parts,
         order: Order,
         terms: &Terms,
+        still: &Still,
     ) -> Result<Said, hands::Why>;
     /// Has a player open one of its own links.
-    fn show_in(&self, app: &Application, link: &str) -> bool;
-    /// What Apple's public search knows for these words.
-    fn known(&self, words: &str, of: Of, stop: &Stop) -> Vec<Known>;
+    fn show_in(&self, app: &Application, link: &str, stop: &Stop) -> bool;
+    /// What Apple's public search knows for these words, and whether they
+    /// were sent there for it.
+    fn known(&self, words: &str, of: Of, stop: &Stop) -> (Vec<Known>, bool);
     /// Whether anything can be heard now, of a player or not.
     fn sounds(&self) -> bool;
     fn media_key(&self, key: MediaKey) -> bool;
@@ -462,11 +464,12 @@ impl Pc for Windows {
         parts: &'static Parts,
         order: Order,
         terms: &Terms,
+        still: &Still,
     ) -> Result<Said, hands::Why> {
-        hands::player::play(app_at(window), parts, order, terms)
+        hands::player::play(app_at(window), parts, order, terms, still)
     }
-    fn show_in(&self, app: &Application, link: &str) -> bool {
-        let open = || players::open(app, link);
+    fn show_in(&self, app: &Application, link: &str, stop: &Stop) -> bool {
+        let open = || players::open(app, link, &|| stop.stopped());
         hardware::armed()
             && match app.aumid.is_empty() {
                 true => by_shell(open),
@@ -474,7 +477,7 @@ impl Pc for Windows {
                 false => open(),
             }
     }
-    fn known(&self, words: &str, of: Of, stop: &Stop) -> Vec<Known> {
+    fn known(&self, words: &str, of: Of, stop: &Stop) -> (Vec<Known>, bool) {
         lookup::ask(words, of, stop)
     }
     fn sounds(&self) -> bool {

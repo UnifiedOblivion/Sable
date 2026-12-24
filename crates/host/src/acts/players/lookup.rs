@@ -8,7 +8,7 @@ use std::{
     sync::Mutex,
     time::{Duration, Instant},
 };
-use voice::acts::Stop;
+use voice::{acts::Stop, task::asks::plain};
 use windows::Win32::Globalization::GetUserDefaultGeoName;
 
 const HOST: &str = "itunes.apple.com";
@@ -63,7 +63,8 @@ fn read(answer: &serde_json::Value, of: Of) -> Vec<Known> {
         let text = |key: &str| {
             let text = one[key].as_str().unwrap_or_default();
             let line = text.chars().filter(|c| !c.is_control());
-            line.take(300).collect::<String>()
+            // Some names have signs in them that turn the letters after them.
+            plain(&line.take(300).collect::<String>())
         };
         let by = match of {
             Of::Artist => String::new(),
@@ -82,20 +83,22 @@ fn read(answer: &serde_json::Value, of: Of) -> Vec<Known> {
     let all = answer["results"].as_array();
     all.into_iter().flatten().filter_map(known).collect()
 }
-/// Nothing where Apple cannot be reached, and nothing in a test.
-pub fn ask(words: &str, of: Of, stop: &Stop) -> Vec<Known> {
+/// Nothing where Apple cannot be reached, and nothing in a test. With whether
+/// the words went there: an answer of today is not asked for again.
+pub fn ask(words: &str, of: Of, stop: &Stop) -> (Vec<Known>, bool) {
     let path = path(words, of, &country());
     let mut keep = KEEP.lock().unwrap_or_else(|e| e.into_inner());
     keep.retain(|(at, ..)| at.elapsed() < DAY);
     if let Some((.., known)) = keep.iter().find(|(_, asked, _)| *asked == path) {
-        return known.clone();
+        return (known.clone(), false);
     }
     drop(keep);
-    if !platform_win::hardware::armed() {
-        return vec![];
+    if !platform_win::hardware::armed() || stop.stopped() {
+        return (vec![], false);
     }
     let Some(answer) = crate::weather::get(HOST, &path, stop.flag()) else {
-        return vec![];
+        // Without an answer nobody knows how far they came.
+        return (vec![], true);
     };
     let known = read(&answer, of);
     let mut keep = KEEP.lock().unwrap_or_else(|e| e.into_inner());
@@ -103,7 +106,7 @@ pub fn ask(words: &str, of: Of, stop: &Stop) -> Vec<Known> {
     if keep.len() > KEPT {
         keep.remove(0);
     }
-    known
+    (known, true)
 }
 
 #[cfg(test)]
@@ -125,7 +128,7 @@ mod tests {
             { "trackName": "Blue Harbour", "artistName": "The Lanterns",
               "previewUrl": "https://audio.example/x.m4a",
               "trackViewUrl": "https://music.apple.com/de/album/x/1?i=2" },
-            { "trackName": "Else\nwhere", "artistName": 7,
+            { "trackName": "\u{202A}Else\nwhere\u{202C}", "artistName": 7,
               "trackViewUrl": "https://evil.example/music.apple.com/" },
             { "artistName": "Nobody" }
         ]});
@@ -147,7 +150,7 @@ mod tests {
     }
     #[test]
     fn nobody_is_asked_in_a_test() {
-        assert_eq!(ask("queen", Of::Artist, &Stop::default()), []);
+        assert_eq!(ask("queen", Of::Artist, &Stop::default()), (vec![], false));
         assert!(KEEP.lock().unwrap().is_empty());
     }
 }

@@ -3,12 +3,14 @@
 use super::*;
 use crate::acts::players::lookup::{self, Known};
 use platform_win::{
-    hands::player::{Lost, Order, Row, Said, Turn},
+    hands::player::{Lost, Order, Row, Said, Still, Turn},
     players::Parts,
 };
 
 const APPLE: &str = "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App";
 const WINDOW: Window = (3, 7);
+
+mod sure;
 
 /// The window of a pretended player, and what Apple's search would say.
 #[derive(Default)]
@@ -33,15 +35,33 @@ pub struct Juke {
     /// It offers Windows nothing but play and pause.
     pub closed: bool,
     shuffle: bool,
+    /// Only so many rows of a list can be read in the time there is, from its
+    /// top or at its end. With none its page cannot be read at all.
+    part: Option<usize>,
+    /// It has more playlists than can be read in that time.
+    many: bool,
+    /// This plays as soon as a list was read.
+    next: Option<Row>,
+    /// Its bar says this already when the menu of the song is open, and
+    /// Windows was not told yet.
+    bar: Option<String>,
+    /// What each order says once a song was added.
+    after: Option<hands::Why>,
+    /// The person stops it just before a song is pressed.
+    stops: Option<Stop>,
     /// A window that is really there, on the test's own desktop. The hands
     /// work it, and what it says is what Windows is shown.
     real: Option<Arc<Mutex<crate::stage::App>>>,
+    /// All that it has said by now.
+    told: Vec<String>,
 }
 impl Juke {
     /// The song that this window has begun since, if any.
-    fn hears(&self) -> Option<Playing> {
+    fn hears(&mut self) -> Option<Playing> {
         let real = self.real.as_ref()?.lock().unwrap();
-        let said = real.said().into_iter().rev();
+        let said = real.said();
+        self.told.extend(said.iter().cloned());
+        let said = said.into_iter().rev();
         let mut song = said.filter_map(|s| s.strip_prefix("playing ").map(str::to_owned));
         let song = song.next()?;
         let mut cells = song.split(" | ").map(str::to_owned);
@@ -85,6 +105,7 @@ fn card(title: &str, by: &str) -> Row {
 fn kind(order: &Order) -> (&'static str, String) {
     match order {
         Order::Look => ("look", String::new()),
+        Order::Asks => ("asks", String::new()),
         Order::Turn(turn) => ("turn", format!("{turn:?}")),
         Order::PlayBar => ("bar", String::new()),
         Order::Lists => ("lists", String::new()),
@@ -95,7 +116,7 @@ fn kind(order: &Order) -> (&'static str, String) {
         Order::Enter(i) => ("enter", i.to_string()),
         Order::PlayPage => ("page", String::new()),
         Order::Play(i) => ("play", i.to_string()),
-        Order::Songs { all } => ("songs", all.to_string()),
+        Order::Songs { all, .. } => ("songs", all.to_string()),
         Order::Add { row, list } => ("add", format!("{row:?} {list}")),
         Order::Remove(i) => ("remove", i.to_string()),
         Order::Home => ("home", String::new()),
@@ -107,6 +128,7 @@ pub fn in_player(
     parts: &'static Parts,
     order: Order,
     terms: &Terms,
+    still: &Still,
 ) -> Result<Said, hands::Why> {
     if stand.room().juke.real.is_some() {
         let app = hands::App {
@@ -114,12 +136,28 @@ pub fn in_player(
             pid: window.1,
         };
         let (what, began) = (format!("{order:?}"), Instant::now());
-        let said = hands::player::play(app, parts, order, terms);
+        let said = hands::player::play(app, parts, order, terms, still);
         let short: String = format!("{said:?}").chars().take(120).collect();
         println!("  {:>5} ms  {what}: {short}", began.elapsed().as_millis());
         return said;
     }
     let (what, of) = kind(&order);
+    // As the hands do it, with the menu open.
+    let about = matches!(
+        order,
+        Order::Add { row: None, .. } | Order::Turn(Turn::Favourite(_))
+    );
+    if about {
+        let mut room = stand.room();
+        let next = room.juke.bar.take();
+        let now = room.others.iter().find(|p| p.player == APPLE);
+        let now = [now.map_or(String::new(), |now| now.title.clone())];
+        drop(room);
+        let first = still(&now);
+        if !first || !still(&next.map_or(now, |next| [next])) {
+            return Ok(Said::Lost(Lost::Song));
+        }
+    }
     let mut room = stand.room();
     let there = room.apps.iter().any(|a| a.windows.contains(&window));
     if !there {
@@ -134,6 +172,16 @@ pub fn in_player(
         room.log.push(line.replace("  ", " "))
     }
     let juke = &mut room.juke;
+    let was_added = juke.lists.iter().any(|l| l.1.len() > 1);
+    if let Some(why) = juke.after.filter(|_| was_added) {
+        return Err(why);
+    }
+    if what == "play" {
+        if let Some(stop) = juke.stops.take() {
+            stop.stop();
+            return Ok(Said::Stopped { back: None });
+        }
+    }
     if juke.fault.as_ref().is_some_and(|(kind, _)| *kind == what) {
         return juke.fault.take().unwrap().1;
     }
@@ -152,6 +200,10 @@ pub fn in_player(
             juke.cold = juke.cold.saturating_sub(1);
             Said::There { ready, asks: false }
         }
+        Order::Asks => Said::There {
+            ready: true,
+            asks: false,
+        },
         Order::Turn(Turn::Shuffle(on)) => {
             let was = std::mem::replace(&mut juke.shuffle, on);
             match was == on {
@@ -172,9 +224,15 @@ pub fn in_player(
         }
         Order::Lists if juke.unlisted > 0 => {
             juke.unlisted -= 1;
-            Said::Lists(vec![])
+            Said::Lists {
+                names: vec![],
+                whole: true,
+            }
         }
-        Order::Lists => Said::Lists(juke.lists.iter().map(|l| l.0.clone()).collect()),
+        Order::Lists => Said::Lists {
+            names: juke.lists.iter().map(|l| l.0.clone()).collect(),
+            whole: !juke.many,
+        },
         Order::Open(i) => {
             juke.open = Some(i);
             Said::Done
@@ -200,9 +258,19 @@ pub fn in_player(
             start = Some(juke.page[i].clone());
             Said::Done
         }
-        Order::Songs { .. } => {
-            let list = juke.open.map_or(&[][..], |i| &juke.lists[i].1);
+        Order::Songs { .. } if juke.part == Some(0) => Said::Lost(Lost::Page),
+        Order::Songs { all, .. } => {
+            let list = juke.open.map_or(&juke.page[..], |i| &juke.lists[i].1);
             match juke.late {
+                0 if juke.part.is_some() => {
+                    let n = juke.part.unwrap().min(list.len());
+                    let from = if all { 0 } else { list.len() - n };
+                    Said::Rows {
+                        rows: list[from..from + n].to_vec(),
+                        whole: false,
+                        count: Some(list.len() as u32),
+                    }
+                }
                 0 => rows(list),
                 _ => {
                     juke.late -= 1;
@@ -222,6 +290,13 @@ pub fn in_player(
         }
         Order::Remove(_) => panic!("no row of the table has a way for it"),
     };
+    if what == "songs" {
+        if let Some(song) = room.juke.next.take() {
+            let now = room.others.iter_mut().find(|p| p.player == APPLE).unwrap();
+            now.title = song.title().into();
+            now.artist = song.by().into()
+        }
+    }
     if let Some(song) = start.filter(|_| !room.juke.silent) {
         let player = match window {
             (2, 7) => "Spotify.exe",
@@ -512,19 +587,25 @@ fn apples_search_helps_where_it_may() {
     app.bar.writable = false;
 }
 
-/// "My gym playlist" and "jim" are "Gym 2025". Of two with one name the
+/// "My gym playlist" is "Gym 2025", and "jim" may be. Of two with one name the
 /// person says which, and that one it is.
 #[test]
 fn the_playlist_that_is_meant() {
     let _com = events::Apartment::enter();
     let stand = music();
     let mut app = shell(&stand);
-    for said in ["gym", "my gym playlist", "jim"] {
+    for said in ["gym", "my gym playlist", "Gym 2025"] {
         let came = ask(&mut app, &[wish(list(said), Then::Show)]).remove(0);
         assert_eq!(says(&came), "“Gym 2025” is open in Apple Music", "{said}");
         // The person wants to see it.
         assert_eq!(stand.log(), ["forward 3"]);
     }
+    let jim = || wish(list("jim"), Then::Show);
+    let came = ask(&mut app, &[jim()]).remove(0);
+    assert_eq!(asked(&came), ["Gym 2025"]);
+    let came = answered(&mut app, jim(), &["Gym 2025"]);
+    assert_eq!(says(&came), "“Gym 2025” is open in Apple Music");
+    stand.log();
     let came = ask(&mut app, &[wish(list("kpop"), Then::Play)]).remove(0);
     assert_eq!(says(&came), "Playing “K-Pop” in Apple Music");
     assert_eq!(stand.log(), ["page in 3"]);
@@ -691,8 +772,16 @@ fn a_song_goes_into_a_playlist_once() {
         stand.log(),
         ["search blue harbour in 3", "add Some(1) Road Trip in 3"]
     );
-    // Found in the list, so nothing is searched for.
+    // Another song can have that name, so what is meant is looked for first.
     let came = ask(&mut app, &[named()]).remove(0);
+    assert!(matches!(came, Outcome::Already { .. }), "{came:?}");
+    assert_eq!(stand.log(), ["search blue harbour in 3"]);
+    // With both its names it is found in the list, and nothing is searched.
+    let both = Music::Song {
+        title: "blue harbour".into(),
+        by: name("the lanterns"),
+    };
+    let came = ask(&mut app, &[wish(both, into("road trip"))]).remove(0);
     assert!(matches!(came, Outcome::Already { .. }), "{came:?}");
     assert!(stand.log().is_empty());
     // Pressed, and never seen there.

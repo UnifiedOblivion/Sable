@@ -15,6 +15,7 @@ use std::time::Duration;
 use voice::{
     acts::{Key, Level, Of, Outcome},
     apps::Among,
+    task::asks::quoted,
 };
 
 /// How long the sound of something no player answers for may take to follow
@@ -549,10 +550,11 @@ fn told_by(key: Key, answer: Answer, app: Option<&str>) -> Worked {
 }
 /// What a player shows after it was asked.
 pub fn shows(key: Key, now: &Playing) -> String {
-    let song = match (now.title.is_empty(), now.artist.is_empty()) {
+    let (title, by) = (players::bare(&now.title), players::bare(&now.artist));
+    let song = match (title.is_empty(), by.is_empty()) {
         (true, _) => None,
-        (_, true) => Some(now.title.clone()),
-        _ => Some(format!("{} by {}", now.title, now.artist)),
+        (_, true) => Some(title),
+        _ => Some(format!("{title} by {by}")),
     };
     let on = |on: bool| if on { "on" } else { "off" };
     match key {
@@ -577,14 +579,14 @@ fn playing(now: &Playing, app: Option<&str>) -> String {
     }
     let by = match now.artist.is_empty() {
         true => String::new(),
-        false => format!(" by {}", now.artist),
+        false => format!(" by {}", players::bare(&now.artist)),
     };
     let from = app.map_or(String::new(), |app| format!(", in {app}"));
     let state = match now.state {
         State::Playing => "",
         _ => " It’s paused.",
     };
-    format!("“{}”{by}{from}.{state}", now.title)
+    format!("{}{by}{from}.{state}", quoted(&now.title))
 }
 /// Something can be heard that shows Windows no player, like a game or an old
 /// player. The keys of a keyboard may still reach it.

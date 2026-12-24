@@ -3,6 +3,8 @@ use super::*;
 use crate::{players::PLAYERS, stage};
 use std::time::Instant;
 
+mod sure;
+
 fn parts() -> &'static Parts {
     &PLAYERS[0].parts
 }
@@ -16,16 +18,19 @@ fn with(app: &stage::App, parts: &'static Parts, order: Order) -> Result<Said, W
     };
     let start = Instant::now();
     let what = format!("{order:?}");
-    let said = play(of, parts, order, &Terms::free());
+    let said = play(of, parts, order, &Terms::free(), &any_song());
     let short: String = format!("{said:?}").chars().take(160).collect();
     println!("{:>5} ms  {what}: {short}", start.elapsed().as_millis());
     said
 }
 fn lists(app: &stage::App) -> Vec<String> {
     match does(app, Order::Lists) {
-        Ok(Said::Lists(all)) => all,
+        Ok(Said::Lists { names, .. }) => names,
         other => panic!("{other:?}"),
     }
+}
+fn songs(all: bool) -> Order {
+    Order::Songs { all, until: None }
 }
 fn rows(said: Result<Said, Why>) -> Vec<Row> {
     match said {
@@ -113,6 +118,8 @@ fn only_what_says_that_it_plays_this_now_plays_it() {
         "Play",
         "Wiedergeben",
         "Play Send Me Next by Ada Quill",
+        "Spill av «Send Me Next» av Ada Quill",
+        "Ada Quillの「Send Me Next」を再生",
         "„Send Me Next“ wiedergeben",
         "「Send Me Next」を再生",
     ] {
@@ -122,11 +129,14 @@ fn only_what_says_that_it_plays_this_now_plays_it() {
         "Play next Send Me Next",
         "Send Me Next",
         "Delete Send Me Next",
+        "Play Send Me Next last",
+        "Subscribe to play Send Me Next",
+        "Start playing Send Me Next free",
         "",
     ] {
         assert!(!plays(name, &known), "{name}");
     }
-    assert_eq!(without("Play “Buy It”", &["Buy It".into()]), "Play “ ”");
+    assert_eq!(without("Play “Buy It”", &["Buy It".into()]), "Play");
 }
 #[test]
 fn an_unarmed_program_works_no_player() {
@@ -137,7 +147,8 @@ fn an_unarmed_program_works_no_player() {
         Order::Turn(Turn::Shuffle(true)),
         Order::Lists,
     ] {
-        assert_eq!(play(app, parts(), order, &Terms::free()), Err(Why::Unarmed));
+        let said = play(app, parts(), order, &Terms::free(), &any_song());
+        assert_eq!(said, Err(Why::Unarmed));
     }
 }
 
@@ -287,8 +298,8 @@ fn an_album_opens_as_a_page_and_plays_whole() {
             let found = search(&app, "night ferries", "Night Ferries");
             let album = at(&found, &["Night Ferries", "The Lanterns"]);
             assert_eq!(does(&app, Order::Enter(album)), Ok(Said::Done));
-            let songs = rows(does(&app, Order::Songs { all: true }));
-            assert_eq!(songs.len(), 4, "the head and three songs: {songs:?}");
+            let all = rows(does(&app, songs(true)));
+            assert_eq!(all.len(), 4, "the head and three songs: {all:?}");
             app.said();
             assert_eq!(does(&app, Order::PlayPage), Ok(Said::Done));
             follows(
@@ -348,9 +359,19 @@ fn a_song_goes_into_a_playlist_and_is_seen_there() {
                 assert_eq!(deeds(&app), ["added Blue Harbour | Gym | p0"]);
                 // At the end of a long list.
                 assert_eq!(does(&app, Order::Open(0)), Ok(Said::Done));
-                let end = rows(does(&app, Order::Songs { all: false }));
+                let end = rows(does(&app, songs(false)));
                 assert_eq!(end.last().unwrap().cells, HARBOUR);
                 assert!(end.len() < 60, "only the end: {}", end.len());
+                // From its top, and no further than to the song.
+                let to = Order::Songs {
+                    all: true,
+                    until: Some("song 004".into()),
+                };
+                let Ok(Said::Rows { rows, whole, .. }) = does(&app, to) else {
+                    panic!("nothing")
+                };
+                assert_eq!(rows[4].title(), "Song 004");
+                assert!(!whole && rows.len() < 60, "{}", rows.len());
             }
         },
     )
@@ -363,7 +384,7 @@ fn a_long_playlist_is_read_whole() {
             let read = |app: &stage::App| {
                 lists(app);
                 assert_eq!(does(app, Order::Open(0)), Ok(Said::Done));
-                match does(app, Order::Songs { all: true }) {
+                match does(app, songs(true)) {
                     Ok(Said::Rows { rows, whole, .. }) => (rows, whole),
                     other => panic!("{other:?}"),
                 }
@@ -420,7 +441,7 @@ fn what_is_not_clear_in_a_menu_is_left_alone() {
             // Nor is the way out of a playlist taken where nobody knows it.
             assert_eq!(does(&app, Order::Open(0)), Ok(Said::Done));
             app.said();
-            does(&app, Order::Songs { all: false }).unwrap();
+            does(&app, songs(false)).unwrap();
             assert_eq!(does(&app, Order::Remove(1)), Ok(Said::Lost(Lost::Menu)));
             assert_eq!(deeds(&app), [""; 0]);
             // And no menu stays open.
@@ -452,8 +473,7 @@ fn a_song_comes_out_of_a_playlist_by_its_id_alone() {
             let app = stage::App::player(&["lang=de"]);
             lists(&app);
             assert_eq!(with(&app, known, Order::Open(0)), Ok(Said::Done));
-            let songs = rows(with(&app, known, Order::Songs { all: false }));
-            let last = songs.len() - 1;
+            let last = rows(with(&app, known, songs(false))).len() - 1;
             app.said();
             assert_eq!(with(&app, known, Order::Remove(last)), Ok(Said::Done));
             assert_eq!(deeds(&app)[0], "removed Song 012 | Gym");
@@ -539,7 +559,7 @@ fn a_window_without_its_ids_is_searched_like_any_other() {
             ] {
                 assert_eq!(does(&app, Order::Turn(turn)), Ok(Said::Lost(Lost::Bar)));
             }
-            assert_eq!(does(&app, Order::Lists), Ok(Said::Lists(vec![])));
+            assert_eq!(lists(&app), [""; 0]);
             app.said();
             // The button behind the box is out of the plain view as well.
             let words = Order::Search {
@@ -571,7 +591,7 @@ fn nothing_is_begun_after_a_stop() {
                 Order::Lists,
                 Order::PlayBar,
             ] {
-                let said = play(of, parts(), order, &stopped);
+                let said = play(of, parts(), order, &stopped, &any_song());
                 assert_eq!(said, Ok(Said::Stopped { back: None }));
             }
             // In the middle of three presses, and what was changed is known.
@@ -580,7 +600,8 @@ fn nothing_is_begun_after_a_stop() {
                 stop: Arc::new(move || started.elapsed() > Duration::from_millis(400)),
                 ..Terms::free()
             };
-            let said = play(of, parts(), Order::Turn(Turn::Repeat(Repeat::One)), &soon);
+            let one = Order::Turn(Turn::Repeat(Repeat::One));
+            let said = play(of, parts(), one, &soon, &any_song());
             let back = Some(Turn::Repeat(Repeat::Off));
             assert_eq!(said, Ok(Said::Stopped { back }));
             assert_eq!(deeds(&app), ["repeat pressed"]);

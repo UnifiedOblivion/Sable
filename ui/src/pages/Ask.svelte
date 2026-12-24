@@ -73,6 +73,10 @@
     nothing: 'Nothing sent', voice: 'Sent: voice recording for transcription', words: 'Sent: your words',
     controls: 'Sent: your words and one window’s controls', picture: 'Sent: your words and one window’s screenshot',
   }
+  const left = (deed: Deed) => {
+    const model = sent[deed.sent] ?? sent.words
+    return !deed.apple ? model : deed.sent === 'nothing' ? 'Sent to Apple: your music search' : model + '. Sent to Apple: your music search'
+  }
   const FEW = 6
   let all = $state(false)
   let now = $state(Date.now())
@@ -167,7 +171,7 @@
           <span class="sign"><Icon name={sign} size={15}/></span>
           <div>
             <span class="says">{deed.says}</span>
-            <small>{#if deed.how !== 'done'}<b>{end}</b><i></i>{:else}<span class="heard">{end}. </span>{/if}<Icon name={deed.sent === 'nothing' ? 'lock' : 'globe'} size={12}/>{sent[deed.sent] ?? sent.words}</small>
+            <small>{#if deed.how !== 'done'}<b>{end}</b><i></i>{:else}<span class="heard">{end}. </span>{/if}<Icon name={deed.sent === 'nothing' && !deed.apple ? 'lock' : 'globe'} size={12}/>{left(deed)}</small>
           </div>
           <time datetime={new Date(deed.at).toISOString()}>{when(deed.at)}</time>
         </li>

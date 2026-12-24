@@ -10,11 +10,20 @@
 //! those do not have, by hand. A name that also stands for something that
 //! sends, buys, deletes, agrees or starts is not on it, in whatever language
 //! that is: "Weiter" is "Next" and "Continue", "Ara" is "Search" and "Call".
+use super::player::says;
+use std::{collections::HashSet, sync::LazyLock};
 
 /// One name to a line as [`flat`] makes it, in the order of its bytes. A mark
 /// at the end stands for one that goes on to what comes next.
 const LIST: &str = include_str!("harmless.txt");
 const GOES_ON: char = '>';
+/// What music players call the two entries that Sable uses in the menu of a
+/// song, where the list has no such name. They play it, and open the list of
+/// playlists.
+static OF_PLAYERS: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    let all = says::PLAY.iter().chain(says::ADD);
+    all.map(|name| flat(name)).collect()
+});
 
 /// A name as the list has it: small letters, one space between words and no
 /// marks around them. Every sign that is part of a letter stays, also the ones
@@ -128,7 +137,10 @@ fn without_keys(name: &str) -> &str {
 /// into its window, and what goes on from there takes that along.
 pub fn harmless(name: &str, filled: bool) -> bool {
     let bare = flat(without_keys(name));
-    listed(&bare).is_some_and(|goes_on| !(goes_on && filled))
+    match listed(&bare) {
+        Some(goes_on) => !(goes_on && filled),
+        None => OF_PLAYERS.contains(&bare),
+    }
 }
 
 #[cfg(test)]

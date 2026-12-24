@@ -196,7 +196,9 @@ impl Acts {
             // The screen has changed already, and of several changes some
             // may have been taken back.
             Some(Held::Keep(..) | Held::Back(..)) => None,
-            Some(Held::Force(_) | Held::Setting(..)) | None => Some(String::new()),
+            Some(Held::Force(_) | Held::Setting(..) | Held::Music(..)) | None => {
+                Some(String::new())
+            }
         }
     }
     /// Whether something stands in for this PC, in a test.
@@ -315,6 +317,7 @@ impl App {
     pub fn ask_opens(&mut self) {
         self.acts.request += 1;
         self.acts.halves = None;
+        self.deeds.apple = false;
         if self.bar.prefs.desktop_actions {
             warm()
         }
@@ -349,6 +352,7 @@ impl App {
             wrote: self.acts.wrote.clone(),
             player: self.acts.player.clone(),
             lookup: self.bar.prefs.ask_song_search,
+            in_apps: self.bar.prefs.ask_inside_apps != Consent::Refused,
             nth: None,
             tell: Arc::new(move |line| {
                 let mut all = telling.lock().unwrap_or_else(|e| e.into_inner());
@@ -533,9 +537,13 @@ impl App {
             touched,
             still,
             picks,
+            apple,
             ..
         } = worked;
         self.acts.again(still);
+        if apple {
+            self.deed_asked_apple(request)
+        }
         if viewed.is_some() {
             self.acts.viewed = viewed
         }

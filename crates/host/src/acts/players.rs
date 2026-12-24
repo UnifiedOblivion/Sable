@@ -16,7 +16,7 @@ use platform_win::{
     discovery::Application,
     hands::{
         self,
-        player::{Lost, Order, Row, Said, Turn},
+        player::{any_song, Lost, Order, Row, Said, Still, Turn},
         Kind, Why,
     },
     players::{self, Parts, Player, Repeat},
@@ -24,13 +24,16 @@ use platform_win::{
 };
 use std::{
     cell::{Cell, RefCell},
+    sync::{atomic::Ordering::SeqCst, Arc},
     time::{Duration, Instant},
 };
 use voice::{
-    acts::{self, Act, Key, Music, Offer, Outcome, Place, Then},
+    acts::{self, Act, Key, Music, Offer, Outcome, Place, Stop, Then},
     apps::Among,
+    task::asks::quoted,
 };
 
+mod add;
 pub mod lookup;
 mod pick;
 use lookup::Of;
@@ -86,8 +89,23 @@ enum Whose {
     /// It is not installed here, and has a site.
     Site(&'static Player),
 }
-fn quoted(name: &str) -> String {
-    format!("“{name}”")
+/// Words of a player where no quotes stand round them: an artist, and what is
+/// on a button. They are as short and as plain as those inside of quotes.
+pub fn bare(words: &str) -> String {
+    quoted(words).trim_matches(['“', '”']).to_owned()
+}
+/// Nothing of the window is read or pressed: the person has said so for all
+/// apps.
+fn barred(what: &str, name: &str) -> Outcome {
+    Outcome::Not {
+        says: format!("“Work inside apps” is off, so Sable can’t {what} in {name}"),
+        offer: Some(Offer {
+            label: format!("Show {name}"),
+            act: Box::new(Act::Open {
+                app: name.to_owned(),
+            }),
+        }),
+    }
 }
 /// The same act for one player.
 fn with(act: &Act, player: &str) -> Act {
@@ -201,10 +219,22 @@ struct At<'a> {
     stays: Cell<bool>,
     /// Sable has just started it.
     cold: Cell<bool>,
+    /// The person knows that the list could not be read whole, and wants the
+    /// song in it all the same.
+    unread: bool,
+    /// Words of it went to Apple's search.
+    apple: Cell<bool>,
     end: Instant,
 }
 
 pub fn music(here: &Here, act: &Act) -> Result<Worked, Not> {
+    go(here, act, false)
+}
+/// The person said yes to this song in this list.
+pub fn agreed(here: &Here, act: &Act, unread: bool) -> Worked {
+    go(here, act, unread).unwrap_or_else(|no| *no)
+}
+fn go(here: &Here, act: &Act, unread: bool) -> Result<Worked, Not> {
     let Act::Music { player, what, then } = act else {
         return Ok(not("That isn’t music").into());
     };
@@ -221,32 +251,40 @@ pub fn music(here: &Here, act: &Act) -> Result<Worked, Not> {
         front: here.pc.front(),
         stays: Cell::new(*then == Then::Show),
         cold: Default::default(),
+        unread,
+        apple: Default::default(),
         end: Instant::now() + ALL,
         name,
         app,
         known,
     };
+    // Without its window a player has only its links.
+    let shut = !here.in_apps && known.parts.menus;
     let came = match (what, then) {
         (Music::This, Then::Play) => sounds::media(here, Some(&at.name), Key::Play),
         (Music::This, Then::Show) => work::open(here, &at.name),
-        (_, Then::AddTo(_)) if !known.parts.menus => Ok(not(&format!(
-            "Sable can’t add songs to a playlist in {}",
-            at.name
-        ))
-        .into()),
+        (_, Then::AddTo(_)) if !known.parts.menus => {
+            let says = format!("Sable can’t add songs to a playlist in {}", at.name);
+            Ok(not(&says).into())
+        }
         (what, Then::AddTo(list)) => at.add(what, list),
+        (Music::Song { title, by }, _) if shut => at.link(title, by.as_deref(), Of::Song, then),
         (Music::Playlist(name), _) => at.playlist(name, then),
         (Music::Words(words), Then::Show) => at.show(words),
         (Music::Words(words), Then::Play) if pick::is_list(words) => at.playlist(words, then),
+        (Music::Words(words), Then::Play) if shut => at.link(words, None, Of::Song, then),
         (Music::Words(words), Then::Play) => at.song(words, None),
         (Music::Song { title, by }, Then::Play) => at.song(title, by.as_deref()),
         (Music::Song { title, by }, Then::Show) => at.show(&together(title, by.as_deref())),
+        (Music::Album { title, by }, _) if shut => at.link(title, by.as_deref(), Of::Album, then),
+        (Music::Artist(name), _) if shut => at.link(name, None, Of::Artist, then),
         (Music::Album { title, by }, _) => at.page(title, by.as_deref(), Of::Album, then),
         (Music::Artist(name), _) => at.page(name, None, Of::Artist, then),
     };
     at.leave(at.stays.get() || matches!(&came, Err(no) if no.asks_there));
     let of = |mut worked: Worked| {
         worked.app = worked.app.or(Some(at.name.clone()));
+        worked.apple |= at.apple.get();
         worked
     };
     came.map(of).map_err(|no| Box::new(of(*no)))
@@ -269,7 +307,13 @@ fn sought(what: &Music) -> String {
 fn site(here: &Here, known: &Player, what: &Music, then: &Then) -> Result<Worked, Not> {
     let words = sought(what);
     let name = known.name;
-    if words.trim().is_empty() || matches!(then, Then::AddTo(_)) {
+    // What somebody calls a list of theirs is nothing to search Apple for.
+    let list = match what {
+        Music::Playlist(_) => true,
+        Music::Words(words) => pick::is_list(words),
+        _ => false,
+    };
+    if words.trim().is_empty() || matches!(then, Then::AddTo(_)) || list && known.apple {
         return Ok(not(&format!("{name} isn’t installed on this PC")).into());
     }
     let before = here.pc.front();
@@ -310,6 +354,7 @@ impl At<'_> {
             Why::Taken => format!("You were using {name}, so Sable stopped"),
             Why::Changed | Why::Old => format!("{name} changed while Sable was working in it"),
             Why::Hangs => format!("{name} isn’t responding"),
+            Why::Gone => format!("{name} closed while Sable was working in it"),
             why => return no(why).into(),
         };
         Box::new(Worked {
@@ -337,8 +382,29 @@ impl At<'_> {
         })
     }
     fn order(&self, order: Order) -> Result<Said, Not> {
+        self.order_for(order, &any_song())
+    }
+    /// What it cannot do while its window is closed to Sable.
+    fn barred(&self) -> Not {
+        let what = match self.act {
+            Act::Music {
+                then: Then::AddTo(_),
+                ..
+            } => "add songs to playlists",
+            Act::Music {
+                then: Then::Show, ..
+            } => "look for music",
+            _ => "start music",
+        };
+        barred(what, &self.name).into()
+    }
+    /// The same for the song that plays, as long as that is the one.
+    fn order_for(&self, order: Order, still: &Still) -> Result<Said, Not> {
         if self.here.stop.stopped() {
             return Err(Outcome::Stopped.into());
+        }
+        if !self.here.in_apps {
+            return Err(self.barred());
         }
         let Some(window) = self.window.get() else {
             return Err(self.not(format!("{} has no open window", self.name)));
@@ -350,7 +416,7 @@ impl At<'_> {
         let said = self
             .here
             .pc
-            .in_player(window, &self.known.parts, order, &terms);
+            .in_player(window, &self.known.parts, order, &terms, still);
         match said {
             Ok(Said::Stopped { .. }) => Err(Outcome::Stopped.into()),
             Ok(Said::Asks) => Err(self.asks()),
@@ -363,6 +429,9 @@ impl At<'_> {
     /// the person they are told.
     fn open(&self) -> Result<(), Not> {
         let here = self.here;
+        if !here.in_apps {
+            return Err(self.barred());
+        }
         let opening = format!("Opening {}", self.name);
         if let Some(window) = self.window.get() {
             let small = here.pc.stands(window).is_some_and(|s| s.0 == Shown::Small);
@@ -453,34 +522,38 @@ impl At<'_> {
             _ => None,
         }
     }
-    /// Two players at once are for nobody. What was paused, to go on where
-    /// this one does not begin.
-    fn hush(&self) -> Vec<Back> {
+    /// Two players at once are for nobody. What was paused, by its name, to go
+    /// on where this one does not begin.
+    fn hush(&self) -> Vec<(Back, String)> {
         let pc = &self.here.pc;
         let mut hushed = vec![];
         for other in pc.players(&self.here.stop) {
             if other.state != State::Playing || self.id.plays_as(&other.player) {
                 continue;
             }
+            let name = AppId::of_player(&other.player, self.here.known().entries()).name;
             let which = Which::This(other.player);
             if let Answer::Done { back, .. } = pc.player(&which, Key::Pause, &self.here.stop) {
-                hushed.extend(back)
+                hushed.extend(back.map(|back| (back, name)))
             }
         }
         hushed
     }
-    /// Presses what plays something, and waits until it is what plays.
+    /// Presses what plays something, and waits until it is what plays. `what`
+    /// is that, in words.
     fn start(
         &self,
         press: Order,
+        what: &str,
         is: impl Fn(&Playing, Option<&Playing>) -> bool,
     ) -> Result<Started, Not> {
         let before = self.now();
         let hushed = self.hush();
+        // A stop is for what Sable began, and not for what was there.
         let resume = || {
-            for back in &hushed {
+            for (back, _) in &hushed {
                 let which = Which::This(back.player.clone());
-                self.here.pc.player(&which, back.key, &self.here.stop);
+                self.here.pc.player(&which, back.key, &Stop::default());
             }
         };
         match self.order(press) {
@@ -502,20 +575,38 @@ impl At<'_> {
                 .is_some_and(|n| n.state == State::Playing && is(n, before.as_ref()));
             *now.borrow_mut() = new;
             so
-        })?;
+        });
         let now = now.into_inner();
         // Where it played before there is no way back to that place.
         let other = before.is_some_and(|b| b.state == State::Playing);
+        let begun = match &plays {
+            Ok(plays) => *plays,
+            // Stopped while it was on its way: what plays here now is that.
+            Err(_) => now.as_ref().is_some_and(|n| n.state == State::Playing),
+        };
         let mut ways: Vec<Way> = vec![];
-        if let Some(now) = now.as_ref().filter(|_| plays && !other) {
+        if let Some(now) = now.as_ref().filter(|_| begun && !other) {
             ways.push(Way::Player(Back {
                 player: now.player.clone(),
                 key: Key::Pause,
                 title: None,
             }))
         }
+        let (hushed, names): (Vec<Back>, Vec<String>) = hushed.into_iter().unzip();
         ways.extend(hushed.into_iter().map(Way::Player));
         let back = (!ways.is_empty()).then_some(Way::All(ways));
+        let plays = match plays {
+            Ok(plays) => plays,
+            Err(mut stopped) => {
+                let (name, others) = (&self.name, names.join(" and "));
+                stopped.left = Some(match names.is_empty() {
+                    true => format!("Asked {name} to play {what}"),
+                    false => format!("Paused {others} and asked {name} to play {what}"),
+                });
+                stopped.back = back;
+                return Err(stopped);
+            }
+        };
         Ok(match (now, plays) {
             (Some(now), true) => Started::Plays(now, back),
             _ => Started::Unseen(back),
@@ -529,17 +620,54 @@ impl At<'_> {
         self.here.says(&says, &self.name)
     }
     fn found_none(&self, what: &str, by: Option<&str>) -> Not {
-        let by = by.map_or(String::new(), |by| format!(" by {by}"));
-        let says = format!("Couldn’t find {}{by} in {}", quoted(what), self.name);
-        self.not(says)
+        let what = called(what, by.unwrap_or_default());
+        self.not(format!("Couldn’t find {what} in {}", self.name))
+    }
+    /// Whether what is found stays where it goes, so that no guess is good
+    /// enough.
+    fn keeps(&self) -> bool {
+        matches!(
+            self.act,
+            Act::Music {
+                then: Then::AddTo(_),
+                ..
+            }
+        )
+    }
+    fn meant(&self, rows: &[Row], title: &str, by: Option<&str>, of: Of) -> Fit {
+        // In a window that is known a song has its length beside it, and what
+        // has none is an album.
+        meant(rows, title, by, of, self.known.parts.menus, self.keeps())
+    }
+    fn tune(&self, title: &str, by: Option<&str>, all: &[Tune]) -> Fit {
+        match self.keeps() {
+            true => pick::tune_to_keep(title, by, all),
+            false => pick::tune(title, by, all),
+        }
+    }
+    /// What Apple's public search knows, with a note that it was asked.
+    fn known_to_apple(&self, words: &str, of: Of) -> Vec<lookup::Known> {
+        let here = self.here;
+        if !self.known.apple || !here.lookup {
+            return vec![];
+        }
+        let (known, went) = here.pc.known(words, of, &here.stop);
+        self.apple.set(self.apple.get() || went);
+        known
     }
     /// The one row that is meant. The player's own search goes first, and
     /// Apple's helps where the words are not quite those of the title.
-    fn find(&self, title: &str, by: Option<&str>, of: Of) -> Result<(Row, usize), Not> {
-        let here = self.here;
+    /// `helps`: it may, as they are no name of a list of the person's.
+    fn find(
+        &self,
+        title: &str,
+        by: Option<&str>,
+        of: Of,
+        helps: bool,
+    ) -> Result<(Row, usize), Not> {
         let mut words = together(title, by);
         let (mut name, mut whose) = (title.to_owned(), by.map(str::to_owned));
-        let mut helped = false;
+        let mut helped = !helps;
         self.searching();
         loop {
             let ends = if of == Of::Song {
@@ -555,18 +683,16 @@ impl At<'_> {
                 Said::Rows { rows, .. } => rows,
                 _ => return Err(self.not(format!("Couldn’t search in {}", self.name))),
             };
-            match meant(&rows, &name, whose.as_deref(), of) {
+            match self.meant(&rows, &name, whose.as_deref(), of) {
                 Fit::One(i) => return Ok((rows[i].clone(), i)),
                 Fit::Few(few) => {
                     let few = few.iter().map(|i| (rows[*i].title(), rows[*i].by()));
                     return Err(self.which_of(few.collect(), of));
                 }
-                Fit::None if helped || !self.known.apple || !here.lookup => {
-                    return Err(self.found_none(title, by))
-                }
+                Fit::None if helped => return Err(self.found_none(title, by)),
                 Fit::None => helped = true,
             }
-            let known = here.pc.known(&words, of, &here.stop);
+            let known = self.known_to_apple(&words, of);
             let tunes: Vec<Tune> = known
                 .iter()
                 .map(|k| Tune {
@@ -575,8 +701,11 @@ impl At<'_> {
                 })
                 .collect();
             let fit = match of {
-                Of::Artist => pick::name(title, &tunes.iter().map(|t| t.title).collect::<Vec<_>>()),
-                _ => pick::tune(title, by, &tunes),
+                Of::Artist => {
+                    let names: Vec<&str> = tunes.iter().map(|t| t.title).collect();
+                    pick::whole_name(title, &names)
+                }
+                _ => self.tune(title, by, &tunes),
             };
             match fit {
                 Fit::One(i) => {
@@ -600,8 +729,8 @@ impl At<'_> {
         let each = few.into_iter().map(|(title, by)| {
             let (title, by) = (title.to_owned(), by.to_owned());
             let answer = match by.is_empty() || of == Of::Artist {
-                true => title.clone(),
-                false => format!("{title} · {by}"),
+                true => bare(&title),
+                false => format!("{} · {}", bare(&title), bare(&by)),
             };
             let by = Some(by).filter(|by| !by.is_empty());
             let what = match of {
@@ -632,7 +761,7 @@ impl At<'_> {
             return self.song_elsewhere(title, by, &words);
         }
         self.open()?;
-        let (row, i) = self.find(title, by, Of::Song)?;
+        let (row, i) = self.find(title, by, Of::Song, true)?;
         if let Some(worked) = self.plays(&row, i)? {
             return Ok(worked);
         }
@@ -647,14 +776,15 @@ impl At<'_> {
     fn plays(&self, row: &Row, i: usize) -> Result<Option<Worked>, Not> {
         let wanted = of(row);
         let is = |now: &Playing, _: Option<&Playing>| pick::same(wanted, song_of(now));
-        let (outcome, back) = match self.start(Order::Play(i), is)? {
+        let what = called(row.title(), row.by());
+        let (outcome, back) = match self.start(Order::Play(i), &what, is)? {
             Started::Plays(now, back) => {
                 let song = called(&now.title, &now.artist);
                 (done(format!("Playing {song} in {}", self.name)), back)
             }
             Started::Unseen(back) => {
-                let (name, song) = (&self.name, called(row.title(), row.by()));
-                let says = format!("Asked {name} to play {song}, but it hasn’t started yet");
+                let name = &self.name;
+                let says = format!("Asked {name} to play {what}, but it hasn’t started yet");
                 (unseen(says), back)
             }
             Started::Lost => return Ok(None),
@@ -677,13 +807,37 @@ impl At<'_> {
             Shows::Rows(rows) => rows,
             Shows::Opened => vec![],
         };
-        if let Fit::One(i) = meant(&rows, title, by, Of::Song) {
+        if let Fit::One(i) = self.meant(&rows, title, by, Of::Song) {
             if let Some(worked) = self.plays(&rows[i], i)? {
                 return Ok(worked);
             }
         }
         self.stays.set(true);
+        if !self.here.in_apps {
+            return Ok(self.there_only(&format!("results for {}", quoted(words))));
+        }
         Ok(opened(words, &self.name, &Then::Play, true))
+    }
+    /// Shown by a link, and started by the person: its window is closed to
+    /// Sable.
+    fn there_only(&self, what: &str) -> Worked {
+        not(&format!(
+            "Showing {what} in {}. “Work inside apps” is off, so Sable can’t start it there",
+            self.name
+        ))
+        .into()
+    }
+    /// By Apple's link alone, where its window is closed to Sable.
+    fn link(&self, name: &str, by: Option<&str>, of: Of, then: &Then) -> Result<Worked, Not> {
+        let Some(known) = self.by_link(name, by, of) else {
+            return Err(self.barred());
+        };
+        self.stays.set(true);
+        let what = called(&known.title, &known.by);
+        Ok(match then {
+            Then::Show => unseen(format!("Asked {} to show {what}", self.name)).into(),
+            _ => self.there_only(&what),
+        })
     }
 
     // ---- Words ----
@@ -710,9 +864,9 @@ impl At<'_> {
         self.searching();
         if !self.known.link.is_empty() {
             let link = players::filled(self.known.link, words);
-            if here.pc.show_in(&self.app, &link) {
+            if here.pc.show_in(&self.app, &link, &here.stop) {
                 self.appears()?;
-                if title.is_empty() {
+                if title.is_empty() || !here.in_apps {
                     return Ok(Shows::Opened);
                 }
                 let order = Order::Results {
@@ -764,7 +918,7 @@ impl At<'_> {
             return Ok(opened(&words, &self.name, then, true));
         }
         self.open()?;
-        let title = match self.find(name, by, of) {
+        let title = match self.find(name, by, of, true) {
             Ok((row, i)) => match self.order(Order::Enter(i))? {
                 Said::Done => row.title().to_owned(),
                 _ => return Err(self.no_page(row.title())),
@@ -772,16 +926,20 @@ impl At<'_> {
             Err(no) => {
                 let none =
                     matches!(no.outcome, Outcome::Not { .. }) && !no.touched && !no.asks_there;
-                match none.then(|| self.by_link(name, by, of)).flatten() {
-                    Some(title) => title,
-                    None => return Err(no),
+                let known = none.then(|| self.by_link(name, by, of)).flatten();
+                let Some(known) = known else {
+                    return Err(no);
+                };
+                match self.order(Order::Shown(known.title.clone())) {
+                    Ok(Said::Done) => known.title,
+                    _ => return Err(no),
                 }
             }
         };
         if *then == Then::Show {
             return Ok(done(format!("{} is open in {}", quoted(&title), self.name)).into());
         }
-        self.whole_page(&title)
+        self.whole_page(&title, of)
     }
     fn no_page(&self, title: &str) -> Not {
         Outcome::Not {
@@ -790,13 +948,10 @@ impl At<'_> {
         }
         .into()
     }
-    /// Apple's own link to what its public search has found.
-    fn by_link(&self, name: &str, by: Option<&str>, of: Of) -> Option<String> {
+    /// Opens Apple's own link to what its public search has found.
+    fn by_link(&self, name: &str, by: Option<&str>, of: Of) -> Option<lookup::Known> {
         let here = self.here;
-        if !self.known.apple || !here.lookup {
-            return None;
-        }
-        let known = here.pc.known(&together(name, by), of, &here.stop);
+        let mut known = self.known_to_apple(&together(name, by), of);
         let tunes = known.iter().map(|k| Tune {
             title: &k.title,
             by: &k.by,
@@ -804,15 +959,28 @@ impl At<'_> {
         let Fit::One(i) = pick::tune(name, by, &tunes.collect::<Vec<_>>()) else {
             return None;
         };
-        let known = &known[i];
-        if known.link.is_empty() || !here.pc.show_in(&self.app, &known.link) {
-            return None;
-        }
-        let shown = self.order(Order::Shown(known.title.clone())).ok()?;
-        (shown == Said::Done).then(|| known.title.clone())
+        let known = known.swap_remove(i);
+        let there = !known.link.is_empty() && here.pc.show_in(&self.app, &known.link, &here.stop);
+        there.then_some(known)
     }
-    /// Plays all of the page that is open.
-    fn whole_page(&self, title: &str) -> Result<Worked, Not> {
+    /// Whether the song that plays is one of the page that is open. `None`
+    /// where that cannot be read.
+    fn holds(&self, now: &Playing) -> Option<bool> {
+        let order = Order::Songs {
+            all: true,
+            until: Some(now.title.clone()),
+        };
+        match self.order(order) {
+            Ok(Said::Rows { rows, whole, .. }) => {
+                let there = rows.iter().any(|r| pick::same(of(r), song_of(now)));
+                (there || whole).then_some(there)
+            }
+            _ => None,
+        }
+    }
+    /// Plays all of the page that is open. It plays once a song of that page
+    /// does: a queue from before goes on to its next song as well.
+    fn whole_page(&self, title: &str, of: Of) -> Result<Worked, Not> {
         // The list can begin with the song that plays, and then that begins
         // again.
         let new = |now: &Playing, before: Option<&Playing>| {
@@ -821,16 +989,35 @@ impl At<'_> {
                 b.title != now.title || b.state != State::Playing || again
             })
         };
-        Ok(match self.start(Order::PlayPage, new)? {
-            Started::Plays(_, back) => {
-                Worked::from(done(format!("Playing {} in {}", quoted(title), self.name))).with(back)
+        // The last new song, and whether it is one of them.
+        let last = RefCell::new((String::new(), None));
+        let is = |now: &Playing, before: Option<&Playing>| {
+            if !new(now, before) {
+                return false;
             }
-            Started::Unseen(back) => Worked::from(unseen(format!(
-                "Asked {} to play {}, but nothing changed yet",
-                self.name,
-                quoted(title)
-            )))
-            .with(back),
+            let mut last = last.borrow_mut();
+            if last.0 != now.title {
+                let theirs = of == Of::Artist && pick::is_by(title, &now.artist);
+                let holds = if theirs { Some(true) } else { self.holds(now) };
+                *last = (now.title.clone(), holds)
+            }
+            last.1 != Some(false)
+        };
+        let what = quoted(title);
+        let started = self.start(Order::PlayPage, &what, is)?;
+        let (other, holds) = last.into_inner();
+        let asked = format!("Asked {} to play {what}", self.name);
+        Ok(match started {
+            Started::Plays(_, back) if holds == Some(true) => {
+                Worked::from(done(format!("Playing {what} in {}", self.name))).with(back)
+            }
+            Started::Plays(_, back) | Started::Unseen(back) => {
+                let but = match other.is_empty() {
+                    true => "nothing changed yet".into(),
+                    false => format!("couldn’t confirm that {} is from there", quoted(&other)),
+                };
+                Worked::from(unseen(format!("{asked}, but {but}"))).with(back)
+            }
             Started::Lost => Outcome::Not {
                 says: format!(
                     "Opened {}, but couldn’t start playback in {}",
@@ -845,11 +1032,12 @@ impl At<'_> {
 
     // ---- Playlists ----
 
-    fn lists(&self) -> Result<Vec<String>, Not> {
-        let read = || -> Result<Vec<String>, Not> {
+    /// The playlists of the person, and whether these are all of them.
+    fn lists(&self) -> Result<(Vec<String>, bool), Not> {
+        let read = || -> Result<(Vec<String>, bool), Not> {
             Ok(match self.order(Order::Lists)? {
-                Said::Lists(all) => all,
-                _ => vec![],
+                Said::Lists { names, whole } => (names, whole),
+                _ => (vec![], false),
             })
         };
         let mut all = read()?;
@@ -860,16 +1048,32 @@ impl At<'_> {
                 return Err(Outcome::Stopped.into());
             }
             let now = read()?;
-            self.cold.set(now.is_empty() || now != all);
+            self.cold.set(now.0.is_empty() || now != all);
             all = now
         }
         self.cold.set(false);
         Ok(all)
     }
+    fn no_list(&self, said: &str, all: &[String], whole: bool) -> Not {
+        let (said, name) = (quoted(said), &self.name);
+        self.not(match all.is_empty() {
+            true => format!("Couldn’t find any playlists in {name}"),
+            false if whole => format!("Couldn’t find a playlist named {said} in {name}"),
+            false => {
+                format!("Couldn’t read all playlists in {name}, and found none named {said}")
+            }
+        })
+    }
     /// The one list that is meant. Of two with one name the person says
-    /// which, by where it stands.
-    fn list(&self, said: &str, all: &[String]) -> Result<Option<usize>, Not> {
-        let Act::Music { what, then, .. } = self.act else {
+    /// which, by where it stands. `what` goes on with the answer.
+    fn list(
+        &self,
+        said: &str,
+        all: &[String],
+        whole: bool,
+        what: &Music,
+    ) -> Result<Option<usize>, Not> {
+        let Act::Music { then, .. } = self.act else {
             return Ok(None);
         };
         let names: Vec<&str> = all.iter().map(String::as_str).collect();
@@ -879,7 +1083,12 @@ impl At<'_> {
             return Ok(same.nth(nth).map(|(i, _)| i));
         }
         let exact: Vec<usize> = (0..all.len()).filter(|i| all[*i] == said).collect();
-        let few = match (exact.as_slice(), pick::name(said, &names)) {
+        // The only one with a word in it is that among all of them.
+        let fit = match whole {
+            true => pick::name(said, &names),
+            false => pick::whole_name(said, &names),
+        };
+        let few = match (exact.as_slice(), fit) {
             ([one], _) => return Ok(Some(*one)),
             ([], Fit::None) => return Ok(None),
             ([], Fit::One(i)) => return Ok(Some(i)),
@@ -887,8 +1096,9 @@ impl At<'_> {
             (exact, _) => exact.to_vec(),
         };
         // To add to one of two that nothing tells apart is refused further
-        // on, and no answer would help.
-        if matches!(then, Then::AddTo(_)) && few.iter().all(|i| all[*i] == all[few[0]]) {
+        // on, and no answer would help. One alone only comes close.
+        let alike = few.len() > 1 && few.iter().all(|i| all[*i] == all[few[0]]);
+        if matches!(then, Then::AddTo(_)) && alike {
             return Ok(Some(few[0]));
         }
         let each = few.iter().map(|i| {
@@ -896,8 +1106,8 @@ impl At<'_> {
             let nth = names[..*i].iter().filter(|n| *n == name).count();
             let twin = names.iter().filter(|n| *n == name).count() > 1;
             let answer = match twin {
-                true => format!("{name} ({})", nth + 1),
-                false => name.clone(),
+                true => format!("{} ({})", bare(name), nth + 1),
+                false => bare(name),
             };
             let (mut what, mut then) = (what.clone(), then.clone());
             match &mut then {
@@ -918,25 +1128,23 @@ impl At<'_> {
             return self.list_elsewhere(said, then);
         }
         self.open()?;
-        let all = self.lists()?;
-        let title = match self.list(said, &all)? {
+        let (all, whole) = self.lists()?;
+        let what = Music::Playlist(said.to_owned());
+        let title = match self.list(said, &all, whole, &what)? {
             Some(i) => match self.order(Order::Open(i))? {
                 Said::Done => all[i].clone(),
                 _ => return Err(self.no_page(&all[i])),
             },
             // The person looks for one, and what there is of it is an answer.
             None if *then == Then::Show => return self.found(said),
-            // One of Apple's own, which stands in no list of the person's.
+            // One of the player's own, which stands in no list of the
+            // person's. Its name is looked for there and nowhere else.
             None => {
-                let (row, i) = self.find(said, None, Of::Album).map_err(|mut no| {
-                    if let Outcome::Not { says, .. } = &mut no.outcome {
-                        if !no.touched && !no.asks_there {
-                            let name = quoted(said);
-                            *says =
-                                format!("Couldn’t find a playlist named {name} in {}", self.name)
-                        }
-                    }
-                    no
+                let none = self.found_none(said, None).outcome;
+                let found = self.find(said, None, Of::Album, false);
+                let (row, i) = found.map_err(|no| match no.outcome == none {
+                    true => self.no_list(said, &all, whole),
+                    false => no,
                 })?;
                 match self.order(Order::Enter(i))? {
                     Said::Done => row.title().to_owned(),
@@ -947,7 +1155,7 @@ impl At<'_> {
         if *then == Then::Show {
             return Ok(done(format!("{} is open in {}", quoted(&title), self.name)).into());
         }
-        self.whole_page(&title)
+        self.whole_page(&title, Of::Album)
     }
     /// In a player nobody knows more of: what has the name of the list in its
     /// window is opened as any other control is, with a question where the
@@ -981,135 +1189,8 @@ impl At<'_> {
             return Ok(worked);
         }
         match self.order(Order::Shown(title.clone())) {
-            Ok(Said::Done) => self.whole_page(&title),
+            Ok(Said::Done) => self.whole_page(&title, Of::Album),
             _ => Ok(worked),
-        }
-    }
-
-    // ---- Into a playlist ----
-
-    fn add(&self, what: &Music, list: &str) -> Result<Worked, Not> {
-        let (title, by) = match what {
-            Music::This => {
-                let now = self.now().filter(|now| !now.title.is_empty());
-                let Some(now) = now else {
-                    return Err(self.not(format!("Nothing is playing in {}", self.name)));
-                };
-                (now.title, Some(now.artist).filter(|by| !by.is_empty()))
-            }
-            Music::Song { title, by } => (title.clone(), by.clone()),
-            Music::Words(words) => (words.clone(), None),
-            _ => return Ok(not("Sable can only add one song at a time to a playlist").into()),
-        };
-        self.open()?;
-        let all = self.lists()?;
-        let Some(i) = self.list(list, &all)? else {
-            let name = quoted(list);
-            let says = format!("Couldn’t find a playlist named {name} in {}", self.name);
-            return Err(self.not(says));
-        };
-        let name = &all[i];
-        // The menu it goes through has nothing but the name.
-        if all.iter().filter(|l| *l == name).count() > 1 {
-            let says = format!("Two playlists are named {}. Rename one first", quoted(name));
-            return Err(self.not(says));
-        }
-        let there = self.songs(i, true)?;
-        let is_there = |song: Tune| there.iter().any(|r| pick::same(of(r), song));
-        let already =
-            |song: &str| already(&format!("{} is already in {}", quoted(song), quoted(name)));
-        let (row, song) = match what {
-            Music::This => (None, plain(&title, by.as_deref())),
-            _ => {
-                if let Fit::One(k) = meant(&there, &title, by.as_deref(), Of::Song) {
-                    return Ok(already(there[k].title()).into());
-                }
-                let (row, k) = self.find(&title, by.as_deref(), Of::Song)?;
-                (Some(k), row)
-            }
-        };
-        if is_there(of(&song)) {
-            self.order(Order::Home)?;
-            return Ok(already(song.title()).into());
-        }
-        let order = Order::Add {
-            row,
-            list: name.clone(),
-        };
-        let whose = called(song.title(), song.by());
-        match self.order(order)? {
-            Said::Done => {}
-            Said::Lost(Lost::Twins) => {
-                let says = format!("Two playlists are named {}. Rename one first", quoted(name));
-                return Err(self.not(says));
-            }
-            _ => {
-                let says = format!("Couldn’t add {whose} to {} in {}", quoted(name), self.name);
-                return Err(self.not(says));
-            }
-        }
-        let other = (0..all.len()).find(|o| *o != i);
-        let landed = self.lands(i, other, &song);
-        if self.here.stop.stopped() {
-            let mut stopped = Worked::from(Outcome::Stopped);
-            stopped.left = Some(format!("Tried to add {whose} to {}", quoted(name)));
-            return Ok(stopped);
-        }
-        let _ = self.order(Order::Home);
-        let Some(row) = landed else {
-            let says = format!(
-                "Asked {} to add {whose} to {}, but couldn’t confirm it’s there",
-                self.name,
-                quoted(name)
-            );
-            return Ok(unseen(says).into());
-        };
-        let back = self
-            .window
-            .get()
-            .filter(|_| !self.known.parts.remove.is_empty());
-        let back = back.map(|window| {
-            Way::Window(Undoing::Added {
-                window,
-                app: self.name.clone(),
-                parts: &self.known.parts,
-                list: name.clone(),
-                row,
-            })
-        });
-        let says = format!("Added {whose} to {} in {}", quoted(name), self.name);
-        Ok(Worked::from(done(says)).with(back))
-    }
-    /// The songs of one of the lists. None where its page cannot be read.
-    fn songs(&self, i: usize, all: bool) -> Result<Vec<Row>, Not> {
-        if self.order(Order::Open(i))? != Said::Done {
-            return Ok(vec![]);
-        }
-        Ok(match self.order(Order::Songs { all })? {
-            Said::Rows { rows, .. } => rows,
-            _ => vec![],
-        })
-    }
-    /// The new song as it stands in the list now. `other` is any other list.
-    fn lands(&self, i: usize, other: Option<usize>, song: &Row) -> Option<Row> {
-        let end = Instant::now() + LANDS;
-        let mut fresh = false;
-        loop {
-            let rows = self.songs(i, false).ok()?;
-            let there = rows.iter().rev().find(|r| pick::same(of(r), of(song)));
-            if let Some(row) = there {
-                return Some(row.clone());
-            }
-            if fresh && Instant::now() >= end {
-                return None;
-            }
-            // Some pages are only new once they were left.
-            if !std::mem::replace(&mut fresh, true) {
-                let _ = self.order(other.map_or(Order::Home, Order::Open));
-            }
-            if self.here.stop.wait(LOOK) {
-                return None;
-            }
         }
     }
 }
@@ -1149,12 +1230,13 @@ fn plain(title: &str, by: Option<&str>) -> Row {
 fn called(title: &str, by: &str) -> String {
     match by.is_empty() {
         true => quoted(title),
-        false => format!("{} by {by}", quoted(title)),
+        false => format!("{} by {}", quoted(title), bare(by)),
     }
 }
-/// Which of the rows is meant.
-fn meant(rows: &[Row], title: &str, by: Option<&str>, kind: Of) -> Fit {
-    let songs = rows.iter().any(Row::song);
+/// Which of the rows is meant. `tells`: in this window a song can be told from
+/// an album. `keeps`: it stays where it goes.
+fn meant(rows: &[Row], title: &str, by: Option<&str>, kind: Of, tells: bool, keeps: bool) -> Fit {
+    let songs = tells || rows.iter().any(Row::song);
     let fits = |r: &&(usize, &Row)| match kind {
         // Where no row tells that it is a song, all of them may be one.
         Of::Song => r.1.song() || !songs,
@@ -1171,14 +1253,17 @@ fn meant(rows: &[Row], title: &str, by: Option<&str>, kind: Of) -> Fit {
         Of::Artist => {
             let names: Vec<&str> = all.iter().map(|(_, r)| r.title()).collect();
             // An album can have the name of who made it.
-            match pick::name(title, &names) {
+            match pick::whole_name(title, &names) {
                 Fit::Few(few) if few.iter().all(|i| names[*i] == names[few[0]]) => Fit::One(few[0]),
                 fit => fit,
             }
         }
         _ => {
             let tunes: Vec<Tune> = all.iter().map(|(_, r)| of(r)).collect();
-            pick::tune(title, by, &tunes)
+            match keeps {
+                true => pick::tune_to_keep(title, by, &tunes),
+                false => pick::tune(title, by, &tunes),
+            }
         }
     };
     match fit {
@@ -1251,10 +1336,26 @@ pub fn in_window(here: &Here, name: &str, now: Option<&Playing>, key: Key) -> Op
             .into()
         });
     };
+    if known.parts.bar.is_empty() && !matches!(turn, Turn::Shuffle(_)) {
+        return None;
+    }
+    if !here.in_apps {
+        return Some(barred("use that control", &app.name).into());
+    }
     if known.parts.bar.is_empty() {
         return shuffle_by_name(here, window, &app.name, key);
     }
-    let about = matches!(turn, Turn::Favourite(_) | Turn::Seek(_) | Turn::Skip(_));
+    let marks = matches!(turn, Turn::Favourite(_));
+    if marks && title.is_empty() {
+        return Some(not(&format!("Nothing is playing in {}", app.name)).into());
+    }
+    let id = AppId::of(app);
+    // A mark is for this song, and the next one can begin at any moment.
+    let still = match now.filter(|_| marks) {
+        Some(now) => add::still(here, &id, title, Some(&now.artist)),
+        None => any_song(),
+    };
+    let about = marks || matches!(turn, Turn::Seek(_) | Turn::Skip(_));
     let undoing = |back| {
         Way::Window(Undoing::Turned {
             window,
@@ -1264,9 +1365,22 @@ pub fn in_window(here: &Here, name: &str, now: Option<&Playing>, key: Key) -> Op
             title: about.then(|| title.to_owned()),
         })
     };
+    let (parts, terms) = (&known.parts, here.terms());
     let said = here
         .pc
-        .in_player(window, &known.parts, Order::Turn(turn), &here.terms());
+        .in_player(window, parts, Order::Turn(turn), &terms, &still);
+    if said == Ok(Said::Lost(Lost::Song)) {
+        let now = match here.pc.player(&Which::Named(id), Key::Now, &here.stop) {
+            Answer::Already(now) => Some(now),
+            _ => None,
+        };
+        let now = add::instead(now, title);
+        let says = format!(
+            "{now}, so Sable left the favorite of {} alone",
+            quoted(title)
+        );
+        return Some(not(&says).into());
+    }
     Some(worked(said, turn, &app.name, title, undoing))
 }
 fn worked(
@@ -1322,10 +1436,14 @@ pub fn begins(here: &Here, name: &str) -> Option<Worked> {
     let app = here.known().entries().iter().find(|a| a.name == name)?;
     let known = players::of(app).filter(|k| !k.parts.bar.is_empty())?;
     let window = app.windows.first().copied()?;
+    if !here.in_apps {
+        return Some(barred("start music", &app.name).into());
+    }
     let which = Which::Named(AppId::of(app));
+    let (parts, terms) = (&known.parts, here.terms());
     let said = here
         .pc
-        .in_player(window, &known.parts, Order::PlayBar, &here.terms());
+        .in_player(window, parts, Order::PlayBar, &terms, &any_song());
     match said {
         Ok(Said::Done) => {}
         Ok(_) => return None,
@@ -1357,7 +1475,14 @@ pub fn begins(here: &Here, name: &str) -> Option<Worked> {
 // ---- The way back ----
 
 pub fn back(here: &Here, undoing: &Undoing) -> Worked {
-    let ask = |window, parts, order| here.pc.in_player(window, parts, order, &here.terms());
+    if !here.in_apps {
+        let (Undoing::Turned { app, .. } | Undoing::Added { app, .. }) = undoing;
+        return barred("undo that", app).into();
+    }
+    let ask = |window, parts, order| {
+        let terms = here.terms();
+        here.pc.in_player(window, parts, order, &terms, &any_song())
+    };
     match undoing {
         Undoing::Turned {
             window,
@@ -1366,15 +1491,24 @@ pub fn back(here: &Here, undoing: &Undoing) -> Worked {
             turn,
             title,
         } => {
+            let mut still = any_song();
             if let Some(title) = title {
                 let known = here.known().entries().iter().find(|a| a.name == *app);
-                let which = known.map(|a| Which::Named(AppId::of(a)));
+                let id = known.map(AppId::of);
+                let which = id.clone().map(Which::Named);
                 let now = which.map(|w| here.pc.player(&w, Key::Now, &here.stop));
                 if matches!(&now, Some(Answer::Already(now)) if now.title != *title) {
                     return theirs("The song");
                 }
+                if let (Some(id), Turn::Favourite(_)) = (id, turn) {
+                    still = add::still(here, &id, title, None)
+                }
             }
-            let said = ask(*window, parts, Order::Turn(*turn));
+            let (terms, order) = (here.terms(), Order::Turn(*turn));
+            let said = here.pc.in_player(*window, parts, order, &terms, &still);
+            if said == Ok(Said::Lost(Lost::Song)) {
+                return theirs("The song");
+            }
             let title = title.as_deref().unwrap_or_default();
             let mut worked = worked(said, *turn, app, title, |_| Way::Window(undoing.clone()));
             worked.back = None;
@@ -1388,11 +1522,20 @@ pub fn back(here: &Here, undoing: &Undoing) -> Worked {
             row,
         } => {
             let gone = || theirs(&quoted(list));
+            let read = || {
+                let end = Order::Songs {
+                    all: false,
+                    until: None,
+                };
+                ask(*window, parts, end)
+            };
             let taken = || -> Result<Option<Worked>, Why> {
-                let Said::Lists(all) = ask(*window, parts, Order::Lists)? else {
+                // From here on the page that is open now is the one before.
+                ask(*window, parts, Order::Look)?;
+                let Said::Lists { names, .. } = ask(*window, parts, Order::Lists)? else {
                     return Ok(None);
                 };
-                let mut same = (0..all.len()).filter(|i| all[*i] == *list);
+                let mut same = (0..names.len()).filter(|i| names[*i] == *list);
                 let (Some(i), None) = (same.next(), same.next()) else {
                     return Ok(None);
                 };
@@ -1403,7 +1546,7 @@ pub fn back(here: &Here, undoing: &Undoing) -> Worked {
                     Said::Rows { rows, .. } => rows.iter().rposition(|r| r == row),
                     _ => None,
                 };
-                let Some(at) = there(ask(*window, parts, Order::Songs { all: false })?) else {
+                let Some(at) = there(read()?) else {
                     return Ok(None);
                 };
                 let removed = ask(*window, parts, Order::Remove(at))?;
@@ -1415,7 +1558,7 @@ pub fn back(here: &Here, undoing: &Undoing) -> Worked {
                 }
                 let mut left = Some(at);
                 for _ in 0..10 {
-                    left = there(ask(*window, parts, Order::Songs { all: false })?);
+                    left = there(read()?);
                     if left.is_none() || here.stop.wait(LOOK) {
                         break;
                     }

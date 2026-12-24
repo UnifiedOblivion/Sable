@@ -10,8 +10,17 @@
 //
 // player.exe [lang=de] [lists=40] [songs=400] [page=150] [find=300]
 //            [late=500] [cold=1500] [ask] [askin] [twins] [again] [noids]
-//            [nostate] [stuck] [deaf] [shifts] [slow=1400]
-//            [touch=search|menu|page]
+//            [nostate] [stuck] [deaf] [shifts] [slow=1400] [middle]
+//            [touch=search|menu|page] [moves] [menulate=1200] [asklate=900]
+//            [hang=search|menu|add] [die=search|add] [button=Try_It_Free]
+//            [says=Play_“{}”] [love=Suggest_Less] [less] [idle]
+//
+// What these do that is not plain: `middle` has a song far down in a list
+// that is long, `moves` goes on to the next song while a playlist is read,
+// `button` is what the button of a page is called and `says` the entry that
+// plays a song, `love` is the name of the switch in the menu of the song that
+// plays, `less` puts another switch beside it, and `idle` does nothing for the
+// button of a page. "_" stands for a space.
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -113,6 +122,18 @@ class Player : Window
     {
         return want.ContainsKey("lang") && want["lang"] == "de" ? de : en;
     }
+    // The name that was given for a part, else its own.
+    static string Given(string what, string own)
+    {
+        return want.ContainsKey(what) ? want[what].Replace('_', ' ') : own;
+    }
+    // Hangs, or is gone, at this place.
+    static void Fails(string where)
+    {
+        if (want.ContainsKey("hang") && want["hang"] == where)
+            System.Threading.Thread.Sleep(90000);
+        if (want.ContainsKey("die") && want["die"] == where) Environment.Exit(0);
+    }
     static void After(int ms, Action what)
     {
         var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ms) };
@@ -159,6 +180,12 @@ class Player : Window
 
     void Show(ContextMenu menu, UIElement at)
     {
+        Fails("menu");
+        if (!Has("menulate")) { Up(menu, at); return; }
+        After(Number("menulate", 1200), delegate { Up(menu, at); });
+    }
+    void Up(ContextMenu menu, UIElement at)
+    {
         menu.PlacementTarget = at;
         menu.Placement = PlacementMode.Bottom;
         menu.Closed += delegate
@@ -186,7 +213,13 @@ class Player : Window
     }
     void Add(Song song, List list)
     {
+        Fails("add");
         if (Has("deaf")) { Say("ignored"); return; }
+        if (list.Songs.Contains(song) && Has("asklate"))
+        {
+            After(Number("asklate", 900), delegate { Ask("Already in the playlist"); });
+            return;
+        }
         if (list.Songs.Contains(song) && Has("again"))
         {
             Ask(Word("Already in the playlist", "Schon in der Playlist"));
@@ -273,8 +306,8 @@ class Player : Window
         more.Click += delegate
         {
             var menu = new ContextMenu();
-            menu.Items.Add(Entry(
-                Word("Play “" + song.Title + "”", "„" + song.Title + "“ wiedergeben"),
+            var play = Given("says", Word("Play “{}”", "„{}“ wiedergeben"));
+            menu.Items.Add(Entry(play.Replace("{}", song.Title),
                 delegate { Play(song, "menu"); }));
             menu.Items.Add(Entry(Word("Play Next", "Als Nächstes wiedergeben"),
                 delegate { Say("next " + song.Title); }));
@@ -294,9 +327,11 @@ class Player : Window
             {
                 var head = (StackPanel)Line(name, under);
                 var play = Id(Called(new Button { Content = "\uE768" },
-                    Word("Play", "Wiedergabe")), "PlayButtonElement");
+                    Given("button", Word("Play", "Wiedergabe"))), "PlayButtonElement");
                 play.Click += delegate
                 {
+                    Say("pressed the button of the page");
+                    if (Has("idle")) return;
                     if (songs.Count > 0) Play(songs[0], "all of " + name);
                 };
                 head.Children.Add(play);
@@ -310,6 +345,8 @@ class Player : Window
     void Open(List list)
     {
         Say("opens " + list.Name + " | " + list.Id);
+        if (Has("moves"))
+            After(100, delegate { if (now == all[0]) Play(all[5], "next in the queue"); });
         var turn = ++asked;
         After(Number("page", 150), delegate
         {
@@ -376,6 +413,7 @@ class Player : Window
     void Search(string text)
     {
         Say("searches " + text);
+        Fails("search");
         if (Touch("search"))
             After(120, delegate { box.Text = "words of the person"; });
         var words = text.ToLowerInvariant().Split(' ').Where(w => w != "").ToList();
@@ -468,7 +506,14 @@ class Player : Window
         menu.Click += delegate
         {
             var list = new ContextMenu();
-            var love = Entry(Word("Favourite", "Favorit"), null);
+            if (Has("less"))
+            {
+                var less = Entry("Suggest Less", null);
+                less.IsCheckable = true;
+                less.Click += delegate { Say("suggest less " + less.IsChecked); };
+                list.Items.Add(less);
+            }
+            var love = Entry(Given("love", Word("Favourite", "Favorit")), null);
             love.IsCheckable = true;
             love.IsChecked = loved.Contains(now);
             love.Click += delegate
@@ -564,6 +609,7 @@ class Player : Window
             lists.Add(new List { Id = "p" + i, Name = names[i] });
         foreach (var s in all.Where(s => s.By == "Many Hands")) lists[0].Songs.Add(s);
         lists[1].Songs.Add(all[0]);
+        if (Has("middle")) lists[0].Songs.Insert(lists[0].Songs.Count / 2, all[5]);
     }
     Player()
     {

@@ -1,8 +1,12 @@
 //! The window of a music player: its bar, its lists and its menus, by the ids
 //! of `players` where that has them and by what is there where it has none.
-//! No word of any language decides what is pressed. "Play" is the entry with
-//! the title of the song in it, and "Add to Playlist" the one that opens a
-//! list with the person's own playlists.
+//! An id says which part it is and not what it does today: a button that is
+//! to play has to say so, or nothing, and the mark of a favorite is one that
+//! is called that. "Add to Playlist" is the entry that opens a list with the
+//! person's own playlists. The words are in `says`.
+//!
+//! What a song gets is for that song. Right before the press the one that
+//! plays, or the row, is held against the one that was meant.
 //!
 //! Each order is one thing, done once, and it ends with what was seen. What
 //! goes first and what is said of it is up to whoever gives the orders. The
@@ -12,24 +16,39 @@
 //!
 //! The person can take the window at any moment. Another text in the search
 //! box, another list or a menu that is gone is their hand, and nothing more
-//! is pressed then.
+//! is pressed then. A menu that Sable has opened is closed by Sable, also
+//! after a stop and where it comes late.
 // UI Automation's own names for its states.
 #![allow(non_upper_case_globals)]
 use super::{list, words, *};
 use crate::players::{Parts, Repeat};
-use std::{collections::VecDeque, time::Instant};
+use std::{cell::Cell, collections::VecDeque, time::Instant};
 use windows::{
     core::{Result as Told, BSTR},
     Win32::System::Variant::VARIANT,
 };
 
+pub(super) mod says;
+
 type El = IUIAutomationElement;
+/// Whether the song that plays still is the one that is meant. It gets the
+/// words of the bar, which can be ahead of what Windows is shown.
+pub type Still = Arc<dyn Fn(&[String]) -> bool + Send + Sync>;
+/// For what is not about the song that plays.
+pub fn any_song() -> Still {
+    Arc::new(|_| true)
+}
 
 /// How long the parts of a player may take: a press to show in the bar, a
 /// menu, a page, and what a search finds.
 const FOLLOWS: Duration = Duration::from_millis(1500);
 const MENU: Duration = Duration::from_millis(3000);
 const SUBMENU: Duration = Duration::from_millis(800);
+/// A menu that has not come in its time can still come. For so long it is
+/// waited for, to close it.
+const LATE_MENU: Duration = Duration::from_millis(1500);
+/// How long a row may stay empty before the list counts as read in part.
+const EMPTY: Duration = Duration::from_millis(400);
 const PAGE: Duration = Duration::from_secs(6);
 const RESULTS: Duration = Duration::from_secs(10);
 /// The page of the search before is still there for so long at most.
@@ -93,8 +112,11 @@ impl Row {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Order {
-    /// Whether the window can be worked by now.
+    /// Whether the window can be worked by now. A new request begins with it,
+    /// and what was open before the last one is forgotten.
     Look,
+    /// Whether it asks the person something, and nothing else.
+    Asks,
     Turn(Turn),
     /// Presses the button of the bar that plays and pauses.
     PlayBar,
@@ -120,9 +142,10 @@ pub enum Order {
     /// Plays one row that was found.
     Play(usize),
     /// Reads the songs of the page that was shown last: all of them as long
-    /// as the time allows, or only the end.
+    /// as the time allows, or only the end. One of this title ends it.
     Songs {
         all: bool,
+        until: Option<String>,
     },
     /// Puts the row, or the song that plays, into the playlist of this name.
     Add {
@@ -148,6 +171,8 @@ pub enum Lost {
     Entry,
     /// Two playlists of that name stand in the menu.
     Twins,
+    /// Another song plays than the one it was for. Nothing was pressed.
+    Song,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Said {
@@ -167,7 +192,11 @@ pub enum Said {
     Unseen {
         back: Option<Turn>,
     },
-    Lists(Vec<String>),
+    /// `whole`: these are all there are.
+    Lists {
+        names: Vec<String>,
+        whole: bool,
+    },
     /// `whole`: it is all there is.
     Rows {
         rows: Vec<Row>,
@@ -202,10 +231,16 @@ pub(super) struct Shown {
     home: Option<Option<String>>,
 }
 
-pub fn play(app: App, parts: &'static Parts, order: Order, terms: &Terms) -> Result<Said, Why> {
-    let terms = terms.clone();
+pub fn play(
+    app: App,
+    parts: &'static Parts,
+    order: Order,
+    terms: &Terms,
+    still: &Still,
+) -> Result<Said, Why> {
+    let (terms, still) = (terms.clone(), still.clone());
     ask_for(REST, LIMIT * 2, move |hands| {
-        hands.player(app, parts, order, &terms)
+        hands.player(app, parts, order, &terms, &still)
     })
 }
 
@@ -247,27 +282,27 @@ fn repeats(name: &str) -> Option<Repeat> {
     }
 }
 /// The name of a part without the words that are known in it: those of a song
-/// or a list say nothing of what the part does.
+/// or a list say nothing of what the part does, nor do the quotes round them.
 fn without(name: &str, known: &[String]) -> String {
+    let quote = |c: char| c.is_whitespace() || "\"'“”„‟‘’‚«»‹›「」『』《》״".contains(c);
     let mut rest = name.to_owned();
     for words in known.iter().filter(|k| !k.is_empty()) {
-        rest = rest.replacen(words, " ", 1)
+        if let Some((before, after)) = rest.split_once(words.as_str()) {
+            let (before, after) = (before.trim_end_matches(quote), after);
+            rest = format!("{before} {}", after.trim_start_matches(quote))
+        }
     }
-    rest
+    rest.trim().to_owned()
 }
 /// Whether the name of a button says that it plays this now: "Play", or
 /// "Play Bohemian Rhapsody by Queen". "Play next" does not.
 fn plays(name: &str, known: &[String]) -> bool {
-    let rest = without(name, known);
-    if words::common(&rest) == Some("play") {
-        return true;
-    }
-    let rest = words::fold(&rest);
-    let has = |what| {
-        let names = words::names(what, None);
-        names.iter().any(|w| words::says(&rest, &words::fold(w)))
-    };
-    has("play") && !has("next")
+    says::play(&without(name, known))
+}
+/// The same for a part that is known by its id. One with only a picture on it
+/// has no name to go by.
+fn plays_or_says_nothing(name: &str, known: &[String]) -> bool {
+    !words::named(name) || plays(name, known)
 }
 
 /// One look at a window, with all it takes to find something there. The whole
@@ -279,12 +314,17 @@ struct Room<'a> {
     root: El,
     parts: &'static Parts,
     terms: &'a Terms,
+    still: &'a Still,
     /// Fetches one thing, and the same with all there is in it.
     one: IUIAutomationCacheRequest,
     tree: IUIAutomationCacheRequest,
     /// Entries that are in no menu Sable has opened: those of a menu bar, and
     /// the one of every title bar.
-    still: RefCell<Vec<Vec<i32>>>,
+    others: RefCell<Vec<Vec<i32>>>,
+    /// The button whose menu Sable has opened, and until when that can come.
+    opened: RefCell<Option<(El, Instant)>>,
+    /// The player is gone or stuck. What was not found then is not missing.
+    lost: Cell<Option<Why>>,
 }
 /// The page before a search.
 #[derive(Default)]
@@ -416,13 +456,29 @@ impl Room<'_> {
                 Err(e) => Err(e),
             }
         });
-        let Ok(Some(found)) = found else {
-            return vec![];
+        let found = match found {
+            Ok(Some(found)) => found,
+            Ok(None) => return vec![],
+            Err(_) => {
+                self.lost.set(self.lost.get().or(self.fails()));
+                return vec![];
+            }
         };
         let n = unsafe { found.Length() }.unwrap_or(0);
         (0..n)
             .filter_map(|i| unsafe { found.GetElement(i) }.ok())
             .collect()
+    }
+    /// Whether the window is gone or stuck by now.
+    fn fails(&self) -> Option<Why> {
+        let window = self.ward.window();
+        if !unsafe { IsWindow(Some(window)) }.as_bool() {
+            Some(Why::Gone)
+        } else if !answers(window) {
+            Some(Why::Hangs)
+        } else {
+            None
+        }
     }
     /// The parts of this id, in the order of the window.
     fn every(&self, of: &El, id: &str) -> Vec<El> {
@@ -468,13 +524,25 @@ impl Room<'_> {
         std::thread::sleep(LOOK)
     }
     /// Looks again and again until there is something.
-    fn until<T>(&self, limit: Duration, mut look: impl FnMut() -> Option<T>) -> Option<T> {
+    fn until<T>(&self, limit: Duration, look: impl FnMut() -> Option<T>) -> Option<T> {
+        self.watch(limit, || self.terms.stopped(), look)
+    }
+    /// The same for what is put in order after a stop as well.
+    fn at_last<T>(&self, limit: Duration, look: impl FnMut() -> Option<T>) -> Option<T> {
+        self.watch(limit, || false, look)
+    }
+    fn watch<T>(
+        &self,
+        limit: Duration,
+        ends: impl Fn() -> bool,
+        mut look: impl FnMut() -> Option<T>,
+    ) -> Option<T> {
         let end = Instant::now() + limit;
         loop {
             if let Some(found) = look() {
                 return Some(found);
             }
-            if Instant::now() >= end || self.terms.stopped() {
+            if Instant::now() >= end || ends() || self.lost.get().is_some() {
                 return None;
             }
             self.wait()
@@ -553,8 +621,10 @@ impl Room<'_> {
     /// or one before it that holds it.
     fn asks(&self) -> bool {
         use windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
-        if !unsafe { IsWindowEnabled(self.ward.window()) }.as_bool() {
-            return true;
+        let window = self.ward.window();
+        // One that is gone is not enabled either.
+        if !unsafe { IsWindowEnabled(window) }.as_bool() {
+            return unsafe { IsWindow(Some(window)) }.as_bool();
         }
         let dialog = || -> Told<Vec<El>> {
             let is = self.when(UIA_IsDialogPropertyId, true.into())?;
@@ -673,11 +743,19 @@ impl Room<'_> {
                 let Some(button) = self.part(self.parts.menu) else {
                     return Ok(Said::Lost(Lost::Bar));
                 };
-                // The one entry of that menu that is on or off.
+                // The one that is known, by its id or by its name. Another
+                // switch in that menu does something else.
                 let switch = |menu: Vec<Entry>| {
-                    let mut all = menu.into_iter().filter(|e| e.toggles.is_some());
+                    let known = |e: &Entry| match self.parts.favourite {
+                        "" => says::favourite(&e.name),
+                        known => id(&e.el) == known,
+                    };
+                    let mut all = menu.into_iter().filter(|e| e.toggles.is_some() && known(e));
                     all.next().filter(|_| all.next().is_none())
                 };
+                if !self.still_plays() {
+                    return Ok(Said::Lost(Lost::Song));
+                }
                 let Some(menu) = self.menu(&button)? else {
                     return Ok(Said::Lost(Lost::Menu));
                 };
@@ -685,24 +763,28 @@ impl Room<'_> {
                     self.close(&button);
                     return Ok(Said::Lost(Lost::Entry));
                 };
-                if entry.toggles == Some(on) {
+                // Of the song that was meant, or of the next one.
+                let ours = self.still_plays();
+                if !ours || entry.toggles == Some(on) || self.terms.stopped() {
                     self.close(&button);
-                    return Ok(Said::Already);
-                }
-                if self.terms.stopped() {
-                    self.close(&button);
-                    return Ok(Said::Stopped { back: None });
+                    return Ok(match ours {
+                        false => Said::Lost(Lost::Song),
+                        true if entry.toggles == Some(on) => Said::Already,
+                        true => Said::Stopped { back: None },
+                    });
                 }
                 self.press(&entry.el)?;
                 // The menu closes with it, and says what is so when it opens
                 // again.
-                self.until(SUBMENU, || self.entries().is_empty().then_some(()));
+                self.closes(&button);
                 let now = match self.menu(&button)? {
                     Some(menu) => switch(menu).and_then(|e| e.toggles),
                     None => None,
                 };
                 self.close(&button);
-                Ok(self.turned(now == Some(on), Turn::Favourite(!on), None))
+                // The next song has a mark of its own.
+                let so = now == Some(on) && self.still_plays();
+                Ok(self.turned(so, Turn::Favourite(!on), None))
             }
         }
     }
@@ -712,6 +794,19 @@ impl Room<'_> {
             false if self.terms.stopped() => Said::Stopped { back: Some(back) },
             false => Said::Unseen { back: Some(back) },
         }
+    }
+
+    /// Asked before the menu of the bar is opened, and once more right before
+    /// something in it is pressed.
+    fn still_plays(&self) -> bool {
+        let text = self.kind(UIA_TextControlTypeId);
+        let bar = self.first(&self.root, self.parts.bar);
+        let says = match (bar, text) {
+            (Some(bar), Ok(text)) => self.all(&bar, &text, &self.one),
+            _ => vec![],
+        };
+        let says: Vec<String> = says.iter().map(name).collect();
+        (self.still)(&says)
     }
 
     // ---- Menus ----
@@ -731,13 +826,13 @@ impl Room<'_> {
                 found.extend(self.all(&root, &what, &self.one))
             }
         }
-        let still = self.still.borrow();
+        let others = self.others.borrow();
         let mut out: Vec<Entry> = vec![];
         for el in found {
             let number = list::identity(&el);
             // A menu in a window of its own can be found in both. What has no
             // number is the menu of the title bar, which Windows answers for.
-            let known = still.contains(&number) || out.iter().any(|e| e.number == number);
+            let known = others.contains(&number) || out.iter().any(|e| e.number == number);
             if number.is_empty() || known {
                 continue;
             }
@@ -787,7 +882,8 @@ impl Room<'_> {
     fn menu(&self, button: &El) -> Done<Option<Vec<Entry>>> {
         let before = self.entries();
         let numbers = before.iter().map(|e| e.number.clone());
-        self.still.borrow_mut().extend(numbers);
+        self.others.borrow_mut().extend(numbers);
+        *self.opened.borrow_mut() = Some((button.clone(), Instant::now() + MENU));
         let pattern = unsafe {
             button.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
                 UIA_ExpandCollapsePatternId,
@@ -801,11 +897,36 @@ impl Room<'_> {
             Err(_) => self.press(button)?,
         }
         let new = self.come(&before, MENU)?;
+        if new.is_empty() && !self.terms.stopped() {
+            // Nobody waits for it any more, and it can come all the same.
+            *self.opened.borrow_mut() = Some((button.clone(), Instant::now() + LATE_MENU))
+        }
         Ok((!new.is_empty()).then_some(new))
+    }
+    /// After a press in a menu, which closes with it in most players.
+    fn closes(&self, button: &El) {
+        let gone = self.until(SUBMENU, || self.entries().is_empty().then_some(()));
+        match gone {
+            Some(()) => *self.opened.borrow_mut() = None,
+            None => self.close(button),
+        }
+    }
+    /// Closes the menu that Sable has opened and that is there still, or comes
+    /// only now. The person's stop is for what Sable does, and not for this.
+    fn tidy(&self) {
+        let Some((button, end)) = self.opened.take() else {
+            return;
+        };
+        let left = end.saturating_duration_since(Instant::now());
+        let there = self.at_last(left, || (!self.entries().is_empty()).then_some(()));
+        if there.is_some() {
+            self.close(&button)
+        }
     }
     /// Closes what is open, without a key: by what lies behind the menu, else
     /// by its button.
     fn close(&self, button: &El) {
+        *self.opened.borrow_mut() = None;
         if self.entries().is_empty() {
             return;
         }
@@ -813,7 +934,7 @@ impl Room<'_> {
             let _ = self.press(&away);
         }
         if self
-            .until(SUBMENU, || self.entries().is_empty().then_some(()))
+            .at_last(SUBMENU, || self.entries().is_empty().then_some(()))
             .is_some()
         {
             return;
@@ -917,14 +1038,15 @@ impl Room<'_> {
             })
             .collect()
     }
-    fn lists(&self) -> Vec<Side> {
+    /// With whether these are all of them.
+    fn lists(&self) -> (Vec<Side>, bool) {
         let mut all = self.sides();
         let Some(by) = all.first().and_then(|s| self.scroller(&s.el)) else {
-            return all;
+            return (all, true);
         };
         // In the order of the window from here on.
         all.clear();
-        self.through(&by, || {
+        let whole = self.through(&by, || {
             for side in self.sides() {
                 if !all.iter().any(|s| s.id == side.id) {
                     all.push(side)
@@ -932,7 +1054,7 @@ impl Room<'_> {
             }
             false
         });
-        all
+        (all, whole)
     }
     /// A playlist at the side as it is now. It may have to be looked for.
     fn side(&self, id: &str) -> Option<El> {
@@ -1022,25 +1144,38 @@ impl Room<'_> {
         rows
     }
     /// The same for one list, which is gone through once and not once more for
-    /// each of its rows.
-    fn rows_of(&self, list: &El) -> Vec<(Row, El)> {
-        fn go(el: &El, deep: usize, out: &mut Vec<(Row, El)>) {
+    /// each of its rows. With whether all of them had their words by then.
+    fn rows_of(&self, list: &El) -> (Vec<(Row, El)>, bool) {
+        fn go(el: &El, deep: usize, out: &mut Vec<(Row, El)>) -> bool {
+            let mut full = true;
             for part in inside(el) {
+                let before = out.len();
                 match row(&part).filter(|_| a_row(&part)) {
                     Some(row) => out.push((row, part)),
-                    None if deep > 0 => go(&part, deep - 1, out),
-                    None => {}
+                    None => {
+                        full &= deep == 0 || go(&part, deep - 1, out);
+                        full &= !a_row(&part) || out.len() > before
+                    }
                 }
             }
+            full
         }
-        let mut out = vec![];
-        let whole = self
-            .hands
-            .patient(self.ward, || unsafe { list.BuildUpdatedCache(&self.tree) });
-        if let Ok(whole) = whole {
-            go(&whole, 4, &mut out)
-        }
-        out
+        let read = || {
+            let mut out = vec![];
+            let whole = self
+                .hands
+                .patient(self.ward, || unsafe { list.BuildUpdatedCache(&self.tree) });
+            let full = whole.is_ok_and(|whole| go(&whole, 4, &mut out));
+            let full = full && !out.is_empty();
+            (out, full)
+        };
+        // A row gets its words a moment after it has come into sight.
+        let mut last = (vec![], false);
+        self.until(EMPTY, || {
+            last = read();
+            last.1.then_some(())
+        });
+        last
     }
     /// The lists whose rows no search has found: what comes next, and the one
     /// at the side with the playlists in it.
@@ -1065,8 +1200,12 @@ impl Room<'_> {
                     .flat_map(|bar| self.every(bar, id))
                     .map(|el| list::identity(&el))
                     .collect();
+                let known = [called.to_owned()];
                 let mut all = self.every(of, id).into_iter();
-                let there = all.find(|el| !in_bar.contains(&list::identity(el)));
+                let there = all.find(|el| {
+                    !in_bar.contains(&list::identity(el))
+                        && plays_or_says_nothing(&name(el), &known)
+                });
                 if there.is_some() {
                     return there;
                 }
@@ -1190,7 +1329,7 @@ impl Room<'_> {
         // The page of before can stay for a moment. Only the same search finds
         // the same rows again.
         let stays = if old.again { TURNS } else { TURNS * 3 };
-        while start.elapsed() < RESULTS {
+        while start.elapsed() < RESULTS && self.lost.get().is_none() {
             if self.terms.stopped() {
                 return Ok(Said::Stopped { back: None });
             }
@@ -1247,7 +1386,7 @@ impl Room<'_> {
             .filter(|n| *n > 0)
     }
     /// The songs of the page that Sable has opened.
-    fn songs(&self, shown: &mut Shown, all: bool) -> Done<Said> {
+    fn songs(&self, shown: &mut Shown, all: bool, until: Option<&str>) -> Done<Said> {
         let page = shown
             .page
             .as_ref()
@@ -1256,14 +1395,19 @@ impl Room<'_> {
             return Ok(Said::Lost(Lost::Page));
         };
         // Its rows stand in one list, and the first of them is the head.
-        // A stop where nothing could be read is a gap.
+        // A stop where something could not be read is a gap, and so is what
+        // there is no room for.
         let mut gap = false;
         let mut read = |keep: &mut Vec<(Row, El)>| {
-            let there = self.rows_of(&page);
-            gap |= there.is_empty();
+            let (there, full) = self.rows_of(&page);
+            gap |= !full;
             for (row, el) in there {
-                if keep.len() < MOST && !keep.iter().any(|(r, _)| *r == row) {
-                    keep.push((row, el))
+                if keep.iter().any(|(r, _)| *r == row) {
+                    continue;
+                }
+                match keep.len() < MOST {
+                    true => keep.push((row, el)),
+                    false => gap = true,
                 }
             }
         };
@@ -1273,10 +1417,20 @@ impl Room<'_> {
                 read(&mut rows);
                 true
             }
-            Some(by) if all => self.through(&by, || {
-                read(&mut rows);
-                false
-            }),
+            Some(by) if all => {
+                let title = until.map(words::fold);
+                let is = |(r, _): &(Row, El)| {
+                    r.song() && title.as_ref() == Some(&words::fold(r.title()))
+                };
+                let mut found = false;
+                let end = self.through(&by, || {
+                    let before = rows.len();
+                    read(&mut rows);
+                    found = rows[before..].iter().any(is);
+                    found
+                });
+                end && !found
+            }
             Some(by) => {
                 self.scroll(&by, 100.);
                 read(&mut rows);
@@ -1320,24 +1474,32 @@ impl Room<'_> {
             _ => Err(Why::Changed),
         }
     }
-    /// The entry of a menu that plays this song: the one with its title.
-    /// One that the list of Ask has something against, as "Delete", is not it.
+    /// The entry of a menu that plays this song: the one with its title that
+    /// says so. Of a song called "Next" it is not "Play Next", which is
+    /// shorter by its quotes.
     fn that_plays(&self, menu: Vec<Entry>, row: &Row) -> Option<Entry> {
         let title = words::fold(row.title());
         let has = |e: &Entry| {
             !e.opens
                 && !title.is_empty()
                 && words::fold(&e.name).contains(&title)
-                && (self.terms.weigh)(&without(&e.name, &row.cells)) == Weight::Free
+                && plays(&e.name, &row.cells)
         };
-        let mut all: Vec<Entry> = menu.into_iter().filter(has).collect();
-        let plain = |e: &Entry| plays(&e.name, &row.cells);
-        let at = all.iter().position(plain).unwrap_or(0);
-        (!all.is_empty()).then(|| all.swap_remove(at))
+        let all = menu.into_iter().filter(has);
+        all.max_by_key(|e| e.name.chars().count())
     }
     /// Opens one list after another in a menu, until one has the playlist.
-    /// `lists` are all of them.
-    fn add(&self, button: &El, list: &str, lists: &[String]) -> Done<Said> {
+    /// `lists` are all of them. `ours`: the menu is of the song that is meant.
+    fn add(
+        &self,
+        button: &El,
+        list: &str,
+        lists: &[String],
+        ours: impl Fn() -> Done<bool>,
+    ) -> Done<Said> {
+        if !ours()? {
+            return Ok(Said::Lost(Lost::Song));
+        }
         let Some(menu) = self.menu(button)? else {
             return Ok(Said::Lost(Lost::Menu));
         };
@@ -1347,7 +1509,7 @@ impl Room<'_> {
         // to wait there. An entry that has shown nothing gets a second, longer
         // look after the others.
         let more = open.iter().filter(|e| e.opens).map(|e| {
-            let likely = words::fold(&e.name).contains("playlist");
+            let likely = says::add(&e.name);
             (e.el.clone(), if likely { MENU } else { SUBMENU })
         });
         let mut more: Vec<(El, Duration)> = more.collect();
@@ -1396,12 +1558,16 @@ impl Room<'_> {
                     return Ok(Said::Lost(Lost::Twins));
                 }
                 [entry] if of_lists => {
-                    if self.terms.stopped() {
+                    let ours = ours();
+                    if ours != Ok(true) || self.terms.stopped() {
                         self.close(button);
-                        return Ok(Said::Stopped { back: None });
+                        return Ok(match ours? {
+                            true => Said::Stopped { back: None },
+                            false => Said::Lost(Lost::Song),
+                        });
                     }
                     self.press_for(&entry.el, std::slice::from_ref(&entry.name))?;
-                    self.until(SUBMENU, || self.entries().is_empty().then_some(()));
+                    self.closes(button);
                     // "Already in this playlist": that is for the person.
                     let asks = self.until(LOOK * 6, || self.asks().then_some(()));
                     return Ok(if asks.is_some() {
@@ -1426,13 +1592,22 @@ impl Room<'_> {
 
     fn order(&self, shown: &mut Shown, order: Order) -> Done<Said> {
         Ok(match order {
-            Order::Look => Said::There {
-                ready: self.first(&self.root, self.parts.bar).is_some()
-                    || self.box_to_search().is_some(),
+            Order::Look => {
+                shown.home = None;
+                Said::There {
+                    ready: self.first(&self.root, self.parts.bar).is_some()
+                        || self.box_to_search().is_some(),
+                    asks: self.asks(),
+                }
+            }
+            Order::Asks => Said::There {
+                ready: true,
                 asks: self.asks(),
             },
             Order::Turn(turn) => self.turn(turn)?,
             Order::PlayBar => match self.part(self.parts.play) {
+                // "Pause" is for a song that plays already.
+                Some(el) if !plays_or_says_nothing(&name(&el), &[]) => Said::Lost(Lost::PlayButton),
                 Some(el) => {
                     self.press(&el)?;
                     Said::Done
@@ -1445,8 +1620,15 @@ impl Room<'_> {
                     let open = sides.iter().find(|s| self.chosen(&s.el));
                     shown.home = Some(open.map(|s| s.id.clone()))
                 }
-                shown.lists = self.lists();
-                Said::Lists(shown.lists.iter().map(|s| s.name.clone()).collect())
+                let whole;
+                (shown.lists, whole) = self.lists();
+                if self.terms.stopped() {
+                    return Ok(Said::Stopped { back: None });
+                }
+                Said::Lists {
+                    names: shown.lists.iter().map(|s| s.name.clone()).collect(),
+                    whole,
+                }
             }
             Order::Open(at) => {
                 let Some(side) = shown.lists.get(at) else {
@@ -1569,6 +1751,7 @@ impl Room<'_> {
                     Some(_) if self.entries().is_empty() => return Err(Why::Taken),
                     Some(entry) => {
                         self.press_for(&entry.el, &row.cells)?;
+                        self.closes(&button);
                         Said::Done
                     }
                     None => {
@@ -1577,7 +1760,7 @@ impl Room<'_> {
                     }
                 }
             }
-            Order::Songs { all } => self.songs(shown, all)?,
+            Order::Songs { all, until } => self.songs(shown, all, until.as_deref())?,
             Order::Add { row, list } => {
                 let button = match row {
                     Some(at) => self.more(&self.again(shown, at)?.1),
@@ -1589,8 +1772,12 @@ impl Room<'_> {
                         lists.push(side.name.clone())
                     }
                 }
+                let ours = || match row {
+                    Some(at) => self.again(shown, at).map(|_| true),
+                    None => Ok(self.still_plays()),
+                };
                 match button {
-                    Some(button) => self.add(&button, &list, &lists)?,
+                    Some(button) => self.add(&button, &list, &lists, ours)?,
                     None => Said::Lost(Lost::Menu),
                 }
             }
@@ -1606,6 +1793,7 @@ impl Room<'_> {
                 match menu.iter().find(|e| id(&e.el) == self.parts.remove) {
                     Some(entry) => {
                         self.press(&entry.el)?;
+                        self.closes(&button);
                         let asks = self.until(LOOK * 6, || self.asks().then_some(()));
                         match asks {
                             Some(()) => Said::Asks,
@@ -1641,6 +1829,7 @@ impl Hands {
         parts: &'static Parts,
         order: Order,
         terms: &Terms,
+        still: &Still,
     ) -> Done<Said> {
         if terms.stopped() {
             return Ok(Said::Stopped { back: None });
@@ -1698,9 +1887,32 @@ impl Hands {
             root,
             parts,
             terms,
-            still: Default::default(),
+            still,
+            others: Default::default(),
+            opened: Default::default(),
+            lost: Default::default(),
         };
         let done = room.order(&mut shown, order);
+        let done = match done {
+            // What was pressed was pressed, and what was seen was seen. The
+            // next order tells the rest.
+            Ok(Said::Done | Said::Asks | Said::Already) => done,
+            Ok(Said::Stopped { .. } | Said::Turned { .. }) => done,
+            Err(Why::Taken) => {
+                // The person has closed it.
+                room.opened.take();
+                done
+            }
+            // Nothing there is another thing than nobody there to ask.
+            _ => match room.lost.get().or_else(|| room.fails()) {
+                Some(why) => Err(why),
+                None if terms.stopped() && matches!(done, Ok(Said::Lost(_))) => {
+                    Ok(Said::Stopped { back: None })
+                }
+                None => done,
+            },
+        };
+        room.tidy();
         self.player = shown;
         done
     }

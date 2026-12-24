@@ -559,10 +559,11 @@ impl Pc for Stand {
         parts: &'static platform_win::players::Parts,
         order: hands::player::Order,
         terms: &Terms,
+        still: &hands::player::Still,
     ) -> Result<hands::player::Said, hands::Why> {
-        players::in_player(self, window, parts, order, terms)
+        players::in_player(self, window, parts, order, terms, still)
     }
-    fn show_in(&self, app: &discovery::Application, link: &str) -> bool {
+    fn show_in(&self, app: &discovery::Application, link: &str, _: &Stop) -> bool {
         self.note(format!("show {link}"));
         // It comes in front by itself.
         let window = app.windows.first().copied();
@@ -576,8 +577,8 @@ impl Pc for Stand {
         words: &str,
         of: super::players::lookup::Of,
         _: &Stop,
-    ) -> Vec<super::players::lookup::Known> {
-        players::known(self, words, of)
+    ) -> (Vec<super::players::lookup::Known>, bool) {
+        (players::known(self, words, of), true)
     }
     fn player(&self, which: &Which, key: Key, stop: &Stop) -> Answer {
         let is = |p: &Playing| match which {
@@ -980,10 +981,12 @@ fn unarmed_no_act_changes_the_pc() {
     lined.works((1, 1));
     let parts = &platform_win::players::PLAYERS[0].parts;
     let bar = hands::player::Order::PlayBar;
-    assert_eq!(pc.in_player((1, 1), parts, bar, &terms).unwrap_err(), off);
-    assert!(!pc.show_in(&app, "spotify:search:x"));
+    let still = hands::player::any_song();
+    let worked = pc.in_player((1, 1), parts, bar, &terms, &still);
+    assert_eq!(worked.unwrap_err(), off);
+    assert!(!pc.show_in(&app, "spotify:search:x", &stop));
     let of = super::players::lookup::Of::Song;
-    assert!(pc.known("x", of, &stop).is_empty());
+    assert_eq!(pc.known("x", of, &stop), (vec![], false));
     assert!(!pc.open("https://example.com") && !pc.page("ms-settings:") && !pc.keep(1));
     assert!(!pc.media_key(MediaKey::PlayPause));
     assert_eq!(pc.close(&leaving).0, not(OFF));

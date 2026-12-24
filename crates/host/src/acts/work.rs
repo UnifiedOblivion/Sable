@@ -54,6 +54,9 @@ pub struct Here {
     pub player: Option<String>,
     /// Apple's public search may be asked.
     pub lookup: bool,
+    /// The person has not closed the windows of apps to Sable. Players are
+    /// the ones that are worked without a model, so it is asked for them here.
+    pub in_apps: bool,
     /// Of two things with one name, the one the person has chosen.
     pub nth: Option<usize>,
     /// Puts a line on the Notch while the act goes on.
@@ -87,6 +90,8 @@ pub struct Worked {
     pub touched: bool,
     /// The app itself asks the person something, in its own window.
     pub asks_there: bool,
+    /// Words of it went to Apple's public search.
+    pub apple: bool,
     /// What each answer of a `Which` does, where the answer alone does not
     /// say it. With the place of the one that is meant, among several of its
     /// name.
@@ -115,6 +120,7 @@ impl From<Outcome> for Worked {
             left: None,
             touched: false,
             asks_there: false,
+            apple: false,
             picks: vec![],
             over: false,
             rest: None,
@@ -155,11 +161,14 @@ pub enum Held {
     /// A field that goes back to what was in it, and all that is still to be
     /// taken back. The field is the first of it.
     Back(inside::Control, Vec<Made>),
+    /// One song for one playlist, and whether they were told that not all of
+    /// that list could be read.
+    Music(Act, bool),
 }
 impl Held {
     /// Whether it leads into the window of an app.
     pub fn inside(&self) -> bool {
-        matches!(self, Self::Rest(_) | Self::Back(..))
+        matches!(self, Self::Rest(_) | Self::Back(..) | Self::Music(..))
     }
 }
 /// How to take one change back.
@@ -356,6 +365,7 @@ pub fn agreed(here: &Here, held: Held) -> Worked {
             false => not("It already reverted").into(),
         },
         Held::Rest(rest) => inside::go(here, rest),
+        Held::Music(act, unread) => players::agreed(here, &act, unread),
         Held::Back(control, mut rest) => {
             let mut first = inside::control_back(here, &control);
             if let Some(Held::Back(_, all)) = &mut first.held {

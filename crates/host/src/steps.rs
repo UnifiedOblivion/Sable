@@ -78,6 +78,9 @@ pub struct Record {
     pub says: String,
     pub how: How,
     pub sent: Sent,
+    /// The words that were searched for went to Apple as well, which is no
+    /// model and gets nothing else.
+    pub apple: bool,
 }
 /// What an answer is to.
 enum Asked {
@@ -101,6 +104,8 @@ pub struct Deeds {
     asked: Option<Asked>,
     /// What had left this PC when the question was put.
     sent: Sent,
+    /// The same of what went to Apple's search, until it is on the list.
+    pub apple: bool,
     undo: Option<acts::Undo>,
     offer: Option<voice::task::Instead>,
     pub told: told::Told,
@@ -388,10 +393,23 @@ impl App {
             says: says.into(),
             how,
             sent,
+            apple: std::mem::take(&mut self.deeds.apple),
         });
         self.deeds.records.truncate(KEPT);
         self.deeds.stopped = false;
         self.ui.dirty = true
+    }
+    /// Words of an act went to Apple's search. Where its request was stopped
+    /// it is on the list already.
+    pub fn deed_asked_apple(&mut self, request: u64) {
+        let cut = self.deeds.cut == Some(request);
+        match self.deeds.records.front_mut() {
+            Some(record) if cut && record.how == How::Stopped => {
+                record.apple = true;
+                self.ui.dirty = true
+            }
+            _ => self.deeds.apple = true,
+        }
     }
 
     // ---- What acts tells the person ----

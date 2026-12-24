@@ -222,6 +222,7 @@ pub fn inside_of(stand: &Stand) -> Here {
         wrote: vec![],
         player: None,
         lookup: false,
+        in_apps: true,
         nth: None,
         tell: Arc::new(|_| {}),
         known: OnceCell::new(),

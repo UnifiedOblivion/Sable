@@ -7,7 +7,10 @@
 //! leads to a web service of a player: some makers forbid an assistant there,
 //! and the others ask for a key.
 use crate::{discovery::Application, hands};
-use std::path::Path;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 use windows::{
     core::{HSTRING, PCWSTR, PWSTR},
     Foundation::Uri,
@@ -40,6 +43,9 @@ pub struct Parts {
     pub marks: &'static [(char, Repeat)],
     /// Opens the menu of the song that plays.
     pub menu: &'static str,
+    /// The switch in there for a favorite. Without it the switch goes by its
+    /// name.
+    pub favourite: &'static str,
     pub search: &'static str,
     /// Starts the search.
     pub go: &'static str,
@@ -67,6 +73,7 @@ const UNKNOWN: Parts = Parts {
     repeat: "",
     marks: &[],
     menu: "",
+    favourite: "",
     search: "",
     go: "",
     playlist: "",
@@ -136,6 +143,7 @@ pub static PLAYERS: &[Player] = &[
                 ('\u{E8ED}', Repeat::One),
             ],
             menu: "ActionButton",
+            favourite: "",
             search: "TextBox",
             go: "QueryButton",
             playlist: "IKIND:ePlaylist",
@@ -296,10 +304,30 @@ fn opener(scheme: &str) -> Option<String> {
     let end = path.iter().position(|c| *c == 0)?;
     Some(String::from_utf16_lossy(&path[..end]).to_lowercase())
 }
+/// How long Windows may take to hand a link over. It answers late while it
+/// starts the app, and not at all where it asks the person something first.
+const HANDS_OVER: Duration = Duration::from_secs(8);
+/// Waits until `ready` has an answer, the time is over or a stop comes.
+fn waited<T>(
+    limit: Duration,
+    stopped: &dyn Fn() -> bool,
+    ready: impl Fn() -> Option<T>,
+) -> Option<T> {
+    let end = Instant::now() + limit;
+    loop {
+        if let Some(answer) = ready() {
+            return Some(answer);
+        }
+        if stopped() || Instant::now() >= end {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(20))
+    }
+}
 /// Opens a link in this app and in no other: any program can say that such
 /// links are its own. Whether it was handed over.
-pub fn open(app: &Application, link: &str) -> bool {
-    if !hands::may() {
+pub fn open(app: &Application, link: &str, stopped: &dyn Fn() -> bool) -> bool {
+    if !hands::may() || stopped() {
         return false;
     }
     if let Some((package, _)) = app.aumid.split_once('!') {
@@ -307,7 +335,16 @@ pub fn open(app: &Application, link: &str) -> bool {
             let how = LauncherOptions::new()?;
             how.SetTargetApplicationPackageFamilyName(&HSTRING::from(package))?;
             let link = Uri::CreateUri(&HSTRING::from(link))?;
-            Launcher::LaunchUriWithOptionsAsync(&link, &how)?.join()
+            let handing = Launcher::LaunchUriWithOptionsAsync(&link, &how)?;
+            // An operation that has begun says `Started`, which is nought.
+            let ready = || match handing.Status() {
+                Ok(status) if status.0 == 0 => None,
+                _ => Some(handing.GetResults()),
+            };
+            waited(HANDS_OVER, stopped, ready).unwrap_or_else(|| {
+                handing.Cancel()?;
+                Ok(false)
+            })
         };
         return handed().unwrap_or(false);
     }
@@ -405,8 +442,23 @@ mod tests {
     #[test]
     fn nothing_is_opened_in_a_test() {
         let spotify = app("Spotify", r"c:\apps\spotify.exe", "");
-        assert!(!open(&spotify, "spotify:search:queen"));
+        assert!(!open(&spotify, "spotify:search:queen", &|| false));
         let apple = app("Apple Music", "", "AppleInc.AppleMusicWin_x!App");
-        assert!(!open(&apple, "musics://music.apple.com/"));
+        assert!(!open(&apple, "musics://music.apple.com/", &|| false));
+    }
+    /// Windows can keep a link for as long as a question of its own is open.
+    #[test]
+    fn a_link_that_is_never_handed_over_is_given_up() {
+        let never = || None::<bool>;
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        assert_eq!(waited(ms(150), &|| false, never), None);
+        assert!((ms(150)..ms(3000)).contains(&start.elapsed()));
+        // A stop ends it at once.
+        let start = Instant::now();
+        let stopped = || start.elapsed() > ms(60);
+        assert_eq!(waited(Duration::from_secs(60), &stopped, never), None);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert_eq!(waited(ms(0), &|| true, || Some(true)), Some(true));
     }
 }

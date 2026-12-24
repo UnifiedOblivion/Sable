@@ -389,6 +389,8 @@ export type Deed = {
   at: number; says: string
   how: 'done' | 'unseen' | 'failed' | 'stopped' | 'declined'
   sent: 'nothing' | 'voice' | 'words' | 'controls' | 'picture'
+  /** What was searched for went to Apple's music search as well. */
+  apple?: boolean
 }
 export type Activity = { today:string; days:Record<string,number>; sessionOnly:boolean; unsaved:boolean }
 export type Snapshot = {
