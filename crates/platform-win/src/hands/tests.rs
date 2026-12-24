@@ -877,7 +877,8 @@ fn a_window_that_hangs_costs_a_second_at_most() {
             let pressed = step(of(&a), "Hang", Work::Press, true);
             println!("press {pressed:?} {} ms", start.elapsed().as_millis());
             assert!(!matches!(pressed, Ok(Worked::Seen { .. })));
-            assert!(start.elapsed() < Duration::from_millis(1500));
+            // 1.0 to 1.2 s by itself, and 1.7 beside every other test.
+            assert!(start.elapsed() < Duration::from_millis(2200));
             for _ in 0..2 {
                 let start = Instant::now();
                 assert_eq!(look(of(&a), None, &free()), Err(Why::Hangs));

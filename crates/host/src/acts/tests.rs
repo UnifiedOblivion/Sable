@@ -1541,7 +1541,7 @@ fn the_desktop_is_shown_and_all_windows_come_back() {
     ] {
         let before = stand.room().stands.clone();
         let came = ask(&mut app, &[act(words)]).remove(0);
-        assert_eq!(says(&came), "Everything is minimized", "{words}");
+        assert_eq!(says(&came), "All windows are minimized", "{words}");
         assert_eq!(stand.log().len(), many.len(), "{words}");
         let small = |(_, s): &(Window, Stands)| s.0 == Shown::Small;
         assert!(stand.room().stands.iter().all(small));

@@ -376,6 +376,14 @@ fn a_step_says_its_work_and_its_way() {
     ] {
         assert_eq!(step(does, "Mute"), (says.to_owned(), yes));
     }
+    // One without a name is not called by one, and no name can pass for that.
+    let bare = |name| {
+        let does = Does::Press;
+        steps(&[Shown::Control { name, does }], Some(&view("Discord"))).0
+    };
+    let number = bare(Called::Number(4));
+    assert_eq!(number, "Press unnamed control #4 in Discord?");
+    assert_ne!(bare("unnamed control #4".into()), number);
     // Several, one after the other.
     let shown = [
         Shown::Control {

@@ -738,7 +738,7 @@ impl Run<'_> {
                 return Next::End(Over::Stopped);
             }
             return Next::End(
-                self.declined("Nothing changed. You can allow this in Settings → Ask."),
+                self.declined("That wasn’t done. You can allow this in Settings → Ask."),
             );
         }
         if let Verdict::Ask(shown) = verdict {

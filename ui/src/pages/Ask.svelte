@@ -30,7 +30,7 @@
       ['mail', 'Send or post'], ['trash', 'Delete, or empty Recycle Bin'], ['save', 'Force quit an app'],
       ['power', 'Restart, shut down, sign out'], ['download', 'Install software'], ['pen', 'Replace existing text'],
       ['nib', 'Write text that isn’t word for word yours'],
-      ['chat', 'Act on something you didn’t specify after reading a window or page'],
+      ['chat', 'Act after reading a window or page, unless you asked for that exact action'],
     ] },
     { name: 'Never', icon: 'lock', say: 'Sable can open the window, and leaves this part to you.', what: [
       ['key', 'Passwords and security codes'], ['shield', 'Payments and admin prompts'],

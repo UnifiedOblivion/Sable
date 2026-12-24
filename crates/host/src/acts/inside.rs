@@ -392,8 +392,12 @@ fn begun(typed: usize, item: &Item, work: &acts::Work) -> Option<String> {
     };
     (typed > 0).then(|| {
         let field = named(&item.name);
-        format!("{typed} of {all} characters are in {field}")
+        typed_of(typed, all, &field)
     })
+}
+pub fn typed_of(typed: usize, all: usize, field: &str) -> String {
+    let are = if typed == 1 { "is" } else { "are" };
+    format!("{typed} of {all} characters {are} in {field}")
 }
 /// What is in the fields Sable has written into, for whoever is to send it.
 /// Words that go into a field of their own, and a switch of Windows, send
@@ -535,7 +539,10 @@ pub fn control_back(here: &Here, control: &Control) -> Worked {
     match came {
         Ok(Came::Seen { .. } | Came::Already { .. }) => done(format!("Restored {name}")).into(),
         Ok(Came::Stopped { typed }) => Worked {
-            left: (typed > 0).then(|| format!("{typed} characters are in {name}")),
+            left: (typed > 0).then(|| match typed {
+                1 => format!("1 character is in {name}"),
+                n => format!("{n} characters are in {name}"),
+            }),
             ..Outcome::Stopped.into()
         },
         Ok(Came::Unseen { .. }) => Worked {

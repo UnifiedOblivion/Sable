@@ -79,14 +79,26 @@ pub enum Verdict {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Shown {
     Control {
-        name: String,
+        name: Called,
         does: Does,
     },
     /// The whole text, and the field it goes to.
     Text {
-        field: String,
+        field: Called,
         text: String,
     },
+}
+/// What a control goes by in a question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Called {
+    Name(String),
+    /// It has none, only its number in the list.
+    Number(u16),
+}
+impl From<&str> for Called {
+    fn from(name: &str) -> Self {
+        Self::Name(name.to_owned())
+    }
 }
 /// What a step does to a control, for whoever is asked about it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1380,12 +1392,11 @@ impl Row {
             Work::Reveal | Work::Write(_) => Does::Show,
         }
     }
-    /// The name for a question, or what can be said of one without.
-    fn shown(&self, on: u16) -> String {
+    fn shown(&self, on: u16) -> Called {
         if self.name.trim().is_empty() {
-            format!("unnamed control #{on}")
+            Called::Number(on)
         } else {
-            self.name.clone()
+            Called::Name(self.name.clone())
         }
     }
 }

@@ -553,13 +553,12 @@ fn desktop(here: &Here) -> Worked {
     }
     let front = here.front.as_ref().map(|w| w.window);
     windows.sort_by_key(|w| front == Some(*w));
-    placed(here, windows, Place::Minimized, None, "is minimized")
+    placed(here, windows, Place::Minimized, None, "are minimized")
 }
-/// Without a name they are all there are. It is no word, as there is an app
-/// that is called "Everything".
+/// Without a name they are all there are.
 fn placed(here: &Here, windows: Vec<Window>, to: Place, whose: Option<String>, is: &str) -> Worked {
     let all = whose.is_none();
-    let name = whose.unwrap_or("Everything".into());
+    let name = whose.unwrap_or("All windows".into());
     let (mut back, mut followed, mut refused) = (vec![], true, None);
     let mut others = 0;
     for window in windows {
@@ -585,10 +584,7 @@ fn placed(here: &Here, windows: Vec<Window>, to: Place, whose: Option<String>, i
     }
     let outcome = match (back.is_empty(), refused) {
         _ if here.stop.stopped() => Outcome::Stopped,
-        (false, Some(_)) if all && followed => {
-            let s = if others == 1 { "" } else { "s" };
-            done(format!("Everything but {others} window{s} {is}"))
-        }
+        (false, Some(_)) if all && followed => done(format!("{name} except {others} {is}")),
         (_, Some(why)) => no(why),
         (true, None) if to == Place::NotOnTop => {
             already(&format!("{name} isn’t set to stay on top"))
@@ -654,8 +650,7 @@ fn find(here: &Here, app: Option<&str>, text: &str) -> Result<Worked, Not> {
         }
         Ok(Came::Stopped { typed }) => {
             let all = hands::harmless(text).chars().count();
-            let left =
-                (typed > 0).then(|| format!("{typed} of {all} characters are in the Find box"));
+            let left = (typed > 0).then(|| inside::typed_of(typed, all, "the Find box"));
             match here.stop.stopped() {
                 true => Worked {
                     left,

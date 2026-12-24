@@ -9,7 +9,7 @@
 //! end them.
 use super::{
     app_of,
-    frame::{Does, Shown, View},
+    frame::{Called, Does, Shown, View},
     tools,
 };
 use crate::{acts::*, desktop::app_key};
@@ -36,7 +36,7 @@ pub fn question(act: &Act, shown: &[Shown], scene: Scene) -> Question {
     let (asks, yes) = asked(act, shown, scene);
     let head = match (act, shown) {
         (Act::Work { .. }, [Shown::Text { field, .. }]) => {
-            format!("Write into {} in {}:", quoted(field), window(scene.view))
+            format!("Write into {} in {}:", called(field), window(scene.view))
         }
         // The question stands below it, whole.
         _ => "Confirm this action:".into(),
@@ -93,6 +93,13 @@ pub fn quoted(words: &str) -> String {
         words = words.chars().take(79).chain(['…']).collect()
     }
     format!("“{words}”")
+}
+/// Only what the window calls it stands in quotes.
+fn called(control: &Called) -> String {
+    match control {
+        Called::Name(name) => quoted(name),
+        Called::Number(n) => format!("unnamed control #{n}"),
+    }
 }
 /// The host has put the title into its quotes already, and nothing in it can
 /// end them.
@@ -154,12 +161,12 @@ fn asked(act: &Act, shown: &[Shown], scene: Scene) -> (String, &'static str) {
                 Of::Screen => "the brightness".into(),
             };
             match to {
-                Level::To(n) => (format!("Set {of} to {n}?"), "Set"),
+                Level::To(n) => (format!("Set {of} to {n}%?"), "Set"),
                 Level::By(n) if *n < 0 => (
-                    format!("Turn {of} down by {}?", n.unsigned_abs()),
+                    format!("Turn {of} down by {}%?", n.unsigned_abs()),
                     "Turn down",
                 ),
-                Level::By(n) => (format!("Turn {of} up by {n}?"), "Turn up"),
+                Level::By(n) => (format!("Turn {of} up by {n}%?"), "Turn up"),
                 Level::Of(n) => (format!("Set {of} to {n}% of its current level?"), "Set"),
             }
         }
@@ -311,7 +318,7 @@ fn setting(s: &'static Setting, want: &Want) -> (String, &'static str) {
         Want::Be(to) => to,
         Want::Unsaid if s.kind == Kind::Action => &Value::Do,
         Want::Unsaid => return (format!("Ask what to set {title} to?"), "Ask"),
-        Want::Read => return (format!("Check {title}?"), "Check"),
+        Want::Read => return (format!("Show what {title} is set to?"), "Show"),
     };
     // Sable cannot change these, or leaves them to the person. A headset is
     // connected by another way than the table knows.
@@ -404,15 +411,15 @@ fn steps(shown: &[Shown], view: Option<&View>) -> (String, &'static str) {
         let step = match one {
             Shown::Control { name, does } => {
                 if *does == Does::Flip {
-                    unknown.push(quoted(name))
+                    unknown.push(called(name))
                 }
-                format!("{} {}", verb(*does), quoted(name))
+                format!("{} {}", verb(*does), called(name))
             }
             Shown::Text { field, text } if text.is_empty() => {
-                format!("Write nothing into {}", quoted(field))
+                format!("Write nothing into {}", called(field))
             }
             Shown::Text { field, text } => {
-                format!("Write {} into {}", whole(text), quoted(field))
+                format!("Write {} into {}", whole(text), called(field))
             }
         };
         if n == 0 {
