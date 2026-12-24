@@ -229,19 +229,29 @@ const FOR_SONGS: &[Case] = &[
 ];
 
 /// How one review comes out, as it was counted there: what is right, asked,
-/// not found and wrong.
-fn counted(lists: &[&str], for_lists: &[(&str, &str)], for_songs: &[Case]) -> [usize; 4] {
+/// not found and wrong. `keeps`: a song goes into a list, and stays there.
+fn counted(
+    (lists, for_lists, for_songs): (&[&str], &[(&str, &str)], &[Case]),
+    keeps: bool,
+) -> [usize; 4] {
     let mut out = vec![];
     for (said, want) in for_lists {
         let want = lists.iter().position(|l| l == want);
-        let came = judge(name(said, lists), want, |i| lists[i].into());
+        let fit = match keeps {
+            true => name_to_keep(said, lists, true),
+            false => name(said, lists),
+        };
+        let came = judge(fit, want, |i| lists[i].into());
         out.push((format!("list  {said}"), came))
     }
     for (said, by, all, want) in for_songs {
         let all: Vec<Tune> = all.iter().map(|(title, by)| Tune { title, by }).collect();
         let called = |i: usize| format!("{} · {}", all[i].title, all[i].by);
-        let came = judge(tune(said, *by, &all), *want, called);
-        out.push((format!("song  {said} by {by:?}"), came))
+        let fit = match keeps {
+            true => tune_to_keep(said, *by, &all),
+            false => tune(said, *by, &all),
+        };
+        out.push((format!("song  {said} by {by:?}"), judge(fit, *want, called)))
     }
     let (mut right, mut asked, mut missed, mut wrong) = (0, 0, 0, 0);
     for (said, came) in &out {
@@ -262,15 +272,26 @@ fn counted(lists: &[&str], for_lists: &[(&str, &str)], for_songs: &[Case]) -> [u
         }
     }
     let all = out.len();
-    println!("{all} requests: {right} right, {asked} asked, {missed} not found, {wrong} wrong");
+    let to = if keeps { "to add" } else { "to play" };
+    println!("{all} {to}: {right} right, {asked} asked, {missed} not found, {wrong} wrong");
     [right, asked, missed, wrong]
 }
+const FIRST: (&[&str], &[(&str, &str)], &[Case]) = (&LISTS, &FOR_LISTS, FOR_SONGS);
 #[test]
 fn no_wrong_one_is_taken_as_sure() {
-    let came = counted(&LISTS, &FOR_LISTS, FOR_SONGS);
+    let came = counted(FIRST, false);
     let [_, asked, missed, wrong] = came;
     assert_eq!((came.iter().sum::<usize>(), wrong), (63, 0));
     assert!(asked <= 12 && missed == 0, "{asked} asked, {missed} missed");
+}
+/// What stays where it goes is asked about more often, and never wrong.
+#[test]
+fn no_wrong_one_goes_into_a_list() {
+    for all in [FIRST, second::SECOND] {
+        let [_, _, missed, wrong] = counted(all, true);
+        assert_eq!(wrong, 0);
+        assert!(missed <= 8, "{missed} missed");
+    }
 }
 /// Two recordings that are not one song: "already there" is not said of them.
 #[test]

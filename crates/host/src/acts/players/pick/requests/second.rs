@@ -346,17 +346,13 @@ const FOR_SONGS: &[Case] = &[
         &[("봄날씨 (Spring Weather)", "하늘")],
         Some(0),
     ),
-    (
-        "черный ворон",
-        None,
-        &[("Чёрный ворон", "Фонари")],
-        Some(0),
-    ),
+    ("черный ворон", None, &[("Чёрный ворон", "Фонари")], Some(0)),
 ];
 
+pub const SECOND: (&[&str], &[(&str, &str)], &[Case]) = (&LISTS, &FOR_LISTS, FOR_SONGS);
 #[test]
 fn nor_is_one_of_the_second_eighty() {
-    let came = counted(&LISTS, &FOR_LISTS, FOR_SONGS);
+    let came = counted(SECOND, false);
     let [_, asked, missed, wrong] = came;
     assert_eq!((came.iter().sum::<usize>(), wrong), (80, 0));
     assert!(asked <= 14 && missed <= 8, "{asked} asked, {missed} missed");
