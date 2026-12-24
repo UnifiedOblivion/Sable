@@ -123,6 +123,8 @@ pub struct Item {
     pub without: Vec<String>,
     /// The user has said yes to a copy that is not encrypted.
     pub open: bool,
+    /// For `Undo` and `Redo`: the item of the first job that this turns round.
+    pub origin: Option<u32>,
     /// Bytes, for the progress.
     pub size: u64,
 }
@@ -144,6 +146,7 @@ impl Item {
             dress: None,
             without: vec![],
             open: false,
+            origin: None,
             size: 0,
         }
     }
@@ -227,7 +230,8 @@ wire! {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     Name = 1 (name: Name),
-    Replace = 2 (old: Old, name: Option<Name>),
+    /// This file gives way, which has its name in these letters.
+    Replace = 2 (old: Old, name: Name),
     Skip = 3,
     Again = 4,
     /// These streams may be lost.
@@ -420,6 +424,10 @@ pub enum Record {
     Never = 20 (number: u64, drives: Vec<VolumeId>),
     /// Something under the temporary name could not be removed just then.
     Stray = 21 (items: Vec<u32>),
+    /// Everything there is to say about these so far.
+    Noted = 22 (items: Vec<(u32, Vec<Note>)>),
+    /// These folders are about to be made, and the time of that.
+    Making = 23 (time: u64, items: Vec<u32>),
 }
 }
 
@@ -446,6 +454,9 @@ pub struct State {
     /// The name it was to have before the user chose another one, when the
     /// file that had it was on its way out: that one goes back to it.
     pub first: Option<Name>,
+    pub notes: Vec<Note>,
+    /// A folder that is there and was made since then is ours.
+    pub making: Option<u64>,
 }
 /// One job as the journal knows it.
 #[derive(Clone, Debug)]
@@ -497,6 +508,8 @@ impl Job {
             Record::Made(i) => each!(i, |s, stamp| s.made = Some(stamp)),
             Record::Direct(i) => each!(alone(i), |s, ()| s.direct = true),
             Record::Stray(i) => each!(alone(i), |s, ()| s.stray = true),
+            Record::Noted(i) => each!(i, |s, notes| s.notes = notes),
+            Record::Making(time, i) => each!(alone(i), |s, ()| s.making = Some(time)),
             Record::Waiting(i) => each!(i, |s, clash| s.waiting = Some(clash)),
             Record::Again(i) => each!(i, |s, stamp| {
                 s.again = Some(stamp);
@@ -529,7 +542,13 @@ impl Job {
                                 None => {}
                             }
                         }
-                        Change::Replace(old, name) => (item.old, item.old_name) = (Some(old), name),
+                        // It is only offered while the last one that was to
+                        // give way stands where it stood.
+                        Change::Replace(old, name) => {
+                            (item.old, item.old_name) = (Some(old), Some(name));
+                            (s.to_bin, s.aside) = (false, false);
+                            (s.bin, s.first) = (None, None)
+                        }
                         Change::Skip => s.skip = true,
                         Change::Without(names) => item.without.extend(names),
                         Change::Open => item.open = true,

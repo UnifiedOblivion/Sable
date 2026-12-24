@@ -12,30 +12,68 @@ use crate::{
 };
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
-/// The settled job, turned round. `kind` is `Undo` or `Redo`, `of` the job the
-/// user knows it by.
+/// Whether this item of a settled job changed anything.
+fn changed(job: &Job, n: usize) -> bool {
+    let ends = job.settled.as_deref().unwrap_or_default();
+    let done = ends.get(n).filter(|e| e.end == End::Done);
+    done.is_some_and(|e| match job.plan.items[n].act {
+        // It was there before, or it had to stay.
+        Act::Folder => job.state[n].made.is_some(),
+        Act::Empty => !e.notes.iter().any(|n| matches!(n, Note::Stays(_))),
+        _ => true,
+    })
+}
+/// For each item of a job that did something: the last job that changed it,
+/// and which of its items that was. A job that could take back only some of
+/// it leaves the others to the next one.
+pub fn last<'a>(jobs: &'a [Job], first: &'a Job) -> Vec<Option<(&'a Job, usize)>> {
+    let mut out: Vec<_> = (0..first.plan.items.len())
+        .map(|n| changed(first, n).then_some((first, n)))
+        .collect();
+    for job in jobs.iter().filter(|j| j.plan.of == Some(first.id)) {
+        for (n, item) in job.plan.items.iter().enumerate() {
+            let origin = item.origin.and_then(|o| out.get_mut(o as usize));
+            if let Some(it) = origin.filter(|_| changed(job, n)) {
+                *it = Some((job, n))
+            }
+        }
+    }
+    out
+}
+/// Whether an item that a job of this kind changed last is taken back now.
+pub fn is_back(job: &Job) -> bool {
+    job.plan.kind == Kind::Undo
+}
+
+/// All of `first` that can be turned round now. `kind` is `Undo` or `Redo`.
 pub fn turned(
     sys: &dyn Sys,
     number: u128,
-    job: &Job,
+    jobs: &[Job],
+    first: &Job,
     kind: Kind,
-    of: JobId,
 ) -> Result<Draft, Vec<(PathBuf, Trouble)>> {
     let shown = |at: &At| {
-        job.plan.folders[at.folder as usize]
+        first.plan.folders[at.folder as usize]
             .shown
             .join(at.name.os())
     };
     let mut draft = Draft::new(sys, number, kind);
-    draft.over(job.plan.folders.clone());
-    draft.plan.of = Some(of);
-    let ends = job.settled.as_deref().unwrap_or_default();
+    // Every job about this one has the same folders.
+    draft.over(first.plan.folders.clone());
+    draft.plan.of = Some(first.id);
     let mut bad = vec![];
-    for (n, ended) in ends.iter().enumerate().rev() {
-        let (item, state) = (&job.plan.items[n], &job.state[n]);
-        if ended.end != End::Done {
+    let mut all: Vec<_> = last(jobs, first).into_iter().enumerate().collect();
+    // What came last goes first.
+    if kind == Kind::Undo {
+        all.reverse()
+    }
+    for (origin, it) in all {
+        let Some((job, n)) = it.filter(|(job, _)| is_back(job) == (kind == Kind::Redo)) else {
             continue;
-        }
+        };
+        let ended = &job.settled.as_deref().unwrap_or_default()[n];
+        let (item, state) = (&job.plan.items[n], &job.state[n]);
         let stays = ended.notes.iter().any(|n| matches!(n, Note::Stays(_)));
         let path = || {
             item.from
@@ -128,10 +166,9 @@ pub fn turned(
             // It was not removed, so there is nothing to make again.
             Act::Empty if stays => continue,
             Act::Empty => {
-                let twin = job
-                    .plan
-                    .items
-                    .iter()
+                let made = job.plan.items.iter().chain(&first.plan.items);
+                let twin = made
+                    .into_iter()
                     .find(|i| i.act == Act::Folder && i.from == item.from);
                 Item {
                     to: item.from.clone(),
@@ -192,7 +229,12 @@ pub fn turned(
         } else {
             item.old_name.clone()
         };
-        draft.push(Item { old_name, ..new }, None);
+        let new = Item {
+            old_name,
+            origin: Some(origin as u32),
+            ..new
+        };
+        draft.push(new, None);
     }
     if draft.plan.items.is_empty() && bad.is_empty() {
         bad.push((PathBuf::new(), Trouble::Missing))

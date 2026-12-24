@@ -171,7 +171,7 @@ impl Engine {
                                 stamp: l.stamp,
                                 goes: if *undo { Goes::Bin } else { Goes::Aside },
                             };
-                            Change::Replace(old, Some(name).filter(|n| *n != to.name))
+                            Change::Replace(old, name)
                         }
                         _ => Change::Again,
                     }
@@ -266,19 +266,8 @@ impl Engine {
                 && !i.old.is_some_and(|o| o.goes == Goes::Aside)
         };
         let past = |j: &Job| {
-            let undone = last_about(&journal.jobs, j.id).is_some_and(|l| l.plan.kind == Kind::Undo);
-            // A folder that was there before, or that had to stay, is nothing
-            // to take back.
-            let changed = |n: usize, e: &Ended| match j.plan.items[n].act {
-                Act::Folder => j.state[n].made.is_some(),
-                Act::Empty => !e.notes.iter().any(|n| matches!(n, Note::Stays(_))),
-                _ => true,
-            };
-            let done = |n: usize| {
-                j.settled
-                    .as_ref()
-                    .is_some_and(|e| e[n].end == End::Done && changed(n, &e[n]))
-            };
+            let last: Vec<_> = undo::last(&journal.jobs, j).into_iter().flatten().collect();
+            let undone = !last.is_empty() && last.iter().all(|l| undo::is_back(l.0));
             let first = j
                 .plan
                 .items
@@ -293,7 +282,7 @@ impl Engine {
                     .unwrap_or_default(),
                 count: j.plan.items.len() as u32,
                 undone,
-                can: (0..j.plan.items.len()).any(done) && j.plan.items.iter().all(back),
+                can: !last.is_empty() && j.plan.items.iter().all(back),
             }
         };
         journal
@@ -314,22 +303,20 @@ impl Engine {
         self.turn(number, id, Kind::Redo)
     }
     fn turn(&self, number: u128, id: JobId, kind: Kind) -> Result<Draft, Vec<(PathBuf, Trouble)>> {
-        let last = {
+        let not = |why| Err(vec![(PathBuf::new(), why)]);
+        // The disk is asked for each of its files, and nobody waits for that.
+        let about: Vec<Job> = {
             let journal = self.journal.lock().unwrap();
-            let last = last_about(&journal.jobs, id).cloned();
-            last.filter(|l| {
-                (l.plan.kind == Kind::Undo) == (kind == Kind::Redo) && l.settled.is_some()
-            })
+            let jobs = journal.jobs.iter();
+            jobs.filter(|j| j.id == id || j.plan.of == Some(id))
+                .cloned()
+                .collect()
         };
-        match last {
-            Some(last) => undo::turned(&*self.sys, number, &last, kind, id),
-            None => Err(vec![(PathBuf::new(), Trouble::Missing)]),
+        match about.iter().find(|j| j.id == id) {
+            // One that is halted, say, still has some of it in hand.
+            _ if about.iter().any(|j| j.settled.is_none()) => not(Trouble::Busy(vec![])),
+            Some(first) => undo::turned(&*self.sys, number, &about, first, kind),
+            None => not(Trouble::Missing),
         }
     }
-}
-/// The last settled job that did this one, or took it back.
-fn last_about(jobs: &[Job], id: JobId) -> Option<&Job> {
-    jobs.iter()
-        .rev()
-        .find(|j| j.settled.is_some() && (j.id == id || j.plan.of == Some(id)))
 }
