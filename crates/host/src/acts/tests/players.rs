@@ -22,6 +22,8 @@ pub struct Juke {
     page: Vec<Row>,
     /// So many looks go by before it can be worked.
     cold: usize,
+    /// So many times its playlists are not there yet.
+    unlisted: usize,
     /// What the next order of this kind says.
     fault: Option<(&'static str, Result<Said, hands::Why>)>,
     /// Nothing plays by a press.
@@ -167,6 +169,10 @@ pub fn in_player(
         Order::PlayBar => {
             start = Some(row("Where It Was", "Anna"));
             Said::Done
+        }
+        Order::Lists if juke.unlisted > 0 => {
+            juke.unlisted -= 1;
+            Said::Lists(vec![])
         }
         Order::Lists => Said::Lists(juke.lists.iter().map(|l| l.0.clone()).collect()),
         Order::Open(i) => {
@@ -786,6 +792,12 @@ fn the_window_is_left_as_it_was() {
     let log = stand.log();
     assert_eq!(log[0], "start Apple Music");
     assert_eq!(log.last().unwrap(), "forward 9");
+    // Its playlists come after all the rest.
+    shut(&stand);
+    stand.room().juke.unlisted = 2;
+    let came = ask(&mut app, &[wish(list("gym"), Then::Play)]).remove(0);
+    assert_eq!(says(&came), "Playing “Gym 2025”");
+    stand.log();
     // It has a question of its own, as where nobody is signed in. The person
     // sees it, and nothing is pressed.
     let asks = Said::There {

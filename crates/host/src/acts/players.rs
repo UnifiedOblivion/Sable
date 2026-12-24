@@ -38,6 +38,8 @@ use pick::{Fit, Tune};
 
 /// How long a player may take from its first window until it can be worked.
 const READY: Duration = Duration::from_secs(10);
+/// How long its playlists may come after that.
+const COMES: Duration = Duration::from_secs(3);
 /// How long until a song that was started shows itself to Windows.
 const PLAYS: Duration = match cfg!(test) {
     true => Duration::from_millis(1500),
@@ -193,6 +195,8 @@ struct At<'a> {
     front: Front,
     /// There is something in it for the person to see.
     stays: Cell<bool>,
+    /// Sable has just started it.
+    cold: Cell<bool>,
     end: Instant,
 }
 
@@ -212,6 +216,7 @@ pub fn music(here: &Here, act: &Act) -> Result<Worked, Not> {
         small: Default::default(),
         front: here.pc.front(),
         stays: Cell::new(*then == Then::Show),
+        cold: Default::default(),
         end: Instant::now() + ALL,
         name,
         app,
@@ -355,7 +360,6 @@ impl At<'_> {
     fn open(&self) -> Result<(), Not> {
         let here = self.here;
         let opening = format!("Opening {}", self.name);
-        let mut cold = false;
         if let Some(window) = self.window.get() {
             let small = here.pc.stands(window).is_some_and(|s| s.0 == Shown::Small);
             if small {
@@ -367,7 +371,7 @@ impl At<'_> {
             }
         } else {
             here.says(&opening, &self.name);
-            cold = true;
+            self.cold.set(true);
             if !here.pc.start(&self.app) {
                 return Err(self.not(format!("Windows couldn’t open {}", self.name)));
             }
@@ -386,7 +390,7 @@ impl At<'_> {
                 Ok(Said::There { asks: true, .. }) => return Err(self.asks()),
                 Ok(Said::There { ready: true, .. }) => return Ok(()),
                 // One that just begins is not to be read at every moment.
-                Err(no) if !cold || no.outcome == Outcome::Stopped => return Err(no),
+                Err(no) if !self.cold.get() || no.outcome == Outcome::Stopped => return Err(no),
                 _ => {}
             }
             if Instant::now() >= end {
@@ -838,10 +842,25 @@ impl At<'_> {
     // ---- Playlists ----
 
     fn lists(&self) -> Result<Vec<String>, Not> {
-        match self.order(Order::Lists)? {
-            Said::Lists(all) => Ok(all),
-            _ => Ok(vec![]),
+        let read = || -> Result<Vec<String>, Not> {
+            Ok(match self.order(Order::Lists)? {
+                Said::Lists(all) => all,
+                _ => vec![],
+            })
+        };
+        let mut all = read()?;
+        // While it begins they can come after the rest of its window.
+        let end = Instant::now() + COMES;
+        while self.cold.get() && Instant::now() < end {
+            if self.here.stop.wait(LOOK * 3) {
+                return Err(Outcome::Stopped.into());
+            }
+            let now = read()?;
+            self.cold.set(now.is_empty() || now != all);
+            all = now
         }
+        self.cold.set(false);
+        Ok(all)
     }
     /// The one list that is meant. Of two with one name the person says
     /// which, by where it stands.

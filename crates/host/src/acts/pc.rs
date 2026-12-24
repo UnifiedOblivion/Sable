@@ -30,6 +30,7 @@ use std::{
 use voice::acts::{Key, Outcome, Place, Stop};
 use windows::Win32::{
     Foundation::{HWND, RECT},
+    System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED},
     UI::WindowsAndMessaging::*,
 };
 
@@ -244,6 +245,20 @@ pub struct Windows {
     /// typed.
     pub line: Option<Arc<hold::Line>>,
 }
+/// What goes through the shell wants a thread of the one kind, and an act on
+/// a player runs on one of the other.
+fn by_shell(starts: impl FnOnce() -> bool + Send) -> bool {
+    let on_it = || {
+        // Let go again on the same thread, and only where it was taken.
+        let taken = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        let started = starts();
+        if taken {
+            unsafe { CoUninitialize() }
+        }
+        started
+    };
+    std::thread::scope(|s| s.spawn(on_it).join().unwrap_or(false))
+}
 fn wait(stop: &Stop) -> impl Fn(std::time::Duration) -> bool + '_ {
     |time| stop.wait(time)
 }
@@ -272,7 +287,7 @@ impl Pc for Windows {
         }
     }
     fn start(&self, app: &Application) -> bool {
-        hardware::armed() && app.invoke(true, "")
+        hardware::armed() && by_shell(|| app.invoke(true, ""))
     }
     fn forward(&self, window: Window) -> bool {
         hardware::armed() && discovery::focus_window(window.0, window.1)
@@ -446,7 +461,13 @@ impl Pc for Windows {
         hands::player::play(app_at(window), parts, order, terms)
     }
     fn show_in(&self, app: &Application, link: &str) -> bool {
-        hardware::armed() && players::open(app, link)
+        let open = || players::open(app, link);
+        hardware::armed()
+            && match app.aumid.is_empty() {
+                true => by_shell(open),
+                // Not through the shell, and it is waited for.
+                false => open(),
+            }
     }
     fn known(&self, words: &str, of: Of, stop: &Stop) -> Vec<Known> {
         lookup::ask(words, of, stop)
@@ -478,7 +499,7 @@ impl Pc for Windows {
         tune::open(address)
     }
     fn open(&self, what: &str) -> bool {
-        hardware::armed() && native::launch(what, "")
+        hardware::armed() && by_shell(|| native::launch(what, ""))
     }
     fn files(&self, pictures: bool, of: &str, stop: &Stop) -> Outcome {
         if !hardware::armed() {
