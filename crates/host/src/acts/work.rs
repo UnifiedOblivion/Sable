@@ -599,7 +599,7 @@ fn placed(here: &Here, windows: Vec<Window>, to: Place, whose: Option<String>, i
         _ => unseen(format!("Asked {name}, but it hasn’t changed yet")),
     };
     let whose = if all { String::new() } else { name.clone() };
-    let back = (!back.is_empty()).then(|| Way::Placed(back, whose));
+    let back = (!back.is_empty()).then_some(Way::Placed(back, whose));
     let worked = Worked::from(outcome).with(back);
     // "It" is an app, and never all of them.
     if all {
