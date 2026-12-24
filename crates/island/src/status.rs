@@ -98,16 +98,17 @@ fn apart((piece, x, w): (Piece, f32, f32)) -> [Option<(Piece, f32, f32)>; 2] {
         _ => [Some((piece, x, w)), None],
     }
 }
-/// The pieces at one end, from left to right, each with its width.
+/// The pieces at one end, from left to right, each with its width. At most
+/// three of the clock and weather, with a report and a second sign.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Side {
-    pieces: [(Piece, f32); 4],
+    pieces: [(Piece, f32); 5],
     n: usize,
 }
 impl Side {
     fn new() -> Self {
         Self {
-            pieces: [(Piece::Cell(Cell::Date), 0.); 4],
+            pieces: [(Piece::Cell(Cell::Date), 0.); 5],
             n: 0,
         }
     }
@@ -279,20 +280,6 @@ impl Readout {
             alone: n == 1,
         }
     }
-    /// Beside an activity there is room for the time, or what stands first
-    /// without one, and for the temperature.
-    fn brief(&self) -> (Option<Wide>, Option<Wide>) {
-        let (cells, n) = self.cells();
-        let cells = &cells[..n];
-        let clock = cells.iter().find(|c| c.0 == Cell::Clock);
-        let first = clock.or(cells.first()).copied();
-        let mild = cells.iter().find_map(|c| match c.0 {
-            Cell::Temp => Some(*c),
-            Cell::SkyTemp | Cell::TempSky => Some((Cell::Temp, c.1 - 23.)),
-            _ => None,
-        });
-        (first, mild.filter(|m| first.is_none_or(|f| f.0 != m.0)))
-    }
     fn draw_cell(&self, c: &Canvas, cell: Cell, x: f32, w: f32, dither: f32) {
         let sky = |x: f32| {
             if let Some(sky) = self.sky {
@@ -369,14 +356,16 @@ impl Island {
         };
         lead.push(Piece::Sign(main), sign);
         // A timer and a recording have figures of their own. A clock beside
-        // them would be one more number to tell apart.
+        // them would be one more number to tell apart. Beside anything else
+        // all that is switched on stays where it stood: an agent or a song
+        // can be there all day.
         if !matches!(main, Recording | Timer) {
-            let (first, mild) = self.readout.brief();
-            if let Some((cell, w)) = first {
-                lead.push(Piece::Cell(cell), w)
+            let rest = self.readout.spread();
+            for (piece, w) in rest.lead.all() {
+                lead.push(*piece, *w)
             }
-            if let Some((cell, w)) = mild {
-                trail.push(Piece::Cell(cell), w)
+            for (piece, w) in rest.trail.all() {
+                trail.push(*piece, *w)
             }
         }
         trail.push(Piece::Report(main), report);
@@ -803,14 +792,18 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(i.activities(), (None, None));
-        // Beside music there is room for the time and the temperature.
+        // Beside music all that is switched on stays where it stood.
         i.side_ears = true;
         i.readout = line();
         assert_eq!(
             pieces(&i),
             (
-                vec![Piece::Sign(Music), Piece::Cell(Cell::Clock)],
-                vec![Piece::Cell(Cell::Temp), Piece::Report(Music)]
+                vec![
+                    Piece::Sign(Music),
+                    Piece::Cell(Cell::Date),
+                    Piece::Cell(Cell::Clock)
+                ],
+                vec![Piece::Cell(Cell::SkyTemp), Piece::Report(Music)]
             )
         );
         // A timer has figures of its own.
@@ -822,6 +815,54 @@ mod tests {
                 vec![Piece::Report(Timer), Piece::Second(Music)]
             )
         );
+    }
+    /// Whatever is switched on is there while an agent works or a song plays,
+    /// in any order, with room for all of it and a quiet middle.
+    #[test]
+    fn an_activity_hides_no_part_of_the_line() {
+        use NotchPart::*;
+        let cells = |at: &[(Piece, f32, f32)]| {
+            let of = |at: &(Piece, f32, f32)| match at.0 {
+                Piece::Cell(cell) => Some(cell),
+                _ => None,
+            };
+            at.iter().filter_map(of).collect::<Vec<_>>()
+        };
+        for order in [
+            NotchPart::DEFAULTS,
+            [Temp, Clock, Date, Sky],
+            [Sky, Clock, Temp, Date],
+        ] {
+            for hidden in [None, Some(Date), Some(Clock), Some(Sky), Some(Temp)] {
+                let mut r = Readout { order, ..line() };
+                match hidden {
+                    Some(Date) => r.date.clear(),
+                    Some(Clock) => r.time.clear(),
+                    Some(Sky) => r.sky = None,
+                    Some(Temp) => r.temp.clear(),
+                    None => {}
+                }
+                let (all, n) = r.cells();
+                let want: Vec<_> = all[..n].iter().map(|c| c.0).collect();
+                let mut i = Island {
+                    readout: r,
+                    playing: true,
+                    ..Default::default()
+                };
+                i.agents.rows = agent(AgentStatus::Working);
+                i.agents.priority = AgentEarPriority::AlwaysShow;
+                i.update(1., true);
+                let lives = i.activities();
+                assert_eq!(lives, (Some(Activity::Agent), Some(Activity::Music)));
+                let (w, _) = i.surface_size();
+                let places: Vec<_> = i.places(lives, w).collect();
+                assert_eq!(cells(&places), want);
+                let gap = |p: &[(Piece, f32, f32)]| p[1].1 - p[0].1 - p[0].2;
+                let gaps: Vec<_> = places.windows(2).map(gap).collect();
+                assert!(gaps.iter().all(|g| *g >= BESIDE - 0.01), "{gaps:?}");
+                assert!(gaps.iter().any(|g| *g >= QUIET - 0.01), "{gaps:?}");
+            }
+        }
     }
     /// The stop is the ring itself, at rest only, whether the timer has the
     /// line or keeps another activity company.
@@ -921,8 +962,8 @@ mod tests {
             }
         }
     }
-    /// As one line gives way to another the clock and the temperature slide
-    /// and are never away. What only one of the lines has never shows through
+    /// As one line gives way to another the clock and the weather slide and
+    /// are never away. What only one of the lines has never shows through
     /// what only the other has, and turned back it all goes the way it came.
     #[test]
     fn a_line_changes_round_what_it_keeps() {
@@ -930,6 +971,8 @@ mod tests {
             readout: line(),
             ..Default::default()
         };
+        // It gives way to music and comes back after it.
+        i.agents.rows = agent(AgentStatus::Working);
         i.update(1., true);
         let mut told = vec![];
         for playing in [true, false] {
@@ -941,7 +984,7 @@ mod tests {
                     break;
                 }
                 let now: Vec<_> = i.changing(300.).collect();
-                for kept in [Cell::Clock, Cell::Temp] {
+                for kept in [Cell::Date, Cell::Clock, Cell::Sky, Cell::Temp] {
                     let of = |at: &&(Piece, f32, f32, f32)| at.0 == Piece::Cell(kept);
                     let here: Vec<_> = now.iter().filter(of).collect();
                     assert!(here.len() == 1 && here[0].3 == 1., "{kept:?}");
@@ -950,11 +993,11 @@ mod tests {
                     let of = now.iter().filter(|at| at.0 == piece);
                     of.map(|at| at.3).fold(0., f32::max)
                 };
-                let (date, art) = (
-                    most(Piece::Cell(Cell::Date)),
+                let (mark, art) = (
+                    most(Piece::Sign(Activity::Agent)),
                     most(Piece::Sign(Activity::Music)),
                 );
-                assert!(date.min(art) < 0.01, "{date} {art}");
+                assert!(mark.min(art) < 0.01, "{mark} {art}");
                 way.push(now)
             }
             assert!(way.len() > 6);
