@@ -70,9 +70,32 @@ pub enum Outcome {
 enum Halt {
     /// "No flushed record, no step."
     Journal(Fault),
+    /// What was named or removed on a drive cannot be flushed there, so
+    /// nothing that depends on it may follow.
+    Flush(Fault),
     Away,
 }
 type Go<T = ()> = Result<T, Halt>;
+
+/// One of a plan's folders. Nothing when its drive is not there, and another
+/// drive under the same path is not it.
+pub fn reach(sys: &dyn Sys, place: &Place, will: Will) -> Option<Res<Folder>> {
+    match sys.folder(&place.place, will) {
+        Ok(f) if f.volume.id != place.volume => None,
+        // A link has taken its place, or the place of one above.
+        Ok(f) if !same_path(&f.place, &place.place) => Some(Err(Fault::new(Call::Folder, 3))),
+        Err(f) if f.why() == Why::Gone => None,
+        Err(f) if f.why() == Why::Missing => {
+            // The folder is gone, or the whole drive is.
+            let root: PathBuf = place.place.components().take(2).collect();
+            match sys.folder(&root, Will::Read) {
+                Err(r) if matches!(r.why(), Why::Missing | Why::Gone) => None,
+                _ => Some(Err(f)),
+            }
+        }
+        r => Some(r),
+    }
+}
 
 /// What is known of a job's items beyond the journal.
 #[derive(Clone, Default)]
@@ -120,7 +143,14 @@ pub struct Run<'a> {
     readers: HashMap<(u32, Vec<u16>), Vec<usize>>,
     /// Which item renames a file, by the same.
     movers: HashMap<(u32, Vec<u16>), usize>,
+    /// Drives without which the job is closed, because the user has ended it.
+    absent: HashSet<VolumeId>,
 }
+/// What a drive that is gone says.
+const GONE: Fault = Fault {
+    call: Call::Folder,
+    code: 1167,
+};
 
 /// A source that is open, with every stream that has to go along.
 struct Held {
@@ -208,14 +238,26 @@ impl<'a> Run<'a> {
             bytes: AtomicU64::new(0),
             items: AtomicU32::new(0),
             resumed,
+            absent: HashSet::new(),
         })
     }
     /// From wherever the job is to where it can come.
     pub fn go(mut self) -> (Outcome, Sofar) {
-        let outcome = match self.all() {
-            Ok(outcome) => outcome,
-            Err(Halt::Journal(f)) => Outcome::Halted(Trouble::Journal(f.code)),
-            Err(Halt::Away) => Outcome::Halted(Trouble::Gone),
+        let outcome = loop {
+            let halt = match self.all() {
+                Ok(outcome) => break outcome,
+                Err(Halt::Away) => match self.give_up() {
+                    Ok(true) => continue,
+                    Ok(false) => Halt::Away,
+                    Err(halt) => halt,
+                },
+                Err(halt) => halt,
+            };
+            break Outcome::Halted(match halt {
+                Halt::Journal(f) => Trouble::Journal(f.code),
+                Halt::Flush(f) => f.into(),
+                Halt::Away => Trouble::Gone,
+            });
         };
         (outcome, self.sofar)
     }
@@ -227,6 +269,8 @@ impl<'a> Run<'a> {
             self.clear_aside(&ends)?;
             return Ok(Outcome::Settled(ends));
         }
+        // On record before anything that may stop here, or it is forgotten.
+        self.stopping()?;
         if self.resumed || self.sofar.unseen.contains(&true) {
             self.look_again()?
         }
@@ -249,11 +293,13 @@ impl<'a> Run<'a> {
         self.delete()?;
         self.unmake()?;
         self.restore()?;
+        self.drive_went()?;
         // A folder's dates come last, so not while something still has to
         // come into it.
         if self.questions().is_empty() {
             self.dress_folders()?;
             self.empty()?;
+            self.drive_went()?;
         }
         self.old_files_back()?;
         self.asides_back()?;
@@ -264,6 +310,111 @@ impl<'a> Run<'a> {
             return Ok(Outcome::Waiting(questions));
         }
         self.settle().map(Outcome::Settled)
+    }
+
+    /// What came to nothing because its drive went away has not come to its
+    /// end: the job waits for that drive.
+    fn drive_went(&mut self) -> Go {
+        let gone = |why: &Trouble| matches!(why, Trouble::Gone | Trouble::Missing);
+        let stays = |note: &Note| matches!(note, Note::Stays(why) if gone(why));
+        let waits = |n: &usize| match &self.sofar.ends[*n] {
+            Some(End::Failed(why)) => gone(why),
+            Some(_) => self.sofar.notes[*n].iter().any(stays),
+            None => false,
+        };
+        let all: Vec<_> = (0..self.job.plan.items.len()).filter(waits).collect();
+        if all.is_empty() || !self.absent.is_empty() {
+            return Ok(());
+        }
+        // A drive that is there and does not work is a trouble like any other.
+        let drives = self.drives_gone();
+        if all.iter().any(|n| self.is_on(*n, &drives)) {
+            return Err(Halt::Away);
+        }
+        Ok(())
+    }
+    /// Whether this item comes from one of these drives or goes to one.
+    fn is_on(&self, n: usize, drives: &HashSet<VolumeId>) -> bool {
+        let item = self.item(n);
+        let folders = item.from.iter().chain(&item.to).map(|a| a.folder as usize);
+        folders
+            .into_iter()
+            .any(|f| drives.contains(&self.job.plan.folders[f].volume))
+    }
+    /// The user has ended it, and a drive of it is not there. That may never
+    /// come back, so the job is closed without it. False while a file of the
+    /// user's has a name of ours over there: that one is looked after.
+    fn give_up(&mut self) -> Go<bool> {
+        if !self.job.cancelled && !self.watch.stop() {
+            return Ok(false);
+        }
+        let gone = self.drives_gone();
+        if gone.is_subset(&self.absent) {
+            return Ok(false);
+        }
+        let all: Vec<usize> = (0..self.job.plan.items.len())
+            .filter(|n| self.is_on(*n, &gone))
+            .collect();
+        let hidden = |n: &usize| {
+            let s = &self.job.state[*n];
+            s.placed.is_none() && (s.aside || s.parking)
+        };
+        if all.iter().any(hidden) {
+            return Ok(false);
+        }
+        self.pins.retain(|_, f| !gone.contains(&f.volume.id));
+        self.absent = gone;
+        for n in all {
+            if self.sofar.ends[n].is_none() {
+                let end = self.without_drive(n)?;
+                self.end(n, end)
+            }
+        }
+        Ok(true)
+    }
+    /// How an item ends that cannot be seen any more: what is certain, and
+    /// where something of it is left.
+    fn without_drive(&mut self, n: usize) -> Go<End> {
+        let (act, s) = (self.item(n).act, self.job.state[n].clone());
+        let temp = temporary(self.job.id, n);
+        if s.to_bin && s.placed.is_none() && self.item(n).old.is_some() {
+            self.note(n, Note::OldInBin(Trouble::Gone))
+        }
+        Ok(match act {
+            Act::Carry if s.placed.is_some() => {
+                if let Some(why) = self.source_left(n)? {
+                    self.note(n, Note::Stays(why))
+                }
+                End::Done
+            }
+            _ if s.placed.is_some() || s.made.is_some() || s.bin.is_some() => End::Done,
+            Act::Copy | Act::Carry if s.direct => End::Failed(Trouble::Gone),
+            Act::Copy | Act::Carry if s.safe.is_some() && !self.source_there(n)? => {
+                End::Failed(Trouble::Half(temp))
+            }
+            Act::Copy | Act::Carry => {
+                if !self.is_absent(n) {
+                    self.drop_temp(n)?
+                } else if s.safe.is_some() {
+                    self.note(n, Note::Left(temp))
+                }
+                End::Cancelled
+            }
+            Act::Recycle | Act::Delete | Act::Unmake if s.removing || s.to_bin => {
+                End::Failed(Trouble::Gone)
+            }
+            // Those have no record before they are done.
+            Act::Rename | Act::Restore => End::Failed(Trouble::Gone),
+            _ => End::Cancelled,
+        })
+    }
+    /// The drive this item goes to is given up.
+    fn is_absent(&self, n: usize) -> bool {
+        let to = self.item(n).to.as_ref();
+        to.is_some_and(|t| {
+            let place = &self.job.plan.folders[t.folder as usize];
+            self.absent.contains(&place.volume)
+        })
     }
 
     // --- small things ----------------------------------------------------
@@ -375,32 +526,37 @@ impl<'a> Run<'a> {
         if let Some(f) = self.pins.get(&(n, will)) {
             return Ok(Ok(f.clone()));
         }
-        let place = self.job.plan.folders[n as usize].clone();
-        match self.sys.folder(&place.place, will) {
-            Ok(f) => {
-                if f.volume.id != place.volume {
-                    // Another drive under the same path is not this one.
-                    return Err(Halt::Away);
-                }
-                if !same_path(&f.place, &place.place) {
-                    // A link has taken its place, or the place of one above.
-                    return Ok(Err(Fault::new(Call::Folder, 3)));
-                }
-                let f = Arc::new(f);
-                self.pins.insert((n, will), f.clone());
-                Ok(Ok(f))
-            }
-            Err(f) if f.why() == Why::Gone => Err(Halt::Away),
-            Err(f) if f.why() == Why::Missing => {
-                // The folder is gone, or the whole drive is.
-                let root: PathBuf = place.place.components().take(2).collect();
-                match self.sys.folder(&root, Will::Read) {
-                    Err(r) if matches!(r.why(), Why::Missing | Why::Gone) => Err(Halt::Away),
-                    _ => Ok(Err(f)),
-                }
-            }
-            Err(f) => Ok(Err(f)),
+        let place = &self.job.plan.folders[n as usize];
+        if self.absent.contains(&place.volume) {
+            return Ok(Err(GONE));
         }
+        let f = reach(self.sys, place, will).ok_or(Halt::Away)?;
+        Ok(f.map(|f| {
+            let f = Arc::new(f);
+            self.pins.insert((n, will), f.clone());
+            f
+        }))
+    }
+    /// Drives of this job that are not there now.
+    fn drives_gone(&self) -> HashSet<VolumeId> {
+        let mut seen = HashSet::new();
+        let folders = self.job.plan.folders.iter();
+        folders
+            .filter(|p| seen.insert(p.volume) && reach(self.sys, p, Will::Read).is_none())
+            .map(|p| p.volume)
+            .collect()
+    }
+    /// "Not there" is also what Windows says when the whole drive is gone. An
+    /// open folder can be found by its path as long as its drive is there.
+    fn told(&self, fault: Fault, at: &Folder) -> Fault {
+        let gone = || {
+            let again = self.sys.folder(&at.place, Will::Read);
+            again.is_err_and(|f| matches!(f.why(), Why::Missing | Why::Gone))
+        };
+        if fault.why() == Why::Missing && gone() {
+            return GONE;
+        }
+        fault
     }
     /// A folder that is held open can neither be renamed nor removed.
     fn unpin(&mut self) {
@@ -439,11 +595,12 @@ impl<'a> Run<'a> {
     fn who(&self, fault: Fault, at: &Folder, name: &Name) -> Trouble {
         match fault.why() {
             Why::Busy => Trouble::Busy(self.sys.holders(at, name)),
-            _ => fault.into(),
+            _ => self.told(fault, at).into(),
         }
     }
     fn there(&self, at: &Folder, name: &Name) -> Res<Option<Look>> {
-        match self.patiently(|| self.sys.open(at, name, How::Look)) {
+        let found = self.patiently(|| self.sys.open(at, name, How::Look));
+        match found.map_err(|f| self.told(f, at)) {
             Ok(f) => Ok(Some(f.look)),
             Err(f) if f.why() == Why::Missing => Ok(None),
             Err(f) => Err(f),
@@ -452,6 +609,21 @@ impl<'a> Run<'a> {
     /// This has to be asked.
     fn wait_for(&mut self, n: usize, clash: Clash) -> Go {
         self.put(vec![Record::Waiting(vec![(n as u32, clash)])])
+    }
+    /// Something other than a name is in the way. When the drive is gone, that
+    /// is nothing to ask about.
+    fn stuck(&mut self, n: usize, fault: Fault, at: &Folder) -> Go {
+        let fault = self.told(fault, at);
+        self.unless_gone(&fault.into())?;
+        self.wait_for(n, Clash::Stuck(fault.code))
+    }
+    /// The job stops here when this trouble is that a drive went away.
+    fn unless_gone(&self, why: &Trouble) -> Go {
+        let may_be = matches!(why, Trouble::Gone | Trouble::Missing) && self.absent.is_empty();
+        if may_be && !self.drives_gone().is_empty() {
+            return Err(Halt::Away);
+        }
+        Ok(())
     }
     /// Somebody took the name meanwhile: ask, when the rest is done.
     fn late(&mut self, n: usize, at: &Folder, name: &Name) -> Go {
@@ -586,6 +758,7 @@ impl<'a> Run<'a> {
     /// The disk would not say how far this item had come. Where a file may be
     /// waiting under a name of ours, the user says when to look once more.
     fn not_seen(&mut self, n: usize, fault: Fault) -> Go {
+        self.unless_gone(&fault.into())?;
         let s = &self.job.state[n];
         let (safe, skip) = (s.safe.is_some(), s.skip);
         if s.placed.is_some() {
@@ -1097,7 +1270,8 @@ impl<'a> Run<'a> {
                     _ => Ok(()),
                 });
                 // A source that is to go looks for each of them, and stays.
-                if carried.is_err() {
+                if let Err(f) = carried {
+                    self.unless_gone(&f.into())?;
                     self.note(n, Note::Streams)
                 }
                 if let Err(f) = target.and_then(|t| self.dress_folder(&t, &to.name, dress)) {
@@ -1131,7 +1305,7 @@ impl<'a> Run<'a> {
         let sys = self.sys;
         let from = sys.open(a, an, How::Look)?;
         for s in sys.streams(&from)?.iter().filter(|s| !s.main()) {
-            if !b.volume.streams() {
+            if !b.volume.streams {
                 return Err(Fault::new(Call::Streams, 50));
             }
             let read = sys.open_stream(a, an, s, How::Read)?;
@@ -1366,7 +1540,6 @@ impl<'a> Run<'a> {
         // 1. Written under a temporary name, and sent to the disk.
         let mut new = self.write(todo.clone())?;
         let full = new.iter().any(|(_, r)| matches!(r, Err(Trouble::Full)));
-        let away = new.iter().any(|(_, r)| matches!(r, Err(Trouble::Gone)));
         if self.stopping()? {
             for (n, r) in &mut new {
                 if r.is_err() || self.forward(*n) {
@@ -1403,11 +1576,12 @@ impl<'a> Run<'a> {
                     _ => ready.push(w),
                 },
                 Err(Trouble::Streams) => self.ask_streams(n)?,
+                Err(Trouble::Encryption) => {
+                    self.drop_temp(n)?;
+                    self.ask_late(n, Clash::Encryption)?
+                }
                 Err(why) => self.came_to_nothing(n, why)?,
             }
-        }
-        if away {
-            return Err(Halt::Away);
         }
         self.put(vec![
             Record::Again(
@@ -1484,8 +1658,7 @@ impl<'a> Run<'a> {
             match self.sys.rename(&w.temp, target, &to.name) {
                 Ok(()) => placed.push(w),
                 Err(f) if f.why() == Why::Taken => self.late(w.n, target, &to.name)?,
-                Err(f) if f.why() == Why::Gone => return Err(Halt::Away),
-                Err(f) => self.wait_for(w.n, Clash::Stuck(f.code))?,
+                Err(f) => self.stuck(w.n, f, target)?,
             }
         }
         // If this fails, the names are there and may not be on the disk, and
@@ -1645,6 +1818,7 @@ impl<'a> Run<'a> {
     /// It could not be done. The only copy stays, and is tried again when the
     /// user says so.
     fn came_to_nothing(&mut self, n: usize, why: Trouble) -> Go {
+        self.unless_gone(&why)?;
         if self.only_copy(n)? {
             if self.job.state[n].skip {
                 self.fail(n, Trouble::Half(temporary(self.job.id, n)));
@@ -1681,9 +1855,6 @@ impl<'a> Run<'a> {
     /// The source has a stream now that the target cannot keep, and that the
     /// user has not heard of. Nothing is lost before they have.
     fn ask_streams(&mut self, n: usize) -> Go {
-        if self.job.cancelled && !self.forward(n) && self.take_back(n, End::Cancelled)? {
-            return Ok(());
-        }
         let (from, to) = (self.from(n), self.to(n));
         let (a, b) = (
             self.folder(from.folder, Will::Read)?,
@@ -1695,9 +1866,16 @@ impl<'a> Run<'a> {
         });
         match names {
             Ok(names) if names.is_empty() => self.came_to_nothing(n, Trouble::Changed),
-            Ok(names) => self.wait_for(n, Clash::Streams(names)),
+            Ok(names) => self.ask_late(n, Clash::Streams(names)),
             Err(f) => self.came_to_nothing(n, f.into()),
         }
+    }
+    /// Ask about what would be lost, unless the user has ended the job.
+    fn ask_late(&mut self, n: usize, clash: Clash) -> Go {
+        if self.job.cancelled && !self.forward(n) && self.take_back(n, End::Cancelled)? {
+            return Ok(());
+        }
+        self.wait_for(n, clash)
     }
     /// Write all of these. Four at a time where the engine is ours, in one
     /// queue where it is Windows'.
@@ -1944,6 +2122,15 @@ impl<'a> Run<'a> {
                     f.into()
                 }
             })?;
+            // Only what it leads to is in the data.
+            let look = held.file.look;
+            let dress = Dress {
+                attrs: Some(look.attrs),
+                written: Some(look.written),
+                created: Some(look.created),
+            };
+            let new = self.sys.open(target, &temp, How::Dress)?;
+            self.sys.dress(&new, dress)?;
             return self.finish(n, target, held, again, many, notes);
         }
         let mut r = copy((source, &from.name), (target, &temp));
@@ -1982,7 +2169,12 @@ impl<'a> Run<'a> {
             } else if temp.look.stamp.size != held.file.look.stamp.size {
                 return Err(Trouble::Differs);
             }
-            if !target.volume.streams() {
+            // On the way it was lost, whatever was said of this drive. What
+            // was written without it does not stay.
+            if held.file.look.encrypted() && !temp.look.encrypted() && !self.item(n).open {
+                return Err(Trouble::Encryption);
+            }
+            if !target.volume.streams {
                 for s in sys.streams(&held.file)?.iter().filter(|s| !s.main()) {
                     note(if s.internet_mark() {
                         Note::Mark
@@ -1999,7 +2191,7 @@ impl<'a> Run<'a> {
         };
         self.flush(Step::FlushNew, &temp, how)?;
         // The flush of a file says nothing about its other streams.
-        if target.volume.streams() {
+        if target.volume.streams {
             for s in sys.streams(&temp)?.iter().filter(|s| !s.main()) {
                 let stream = self.ours(target, &name, Some(s))?;
                 self.flush(Step::FlushStreams, &stream, how)?
@@ -2033,7 +2225,7 @@ impl<'a> Run<'a> {
         if takes(sys, Step::Proof) && !prove::same(sys, &held.file, &back, &told)? {
             return Ok(false);
         }
-        if target.volume.streams() && takes(sys, Step::ProofOfStreams) {
+        if target.volume.streams && takes(sys, Step::ProofOfStreams) {
             for (s, file) in &held.streams {
                 let back = match sys.open_stream(target, name, s, How::Disk) {
                     Err(f) if f.why() == Why::Missing => return Ok(false),
@@ -2114,7 +2306,7 @@ impl<'a> Run<'a> {
                 }
                 // Not what the user said yes to.
                 Ok(Some(_)) => self.late(n, &at, &to.name)?,
-                Err(f) => self.wait_for(n, Clash::Stuck(f.code))?,
+                Err(f) => self.stuck(n, f, &at)?,
             }
         }
         for part in bin.chunks(AT_ONCE) {
@@ -2167,7 +2359,7 @@ impl<'a> Run<'a> {
                         *n,
                         Clash::Taken(old.stamp.size, old.stamp.written, false, false),
                     )?,
-                    Err(f) => self.wait_for(*n, Clash::Stuck(f.code))?,
+                    Err(f) => self.stuck(*n, f, at)?,
                 }
             }
             self.put(vec![Record::InBin(lie)])?;
@@ -2187,7 +2379,7 @@ impl<'a> Run<'a> {
                     Ok(f) => {
                         homes.insert(to.folder, Arc::new(f));
                     }
-                    Err(f) => self.wait_for(*n, Clash::Stuck(f.code))?,
+                    Err(f) => self.stuck(*n, f, at)?,
                 }
             }
             aside.retain(|a| homes.contains_key(&a.2.folder));
@@ -2216,7 +2408,7 @@ impl<'a> Run<'a> {
                 match r {
                     Ok(true) => going.push(n),
                     Ok(false) => self.late(n, &at, &to.name)?,
-                    Err(f) => self.wait_for(n, Clash::Stuck(f.code))?,
+                    Err(f) => self.stuck(n, f, &at)?,
                 }
             }
         }
@@ -2359,14 +2551,16 @@ impl<'a> Run<'a> {
         for n in 0..self.job.state.len() {
             // One that the user was told about is all there is of it.
             let told = matches!(ends[n].end, End::Failed(Trouble::Half(_)));
-            if self.job.state[n].stray && !told {
+            if self.job.state[n].stray && !told && !self.is_absent(n) {
                 let at = self.folder(self.to(n).folder, Will::Change)?;
                 let gone = at.and_then(|at| self.remove_temp(&at, &temporary(self.job.id, n)));
                 left |= gone.is_err_and(|f| f.why() != Why::Missing)
             }
         }
         for n in 0..self.job.state.len() {
-            let Some(old) = self.item(n).old.filter(|o| o.goes == Goes::Aside) else {
+            let old = self.item(n).old.filter(|o| o.goes == Goes::Aside);
+            // Over there it is only something the user has given up.
+            let Some(old) = old.filter(|_| !self.is_absent(n)) else {
                 continue;
             };
             let to = self.to(n);
@@ -2564,6 +2758,7 @@ impl<'a> Run<'a> {
     /// A rename came to nothing. A file under its parked name is never left
     /// there: it goes on when the user says so.
     fn refused(&mut self, n: usize, why: Trouble) -> Go {
+        self.unless_gone(&why)?;
         if self.sofar.parked[n] && why != Trouble::Missing {
             return self.wait_for(n, Clash::Stuck(why.code()));
         }
@@ -3158,7 +3353,7 @@ impl<'a> Run<'a> {
             match self.sys.flush_folder(&f) {
                 Ok(()) => {}
                 Err(fault) if fault.why() == Why::Gone => return Err(Halt::Away),
-                Err(fault) => return Err(Halt::Journal(fault)),
+                Err(fault) => return Err(Halt::Flush(fault)),
             }
         }
         Ok(())
@@ -3167,7 +3362,8 @@ impl<'a> Run<'a> {
         // Nothing hides under a name of ours once this is over.
         for n in 0..self.job.state.len() {
             let s = &self.job.state[n];
-            if s.safe.is_none() || s.placed.is_some() || self.sofar.ends[n] == Some(End::Done) {
+            let over = s.placed.is_some() || self.sofar.ends[n] == Some(End::Done);
+            if s.safe.is_none() || over || self.is_absent(n) {
                 continue;
             }
             if self.only_copy(n)? {

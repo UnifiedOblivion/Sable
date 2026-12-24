@@ -28,7 +28,7 @@ pub enum Will {
 pub enum No {
     /// Not a full path, or one with `..` in it.
     Path,
-    /// The drive this program leaves alone, whatever is asked.
+    /// The drive that tests and debug builds leave alone, whatever is asked.
     Drive,
     /// Outside the one folder a test may touch.
     Outside,
@@ -63,7 +63,13 @@ pub(crate) fn resolved(handle: HANDLE, form: GETFINALPATHNAMEBYHANDLE_FLAGS) -> 
         text.resize(n + 1, 0);
     }
 }
+/// `D:` is a drive that fails, on the PC where this is built and tested. No
+/// test and no debug build ever touches it. In a release only the list counts
+/// that the user has made.
 fn drive_d(path: &Path) -> bool {
+    if !cfg!(any(test, debug_assertions)) {
+        return false;
+    }
     let text = path.as_os_str().to_string_lossy();
     let text = text
         .strip_prefix(r"\\?\")

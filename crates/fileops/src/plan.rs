@@ -103,6 +103,8 @@ struct Maker<'a> {
     moving: bool,
     both: bool,
     may_link: bool,
+    /// Bytes that files with holes do not take.
+    holes: u64,
 }
 
 fn starts_with(path: &Path, base: &Path) -> bool {
@@ -132,6 +134,7 @@ pub fn make(sys: &dyn Sys, number: u128, ask: &Ask) -> Draft {
         moving: matches!(ask, Ask::Move(..)),
         both: matches!(ask, Ask::Copy(_, _, true)),
         may_link: sys.may_link(),
+        holes: 0,
     };
     let r = match ask {
         Ask::Copy(from, to, _) | Ask::Move(from, to) => maker.bring_all(from, to),
@@ -259,6 +262,7 @@ impl Draft {
                     (item.old, item.old_name) = (Some(Old { stamp, goes }), name);
                 }
                 (Answer::Yes, Clash::NoBin) => self.for_good(sys, n),
+                (Answer::Yes, Clash::Encryption) => self.plan.items[n].open = true,
                 (Answer::Yes, Clash::Streams(names)) => self.plan.items[n].without = names.clone(),
                 _ => {}
             }
@@ -280,6 +284,7 @@ impl Draft {
             moving: false,
             both: false,
             may_link: true,
+            holes: 0,
         };
         let place = maker.draft.plan.folders[from.folder as usize].clone();
         let shown = place.shown.join(from.name.os());
@@ -391,15 +396,31 @@ impl Maker<'_> {
                 f
             }
         };
-        let look = self.sys.open(&folder, &name, How::Look)?.look;
+        let file = self.sys.open(&folder, &name, How::Look)?;
+        // In the letters of the disk, and not in those it was asked by. That
+        // may even have been the short form of the name.
+        let own = self.sys.name(&file).ok().filter(|own| {
+            let again = |own| self.sys.open(&folder, own, How::Look);
+            let same = |f: File| f.stamp() == file.stamp();
+            *own != name && again(own).is_ok_and(same)
+        });
         Ok((
             Src {
                 n: self.place(&folder),
                 folder,
             },
-            name,
-            look,
+            own.unwrap_or(name),
+            file.look,
         ))
+    }
+    /// Take out everything from this item on: it came to nothing.
+    fn forget(&mut self, first: usize) {
+        let draft = &mut self.draft;
+        draft.dropped[first..].fill(Drop::Quiet);
+        draft.names.retain(|_, n| *n < first);
+        draft
+            .questions
+            .retain(|q| draft.about[q.id as usize] < first)
     }
     /// Every source there is, once. With `one`, those that lie inside of
     /// another source are left out: they go with it. Told by the folder they
@@ -489,6 +510,7 @@ impl Maker<'_> {
             .filter(|i| matches!(i.act, Act::Copy | Act::Carry))
             .map(|i| i.size)
             .sum();
+        let need = need.saturating_sub(self.holes);
         if need > 0 && need > self.sys.space(&folder)? {
             self.draft.refused = Some(Trouble::Full);
         }
@@ -593,21 +615,18 @@ impl Maker<'_> {
         let same_drive = src.folder.volume.id == dst.volume.id;
         let within = self.moving && same_drive;
         let foreign = !src.folder.volume.local || !dst.volume.local;
-        let windows =
-            (foreign || look.encrypted() || look.cloud()) && !look.link() && !look.folder();
-        let windows_gets_it = |p: PathBuf| windows && shell_reads_another(&p);
-        if windows_gets_it(shown.clone())
-            || windows_gets_it(dst.shown.join(new.os()))
-            || (!dst.volume.lasting_ids() && Name::new(new.units()).is_err())
-        {
-            self.fail(
-                shown,
-                if windows {
-                    Trouble::Name
-                } else {
-                    Trouble::BadName
-                },
-            );
+        let by_windows = (foreign || look.encrypted() || look.cloud()) && !look.link();
+        // The files of a folder are asked about one by one, unless it is moved
+        // as a whole.
+        let windows = by_windows && !look.folder();
+        let other_name =
+            shell_reads_another(&shown) || shell_reads_another(&dst.shown.join(new.os()));
+        if windows && other_name {
+            self.fail(shown, Trouble::Name);
+            return Ok(());
+        }
+        if !dst.volume.lasting_ids() && Name::new(new.units()).is_err() {
+            self.fail(shown, Trouble::BadName);
             return Ok(());
         }
         let there = self.there(dst, new)?;
@@ -647,6 +666,7 @@ impl Maker<'_> {
             Writer::Ours
         };
         if look.folder() {
+            let first = self.draft.plan.items.len();
             let dress = Some((look.attrs, look.written));
             // Two folders of one name become one, on the disk or in this job.
             let made = twin.filter(|t| self.draft.plan.items[*t].act == Act::Folder);
@@ -682,13 +702,21 @@ impl Maker<'_> {
             };
             let (below, need) = match below {
                 Some(below) => (below, need),
+                None if within && by_windows && other_name => {
+                    self.fail(shown, Trouble::Name);
+                    return Ok(());
+                }
                 None if within => {
                     let n = self.draft.push(
                         Item {
                             from,
                             was,
                             to,
-                            writer,
+                            writer: if by_windows {
+                                Writer::Windows
+                            } else {
+                                Writer::Ours
+                            },
                             folder: true,
                             ..Item::new(Act::Rename)
                         },
@@ -730,7 +758,11 @@ impl Maker<'_> {
                     )
                 }
             };
-            self.walk(&src.folder, name, &look, &below, need)?;
+            if let Err(f) = self.walk(&src.folder, name, &look, &below, need) {
+                // Nothing of it was seen, so nothing of it is made.
+                self.forget(first);
+                return Err(f);
+            }
             if self.moving {
                 self.draft.push(
                     Item {
@@ -751,7 +783,7 @@ impl Maker<'_> {
         }
         if look.link()
             && !within
-            && (!dst.volume.streams() || (look.tag == 0xa000_000c && !self.may_link))
+            && (!dst.volume.streams || (look.tag == 0xa000_000c && !self.may_link))
         {
             self.fail(shown, Trouble::Link);
             return Ok(());
@@ -765,6 +797,9 @@ impl Maker<'_> {
             _ => Act::Copy,
         };
         let size = if within { 0 } else { look.stamp.size };
+        if !within && dst.volume.holes() {
+            self.holes += look.stamp.size.saturating_sub(look.room)
+        }
         let item = Item {
             from,
             was,
@@ -776,9 +811,12 @@ impl Maker<'_> {
         };
         let n = self.draft.push(item, need);
         self.takes(n, dst, &new, there, twin);
+        if look.encrypted() && !within && !dst.volume.encrypts {
+            self.draft.ask(n, Clash::Encryption)
+        }
         // The mark of the internet is told about when it is lost. What else
         // would go with the source is asked about.
-        if act == Act::Carry && src.folder.volume.streams() && !dst.volume.streams() {
+        if act == Act::Carry && src.folder.volume.streams && !dst.volume.streams {
             let file = self.sys.open(&src.folder, name, How::Look)?;
             let names = self.draft.plan.items[n].loses(&dst.volume, &self.sys.streams(&file)?);
             if !names.is_empty() {
@@ -828,8 +866,9 @@ impl Maker<'_> {
             folder,
         };
         for e in self.sys.list(&src.folder)? {
-            // What will be removed has to be known exactly. A list may be old.
-            let look = if self.moving && !e.look.folder() {
+            // What each file is has to be known exactly. A list may be old, as
+            // for a file with several names.
+            let look = if !e.look.folder() {
                 self.sys
                     .open(&src.folder, &e.name, How::Look)
                     .map(|f| f.look)

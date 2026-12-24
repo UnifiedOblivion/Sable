@@ -122,7 +122,7 @@ impl Engine {
     }
     /// Take in answers to what `run` asked. Those that were not offered are
     /// left out. `run` goes on after this.
-    pub fn answer(&self, id: JobId, answers: &[(u32, Answer)]) -> Res<()> {
+    pub fn answer(&self, id: JobId, answers: &[(u32, Answer)]) -> Result<(), Trouble> {
         let questions = match self.waiting.lock().unwrap().get(&id) {
             Some((_, questions)) => questions.clone(),
             None => return Ok(()),
@@ -144,13 +144,13 @@ impl Engine {
                 Answer::Again => Change::Again,
                 Answer::Yes => match &q.clash {
                     Clash::Streams(names) => Change::Without(names.clone()),
+                    Clash::Encryption => Change::Open,
                     _ => Change::Again,
                 },
                 Answer::Both | Answer::Replace => {
                     let Some(to) = &item.to else { continue };
-                    let at = self
-                        .sys
-                        .folder(&job.plan.folders[to.folder as usize].place, Will::Read)?;
+                    let place = &job.plan.folders[to.folder as usize];
+                    let at = reach(&*self.sys, place, Will::Read).ok_or(Trouble::Gone)??;
                     let there = |name: &Name| match self.sys.open(&at, name, How::Look) {
                         Ok(f) => Ok(Some((f.look, self.sys.name(&f)?))),
                         Err(f) if f.why() == Why::Missing => Ok(None),
@@ -183,6 +183,7 @@ impl Engine {
             .lock()
             .unwrap()
             .put(id, &[Record::Answered(changes)])
+            .map_err(|f| Trouble::Journal(f.code))
     }
     /// Jobs that are not settled, oldest first.
     pub fn open_jobs(&self) -> Vec<JobId> {

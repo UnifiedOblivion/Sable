@@ -189,9 +189,7 @@ impl World {
                     }
                     let answers = self.say(&questions, answer);
                     report.asked.extend(questions);
-                    self.engine
-                        .answer(report.id, &answers)
-                        .map_err(|f| Trouble::Journal(f.code))?;
+                    self.engine.answer(report.id, &answers)?;
                 }
             }
         }

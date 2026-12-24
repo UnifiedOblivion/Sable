@@ -470,12 +470,16 @@ impl Worker {
                     let Some(answers) = self.ask(number, questions, true) else {
                         return;
                     };
-                    if let Err(f) = self.engine.answer(id, &answers) {
-                        self.say(number, Hear::Halted(Trouble::Journal(f.code)))
+                    if let Err(why) = self.engine.answer(id, &answers) {
+                        self.say(number, Hear::Halted(why))
                     }
                     resumed = false
                 }
                 Outcome::Halted(why) => {
+                    // Its drive may never come back, so nobody waits for this
+                    // one. The stamps still say whether a file is the one it
+                    // was, when this job goes on.
+                    self.let_go(number);
                     self.say(number, Hear::Halted(why));
                     if !self.wait_again(number) {
                         return;
@@ -814,7 +818,9 @@ pub(crate) fn run_with(
             Ok(Some(pipe)) => worker.welcome(pipe),
             Ok(None) => {}
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {}
-            Err(e) => return Err(e),
+            // Nobody can come just now. That is no reason to leave the jobs,
+            // and without any the worker ends soon.
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
         if worker.may_end(idle) {
             return Ok(Left::Idle);

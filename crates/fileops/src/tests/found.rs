@@ -290,7 +290,8 @@ fn w6_two_shares_are_two_drives() {
     let id = |p: &str| real::identity(Path::new(p), 7);
     let one = id(r"\\?\UNC\server\one");
     assert_ne!(one, id(r"\\?\UNC\server\two"));
-    assert!(!one.either(&id(r"\\?\UNC\server\two")));
+    // "Never change this drive" still means the whole disk of that server.
+    assert!(one.either(&id(r"\\?\UNC\server\two")));
     assert_eq!(one, id(r"\\?\UNC\Server\ONE"));
     let drive = id(r"\\?\Volume{b67b676d-2e3e-4455-a57b-702106362341}");
     assert_eq!(drive.guid, 0xb67b676d_2e3e_4455_a57b_702106362341);
@@ -922,6 +923,7 @@ fn w20_a_sparse_file_has_room() {
     drop(file);
     let draft = w.engine.plan(1, &copy(&room, &["a/1"], "b"));
     assert_eq!(draft.refused, None);
+    drop(w);
     // A stick has no holes in its files.
     let w = World::new(
         &room,

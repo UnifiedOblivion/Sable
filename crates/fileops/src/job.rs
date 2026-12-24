@@ -121,6 +121,8 @@ pub struct Item {
     /// Streams of `from` that the user has given up: the target cannot keep
     /// them.
     pub without: Vec<String>,
+    /// The user has said yes to a copy that is not encrypted.
+    pub open: bool,
     /// Bytes, for the progress.
     pub size: u64,
 }
@@ -141,13 +143,14 @@ impl Item {
             folder: false,
             dress: None,
             without: vec![],
+            open: false,
             size: 0,
         }
     }
     /// What would go with the source of a move for good, and nobody has said
     /// yes to that. The mark of the internet is only told about.
     pub fn loses(&self, target: &Volume, streams: &[Stream]) -> Vec<String> {
-        if self.act != Act::Carry || self.link || target.streams() {
+        if self.act != Act::Carry || self.link || target.streams {
             return vec![];
         }
         let more = streams.iter().filter(|s| !s.main() && !s.internet_mark());
@@ -186,6 +189,9 @@ pub enum Clash {
     Stuck = 5 (code: u32),
     /// The user asked for it to go for good.
     Forever = 6,
+    /// The target cannot keep it encrypted: whoever has that drive can read
+    /// the copy.
+    Encryption = 7,
 }
 }
 wire! {
@@ -208,7 +214,9 @@ impl Clash {
             Self::Taken(..) if gone => &[Answer::Both],
             Self::Taken(_, _, true, _) | Self::Twin => &[Answer::Both, Answer::Skip],
             Self::Taken(..) => &[Answer::Both, Answer::Replace, Answer::Skip],
-            Self::NoBin | Self::Streams(_) | Self::Forever => &[Answer::Yes, Answer::Skip],
+            Self::NoBin | Self::Streams(_) | Self::Forever | Self::Encryption => {
+                &[Answer::Yes, Answer::Skip]
+            }
             Self::Stuck(_) if gone => &[Answer::Again, Answer::Both],
             Self::Stuck(_) => &[Answer::Again, Answer::Both, Answer::Skip],
         }
@@ -224,6 +232,8 @@ pub enum Change {
     Again = 4,
     /// These streams may be lost.
     Without = 5 (names: Vec<String>),
+    /// The copy may be one that everybody can read.
+    Open = 6,
 }
 }
 wire! {
@@ -286,6 +296,8 @@ pub enum Trouble {
     /// The list of drives that are never changed cannot be read. Nothing at
     /// all is changed before the user has said it once more.
     Unconfirmed = 28,
+    /// It is encrypted, and the copy would not be.
+    Encryption = 29,
 }
 }
 impl Trouble {
@@ -345,6 +357,9 @@ pub enum Note {
     OldInBin = 11 (why: Trouble),
     /// Its content is kept elsewhere and has to be fetched first.
     Fetched = 12,
+    /// The user has ended the job without this drive. What was written of it
+    /// is still there, under this name.
+    Left = 13 (name: Name),
 }
 }
 wire! {
@@ -517,6 +532,7 @@ impl Job {
                         Change::Replace(old, name) => (item.old, item.old_name) = (Some(old), name),
                         Change::Skip => s.skip = true,
                         Change::Without(names) => item.without.extend(names),
+                        Change::Open => item.open = true,
                         Change::Again => {}
                     }
                 }

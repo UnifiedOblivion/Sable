@@ -6,8 +6,14 @@ use std::{io, path::PathBuf};
 /// The newest version of these messages this program speaks. The worker says
 /// its own first, and a newer window then keeps to that.
 pub const VERSION: u16 = 1;
-/// Longer than any request can sensibly be. A quarter of a million paths fit.
-pub const LIMIT: usize = 64 << 20;
+/// Longer than anything can sensibly be. Four million paths fit.
+pub const LIMIT: usize = 1 << 30;
+/// What goes in one part. A longer message comes in several.
+const PART: usize = 16 << 20;
+/// Set in the length of a part that another one follows.
+const MORE: u32 = 1 << 31;
+/// Version and number.
+const HEAD: usize = 18;
 
 wire! {
 /// From a window. The number of the message names the job, so that the same
@@ -93,10 +99,14 @@ pub struct Report {
 pub fn frame(number: u128, it: &impl wire::Wire) -> Vec<u8> {
     let body = wire::bytes(it);
     let mut all = Vec::with_capacity(body.len() + 22);
-    all.extend(((body.len() + 18) as u32).to_le_bytes());
-    all.extend(VERSION.to_le_bytes());
-    all.extend(number.to_le_bytes());
-    all.extend(body);
+    let mut parts = body.chunks(PART).peekable();
+    while let Some(part) = parts.next() {
+        let more = parts.peek().map_or(0, |_| MORE);
+        all.extend(((part.len() + HEAD) as u32 | more).to_le_bytes());
+        all.extend(VERSION.to_le_bytes());
+        all.extend(number.to_le_bytes());
+        all.extend(part)
+    }
     all
 }
 /// One message from wherever bytes come. Nothing inside when it is of a
@@ -104,29 +114,38 @@ pub fn frame(number: u128, it: &impl wire::Wire) -> Vec<u8> {
 pub fn unframe<T: wire::Wire>(
     mut read: impl FnMut(&mut [u8]) -> io::Result<()>,
 ) -> io::Result<(u128, Option<T>)> {
-    let mut len = [0; 4];
-    read(&mut len)?;
-    let len = u32::from_le_bytes(len) as usize;
-    if !(18..=LIMIT).contains(&len) {
-        return Err(io::Error::from(io::ErrorKind::InvalidData));
+    let bad = || io::Error::from(io::ErrorKind::InvalidData);
+    let mut first = None;
+    let mut body = vec![];
+    loop {
+        let (mut len, mut head) = ([0; 4], [0; HEAD]);
+        read(&mut len)?;
+        let len = u32::from_le_bytes(len);
+        let more = len & MORE != 0;
+        let part = ((len & !MORE) as usize).checked_sub(HEAD).ok_or_else(bad)?;
+        // All parts are of the same message.
+        if part > PART || body.len() + part > LIMIT || (more && part < PART) {
+            return Err(bad());
+        }
+        read(&mut head)?;
+        if *first.get_or_insert(head) != head {
+            return Err(bad());
+        }
+        // Little by little, so that a length alone cannot take the memory.
+        let end = body.len() + part;
+        while body.len() < end {
+            let from = body.len();
+            body.resize(end.min(from + (1 << 20)), 0);
+            read(&mut body[from..])?
+        }
+        if more {
+            continue;
+        }
+        let version = u16::from_le_bytes([head[0], head[1]]);
+        let number = u128::from_le_bytes(head[2..].try_into().expect("sixteen bytes"));
+        let it = (version == VERSION).then(|| wire::whole(&body)).flatten();
+        return Ok((number, it));
     }
-    // Read in parts, so that a length alone cannot take the memory.
-    let mut all = vec![];
-    while all.len() < len {
-        let from = all.len();
-        all.resize(len.min(from + (1 << 20)), 0);
-        read(&mut all[from..])?
-    }
-    let version = u16::from_le_bytes([all[0], all[1]]);
-    let number = u128::from_le_bytes(all[2..18].try_into().expect("sixteen bytes"));
-    Ok((
-        number,
-        if version == VERSION {
-            wire::whole(&all[18..])
-        } else {
-            None
-        },
-    ))
 }
 
 #[cfg(test)]
@@ -171,6 +190,8 @@ mod tests {
         assert!(with(0, &(LIMIT as u32 + 1).to_le_bytes()).is_err());
         assert!(with(0, &u32::MAX.to_le_bytes()).is_err());
         assert!(with(0, &3u32.to_le_bytes()).is_err());
+        // A part that is not full, and another one is to follow.
+        assert!(with(3, &[0x80]).is_err());
         // Another version, and a kind that is not known: the number is, so it
         // can be answered.
         assert_eq!(with(4, &9u16.to_le_bytes()).unwrap(), (7, None));

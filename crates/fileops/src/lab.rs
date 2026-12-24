@@ -302,6 +302,8 @@ pub fn drive(n: u8, fs: Fs) -> Volume {
         bin: matches!(fs, Fs::Ntfs | Fs::Refs),
         sector: 4096,
         read_only: false,
+        streams: matches!(fs, Fs::Ntfs | Fs::Refs),
+        encrypts: fs == Fs::Ntfs,
     }
 }
 /// A path as Windows' own engine reads it: the dots and spaces at the end of
@@ -690,7 +692,7 @@ impl Lab {
     }
     /// What a stick or a server cannot hold is lost, and its times are rough.
     fn poorer(&self, at: &Folder, name: &Name) -> Res<()> {
-        if at.volume.streams() {
+        if at.volume.streams {
             return Ok(());
         }
         let file = self.real.open(at, name, How::Dress)?;
@@ -765,6 +767,13 @@ impl Sys for Lab {
             Self::line(Call::Folder, at, 0),
             || (),
             || {
+                // The drives of the lab are folders of one, so its root cannot
+                // say which of them is gone. It is only asked after a folder
+                // was not found.
+                let root = at.components().count() <= 2;
+                if root && !self.away.lock().unwrap().is_empty() {
+                    return Err(Fault::new(Call::Folder, no_drive(Call::Folder)));
+                }
                 let mut folder = self.real.folder(at, will)?;
                 self.pretend(&mut folder);
                 if self.pulled(folder.volume.id) {

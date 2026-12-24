@@ -86,6 +86,8 @@ impl Real {
             bin: kind == 3 && matches!(fs, Fs::Ntfs | Fs::Refs) && letter(dos).is_some(),
             sector: sector.max(4096),
             read_only: flags & 0x8_0000 != 0,
+            streams: flags & 0x4_0000 != 0,
+            encrypts: flags & 0x2_0000 != 0,
         });
         known.insert(root, v.clone());
         Ok(v)
@@ -186,26 +188,42 @@ fn guid_of(root: &Path) -> Option<u128> {
     let hex: String = text.split_once('{')?.1.split_once('}')?.0.replace('-', "");
     u128::from_str_radix(&hex, 16).ok()
 }
-/// Which drive or share this is, by the root of a place on it.
+/// Which drive or share this is, by the root of a place on it. A share has no
+/// GUID, and all those of one disk have one serial number, so its path stands
+/// in for the GUID. One share by two names is then two drives, and that is the
+/// safe way round.
 pub(crate) fn identity(root: &Path, serial: u64) -> VolumeId {
+    let by_path = || {
+        let path = fold(&wide(root.as_os_str()));
+        path.iter()
+            .flat_map(|u| u.to_le_bytes())
+            .fold(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d, |h: u128, b| {
+                (h ^ u128::from(b)).wrapping_mul(0x0100_0000_0000_0000_0000_013b)
+            })
+    };
     VolumeId {
-        guid: guid_of(root).unwrap_or(0),
+        guid: guid_of(root).unwrap_or_else(by_path),
         serial,
     }
 }
 /// The name of an open file in the letters of the disk. `guid` is false where
-/// a drive has none: on a server.
+/// a drive has none: on a server. That may not know the letters either, and
+/// then it is the name by which the file was opened.
 pub(crate) fn name_of(file: &File, guid: bool) -> Res<Name> {
-    let place = guid
-        .then(|| resolved(file.raw(), VOLUME_NAME_GUID))
-        .flatten();
-    place
+    guid.then(|| resolved(file.raw(), VOLUME_NAME_GUID))
+        .flatten()
+        .or_else(|| resolved(file.raw(), FILE_NAME_NORMALIZED))
+        .or_else(|| resolved(file.raw(), FILE_NAME_OPENED))
         .and_then(|p| Name::of(&p))
         .ok_or(Fault::new(Call::Look, ERROR_INVALID_NAME.0))
 }
-/// `CopyFile2` with the flags this Windows knows.
+/// `CopyFile2` with the flags this Windows knows. Before 22H2 it refuses the
+/// one for holes, and then they are filled with zeros.
 pub(crate) fn with_flags(copy: impl Fn(COPYFILE_FLAGS) -> Res<()>) -> Res<()> {
-    copy(COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_ENABLE_SPARSE_COPY)
+    match copy(COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_ENABLE_SPARSE_COPY) {
+        Err(f) if f.code == ERROR_INVALID_PARAMETER.0 => copy(COPY_FILE_FAIL_IF_EXISTS),
+        r => r,
+    }
 }
 pub(crate) fn from(call: Call, e: &windows::core::Error) -> Fault {
     Fault::new(call, e.code().0 as u32)
@@ -260,15 +278,28 @@ fn look_at(handle: HANDLE, volume: &Volume, call: Call) -> Res<Look> {
     };
     let written = time(info.ftLastWriteTime);
     let dir = attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+    let size = u64::from(info.nFileSizeHigh) << 32 | u64::from(info.nFileSizeLow);
+    let mut more = FILE_STANDARD_INFO::default();
+    let holes = attrs & FILE_ATTRIBUTE_SPARSE_FILE.0 != 0
+        && unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FileStandardInfo,
+                (&raw mut more).cast(),
+                size_of::<FILE_STANDARD_INFO>() as u32,
+            )
+        }
+        .is_ok();
     Ok(Look {
+        room: if holes {
+            more.AllocationSize as u64
+        } else {
+            size
+        },
         stamp: Stamp {
             volume: volume.id,
             id,
-            size: if dir {
-                0
-            } else {
-                u64::from(info.nFileSizeHigh) << 32 | u64::from(info.nFileSizeLow)
-            },
+            size: if dir { 0 } else { size },
             written: if dir { 0 } else { written },
             hash: None,
         },
@@ -407,6 +438,8 @@ impl Sys for Real {
             bin: false,
             sector: 0,
             read_only: false,
+            streams: false,
+            encrypts: false,
         };
         look_at(file.raw(), &volume, Call::Look)
     }
@@ -1049,6 +1082,7 @@ fn listed(
         links: 0,
         created: created as u64,
         written: written as u64,
+        room: size as u64,
     }
 }
 /// Every name of a file that has several, as places on its volume.

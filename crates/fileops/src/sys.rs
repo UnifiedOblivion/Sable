@@ -184,17 +184,24 @@ pub struct Volume {
     pub bin: bool,
     pub sector: u32,
     pub read_only: bool,
+    /// It keeps more than one stream of a file.
+    pub streams: bool,
+    /// It can keep a file encrypted.
+    pub encrypts: bool,
 }
 impl Volume {
+    /// Many servers say that they are NTFS as well. Whether their IDs last,
+    /// and what their flush promises, nobody knows.
     pub fn lasting_ids(&self) -> bool {
-        matches!(self.fs, Fs::Ntfs | Fs::Refs)
-    }
-    pub fn streams(&self) -> bool {
-        self.lasting_ids()
+        self.local && matches!(self.fs, Fs::Ntfs | Fs::Refs)
     }
     /// Many flushes can share one wait for the disk.
     pub fn flush_later(&self) -> bool {
-        self.fs == Fs::Ntfs
+        self.local && self.fs == Fs::Ntfs
+    }
+    /// A file with holes takes only the room of what is in it.
+    pub fn holes(&self) -> bool {
+        self.lasting_ids()
     }
     /// The largest file it holds.
     pub fn largest(&self) -> u64 {
@@ -243,6 +250,9 @@ pub struct Look {
     pub links: u32,
     pub created: u64,
     pub written: u64,
+    /// What the content takes on its drive: less than the size where the file
+    /// has holes. Not known from a list.
+    pub room: u64,
 }
 pub const READ_ONLY: u32 = 0x1;
 pub const HIDDEN: u32 = 0x2;
@@ -509,7 +519,9 @@ pub trait Sys: Send + Sync {
     fn link_data(&self, link: &File) -> Res<Vec<u8>>;
     fn make_link(&self, at: &Folder, name: &Name, directory: bool, data: &[u8]) -> Res<()>;
     fn dress(&self, file: &File, dress: Dress) -> Res<()>;
-    /// Give the open file another name on the same volume. Never replaces.
+    /// Give the open file another name on the same volume. Never replaces
+    /// another file. If the name is one of this same file, which has several
+    /// then, Windows says yes, and the name it was opened by is gone.
     fn rename(&self, file: &File, to: &Folder, name: &Name) -> Res<()>;
     /// The one rename that replaces. Only for files of our own that are kept
     /// by writing a new one: the journal.
