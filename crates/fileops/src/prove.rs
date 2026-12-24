@@ -1,0 +1,193 @@
+//! Whether two files are the same, byte by byte.
+use crate::{job::*, names::*, sys::*};
+use windows::Win32::Security::Cryptography::*;
+
+const PART: usize = 1 << 20;
+/// Large enough that reading both at once is worth two threads.
+const LARGE: u64 = 16 << 20;
+
+/// Memory as reading past Windows' own wants it.
+struct Aligned(Vec<u8>, usize);
+impl Aligned {
+    fn new(size: usize) -> Self {
+        let all = vec![0u8; size + 4096];
+        let from = all.as_ptr().align_offset(4096);
+        Self(all, from)
+    }
+    fn part(&mut self) -> &mut [u8] {
+        let (from, size) = (self.1, self.0.len() - 4096);
+        &mut self.0[from..from + size]
+    }
+}
+/// Fill as much as there is.
+fn fill(sys: &dyn Sys, file: &File, at: u64, into: &mut [u8]) -> Res<usize> {
+    let mut done = 0;
+    while done < into.len() {
+        match sys.read(file, at + done as u64, &mut into[done..])? {
+            0 => break,
+            n => done += n,
+        }
+        // From the disk itself only whole sectors can be asked for, so less
+        // than that is the end.
+        if done % 4096 != 0 {
+            break;
+        }
+    }
+    Ok(done)
+}
+/// Whether this is what a cut leaves of a copy: no longer than the whole, and
+/// zeros wherever it is not the same. Then nothing is in it that the whole does
+/// not have.
+pub fn is_part(sys: &dyn Sys, part: &File, whole: &File) -> Res<bool> {
+    let (mut one, mut two) = (vec![0; 1 << 16], vec![0; 1 << 16]);
+    let mut at = 0;
+    loop {
+        let n = fill(sys, part, at, &mut one)?;
+        let m = fill(sys, whole, at, &mut two[..])?;
+        let fits = |(a, b): (&u8, &u8)| a == b || *a == 0;
+        if n > m || !one[..n].iter().zip(&two[..n]).all(fits) {
+            return Ok(false);
+        }
+        if n < one.len() {
+            return Ok(true);
+        }
+        at += n as u64
+    }
+}
+/// Compare an open file with another, to the last byte. `told` hears how many
+/// were compared and can stop it.
+pub fn same(sys: &dyn Sys, a: &File, b: &File, told: Told) -> Res<bool> {
+    let large = a.look.stamp.size > LARGE;
+    let size = if large {
+        4 * PART
+    } else {
+        (a.look.stamp.size as usize + 1)
+            .next_multiple_of(4096)
+            .min(PART)
+    };
+    let (mut one, mut two) = (Aligned::new(size), Aligned::new(size));
+    let mut at = 0;
+    loop {
+        let (x, y) = (one.part(), two.part());
+        let (n, m) = if large {
+            std::thread::scope(|s| {
+                let other = s.spawn(|| fill(sys, b, at, y));
+                (
+                    fill(sys, a, at, x),
+                    other.join().expect("reading does not panic"),
+                )
+            })
+        } else {
+            (fill(sys, a, at, x), fill(sys, b, at, y))
+        };
+        let (n, m) = (n?, m?);
+        if n != m || x[..n] != y[..m] {
+            return Ok(false);
+        }
+        at += n as u64;
+        if n < size {
+            return Ok(true);
+        }
+        if !told(at) {
+            return Err(Fault::new(Call::Read, 1235));
+        }
+    }
+}
+
+/// For drives where a file has no lasting ID.
+pub fn hash(sys: &dyn Sys, file: &File) -> Res<[u8; 32]> {
+    struct Hash(BCRYPT_HASH_HANDLE);
+    impl Drop for Hash {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = BCryptDestroyHash(self.0);
+            }
+        }
+    }
+    let fault = |s: windows::Win32::Foundation::NTSTATUS| {
+        if s.is_ok() {
+            Ok(())
+        } else {
+            Err(Fault::new(Call::Read, s.0 as u32))
+        }
+    };
+    let mut hash = Hash(BCRYPT_HASH_HANDLE::default());
+    fault(unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut hash.0, None, None, 0) })?;
+    let (mut part, mut at) = (vec![0; PART], 0);
+    loop {
+        let n = sys.read(file, at, &mut part)?;
+        if n == 0 {
+            break;
+        }
+        fault(unsafe { BCryptHashData(hash.0, &part[..n], 0) })?;
+        at += n as u64;
+    }
+    let mut out = [0; 32];
+    fault(unsafe { BCryptFinishHash(hash.0, &mut out, 0) })?;
+    Ok(out)
+}
+/// Whether what has this name is still what a stamp says. Without an ID and
+/// with a hash on record, the content is read.
+pub fn is(sys: &dyn Sys, at: &Folder, name: &Name, stamp: &Stamp) -> Res<bool> {
+    let file = sys.open(at, name, How::Look)?;
+    if !file.stamp().unchanged(stamp) {
+        return Ok(false);
+    }
+    match stamp.hash {
+        Some(want) if stamp.id == 0 && !file.look.directory() => {
+            Ok(hash(sys, &sys.open(at, name, How::Read)?)? == want)
+        }
+        _ => Ok(true),
+    }
+}
+/// The original of a copy, held open, if it is there unchanged. Only then may
+/// the copy go for good. Without an ID, another file of its size and time
+/// could stand there, and nobody has its hash: the two are compared.
+pub fn original(
+    sys: &dyn Sys,
+    (at, name): (&Folder, &Name),
+    stamp: &Stamp,
+    (beside, copy): (&Folder, &Name),
+) -> Option<File> {
+    let file = sys
+        .open(at, name, How::Read)
+        .ok()
+        .filter(|f| f.stamp().unchanged(stamp))?;
+    if stamp.id == 0 {
+        let copy = sys.open(beside, copy, How::Read).ok()?;
+        same(sys, &file, &copy, &|_| true)
+            .ok()
+            .filter(|same| *same)?;
+    }
+    Some(file)
+}
+/// Two whole trees, for what Windows' engine wrote and nobody could flush.
+/// Says what differs first.
+pub fn same_tree(sys: &dyn Sys, a: (&Folder, &Name), b: (&Folder, &Name)) -> Result<bool, Trouble> {
+    let (one, two) = (
+        sys.open(a.0, a.1, How::Look)?,
+        sys.open(b.0, b.1, How::Look)?,
+    );
+    if one.look.folder() != two.look.folder() || one.look.link() || two.look.link() {
+        return Ok(false);
+    }
+    if !one.look.folder() {
+        let (one, two) = (
+            sys.open(a.0, a.1, How::Read)?,
+            sys.open(b.0, b.1, How::Read)?,
+        );
+        return Ok(same(sys, &one, &two, &|_| true)?);
+    }
+    let below = |f: &Folder, n: &Name| sys.folder(&f.place.join(n.os()), crate::guard::Will::Read);
+    let (x, y) = (below(a.0, a.1)?, below(b.0, b.1)?);
+    let (all, other) = (sys.list(&x)?, sys.list(&y)?);
+    if all.len() != other.len() {
+        return Ok(false);
+    }
+    for e in all {
+        if !same_tree(sys, (&x, &e.name), (&y, &e.name))? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}

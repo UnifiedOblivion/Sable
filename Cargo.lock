@@ -88,6 +88,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fileops"
+version = "0.8.1"
+dependencies = [
+ "platform-win",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "files"
 version = "0.8.1"
 dependencies = [
@@ -285,6 +294,7 @@ dependencies = [
  "artifacts",
  "capture",
  "dock",
+ "fileops",
  "files",
  "island",
  "platform-win",

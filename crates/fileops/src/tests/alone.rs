@@ -1,0 +1,373 @@
+//! Steps that only show in one situation of their own, for the table in
+//! `steps`: each scenario is good as it is, and goes wrong without its step.
+use super::{
+    found::*,
+    order::{self, repair_in_order},
+    power::spoiled,
+    steps::writes,
+    stops::calls,
+    world::*,
+};
+use crate::{job::*, lab::*, plan::*, sys::*};
+use std::{
+    fs,
+    path::Path,
+    sync::atomic::{AtomicU64, Ordering::*},
+};
+
+type Scenario = fn(Option<Step>) -> Result<(), String>;
+/// The scenario of this step, if it needs one.
+pub fn alone(step: Step) -> Option<Scenario> {
+    Some(match step {
+        Step::Record(12 | 13) => a_name_that_is_taken,
+        Step::Record(14) => cancelled_and_cut,
+        Step::Record(15) => changed_before_it_was_read,
+        Step::Record(21) => a_temporary_file_that_stays,
+        Step::Record(22) => in_use_and_cut,
+        Step::FlushBack => an_old_file_under_another_name,
+        Step::FlushJournal | Step::FlushSwap => a_list_and_a_power_cut,
+        Step::FlushAgain => a_stick_after_a_cut,
+        Step::ProofOfStreams => a_wrong_byte_in_a_stream,
+        Step::ProofOfFolder => a_wrong_byte_on_a_folder,
+        Step::ProofOfLinks => another_link,
+        Step::ProofAgain => a_byte_that_turned,
+        _ => return None,
+    })
+}
+fn is(what: bool, why: impl FnOnce() -> String) -> Result<(), String> {
+    if what {
+        Ok(())
+    } else {
+        Err(why())
+    }
+}
+/// A temporary file gets its name.
+fn naming(call: Call, path: &Path) -> bool {
+    call == Call::Rename && ends_with(path, ".tmp")
+}
+/// Somebody takes the name at the last moment, and the user keeps both.
+fn a_name_that_is_taken(without: Option<Step>) -> Result<(), String> {
+    let (room, w) = world("late", &[("a/1", "one"), ("b/", "")], |r| {
+        let at = r.at("b/1");
+        Rules {
+            hook: before(naming, Box::new(move || fs::write(&at, "another").unwrap())),
+            without,
+            ..two_drives(r)
+        }
+    });
+    let r = w.job(&moved(&room, &["a/1"], "b"), both);
+    let r = r.map_err(|t| format!("{t:?}"))?;
+    let now = shown(&seen(&room));
+    let want = ["a/", "b/", "b/1=another", "b/1 (2)=one"];
+    is(
+        r.asked.len() == 1 && r.all_done() && now.iter().all(|n| want.contains(&n.as_str())),
+        || format!("{:?}, there is {now:?}", r.ends),
+    )
+}
+/// The user ends a move while it copies, and its process ends a little later.
+/// The next worker does not go on with it.
+fn cancelled_and_cut(without: Option<Step>) -> Result<(), String> {
+    let go = |cancel, stop, without| {
+        let (room, mut w) = world("cancelled", &[("a/1", "one"), ("b/", "")], |r| Rules {
+            stop,
+            without,
+            ..two_drives(r)
+        });
+        w.cancel = cancel;
+        let _ = w.job(&moved(&room, &["a/1"], "b"), replace);
+        let log = w.lab.log();
+        (room, log)
+    };
+    let log = go(None, None, None).1;
+    let copied = log.iter().find(|l| l.call == Call::Copy).unwrap().n;
+    // Then the first thing that goes on record is that.
+    let log = go(Some(copied), None, None).1;
+    let written = |l: &&Line| l.n > copied && l.call == Call::Flush && !ends_with(&l.at, ".tmp");
+    let first = log.iter().find(written).unwrap().n;
+    for n in first..log.last().unwrap().n {
+        let (room, _) = go(Some(copied), Some(Stop::After(n)), without);
+        let w = World::new(&room, two_drives(&room)).unwrap();
+        w.repair(replace).map_err(|t| format!("{n}: {t:?}"))?;
+        is(room.at("a/1").exists() && !room.at("b/1").exists(), || {
+            format!("it went on after Cancel, cut after {n}")
+        })?
+    }
+    Ok(())
+}
+/// A move to a stick, cut anywhere. Before a source goes, the new file is
+/// flushed once more: nobody knows whether that was done.
+fn a_stick_after_a_cut(without: Option<Step>) -> Result<(), String> {
+    let case = CASES.iter().find(|c| c.name == "to a stick").unwrap();
+    for n in 1..=calls(case, Kind::Copy) {
+        repair_in_order(case, Kind::Copy, n, without).map_err(|e| format!("after {n}: {e}"))?;
+    }
+    Ok(())
+}
+/// Each write of a move with a stream, with a wrong byte in it.
+fn a_wrong_byte_in_a_stream(without: Option<Step>) -> Result<(), String> {
+    let case = CASES.iter().find(|c| c.name == "to another drive").unwrap();
+    for n in writes(case, Kind::Copy) {
+        for seed in 1..6 {
+            spoiled((case, Kind::Copy, n, seed), without)?;
+        }
+    }
+    Ok(())
+}
+/// The same for what is written on a folder that is copied. Its source stays,
+/// and the user hears that the stream did not come along.
+fn a_wrong_byte_on_a_folder(without: Option<Step>) -> Result<(), String> {
+    let all = [("a/d/1", "one"), ("a/d:side", "side"), ("b/", "")];
+    let go = |spoil| {
+        let (room, w) = world("onfolder", &all, |r| Rules {
+            spoil,
+            without,
+            ..two_drives(r)
+        });
+        let r = w.job(&copy(&room, &["a/d"], "b"), replace).unwrap();
+        (room, r, w.lab.log())
+    };
+    let log = go(None).2;
+    for l in log.iter().filter(|l| ends_with(&l.at, r"\d:side:$data")) {
+        let (room, r, _) = go(Some((l.n, 1)));
+        let same = read(&room, "b/d:side").as_deref() == Some("side");
+        let said = r.ends.iter().any(|e| e.notes.contains(&Note::Streams));
+        is(same || said, || format!("{l:?}: {:?}", r.ends))?
+    }
+    Ok(())
+}
+/// A source that was written to after the plan and before it was read. Cut
+/// anywhere, that one is the source, and it goes when its copy is there.
+fn changed_before_it_was_read(without: Option<Step>) -> Result<(), String> {
+    for n in opened().. {
+        let (room, w) = world("again", &[("a/1", "one"), ("b/", "")], |r| Rules {
+            stop: Some(Stop::After(n)),
+            without,
+            ..two_drives(r)
+        });
+        let draft = w.engine.plan(7, &moved(&room, &["a/1"], "b"));
+        fs::write(room.at("a/1"), "newer").unwrap();
+        if draft.refused.is_none() {
+            let _ = w.begin(draft, replace);
+        }
+        let stopped = w.lab.stopped();
+        drop(w);
+        let w = World::new(&room, two_drives(&room)).unwrap();
+        w.repair(replace).map_err(|t| format!("{n}: {t:?}"))?;
+        let now = shown(&seen(&room));
+        if w.engine
+            .jobs()
+            .pop()
+            .is_some_and(|j| !j.plan.items.is_empty())
+        {
+            is(now == ["a/", "b/", "b/1=newer"], || {
+                format!("after {n}: there is {now:?}")
+            })?
+        }
+        if !stopped {
+            break;
+        }
+    }
+    Ok(())
+}
+/// The user ends a job, and what it had written cannot be removed just then.
+/// The next worker does that.
+fn a_temporary_file_that_stays(without: Option<Step>) -> Result<(), String> {
+    let all = [("a/1", "one"), ("b/", "")];
+    let mut left = 0;
+    for n in opened().. {
+        let (room, mut w) = world("stray", &all, |r| Rules {
+            always: vec![(Call::Remove, ".tmp".into(), 5)],
+            without,
+            ..two_drives(r)
+        });
+        w.cancel = Some(n);
+        let _ = w.job(&copy(&room, &["a/1"], "b"), replace);
+        let count = w.lab.count();
+        drop(w);
+        left += u64::from(clean(&room).is_err());
+        let w = World::new(&room, two_drives(&room)).unwrap();
+        w.repair(replace).map_err(|t| format!("{n}: {t:?}"))?;
+        clean(&room).map_err(|why| format!("cancelled at {n}: {why}"))?;
+        if n >= count {
+            break;
+        }
+    }
+    is(left > 0, || "it was never left".into())
+}
+/// Somebody was writing to a file while it was copied, and the process ends.
+fn in_use_and_cut(without: Option<Step>) -> Result<(), String> {
+    for n in opened().. {
+        let (stopped, end) = noted(
+            &[("a/1", "one"), ("b/", "")],
+            plain_rules,
+            &Note::InUse,
+            n,
+            without,
+        );
+        if let Some(end) = end {
+            is(end.notes.contains(&Note::InUse), || {
+                format!("after {n}: {end:?}")
+            })?
+        }
+        if !stopped {
+            break;
+        }
+    }
+    Ok(())
+}
+/// The old file is set aside, somebody takes its name, and the user keeps both.
+/// So nothing replaces the old one, and it comes back under another name. That
+/// is said when it is on the disk.
+fn an_old_file_under_another_name(without: Option<Step>) -> Result<(), String> {
+    let (room, w) = world("back", &[("a/1", "new"), ("b/1", "old")], |r| {
+        let at = r.at("b/1");
+        Rules {
+            volumes: vec![(r.at("home"), drive(9, Fs::Ntfs))],
+            hook: before(naming, Box::new(move || fs::write(&at, "another").unwrap())),
+            without,
+            ..no_bin(r)
+        }
+    });
+    let first = |q: &Question| match &q.clash {
+        Clash::Taken(3, ..) => replace(q),
+        _ => both(q),
+    };
+    let r = w.job(&copy(&room, &["a/1"], "b"), first);
+    let r = r.map_err(|t| format!("{t:?}"))?;
+    let old = |n: &Note| match n {
+        Note::OldNamed(name) => fs::read_to_string(room.at("b").join(name.os())).ok(),
+        _ => None,
+    };
+    let old = r.ends[0].notes.iter().find_map(old);
+    is(old.as_deref() == Some("old"), || {
+        format!("{:?}, there is {:?}", r.ends, shown(&seen(&room)))
+    })?;
+    order::check(&w.lab.log(), vec![], false).map(|_| ())
+}
+/// The user protects a drive, and the power goes at any call of that, with
+/// any part of what was not flushed. The jobs are there, a list is there, and
+/// once the user has heard that it is set it is the new one.
+fn a_list_and_a_power_cut(without: Option<Step>) -> Result<(), String> {
+    let (old, new) = (drive(5, Fs::Ntfs).id, drive(6, Fs::Ntfs).id);
+    for n in 1.. {
+        let mut done = false;
+        for seed in n * 6..n * 6 + 6 {
+            let (room, w) = world("list", &[("a/1", "one"), ("b/", "")], plain_rules);
+            w.job(&copy(&room, &["a/1"], "b"), replace).unwrap();
+            w.engine.set_never(vec![old]).unwrap();
+            drop(w);
+            let lab = Lab::new(
+                room.path(),
+                Rules {
+                    volumes: vec![(room.at("home"), drive(9, Fs::Ntfs))],
+                    power: Some(seed),
+                    stop: Some(Stop::After(n)),
+                    without,
+                    ..Rules::default()
+                },
+            );
+            let set = World::over(lab.clone()).is_ok_and(|w| w.engine.set_never(vec![new]).is_ok());
+            done = !lab.stopped();
+            lab.lose();
+            let w = World::new(&room, plain_rules(&room)).map_err(|f| format!("{n}: {f:?}"))?;
+            let list = w.engine.never();
+            let good = |l: &Vec<VolumeId>| l.contains(&new) || (!set && l.contains(&old));
+            is(
+                list.as_ref().is_some_and(good) && w.engine.jobs().len() == 1,
+                || {
+                    let jobs = w.engine.jobs().len();
+                    format!("after {n}, seed {seed}, set {set}: {list:?} and {jobs} jobs")
+                },
+            )?;
+            // Whatever the dice say.
+            order::check(&lab.log(), vec![], false)?;
+        }
+        if done {
+            break;
+        }
+    }
+    Ok(())
+}
+/// The new link leads somewhere else than its source, which stays.
+fn another_link(without: Option<Step>) -> Result<(), String> {
+    let all = [("a/", ""), ("b/", ""), ("t/1", "one"), ("u/2", "two")];
+    let (room, w) = world("link", &all, |r| {
+        let (made, there) = (AtomicU64::new(0), r.at("u"));
+        let hook: Hook = Box::new(move |_, call, path| {
+            if call == Call::MakeLink {
+                made.store(1, SeqCst)
+            } else if call == Call::Open && ends_with(path, ".tmp") && made.swap(0, SeqCst) == 1 {
+                fs::remove_dir(path).unwrap();
+                junction(path, &there)
+            }
+        });
+        Rules {
+            hook: Some(hook),
+            without,
+            ..two_drives(r)
+        }
+    });
+    junction(&room.at("a/way"), &room.at("t"));
+    let r = w.job(&moved(&room, &["a/way"], "b"), replace);
+    let leads = |p: &str| fs::read_link(room.at(p)).ok();
+    let whole = [leads("a/way"), leads("b/way")]
+        .iter()
+        .flatten()
+        .any(|l| l.ends_with("t"));
+    is(whole, || {
+        format!("{r:?}, there is {:?}", shown(&seen(&room)))
+    })
+}
+/// A process ends in a move, and a byte of the new file turns before the next
+/// one comes. The source does not go for that.
+fn a_byte_that_turned(without: Option<Step>) -> Result<(), String> {
+    for n in opened().. {
+        let (room, w) = world("turned", &[("a/1", "one"), ("b/", "")], |r| Rules {
+            stop: Some(Stop::After(n)),
+            ..two_drives(r)
+        });
+        let _ = w.job(&moved(&room, &["a/1"], "b"), replace);
+        let stopped = w.lab.stopped();
+        drop(w);
+        for new in fs::read_dir(room.at("b")).unwrap().flatten() {
+            let mut open = fs::File::options();
+            let file = open.write(true).open(new.path()).unwrap();
+            let when = file.metadata().unwrap().modified().unwrap();
+            use std::os::windows::fs::FileExt;
+            file.seek_write(b"!", 0).unwrap();
+            file.set_modified(when).unwrap()
+        }
+        let there = room.at("a/1").exists();
+        let rules = Rules {
+            without,
+            ..two_drives(&room)
+        };
+        let w = World::new(&room, rules).unwrap();
+        w.repair(replace).map_err(|t| format!("{n}: {t:?}"))?;
+        is(!there || has(&room, "one"), || {
+            format!("after {n}: there is {:?}", shown(&seen(&room)))
+        })?;
+        if !stopped {
+            break;
+        }
+    }
+    Ok(())
+}
+/// As they are, all of them are good.
+#[test]
+fn each_step_alone() {
+    let all = (2..=23).map(Step::Record).chain([
+        Step::FlushBack,
+        Step::FlushJournal,
+        Step::FlushAgain,
+        Step::ProofOfStreams,
+        Step::ProofOfLinks,
+        Step::ProofOfFolder,
+        Step::ProofAgain,
+    ]);
+    for step in all {
+        if let Some(scenario) = alone(step) {
+            scenario(None).unwrap_or_else(|why| panic!("{step:?}: {why}"))
+        }
+    }
+}
