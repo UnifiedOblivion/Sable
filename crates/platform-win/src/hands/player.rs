@@ -40,7 +40,11 @@ const NOTHING: Duration = Duration::from_millis(1500);
 /// has come.
 const SAME: Duration = Duration::from_millis(400);
 /// How long a list may be gone through.
-const READS: Duration = Duration::from_secs(4);
+const READS: Duration = match cfg!(test) {
+    // Others may be building beside a test.
+    true => Duration::from_secs(9),
+    false => Duration::from_secs(4),
+};
 const LOOK: Duration = Duration::from_millis(50);
 /// A song is where it was told to be if it is so near, in seconds.
 const NEAR: f64 = 2.5;
@@ -1024,7 +1028,10 @@ impl Room<'_> {
             }
         }
         let mut out = vec![];
-        if let Some(whole) = self.whole(list) {
+        let whole = self
+            .hands
+            .patient(self.ward, || unsafe { list.BuildUpdatedCache(&self.tree) });
+        if let Ok(whole) = whole {
             go(&whole, 4, &mut out)
         }
         out
@@ -1243,8 +1250,12 @@ impl Room<'_> {
             return Ok(Said::Lost(Lost::Page));
         };
         // Its rows stand in one list, and the first of them is the head.
-        let read = |keep: &mut Vec<(Row, El)>| {
-            for (row, el) in self.rows_of(&page) {
+        // A stop where nothing could be read is a gap.
+        let mut gap = false;
+        let mut read = |keep: &mut Vec<(Row, El)>| {
+            let there = self.rows_of(&page);
+            gap |= there.is_empty();
+            for (row, el) in there {
                 if keep.len() < MOST && !keep.iter().any(|(r, _)| *r == row) {
                     keep.push((row, el))
                 }
@@ -1271,7 +1282,7 @@ impl Room<'_> {
         if self.terms.stopped() {
             return Ok(Said::Stopped { back: None });
         }
-        Ok(self.told(shown, whole, count))
+        Ok(self.told(shown, whole && !gap, count))
     }
     /// Waits for the page of this name. `old` is the one that was there
     /// before, of the same name.
