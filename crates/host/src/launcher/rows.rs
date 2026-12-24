@@ -84,6 +84,7 @@ impl Launcher {
                 Some(i) if self.states[i] == "On" => "Turn off",
                 _ => "Turn on",
             },
+            "Open" if self.ask_row_is(e) => "Ask",
             "Open" if e.kind == Kind::Command && !self.web_row_is(e) => "Run",
             word => word,
         }
@@ -432,6 +433,14 @@ impl Launcher {
         };
         if web {
             return "Opens in your default browser".into();
+        }
+        if self.ask_row_is(e) {
+            return if self.request {
+                "Done on this PC. The Notch says how it went"
+            } else {
+                "Answered in the Notch"
+            }
+            .into();
         }
         let details = self.prefs.search_file_details;
         if self.prefs.search_type_labels && !(details && e.file_info.is_some()) {

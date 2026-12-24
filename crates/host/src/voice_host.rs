@@ -261,15 +261,19 @@ impl App {
         self.reply_id = Some(id);
         true
     }
-    /// Ask what was typed in the Side Notch. The answer comes in the Notch,
-    /// as it does to a spoken question. False where it cannot be asked, and
-    /// the Notch has said why.
+    /// Ask what was typed in the Side Notch or in Search. The answer comes in
+    /// the Notch, as it does to a spoken question. False where it cannot be
+    /// asked, and the Notch has said why.
     pub fn ask_typed(&mut self, words: String) -> bool {
         let p = &self.bar.prefs;
         if !self.bar.writable {
             return false;
         }
-        if p.voice_mode == VoiceMode::Cloud && !voice::secrets::has_key() {
+        // What is known here is done here, and needs no key.
+        let known = p.ask_acts
+            && voice::desktop::parse(&words)
+                .is_some_and(|c| c.targets_installed_app(&self.known_apps()));
+        if !known && p.voice_mode == VoiceMode::Cloud && !voice::secrets::has_key() {
             self.notice("No OpenRouter key yet. Add one in Voice & Assistant.");
             return false;
         }

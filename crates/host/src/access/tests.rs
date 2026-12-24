@@ -717,13 +717,7 @@ fn search_lists_its_field_its_results_and_its_menu() {
             let field = tree.focused().expect("the field has the keyboard");
             assert_eq!(field.part, Part::Edit);
             assert_eq!(field.value.as_deref(), Some("studio"));
-            named(
-                &tree,
-                &format!(
-                    "{} results",
-                    bar.search.hits.len() - usize::from(bar.web_row)
-                ),
-            );
+            named(&tree, &format!("{} results", bar.found()));
             let all = bar.search.hits.len() as i32;
             let first = named(&tree, "Studio 0");
             assert_eq!(first.part, Part::ListItem);

@@ -572,6 +572,26 @@ impl App {
                     self.toggle_voice_click(voice::pipeline::Mode::Ask { web_search: false });
                     return Ok(());
                 }
+                launcher::ASK => {
+                    // As with the web: the row asks what was typed, and the
+                    // command found by name asks for the words first.
+                    if self.bar.argument.is_none() && !self.bar.ask_row {
+                        self.bar.argument = Some(String::new());
+                        return Ok(());
+                    }
+                    let words = self.bar.argument.as_deref().unwrap_or(&self.bar.query);
+                    let words = words.trim().to_owned();
+                    if words.is_empty() {
+                        self.bar.status = "Type what to ask".into();
+                        return Ok(());
+                    }
+                    self.bar.remember();
+                    // The app that was in front is in front again, so "this
+                    // window" is the one the person means.
+                    self.close(true, false)?;
+                    self.ask_typed(words);
+                    return Ok(());
+                }
                 "circle" => {
                     self.bar.remember();
                     self.close(true, false)?;

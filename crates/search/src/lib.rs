@@ -562,18 +562,33 @@ impl Search {
         self.hits.push(Hit { id, score: 0 });
         self.selected.get_or_insert(id);
     }
-    /// Put a catalog row after every other result, adding it if it did not
-    /// rank. The selection stays on the row it was on, and ranking is
-    /// untouched. The one exception is this row itself: chosen only because
-    /// nothing else had matched yet, it gives way to the first real match.
-    pub fn pin_last(&mut self, id: u32) {
-        self.hits.retain(|h| h.id != id);
-        self.hits.push(Hit { id, score: 0 });
+    /// Put catalog rows after every other result, in this order, adding those
+    /// that did not rank. The selection stays on the row it was on, and
+    /// ranking is untouched. The one exception are these rows themselves:
+    /// chosen only because nothing else had matched yet, they give way to
+    /// the first real match.
+    pub fn pin_last(&mut self, ids: &[u32]) {
+        self.hits.retain(|h| !ids.contains(&h.id));
+        let alone = self.hits.is_empty();
+        self.hits.extend(ids.iter().map(|&id| Hit { id, score: 0 }));
         if self.fallback && !self.manual {
             self.selected = None
         }
-        self.fallback = self.selected.is_none() && self.hits.len() == 1;
-        self.selected.get_or_insert(self.hits[0].id);
+        self.fallback = self.selected.is_none() && alone;
+        self.selected = self.selected.or(self.hits.first().map(|h| h.id));
+        self.find_selected()
+    }
+    /// Put a catalog row before every other result, and choose it unless the
+    /// person has chosen another.
+    pub fn pin_first(&mut self, id: u32) {
+        self.hits.retain(|h| h.id != id);
+        self.hits.insert(0, Hit { id, score: 0 });
+        if !self.manual {
+            (self.selected, self.fallback) = (Some(id), false)
+        }
+        self.find_selected()
+    }
+    fn find_selected(&mut self) {
         self.position = self
             .hits
             .iter()
@@ -1160,35 +1175,67 @@ mod tests {
         let extra = (0..s.snapshot.rows.len() as u32)
             .find(|id| !s.hits.iter().any(|h| h.id == *id))
             .unwrap();
-        s.pin_last(extra);
-        s.pin_last(extra);
+        s.pin_last(&[extra]);
+        s.pin_last(&[extra]);
         assert_eq!(
             (s.hits.len(), s.hits.last().unwrap().id),
             (count + 1, extra)
         );
         assert_eq!((s.enter(), s.index()), (top, 0));
         // Moving the selected row moves the selection index with it.
-        s.pin_last(moved);
+        s.pin_last(&[moved]);
         assert_eq!((s.enter(), s.index()), (top, count));
         // With no result at all, the pinned row becomes the selection.
         s.query("zzqxjv");
         assert!(s.hits.is_empty() && s.enter().is_none());
-        s.pin_last(extra);
+        s.pin_last(&[extra]);
         assert_eq!((s.enter(), s.index()), (Some(extra), 0));
         // It gives way to the first file that arrives, and then stays put.
         for (name, chosen) in [("zzqxjv.txt", 0), ("zzqxjv 2.txt", 0)] {
             s.add_file(s.generation, name, name, "");
-            s.pin_last(extra);
+            s.pin_last(&[extra]);
             assert_eq!(s.index(), chosen);
             assert_ne!(s.enter(), Some(extra));
         }
         // Chosen by hand, it keeps the selection.
         s.query("zzqxjv");
-        s.pin_last(extra);
+        s.pin_last(&[extra]);
         s.navigate(0);
         s.add_file(s.generation, "zzqxjv.txt", "zzqxjv.txt", "");
-        s.pin_last(extra);
-        assert_eq!((s.enter(), s.index()), (Some(extra), 1))
+        s.pin_last(&[extra]);
+        assert_eq!((s.enter(), s.index()), (Some(extra), 1));
+        // Two of them give way together, and keep their order.
+        s.query("zzqxjv");
+        s.pin_last(&[extra, moved]);
+        assert_eq!((s.enter(), s.index()), (Some(extra), 0));
+        s.add_file(s.generation, "zzqxjv.txt", "zzqxjv.txt", "");
+        s.pin_last(&[extra, moved]);
+        assert_eq!(s.index(), 0);
+        assert_eq!((s.hits[1].id, s.hits[2].id), (extra, moved));
+        assert_ne!(s.enter(), Some(extra));
+        // With nothing to pin and nothing found there is nothing to choose.
+        s.query("zzqxjv");
+        s.pin_last(&[]);
+        assert_eq!(s.enter(), None)
+    }
+    #[test]
+    fn a_row_put_first_is_chosen_until_the_person_chooses() {
+        let mut s = Search::new(CatalogSnapshot::synthetic());
+        s.query("wifi");
+        let (top, count) = (s.enter().unwrap(), s.hits.len());
+        let extra = (0..s.snapshot.rows.len() as u32)
+            .find(|id| !s.hits.iter().any(|h| h.id == *id))
+            .unwrap();
+        s.pin_first(extra);
+        assert_eq!((s.enter(), s.index()), (Some(extra), 0));
+        assert_eq!((s.hits.len(), s.hits[1].id), (count + 1, top));
+        // Files that come later take nothing from it.
+        s.add_file(s.generation, "wifi.txt", "wifi.txt", "");
+        s.pin_first(extra);
+        assert_eq!((s.enter(), s.index()), (Some(extra), 0));
+        s.navigate(1);
+        s.pin_first(extra);
+        assert_eq!((s.enter(), s.index()), (Some(top), 1));
     }
     #[test]
     fn learns_query() {
