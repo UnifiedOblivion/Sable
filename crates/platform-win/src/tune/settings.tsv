@@ -1,0 +1,239 @@
+dark_mode	Dark mode	dark mode=dark|dark theme=dark|night theme=dark|windows dark=dark|go dark=dark|light mode=light|light theme=light|windows light=light|white mode=light	pick:dark,black/light,white,bright	o:dark:both	colors	f		-
+dark_mode_system	Dark taskbar and Start	dark taskbar=dark|taskbar dark=dark|dark start menu=dark|light taskbar=light|light start menu=light	pick:dark,black/light,white	o:dark:windows	colors	f		-
+transparency	Transparency effects	transparency|transparency effect|transparent window|see through window|glass effect|acrylic|blur effect	on	o:ui:transparency + r:C\Themes\Personalize\EnableTransparency:1/0:1:i + h:Personalize_Color_EnableTransparency	colors	f		-
+accent_colour	Accent color	accent color|theme color|system color|highlight color	pick:blue/green/red/orange/yellow/purple,violet/pink/teal/gray	o:accent	colors	f		-
+accent_auto	Accent color from the wallpaper	accent color from wallpaper|automatic accent color|match color to wallpaper|pick color from wallpaper	on	=r:U\Control Panel\Desktop\AutoColorization:1/0:0:n + p	colors	f		p
+accent_on_taskbar	Color on Start and the taskbar	color on taskbar|color on start|colored taskbar|accent color on taskbar|taskbar color	on	r:C\Themes\Personalize\ColorPrevalence:1/0:0:i	colors	f		-
+accent_on_titlebars	Color on title bars	color on title bar|colored title bar|title bar color|color on window border	on	r:M\Windows\DWM\ColorPrevalence:1/0:0:i	colors	f		-
+wallpaper	Wallpaper	wallpaper|desktop background|background picture|background image|my background	text	o:wallpaper	personalization-background	f		-
+wallpaper_fit	Wallpaper fit	wallpaper fit|fit wallpaper|stretch wallpaper=stretch|center wallpaper=center|tile wallpaper=tile|fill wallpaper=fill|span wallpaper=span|wallpaper position	pick:center,centre,middle/tile/stretch/fit/fill/span	o:wallpaper_fit	personalization-background	f		-
+wallpaper_slideshow	Next wallpaper	next wallpaper|next background|another wallpaper|different wallpaper|wallpaper slideshow next	do	do:next_wallpaper	personalization-background	f		n
+lock_screen_picture	Lock screen picture	lock screen picture|lock screen background|lock screen wallpaper|lock screen image	text	p	lockscreen	f		p
+lock_screen_tips	Tips on the lock screen	lock screen tip|lock screen ad|fun fact on lock screen|fact and tip on lock screen	on	r:C\ContentDeliveryManager\RotatingLockScreenOverlayEnabled&C\ContentDeliveryManager\SubscribedContent-338387Enabled:1/0:1:n	lockscreen	f		-
+lock_screen_widgets	Widgets on the lock screen	lock screen widget|weather on lock screen	on	h:Personalize_LockScreenWidgetsEnabled	lockscreen	f	26100	-
+theme	Theme	windows theme|change theme|theme pack|desktop theme|different theme	text	p	themes	f		p
+desktop_icons	Desktop icons	desktop icon|icon on desktop|hide desktop icon=off|show desktop icon=on|clean desktop=off|clean up desktop hide icon=off	on	o:desktop_icons	personalization	f		-
+contrast_theme	Contrast theme	high contrast|contrast theme|contrast mode|increased contrast	on	f:42:43:16	easeofaccess-highcontrast	a		-
+text_size	Text size	text size|font size|size of text|text bigger=+|bigger text=+|text larger=+|larger text=+|letter bigger=+|bigger letter=+|letter too small=+|text too small=+|text smaller=-|smaller text=-|text too big=-|text normal size=100|text back to normal=100	to:100-225/10%	o:ui:text_size + h:Accessibility_TextSizeScale	easeofaccess-display	f:2500		-
+animations	Animations	animation|animation effect|window animation|windows animation|reduce motion=off|less motion=off|moving effect	on	s:1042:1043:v	easeofaccess-visualeffects	f		-
+scroll_bars	Scroll bars hide by themselves	hide scroll bar=on|always show scroll bar=off|scroll bar disappear=on|auto hide scroll bar=on|scroll bar always visible=off	on	o:ui:scroll_bars + r:U\Control Panel\Accessibility\DynamicScrollbars:1/0:1:n	easeofaccess-visualeffects	f		-
+notification_time	How long notifications stay	notification time|how long notification stay|notification stay longer=+|notification disappear too fast=+|notification longer=+|notification shorter=-|notification for second|show notification for second|dismiss notification after	to:5-300/5 s	s:2016:2017:v	easeofaccess-visualeffects	f		-
+dynamic_lighting	Dynamic Lighting	dynamic lighting|rgb lighting|rgb light|keyboard light|keyboard lighting|rgb	on	r:M\Lighting\AmbientLightingEnabled:1/0:1:n	personalization-lighting	f	22631	-
+brightness_panel	Brightness	brightness|screen brightness|display brightness|brighter=+|screen brighter=+|display brighter=+|dim screen=-|dim display=-|dimmer=-|darker=-|screen darker=-|too bright=-|screen too bright=-|too dark=+|screen too dark=+|how bright	to:0-100/10%	o:panel + o:ddc:brightness	display	f:1500		-
+brightness_monitor	Brightness of a monitor	monitor brightness|monitor brighter=+|dim monitor=-|second screen brightness|external monitor brightness	to:0-100/10%	o:ddc:brightness	display	f:1500		-
+contrast_monitor	Contrast of a monitor	monitor contrast|screen contrast|display contrast|contrast of monitor	to:0-100/10%	o:ddc:contrast	display	f:1500		-
+night_light	Night light	night light|blue light|blue light filter|night mode|warm screen=on|eye protection|eye comfort	on	o:night:state + p	nightlight	f		-
+night_light_warmth	Night light strength	night light|night light strength|night light warmth|night light warmer=+|night light stronger=+|night light cooler=-|night light weaker=-|screen warmer=+|screen cooler=-|blue light filter	to:0-100/10%	o:night:warmth + p	nightlight	f		-
+night_light_schedule	Night light schedule	night light schedule|night light at sunset=sunset|night light from sunset=sunset|night light when sun=sunset|schedule night light=sunset|night light automatically=sunset	pick:off,never,manual/sunset,sundown,automatic	o:night:schedule + p	nightlight	f		-
+resolution	Screen resolution	resolution|screen resolution|display resolution	text	o:mode:size	display	fB:3000		-
+refresh_rate	Refresh rate	refresh rate|hertz|screen hertz|frame rate of screen	to:24-1000/1 Hz	o:mode:rate	display-advanced	fB:3000		-
+orientation	Screen orientation	rotate screen|rotate display|flip screen|flip display|screen orientation|turn screen|portrait mode=portrait|landscape mode=landscape|screen upside down=flipped|screen to portrait=portrait|screen to landscape=landscape	pick:landscape,normal,horizontal/portrait,vertical,sideways/flipped,upside down/portrait flipped	o:mode:turn	display	fB:3000		-
+scale	Display scale	display scale|display scaling|screen scale|scaling|scale|zoom level|everything bigger=+|everything larger=+|everything too small=+|icon too small=+|everything smaller=-|everything too big=-	to:100-500/25%	o:scale	display	fB:3000		-
+hdr	HDR	hdr|high dynamic range	on	o:hdr	display-advancedcolor	fB:3000		-
+sdr_brightness	SDR brightness in HDR	sdr brightness|sdr content brightness|desktop too dark in hdr=+|desktop brightness in hdr	to:0-100/10%	p	display-advancedcolor	f		p
+auto_hdr	Auto HDR	auto hdr|automatic hdr	on	o:directx:AutoHDREnable	display-advancedcolor	f		-
+variable_refresh	Variable refresh rate	variable refresh rate|variable refresh|vrr|freesync|gsync|adaptive sync	on	o:directx:VRROptimizeEnable	display-advancedgraphics-default	f		-
+main_display	Main display	main display|main screen|main monitor|primary display|primary screen|primary monitor|this main display=this|this main screen=this|this main monitor=this|this monitor primary=this|this screen primary=this|this display primary=this	text	o:main_display	display	fB:3000		-
+project_mode	Second screen	duplicate screen=duplicate|duplicate display=duplicate|mirror screen=duplicate|mirror display=duplicate|clone screen=duplicate|extend screen=extend|extend display=extend|extend desktop=extend|second screen only=second|second monitor only=second|second display only=second|pc screen only=first|main screen only=first|first screen only=first|this screen only=first|project mode	pick:first,this,internal/duplicate,mirror,clone/extend/second,external	o:project	display	fB:3000		-
+cast_screen	Cast the screen	cast|cast screen|cast to tv|wireless display|miracast|project to tv|connect to tv|screen on tv	do	open:ms-settings-connectabledevices:devicediscovery	project	f		o
+graphics_per_app	Graphics card for an app	graphics card for app|high performance gpu|gpu for game|graphics preference|use graphics card for {}	text	p	display-advancedgraphics	f		p
+gpu_scheduling	GPU scheduling	hardware accelerated gpu scheduling|gpu scheduling|hags	on	=r:L\SYSTEM\CurrentControlSet\Control\GraphicsDrivers\HwSchMode:2/1:1:n + p	display-advancedgraphics-default	a		p
+volume	Volume	volume|sound volume|louder=+|quieter=-|sound louder=+|sound quieter=-|turn it up=+|turn it down=-|turn up sound=+|turn down sound=-|sound level	to:0-100/10%	sound	sound	f		-
+mute	Mute	mute=on|unmute=off|mute sound=on|unmute sound=off|silence sound=on|no sound=on|mute pc=on	on	sound	sound	f		-
+mic_volume	Microphone volume	microphone volume|microphone level|microphone louder=+|microphone quieter=-|microphone too quiet=+|microphone too loud=-|input volume	to:0-100/10%	sound	sound	f		-
+mic_mute	Microphone mute	mute microphone=on|unmute microphone=off|microphone=off|microphone mute=on|turn on microphone=off|turn off microphone=on	on	sound	sound	f		-
+sound_output	Sound output	sound output|audio output|output device|audio device|sound device|switch to {} sound|play sound through {}|play sound on {}|play audio through {}|switch sound to {}|switch audio to {}|switch output to {}|change output to {}|use {} for sound|switch to headphones="headphones"|switch to speakers="speakers"|switch to my headset="headset"|use headphones="headphones"|use speakers="speakers"	text	sound	sound	f		-
+sound_input	Sound input	sound input|audio input|input device|switch microphone to {}|use {} as microphone|use {} microphone|which microphone	text	sound	sound	f		-
+sound_output_calls	Device for calls	device for call|communication device|call through {}|take calls on {}	text	sound	sound-devices	f		-
+app_volume	Volume of an app	volume mixer|app volume|turn down {} volume|turn up {} volume	text	sound	apps-volume	f		-
+app_output	Sound output of an app	play {} through {}|send {} to headphones|app output device	text	sound	apps-volume	f		-
+mono_audio	Mono audio	mono audio|mono sound|mono|one earbud=on|sound only on one side=on|combine left and right audio=on|same sound in both ear=on	on	h:Audio_MonoMixState	easeofaccess-audio	f:2500		-
+spatial_sound	Spatial sound	spatial sound|spatial audio|windows sonic|dolby atmos|surround sound|3d sound	on	p	sound-devices	f		p
+sound_enhance	Audio enhancements	audio enhancement|enhance audio|sound enhancement|bass boost	on	p	sound-devices	f		p
+system_sounds	Windows sounds	windows sound|system sound|sound scheme|ding sound|error sound|click sound	on	o:sounds	sound	f		-
+startup_sound	Startup sound	startup sound|boot sound|start sound|sound at startup	on	=r:L\SOFTWARE\Microsoft\Windows\CurrentVersion\Authentication\LogonUI\BootAnimation\DisableStartupSound:0/1:0:n + p	themes	a		p
+ducking	Other sounds during calls	lower volume during call|sound quiet when talk|sound during call|reduce sound during call|mute other sound during call=mute	pick:mute/quieter by 80,much/quieter by 50,half/nothing,off,unchanged	r:M\Multimedia\Audio\UserDuckingPreference:0/1/2/3:1:n	sound	f		-
+wifi	Wi-Fi	wifi|wireless internet|wireless network|disconnect wifi=off|wlan	on	o:radio:wifi	network-wifi	a:5000		-
+wifi_state	Wi-Fi network	which wifi|wifi signal|wifi network name|wifi name|what wifi|wifi strength	ask	q:wifi	network-wifi	f		r
+wifi_join	Join a Wi-Fi network	connect to wifi {}|connect to {} wifi|connect to {} network|join wifi {}|join {} wifi|join wifi called {}|connect to wifi called {}|join network {}|join {} network|switch to wifi {}	text	o:wifi_join	network-wifi	f:15000		-
+wifi_forget	Forget a Wi-Fi network	forget network|forget wifi|delete wifi|forget this network|remove wifi network	do	p	network-wifisettings	a		p
+bluetooth	Bluetooth	bluetooth	on	o:radio:bluetooth	bluetooth	a:5000		-
+bluetooth_connect	Connect a Bluetooth device	connect my {}|connect {} bluetooth|pair {}|pair my {}|connect airpods="airpods"|bluetooth device|add bluetooth device|disconnect my {}	text	p	bluetooth	f		p
+airplane_mode	Airplane mode	airplane mode|flight mode|plane mode|aeroplane mode|all wireless	on	o:airplane	network-airplanemode	a:5000		-
+mobile_data	Mobile data	mobile data|cellular|cellular data|sim card internet	on	o:radio:mobile	network-cellular	a:5000		-
+internet_state	Internet connection	am i online|online|do i have internet|internet connection|internet working|connected to internet|have internet	ask	q:internet	network-status	f		r
+ip_address	IP address	ip address|my ip|ip	ask	q:ip	network-status	f		r
+metered	Metered connection	metered connection|metered|limit data|data limit|save data	on	=o:metered + p	network-status	f		p
+hotspot	Mobile hotspot	hotspot|mobile hotspot|share internet=on|share my internet=on|wifi hotspot|share connection=on	on	h:Connections_InternetSharingEnabled	network-mobilehotspot	a:5000		-
+vpn	VPN	vpn|connect vpn|disconnect vpn|vpn connection	on	p	network-vpn	f		p
+proxy	Proxy server	proxy|proxy server|use proxy	on	o:proxy	network-proxy	a		-
+dns	DNS server	dns|dns server|use google dns=google|google dns=google|cloudflare dns=cloudflare|quad9 dns=quad9|dns back to automatic=automatic|default dns=automatic	pick:automatic,default,normal,provider/cloudflare,1.1.1.1/google,8.8.8.8/quad9,9.9.9.9	o:dns	network-advancedsettings	aA:3000		-
+dns_flush	Clear the DNS cache	flush dns|clear dns|dns cache|flush dns cache|clear dns cache|reset dns cache	do	do:dns_flush	network-status	f		n
+network_profile	Private or public network	network private=private|private network=private|network public=public|public network=public|pc not visible on network=public|hide pc on network=public|network profile	pick:public/private,home,trusted	o:network_profile	network-status	aA:3000		-
+network_reset	Network reset	reset network|network reset|reset network setting	do	p	network-advancedsettings	n		p
+nearby_sharing	Nearby sharing	nearby sharing|nearby share|share with nearby pc|share file with nearby	pick:off/my devices/everyone,everybody,all	=r:C\CDP\NearShareChannelUserAuthzPolicy:0/1/2:0:n + p	crossdevice	f		p
+phone_link	Phone	phone link|link phone|connect phone|my phone to pc	do	open:ms-settings:mobile-devices	mobile-devices	f		o
+do_not_disturb	Do not disturb	not disturb|do not disturb|dnd|silence notification=on|mute notification=on|quiet mode|quiet hours|focus assist|stop bother me=on|not bother me=on	on	o:quiet	notifications	f		-
+focus_session	Focus session	focus session|start focus|focus timer|start focusing	do	p	focus	f		p
+notifications_all	Notifications	notification|all notification|windows notification|notification popup|popup|not want notification=off|toast	on	r:C\PushNotifications\ToastEnabled:1/0:1:n + h:Notifications_ToastsEnabled	notifications	f		-
+notifications_app	Notifications of an app	notification from {}|notifications from {}|notifications of {}|notifications for {}|{} notifications	app	o:apps:notifications	notifications	f		-
+notifications_sound	Sound of notifications	notification sound|sound of notification|silent notification=off|sound for notification	on	r:C\Notifications\Settings\NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND:1/0:1:n	notifications	f		-
+notifications_lock	Notifications on the lock screen	notification on lock screen|lock screen notification|message on lock screen	on	r:C\Notifications\Settings\NOC_GLOBAL_SETTING_ALLOW_TOASTS_ABOVE_LOCK:1/0:1:n	notifications	f		-
+windows_tips	Tips from Windows	windows tip|windows suggestion|tip and suggestion|suggestion from windows|ad in windows|windows ad	on	r:C\ContentDeliveryManager\SubscribedContent-338389Enabled:1/0:1:n	notifications	f		-
+power_mode	Power mode	power mode|performance mode=performance|best performance=performance|maximum performance=performance|full performance=performance|balanced mode=balanced|balanced power=balanced|power saving mode=efficiency|power efficiency=efficiency|best power efficiency=efficiency|pc faster=performance	pick:efficiency,saving,efficient/balanced,normal/performance,best performance,fast,high performance	o:power_mode	powersleep	f		-
+power_plan	Power plan	power plan|high performance plan=high|ultimate performance=ultimate|balanced plan=balanced|power saver plan=saver	pick:balanced/high,high performance/saver,power saver/ultimate	o:power_plan	powersleep	f		-
+energy_saver	Energy saver	energy saver|battery saver|save battery=on|save energy=on|save power=on|battery saving	on	h:PowerAndBattery_EnergySaverAlwaysOn	batterysaver	f:2500		-
+screen_off_time	When the screen turns off	screen timeout|display timeout|turn screen off after|turn display off after|turn monitor off after|screen off after|screen turn off too fast=+|never turn off screen=never|never turn off display=never|not turn off screen=never|keep screen on=never|keep display on=never|when does screen turn off	min:5	o:plan:7516b95f-f776-4464-8c53-06167f40cc99/3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e/60	powersleep	f		-
+sleep_time	When the PC sleeps	sleep after|put to sleep after|go to sleep after|never sleep=never|never go to sleep=never|stop sleeping=never|stop from sleeping=never|stop going to sleep=never|not fall asleep=never|not go to sleep=never|not sleep=never|sleep timer|sleep time|when sleep|when go to sleep|fall asleep after	min:15	o:plan:238c9fa8-0aad-41ed-83f4-97be242c8f20/29f6c1db-86da-48c5-9fdb-f2b67b1f44da/60	powersleep	f		-
+hibernate_time	When the PC hibernates	hibernate after|never hibernate=never|hibernate time|when hibernate	min:30	o:plan:238c9fa8-0aad-41ed-83f4-97be242c8f20/9d7815a6-7ee4-497e-8888-515a05f02364/60	powersleep	f		-
+keep_awake	Keep the PC awake	keep awake=on|stay awake=on|not sleep for=on|not go to sleep for=on|not go to sleep=on|caffeine|keep pc on=on|keep running=on	for	o:awake	powersleep	f		-
+lid_action	Closing the lid	close lid|lid closed|when i close lid|closing lid|stay on when closed=nothing|keep running when lid closed=nothing	pick:nothing,stay on/sleep/hibernate/shut down,turn off	o:plan:4f971e89-eebd-4455-a8de-9e59040e7347/5ca83367-6e45-459f-a27b-476b1d01c936/1	powersleep	f		-
+power_button	The power button	power button|press power button|what power button does	pick:nothing/sleep/hibernate/shut down,turn off	o:plan:4f971e89-eebd-4455-a8de-9e59040e7347/7648efa3-dd9c-4e3e-b566-50f929386280/1	powersleep	f		-
+battery_level	Battery	battery|battery level|battery percentage|battery left|charging|laptop charging|battery life|power cable	ask	q:battery	powersleep	f		r
+fast_startup	Fast startup	fast startup|fast boot|quick startup	on	r:L\SYSTEM\CurrentControlSet\Control\Session Manager\Power\HiberbootEnabled:1/0:1:n	powersleep	aA:3000		-
+screen_saver	Screen saver	screen saver|screensaver	on	o:saver	lockscreen	f		-
+screen_saver_time	When the screen saver starts	screen saver after|screensaver after|start screen saver after|screen saver time	min:5	s:0e:0f:u:*60	lockscreen	f		-
+taskbar_alignment	Taskbar alignment	taskbar left=left|taskbar center=center|center taskbar=center|taskbar middle=center|start menu left=left|start button left=left|start button middle=center|start button center=center|start menu center=center|start menu middle=center|taskbar alignment|align taskbar	pick:left/center,centre,middle	r:A\TaskbarAl:0/1:1:t + h:DesktopTaskbar_Al:0/1	taskbar	f		-
+taskbar_hide	The taskbar hides itself	hide taskbar=on|auto hide taskbar=on|automatically hide taskbar=on|taskbar disappear=on|taskbar disappear when not use=on|always show taskbar=off|show taskbar=off|keep taskbar visible=off|taskbar hidden	on	o:autohide	taskbar	f		-
+taskbar_position	Taskbar position	taskbar on top=top|taskbar at top=top|taskbar to top=top|taskbar on side=left|taskbar on bottom=bottom|taskbar at bottom=bottom|taskbar to bottom=bottom|taskbar position|taskbar on left side=left|taskbar on right side=right	pick:left/top/right/bottom	h:DesktopTaskbar_Lo:0/1/2/3	taskbar	f:2500	26200	-
+taskbar_size	Taskbar size	smaller taskbar=small|bigger taskbar=large|taskbar smaller=small|taskbar bigger=large|taskbar size|small taskbar=small	pick:small,smaller/normal,medium,default/large,bigger	h:DesktopTaskbar_TaskbarSize:0/1/2	taskbar	f:2500	26200	-
+taskbar_search	Search on the taskbar	search box|search bar|search on taskbar|taskbar search|search icon	pick:hidden,off,none/icon/icon and label/box,on	=r:C\Search\SearchboxTaskbarMode:0/1/3/2:2:n + p	taskbar	f		p
+taskbar_widgets	Widgets on the taskbar	widget|widgets button|weather on taskbar|news on taskbar	on	=r:A\TaskbarDa:1/0:1:n + p	taskbar	f		p
+taskbar_taskview	Task view button	task view|task view button	on	r:A\ShowTaskViewButton:1/0:1:t + h:DesktopTaskbar_TaskView	taskbar	f		-
+taskbar_combine	Combining taskbar buttons	never combine taskbar=never|not combine taskbar=never|never combine=never|ungroup taskbar=never|taskbar label=never|always combine taskbar=always|group taskbar=always|combine taskbar when full=full|combine taskbar=always|taskbar grouping	pick:always/full,when full/never,off	r:A\TaskbarGlomLevel:0/1/2:0:t	taskbar	f	22631	-
+taskbar_badges	Badges on the taskbar	badge on taskbar|taskbar badge|red number on icon|unread count on taskbar	on	r:A\TaskbarBadges:1/0:1:t	taskbar	f		-
+taskbar_flashing	Flashing taskbar buttons	taskbar flashing|flashing taskbar|taskbar blink|orange blinking icon|icon flashing on taskbar	on	r:A\TaskbarFlashing:1/0:1:t	taskbar	f		-
+taskbar_all_screens	Taskbar on every display	taskbar on all monitor|taskbar on all screen|taskbar on all display|taskbar on every monitor|taskbar on second screen|taskbar on second monitor|taskbar on both screen	on	r:A\MMTaskbarEnabled:1/0:0:t	taskbar	f		-
+taskbar_end_task	End task on the taskbar	end task|end task on taskbar|right click end task	on	r:A\TaskbarDeveloperSettings\TaskbarEndTask:1/0:0:n	developers	f	22631	-
+taskbar_tray_icons	Icons next to the clock	tray icon|hidden icon|icon next to clock|system tray|show {} next to clock|show {} in tray	text	p	taskbar	f		p
+taskbar_pins	Pinned apps on the taskbar	pin to taskbar|unpin from taskbar|pin {} to taskbar|unpin {} from taskbar	do	p	taskbar	n		p
+clock_seconds	Seconds in the clock	second in clock|second on clock|clock second|show second|clock with second	on	r:A\ShowSecondsInSystemClock:1/0:0:t + h:DesktopTaskbar_SecondsInSystrayClock	taskbar	f		-
+start_layout	Layout of Start	more pin in start=pins|more recommendation in start=recommendations|start layout|start menu layout|default start layout=default	pick:default,normal/pins,more pins/recommendations,more recommendations	r:A\Start_Layout:0/1/2:0:n	personalization-start	f		-
+start_recent	Recent files in Start	recent file in start|recommended in start|recent document|recent file|recently opened file|recommendation in start menu	on	r:A\Start_TrackDocs:1/0:1:n	personalization-start	f		-
+start_new_apps	New apps in Start	recently added app|new app in start|recently installed app	on	r:C\Start\ShowRecentList:1/0:1:n	personalization-start	f		-
+start_tips	Tips in Start	ad in start|ad in start menu|start menu suggestion|suggestion in start|suggest thing in start|tip in start|start menu tip	on	r:A\Start_IrisRecommendations:1/0:1:n	personalization-start	f	22631	-
+search_highlights	Search highlights	search highlight|picture in search	on	=r:C\SearchSettings\IsDynamicSearchBoxEnabled:1/0:1:n + p	search-permissions	f		p
+hidden_files	Hidden files	hidden file|hidden folder|hidden item	on	o:shell:1	developers	f		-
+file_extensions	File name extensions	file extension|file name extension|file ending|extension of file	on	o:shell:2	developers	f		-
+explorer_opens_to	Where File Explorer opens	file explorer open to|explorer open this pc=this pc|explorer open to this pc=this pc|file explorer start in|explorer start folder|explorer open home=home|explorer open download=downloads	pick:home/this pc/downloads	r:A\LaunchTo:2/1/3:2:n	home	f		-
+explorer_compact	Compact view in File Explorer	compact view|less space between file=on|compact mode in explorer|compact file explorer	on	r:A\UseCompactMode:1/0:0:a	home	f		-
+explorer_checkboxes	Check boxes in File Explorer	checkbox on file|item check box|check box on file|file checkbox|file check box	on	r:A\AutoCheckSelect:1/0:1:a	home	f		-
+old_context_menu	Old right-click menu	old right click menu|classic right click menu|classic context menu|old context menu|full right click menu|always show more option|windows 10 right click menu	on	o:context_menu	home	aS		-
+restart_explorer	Restart File Explorer	restart explorer|restart windows explorer|restart file explorer|restart taskbar|taskbar frozen|start menu not working|taskbar not responding	do	do:explorer	taskbar	a:12000		n
+snap_windows	Snapping windows	snap window|window snap|aero snap|window snapping|windows snapping|snapping	on	s:82:83:u	multitasking	f		-
+snap_layouts	Snap layouts	snap layout|layout on maximize|layout menu on maximize	on	r:A\EnableSnapAssistFlyout:1/0:1:n	multitasking	f		-
+shake_minimise	Shake to minimize	shake to minimize|title bar shake|shake window|aero shake	on	r:A\DisallowShaking:0/1:1:n	multitasking	f		-
+alt_tab_tabs	Browser tabs in Alt+Tab	browser tab in alt tab|tab in alt tab|edge tab in alt tab|alt tab show tab|tab when i press alt tab	pick:twenty,20,all/five,5,on/three,3/none,off	r:A\MultiTaskingAltTabFilter:0/1/2/3:3:n	multitasking	f		-
+print_screen_key	Print Screen opens Snipping Tool	print screen open snipping tool|print screen key|prtsc key|print screen button|print screen snip	on	r:U\Control Panel\Keyboard\PrintScreenKeyForSnippingEnabled:1/0:1:n	easeofaccess-keyboard	f		-
+mouse_speed	Mouse speed	mouse speed|pointer speed|cursor speed|mouse sensitivity|mouse faster=+|pointer faster=+|cursor faster=+|mouse too slow=+|mouse slower=-|slow mouse=-|slow down mouse=-|speed up mouse=+|pointer slower=-|pointer too fast=-|mouse too fast=-	to:1-20/2	s:70:71:v	mousetouchpad	f		-
+mouse_precision	Mouse acceleration	mouse acceleration|pointer precision|enhance pointer precision|mouse precision	on	o:mouse_precision	mousetouchpad	f		-
+mouse_button	Left-handed mouse	left handed mouse=on|swap mouse button=on|switch mouse button=on|left handed=on|right handed mouse=off|left hand mouse=on|primary mouse button|left handed switch mouse button=on	on	o:mouse_button	mousetouchpad	f		-
+mouse_wheel_lines	Lines per turn of the wheel	scroll speed|scroll faster=+|scrolling faster=+|scroll slower=-|scrolling slower=-|mouse wheel line|scroll line|scroll line at time|mouse wheel speed|scroll more line=+|wheel faster=+	to:1-100/2 lines	s:68:69:u	mousetouchpad	f		-
+mouse_wheel_inactive	Scroll the window under the pointer	scroll inactive window|scroll window under mouse|scroll background window|scroll window i hover	on	s:201c:201d:v:2/0	mousetouchpad	f		-
+mouse_double_click	Double-click speed	double click speed|double click time|double click too fast=+|double click slower=+|double click faster=-	to:200-900/100 ms	o:double_click	mousetouchpad	f		-
+mouse_trails	Pointer trails	mouse trail|pointer trail|cursor trail	on	s:5e:5d:u:5/0	easeofaccess-mousepointer	f		-
+mouse_sonar	Show the pointer with Ctrl	find my mouse|find mouse|find pointer|find cursor|show mouse when press control|show pointer when press control|locate pointer|show mouse with ctrl|circle around mouse	on	s:101c:101d:v	easeofaccess-mousepointer	f		-
+mouse_shadow	Pointer shadow	pointer shadow|mouse shadow|cursor shadow|shadow under mouse	on	s:101a:101b:v	easeofaccess-mousepointer	f		-
+pointer_size	Pointer size	pointer size|cursor size|mouse pointer size|mouse size|pointer bigger=+|bigger pointer=+|cursor bigger=+|bigger cursor=+|bigger mouse pointer=+|bigger mouse=+|mouse too small=+|mouse bigger=+|pointer smaller=-|smaller cursor=-|cursor smaller=-|smaller pointer=-	to:1-15/1	h:Accessibility_MouseCursorSize	easeofaccess-mousepointer	f:2500		-
+pointer_colour	Pointer color	pointer color|cursor color|mouse color|mouse pointer color|black pointer=black|black cursor=black|black mouse=black|black mouse pointer=black|white pointer=white|white cursor=white|white mouse pointer=white|inverted pointer=inverted|inverted cursor=inverted	pick:white/black/inverted	=r:M\Accessibility\CursorType:0/1/2:0:n + p	easeofaccess-mousepointer	f		p
+touchpad	Touchpad	touchpad|trackpad	on	h:Input_Touch_EnableTouchPad	devices-touchpad	a:2500		-
+touchpad_speed	Touchpad speed	touchpad speed|trackpad speed|touchpad sensitivity|touchpad faster=+|touchpad slower=-|touchpad cursor speed	to:1-20/2	o:touchpad:speed + p	devices-touchpad	f	26100	-
+touchpad_scroll	Scroll direction of the touchpad	natural scrolling=natural|reverse scrolling=reversed|scroll direction|touchpad scroll direction|reverse scroll direction|invert scroll direction|traditional scrolling=reversed	pick:natural/reversed,reverse,traditional,classic	o:touchpad:scroll + p	devices-touchpad	f	26100	-
+touchpad_tap	Tap to click	tap to click|touchpad tap|touchpad tapping|tapping on touchpad	on	o:touchpad:tap + p	devices-touchpad	f	26100	-
+touchpad_with_mouse	Touchpad beside a mouse	touchpad when mouse connected|touchpad off when mouse connected=off|touchpad with mouse|touchpad while mouse plugged in	on	o:touchpad:mouse + p	devices-touchpad	f	26100	-
+key_repeat_delay	Key repeat delay	repeat delay|key repeat delay|keyboard repeat delay|keyboard delay	to:0-3/1	s:16:17:u	easeofaccess-keyboard	f		-
+key_repeat_rate	Key repeat speed	repeat rate|key repeat rate|key repeat speed|repeat key faster=+|key repeat faster=+|repeat key slower=-|keyboard repeat rate|keyboard repeat speed	to:0-31/5	s:0a:0b:u	easeofaccess-keyboard	f		-
+cursor_width	Text cursor thickness	text cursor width|text cursor thicker=+|cursor thicker=+|cursor width|text cursor thickness|text cursor thinner=-|cursor thinner=-	to:1-20/1	s:2006:2007:v	easeofaccess-cursor	f		-
+keyboard_layout	Keyboard layout	keyboard layout|change keyboard layout|switch keyboard to {}|{} keyboard layout|change keyboard to {}|qwerty|input language	text	p	keyboard	f		p
+num_lock_start	Num Lock at startup	num lock at startup|num lock on at startup=on|num lock when starting|numlock at startup|num lock at start|num lock	on	z:U\Control Panel\Keyboard\InitialKeyboardIndicators:2/0:0:n	easeofaccess-keyboard	fS		-
+autocorrect	Autocorrect	autocorrect|auto correct|autocorrection|correct my spelling|spelling correction|not correct my spelling=off	on	r:M\Input\Settings\EnableHwkbAutocorrection2:1/0:0:n	typing	f		-
+text_suggestions	Text suggestions	text suggestion|word suggestion|typing suggestion|suggestion while typing|suggest word	on	r:M\Input\Settings\EnableHwkbTextPrediction:1/0:0:n	typing	f		-
+touch_keyboard_icon	Touch keyboard button	touch keyboard button|touch keyboard icon|on screen keyboard icon|keyboard icon on taskbar	on	r:M\TabletTip\1.7\TipbandDesiredVisibility:1/0:0:n	taskbar	f		-
+magnifier	Magnifier	magnifier|magnifying glass|zoom in=on|zoom in on screen=on|enlarge screen=on|zoom out=off|magnify screen=on	on	x:Magnify.exe + h:Accessibility_Magnifier_IsEnabled	easeofaccess-magnifier	f:3000		-
+narrator	Narrator	narrator|screen reader|read screen=on|read screen to me=on|read out screen=on	on	x:Narrator.exe + h:Accessibility_Narrator_IsEnabled	easeofaccess-narrator	f:4000		-
+live_captions	Live captions	live caption|caption|subtitle for everything=on|subtitle for all=on|live subtitle|subtitle	on	x:LiveCaptions.exe	easeofaccess-closedcaptioning	f:4000		-
+voice_access	Voice access	voice access|voice control|control pc by voice=on|control pc with voice=on	on	x:VoiceAccess.exe	easeofaccess-speechrecognition	a:4000		-
+on_screen_keyboard	On-screen keyboard	on screen keyboard|virtual keyboard|onscreen keyboard|keyboard on screen	on	x:osk.exe + h:Accessibility_Keyboard_IsOSKEnabled	easeofaccess-keyboard	f:4000		-
+colour_filter	Color filter	color filter|grayscale=gray|black and white=gray|screen black and white=gray|screen gray=gray|gray screen=gray|invert color=inverted|inverted color=inverted|color blind mode=red-green|color blind=red-green|black and white screen=gray	pick:off,none/gray/inverted/red-green,deuteranopia/green-red,protanopia/blue-yellow,tritanopia	o:filter	easeofaccess-colorfilter	f		-
+sticky_keys	Sticky keys	sticky key|sticky key popup|shift five time popup|press shift five time|shift key popup	on	f:3a:3b:8	easeofaccess-keyboard	f		-
+filter_keys	Filter keys	filter key|ignore short key press|keyboard too slow to react=off|slow key	on	f:32:33:24	easeofaccess-keyboard	f		-
+toggle_keys	Toggle keys	toggle key|beep for caps lock|caps lock sound|sound when caps lock	on	f:34:35:8	easeofaccess-keyboard	f		-
+mouse_keys	Mouse keys	mouse key|move mouse with keyboard=on|control mouse with keyboard=on|mouse with number pad=on	on	f:36:37:28	easeofaccess-mouse	f		-
+flash_for_sounds	Flash the screen for sounds	flash screen for sound|flash for sound|visual alert|screen flash when sound|flash when notification	on	f:40:41:56	easeofaccess-audio	f		-
+voice_typing	Dictation	dictation|voice typing|start dictation|speech to text|type with voice	do	dictation	easeofaccess-speechrecognition	f		n
+time_zone	Time zone	time zone|timezone|time zone to {}|timezone to {}|clock wrong|change time zone to {}|wrong time zone	text	o:time_zone	dateandtime	f		-
+time_zone_auto	Automatic time zone	automatic time zone|time zone automatically=on|automatic timezone|timezone automatically=on	on	h:DateTime_IsTimeZoneSetAutomaticallyEnabled	dateandtime	f:2500		-
+time_auto	Automatic time	time automatically=on|automatic time|clock automatically=on|automatic clock	on	=z:L\SYSTEM\CurrentControlSet\Services\W32Time\Parameters\Type:NTP/NoSync:NTP:n + p	dateandtime	a		p
+time_sync	Sync the clock	sync clock|sync time|synchronize clock|synchronize time|clock wrong|update clock|fix clock	do	do:time_sync	dateandtime	fA:20000		n
+clock_24h	12 or 24 hour clock	24 hour clock=24|24 hour time=24|military time=24|24 hour format=24|12 hour clock=12|12 hour time=12|am pm=12|clock format|time format	pick:24/12	o:clock	regionformatting	f		-
+first_day	First day of the week	first day of week|week start on|start week on|week start on monday=monday|week start on sunday=sunday|start week on monday=monday|start week on sunday=sunday|monday first day of week=monday|sunday first day of week=sunday	pick:monday/tuesday/wednesday/thursday/friday/saturday/sunday	o:first_day	regionformatting	f		-
+region	Country or region	country or region|my country|change country|change region|windows region	text	p	regionformatting	a		p
+display_language	Language of Windows	display language|windows language|system language|language of windows|windows in {}|change language|change language to {}	text	p	regionlanguage	a		p
+default_browser	Default browser	default browser|{} default browser|{} my default browser|{} the default browser|open link in {}|default web browser	text	p	defaultapps	n		p
+default_apps	Default apps	default app|default program|open pdf with|default music player|default app for|default mail app|file association	text	p	defaultapps	n		p
+installed_apps	Installed apps	installed app|list my app|list my program|installed program|which app installed|how many app	ask	q:apps	appsfeatures	f		r
+uninstall_app	Uninstall an app	uninstall|uninstall app|uninstall {}|remove program|remove app|delete app	text	p	appsfeatures	a		p
+startup_apps	Apps that start with Windows	stop {} from opening at startup|stop {} from starting at startup|stop {} from starting automatically|stop {} from starting with windows|{} from starting automatically|{} from starting with windows|{} from opening at startup|{} start with windows|{} start automatically|{} at startup|{} open at startup|{} on startup|startup app|startup program|program that start with windows|autostart	app	o:apps:startup	startupapps	f		-
+startup_apps_store	Store apps that start with Windows	store app at startup|startup store app	text	p	startupapps	f		p
+restart_apps	Reopen apps after a restart	reopen app after restart|restart app after sign in|open app again after restart|save my open app|reopen my app	on	r:U\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\RestartApps:1/0:0:n	signinoptions	f		-
+autoplay	AutoPlay	autoplay|auto play|usb open by itself|autoplay for usb	on	r:C\Explorer\AutoplayHandlers\DisableAutoplay:0/1:0:n	autoplay	f		-
+optional_features	Windows features	windows feature|optional feature|install wsl|turn windows feature	do	p	optionalfeatures	a		p
+clipboard_history	Clipboard history	clipboard history|win v|remember what i copy	on	r:M\Clipboard\EnableClipboardHistory:1/0:0:n + h:Clipboard_IsSaveClipboardItemsEnabled	clipboard	f		-
+clipboard_sync	Clipboard on other devices	sync clipboard|clipboard sync|clipboard on other device|clipboard across device|share clipboard	on	=r:M\Clipboard\CloudClipboardAutomaticUpload:1/0:0:n + p	clipboard	a		p
+clipboard_clear	Clear the clipboard	clear clipboard|clear clipboard history|delete clipboard history|delete clipboard|wipe clipboard|empty clipboard|erase clipboard	do	do:clipboard_clear	clipboard	a		g
+recycle_bin	Empty the Recycle Bin	empty recycle bin|empty trash|empty bin|take out trash|clear recycle bin|clean recycle bin|delete trash|empty my trash can	do	do:power:empty_bin	storagesense	a:20000		g
+free_space	Free space	free space|space left|how much space|disk space|space on disk|storage left|disk full|drive full|how full drive|how full disk|hard drive space|space on drive|storage space	ask	q:space	storagesense	f		r
+storage_sense	Storage Sense	storage sense|clean automatically|automatic cleanup	on	h:StorageSense_SmartPoliciesAdvanced_GlobalToggle	storagepolicies	a:2500		-
+storage_cleanup	Free up space	free up space|free up disk|temporary file|delete temporary file|clean my pc|clean up my pc|disk cleanup|clean up disk|free up storage|make space	do	open:ms-settings:storagerecommendations	storagerecommendations	f		o
+default_printer	Default printer	default printer|print on {}|change printer|my default printer|which printer	text	p	printers	f		p
+default_printer_auto	Windows picks the printer	windows manage printer|windows change my printer|windows manage default printer|automatic default printer	on	r:U\Software\Microsoft\Windows NT\CurrentVersion\Windows\LegacyDefaultPrinterMode:0/1:0:n	printers	f		-
+printer_add	Add a printer	add printer|install printer|connect printer|new printer|set up printer	do	p	printers	f		p
+printer_queue	Printer queue	cancel printing|clear print queue|print queue|printer stuck|cancel print job|stop printing	do	p	printers	a		p
+windows_update	Check for updates	check for update|windows update|look for update|search for update|update windows|search for windows update|check for windows update|pc up to date|new update|any update	do	open:ms-settings:windowsupdate-action	windowsupdate	f		o
+windows_update_install	Install updates	install update|update now|update my pc|install windows update|download update	do	p	windowsupdate	a		p
+restart_needed	Restart pending	need restart|pending restart|restart needed|restart required|need to restart|need reboot	ask	q:restart	windowsupdate	f		r
+update_pause	Pause updates	pause update|stop update|stop update for week|delay update|pause windows update|no update	do	p	windowsupdate	a		p
+active_hours	Active hours	active hour|not restart while i work|not restart while working	do	p	windowsupdate-activehours	a		p
+antivirus	Virus protection	antivirus|windows defender|defender|virus protection|real time protection|am i protected	on	=q:antivirus + p	windowsdefender	n		p
+firewall	Firewall	firewall|windows firewall	on	=q:firewall + p	windowsdefender	n		p
+uac	User Account Control	user account control|uac|admin prompt|administrator prompt|permission popup	on	=r:L\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\EnableLUA:1/0:1:n + p	windowsdefender	n		p
+memory_integrity	Memory integrity	memory integrity|core isolation	on	=r:L\SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity\Enabled:1/0:0:n + p	windowsdefender	n		p
+device_encryption	Drive encryption	bitlocker|encrypt drive|encrypt my drive|encryption|device encryption|drive encryption	on	p	deviceencryption	n		p
+reset_pc	Reset this PC	reset pc|factory reset|reset this pc|reinstall windows|factory reset pc|wipe my pc	do	p	recovery	n		p
+sign_in_options	Password and sign-in	change password|change pin|my password|my pin|fingerprint|face login|windows hello|sign in option|face recognition	do	p	signinoptions	n		p
+accounts	Accounts	add user|delete account|other user|make admin|add account|new user|remove user|user account|guest account	do	p	otherusers	n		p
+dynamic_lock	Dynamic lock	dynamic lock|lock when i walk away|lock when i leave|lock when away	on	r:U\Software\Microsoft\Windows NT\CurrentVersion\Winlogon\EnableGoodbye:1/0:0:n	signinoptions-dynamiclock	f		-
+screen_saver_lock	Password after the screen saver	password after screen saver|password after screensaver|lock after screen saver|sign in after screen saver	on	o:saver_lock + p	lockscreen	a		-
+camera	Camera access	camera|camera access|webcam|block camera=off|camera privacy	on	=z:C\CapabilityAccessManager\ConsentStore\webcam\Value:Allow/Deny:Allow:n + p	privacy-webcam	a		p
+microphone	Microphone access	microphone|microphone access|block microphone=off|microphone privacy	on	=z:C\CapabilityAccessManager\ConsentStore\microphone\Value:Allow/Deny:Allow:n + p	privacy-microphone	a		p
+location	Location	location|location service|my location|track me=on|share location|share my location|tracking my location	on	=z:L\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location\Value:Allow/Deny:Allow:n + p	privacy-location	a		p
+camera_app	May Sable use the camera	can sable use camera|sable use camera|sable camera access	ask	q:may:webcam	privacy-webcam	f		r
+microphone_app	May Sable use the microphone	can sable use microphone|why not hear me|sable use microphone|can you hear me|sable microphone access	ask	q:may:microphone	privacy-microphone	f		r
+advertising_id	Advertising ID	advertising id|personalized ad|ad tracking|track me with ad=on|targeted ad|ad id|personal ad	on	r:C\AdvertisingInfo\Enabled:1/0:1:n	privacy-general	f		-
+tailored_tips	Tailored experiences	tailored experience|personalized offer|personalized tip	on	r:C\Privacy\TailoredExperiencesWithDiagnosticDataEnabled:1/0:1:n	privacy-feedback	f		-
+diagnostics_level	Diagnostic data	telemetry|diagnostic data|send data to microsoft|sending data to microsoft|optional diagnostic data	on	=r:L\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\DataCollection\AllowTelemetry:3/1:1:n + p	privacy-feedback	a		p
+speech_online	Online speech recognition	online speech recognition|online speech|speech recognition	on	=r:M\Speech_OneCore\Settings\OnlineSpeechPrivacy\HasAccepted:1/0:0:n + p	privacy-speech	a		p
+game_mode	Game Mode	game mode|gaming mode	on	r:M\GameBar\AutoGameModeEnabled:1/0:1:n	gaming-gamemode	f		-
+game_bar_button	Game Bar button	xbox button|xbox button open game bar|game bar|controller button open game bar|xbox game bar	on	r:M\GameBar\UseNexusForGameBarEnabled:1/0:1:n	gaming-gamebar	f		-
+game_recording	Background recording	background recording|record in background|instant replay|record what happened|record game in background	on	h:Gaming_BackgroundRecording_Toggle	gaming-gamedvr	f:2500		-
+pc_name	Name of the PC	pc name|computer name|name of my pc|my pc called|computer called|rename my pc|rename pc	ask	q:name	about	f		r
+windows_version	Windows version	windows version|version of windows|which windows|what windows|build number|windows build	ask	q:version	about	f		r
+memory	Memory	ram|memory|memory usage|how much ram|ram full|memory full|how much memory|ram usage	ask	q:memory	about	f		r
+processor	Processor	processor|cpu|which cpu|what cpu|which processor	ask	q:processor	about	f		r
+uptime	Time since the last start	uptime|how long pc on|how long pc running|last restart|how long been on|how long been running|since last restart	ask	q:uptime	about	f		r
+plugged_in	What is plugged in	what plugged in|usb device|connected device|device connected|device plugged in|what connected|what devices connected|attached device	ask	q:devices	connecteddevices	f		r
+remote_desktop	Remote Desktop	remote desktop|remote connection|allow remote connection	on	=r:L\SYSTEM\CurrentControlSet\Control\Terminal Server\fDenyTSConnections:0/1:1:n + p	remotedesktop	a		p
+developer_mode	Developer mode	developer mode|dev mode	on	=r:L\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock\AllowDevelopmentWithoutDevLicense:1/0:0:n + p	developers	a		p
+lock	Lock	lock|lock pc|lock screen|lock computer|lock my pc now	do	do:power:lock	lockscreen	f		e
+sleep	Sleep	sleep|go to sleep|sleep mode|put pc to sleep|sleep now|go to sleep now	do	do:power:sleep	powersleep	a		e
+hibernate	Hibernate	hibernate|hibernate pc|hibernate now	do	do:hibernate	powersleep	a		e
+screen_off	Turn the screen off	turn off screen|turn off display|turn off monitor|screen off|monitor off|display off|switch off screen|switch off monitor|turn screen off|turn monitor off|switch monitor off	do	do:power:screen_off	powersleep	f		e
+restart	Restart	restart|reboot|restart pc|restart windows|reboot pc|restart now|start again	do	do:power:restart	powersleep	a		e
+shut_down	Shut down	shut down|shutdown|turn off pc|power off|power off pc|turn pc off|shut down pc|shut pc down|switch off pc|switch pc off|turn off computer	do	do:power:shut_down	powersleep	a		e
+shut_down_later	Shut down later	shut down in|turn off pc in|shut down after|turn pc off in|shut pc down in|shutdown in|power off in	min:30	o:shutdown_later	powersleep	a		-
+sign_out	Sign out	sign out|log off|log out|log me out|sign me out|log out of windows	do	do:power:sign_out	otherusers	a		e
+restart_to_firmware	Restart to the firmware	restart to bios|open uefi|open bios|enter bios|go to bios|boot to bios|restart to uefi|restart into bios	do	p	recovery	a		p
+screenshot	Screenshot	screenshot|take screenshot|snip|capture screen|capture my screen|snipping tool|screen shot|picture of screen	do	open:ms-screenclip:	home	f		o
+task_manager	Task Manager	task manager|open task manager|what slowing my pc|what is slowing pc	do	run:taskmgr.exe	home	f		o
+device_manager	Device Manager	device manager|update driver|open device manager|driver	do	run:mmc.exe devmgmt.msc	home	f		o
+control_panel	Control Panel	control panel|open control panel|old setting	do	run:control.exe	home	f		o
