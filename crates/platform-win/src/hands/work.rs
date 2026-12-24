@@ -664,7 +664,7 @@ impl Hands {
                 after: if now.enabled {
                     after.word().into()
                 } else {
-                    "not usable".into()
+                    "disabled".into()
                 },
             }),
         )
@@ -759,7 +759,7 @@ fn written(name: String, old: Option<String>) -> Worked {
         name,
         change: Change::State {
             before: was.word().into(),
-            after: "written".into(),
+            after: "updated".into(),
         },
         back: Some(Work::Write(old)),
     }
@@ -767,9 +767,9 @@ fn written(name: String, old: Option<String>) -> Worked {
 /// What a state is called where the same two stand for something else.
 fn said(door: Door, state: &State) -> String {
     match (door, state) {
-        (Door::Scroll, State::Open) => "in sight".into(),
-        (Door::Scroll, _) => "out of sight".into(),
-        (Door::Select, State::None) => "not chosen".into(),
+        (Door::Scroll, State::Open) => "in view".into(),
+        (Door::Scroll, _) => "out of view".into(),
+        (Door::Select, State::None) => "not selected".into(),
         _ => state.word().into(),
     }
 }

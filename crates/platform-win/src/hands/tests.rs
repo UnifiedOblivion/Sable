@@ -258,7 +258,7 @@ fn every_kind_of_work_is_done_once_and_read_back() {
             assert_eq!(back, Some(Work::Write(String::new())));
 
             let row = step(app, "Row 3", Work::Choose, false);
-            assert_eq!(change(row).text(), "not chosen -> chosen");
+            assert_eq!(change(row).text(), "not selected -> selected");
             let quality = step(app, "Quality", Work::Open, false);
             assert_eq!(change(quality).text(), "closed -> open");
             // While its list hangs open the window is listed many times.
@@ -296,7 +296,7 @@ fn an_app_hears_what_was_chosen_in_a_classic_control() {
             let hears = |what: &str| assert!(soon(&a, what), "{what}");
             step(app, "Tool two", Work::Press, false).unwrap();
             hears("command 302 0");
-            let chosen = "not chosen -> chosen";
+            let chosen = "not selected -> selected";
             for (name, told) in [
                 // TCN_SELCHANGE, LVN_ITEMCHANGED and TVN_SELCHANGED.
                 ("Second tab", "notify 202 -551"),
