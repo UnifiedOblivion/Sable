@@ -106,14 +106,14 @@ impl Files {
                 // A mark of the same print the rows have.
                 let y = c.snap(at.y + 6.);
                 c.fill(c.snap(at.x), y, 2. * c.px, at.h - 12., 0., s.hue, 1.);
-                marks::face(c, s, at, 0.055)
+                marks::face(c, s, at, 0.085)
             } else {
                 marks::face(
                     c,
                     s,
                     at,
                     if s.is(InterfaceStyle::Focus) {
-                        0.065
+                        0.085
                     } else {
                         0.08
                     },

@@ -71,6 +71,15 @@ pub fn cursor(c: &Canvas, s: &Skin, at: Rect, active: bool) {
         c.ring(at.x + 0.5, at.y + 0.5, at.w - 1., at.h - 1., r, hue, a, 1.)
     }
 }
+/// How much ink is in a chosen row of the two flat styles. It stands out from
+/// the list as the chosen row of Search does in the same style.
+pub(super) fn tint(s: &Skin) -> f32 {
+    if s.body.light {
+        0.13
+    } else {
+        0.135
+    }
+}
 /// What a run of chosen rows lies on. They are `row` high, and `words` is how
 /// far in their names begin. `light` is where the pointer is, for the lens
 /// that has light in it.
@@ -106,18 +115,14 @@ pub fn chosen(
             }
         }),
         InterfaceStyle::Dither => {
-            let a = if s.body.light { 0.1 } else { 0.085 };
-            c.fill(at.x, at.y, at.w, at.h, 0., WHITE, a * strength);
+            c.fill(at.x, at.y, at.w, at.h, 0., WHITE, tint(s) * strength);
             let rows = (at.h / row).round() as usize;
             for i in 0..rows {
                 let at = Rect::new(at.x, at.y + i as f32 * row, words, row);
                 printed_edge(c, s, at, active)
             }
         }
-        InterfaceStyle::Focus => {
-            let a = if s.body.light { 0.075 } else { 0.1 };
-            c.fill(at.x, at.y, at.w, at.h, r, WHITE, a * strength)
-        }
+        InterfaceStyle::Focus => c.fill(at.x, at.y, at.w, at.h, r, WHITE, tint(s) * strength),
     }
     if s.body.contrast {
         c.ring(at.x, at.y, at.w, at.h, r, WHITE, 0.6, c.px)

@@ -493,6 +493,27 @@ impl Files {
     }
 }
 
+/// A flat fill says what is chosen in two of the styles, so it has to be seen
+/// over any desktop, and what is written on it read.
+#[test]
+fn a_chosen_row_stands_out_and_is_read() {
+    use render::accent::{contrast, over};
+    let flat = |l: &&crate::review::Look| l.style != InterfaceStyle::Sable && l.theme.is_none();
+    for l in crate::review::LOOKS.iter().filter(flat) {
+        let (s, _) = crate::review::skin(l);
+        let shown = |ink: u32| if s.body.light { render::flip(ink) } else { ink };
+        for desktop in [0, 0xffffff] {
+            let low = over(s.body.raised, s.body.seen(desktop), s.body.alpha as f64);
+            let high = over(s.sheet.raised, low, s.sheet.alpha as f64);
+            let fill = over(shown(WHITE), high, marks::tint(&s) as f64);
+            let seen = contrast(fill, high);
+            assert!(seen > 1.28, "{}: {seen:.2}", l.name);
+            let words = mix(s.there().quiet(), WHITE, 0.4);
+            let read = contrast(shown(words), fill);
+            assert!(read > 4.5, "{}: {read:.2}", l.name)
+        }
+    }
+}
 /// In every look and with every accent, over the desktop that is hardest on
 /// it, on the window as well as on the sheet.
 #[test]
