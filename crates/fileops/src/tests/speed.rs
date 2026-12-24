@@ -97,6 +97,10 @@ fn turns(what: &str, make: fn(&Room, &str)) {
             by_windows(&windows, &room, "a", "w");
             fs::remove_dir_all(room.at("a")).unwrap()
         }));
+        // Not on the disk yet, and the next one would have to wait for that.
+        if let Ok(f) = fs::File::options().write(true).open(room.at("w/large.bin")) {
+            f.sync_all().unwrap()
+        }
         fs::rename(room.at("w"), room.at("a")).unwrap();
     }
     for (who, all) in [
