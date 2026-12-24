@@ -117,6 +117,8 @@ pub struct View {
     given: Option<Facts>,
     facts: Option<Facts>,
     pub clock: Clock,
+    /// Whoever looks wants nothing to move or to fade in.
+    pub still: bool,
     /// Room that is left free at the right end of the name, for a button.
     pub aside: f32,
     ticket: u64,
@@ -275,7 +277,7 @@ impl View {
                 if !grows && !larger {
                     self.came = now;
                     // What takes a frame or two is there at once.
-                    self.at_once = now - self.since < 0.05
+                    self.at_once = self.still || now - self.since < 0.05
                 }
                 if let Body::Picture { image, .. } = &body {
                     self.ground = Ground::of(image)
@@ -532,7 +534,7 @@ impl View {
                 self.since = self.now;
                 self.ask(What::Fetch)
             }
-            Press::Track(down) => self.page(down, true),
+            Press::Track(down) => self.page(down, !self.still),
             _ => {}
         }
     }

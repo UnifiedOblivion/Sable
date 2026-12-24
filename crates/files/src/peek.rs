@@ -159,7 +159,7 @@ impl Files {
         if let Some(at) = l.beside {
             let facts = self.looked_at(true);
             let view = &mut self.beside.view;
-            view.clock = clock;
+            (view.clock, view.still) = (clock, !self.motion);
             view.show(facts, now);
             view.lay(at, self.scale, &r, now);
             add(l, false, &view.presses());
@@ -190,7 +190,7 @@ impl Files {
         l.add(Spot::Look(true), at, "");
         let close = Rect::new(at.right() - 38., at.y + 8., 30., 28.);
         let view = &mut peek.view;
-        view.clock = clock;
+        (view.clock, view.still) = (clock, !self.motion);
         view.aside = 36.;
         view.show(Some(facts), now);
         view.lay(at, self.scale, &r, now);

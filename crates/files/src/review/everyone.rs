@@ -84,6 +84,24 @@ pub fn everyone(l: &Look, scale: f32) {
         picture(&mut s, l, "large-wide");
         s.f.act(Deed::Beside);
         s.press(Spot::View);
-        picture(&mut s, l, "large-list")
+        picture(&mut s, l, "large-list");
+        // The same on a display of 1366 by 768, as low as a window gets.
+        s.key(Key::Escape, NONE);
+        s.f.size = (546., 307.);
+        s.f.can.rename = true;
+        s.key(Key::Letter('A'), CTRL);
+        s.key(Key::F(2), NONE);
+        s.f.now += 1.;
+        picture(&mut s, l, "large-names");
+        s.key(Key::Escape, NONE);
+        s.click(s.row(1, false), NONE);
+        s.key(Key::Space, NONE);
+        answer(&mut s);
+        picture(&mut s, l, "large-peek");
+        s.key(Key::Escape, NONE);
+        s.f.act(Deed::Go(Place::Home));
+        s.f.lay();
+        s.key(Key::Home, NONE);
+        picture(&mut s, l, "large-home")
     }
 }

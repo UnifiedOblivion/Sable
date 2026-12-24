@@ -151,6 +151,45 @@ fn a_long_text_beside_the_files_is_read_to_its_end_by_keys() {
     // The file stays chosen, and nothing of this moved the list.
     assert_eq!(s.chosen(), ["a.txt"])
 }
+/// Windows is told that nothing shall move: then nothing is ever on its way,
+/// whatever is pressed, turned or opened.
+#[test]
+fn without_motion_nothing_is_on_its_way() {
+    for motion in [true, false] {
+        let mut s = on_stage();
+        s.f.motion = motion;
+        let mut moved = 0;
+        let mut step = |s: &mut Stage| {
+            s.f.lay();
+            moved += usize::from(s.f.step(0.016));
+            // Whatever began has ended before the next thing is done.
+            s.f.now += 3.;
+            s.f.step(3.);
+        };
+        s.click(s.row(2, false), NONE);
+        s.click(s.row(1, false), NONE);
+        step(&mut s);
+        s.key(Key::Space, NONE);
+        step(&mut s);
+        s.f.now += 1.;
+        let ticket = asks(&mut s).last().unwrap().ticket;
+        assert!(s.f.peeked(ticket, long_text()));
+        step(&mut s);
+        let track = Spot::LookAt(true, Press::Track(true));
+        let at = s.middle(track);
+        s.f.down(Button::Left, at, 1, NONE);
+        step(&mut s);
+        s.f.up(Button::Left, at, NONE);
+        s.f.wheel(-1., 3., NONE);
+        step(&mut s);
+        s.key(Key::PageDown, NONE);
+        step(&mut s);
+        s.key(Key::Escape, NONE);
+        step(&mut s);
+        // All of these move for everybody else.
+        assert_eq!(moved, if motion { 7 } else { 0 })
+    }
+}
 /// Many pinned folders, a low window or large letters: what does not fit is
 /// scrolled to and not lost.
 #[test]

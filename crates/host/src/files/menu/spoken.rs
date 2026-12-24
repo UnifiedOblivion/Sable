@@ -93,7 +93,10 @@ pub fn tree(menu: &Menu, corner: (i32, i32), scale: f32) -> Tree {
             e.what = None
         }
         e.place = Some((place, all));
-        items.push(put(e, menu.row_at(i)))
+        // One that is scrolled away is read, and stands nowhere.
+        let at = menu.row_at(i);
+        let there = at.mid() > menu.head() && at.mid() < menu.height();
+        items.push(put(e, if there { at } else { Default::default() }))
     }
     Tree {
         items,
