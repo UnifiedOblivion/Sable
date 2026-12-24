@@ -654,6 +654,10 @@ pub enum Say {
     End(bool),
     /// A question to the person. Nothing goes on without the answer.
     Ask,
+    /// Where somebody is by now, and the file they look into. Whoever goes on
+    /// fast hears only of the last one.
+    Place,
+    Look,
 }
 /// The kind of a notice, how it stands to others, and whose it is. Those of
 /// one id replace each other.
@@ -661,7 +665,9 @@ fn manner(say: Say) -> (NotificationKind, NotificationProcessing, &'static str) 
     let (kind, how) = match say {
         Say::News => (NotificationKind_Other, NotificationProcessing_All),
         Say::Urgent => (NotificationKind_Other, NotificationProcessing_ImportantAll),
-        Say::Step => (NotificationKind_Other, NotificationProcessing_MostRecent),
+        Say::Step | Say::Place | Say::Look => {
+            (NotificationKind_Other, NotificationProcessing_MostRecent)
+        }
         Say::End(good) => (
             if good {
                 NotificationKind_ActionCompleted
@@ -676,6 +682,8 @@ fn manner(say: Say) -> (NotificationKind, NotificationProcessing, &'static str) 
         Say::News | Say::Urgent => "sable",
         Say::Step | Say::End(_) => "sable.steps",
         Say::Ask => "sable.question",
+        Say::Place => "sable.files.place",
+        Say::Look => "sable.files.look",
     };
     (kind, how, whose)
 }

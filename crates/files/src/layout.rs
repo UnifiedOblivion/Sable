@@ -140,6 +140,10 @@ pub struct PaneLayout {
 #[derive(Clone, Debug, Default)]
 pub struct Layout {
     pub side: Rect,
+    /// How far down the places at the side begin, and the bar beside them
+    /// where not all have room.
+    pub side_top: f32,
+    pub side_thumb: Option<Rect>,
     pub foot: Rect,
     pub panes: Vec<PaneLayout>,
     pub controls: Vec<Control>,
@@ -214,6 +218,7 @@ impl Files {
             self.panes_mut()[i].refit(room, now)
         }
         self.lay_side(&mut l);
+        self.side_top = l.side_top;
         for i in 0..l.panes.len() {
             self.lay_sheet(&mut l, i, r)
         }
@@ -410,38 +415,64 @@ impl Files {
     }
     fn lay_side(&self, l: &mut Layout) {
         let shared = self.shared.borrow();
+        // What the keyboard is on is kept in sight.
+        let by_keys = self.by_keys && self.part == crate::Part::Side;
+        let follow = by_keys.then(|| self.stop_at()).flatten();
         let folded = self.is_folded();
         let (x, w) = (GAP, l.side.w - GAP - 4.);
-        let mut y = l.side.y;
-        let mut group = |l: &mut Layout, high: f32, all: Vec<(Spot, String)>| {
-            if all.is_empty() {
+        // Each with where what belongs to it begins, where it stands itself
+        // and how high it is, were there room for all of them.
+        let mut all: Vec<(Spot, String, [f32; 3])> = vec![];
+        let mut y = 0.;
+        let mut group = |high: f32, found: Vec<(Spot, String)>| {
+            if found.is_empty() {
                 return;
             }
-            if y > l.side.y {
+            let mut from = y;
+            if y > 0. {
                 y += if folded { 8. } else { 4. }
             }
             y += if folded { 0. } else { HEAD };
-            for (spot, name) in all {
-                let at = Rect::new(x, y, w, high);
+            for (spot, name) in found {
+                all.push((spot, name, [from, y, high]));
                 y += high;
-                // What has no room is left out whole.
-                if at.foot() <= l.side.foot() {
-                    l.add(spot, at, name)
-                }
+                from = y
             }
         };
         let pins = shared.pins.iter().enumerate();
         let pins = pins.map(|(i, p)| (Spot::Pin(i), shared.name_of(&p.path)));
-        group(l, PLACE, pins.collect());
+        group(PLACE, pins.collect());
         let places = Place::ALL.into_iter().enumerate();
-        let places = places.map(|(i, p)| (Spot::Place(i), words::place(p).to_owned()));
-        group(l, PLACE, places.collect());
+        let places = places.map(|(i, p)| (Spot::Place(i), shared.place(p).to_owned()));
+        group(PLACE, places.collect());
         let drives = shared.drives.iter().enumerate();
         let named = drives.map(|(i, d)| (Spot::Drive(i), words::drive(&d.label, d.letter)));
-        group(l, if folded { PLACE } else { DRIVE }, named.collect());
+        group(if folded { PLACE } else { DRIVE }, named.collect());
+        let most = (y - l.side.h).max(0.);
+        let mut top = self.side_top.min(most);
+        let on = all.iter().find(|p| Some(p.0) == follow);
+        if let Some((.., [from, at, high])) = on {
+            top = top.max(at + high - l.side.h).min(*from)
+        }
+        top = (top * self.scale).round() / self.scale;
+        l.side_top = top;
+        l.side_thumb = thumb(l.side, top.into(), most.into());
+        for (spot, name, [_, y, high]) in all {
+            let at = Rect::new(x, l.side.y + y - top, w, high);
+            // One that has no room is still there for the keyboard, which
+            // brings it into sight, and for whoever hears the window.
+            let seen = at.y >= l.side.y - 0.5 && at.foot() <= l.side.foot() + 0.5;
+            let hidden = Rect {
+                y: at.y.clamp(l.side.y, l.side.foot()),
+                h: 0.,
+                ..at
+            };
+            l.add(spot, if seen { at } else { hidden }, name)
+        }
         for (i, d) in shared.drives.iter().enumerate() {
             let line = l.controls.iter().find(|c| c.spot == Spot::Drive(i));
-            if let Some(at) = line.map(|c| c.at).filter(|_| d.comes_out && !folded) {
+            let line = line.map(|c| c.at).filter(|at| at.h > 0.);
+            if let Some(at) = line.filter(|_| d.comes_out && !folded) {
                 let at = Rect::new(at.right() - 30., at.mid() - 13., 26., 26.);
                 l.add(
                     Spot::Eject(i),
@@ -493,7 +524,7 @@ impl Files {
                     let from = x + INSET - 8. + g.size + 8.;
                     let room = x + w - 8. - from;
                     let end = |i: usize| {
-                        let name = f.shown(f.rows[i]);
+                        let name = f.title(f.rows[i]);
                         from + r.line_width(&name, TEXT, 0).min(room)
                     };
                     p.names = seen.map(end).collect()

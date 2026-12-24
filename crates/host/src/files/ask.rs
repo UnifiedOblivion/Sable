@@ -280,6 +280,11 @@ fn found(ask: Ask, disk: &dyn Look) -> Option<Ask> {
         }
         ask => return Some(ask),
     };
+    // Explorer opens what Sable leaves alone, and the drive is asked nothing
+    // before that, not even whether it is locked.
+    if platform_win::listing::kept_out(&path) {
+        return None;
+    }
     if !disk.is_near(&path) {
         return Some(Ask::Folder(meant(path)));
     }
@@ -689,6 +694,14 @@ mod tests {
         assert_eq!(ask(r"E:\", &locked), None);
         assert_eq!(found(named(r"E:\"), &locked), None);
         assert_eq!(found(Ask::Home, &locked), Some(Ask::Home));
+        // One that Sable leaves alone goes there as well, and nobody has asked
+        // it for anything on the way.
+        let apart = Fake::new(&[r"D:\", r"D:\plans"], &[r"D:\a.txt"]);
+        for path in [r"D:\", r"D:\plans", r"d:\a.txt", r"\\?\D:\plans"] {
+            assert_eq!(ask(path, &apart), None, "{path}")
+        }
+        assert_eq!(found(named(r"D:\"), &apart), None);
+        assert_eq!(apart.asked.get(), 0);
     }
     /// Windows leaves out a dot at the end of any name on the way, and that is
     /// another folder.

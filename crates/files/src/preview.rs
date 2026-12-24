@@ -27,6 +27,8 @@ pub struct Facts {
     pub kind: String,
     /// None where nobody has asked Windows about it yet.
     pub is: Option<insides::Facts>,
+    /// It is on another PC, and is looked into only when somebody says so.
+    pub closed: bool,
 }
 impl Facts {
     /// Of a file that nobody has asked Windows about, by its path alone.
@@ -127,6 +129,8 @@ pub struct View {
     given: Option<Facts>,
     facts: Option<Facts>,
     pub clock: Clock,
+    /// Whoever looks wants nothing to move or to fade in.
+    pub still: bool,
     /// Room that is left free at the right end of the name, for a button.
     pub aside: f32,
     ticket: u64,
@@ -144,6 +148,8 @@ pub struct View {
     other: Option<f64>,
     fetching: bool,
     failed: bool,
+    /// Somebody has said that it is to be looked into.
+    opened: bool,
     pages: HashMap<u32, Option<Arc<Image>>>,
     waited: Vec<u32>,
     /// The lines of a text, and how many columns they were broken for.
@@ -185,7 +191,7 @@ impl View {
             return;
         }
         if let (Some(old), Some(new)) = (&self.given, &facts) {
-            if (&old.path, old.is) == (&new.path, new.is) {
+            if (&old.path, old.is, old.closed) == (&new.path, new.is, new.closed) {
                 // Windows has only now said what its type is called.
                 if let (Some(shown), true) = (&mut self.facts, new.is.is_some()) {
                     (shown.name, shown.kind) = (new.name.clone(), new.kind.clone())
@@ -230,6 +236,17 @@ impl View {
         let is = self.facts.as_ref().and_then(|f| f.is);
         is.is_some_and(|i| i.away && !i.folder)
     }
+    fn is_closed(&self) -> bool {
+        !self.opened && self.facts.as_ref().is_some_and(|f| f.closed)
+    }
+    /// The button in the middle, while nothing is read before it is pressed.
+    fn step_in(&self) -> Option<&'static str> {
+        match (self.is_closed(), self.is_away()) {
+            (true, _) => Some(words::LOOK_IN),
+            (_, true) => Some(words::FETCH),
+            _ => None,
+        }
+    }
     fn ask(&mut self, what: What) {
         let Some(facts) = &self.facts else { return };
         let ask = Ask {
@@ -257,6 +274,7 @@ impl View {
                 if let Some(old) = self.facts.take() {
                     // What stands there already stays as it is called.
                     new.name = old.name;
+                    new.closed = old.closed;
                     if !old.kind.is_empty() {
                         new.kind = old.kind
                     }
@@ -275,7 +293,7 @@ impl View {
                 if !grows && !larger {
                     self.came = now;
                     // What takes a frame or two is there at once.
-                    self.at_once = now - self.since < 0.05
+                    self.at_once = self.still || now - self.since < 0.05
                 }
                 if let Body::Picture { image, .. } = &body {
                     self.ground = Ground::of(image)
@@ -328,7 +346,7 @@ impl View {
         let room = (px(self.inner.w), px(self.inner.h));
         if !self.asked {
             self.room = room;
-            if !self.is_away() {
+            if self.step_in().is_none() {
                 self.ticket = crate::ticket();
                 self.asked = true;
                 self.ask(What::All)
@@ -509,8 +527,8 @@ impl View {
     /// What can be pressed, and what a screen reader calls it.
     pub fn presses(&self) -> Vec<(Press, Rect, &'static str)> {
         let mut all = vec![];
-        if self.is_away() && !self.fetching {
-            all.push((Press::Fetch, self.button(), words::FETCH))
+        if let Some(name) = self.step_in().filter(|_| !self.fetching) {
+            all.push((Press::Fetch, self.button(), name))
         }
         if let Some(thumb) = self.thumb() {
             let (x, w) = (thumb.x - 4., thumb.w + 8.);
@@ -522,15 +540,22 @@ impl View {
         }
         all
     }
+    /// What a screen reader calls one of them.
+    pub fn called(&self, press: Press) -> &'static str {
+        let mut all = self.presses().into_iter();
+        all.find(|p| p.0 == press).map_or("", |p| p.2)
+    }
     pub fn press(&mut self, what: Press) {
         match what {
+            // It is asked for as it is laid.
+            Press::Fetch if self.is_closed() => (self.opened, self.since) = (true, self.now),
             Press::Fetch if !self.asked || self.failed => {
                 self.ticket = crate::ticket();
                 (self.asked, self.fetching, self.failed) = (true, true, false);
                 self.since = self.now;
                 self.ask(What::Fetch)
             }
-            Press::Track(down) => self.page(down, true),
+            Press::Track(down) => self.page(down, !self.still),
             _ => {}
         }
     }
@@ -548,6 +573,23 @@ impl View {
             return vec![];
         };
         let mut all = vec![facts.kind.clone()];
+        all.extend(self.found());
+        if let Some(is) = facts.is {
+            if !is.folder {
+                let mut size = String::new();
+                words::size(is.size, &mut size);
+                all.push(size)
+            }
+            if is.time > 0 {
+                all.push(self.moment(is.time))
+            }
+        }
+        all.retain(|t| !t.is_empty());
+        all
+    }
+    /// The pieces that nobody knows who has not looked into the file.
+    fn found(&self) -> Vec<String> {
+        let mut all = vec![];
         match &self.body {
             Some(Body::Picture { of, long, .. }) => {
                 all.extend(of.map(words::across));
@@ -561,17 +603,6 @@ impl View {
             }
             _ => {}
         }
-        if let Some(is) = facts.is {
-            if !is.folder {
-                let mut size = String::new();
-                words::size(is.size, &mut size);
-                all.push(size)
-            }
-            if is.time > 0 {
-                all.push(self.moment(is.time))
-            }
-        }
-        all.retain(|t| !t.is_empty());
         all
     }
     fn moment(&self, time: i64) -> String {
@@ -592,13 +623,29 @@ impl View {
         };
         let mut all = vec![facts.name.clone()];
         all.extend(self.told_of());
+        all.extend(self.kept());
+        all.join(", ")
+    }
+    /// The same without what the list says of the file already, for somebody
+    /// who goes through the list and has just heard that.
+    pub fn adds(&self) -> String {
+        let mut all = self.found();
+        all.extend(self.kept());
+        all.retain(|t| !t.is_empty());
+        all.join(", ")
+    }
+    /// What is in a folder, or why nobody has looked.
+    fn kept(&self) -> Vec<String> {
+        let mut all = vec![];
         if let Some(Body::Folder(summary)) = &self.body {
             all.extend(words::folder(summary))
         }
-        if self.is_away() {
+        if self.is_closed() {
+            all.push(words::ON_NETWORK.into())
+        } else if self.is_away() {
             all.push(words::ONLINE_ONLY.into())
         }
-        all.join(", ")
+        all
     }
     /// The words of a text that are in sight, for a screen reader.
     pub fn reads(&self) -> Option<String> {

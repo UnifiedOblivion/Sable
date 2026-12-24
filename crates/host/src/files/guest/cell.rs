@@ -406,7 +406,14 @@ pub fn has_windows(of_thread: bool) -> bool {
             let empty = at.right <= at.left || at.bottom <= at.top;
             how & WS_EX_NOACTIVATE.0 == 0 && !empty
         };
-        if own && IsWindowVisible(hwnd).as_bool() && shown() {
+        // A menu is closed with whatever it belongs to. One that stays open
+        // without that hangs, and is nothing to wait for.
+        let menu = || {
+            let mut name = [0; 8];
+            let n = GetClassNameW(hwnd, &mut name) as usize;
+            name[..n] == *windows::core::w!("#32768").as_wide()
+        };
+        if own && IsWindowVisible(hwnd).as_bool() && shown() && !menu() {
             *(found.0 as *mut bool) = true;
             return false.into();
         }

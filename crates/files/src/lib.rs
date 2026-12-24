@@ -16,6 +16,7 @@ use std::{
 };
 
 pub mod batch;
+mod choices;
 mod chosen;
 mod doing;
 mod drag;
@@ -52,6 +53,7 @@ mod under;
 mod well;
 pub mod words;
 pub use batch::Batch;
+pub use choices::{Choices, Seen, Value};
 pub use chosen::Chosen;
 pub use doing::{Doing, Step};
 pub use drag::{Cargo, May, Not, Verb};
@@ -72,7 +74,7 @@ pub use rename::Naming;
 pub use shared::{is_root, Known, Pin, Shared, View, Views};
 pub use shown::Picture;
 pub use tabs::Tab;
-pub use tile::{told, Tile};
+pub use tile::{has_hidden_signs, told, Tile};
 pub use under::Under;
 
 /// The keys held down with another, or with a button.
@@ -169,6 +171,9 @@ pub enum Part {
     Header,
     Side,
     Tabs,
+    /// What is in a file: the sheet over the list while it is open, or else
+    /// the pane at the right.
+    Look,
     /// The line about a job, below everything.
     Foot,
 }
@@ -234,8 +239,11 @@ pub enum Want {
     /// Something that runs the code of other makers.
     Errand(menu::Errand),
     Window(Whole),
-    /// Columns, order or rows changed and should be kept.
+    /// Columns, order or a pane changed and should be kept.
     Keep,
+    /// The user has chosen something that holds in all windows. It is in
+    /// [`Shared::choices`].
+    Choose,
 }
 /// What is asked of the window as a whole.
 pub enum Whole {
@@ -313,6 +321,8 @@ pub struct Files {
     pub row: Row,
     /// The side bar shows icons only.
     pub folded: bool,
+    /// How far the places in it are scrolled.
+    side_top: f32,
     pub part: Part,
     /// Which of the part's controls the keyboard is on.
     pub place: usize,
@@ -342,6 +352,9 @@ pub struct Files {
     active_since: f64,
     /// One line about what went wrong, until the next thing is done.
     pub note: Option<String>,
+    /// What the last command has changed, for whoever does not see it. Read
+    /// once by whoever has somebody to tell it to.
+    pub told: Option<String>,
     /// Files that wait for a yes before they are opened.
     asking: Option<Vec<PathBuf>>,
     /// Files that are dragged over it.
@@ -362,6 +375,9 @@ pub struct Files {
     pub motion: bool,
     /// What there is somebody for, among what a menu offers.
     pub can: menu::Can,
+    /// Icons of folders, drives and places that the last picture had to do
+    /// without, and their size in pixels.
+    wished: RefCell<Vec<(Box<str>, u32)>>,
     wants: Vec<Want>,
 }
 impl Files {
@@ -381,6 +397,7 @@ impl Files {
             scale: 1.,
             row: Row::default(),
             folded: false,
+            side_top: 0.,
             part: Part::List,
             place: 0,
             by_keys: false,
@@ -399,6 +416,7 @@ impl Files {
             double: 0.5,
             active_since: 0.,
             note: None,
+            told: None,
             asking: None,
             drag: None,
             doing: None,
@@ -409,6 +427,7 @@ impl Files {
             today: Moment::now(),
             motion: true,
             can: Default::default(),
+            wished: Default::default(),
             wants: vec![],
         }
     }
@@ -491,14 +510,14 @@ impl Files {
     }
     /// The answer to a [`Want::Read`]. False when nobody waits for it.
     pub fn loaded(&mut self, ticket: u64, answer: Result<Loaded, Trouble>) -> bool {
-        let (hidden, room) = (self.shared.borrow().hidden, self.room(self.pane_of(ticket)));
+        let (choices, room) = (self.choices(), self.room(self.pane_of(ticket)));
         let (acts, now, shared) = (self.acts, self.now, self.shared.clone());
         let waits = |p: &&mut Pane| p.going.as_ref().is_some_and(|g| g.ticket == ticket);
         let Some(pane) = self.every_pane().find(waits) else {
             return false;
         };
         // A filter that was there before the files goes on.
-        let order = pane.arrive(answer, hidden, room);
+        let order = pane.arrive(answer, choices, room);
         pane.mark_cut(&shared.borrow());
         let (named, folder) = (pane.meet(acts, now, room), pane.path.clone());
         self.wants.extend(order);
@@ -507,13 +526,54 @@ impl Files {
     }
     /// The first files of a folder that takes long. The answer follows.
     pub fn begun(&mut self, ticket: u64, some: Loaded) {
-        let (hidden, room) = (self.shared.borrow().hidden, self.room(self.pane_of(ticket)));
+        let (choices, room) = (self.choices(), self.room(self.pane_of(ticket)));
         let waits = |p: &&mut Pane| p.going.as_ref().is_some_and(|g| g.ticket == ticket);
         let Some(pane) = self.every_pane().find(waits) else {
             return;
         };
-        let order = pane.begin(some, hidden, room);
+        let order = pane.begin(some, choices, room);
         self.wants.extend(order)
+    }
+    pub fn choices(&self) -> Choices {
+        self.shared.borrow().choices
+    }
+    /// The user has chosen something for all windows by a key.
+    pub fn decide(&mut self, what: impl FnOnce(&mut Choices)) {
+        let mut choices = self.choices();
+        what(&mut choices);
+        self.shared.borrow_mut().choose(choices);
+        self.take_choices();
+        self.want(Want::Choose)
+    }
+    /// Look as [`Shared::choices`] says from now on. A folder with a view of
+    /// its own keeps that.
+    pub fn take_choices(&mut self) {
+        let choices = self.choices();
+        self.row = choices.row;
+        let (room, shared) = (self.room(0), self.shared.clone());
+        let mut wants = vec![];
+        for pane in self.every_pane() {
+            pane.slide = None;
+            let view = {
+                let views = &mut shared.borrow_mut().views;
+                views.is_plain(&pane.path).then(|| views.of(&pane.path))
+            };
+            let Some(f) = &mut pane.folder else { continue };
+            f.choose_other(choices);
+            if let Some(view) = view {
+                pane.shape = view.shape;
+                let sort = pane.sort();
+                if sort.group != view.sort.group {
+                    let group = view.sort.group;
+                    wants.extend(pane.sort_by(Sort { group, ..sort }, room))
+                }
+            }
+            let g = pane.grid(room);
+            if let Some(f) = &mut pane.folder {
+                f.top = f.top.min(f.most(&g, room.high))
+            }
+        }
+        self.wants.extend(wants)
     }
     /// The place of the pane that waits for a ticket: the first where it is
     /// not in sight.
@@ -566,6 +626,7 @@ impl Files {
     }
     /// Files in sight whose own icon is not there yet, by pane, and types
     /// nobody has asked Windows about, with the size their icon is wanted in.
+    /// Folders, drives and places are among those by their path.
     pub fn missing(&self) -> (Vec<Iconless>, Vec<(Box<str>, u32)>) {
         let shared = self.shared.borrow();
         let mut own = vec![];
@@ -584,6 +645,7 @@ impl Files {
             }
             let Some(f) = &pane.folder else { continue };
             let px = self.px_of(pane.shape);
+            let may_look = shared.may_look(&f.path);
             let mut files = vec![];
             for entry in l.rows.clone().filter_map(|r| f.entry(r)) {
                 let i = entry as usize;
@@ -595,6 +657,7 @@ impl Files {
                 // What is online only is not fetched for its icon.
                 let here = !f.list.is(i, platform_win::listing::AWAY);
                 if here
+                    && may_look
                     && platform_win::listing::has_own_icon(ending)
                     && !f.icons.contains_key(&entry)
                 {
@@ -605,6 +668,9 @@ impl Files {
                 let list = f.list.clone();
                 own.push(Iconless { list, px, files })
             }
+        }
+        for (key, px) in self.wished.borrow().iter() {
+            unknown(key, *px)
         }
         (own, kinds)
     }

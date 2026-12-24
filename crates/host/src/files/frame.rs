@@ -124,6 +124,7 @@ thread_local! {
     static FRAMES: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
     static TOLD: RefCell<VecDeque<(isize, Event)>> = const { RefCell::new(VecDeque::new()) };
     static KEPT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    static TEXT: std::cell::Cell<f32> = const { std::cell::Cell::new(1.) };
 }
 fn frame<T>(hwnd: HWND, f: impl FnOnce(&mut Frame) -> T) -> Option<T> {
     FRAMES.with_borrow_mut(|all| all.iter_mut().find(|w| w.hwnd == hwnd.0 as isize).map(f))
@@ -159,8 +160,15 @@ pub fn set_zones(hwnd: HWND, scale: f32, zones: Zones) {
         f.scale = scale
     });
 }
+/// How many pixels a unit has: by the display, and by how large somebody has
+/// Windows make its text. Everything grows with that, so that the rows, the
+/// buttons and what is written on them go on to fit together.
 pub fn scale(hwnd: HWND) -> f32 {
-    unsafe { GetDpiForWindow(hwnd) as f32 / 96. }
+    unsafe { GetDpiForWindow(hwnd) as f32 / 96. * TEXT.get() }
+}
+/// The size of text, as Windows has it: from 1 to 2.25.
+pub fn set_text_size(k: f32) {
+    TEXT.set(k)
 }
 pub fn maximized(hwnd: HWND) -> bool {
     unsafe { IsZoomed(hwnd).as_bool() }
@@ -403,9 +411,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         WM_GETMINMAXINFO => {
             let info = &mut *(l.0 as *mut MINMAXINFO);
             let k = scale(hwnd);
+            // With the largest text on a small display it still has to fit.
+            let work = work(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
             info.ptMinTrackSize = POINT {
-                x: (LEAST.0 * k) as i32,
-                y: (LEAST.1 * k) as i32,
+                x: ((LEAST.0 * k) as i32).min(work.right - work.left),
+                y: ((LEAST.1 * k) as i32).min(work.bottom - work.top),
             };
             return LRESULT(0);
         }
@@ -631,6 +641,17 @@ pub fn on_screen(hwnd: HWND, (x, y): (i32, i32)) -> (i32, i32) {
     }
     (p.x, p.y)
 }
+/// The part of a display that windows may have.
+fn work(monitor: HMONITOR) -> RECT {
+    let mut info = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        let _ = GetMonitorInfoW(monitor, &mut info);
+    }
+    info.rcWork
+}
 /// A window for folders, not yet shown. `size` is in units. `beside` is the
 /// window it was opened from: the new one stands a step down and to the
 /// right, or at the place a tab was let go.
@@ -667,16 +688,11 @@ pub fn window(size: (f32, f32), beside: Option<HWND>, place: Option<(i32, i32)>)
             })
         });
         let near = beside.unwrap_or(hwnd);
-        let mut info = MONITORINFO {
-            cbSize: size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
         let monitor = match place {
             Some((x, y)) => MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST),
             None => MonitorFromWindow(near, MONITOR_DEFAULTTONEAREST),
         };
-        let _ = GetMonitorInfoW(monitor, &mut info);
-        let (work, k) = (info.rcWork, scale(near));
+        let (work, k) = (work(monitor), scale(near));
         let (wide, high) = (work.right - work.left, work.bottom - work.top);
         let w = ((size.0 * k) as i32).min(wide * 9 / 10);
         let h = ((size.1 * k) as i32).min(high * 9 / 10);
@@ -742,6 +758,12 @@ pub fn to_front(hwnd: HWND) {
         }
         let _ = SetForegroundWindow(hwnd);
     }
+}
+/// It is on another of the desktops of Windows, so nobody sees it here.
+pub fn is_elsewhere(hwnd: HWND) -> bool {
+    let mut cloaked = 0u32;
+    let read = unsafe { DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, (&raw mut cloaked).cast(), 4) };
+    read.is_ok() && cloaked != 0
 }
 /// The menu Windows gives every window, where its title bar was right-clicked.
 pub fn command(hwnd: HWND, what: Caption) {

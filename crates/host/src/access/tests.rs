@@ -807,7 +807,7 @@ fn search_lists_the_file_that_is_looked_at() {
         let file = s.hits.iter().position(is);
         bar.select(file.unwrap());
         bar.looks = true;
-        assert!(bar.look(0.));
+        assert!(bar.look(0., true));
         let mut t = 0.;
         let mut rest = |bar: &mut Launcher| loop {
             t += 0.1;

@@ -5,6 +5,7 @@
 //! Sable's own menus. None of it touches the thread that draws the Dock.
 use super::{
     ask::Ask,
+    choices,
     ready::Ready,
     serve::{name, Errand, Serving, Show, LIMIT},
     show, take,
@@ -45,8 +46,18 @@ impl Here {
             return None;
         }
         let mut here = Self::over(name()?, Arc::new(show::show))?;
-        here.ready = Ready::new();
+        let data = platform_win::storage::data_dir();
+        here.keep_ready(data.is_none_or(|data| choices::read(&data).0.ready));
         Some(here)
+    }
+    /// Whether the process of the windows waits for the next folder while
+    /// none is open.
+    pub fn keep_ready(&mut self, on: bool) {
+        if !on {
+            self.ready = None
+        } else if self.ready.is_none() {
+            self.ready = Ready::new()
+        }
     }
     fn over(name: String, show: Show) -> Option<Self> {
         let (waiting, probe) = (Arc::<Waiting>::default(), Probe::default());

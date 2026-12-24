@@ -8,7 +8,7 @@ use ::files::{
     preview::{Ask, Clock, Facts, Press, Told, View},
     words, Rect, Skin,
 };
-use platform_win::listing::Moment;
+use platform_win::listing::{is_far, Moment};
 use std::path::{Path, PathBuf};
 
 /// Where it lies in the panel: between the field and the foot.
@@ -35,11 +35,20 @@ pub struct Look {
     view: View,
     /// What was typed when it came. Whoever types on is back at the results.
     typed: String,
+    /// Files on other PCs are looked into without being asked.
+    network: bool,
     /// How much of it there is, and whether it is on its way out.
     seen: Spring,
     leaves: bool,
 }
 impl Look {
+    fn show(&mut self, path: PathBuf, now: f64) {
+        let facts = Facts {
+            closed: !self.network && is_far(&path),
+            ..Facts::at(path)
+        };
+        self.view.show(Some(facts), now)
+    }
     fn shows(&self) -> Option<&Path> {
         self.view.facts().map(|f| f.path.as_path())
     }
@@ -62,8 +71,8 @@ impl Launcher {
         self.look.as_ref().is_some_and(|l| !l.leaves)
     }
     /// Show what is in the chosen result. False where there is nothing to
-    /// look into.
-    pub fn look(&mut self, now: f64) -> bool {
+    /// look into. One on another PC waits for a button without `network`.
+    pub fn look(&mut self, now: f64, network: bool) -> bool {
         let Some(path) = self.looks_at().map(PathBuf::from) else {
             return false;
         };
@@ -72,6 +81,7 @@ impl Launcher {
         let look = self.look.get_or_insert_with(|| Look {
             view: View::default(),
             typed: String::new(),
+            network,
             seen: Spring::default(),
             leaves: false,
         });
@@ -81,7 +91,8 @@ impl Launcher {
             whole_day,
         };
         look.view.aside = 36.;
-        look.view.show(Some(Facts::at(path)), now);
+        look.network = network;
+        look.show(path, now);
         (look.typed, look.leaves) = (typed, false);
         true
     }
@@ -137,7 +148,7 @@ impl Launcher {
         look.leaves |= chosen.is_none();
         if !look.leaves {
             if let Some(path) = chosen.filter(|p| look.shows() != Some(p)) {
-                look.view.show(Some(Facts::at(path.into())), now)
+                look.show(path.into(), now)
             }
             look.view.lay(self.look_room(), scale, r, now)
         }
@@ -249,8 +260,45 @@ impl Launcher {
         match on {
             On::Body => (words::PREVIEW, ""),
             On::Close => (words::CLOSE_PREVIEW, "Space"),
-            On::In(Press::Fetch) => (words::FETCH, ""),
-            On::In(_) => ("", ""),
+            On::In(press) => {
+                let look = self.look.as_ref();
+                (look.map_or("", |l| l.view.called(press)), "")
+            }
+        }
+    }
+}
+
+/// Whoever does not want files on other PCs looked into has to say so for each
+/// of them. Its name alone tells that it is there, and nobody asks for it.
+#[test]
+fn a_file_on_another_pc_waits_for_a_button() {
+    let (r, _) = render::headless(8, 8).unwrap();
+    for (path, network, closed) in [
+        (r"\\server\share\zzzqqq.txt", false, true),
+        (r"\\server\share\zzzqqq.txt", true, false),
+        (r"C:\one\zzzqqq.txt", false, false),
+    ] {
+        let mut bar = Launcher::new(true);
+        bar.set("zzzqqq");
+        let s = &mut bar.search;
+        let info = ::search::FileInfo {
+            bytes: 8,
+            modified_ms: None,
+        };
+        s.add_file_with_info(s.generation, "zzzqqq.txt", path, "", Some(info));
+        let is = |h: &::search::Hit| s.entry(h.id).unwrap().file_info.is_some();
+        let file = s.hits.iter().position(is);
+        bar.select(file.unwrap());
+        bar.looks = true;
+        assert!(bar.look(0., network));
+        bar.step_look(0.1, 0.1, &r, 1., true);
+        assert_eq!(bar.look_wants().0.is_empty(), closed, "{path}");
+        let button = bar.look_words(On::In(Press::Fetch)).0;
+        assert_eq!(button, if closed { words::LOOK_IN } else { "" });
+        if closed {
+            bar.look_press(On::In(Press::Fetch));
+            bar.step_look(0.1, 0.3, &r, 1., true);
+            assert_eq!(bar.look_wants().0.len(), 1)
         }
     }
 }

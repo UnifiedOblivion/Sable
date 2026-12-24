@@ -194,6 +194,7 @@ fn on_the_other_desktop() {
         "hangs" => hangs(&desk),
         "last" => last(&desk),
         "kept" => kept(&desk),
+        "apart" => apart(&desk),
         _ => panic!("{part}"),
     }
 }
@@ -387,6 +388,34 @@ fn wait(all: Vec<Child>) {
     for mut child in all {
         assert!(child.wait().unwrap().success())
     }
+}
+
+/// Explorer opens what is on a drive that Sable leaves alone, from the moment
+/// it is put into the list. No drive has the letter that is used here.
+fn apart(desk: &Desk) {
+    let _sable = desk.sable();
+    let used = platform_win::listing::drives();
+    let free = |l: &char| used.iter().all(|d| d.letter != *l);
+    let letter = ('G'..='Z').rev().find(free).unwrap();
+    let list = desk.dir.join("Data").join("left-alone.json");
+    let on = format!(r#"{{"drives":[{{"letter":"{letter}"}}]}}"#);
+    for (name, text, there) in [
+        ("before", None, (1, 0)),
+        ("listed", Some(on.as_str()), (0, 1)),
+        ("after", Some(r#"{"drives":[]}"#), (1, 0)),
+        ("damaged", Some("{"), (1, 0)),
+    ] {
+        if let Some(text) = text {
+            fs::write(&list, text).unwrap()
+        }
+        let folder = PathBuf::from(format!(r"{letter}:\{name}"));
+        wait(vec![desk.open(&folder)]);
+        let names = [name.to_string()];
+        assert_eq!(desk.each_is_open_once(&names, false), there, "{name}")
+    }
+    // It was never written by any of them. That is for the shell alone.
+    assert_eq!(fs::read_to_string(&list).unwrap(), "{");
+    desk.close_all()
 }
 
 /// Fifty double clicks at once, with nothing there but the Sable that runs.
@@ -637,4 +666,8 @@ fn in_the_last_moments_there_is_one_answer() {
 #[test]
 fn the_process_is_kept_and_leaves_when_it_is_told_to() {
     play("kept")
+}
+#[test]
+fn explorer_opens_what_sable_leaves_alone() {
+    play("apart")
 }

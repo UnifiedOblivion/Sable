@@ -176,6 +176,39 @@ fn one_that_is_online_only_waits_for_a_button() {
     g.lay(1., &r, 0.1);
     assert_eq!(g.wants().0[0].what, What::Fetch)
 }
+/// Whoever wants no endings has none here either, but over what is in a file
+/// stands its whole name. A file on another PC waits for a button too, for
+/// whoever does not want such files looked into.
+#[test]
+fn the_card_goes_by_what_was_chosen_for_files() {
+    let r = render::headless(8, 8).unwrap().0;
+    let chosen = Choices {
+        endings: false,
+        network: false,
+        ..Default::default()
+    };
+    for (far, asks) in [(false, 1), (true, 0)] {
+        let mut g = Glance::new(r"C:\one".into(), "One".into(), clock(), ROOM);
+        g.choose(chosen, far);
+        g.read(&holds(vec![
+            one("letter.docx", 1, 0),
+            one("setup.exe", 2, 0),
+            one("v1.old", 3, FOLDER),
+        ]));
+        let names: Vec<_> = g.files.iter().map(|f| &*f.name).collect();
+        assert_eq!(names, ["letter", "setup.exe", "v1.old"]);
+        g.look(0, 0.);
+        assert!(g.look_spoken().unwrap().0.contains("letter.docx"));
+        g.lay(1., &r, 0.);
+        assert_eq!(g.wants().0.len(), asks);
+        assert_eq!(g.button(), if far { words::LOOK_IN } else { "" });
+        if far {
+            g.press(Press::Fetch);
+            g.lay(1., &r, 0.1);
+            assert_eq!(g.wants().0[0].what, What::All)
+        }
+    }
+}
 #[test]
 fn a_folder_with_nothing_to_name_says_why() {
     let mut g = Glance::new(r"C:\one".into(), "One".into(), clock(), ROOM);

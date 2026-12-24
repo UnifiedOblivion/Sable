@@ -25,6 +25,9 @@ pub fn has_own_icon(ending: &str) -> bool {
         "exe" | "lnk" | "ico" | "cur" | "ani" | "url" | "appref-ms" | "scr" | "msc" | "cpl"
     )
 }
+/// Stands for a folder where the ending of a file is asked for. No ending has
+/// this sign, and neither has it the one of a path.
+pub const ANY_FOLDER: &str = "\\";
 /// What is known of one type.
 #[derive(Clone, Debug)]
 pub struct Kind {
@@ -36,7 +39,8 @@ type Known = HashMap<(Box<str>, u32), Kind>;
 static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
 
 /// The words and the icon for an ending, `px` pixels wide. Asked once and
-/// kept: the next folder has them at no cost.
+/// kept: the next folder has them at no cost. [`ANY_FOLDER`] and the path of
+/// a folder, a drive or a place are asked for in the same way.
 pub fn kind(ending: &str, px: u32) -> Kind {
     if let Some(kind) = known_kind(ending, px) {
         return kind;
@@ -97,9 +101,16 @@ fn ask(ending: &str, px: u32) -> Kind {
     waits::may();
     // Without one the shell answers for some types and not for others.
     let _apartment = Apartment::enter();
+    let folder = ending == ANY_FOLDER;
+    if !folder && ending.contains(['\\', ':']) {
+        return Kind {
+            words: "".into(),
+            icon: own_icon(Path::new(ending), px).map(Arc::new),
+        };
+    }
     let _others = KeptOut::of_icons(ending);
     let blank = blank();
-    let name: String = if ending.is_empty() {
+    let name: String = if ending.is_empty() || folder {
         "file".into()
     } else {
         format!("file.{ending}")
@@ -108,7 +119,11 @@ fn ask(ending: &str, px: u32) -> Kind {
     let found = unsafe {
         SHGetFileInfoW(
             &HSTRING::from(name.as_str()),
-            FILE_ATTRIBUTE_NORMAL,
+            if folder {
+                FILE_ATTRIBUTE_DIRECTORY
+            } else {
+                FILE_ATTRIBUTE_NORMAL
+            },
             Some(&mut info),
             size_of::<SHFILEINFOW>() as u32,
             SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX | SHGFI_TYPENAME,
@@ -127,7 +142,7 @@ fn ask(ending: &str, px: u32) -> Kind {
                 // An app from the Store is not asked by the call above, and
                 // its files come out as blank sheets. A name without an
                 // ending belongs to no app, and its sheet is blank.
-                let ask = !ending.is_empty() && info.iIcon == blank;
+                let ask = !ending.is_empty() && !folder && info.iIcon == blank;
                 let stored = ask.then(|| of_an_app(&name, px));
                 stored.flatten().or_else(|| from_sheet(info.iIcon, px))
             })
@@ -292,6 +307,33 @@ fn the_first_icons_are_there_for_all_who_ask() {
             .collect()
     });
     assert!(missing.is_empty(), "no icon: {missing:?}")
+}
+/// Folders, drives and places are asked for as types are, and each has the
+/// icon that Windows shows for it.
+#[test]
+fn a_folder_a_drive_and_a_place_have_icons_too() {
+    let _apartment = Apartment::enter();
+    let dir = super::tests::Scratch::new("own icons");
+    let plain = kind(ANY_FOLDER, 32);
+    assert!(!plain.words.is_empty());
+    let plain = plain.icon.expect("the icon of a folder");
+    let far = |other: &Image| {
+        let both = plain.pixels.iter().zip(&other.pixels);
+        both.filter(|(a, b)| a.abs_diff(**b) > 40).count() * 100 / plain.pixels.len()
+    };
+    assert!(far(&own_icon(&dir, 32).unwrap()) < 8);
+    assert!(far(&kind("", 32).icon.unwrap()) > 8);
+    let windows = crate::folders::windows_folder();
+    let drive = windows.ancestors().last().unwrap().to_path_buf();
+    for path in [drive, Place::Pc.path(), Place::Bin.path()] {
+        let icon = kind(&path.to_string_lossy(), 32).icon;
+        let icon = icon.unwrap_or_else(|| panic!("no icon: {}", path.display()));
+        assert!(far(&icon) > 8, "{}", path.display())
+    }
+    assert!(kind(r"C:\there is no such folder\at all", 32)
+        .icon
+        .is_none());
+    forget_kinds()
 }
 /// Every type looks as the same file does when Windows is asked about it.
 #[test]

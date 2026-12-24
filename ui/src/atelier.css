@@ -371,6 +371,8 @@
 }
 @media(forced-colors:active) {
   .window nav .current,.window article [role=radio][aria-checked=true]:not(.seg *),.window .card[aria-pressed=true] {outline:2px solid Highlight}
+  /* A button is known by its edge, which is a shadow otherwise. */
+  .window article button.add:not(:focus-visible) {outline:1px solid ButtonBorder;outline-offset:-1px}
   .window.sable.lit,.window.sable.lit .stage .body {background:Canvas!important}
   /* Focus underlines its chapter, so the name stands on the page and not on a selection. */
   .window.focus .chapters .seg button.on {color:Highlight}

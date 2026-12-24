@@ -14,6 +14,25 @@ pub const KEPT: u32 = WM_APP + 71;
 /// A process that was to change who opens folders has ended.
 pub const FOLDERS: u32 = WM_APP + 72;
 
+/// What the page of Files in Settings asks for.
+#[derive(Debug, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "what", rename_all = "snake_case")]
+pub enum FilesChange {
+    /// Some of what is chosen for its windows, by name.
+    Choose {
+        patch: serde_json::Map<String, serde_json::Value>,
+    },
+    /// Leave this drive alone, or no longer.
+    Never { id: String, on: bool },
+    /// The whole list of those, because the old one could not be read.
+    NeverOnly { ids: Vec<String> },
+    /// The engine did not answer, and is asked once more.
+    AskEngine,
+    /// Somebody who was left out of the menu, or everybody who was.
+    AskAgain { id: Option<String> },
+    /// The window is in use again. Drives may have come and gone.
+    Look,
+}
 /// The watch on File Explorer's windows. With the setting off there is none:
 /// no thread, no hook and nothing registered.
 pub struct Handover<W = Watch> {
@@ -24,6 +43,8 @@ pub struct Handover<W = Watch> {
     work: Option<live::Worker<End>>,
     /// Why the last of these did not come about.
     trouble: Option<&'static str>,
+    /// The page of Files in Settings, while it is on screen.
+    page: Option<files::page::Page>,
     /// As if folders opened in Sable, with nobody told of it.
     #[cfg(test)]
     pub pretends: bool,
@@ -31,6 +52,9 @@ pub struct Handover<W = Watch> {
     /// the folder it lies in.
     #[cfg(test)]
     pub asked: [Vec<std::path::PathBuf>; 2],
+    /// Where a test has written down what somebody chose for Files.
+    #[cfg(test)]
+    pub data: Option<std::path::PathBuf>,
 }
 impl<W> Default for Handover<W> {
     fn default() -> Self {
@@ -39,10 +63,13 @@ impl<W> Default for Handover<W> {
             here: None,
             work: None,
             trouble: None,
+            page: None,
             #[cfg(test)]
             pretends: false,
             #[cfg(test)]
             asked: Default::default(),
+            #[cfg(test)]
+            data: None,
         }
     }
 }
@@ -84,6 +111,17 @@ impl App {
             return true;
         }
         self.handover.here.is_some()
+    }
+    /// The folder where it is written down what the user has chosen for the
+    /// windows of Files.
+    #[cfg(not(test))]
+    pub fn files_data(&self) -> Option<std::path::PathBuf> {
+        platform_win::storage::data_dir()
+    }
+    /// A test never goes by what the user of this PC has chosen.
+    #[cfg(test)]
+    pub fn files_data(&self) -> Option<std::path::PathBuf> {
+        self.handover.data.clone()
     }
     /// Open a folder in the program that opens folders here. False when it
     /// cannot be opened at all.
@@ -199,6 +237,57 @@ impl App {
         self.handover.trouble = trouble(end, &files::take::standing());
         self.sync_handover();
         self.folders_shown_again()
+    }
+    /// Its page is on screen, or no longer. It has to do with the engine and
+    /// the drives, so nothing of it is there at any other time.
+    pub fn sync_file_page(&mut self, on: bool) {
+        if !on || !self.bar.writable {
+            self.handover.page = None
+        } else if self.handover.page.is_none() {
+            let data = platform_win::storage::data_dir();
+            self.handover.page = data.map(|d| files::page::Page::open(d, files_work::start))
+        }
+    }
+    /// What it shows. Null in a proof.
+    pub fn file_page(&self) -> serde_json::Value {
+        let page = self.handover.page.as_ref();
+        page.map_or(serde_json::Value::Null, files::page::Page::state)
+    }
+    pub fn file_page_news(&mut self) {
+        let Some(page) = &mut self.handover.page else {
+            return;
+        };
+        self.ui.dirty |= page.take_news();
+        if page.take_changed() {
+            self.drives_left_alone()
+        }
+    }
+    /// Other drives are left alone than before. What was found on them goes,
+    /// and what is on the others is looked for.
+    fn drives_left_alone(&mut self) {
+        self.bar.files = Some(live::FileWorker::new(self.bar.prefs.clone()));
+        self.ui.search_elsewhere();
+        self.ui.invalidate_imports()
+    }
+    /// The user has changed something on it.
+    pub fn change_files(&mut self, what: FilesChange) {
+        let Some(page) = &mut self.handover.page else {
+            return;
+        };
+        match what {
+            FilesChange::Choose { patch } => {
+                let ready = page.choose(patch).ready;
+                if let Some(here) = &mut self.handover.here {
+                    here.keep_ready(ready)
+                }
+            }
+            FilesChange::Never { id, on } => page.never(&id, on),
+            FilesChange::NeverOnly { ids } => page.never_only(&ids),
+            FilesChange::AskEngine => page.ask_engine(),
+            FilesChange::AskAgain { id } => page.ask_again(id),
+            FilesChange::Look => return page.look(),
+        }
+        self.ui.dirty = true
     }
     /// Who opens folders, for the page that can change it.
     pub fn folder_opening(&self) -> serde_json::Value {

@@ -44,7 +44,7 @@ pub fn facts(path: &Path) -> Option<Facts> {
     Some(Facts {
         folder: m.file_attributes() & FILE_ATTRIBUTE_DIRECTORY.0 != 0,
         size: m.file_size(),
-        time: m.last_write_time() as i64,
+        time: crate::listing::known_time(m.last_write_time() as i64),
         away: m.file_attributes() & away.0 != 0,
     })
 }

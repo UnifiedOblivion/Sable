@@ -112,7 +112,15 @@ impl Files {
         }
         self.leave_name();
         self.close_batch();
-        for part in [Part::Tabs, Part::Bar, Part::Side, Part::Header, Part::Foot] {
+        let parts = [
+            Part::Tabs,
+            Part::Bar,
+            Part::Side,
+            Part::Header,
+            Part::Look,
+            Part::Foot,
+        ];
+        for part in parts {
             let was = std::mem::replace(&mut self.part, part);
             if let Some(at) = self.stops().iter().position(|s| *s == spot) {
                 self.place = at;

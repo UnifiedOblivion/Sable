@@ -142,8 +142,12 @@ impl Job {
 fn local(c: &ConnectorConfig, operation: Operation<'_>, timeout: Duration) -> Outcome<Value> {
     let exe = Path::new(&c.command);
     let cwd = exe.parent().ok_or("Missing server directory")?;
-    if !c.valid() || !files::local(exe) || !files::allowed(cwd) || !files::local(cwd) {
-        return Err("Use an absolute local .exe path without D:, links or traversal".into());
+    let names = |arg: &String| platform_win::apart::is_named_in(arg);
+    if !c.valid() || !files::local(exe) || !files::local(cwd) || c.args.iter().any(names) {
+        return Err(
+            "Use an absolute local .exe path without links or traversal, on no drive that Sable leaves alone"
+                .into(),
+        );
     }
     let job = Job::new()?;
     let mut child = Command::new(exe)

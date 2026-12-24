@@ -15,6 +15,7 @@ fn facts(path: &str, away: bool) -> Facts {
             time: 133_000_000_000_000_000,
             away,
         }),
+        closed: false,
     }
 }
 const AT: Rect = Rect::new(100., 50., 600., 500.);
@@ -67,6 +68,46 @@ fn a_file_is_asked_about_once_and_one_that_is_passed_no_longer() {
         .starts_with("two.txt, Notes, 3 lines, UTF-8, 2.00 KB"));
     v.show(None, 0.5);
     assert_eq!(v.wants(), (vec![], vec![next[0].ticket]))
+}
+/// Files on other PCs, for those who want none of them read by itself.
+#[test]
+fn a_file_on_the_network_can_wait_until_somebody_wants_to_see_it() {
+    let r = renderer();
+    let mut v = View::default();
+    let closed = Facts {
+        closed: true,
+        ..facts("N:\\a\\one.txt", false)
+    };
+    v.show(Some(closed.clone()), 0.);
+    v.lay(AT, 1., &r, 0.);
+    assert_eq!(v.wants(), (vec![], vec![]));
+    assert!(!v.waits() && v.wake_at().is_none());
+    assert!(v.spoken().ends_with(words::ON_NETWORK));
+    let named = |v: &View| v.presses().iter().map(|p| (p.0, p.2)).collect::<Vec<_>>();
+    assert_eq!(named(&v), [(Press::Fetch, words::LOOK_IN)]);
+    v.press(Press::Fetch);
+    v.lay(AT, 1., &r, 0.1);
+    let (asks, _) = v.wants();
+    assert_eq!((asks.len(), asks[0].what), (1, What::All));
+    // What is found out about it does not close it again.
+    v.told(
+        asks[0].ticket,
+        Told::Facts(facts("N:\\a\\one.txt", false)),
+        0.2,
+    );
+    assert!(v.told(asks[0].ticket, Told::Body(text(3)), 0.2));
+    assert!(v.presses().is_empty() && !v.spoken().ends_with(words::ON_NETWORK));
+    // The next one waits again, until all of them may be read.
+    let next = |closed| Facts {
+        closed,
+        ..facts("N:\\a\\two.txt", false)
+    };
+    v.show(Some(next(true)), 0.3);
+    v.lay(AT, 1., &r, 0.3);
+    assert!(v.wants().0.is_empty());
+    v.show(Some(next(false)), 0.4);
+    v.lay(AT, 1., &r, 0.4);
+    assert_eq!(v.wants().0.len(), 1)
 }
 #[test]
 fn a_file_that_was_written_keeps_what_is_shown_until_it_is_read() {

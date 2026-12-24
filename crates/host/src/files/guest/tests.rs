@@ -28,6 +28,8 @@ use windows::{
 };
 
 pub mod errands;
+mod places;
+mod stays;
 pub mod whole;
 
 /// The guest itself. Its last word on the command line is the pipe.
@@ -116,6 +118,8 @@ const REFUSES: u8 = 12;
 const MANY: u8 = 13;
 const COMMAND: u8 = 14;
 const OVERFLOWS: u8 = 15;
+/// Its library is a file that `stays` holds, and none of ours.
+const AWAY: u8 = 16;
 
 fn class(manner: u8) -> u128 {
     FAMILY | u128::from(manner)
@@ -236,7 +240,7 @@ impl Odd {
         self
     }
     fn clear() {
-        for n in 1..=OVERFLOWS {
+        for n in 1..=AWAY {
             remove(&format!(r"CLSID\{}", known::braces(class(n))))
         }
         remove(PROGID);
@@ -457,6 +461,29 @@ fn one_that_hangs_is_named_and_left_out() {
         }
         assert!(from.elapsed() > Duration::from_secs(4), "it was not asked")
     }
+}
+/// Settings is another process. Files hears that the file has changed, and
+/// neither loses what the other wrote.
+#[test]
+fn somebody_who_is_let_in_again_in_settings_is_asked_by_the_next_menu() {
+    use super::left::Left;
+    let s = Stage::new(&[GOOD, CRASHES_WHEN_ASKED]);
+    let left = || -> Vec<String> {
+        let left = Left::read(Some(&s.data));
+        left.each().map(|(_, who)| who.name.clone()).collect()
+    };
+    let (_, seen) = s.ask(s.files(1));
+    assert_eq!(seen.left(), [name(CRASHES_WHEN_ASKED)]);
+    assert_eq!(left(), [name(CRASHES_WHEN_ASKED)]);
+    let mut settings = Left::read(Some(&s.data));
+    let (class, _) = settings.each().next().unwrap();
+    settings.remove_by(&class);
+    assert!(left().is_empty());
+    s.guest.renew();
+    // It is asked, and does it again.
+    let (_, seen) = s.ask(s.files(1));
+    assert_eq!(seen.left(), [name(CRASHES_WHEN_ASKED)]);
+    assert_eq!(left(), [name(CRASHES_WHEN_ASKED)])
 }
 #[test]
 fn one_that_ends_the_process_is_named_and_the_others_answer() {
@@ -744,6 +771,9 @@ fn lab_of_the_guest() {
 }
 /// The processes this one has started and that still run.
 fn running() -> Vec<u32> {
+    running_of(std::process::id())
+}
+fn running_of(parent: u32) -> Vec<u32> {
     use windows::Win32::System::Diagnostics::ToolHelp::*;
     let mut out = vec![];
     unsafe {
@@ -756,7 +786,7 @@ fn running() -> Vec<u32> {
         while more.is_ok() {
             let name = String::from_utf16_lossy(&one.szExeFile);
             let ours = name.trim_end_matches('\0').starts_with("sable");
-            if ours && one.th32ParentProcessID == std::process::id() {
+            if ours && one.th32ParentProcessID == parent {
                 out.push(one.th32ProcessID)
             }
             more = Process32NextW(all, &mut one)

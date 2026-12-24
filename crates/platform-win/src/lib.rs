@@ -1,5 +1,6 @@
 pub mod accent;
 pub mod agents;
+pub mod apart;
 pub mod chord;
 pub mod clipboard;
 pub mod contrast;

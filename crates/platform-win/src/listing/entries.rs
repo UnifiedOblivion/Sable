@@ -15,6 +15,9 @@ pub const AWAY: u8 = 16;
 pub const HERE: u8 = 32;
 /// It is to stay on this PC, whatever room the cloud's program wants.
 pub const ALWAYS: u8 = 64;
+/// A folder that may have an icon of its own: Windows looks for one only
+/// where the folder is marked as read-only or as one of its own.
+pub const OWN_LOOK: u8 = 128;
 
 #[derive(Clone, Debug)]
 pub struct Listing {
@@ -343,6 +346,7 @@ impl Found {
         flag(has(0x10), FOLDER)
             | flag(has(2), HIDDEN)
             | flag(has(4), SYSTEM)
+            | flag(has(0x10) && has(5), OWN_LOOK)
             // The bit of a tag that says it stands for another name.
             | flag(has(0x400) && self.tag & 0x2000_0000 != 0, LINK)
             | cloud(self.attributes, self.tag)

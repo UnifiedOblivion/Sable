@@ -28,6 +28,7 @@
   import General from './pages/General.svelte'
   import Widgets from './pages/Widgets.svelte'
   import Ask from './pages/Ask.svelte'
+  import Files from './pages/Files.svelte'
   import { describe } from './drawn.svelte'
   import Voice from './Voice.svelte'
   import Agents from './Agents.svelte'
@@ -41,7 +42,7 @@
   import AskHistory from './AskHistory.svelte'
   import { apply, ramp } from './accent'
   import { patchOf, sceneFor, themeAt, themeOf, worn } from './themes'
-  import { ASK, CHAPTERS, GROUPS, ORDER, PAGES, SIDE, WIDGETS, chapterFor, lookUp, placeOf, provideSettings, type Find, type Patch } from './settings'
+  import { ASK, CHAPTERS, FILES, GROUPS, ORDER, PAGES, SIDE, WIDGETS, chapterFor, lookUp, placeOf, provideSettings, type Find, type Patch } from './settings'
   import { DEFAULT_HOTKEYS, clockText, everyMinute, send, tempo, web, type ConnectorJob, type HotkeyCapture, type HotkeyKey, type Incoming, type Prefs, type Snapshot, type VoiceJob } from './shell'
 
   const tints: Record<string, number> = { Whisper: .5, Balanced: 1, Defined: 1.7 }
@@ -644,6 +645,8 @@
             <Notebook bind:this={notebook} entries={snapshot.notebook ?? []} spoken={prefs.ask_acts} {found} ask={() => jump(ASK, 'ask_acts')}/>
           {:else if page === ASK}
             <Ask/>
+          {:else if page === FILES}
+            <Files {chapter}/>
           {:else if page === 11}
             <AskHistory bind:this={reader} {prefs} {found} onchange={change}/>
           {:else if page === 12}

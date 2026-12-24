@@ -328,6 +328,17 @@ impl IClassFactory_Impl for Maker_Impl {
         Ok(())
     }
 }
+/// Where the test asks for it, it never comes back while Windows loads it. No
+/// other library can be loaded in that process then, and no thread begins.
+#[no_mangle]
+extern "system" fn DllMain(_: HMODULE, reason: u32, _: *mut c_void) -> BOOL {
+    const COMES: u32 = 1;
+    if reason == COMES && std::env::var_os("SABLE_ODD_MENU_HANGS").is_some() {
+        note("loads");
+        hang()
+    }
+    true.into()
+}
 /// # Safety
 /// Called by COM with pointers of its own.
 #[no_mangle]

@@ -119,6 +119,9 @@ pub fn watch(
 /// When a folder last had something come, go or change its name.
 pub fn written(path: &Path) -> Option<i64> {
     waits::may();
+    if kept_out(path) {
+        return None;
+    }
     let name = verbatim(path);
     let mut found = WIN32_FILE_ATTRIBUTE_DATA::default();
     unsafe {

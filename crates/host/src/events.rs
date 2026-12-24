@@ -480,7 +480,7 @@ impl App {
         }
         if action == Look {
             // The keys are in the results then, where Space goes back.
-            self.access.in_results |= self.bar.look(now());
+            self.access.in_results |= self.look_at_result();
             return Ok(());
         }
         if action == Alias {
@@ -995,7 +995,7 @@ impl App {
         }
         if !self.bar.is_looked_into() {
             let asks = key == VK_SPACE && self.access.in_results && self.bar.argument.is_none();
-            return asks && self.bar.look(now());
+            return asks && self.look_at_result();
         }
         let glides = !self.reduce;
         match key {
@@ -2147,6 +2147,7 @@ impl App {
                         }
                         file_manager::KEPT => windows_changed = true,
                         file_manager::FOLDERS => self.folders_changed(),
+                        files::page::NEWS => self.file_page_news(),
                         m if m == shell && shell != 0 => {
                             let code = msg.wParam.0 as u32 & 0x7fff;
                             let window = matches!(

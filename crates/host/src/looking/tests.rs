@@ -331,6 +331,70 @@ fn nothing_is_fetched_by_looking() {
         r.leave()
     })
 }
+/// The card shows what a window of Files would: hidden files, endings and
+/// pictures are chosen once for both.
+#[test]
+fn the_card_goes_by_what_was_chosen_for_files() {
+    use windows::{core::HSTRING, Win32::Storage::FileSystem::*};
+    on_stage(|| {
+        let mut r = Room::new(&["Chosen"]);
+        let photo = sample::image(Form::Png, (300, 200), 1).unwrap();
+        newer(&r.dirs[0], "photo.png", 1, &photo);
+        let hides = |name: &str, days, how| {
+            let path = newer(&r.dirs[0], name, days, b"1");
+            unsafe { SetFileAttributesW(&HSTRING::from(&*path), how).unwrap() }
+        };
+        hides("secret.txt", 2, FILE_ATTRIBUTE_HIDDEN);
+        let of_windows = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+        hides("windows.ini", 3, of_windows);
+        let data = Scratch::new("choices");
+        r.app.handover.data = Some(data.0.clone());
+        let shown = |r: &mut Room, what: serde_json::Value| {
+            choices::write(&data.0, what.as_object().unwrap().clone()).unwrap();
+            r.rest(0);
+            r.until("read", |r| r.is_there());
+            r.until("done", |r| r.at_work().0 == 0);
+            r.pass();
+            let last = r.card().len() - 1;
+            let image = r.card().in_hand(last).expect("a picture or an icon");
+            let seen = (r.names(), image.width > image.height);
+            r.leave();
+            seen
+        };
+        let names = |all: &[&str]| all.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let json = |text| serde_json::from_str(text).unwrap();
+        assert_eq!(shown(&mut r, json("{}")), (names(&["photo.png"]), true));
+        assert_eq!(
+            shown(&mut r, json(r#"{"hidden":true,"endings":false}"#)),
+            (names(&["secret", "photo"]), true)
+        );
+        assert_eq!(
+            shown(&mut r, json(r#"{"system":true,"pictures":false}"#)),
+            (names(&["windows", "secret", "photo"]), false)
+        )
+    })
+}
+/// A folder on a drive that Sable leaves alone is not looked into from the
+/// Dock either, and says why.
+#[test]
+fn a_drive_that_is_left_alone_is_not_asked_by_the_dock() {
+    on_stage(|| {
+        let mut r = Room::new(&["Alone"]);
+        // Left alone on every PC, so nothing of it is read whether it is
+        // there or not.
+        let target = r"D:\some folder of nobody";
+        assert!(listing::kept_out(Path::new(target)));
+        let mut apps = r.app.bar.inventory.apps.iter_mut();
+        apps.find(|a| a.id == "Alone").unwrap().target = target.into();
+        r.rest(0);
+        r.until("said", |r| r.is_there());
+        assert!(r.card().is_empty());
+        let says = words::trouble(&Trouble::KeptOut, "Alone").title;
+        assert_eq!(r.card().says(), Some(&*says));
+        r.leave();
+        r.until("over", |r| r.at_work() == (0, false))
+    })
+}
 /// Whoever has another file manager, or wants previews without names, has the
 /// Dock they had.
 #[test]

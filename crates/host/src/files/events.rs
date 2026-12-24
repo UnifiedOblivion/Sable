@@ -111,6 +111,9 @@ impl Manager {
             Event::Active(on) => {
                 f.set_active(on);
                 f.double = f64::from(unsafe { GetDoubleClickTime() }) / 1000.;
+                if on {
+                    self.windows[i].used = now()
+                }
                 let any = self.windows.iter().any(|w| w.files.active);
                 listing::watch_closely(any)
             }
@@ -250,9 +253,14 @@ impl Manager {
             Want::Read { ticket, path, sort } => {
                 // Somebody may have gone on elsewhere in the same breath.
                 let Some(first) = f.first(ticket) else { return };
-                let hidden = self.shared.borrow().hidden;
-                self.work
-                    .read(ticket, path, sort, work::View { first, hidden })
+                let shared = self.shared.borrow();
+                let view = work::View {
+                    first,
+                    choices: shared.choices,
+                    may_look: shared.may_look(&path),
+                };
+                drop(shared);
+                self.work.read(ticket, path, sort, view)
             }
             Want::Stop(ticket) => self.work.stop(ticket),
             Want::Order {
@@ -279,6 +287,11 @@ impl Manager {
             Want::Answer(number, picks) => self.answered(hwnd, number, picks),
             Want::Errand(what) => self.errand(hwnd, what),
             Want::Keep => self.keep(hwnd, i),
+            Want::Choose => {
+                let new = self.shared.borrow().choices;
+                self.work.choose(choices::changed(&self.chosen, &new));
+                self.take_choices()
+            }
             Want::Window(what) => self.whole(hwnd, i, what),
             // Windows is not asked to drag them yet.
             Want::Drag(..) | Want::Drop(_) => {}
@@ -287,14 +300,15 @@ impl Manager {
     fn keep(&mut self, hwnd: HWND, i: usize) {
         let f = &self.windows[i].files;
         self.kept = Kept::of(f, self.own_size(hwnd, f), frame::maximized(hwnd));
-        self.work.keep(self.kept.bytes());
-        // What all windows share has changed in each of them.
-        let hidden = self.shared.borrow().hidden;
+        self.work.keep(self.kept.bytes())
+    }
+    /// Something was chosen for all windows, here or in Settings.
+    pub fn take_choices(&mut self) {
+        self.chosen = self.shared.borrow().choices;
         for w in &mut self.windows {
-            if w.files.in_sight().any(|f| f.show_hidden != hidden) {
-                w.files.show_hidden();
-                w.dirty = true
-            }
+            w.files.now = now();
+            w.files.take_choices();
+            w.dirty = true
         }
     }
     fn whole(&mut self, hwnd: HWND, i: usize, what: Whole) {

@@ -4,7 +4,7 @@ use super::{entries::*, *};
 use std::{
     ffi::c_void,
     os::windows::ffi::{OsStrExt, OsStringExt},
-    path::{Component, Path, PathBuf, Prefix},
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 use windows::{
@@ -120,12 +120,9 @@ pub fn fact(path: &Path) -> Option<Fact> {
         attributes: found.dwFileAttributes,
     })
 }
-/// Sable never reads or writes drive D.
+/// Whether a path is on a drive that Sable leaves alone.
 pub fn kept_out(path: &Path) -> bool {
-    matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(
-        p.kind(),
-        Prefix::Disk(b) | Prefix::VerbatimDisk(b) if b.eq_ignore_ascii_case(&b'D')
-    ))
+    crate::apart::holds(path)
 }
 /// A path as Windows takes it at any length and with any name in it, with the
 /// nought at its end.
@@ -230,6 +227,24 @@ pub(super) fn whereabouts(folder: &Open) -> Option<Whereabouts> {
         id: u64::from_le_bytes(id[..8].try_into().ok()?),
     })
 }
+/// What a drive is known by, whatever its letter is today: the number Windows
+/// has given it, and the one it carries itself. A share has only the second.
+/// Nothing where the drive does not answer.
+pub fn numbers(root: &Path) -> Option<(u128, u64)> {
+    let folder = open(root).ok()?;
+    let carried = whereabouts(&folder).map(|w| w.volume).or_else(|| {
+        let mut short = 0;
+        let read = unsafe {
+            GetVolumeInformationByHandleW(folder.0, None, Some(&mut short), None, None, None)
+        };
+        read.ok().map(|()| short.into())
+    })?;
+    let (root, mut volume) = (verbatim(root), [0u16; 64]);
+    let given =
+        unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(root.as_ptr()), &mut volume) }.is_ok();
+    let given = given.then(|| crate::apart::number_in(&String::from_utf16_lossy(&volume)));
+    Some((given.flatten().unwrap_or(0), carried))
+}
 fn at<T: Copy>(b: &[u64], byte: usize) -> T {
     assert!(byte + size_of::<T>() <= size_of_val(b));
     // SAFETY: the bytes are inside the buffer, and `T` is a plain number.
@@ -264,8 +279,8 @@ fn records(b: &[u64], end: usize, (class, name): (u32, usize), f: &mut dyn FnMut
                 text,
                 Found {
                     size: at(b, p + 40),
-                    time: at(b, p + 24),
-                    born: at(b, p + 8),
+                    time: known_time(at(b, p + 24)),
+                    born: known_time(at(b, p + 8)),
                     attributes: at(b, p + 56),
                     tag: if ids { at(b, p + 68) } else { 0 },
                     id: if ids { at(b, p + 72) } else { 0 },
@@ -411,6 +426,28 @@ mod tests {
         assert_ne!(at.unwrap().id, 0);
         assert_eq!(folders_from(&dir, "in", 9), ["inner"]);
         assert!(folders_from(&dir, "a", 9).is_empty())
+    }
+    /// A program that knows no date writes the first one Windows can count,
+    /// or one a few hours beside it in its own zone.
+    #[test]
+    fn a_date_that_is_not_there_is_none() {
+        use std::time::{Duration, UNIX_EPOCH};
+        const TO_1970: u64 = 11_644_473_600;
+        let dir = Scratch::new("dates");
+        let day = 86_400;
+        for (name, after) in [("first", 1), ("zone", 13 * 3600), ("real", 400 * day)] {
+            let path = dir.file(name, 1);
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(UNIX_EPOCH - Duration::from_secs(TO_1970 - after))
+                .unwrap()
+        }
+        let list = all(&dir).unwrap();
+        let time = |n: &str| list.time(list.find(n.as_bytes()).unwrap());
+        assert_eq!((time("first"), time("zone")), (0, 0));
+        assert_eq!(Moment::of(time("real")).year, 1602);
+        let facts = |n: &str| crate::insides::facts(&dir.join(n)).unwrap().time;
+        assert_eq!((facts("first"), facts("zone")), (0, 0));
+        assert_eq!(facts("real"), time("real"))
     }
     #[test]
     fn names_past_every_old_limit_are_read() {

@@ -55,7 +55,7 @@ pub use gpu::*;
 pub use print::{Shine, Strip};
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 use windows::{
-    core::{w, Interface, Result, BOOL, PCWSTR},
+    core::{w, Interface, Result, BOOL, HSTRING, PCWSTR},
     Win32::Graphics::{
         Direct2D::{Common::*, *},
         DirectWrite::*,
@@ -873,11 +873,54 @@ fn props(scale: f32) -> D2D1_RENDER_TARGET_PROPERTIES {
         ..Default::default()
     }
 }
+/// The language this person has Windows in, as `ja-JP`.
+fn own_language() -> HSTRING {
+    use windows::Win32::Globalization::GetUserDefaultLocaleName;
+    let mut name = [0u16; 85];
+    let len = unsafe { GetUserDefaultLocaleName(&mut name) } as usize;
+    match len {
+        0 | 1 => "en-us".into(),
+        len => HSTRING::from_wide(&name[..len - 1]),
+    }
+}
+#[test]
+fn han_signs_have_the_form_of_the_readers_language() {
+    let (mut r, _) = headless(8, 8).unwrap();
+    let mut drawn = |language: &str| {
+        r.language = language.into();
+        r.formats.borrow_mut().clear();
+        let word = |c: &Canvas| {
+            c.line_of(Line {
+                text: "直",
+                x: 4.,
+                y: 24.,
+                w: 60.,
+                size: 40.,
+                weight: 0,
+                ink: WHITE,
+                cut: Cut::End,
+                right: false,
+            });
+        };
+        // Those of long lists are kept by their text.
+        r.lines.replace(Default::default());
+        r.layouts.borrow_mut().clear();
+        r.snapshot(64., 48., 1., word).unwrap().pixels
+    };
+    let japan = drawn("ja-JP");
+    assert!(japan.iter().any(|p| *p > 200));
+    assert_eq!(japan, drawn("ja-JP"));
+    assert_ne!(japan, drawn("zh-CN"));
+    assert!(!own_language().is_empty())
+}
 pub struct Renderer {
     factory: ID2D1Factory,
     write: IDWriteFactory,
     wic: IWICImagingFactory,
     geist: bool,
+    /// The language of whoever reads. Han signs have another form in Japan
+    /// than in China, and with it another font.
+    language: HSTRING,
     pen: ID2D1StrokeStyle,
     optics: Vec<icons::Cut>,
     finish: std::cell::Cell<[u32; 5]>,
@@ -931,6 +974,7 @@ impl Renderer {
                 write,
                 wic: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?,
                 geist: found.as_bool(),
+                language: own_language(),
                 optics: Vec::new(),
                 finish: std::cell::Cell::new(icons::VIOLET_FINISH),
                 tools: Default::default(),
@@ -1168,7 +1212,7 @@ impl Renderer {
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
                 size,
-                w!("en-us"),
+                &self.language,
             )?;
             f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             let ellipsis = self.write.CreateEllipsisTrimmingSign(&f)?;
