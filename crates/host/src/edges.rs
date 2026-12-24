@@ -579,11 +579,12 @@ fn activity_visibility_reveals_notch_for_working_and_completed_agents() {
     let _com = Com;
     let mut app = App::new(false).unwrap();
     app.bar.writable = true;
-    app.reduce = true;
     app.bar.prefs.notch_visibility = NotchVisibility::Activity;
     app.bar.prefs.monitor_agents = true;
     app.bar.prefs.agent_ear_priority = AgentEarPriority::AttentionFirst;
     app.apply_preferences();
+    // Whatever this PC says about animations, it is there or gone at once.
+    app.reduce = true;
     let s = app.notch_at;
     app.island_mut().state = State::Rest;
     app.island_mut().agents.now = 500;
