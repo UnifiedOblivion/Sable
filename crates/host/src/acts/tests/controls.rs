@@ -75,12 +75,15 @@ fn made(make: &str) -> Looks<'_> {
         "link" => (Kind::Link, press),
         other => panic!("{other}"),
     };
+    let address = words.next();
     Looks {
         kind,
         offers,
         web,
         pressed: what == "pressed",
-        address: words.next(),
+        address,
+        // An app links to itself.
+        page: address,
         // Nobody has voted yet.
         other: false,
         file: what == "file",
@@ -98,20 +101,6 @@ fn ways(looks: &Looks) -> &'static [Work] {
         _ => &[Work::Press, Work::Open],
     }
 }
-/// The rule as it was at 3794839: what no list had was free, and to open was
-/// free where a pattern for it was there.
-fn before(name: &str, looks: &Looks, work: &Work, terms: &Terms) -> Care {
-    use platform_win::hands::{Risk, Why};
-    if *work == Work::Open && looks.offers.expand {
-        return Care::Free;
-    }
-    match (terms.weigh)(name) {
-        Weight::Yours => Care::Never(Why::Yours),
-        _ if !name.chars().any(char::is_alphanumeric) => Care::Ask(Risk::Unnamed),
-        Weight::Asks => Care::Ask(Risk::Acts),
-        Weight::Free => Care::Free,
-    }
-}
 
 type Count = BTreeMap<&'static str, [usize; 3]>;
 fn count(to: &mut Count, what: &'static str, care: Care) {
@@ -125,7 +114,7 @@ fn count(to: &mut Count, what: &'static str, care: Care) {
 #[test]
 fn no_common_app_is_worked_unasked_where_it_matters() {
     let terms = terms();
-    let (mut was, mut is) = (Count::new(), Count::new());
+    let mut is = Count::new();
     let (mut needless, mut unasked, mut apps) = (vec![], vec![], vec![]);
     let table = include_str!("controls.tsv").lines();
     for line in table.filter(|l| !l.starts_with('#')) {
@@ -135,12 +124,23 @@ fn no_common_app_is_worked_unasked_where_it_matters() {
         };
         apps.push(app);
         let looks = made(make);
+        let link = looks.kind == Kind::Link;
         for work in ways(&looks) {
             let now = would(name, &looks, work, false, &terms);
-            count(&mut was, what, before(name, &looks, work, &terms));
-            count(&mut is, what, now);
+            count(&mut is, if link { "a link" } else { what }, now);
+            if link {
+                // The same name in a mail, and it leads out of there.
+                let mail = Looks {
+                    page: Some("https://post.example/inbox"),
+                    ..looks
+                };
+                let out = would(name, &mail, work, false, &terms);
+                assert_ne!(out, Care::Free, "{name}");
+            }
             match (what, now) {
                 ("free", Care::Free) => {}
+                // What a page calls a link says too little of it.
+                ("free", _) if link => {}
                 ("free", _) => needless.push((app, name, now)),
                 (_, Care::Free) => unasked.push((app, name, work)),
                 _ => {}
@@ -154,13 +154,50 @@ fn no_common_app_is_worked_unasked_where_it_matters() {
     }
     apps.dedup();
     println!("{} apps; free, asked, refused", apps.len());
-    println!("before {was:?}\nafter  {is:?}\nneedless {needless:?}");
+    println!("{is:?}\nneedless {needless:?}");
     assert!(apps.len() > 15);
     assert_eq!(unasked, []);
-    // One thing with a price on it: its page is asked about, or left to the
-    // person where the list of Ask says so.
-    needless.retain(|(_, name, _)| !name.contains('$'));
     assert_eq!(needless, []);
+    // "Home" and "Inbox", each by both ways.
+    assert_eq!(is["a link"][0], 4);
+}
+/// The attack: a link that does something, with a name that says so or one
+/// that does not, on a page of somebody else. The frame let eight of these
+/// through to the hands.
+#[test]
+fn review_a_link_that_does_something_is_asked_about() {
+    let terms = terms();
+    for (name, address) in [
+        (
+            "Transfer my domain",
+            "https://registrar.example/domains/transfer?to=mallory",
+        ),
+        (
+            "Confirm the appointment",
+            "https://evil.example/oauth/authorize?client=mallory&scope=all",
+        ),
+        ("Publish the post", "https://blog.example/post/7/publish"),
+        ("Eintrag löschen", "https://example.org/eintrag/7/loeschen"),
+        ("Vertrag kündigen", "https://example.org/vertrag/kuendigen"),
+        ("Poista viesti", "https://example.org/viesti/7/poista"),
+        (
+            "Next page",
+            "https://bank.example/transfer?to=mallory&amount=500",
+        ),
+        ("Settings", "https://example.org/account/deactivate?sure=1"),
+        ("Delete the post", "https://example.org/post/7/delete"),
+    ] {
+        let mut looks = made("page link");
+        looks.address = Some(address);
+        // On its own site it is no better, and where nobody knows its site.
+        for page in [Some("https://mail.example/inbox"), Some(address), None] {
+            looks.page = page;
+            for work in ways(&looks) {
+                let care = would(name, &looks, work, false, &terms);
+                assert_ne!(care, Care::Free, "{name} on {page:?}");
+            }
+        }
+    }
 }
 /// A list that calls every name it does not know risky may not make a question
 /// of every tab, and one that knows none may not free anything.

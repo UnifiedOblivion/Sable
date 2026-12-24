@@ -3,6 +3,7 @@
 // UI Automation's own names for its kinds and states.
 #![allow(non_upper_case_globals)]
 use super::{
+    leads::leads,
     shows::{shows, Looks, Shows},
     words, *,
 };
@@ -60,14 +61,20 @@ pub struct Seen {
     pub classic: bool,
     /// It is part of a page.
     pub web: bool,
+    /// Where it leads, once somebody has asked for that.
+    pub leads: Option<Leads>,
     place: RECT,
 }
 impl Seen {
     pub fn short(&self) -> String {
         cut(&self.name)
     }
+    /// A link of a page. One of a program says nowhere where it leads.
+    pub fn is_link(&self) -> bool {
+        self.web && self.kind == Kind::Link
+    }
     /// `closely`: the control is asked for what a list has no time for. Until
-    /// then a link leads nowhere, and what may be a vote is one.
+    /// then what may be a vote is one.
     pub fn about(&self, work: &Work, closely: Option<&IUIAutomation>) -> words::About<'_> {
         words::About {
             kind: self.kind,
@@ -79,6 +86,7 @@ impl Seen {
             full: self.state == State::Full && !self.offers.fixed,
             shows: self.shows(work, closely),
             filled: false,
+            strays: self.leads.as_ref().is_some_and(|l| !l.stays),
         }
     }
     fn shows(&self, work: &Work, closely: Option<&IUIAutomation>) -> Shows {
@@ -87,18 +95,15 @@ impl Seen {
             offers: self.offers,
             web: self.web,
             pressed: self.web,
+            // Weighed with the name: `strays`.
             address: None,
+            page: None,
             other: false,
             // What Windows calls a row in its folders, and in every dialog
             // that opens or saves a file.
             file: self.class == "UIItem",
         };
         let asked = closely.filter(|_| self.web && !matches!(work, Work::Write(_) | Work::Reveal));
-        let address = match self.kind {
-            Kind::Link if asked.is_some() => address(&self.el),
-            _ => String::new(),
-        };
-        looks.address = Some(&address);
         if let Some(uia) = asked {
             looks.pressed = self.kind == Kind::Switch && !switches(&self.el);
             looks.other = self.kind == Kind::Choice && another_is_chosen(uia, &self.el);
@@ -361,6 +366,7 @@ pub fn seen(el: IUIAutomationElement) -> Option<Seen> {
             password: !el.CachedIsPassword().is_ok_and(|b| !b.as_bool()),
             classic: super::classic::is(&framework),
             web,
+            leads: None,
             place: el.CachedBoundingRectangle().unwrap_or_default(),
             el,
         })
@@ -427,9 +433,11 @@ pub fn text(el: &IUIAutomationElement) -> Option<String> {
         })
     }
 }
-/// Where a link of a page leads. Chromium gives it as its value, and Firefox
-/// to the older interface.
+/// Where a link of a page leads, or where a page is. Chromium gives it as its
+/// value, and Firefox to the older interface. One without an end, as a picture
+/// that is its own address, is only its beginning.
 fn address(el: &IUIAutomationElement) -> String {
+    const LONG: usize = 2000;
     [
         UIA_ValueValuePropertyId,
         UIA_LegacyIAccessibleValuePropertyId,
@@ -437,7 +445,7 @@ fn address(el: &IUIAutomationElement) -> String {
     .into_iter()
     .filter_map(|p| unsafe { el.GetCurrentPropertyValue(p) }.ok())
     .filter_map(|v| BSTR::try_from(&v).ok())
-    .map(|text| text.to_string())
+    .map(|text| text.to_string().chars().take(LONG).collect::<String>())
     .find(|text| !text.is_empty())
     .unwrap_or_default()
 }
@@ -635,6 +643,31 @@ impl Hands {
         }
         Ok(all)
     }
+    /// Where a link leads from the page it stands on. That is the one around
+    /// all others: what a page takes in from elsewhere is not its site. Where
+    /// it cannot be told the page is none, and every link leaves it.
+    pub(super) fn leads(&self, link: &IUIAutomationElement) -> Option<Leads> {
+        const DEEP: usize = 8;
+        let page = || -> Told<Option<IUIAutomationElement>> {
+            let page = self.is(
+                UIA_ControlTypePropertyId,
+                UIA_DocumentControlTypeId.0.into(),
+            )?;
+            let walker = unsafe { self.uia.CreateTreeWalker(&page) }?;
+            let mut page = None;
+            for _ in 0..DEEP {
+                match unsafe { walker.GetParentElement(page.as_ref().unwrap_or(link)) } {
+                    Ok(around) => page = Some(around),
+                    // No more of them is no error.
+                    Err(e) if e.code().is_ok() => return Ok(page),
+                    Err(e) => return Err(e),
+                }
+            }
+            Ok(None)
+        };
+        let page = page().ok().flatten().as_ref().map(address);
+        leads(&address(link), &page.unwrap_or_default())
+    }
     pub(super) fn is(
         &self,
         property: UIA_PROPERTY_ID,
@@ -808,6 +841,16 @@ impl Hands {
         }
         let left_out = all.len().saturating_sub(most);
         all.truncate(most);
+        if all.iter().any(Seen::is_link) {
+            // Mostly there is one page, and to ask for it once is quicker.
+            let pages = self.addresses(&root, ward.hidden).unwrap_or_default();
+            for s in all.iter_mut().filter(|s| s.is_link()) {
+                s.leads = match pages.as_slice() {
+                    [page] => leads(&address(&s.el), page),
+                    _ => self.leads(&s.el),
+                }
+            }
+        }
         let mut view = self.hold(&ward, all, Some(page), None, left_out, terms);
         view.matched = matched;
         Ok(view)
@@ -829,6 +872,7 @@ impl Hands {
         }
         let view = View {
             id,
+            title: tidy(&title(ward.window())),
             items: items
                 .iter()
                 .zip(1..)
@@ -844,6 +888,7 @@ impl Hands {
                         };
                         ward.asks(s.about(&work, None), &work, terms)
                     },
+                    leads: s.leads.clone(),
                 })
                 .collect(),
             left_out,

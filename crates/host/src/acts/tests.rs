@@ -72,6 +72,7 @@ fn control(n: u16, kind: Kind, name: &str, state: Control, care: Care) -> Item {
         name: name.into(),
         state,
         care,
+        leads: None,
     }
 }
 #[derive(Clone, Default)]
@@ -242,6 +243,7 @@ impl Pc for Stand {
         }
         Ok(View {
             id: room.list,
+            title: room.title.clone(),
             items,
             left_out: 0,
             matched,
@@ -268,7 +270,7 @@ impl Pc for Stand {
         on: u16,
         work: &hands::Work,
         yes: Option<&hands::Asked>,
-        _: &Terms,
+        terms: &Terms,
     ) -> Result<hands::Worked, hands::Why> {
         use hands::{Change, Work, Worked};
         let mut room = self.room();
@@ -283,7 +285,13 @@ impl Pc for Stand {
         let at = at.ok_or(hands::Why::Changed)?;
         let item = room.controls[at].clone();
         let name = item.name;
-        if let Care::Ask(risk) = item.care {
+        let words = matches!(work, Work::Write(text) if !text.is_empty());
+        let moved = words && terms.window.as_ref() != Some(&room.title);
+        let care = match item.care {
+            Care::Free if moved => Care::Ask(Risk::Moved),
+            care => care,
+        };
+        if let Care::Ask(risk) = care {
             let mut alike = room.controls.iter().filter(|i| i.name == name);
             let nth = alike.clone().position(|i| i.n == on);
             let now = hands::Asked {
@@ -296,6 +304,7 @@ impl Pc for Stand {
                 window: room.title.clone(),
                 twin: alike.nth(1).and(nth).map(|n| hands::Twin::Nth(n + 1, 2)),
                 holds: room.texts.get(&name).cloned(),
+                leads: item.leads,
             };
             if yes != Some(&now) {
                 return Ok(Worked::Asks(Box::new(now)));
@@ -331,6 +340,9 @@ impl Pc for Stand {
         room.controls[at].state = now;
         if name == "Send" {
             room.texts.clear()
+        }
+        if name == "Anna" {
+            room.title = "@Anna - Discord".into()
         }
         Ok(Worked::Seen { name, change, back })
     }
@@ -381,6 +393,9 @@ impl Pc for Stand {
     }
     fn appears(&self, _: Window, name: &str, _: &Terms) -> Result<bool, hands::Why> {
         Ok(self.room().controls.iter().any(|i| i.name == name))
+    }
+    fn title(&self, _: Window) -> String {
+        self.room().title.clone()
     }
     fn works(&self, _: Window) {
         self.room().line += 1
@@ -702,6 +717,7 @@ fn says(outcome: &Outcome) -> &str {
         | Outcome::Unseen { says }
         | Outcome::Not { says, .. } => says,
         Outcome::Read { text } => text,
+        Outcome::Listed(listed) => &listed.text,
         other => panic!("{other:?}"),
     }
 }

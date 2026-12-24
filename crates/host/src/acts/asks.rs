@@ -19,6 +19,8 @@ const ROWS: usize = 3;
 const ROOM: f32 = 24.;
 /// So many letters of a text are worth a shorter title.
 const WORTH: usize = 40;
+/// The letters of a title, where there is room for them.
+pub const TITLE: usize = 56;
 
 /// In the words of a window or a text nothing may end its own quotes, or turn
 /// what comes after it.
@@ -87,7 +89,7 @@ pub fn fits(text: &str) -> bool {
 }
 /// The window as the person knows it: by its title, and by its app where the
 /// title does not say that.
-fn window(title: &str, app: &str, most: usize) -> String {
+pub fn window(title: &str, app: &str, most: usize) -> String {
     let (title, app) = (plain(title), cut(app, 24));
     let has = title.to_lowercase().contains(&app.to_lowercase());
     if title.chars().count() > most && !app.is_empty() {
@@ -110,6 +112,16 @@ fn window(title: &str, app: &str, most: usize) -> String {
         title if has => named(&cut(title, most)),
         title => format!("{} ({app})", named(&cut(title, most))),
     }
+}
+/// Where a link leads, with whose site that is: the end of a host says it, and
+/// its beginning may be anything. A long path is cut by itself.
+fn place(to: &str, most: usize) -> String {
+    let to = plain(to);
+    let path = to.find('/').unwrap_or(to.len());
+    let (host, path) = to.split_at(path);
+    let host = cut(host, most);
+    let left = most.saturating_sub(host.chars().count()).max(12);
+    named(&format!("{host}{}", cut(path, left)))
 }
 /// By what is really done: a switch that was to be "opened" is turned on, and
 /// that is what it says.
@@ -350,6 +362,12 @@ pub fn ask(asked: &Asked, app: &str, letters: &[Letter]) -> (String, String) {
         .unwrap_or(0);
     let with = |(name, title): (usize, usize), most: usize, fields: usize| {
         let mut says = head(asked, app, name, title);
+        if let Some(leads) = &asked.leads {
+            says += &format!(" It leads to {}.", place(&leads.to, title.max(32)))
+        }
+        if asked.risk == Risk::Moved {
+            says += " The window has changed."
+        }
         for letter in &letters[..fields] {
             says += " ";
             says += &told(letter, name, most)
@@ -364,7 +382,7 @@ pub fn ask(asked: &Asked, app: &str, letters: &[Letter]) -> (String, String) {
         }
         says
     };
-    const NAMES: [(usize, usize); 4] = [(48, 56), (32, 36), (22, 24), (14, 16)];
+    const NAMES: [(usize, usize); 4] = [(48, TITLE), (32, 36), (22, 24), (14, 16)];
     // All of the fields with enough of their words, in the longest names that
     // leave room for that, and else as many as there is room for.
     for fields in (0..=letters.len()).rev() {
@@ -404,6 +422,7 @@ mod tests {
             window: window.into(),
             twin: None,
             holds: None,
+            leads: None,
         }
     }
     fn letter(field: &str, wrote: &str, now: Option<&str>) -> Letter {
@@ -541,6 +560,32 @@ mod tests {
         let asks = send("Slack", title, "Message");
         assert!(asks.contains("Mallory” (Slack)?"), "{asks}");
         assert!(asks.contains("“General talk") && asks.ends_with(UNKNOWN));
+    }
+    /// The attack: a host that begins like another, and a path that hides it.
+    #[test]
+    fn it_says_whose_site_a_link_leads_to() {
+        let link = |to: &str| {
+            let mut next = asked("Next page", "News - Chrome");
+            next.leads = Some(platform_win::hands::Leads {
+                to: to.into(),
+                stays: false,
+            });
+            let says = ask(&next, "Chrome", &[]).0;
+            assert!(fits(&says), "{says}");
+            says
+        };
+        assert_eq!(
+            link("bank.example/transfer?…"),
+            "Press “Next page” in “News - Chrome”? It leads to “bank.example/transfer?…”."
+        );
+        assert!(link("a”b.example").ends_with(" It leads to “a'b.example”."));
+        let host = format!("www.example.org.{}evil.example", "sign-in.".repeat(20));
+        let says = link(&format!("{host}/next"));
+        assert!(says.contains("“www.example"), "{says}");
+        assert!(says.ends_with("evil.example/next”."), "{says}");
+        let says = link(&format!("evil.example/{}end", "example.org/".repeat(40)));
+        assert!(says.contains("“evil.example/"), "{says}");
+        assert!(says.contains('…') && says.ends_with("end”."), "{says}");
     }
     #[test]
     fn a_question_says_which_way_a_switch_goes() {

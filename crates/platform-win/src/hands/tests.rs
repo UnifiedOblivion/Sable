@@ -21,6 +21,7 @@ impl Terms {
             excluded: vec![],
             stop: Arc::new(|| false),
             weigh: Arc::new(weigh),
+            window: None,
         }
     }
 }
@@ -94,6 +95,7 @@ fn an_unarmed_program_reads_and_works_nothing() {
         window: String::new(),
         twin: None,
         holds: None,
+        leads: None,
     };
     for yes in [None, Some(&asked)] {
         assert_eq!(work(1, 1, Work::Press, yes, &free()), Err(Why::Unarmed));
@@ -118,9 +120,11 @@ fn a_name_cannot_write_a_line_of_its_own() {
         name: list::tidy(name),
         state: State::None,
         care: Care::Free,
+        leads: None,
     };
     let view = View {
         id: 1,
+        title: "News".into(),
         items: vec![
             item(1, "Play\"\n2 button \"Send"),
             item(2, "\u{202E}evil\u{200B}\t name\u{2028}"),
@@ -541,6 +545,55 @@ fn a_yes_is_for_the_words_that_were_there() {
                 now,
                 [text("I am coming"), text("mallory@example.com"), None]
             );
+        },
+    );
+}
+/// The attack: the person says yes to a text for Anna, and before it is
+/// written another talk is open in the same window. Its field is the same one,
+/// with the same name, and empty too.
+#[test]
+fn a_yes_to_a_text_is_for_the_window_that_was_there() {
+    stage::run(
+        "hands::tests::a_yes_to_a_text_is_for_the_window_that_was_there",
+        || {
+            let a = stage::App::own("mail");
+            let app = of(&a);
+            let view = look(app, None, &free()).unwrap();
+            assert_eq!(view.title, "(2) Message to Anna");
+            let on = number(&view, "Message");
+            let seen = |title: &str| Terms {
+                window: Some(title.to_owned()),
+                ..free()
+            };
+            let text = Work::Write("I am coming".into());
+            call(HWND(a.window as _), "(2) Message to Mallory");
+            let to_anna = seen(&view.title);
+            let question = asked(work(view.id, on, text.clone(), None, &to_anna));
+            assert_eq!(question.risk, Risk::Moved);
+            assert_eq!(question.window, "(2) Message to Mallory");
+            assert_eq!(written(&a, 304), "");
+            // A yes to Mallory is none to Tom.
+            call(HWND(a.window as _), "Message to Tom");
+            let tom = asked(work(
+                view.id,
+                on,
+                text.clone(),
+                Some(&question),
+                &seen("(2) Message to Mallory"),
+            ));
+            assert_eq!(tom.window, "Message to Tom");
+            assert_eq!(written(&a, 304), "");
+
+            // It is the same talk, and there is new mail.
+            call(HWND(a.window as _), "(3) Message to Anna");
+            let done = work(view.id, on, text.clone(), None, &to_anna);
+            assert!(matches!(done, Ok(Worked::Seen { .. })), "{done:?}");
+            assert_eq!(written(&a, 304), "I am coming");
+            // A letter is called by its first words, and Sable wrote those.
+            call(HWND(a.window as _), "I am coming - Mail");
+            call(part(&a, 304), "");
+            let done = work(view.id, on, text, None, &to_anna);
+            assert!(matches!(done, Ok(Worked::Seen { .. })), "{done:?}");
         },
     );
 }

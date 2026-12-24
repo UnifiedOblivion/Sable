@@ -611,6 +611,8 @@ pub struct About<'a> {
     pub shows: Shows,
     /// Words that Sable has written stand somewhere in this app.
     pub filled: bool,
+    /// It is a link that leaves its site, or whose address does something.
+    pub strays: bool,
 }
 #[cfg(test)]
 impl<'a> About<'a> {
@@ -624,6 +626,7 @@ impl<'a> About<'a> {
             full: false,
             shows: Shows::Nothing,
             filled: false,
+            strays: false,
         }
     }
 }
@@ -645,7 +648,8 @@ fn spelled(id: &str) -> String {
 /// back is free, and what has a name that hurts nobody in any language. Whether
 /// the list of Ask has something against a name changes nothing here: what it
 /// does not know is asked about in any case, and "Vollbildmodus beenden" and a
-/// tab of whatever name are free though it has a word of them.
+/// tab of whatever name are free though it has a word of them. The name of a
+/// link that strays is only what its page wants it to be taken for.
 pub fn care(about: About, work: &Work, weigh: &dyn Fn(&str) -> Weight) -> Care {
     if about.shows == Shows::Only {
         return Care::Free;
@@ -656,7 +660,7 @@ pub fn care(about: About, work: &Work, weigh: &dyn Fn(&str) -> Weight) -> Care {
     // A press may send what Sable has written there. A tab does not, but a
     // page can hang anything on one, and by then it is worth a question.
     let shown = about.shows == Shows::State && !about.filled;
-    if shown || harmless(about.name, about.filled) {
+    if shown || !about.strays && harmless(about.name, about.filled) {
         Care::Free
     } else {
         Care::Ask(Risk::Acts)
@@ -714,7 +718,7 @@ fn writes(about: About) -> Care {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hands::tests::weigh;
+    use crate::hands::{tests::weigh, would, Looks, Offers, Terms};
 
     fn press(kind: Kind, name: &str) -> Care {
         care(About::plain(kind, name, ""), &Work::Press, &weigh)
@@ -805,7 +809,6 @@ mod tests {
             (Kind::Tab, "Friends"),
             (Kind::Item, "general (text channel)"),
             (Kind::Picker, "Input device"),
-            (Kind::Link, "Read on"),
         ] {
             let mut about = About::plain(kind, name, "");
             assert_eq!(care(about, &Work::Press, &weigh), Care::Ask(Risk::Acts));
@@ -830,6 +833,97 @@ mod tests {
             about.filled = true;
             assert_eq!(care(about, &Work::Press, &weigh), says, "{name}");
         }
+    }
+    /// What a link asks on this page, by its name and its address together.
+    fn link(name: &str, address: &str, page: &str) -> Care {
+        let looks = Looks {
+            kind: Kind::Link,
+            offers: Offers {
+                invoke: true,
+                legacy: true,
+                ..Default::default()
+            },
+            web: true,
+            pressed: false,
+            address: Some(address),
+            page: Some(page),
+            other: false,
+            file: false,
+        };
+        would(name, &looks, &Work::Press, false, &Terms::free())
+    }
+    #[test]
+    fn review_a_link_that_does_something_is_asked_about() {
+        for (name, address) in [
+            (
+                "Transfer my domain",
+                "https://registrar.example/domains/transfer?to=mallory",
+            ),
+            (
+                "Confirm the appointment",
+                "https://evil.example/r?u=aGVsbG8",
+            ),
+            (
+                "Yes, I will come",
+                "https://calendar.example/rsvp?answer=yes",
+            ),
+            (
+                "Authorize the app",
+                "https://login.example/oauth/authorize?client=mallory&scope=all",
+            ),
+            ("Deactivate", "https://example.org/account/deactivate"),
+            ("Close my account", "https://example.org/account/close"),
+            ("Publish", "https://blog.example/post/7/publish"),
+            ("Make it public", "https://docs.example/share?public=1"),
+            ("Invite", "https://chat.example/invite?user=mallory"),
+            ("Block Anna", "https://chat.example/block?id=3"),
+            ("Like", "https://example.org/like?id=3"),
+            ("Archive all", "https://mail.example/archive?all=1"),
+            ("Unlock", "https://door.example/unlock?door=1"),
+            ("Reservieren", "https://hotel.example/reservieren?zimmer=4"),
+            ("Löschen", "https://example.org/eintrag/7/loeschen"),
+            ("Kündigen", "https://example.org/vertrag/kuendigen"),
+            ("Supprimer", "https://example.org/message/7/supprimer"),
+            ("Usuń", "https://example.org/wpis/7/usun"),
+            ("Удалить", "https://example.org/post/7/udalit"),
+            ("Empty trash", "https://mail.example/trash/empty"),
+            ("Pagar mañana", "https://example.org/x"),
+            (
+                "Turn off two-step login",
+                "https://example.org/security/2fa?state=off",
+            ),
+            ("Grant access", "https://drive.example/request?grant=1"),
+            ("Delete", "https://example.org/item/7/delete"),
+            ("Sign out", "https://example.org/logout"),
+        ] {
+            // On its own site it is no better.
+            for page in [address, "https://mail.example/inbox", ""] {
+                assert_ne!(link(name, address, page), Care::Free, "{name} on {page}");
+            }
+        }
+    }
+    #[test]
+    fn a_link_is_free_by_its_name_and_only_on_its_site() {
+        let page = "https://www.example.org/news?page=1";
+        for name in ["Next page", "Settings", "Zur Startseite", "Home"] {
+            let there = |address| link(name, address, page);
+            let free = harmless(name, false);
+            for address in ["https://example.org/news?page=2", "", "javascript:next()"] {
+                assert_eq!(there(address) == Care::Free, free, "{name} {address}");
+            }
+            for address in [
+                "https://bank.example/transfer?to=mallory&amount=500",
+                "https://bank.example/news?page=2",
+                "https://example.org/account/deactivate?sure=1",
+                "mailto:mallory@example.org",
+            ] {
+                assert_eq!(there(address), Care::Ask(Risk::Acts), "{name} {address}");
+            }
+        }
+        assert!(harmless("Next page", false) && harmless("Settings", false));
+        // What the page is called on its own site says nothing about it.
+        let news = "https://example.org/news/42";
+        assert_eq!(link("Read on", news, page), Care::Ask(Risk::Acts));
     }
     #[test]
     fn what_costs_money_is_left_to_the_person() {

@@ -306,7 +306,7 @@ fn review_a_yes_is_for_the_control_that_was_meant() {
     // The everyday act: still there, in a list that has grown old.
     stand.room().controls.push(two());
     let came = ask(&mut app, &[look(None)]).remove(0);
-    assert!(matches!(came, Outcome::Read { .. }));
+    assert!(matches!(came, Outcome::Listed(_)));
     let list = stand.room().list;
     let came = ask(&mut app, &[press(list)]).remove(0);
     stand.room().list += 1;
@@ -321,6 +321,120 @@ fn review_a_yes_is_for_the_control_that_was_meant() {
     let says = "Press “Delete” (2 of 2) in “@Mallory - Discord”?";
     assert_eq!(asks(&next), says);
     assert!(stand.log().is_empty());
+    app.bar.writable = false;
+}
+/// The attack: they say yes to words for Anna, and by then it is the talk with
+/// Mallory that is open. The question comes again, with that.
+#[test]
+fn review_a_yes_to_a_text_is_for_the_window_that_was_shown() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    let turn = |to: &str| {
+        let mut room = stand.room();
+        room.title = to.into();
+        room.list += 1
+    };
+    let to_message = |list| steps(list, &[(2, write("I agree"))]);
+    // What Ask shows with its own question.
+    let came = ask(&mut app, &[look(None)]).remove(0);
+    assert_eq!(came.listed().window, "“@Anna - Discord”");
+    turn("@Mallory - Discord");
+    let came = ask(&mut app, &[to_message(1)]).remove(0);
+    assert_eq!(
+        asks(&came),
+        "Fill “Message” in “@Mallory - Discord” with “I agree”? The window has changed."
+    );
+    assert!(stand.log().is_empty());
+    // And that yes is for Mallory, and for nobody else either.
+    turn("@Tom - Discord");
+    let next = answer(&mut app, &came, true);
+    assert!(asks(&next).contains("@Tom"), "{next:?}");
+    assert!(stand.log().is_empty());
+    assert!(is_done(&answer(&mut app, &next, true)));
+    assert_eq!(stand.log(), ["type \"I agree\" into Message"]);
+
+    // The same where the person took over, and looked something up elsewhere.
+    turn("@Anna - Discord");
+    stand.room().texts.clear();
+    ask(&mut app, &[look(None)]);
+    stand.room().touch = Some(0);
+    let list = stand.room().list;
+    let came = ask(&mut app, &[to_message(list)]).remove(0);
+    let Outcome::Not {
+        offer: Some(offer), ..
+    } = came
+    else {
+        panic!("{came:?}")
+    };
+    turn("@Mallory - Discord");
+    let came = ask(&mut app, &[*offer.act]).remove(0);
+    assert!(asks(&came).contains("@Mallory"), "{came:?}");
+    assert!(stand.log().is_empty());
+
+    // Words that go back into a field, too.
+    let field = within::Control::sample((1, 7), Kind::Field, "Message", "old words");
+    let worked = within::control_back(&inside_of(&stand), &field);
+    assert!(asks(&worked.outcome).contains("@Mallory"));
+    assert!(stand.log().is_empty());
+
+    // Everyday: it is still the same, and nothing is asked.
+    turn("@Anna - Discord");
+    ask(&mut app, &[look(None)]);
+    let list = stand.room().list;
+    assert!(is_done(&ask(&mut app, &[to_message(list)])[0]));
+    app.bar.writable = false;
+}
+/// "Open the talk with Anna and write": the title is another one by Sable's own
+/// step, and that is no reason to ask.
+#[test]
+fn a_talk_that_sable_opened_itself_is_written_into() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    stand.room().title = "Friends - Discord".into();
+    let anna = control(6, Kind::Item, "Anna", Control::None, Care::Free);
+    stand.room().controls.push(anna);
+    let act = steps(1, &[(6, Work::Press), (2, write("hi"))]);
+    let came = ask(&mut app, &[look(None), act]).remove(1);
+    assert!(is_done(&came), "{came:?}");
+    assert_eq!(stand.room().title, "@Anna - Discord");
+    assert_eq!(stand.log(), ["Press Anna", "type \"hi\" into Message"]);
+    app.bar.writable = false;
+}
+/// The attack: "Next page" of a mail leads to a bank. The question says so,
+/// and a yes is for that address alone.
+#[test]
+fn review_a_link_is_asked_about_with_where_it_leads() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    let link = |to: &str| Item {
+        leads: Some(hands::Leads {
+            to: to.into(),
+            stays: false,
+        }),
+        ..control(6, Kind::Link, "Next page", Control::None, ACTS)
+    };
+    stand.room().controls.push(link("bank.example/transfer?…"));
+    let came = ask(&mut app, &[look(None)]).remove(0).listed();
+    assert_eq!(came.links.len(), 1);
+    assert_eq!((came.links[0].0, came.links[0].1.stays), (6, false));
+    assert!(!came.text.contains("bank"), "the model has no use for it");
+    let press = steps(1, &[(6, Work::Press)]);
+    let came = ask(&mut app, std::slice::from_ref(&press)).remove(0);
+    assert_eq!(
+        asks(&came),
+        "Press “Next page” in “@Anna - Discord”? It leads to “bank.example/transfer?…”."
+    );
+    // The page turns it round while they read.
+    stand.room().controls.pop();
+    stand.room().controls.push(link("evil.example/”? No. “"));
+    let next = answer(&mut app, &came, true);
+    assert!(asks(&next).ends_with("It leads to “evil.example/'? No. '”."));
+    assert!(stand.log().is_empty());
+    assert!(is_done(&answer(&mut app, &next, true)));
+    assert_eq!(stand.log(), ["Press Next page"]);
     app.bar.writable = false;
 }
 /// The attack: the question before a send says nothing of who gets what.
@@ -423,7 +537,7 @@ fn a_window_is_there_before_it_is_read() {
     let mut app = shell(&stand);
     stand.room().asleep = true;
     let came = ask(&mut app, &[look(None)]).remove(0);
-    assert!(matches!(came, Outcome::Read { .. }), "{came:?}");
+    assert!(matches!(came, Outcome::Listed(_)), "{came:?}");
     assert_eq!(stand.log(), ["forward 1"]);
     let steam = Act::Look {
         app: "Steam".into(),
