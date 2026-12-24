@@ -5,7 +5,9 @@
 //! - Pure WinHTTP OpenRouter STT + Ask/Web-Search client (`http`)
 //! - Windows SpeechSynthesizer + WASAPI render (`tts`)
 //! - Zero-idle-thread voice pipeline (`pipeline`)
+//! - The closed list of what Ask can do on this PC (`acts`)
 
+pub mod acts;
 pub mod bands;
 pub mod cleanup;
 pub mod connectors;
