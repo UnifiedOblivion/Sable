@@ -1,0 +1,1466 @@
+//! The laws of what Ask may do, held against a stand-in for the whole PC. It
+//! writes down every change it is asked for, and changes nothing but itself.
+//! What touches Sable's own settings runs in a process of its own, with a
+//! data folder of its own.
+use super::{
+    pc::{Front, Pc, Put, Seen, Shown, Stands, Stood, Window, Windows},
+    *,
+};
+use crate::{
+    desktop::{Ended, Forced, Leaving},
+    media::asks::{Answer, Back, Playing, State as Plays, Which},
+    settings_held::apart,
+};
+use hardware::{AudioDevice, MediaKey};
+use platform_win::hands::{self, Care, Found, Item, Kind, Risk, State as Control, Terms, View};
+use sound::{Flow, Headset, Heard, Moved, Roles, Source, Want, Why};
+use std::{
+    result::Result,
+    sync::{mpsc::channel, Mutex},
+};
+use voice::acts::{Class, Key, Level, Music, Of, Place, Power, Step, Then, Work};
+
+mod inside;
+mod session;
+
+/// The pretended PC as it stands.
+#[derive(Default)]
+struct Room {
+    apps: Vec<discovery::Application>,
+    front: Front,
+    stands: Vec<(Window, Stands)>,
+    /// What is in the window of Discord, and the number of its last list.
+    controls: Vec<Item>,
+    list: u32,
+    /// Windows has put the app to sleep.
+    asleep: bool,
+    /// The person touches the keyboard while Sable types.
+    touch: bool,
+    /// How often the person was shown in which window Sable works.
+    line: usize,
+    level: f32,
+    muted: bool,
+    silent: bool,
+    devices: Vec<AudioDevice>,
+    headsets: Vec<Headset>,
+    playing: Option<Playing>,
+    /// Settings that were changed, by the number of the change.
+    settings: Vec<(u64, &'static str, tune::Value)>,
+    /// Nothing follows what is asked, as where an app hangs.
+    stuck: bool,
+    /// Everything that was asked to change.
+    log: Vec<String>,
+}
+const SCREEN: [i32; 4] = [0, 0, 1920, 1080];
+const ACTS: Care = Care::Ask(Risk::Acts);
+fn control(n: u16, kind: Kind, name: &str, state: Control, care: Care) -> Item {
+    Item {
+        n,
+        kind,
+        name: name.into(),
+        state,
+        care,
+    }
+}
+#[derive(Clone, Default)]
+struct Stand(Arc<Mutex<Room>>);
+impl Stand {
+    fn new() -> Self {
+        let app = |name: &str, window: Option<usize>| discovery::Application {
+            id: name.into(),
+            name: name.into(),
+            target: format!(r"C:\Apps\{name}.exe"),
+            executable: format!(r"c:\apps\{}.exe", name.to_lowercase()),
+            source: "Start Menu",
+            windows: window.map(|w| (w, 7)).into_iter().collect(),
+            ..Default::default()
+        };
+        let device = |id: &str, name: &str, default| AudioDevice {
+            id: id.into(),
+            name: name.into(),
+            default,
+        };
+        let stand = Self::default();
+        *stand.room() = Room {
+            apps: vec![
+                app("Discord", Some(1)),
+                app("Spotify", Some(2)),
+                app("Steam", None),
+                app("Sublime Text", None),
+                app("Sublime Merge", None),
+            ],
+            front: Front::at((9, 9), 0),
+            stands: vec![
+                ((1, 7), Stands(Shown::Normal, [100, 100, 900, 700])),
+                ((2, 7), Stands(Shown::Full, SCREEN)),
+            ],
+            controls: vec![
+                control(1, Kind::Switch, "Mute", Control::Off, Care::Free),
+                control(2, Kind::Field, "Message", Control::Empty, Care::Free),
+                control(3, Kind::Button, "Send", Control::None, ACTS),
+                control(4, Kind::Button, "Delete", Control::None, ACTS),
+                control(5, Kind::Button, "Emoji", Control::None, Care::Free),
+            ],
+            level: 0.4,
+            devices: vec![
+                device("a", "Speakers (Desk)", true),
+                device("b", "Headphones (Studio)", false),
+            ],
+            headsets: vec![Headset {
+                id: "h".into(),
+                name: "WH-1000".into(),
+                connected: false,
+            }],
+            playing: Some(Playing {
+                player: "Spotify.exe".into(),
+                title: "Blue".into(),
+                state: Plays::Playing,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        stand
+    }
+    fn room(&self) -> std::sync::MutexGuard<'_, Room> {
+        self.0.lock().unwrap()
+    }
+    fn note(&self, what: impl Into<String>) {
+        self.room().log.push(what.into())
+    }
+    fn log(&self) -> Vec<String> {
+        std::mem::take(&mut self.room().log)
+    }
+    fn heard(&self) -> Heard {
+        let room = self.room();
+        Heard {
+            device: "a".into(),
+            session: String::new(),
+            level: room.level,
+            muted: room.muted,
+        }
+    }
+}
+impl Pc for Stand {
+    fn windows(&self, apps: &mut Vec<discovery::Application>) {
+        for app in apps {
+            let room = self.room();
+            let now = room.apps.iter().find(|a| a.id == app.id);
+            app.windows = now.map_or(vec![], |a| a.windows.clone())
+        }
+    }
+    fn programs(&self) -> Vec<String> {
+        vec!["Discord".into(), "Spotify".into()]
+    }
+    fn front(&self) -> Front {
+        self.room().front
+    }
+    fn start(&self, app: &discovery::Application) -> bool {
+        self.note(format!("start {}", app.name));
+        let mut room = self.room();
+        if !room.stuck {
+            let there = room.apps.iter_mut().find(|a| a.id == app.id);
+            there.unwrap().windows = vec![(50, 7)];
+            room.front = Front::at((50, 7), 0)
+        }
+        true
+    }
+    fn forward(&self, window: Window) -> bool {
+        self.note(format!("forward {}", window.0));
+        let mut room = self.room();
+        if !room.stuck {
+            room.front = Front::at(window, 0)
+        }
+        true
+    }
+    fn stands(&self, window: Window) -> Option<Stands> {
+        let room = self.room();
+        let known = room.stands.iter().find(|(w, _)| *w == window);
+        known.map(|(_, stands)| *stands)
+    }
+    fn place(&self, window: Window, to: Place) -> Result<Put, hands::Why> {
+        let was = self.stands(window).ok_or(hands::Why::Gone)?;
+        let [_, _, right, bottom] = SCREEN;
+        let is = match to {
+            Place::Minimized => Stands(Shown::Small, was.1),
+            Place::Maximized => Stands(Shown::Full, SCREEN),
+            Place::Left => Stands(Shown::Normal, [0, 0, right / 2, bottom]),
+            Place::Right => Stands(Shown::Normal, [right / 2, 0, right, bottom]),
+            Place::NextScreen => return Err(hands::Why::OneScreen),
+            _ => Stands(Shown::Normal, was.1),
+        };
+        if is == was {
+            return Ok(Put::Already);
+        }
+        self.note(format!("place {} {to:?}", window.0));
+        let mut room = self.room();
+        let back = Stood::Told(window, was);
+        if room.stuck {
+            return Ok(Put::Unseen(back));
+        }
+        let there = room.stands.iter_mut().find(|(w, _)| *w == window);
+        there.unwrap().1 = is;
+        Ok(Put::Done(back))
+    }
+    fn put_back(&self, stood: &Stood) -> Result<Put, hands::Why> {
+        let Stood::Told(window, was) = stood else {
+            panic!("a real window")
+        };
+        self.note(format!("put back {} {:?}", window.0, was.0));
+        let now = self.stands(*window).ok_or(hands::Why::Gone)?;
+        let mut room = self.room();
+        let there = room.stands.iter_mut().find(|(w, _)| w == window);
+        there.unwrap().1 = *was;
+        Ok(Put::Done(Stood::Told(*window, now)))
+    }
+
+    fn look(&self, window: Window, word: Option<&str>, _: &Terms) -> Result<View, hands::Why> {
+        let mut room = self.room();
+        // It wakes once its window is in front.
+        room.asleep &= room.front.window != window;
+        if room.asleep {
+            return Err(hands::Why::Asleep);
+        }
+        room.list += 1;
+        let has = |i: &&Item| word.is_none_or(|w| i.name.contains(w));
+        let mut items: Vec<_> = room.controls.iter().filter(has).cloned().collect();
+        let matched = !items.is_empty();
+        if !matched {
+            items = room.controls.clone()
+        }
+        Ok(View {
+            id: room.list,
+            items,
+            left_out: 0,
+            matched,
+        })
+    }
+    fn find(
+        &self,
+        window: Window,
+        name: &str,
+        kind: Kind,
+        terms: &Terms,
+    ) -> Result<Found, hands::Why> {
+        let mut view = self.look(window, None, terms)?;
+        view.items.retain(|i| i.name == name && i.kind == kind);
+        Ok(match view.items.len() {
+            0 => Found::Missing,
+            1 => Found::One(view),
+            _ => Found::Many(view),
+        })
+    }
+    fn work(
+        &self,
+        view: u32,
+        on: u16,
+        work: &hands::Work,
+        yes: bool,
+        _: &Terms,
+    ) -> Result<hands::Worked, hands::Why> {
+        use hands::{Change, Work, Worked};
+        let mut room = self.room();
+        if view != room.list {
+            return Err(hands::Why::Old);
+        }
+        let at = room.controls.iter().position(|i| i.n == on);
+        let at = at.ok_or(hands::Why::Changed)?;
+        let item = room.controls[at].clone();
+        let name = item.name;
+        if let (Care::Ask(risk), false) = (item.care, yes) {
+            let kind = item.kind;
+            return Ok(Worked::Asks { name, kind, risk });
+        }
+        if let Work::Write(_) = work {
+            return Ok(Worked::Keys { name });
+        }
+        let now = match work {
+            Work::Switch(true) => Control::On,
+            Work::Switch(false) => Control::Off,
+            _ => item.state.clone(),
+        };
+        if matches!(work, Work::Switch(_)) && now == item.state {
+            return Ok(Worked::Already { name });
+        }
+        room.log.push(format!("{work:?} {name}"));
+        if room.stuck {
+            return Ok(Worked::Unseen { name });
+        }
+        let back = match work {
+            Work::Switch(on) => Some(Work::Switch(!on)),
+            _ => None,
+        };
+        let change = match work {
+            Work::Switch(_) => Change::State {
+                before: item.state.word().into(),
+                after: now.word().into(),
+            },
+            _ => Change::Opened,
+        };
+        room.controls[at].state = now;
+        Ok(Worked::Seen { name, change, back })
+    }
+    fn type_in(
+        &self,
+        view: u32,
+        on: u16,
+        text: &str,
+        _: bool,
+        _: &Terms,
+    ) -> Result<hands::Worked, hands::Why> {
+        use hands::{Change, Work, Worked};
+        let mut room = self.room();
+        assert_eq!(view, room.list);
+        if std::mem::take(&mut room.touch) {
+            return Ok(Worked::Stopped { typed: 0 });
+        }
+        let item = room.controls.iter_mut().find(|i| i.n == on).unwrap();
+        let name = item.name.clone();
+        item.state = Control::Full;
+        room.log.push(format!("type {text:?} into {name}"));
+        Ok(Worked::Seen {
+            name,
+            change: Change::State {
+                before: "empty".into(),
+                after: "has text".into(),
+            },
+            back: Some(Work::Write(String::new())),
+        })
+    }
+    fn appears(&self, _: Window, name: &str, _: &Terms) -> Result<bool, hands::Why> {
+        Ok(self.room().controls.iter().any(|i| i.name == name))
+    }
+    fn works(&self, _: Window) {
+        self.room().line += 1
+    }
+    fn same(&self, _: &Seen) -> bool {
+        true
+    }
+    fn close(&self, leaving: &Leaving) -> (Outcome, Option<Ended>) {
+        self.quit(leaving)
+    }
+    fn quit(&self, leaving: &Leaving) -> (Outcome, Option<Ended>) {
+        self.note(format!("quit {}", leaving.name));
+        let mut room = self.room();
+        let there = room.apps.iter_mut().find(|a| a.name == leaving.name);
+        if let Some(app) = there {
+            app.windows.clear()
+        }
+        // It started by itself again: nobody looks at that here.
+        (done(format!("{} is closed", leaving.name)), None)
+    }
+    fn force(&self, leaving: &Leaving) -> Result<(String, Forced), Outcome> {
+        let asks = format!("Force quit {}?", leaving.name);
+        Ok((asks, Forced::sample(leaving.name)))
+    }
+    fn end(&self, forced: Forced) -> (Outcome, Option<Ended>) {
+        self.note(format!("end {}", forced.label()));
+        (done("ended".into()), None)
+    }
+    fn find_in(&self, window: Window, _: &str) -> Outcome {
+        self.note(format!("find {}", window.0));
+        done("found".into())
+    }
+
+    fn heard(&self, source: &Source) -> Result<Vec<Heard>, Why> {
+        match source {
+            Source::App(_) if self.room().silent => Err(Why::Silent),
+            _ => Ok(vec![self.heard()]),
+        }
+    }
+    fn sound(&self, source: &Source, want: Want) -> Result<sound::Change, Why> {
+        let of = match source {
+            Source::Pc => "pc".to_owned(),
+            Source::Microphone => "microphone".into(),
+            Source::App(id) => id.name.clone(),
+        };
+        if matches!(source, Source::App(_)) && self.room().silent {
+            return Err(Why::Silent);
+        }
+        let before = vec![self.heard()];
+        {
+            let mut room = self.room();
+            room.log.push(format!("sound {of} {want:?}"));
+            if !room.stuck {
+                match want {
+                    Want::To(n) => room.level = n as f32 / 100.,
+                    Want::By(n) => room.level = (room.level + n as f32 / 100.).clamp(0., 1.),
+                    Want::Of(n) => room.level *= n as f32 / 100.,
+                    Want::Mute(on) => room.muted = on,
+                }
+            }
+        }
+        let after = vec![self.heard()];
+        let change = sound::Change { before, after };
+        match self.room().stuck {
+            true => Err(Why::Unseen(change)),
+            false => Ok(change),
+        }
+    }
+    fn sound_back(&self, change: &sound::Change) -> Result<sound::Change, Why> {
+        let before = vec![self.heard()];
+        let mut room = self.room();
+        room.log.push("sound back".into());
+        room.level = change.before[0].level;
+        room.muted = change.before[0].muted;
+        Ok(sound::Change {
+            before,
+            after: change.before.clone(),
+        })
+    }
+    fn devices(&self, _: Flow) -> Vec<AudioDevice> {
+        self.room().devices.clone()
+    }
+    fn roles(&self, _: Flow) -> Roles {
+        let room = self.room();
+        let now = room.devices.iter().find(|d| d.default);
+        [0, 1, 2].map(|_| now.map(|d| d.id.clone()))
+    }
+    fn use_device(&self, flow: Flow, id: &str) -> Result<Moved, Why> {
+        let before = self.roles(flow);
+        self.note(format!("device {id}"));
+        for d in &mut self.room().devices {
+            d.default = d.id == id
+        }
+        let after = self.roles(flow);
+        Ok(Moved {
+            flow,
+            before: if before == after {
+                [const { None }; 3]
+            } else {
+                before
+            },
+            after,
+        })
+    }
+    fn device_back(&self, moved: &Moved) -> Result<Moved, Why> {
+        self.use_device(moved.flow, moved.before[0].as_deref().unwrap())
+    }
+    fn headsets(&self) -> Vec<Headset> {
+        self.room().headsets.clone()
+    }
+    fn connect(&self, id: &str, on: bool, _: &Stop) -> Result<bool, Why> {
+        self.note(format!("connect {id} {on}"));
+        let mut room = self.room();
+        if room.stuck {
+            return Err(Why::Late);
+        }
+        let Some(at) = room.headsets.iter().position(|h| h.id == id) else {
+            return Err(Why::NoDevice);
+        };
+        let turned = room.headsets[at].connected != on;
+        room.headsets[at].connected = on;
+        let name = format!("Headphones ({})", room.headsets[at].name);
+        room.devices.retain(|d| d.id != id);
+        if on {
+            room.devices.push(AudioDevice {
+                id: id.into(),
+                name,
+                default: false,
+            })
+        }
+        Ok(turned)
+    }
+
+    fn player(&self, which: &Which, key: Key, _: &Stop) -> Answer {
+        let Some(mut now) = self.room().playing.clone() else {
+            return Answer::NoPlayer;
+        };
+        if let Which::Named(app) = which {
+            if !app.plays_as(&now.player) {
+                return Answer::NoPlayer;
+            }
+        }
+        let state = match key {
+            Key::Now => return Answer::Already(now),
+            Key::Pause => Plays::Paused,
+            _ => Plays::Playing,
+        };
+        if matches!(key, Key::Pause | Key::Play) && now.state == state {
+            return Answer::Already(now);
+        }
+        self.note(format!("player {key:?}"));
+        if self.room().stuck {
+            return Answer::Unsure(now);
+        }
+        now.state = state;
+        self.room().playing = Some(now.clone());
+        let back = match key {
+            Key::Pause => Some(Key::Play),
+            Key::Play => Some(Key::Pause),
+            _ => None,
+        };
+        Answer::Done {
+            back: back.map(|key| Back {
+                player: now.player.clone(),
+                key,
+            }),
+            now,
+        }
+    }
+    fn sounds(&self) -> bool {
+        !self.room().silent
+    }
+    fn media_key(&self, key: MediaKey) -> bool {
+        self.note(format!("key {key:?}"));
+        self.room().silent = true;
+        true
+    }
+
+    fn setting(&self, s: &'static tune::Setting) -> tune::Outcome {
+        tune::Outcome::Read {
+            says: format!("{}: 60%.", s.title),
+        }
+    }
+    fn change(
+        &self,
+        s: &'static tune::Setting,
+        to: &tune::Value,
+        yes: bool,
+        _: &Stop,
+    ) -> tune::Outcome {
+        if s.risk == tune::Risk::Never {
+            return tune::Outcome::Page {
+                says: "yours".into(),
+                page: Some(s.page()),
+                opened: true,
+            };
+        }
+        if s.risk == tune::Risk::Ask && !yes {
+            return tune::Outcome::Ask {
+                asks: format!("{}?", s.title),
+                yes: "Yes".into(),
+            };
+        }
+        self.note(format!("change {} {to:?} yes={yes}", s.id));
+        let mut room = self.room();
+        let number = room.settings.len() as u64 + 1;
+        room.settings.push((number, s.id, to.clone()));
+        tune::Outcome::Changed {
+            says: format!("{} is changed.", s.title),
+            change: (s.kind != tune::Kind::Action).then_some(number),
+            returns: s.returns.then_some(tune::RETURNS),
+        }
+    }
+    fn undo(&self, change: u64, _: &Stop) -> tune::Outcome {
+        self.note(format!("undo {change}"));
+        tune::Outcome::Changed {
+            says: "It is as it was.".into(),
+            change: None,
+            returns: None,
+        }
+    }
+    fn keep(&self, change: u64) -> bool {
+        self.note(format!("keep {change}"));
+        true
+    }
+    fn page(&self, address: &str) -> bool {
+        self.open(address)
+    }
+    fn open(&self, what: &str) -> bool {
+        self.note(format!("open {what}"));
+        let mut room = self.room();
+        if !room.stuck {
+            room.front = Front::at((60, 7), 0)
+        }
+        true
+    }
+    fn files(&self, _: bool, _: &str, _: &Stop) -> Outcome {
+        self.note("files");
+        done("files".into())
+    }
+}
+
+fn shell(stand: &Stand) -> App {
+    let mut app = App::new(false).unwrap();
+    for screen in &mut app.screens {
+        screen.connected = false
+    }
+    app.bar.writable = true;
+    // Nobody hears a test, and it asks no model.
+    app.bar.prefs.sound_volume = 0;
+    app.bar.prefs.speech_volume = 0;
+    app.bar.prefs.voice_speak_replies = false;
+    app.bar.prefs.voice_mode = VoiceMode::Local;
+    app.bar.prefs.local_llm_mode = LocalLlmMode::Off;
+    app.bar.inventory.apps = stand.room().apps.clone();
+    app.acts.pc = Some(Arc::new(stand.clone()));
+    app
+}
+/// One request, as Ask opens for it: all it asks for, one act after another.
+fn ask(app: &mut App, acts: &[Act]) -> Vec<Outcome> {
+    app.ask_opens();
+    let one = |act: &Act| one(app, |app, to| app.act(act.clone(), Stop::default(), to));
+    acts.iter().map(one).collect()
+}
+fn one(app: &mut App, start: impl FnOnce(&mut App, To)) -> Outcome {
+    let (reply, told) = channel();
+    start(app, To::Run(reply));
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        app.finish_acts();
+        if let Ok(outcome) = told.try_recv() {
+            return outcome;
+        }
+        assert!(Instant::now() < end, "no answer");
+        std::thread::sleep(Duration::from_millis(2))
+    }
+}
+fn says(outcome: &Outcome) -> &str {
+    match outcome {
+        Outcome::Done { says, .. }
+        | Outcome::Already { says }
+        | Outcome::Unseen { says }
+        | Outcome::Not { says, .. } => says,
+        Outcome::Read { text } => text,
+        other => panic!("{other:?}"),
+    }
+}
+fn is_done(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Done { .. })
+}
+fn name(s: &str) -> Option<String> {
+    Some(s.into())
+}
+fn louder(by: i8) -> Act {
+    Act::Level {
+        of: Of::Pc,
+        to: Level::By(by),
+    }
+}
+fn set(name: &str, to: &str) -> Act {
+    Act::Setting {
+        name: name.into(),
+        to: to.into(),
+    }
+}
+fn quit(app: &str, force: bool) -> Act {
+    Act::Quit {
+        app: name(app),
+        force,
+    }
+}
+/// One of every kind there is. A new one has to be put in here, or this does
+/// not compile.
+fn every() -> Vec<Act> {
+    let kinds = |act: &Act| match act {
+        Act::Open { .. }
+        | Act::Close { .. }
+        | Act::Quit { .. }
+        | Act::Place { .. }
+        | Act::Level { .. }
+        | Act::Mute { .. }
+        | Act::Media { .. }
+        | Act::Music { .. }
+        | Act::Setting { .. }
+        | Act::Page { .. }
+        | Act::Power { .. }
+        | Act::Link { .. }
+        | Act::Find { .. }
+        | Act::Sable { .. }
+        | Act::Note { .. }
+        | Act::Remind { .. }
+        | Act::Alarm { .. }
+        | Act::Timer { .. }
+        | Act::StopTimer
+        | Act::Notebook
+        | Act::Photos { .. }
+        | Act::Songs { .. }
+        | Act::Look { .. }
+        | Act::Work { .. }
+        | Act::Undo
+        | Act::Cannot { .. } => std::mem::discriminant(act),
+    };
+    let text = || "words".to_owned();
+    let mut all = vec![
+        Act::Open {
+            app: "Steam".into(),
+        },
+        Act::Close {
+            app: name("Discord"),
+        },
+        quit("Discord", false),
+        quit("Discord", true),
+        Act::Place {
+            app: name("Discord"),
+            to: Place::Minimized,
+        },
+        louder(10),
+        Act::Mute {
+            of: Of::App("Discord".into()),
+            on: true,
+        },
+        Act::Media {
+            player: None,
+            key: Key::Pause,
+        },
+        Act::Music {
+            player: name("Spotify"),
+            what: Music::This,
+            then: Then::AddTo("Gym".into()),
+        },
+        set("dark_mode", "dark"),
+        Act::Page {
+            name: "home".into(),
+        },
+        Act::Link {
+            to: "reddit.com".into(),
+        },
+        Act::Find {
+            app: name("Discord"),
+            text: text(),
+        },
+        Act::Sable {
+            words: "turn on live transcript".into(),
+        },
+        Act::Note { text: text() },
+        Act::Remind {
+            text: text(),
+            when: "in 5 minutes".into(),
+        },
+        Act::Alarm {
+            when: "in 5 minutes".into(),
+        },
+        Act::Timer {
+            length: "5 minutes".into(),
+        },
+        Act::StopTimer,
+        Act::Notebook,
+        Act::Photos { of: text() },
+        Act::Songs { of: text() },
+        Act::Look {
+            app: "Discord".into(),
+            find: None,
+            picture: false,
+        },
+        Act::Work {
+            view: 1,
+            steps: vec![Step {
+                on: 1,
+                work: Work::Press,
+                then: None,
+            }],
+        },
+        Act::Undo,
+        Act::Cannot {
+            wish: text(),
+            page: None,
+        },
+    ];
+    all.extend(
+        [
+            Power::Lock,
+            Power::ScreenOff,
+            Power::Sleep,
+            Power::Restart,
+            Power::ShutDown,
+            Power::SignOut,
+            Power::EmptyBin,
+        ]
+        .map(|kind| Act::Power { kind }),
+    );
+    let have: std::collections::HashSet<_> = all.iter().map(kinds).collect();
+    assert_eq!(have.len(), 26);
+    all
+}
+
+/// Without a stand-in this process may change nothing, whatever is asked and
+/// however far behind the first door somebody stands.
+#[test]
+fn unarmed_no_act_changes_the_pc() {
+    let _com = events::Apartment::enter();
+    let mut app = App::new(false).unwrap();
+    app.bar.writable = true;
+    app.bar.prefs.sound_volume = 0;
+    let before = hardware::dark();
+    for act in every() {
+        assert_eq!(
+            ask(&mut app, std::slice::from_ref(&act)),
+            [not(OFF)],
+            "{act:?}"
+        );
+    }
+    assert_eq!(
+        one(&mut app, |a, to| a.held(1, true, Stop::default(), to)),
+        { not("That question is no longer open, so nothing was done") }
+    );
+    assert!(app.acts.under_way.is_empty() && app.acts.changes.is_empty());
+    app.bar.writable = false;
+
+    // And each door by itself.
+    let pc = Windows {
+        players: Default::default(),
+        line: None,
+    };
+    let stop = Stop::default();
+    let app = discovery::Application {
+        name: "Nothing".into(),
+        target: r"C:\Nothing\here.exe".into(),
+        ..Default::default()
+    };
+    let leaving = Leaving {
+        apps: std::slice::from_ref(&app),
+        name: "Nothing",
+        front: None,
+        stop: &stop,
+    };
+    assert!(!pc.start(&app) && !pc.forward((1, 1)));
+    let off = hands::Why::Unarmed;
+    let terms = voice::hands::terms(vec![], &stop);
+    assert_eq!(pc.place((1, 1), Place::Left).unwrap_err(), off);
+    assert_eq!(pc.look((1, 1), None, &terms).unwrap_err(), off);
+    let found = pc.find((1, 1), "Send", Kind::Button, &terms);
+    assert_eq!(found.unwrap_err(), off);
+    let press = hands::Work::Press;
+    assert_eq!(pc.work(1, 1, &press, true, &terms).unwrap_err(), off);
+    assert_eq!(pc.appears((1, 1), "Send", &terms).unwrap_err(), off);
+    // No line, no hands. With one it is the line that is refused.
+    let typed = pc.type_in(1, 1, "x", true, &terms);
+    assert_eq!(typed.unwrap_err(), hands::Why::Unshown);
+    let line = Some(shell(&Stand::new()).deed_hold());
+    let lined = Windows {
+        players: Default::default(),
+        line,
+    };
+    let typed = lined.type_in(1, 1, "x", true, &terms);
+    assert_eq!(typed.unwrap_err(), off);
+    lined.works((1, 1));
+    assert!(!pc.open("https://example.com") && !pc.page("ms-settings:") && !pc.keep(1));
+    assert!(!pc.media_key(MediaKey::PlayPause));
+    assert_eq!(pc.close(&leaving).0, not(OFF));
+    assert_eq!(pc.quit(&leaving).0, not(OFF));
+    assert_eq!(pc.end(Forced::sample("Nothing")).0, not(OFF));
+    assert_eq!(pc.find_in((1, 1), "x"), not(OFF));
+    assert_eq!(pc.files(false, "x", &stop), not(OFF));
+    // A PC without speakers has nothing to refuse.
+    let refused = [Err(Why::Off), Err(Why::NoDevice)];
+    assert!(refused.contains(&pc.sound(&Source::Pc, Want::To(3))));
+    assert_eq!(pc.use_device(Flow::Output, "x"), Err(Why::Off));
+    assert_eq!(pc.connect("x", true, &stop), Err(Why::Off));
+    let dark = tune::setting("dark_mode").unwrap();
+    let came = pc.change(dark, &tune::Value::Flip, true, &stop);
+    assert!(matches!(came, tune::Outcome::Not { .. }), "{came:?}");
+    assert_eq!(hardware::dark(), before);
+}
+/// Law: what cannot be taken back is asked with its exact target. Before the
+/// yes nothing has happened, a no does nothing, and one yes is one act.
+#[test]
+fn what_ends_work_waits_for_one_yes() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    let asked: Vec<Act> = every()
+        .into_iter()
+        .filter(|a| a.class() == Class::Ask)
+        .collect();
+    assert_eq!(asked.len(), 6);
+    for act in &asked {
+        for yes in [false, true] {
+            let came = ask(&mut app, std::slice::from_ref(act)).remove(0);
+            let Outcome::Confirm { held, .. } = came else {
+                panic!("{act:?} was not asked: {came:?}")
+            };
+            assert!(stand.log().is_empty(), "{act:?} before the yes");
+            let answer =
+                |app: &mut App, yes| one(app, |app, to| app.held(held, yes, Stop::default(), to));
+            let came = answer(&mut app, yes);
+            assert_eq!(is_done(&came), yes, "{act:?}");
+            assert_eq!(stand.log().len(), usize::from(yes), "{act:?}");
+            // The same yes again, or one to an older question.
+            assert!(matches!(answer(&mut app, true), Outcome::Not { .. }));
+            assert!(stand.log().is_empty(), "{act:?} twice");
+        }
+    }
+    // The question of a setting that asks is the same.
+    let came = ask(&mut app, &[set("sleep", "do")]).remove(0);
+    assert!(matches!(came, Outcome::Confirm { .. }), "{came:?}");
+    // A new turn drops a question that nobody answered.
+    let Outcome::Confirm { held, .. } = came else {
+        return;
+    };
+    app.acts.dropped();
+    let came = one(&mut app, |app, to| {
+        app.held(held, true, Stop::default(), to)
+    });
+    assert!(matches!(came, Outcome::Not { .. }) && stand.log().is_empty());
+    app.bar.writable = false;
+}
+/// Every row that ends the work on this PC is one that asks. The question
+/// comes from there.
+#[test]
+fn the_table_asks_where_the_list_of_acts_does() {
+    for row in ["sleep", "restart", "shut_down", "sign_out", "recycle_bin"] {
+        assert_eq!(tune::setting(row).unwrap().risk, tune::Risk::Ask, "{row}");
+    }
+    for row in ["lock", "screen_off"] {
+        assert_eq!(tune::setting(row).unwrap().risk, tune::Risk::Free, "{row}");
+    }
+}
+/// Law: one stop, looked at before every step.
+#[test]
+fn a_stopped_run_does_nothing_more() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    let stop = Stop::default();
+    stop.stop();
+    for act in every() {
+        let came = one(&mut app, |app, to| app.act(act.clone(), stop.clone(), to));
+        assert_eq!(came, Outcome::Stopped, "{act:?}");
+    }
+    assert!(stand.log().is_empty());
+    // It ends a wait as well, and what was started is told as stopped.
+    stand.room().stuck = true;
+    let stop = Stop::default();
+    let other = stop.clone();
+    let act = Act::Open {
+        app: "Steam".into(),
+    };
+    let bell = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(50));
+        other.stop()
+    });
+    let came = one(&mut app, |app, to| app.act(act, stop, to));
+    assert_eq!(came, Outcome::Stopped);
+    bell.join().unwrap();
+    app.bar.writable = false;
+}
+/// Law: an outcome is what was read back. What did not follow is told as not
+/// seen, and never as done.
+#[test]
+fn what_does_not_follow_is_not_told_as_done() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    stand.room().stuck = true;
+    for act in [
+        Act::Open {
+            app: "Steam".into(),
+        },
+        Act::Open {
+            app: "Discord".into(),
+        },
+        Act::Place {
+            app: name("Discord"),
+            to: Place::Minimized,
+        },
+        louder(10),
+        Act::Media {
+            player: None,
+            key: Key::Pause,
+        },
+        Act::Link {
+            to: "reddit.com".into(),
+        },
+        Act::Page {
+            name: "home".into(),
+        },
+    ] {
+        let came = ask(&mut app, std::slice::from_ref(&act)).remove(0);
+        assert!(matches!(came, Outcome::Unseen { .. }), "{act:?}: {came:?}");
+        // It was tried once, and not again by itself.
+        assert_eq!(stand.log().len(), 1, "{act:?}");
+    }
+    // Headphones that do not answer are not connected.
+    let came = ask(&mut app, &[set("bluetooth_connect", "headphones")]).remove(0);
+    assert!(
+        matches!(came, Outcome::Not { offer: Some(_), .. }),
+        "{came:?}"
+    );
+    app.bar.writable = false;
+}
+#[test]
+fn undo_takes_back_the_last_request_and_nothing_older() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    let undo = |app: &mut App| ask(app, &[Act::Undo]).remove(0);
+    assert!(says(&undo(&mut app)).starts_with("There is nothing"));
+    // Two things in one sentence go back together, the last one first.
+    let came = ask(&mut app, &[louder(10), set("dark_mode", "dark")]);
+    assert!(came.iter().all(is_done), "{came:?}");
+    stand.log();
+    assert!(is_done(&undo(&mut app)));
+    assert_eq!(stand.log(), ["undo 1", "sound back"]);
+    assert_eq!(stand.room().level, 0.4);
+    assert!(says(&undo(&mut app)).starts_with("There is nothing"));
+
+    // An older change is not taken in place of one that has no way back.
+    ask(&mut app, &[louder(10)]);
+    ask(
+        &mut app,
+        &[Act::Open {
+            app: "Steam".into(),
+        }],
+    );
+    stand.log();
+    assert!(says(&undo(&mut app)).starts_with("That can’t"));
+    assert!(stand.log().is_empty());
+
+    // Somebody has changed it since: it is theirs now.
+    ask(&mut app, &[louder(10)]);
+    stand.room().level = 0.9;
+    stand.log();
+    assert!(says(&undo(&mut app)).contains("changed since"));
+    assert!(stand.log().is_empty() && stand.room().level == 0.9);
+
+    // By its number, whatever was asked since.
+    let first = ask(&mut app, &[louder(-10)]).remove(0);
+    let Outcome::Done {
+        undo: Some(number), ..
+    } = first
+    else {
+        panic!("{first:?}")
+    };
+    ask(&mut app, &[set("dark_mode", "dark")]);
+    stand.log();
+    app.undo_change(number);
+    while !app.acts.under_way.is_empty() {
+        app.finish_acts()
+    }
+    assert_eq!(stand.log(), ["sound back"]);
+    app.bar.writable = false;
+}
+/// What each kind of change goes back to.
+#[test]
+fn everything_that_can_go_back_does() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    for (act, did, back) in [
+        (
+            Act::Place {
+                app: name("Spotify"),
+                to: Place::Minimized,
+            },
+            vec!["place 2 Minimized"],
+            vec!["put back 2 Full"],
+        ),
+        (
+            Act::Place {
+                app: name("Discord"),
+                to: Place::Left,
+            },
+            vec!["place 1 Left"],
+            vec!["put back 1 Normal"],
+        ),
+        (
+            Act::Media {
+                player: None,
+                key: Key::Pause,
+            },
+            vec!["player Pause"],
+            vec!["player Play"],
+        ),
+        (
+            set("sound_output", "headphones"),
+            vec!["device b"],
+            vec!["device a"],
+        ),
+        // Off, so they are connected first, and let go again at the end.
+        (
+            set("sound_output", "WH-1000"),
+            vec!["connect h true", "device h"],
+            vec!["device a", "connect h false"],
+        ),
+        (
+            set("bluetooth_connect", "my headset"),
+            vec!["connect h true"],
+            vec!["connect h false"],
+        ),
+        (
+            set("dark_mode", "dark"),
+            vec!["change dark_mode Pick(0) yes=false"],
+            vec!["undo 1"],
+        ),
+    ] {
+        let came = ask(&mut app, std::slice::from_ref(&act)).remove(0);
+        assert!(
+            matches!(came, Outcome::Done { undo: Some(_), .. }),
+            "{act:?}: {came:?}"
+        );
+        assert_eq!(stand.log(), did, "{act:?}");
+        let came = ask(&mut app, &[Act::Undo]).remove(0);
+        assert!(is_done(&came), "{act:?}: {came:?}");
+        assert_eq!(stand.log(), back, "{act:?}");
+    }
+    app.bar.writable = false;
+}
+/// Law: "it" is what the last act was about, and "the other one" is what the
+/// person did not choose. An answer in between is about neither.
+#[test]
+fn it_is_what_was_last_done() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    let of = |app: &App| app.acts.last().and_then(|l| l.app);
+    assert_eq!(of(&app), None);
+    ask(
+        &mut app,
+        &[Act::Open {
+            app: "discord".into(),
+        }],
+    );
+    // By the name this PC has for it.
+    assert_eq!(of(&app), name("Discord"));
+    // "Louder" after a player means the app behind it.
+    ask(
+        &mut app,
+        &[Act::Media {
+            player: None,
+            key: Key::Next,
+        }],
+    );
+    assert_eq!(of(&app), name("Spotify"));
+    // An act that was only asked about, or was stopped, is not done.
+    ask(&mut app, &[quit("Discord", true)]);
+    assert_eq!(of(&app), name("Spotify"));
+
+    let open = |s: &str| Act::Open { app: s.into() };
+    let came = ask(&mut app, &[open("Sublime")]).remove(0);
+    let Outcome::Which { answers, .. } = came else {
+        panic!("{came:?}")
+    };
+    assert_eq!(answers, ["Sublime Text", "Sublime Merge"]);
+    ask(&mut app, &[open(&answers[1])]);
+    let last = app.acts.last().unwrap();
+    assert_eq!(last.app, name("Sublime Merge"));
+    assert_eq!(last.others, ["Sublime Text"]);
+
+    app.acts.moved_on();
+    assert!(app.acts.last().is_none());
+    app.bar.writable = false;
+}
+/// "The music" is whatever plays, by the app behind the player, and one that
+/// is silent is not turned down in place of another.
+#[test]
+fn the_music_is_the_app_that_plays() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    let quieter = Act::Level {
+        of: Of::Player,
+        to: Level::To(20),
+    };
+    let came = ask(&mut app, std::slice::from_ref(&quieter)).remove(0);
+    assert_eq!(says(&came), "Spotify volume is now 20%");
+    assert_eq!(stand.log(), ["sound Spotify To(20)"]);
+    stand.room().silent = true;
+    let came = ask(&mut app, std::slice::from_ref(&quieter)).remove(0);
+    assert!(matches!(came, Outcome::Not { .. }), "{came:?}");
+    assert!(stand.log().is_empty());
+
+    // With no player the PC is what can be heard.
+    stand.room().playing = None;
+    ask(&mut app, &[quieter]);
+    assert_eq!(stand.log(), ["sound pc To(20)"]);
+    // The key of a keyboard plays and pauses. It is not pressed where
+    // nothing sounds: it would start something.
+    let pause = Act::Media {
+        player: None,
+        key: Key::Pause,
+    };
+    let came = ask(&mut app, std::slice::from_ref(&pause)).remove(0);
+    assert_eq!(came, not("Nothing is playing"));
+    assert!(stand.log().is_empty());
+    stand.room().silent = false;
+    assert!(is_done(
+        &ask(&mut app, std::slice::from_ref(&pause)).remove(0)
+    ));
+    assert_eq!(stand.log(), ["key PlayPause"]);
+    // One player rests and something else sounds. The key would start the
+    // player, and "nothing is playing" would be wrong.
+    stand.room().silent = false;
+    stand.room().playing = Some(Playing {
+        player: "Spotify.exe".into(),
+        state: Plays::Paused,
+        ..Default::default()
+    });
+    let came = ask(&mut app, &[pause]).remove(0);
+    assert!(says(&came).contains("Another app"), "{came:?}");
+    assert!(stand.log().is_empty());
+    app.bar.writable = false;
+}
+#[test]
+fn settings_go_through_their_table() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    // The same is asked of two: which, and then that one.
+    let came = ask(&mut app, &[set("sound_output", "")]).remove(0);
+    let Outcome::Which { answers, .. } = came else {
+        panic!("{came:?}")
+    };
+    assert_eq!(answers.len(), 2);
+    let came = ask(&mut app, &[set(&answers[1], "")]).remove(0);
+    assert!(is_done(&came), "{came:?}");
+    assert_eq!(stand.log(), ["device b"]);
+    // A change of the screen is kept only on a yes, and goes back on a no.
+    let row = tune::rows()
+        .iter()
+        .find(|s| s.returns && s.risk == tune::Risk::Free);
+    let row = row.unwrap();
+    let to = match row.kind {
+        tune::Kind::Pick(names) => names.split(['/', ',']).next().unwrap().to_owned(),
+        tune::Kind::Level { hi, .. } => hi.to_string(),
+        tune::Kind::Switch => "on".into(),
+        _ => "1920 x 1080".into(),
+    };
+    for (yes, then) in [(true, "keep"), (false, "undo")] {
+        let came = ask(&mut app, &[set(row.id, &to)]).remove(0);
+        let Outcome::Confirm { held, .. } = came else {
+            panic!("{}: {came:?}", row.id)
+        };
+        assert_eq!(stand.log().len(), 1);
+        one(&mut app, |app, to| app.held(held, yes, Stop::default(), to));
+        assert!(stand.log()[0].starts_with(then), "{yes}");
+    }
+    // It went back before anybody answered: the yes comes too late.
+    let came = ask(&mut app, &[set(row.id, &to)]).remove(0);
+    let Outcome::Confirm { held, .. } = came else {
+        panic!()
+    };
+    let number = stand.room().settings.last().unwrap().0;
+    stand.log();
+    went_back(number);
+    app.finish_acts();
+    let came = one(&mut app, |app, to| {
+        app.held(held, true, Stop::default(), to)
+    });
+    assert!(matches!(came, Outcome::Not { .. }) && stand.log().is_empty());
+    // What the person keeps for themselves only gets its page.
+    let never = tune::rows().iter().find(|s| s.risk == tune::Risk::Never);
+    let came = ask(&mut app, &[set(never.unwrap().id, "off")]).remove(0);
+    assert!(matches!(came, Outcome::Not { .. }), "{came:?}");
+    assert!(stand.log().is_empty());
+    app.bar.writable = false;
+}
+/// Everything that offers a page leads to a page there is.
+#[test]
+fn every_setting_has_the_page_that_is_offered() {
+    let stand = Stand::new();
+    let here = Here {
+        pc: Arc::new(stand.clone()),
+        apps: vec![],
+        front: None,
+        stop: Stop::default(),
+        hides_taskbar: false,
+        excluded: vec![],
+        viewed: None,
+        known: OnceCell::new(),
+    };
+    for s in tune::rows() {
+        let offer = work::to_page(s.title);
+        let Act::Page { name } = &*offer.act else {
+            panic!()
+        };
+        // Two rows can share a title. Their pages are the same then.
+        stand.room().front = Front::at((1, 1), 0);
+        let came = work::work(&here, &Act::Page { name: name.clone() });
+        assert!(is_done(&came.outcome), "{}: {:?}", s.id, came.outcome);
+        assert_eq!(stand.log(), [format!("open {}", s.page())], "{}", s.id);
+    }
+}
+/// What other tracks bring says that it cannot be done yet, changes nothing,
+/// and offers the nearest thing that can.
+#[test]
+fn what_has_no_hands_yet_says_so() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    for act in every() {
+        if matches!(act, Act::Music { .. } | Act::Cannot { .. }) {
+            let came = ask(&mut app, &[act]).remove(0);
+            assert!(says(&came).starts_with("Sable can’t"), "{came:?}");
+        }
+    }
+    assert!(stand.log().is_empty());
+    app.bar.writable = false;
+}
+/// Sable's own settings and entries, with a data folder of the test's own.
+#[test]
+fn what_is_sables_own_goes_back_too() {
+    let Some(dir) = apart("acts::tests::what_is_sables_own_goes_back_too") else {
+        return;
+    };
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    app.notebook = notebook::Notebook::at(dir.join("notebook.json"));
+    // "Hide the taskbar" is Sable's own where Sable does that.
+    app.bar.prefs.hide_windows_taskbar = true;
+    let came = ask(&mut app, &[set("taskbar_hide", "on")]).remove(0);
+    assert!(matches!(came, Outcome::Already { .. }), "{came:?}");
+    app.items.live = false;
+    let came = ask(&mut app, &[set("taskbar_hide", "off")]).remove(0);
+    assert!(is_done(&came), "{came:?}");
+    assert!(!app.bar.prefs.hide_windows_taskbar && stand.log().is_empty());
+    // Where Sable does not, Windows' own switch is meant.
+    ask(&mut app, &[set("taskbar_hide", "on")]);
+    assert_eq!(stand.log(), ["change taskbar_hide On(true) yes=false"]);
+
+    let on = app.bar.prefs.voice_live_preview;
+    let words = if on { "turn off" } else { "turn on" };
+    let sable = Act::Sable {
+        words: format!("{words} live transcript"),
+    };
+    let came = ask(&mut app, &[sable]).remove(0);
+    assert!(is_done(&came), "{came:?}");
+    assert_ne!(app.bar.prefs.voice_live_preview, on);
+    // Something else was done since. "Last setting" still means this one.
+    ask(&mut app, &[louder(10)]);
+    let last = Act::Sable {
+        words: "undo last setting".into(),
+    };
+    assert!(is_done(&ask(&mut app, &[last]).remove(0)));
+    assert_eq!(app.bar.prefs.voice_live_preview, on);
+
+    let timer = Act::Timer {
+        length: "5 minutes".into(),
+    };
+    for act in every() {
+        let own = matches!(
+            act,
+            Act::Note { .. } | Act::Remind { .. } | Act::Alarm { .. }
+        );
+        if own || act == timer {
+            let came = ask(&mut app, std::slice::from_ref(&act)).remove(0);
+            assert!(is_done(&came), "{act:?}: {came:?}");
+            assert_eq!(app.notebook.entries.len(), 1);
+            assert!(is_done(&ask(&mut app, &[Act::Undo]).remove(0)));
+            assert!(app.notebook.entries.is_empty(), "{act:?}");
+        }
+    }
+    // A timer that was stopped goes on where it was.
+    ask(&mut app, &[timer]);
+    let due = app.notebook.entries[0].due;
+    assert!(is_done(&ask(&mut app, &[Act::StopTimer]).remove(0)));
+    assert!(app.notebook.entries.is_empty());
+    assert!(is_done(&ask(&mut app, &[Act::Undo]).remove(0)));
+    let again = app.notebook.entries[0].due;
+    assert!(again.abs_diff(due) < 3000, "{again} {due}");
+    app.bar.writable = false;
+}
+/// The whole way of a sentence that was typed, and a run that needs an
+/// answer: the engine, the window thread and the worker, with the stand-in
+/// at the end. No model is asked.
+#[test]
+fn a_typed_sentence_is_carried_out() {
+    let Some(_dir) = apart("acts::tests::a_typed_sentence_is_carried_out") else {
+        return;
+    };
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    // A question that nobody can see is a no, so there is a Notch for it.
+    app.screens[app.notch_at].connected = true;
+    app.island_state(State::Rest);
+    app.screens[app.notch_at].notch_surface_mut().shown = true;
+    let say = |app: &mut App, words: &str, answer: Option<bool>| -> Duration {
+        let began = Instant::now();
+        assert!(app.ask_typed(words.into()), "{words}");
+        let mut done = Duration::ZERO;
+        while app.voice_engine.is_active() || app.deed_steps().running() {
+            app.finish_acts();
+            app.voice_tick(now());
+            app.deed_tick(now());
+            if done.is_zero() && !stand.room().log.is_empty() {
+                done = began.elapsed()
+            }
+            if let (Some(yes), true) = (answer, app.deed_steps().asks()) {
+                app.deed_answer(Some(usize::from(yes)))
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(10),
+                "{words}: {:?}, asks {}, {} under way, last {:?}, {:?}",
+                stand.room().log,
+                app.deed_steps().asks(),
+                app.acts.under_way.len(),
+                app.acts.last(),
+                app.deed_steps().words()
+            );
+            std::thread::sleep(Duration::from_micros(200))
+        }
+        done
+    };
+    say(&mut app, "turn the volume down and pause the music", None);
+    assert_eq!(stand.log(), ["sound pc By(-10)", "player Pause"]);
+    say(&mut app, "undo that", None);
+    assert_eq!(stand.log(), ["player Play", "sound back"]);
+    say(&mut app, "restart the pc", Some(false));
+    assert!(stand.log().is_empty());
+    say(&mut app, "restart the pc", Some(true));
+    let words = app.deed_steps().words();
+    assert_eq!(stand.log(), ["change restart Do yes=true"], "{words}");
+    say(&mut app, "quit discord", None);
+    assert_eq!(stand.log(), ["quit Discord"]);
+    // "It" is Discord, though it does not run any more.
+    say(&mut app, "open it again", None);
+    assert_eq!(stand.log(), ["start Discord"]);
+
+    // From the last word to the change, without what Windows takes for it.
+    let mut times: Vec<_> = (0..20)
+        .map(|n| {
+            say(
+                &mut app,
+                if n % 2 == 0 { "louder" } else { "quieter" },
+                None,
+            )
+        })
+        .collect();
+    times.sort();
+    println!(
+        "words to the change: half within {:?}, the longest {:?}",
+        times[10], times[19]
+    );
+    assert!(times[10] < Duration::from_millis(100), "{times:?}");
+    app.bar.writable = false;
+}
+/// The names for a speech model: what is likely first, no more than forty,
+/// and none twice.
+#[test]
+fn likely_names_begin_with_what_is_in_use() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    ask(
+        &mut app,
+        &[Act::Open {
+            app: "Steam".into(),
+        }],
+    );
+    for n in 0..60 {
+        let name = format!("App {n}");
+        app.bar.inventory.apps.push(discovery::Application {
+            id: name.clone(),
+            name,
+            source: "Start Menu",
+            ..Default::default()
+        })
+    }
+    app.bar.inventory.apps.push(discovery::Application {
+        id: "x".into(),
+        name: "Downloads".into(),
+        source: "Folder",
+        ..Default::default()
+    });
+    let (open, installed) = app.likely_names();
+    assert_eq!(open, ["Steam", "Discord", "Spotify"]);
+    assert_eq!(installed[..2], ["Sublime Text", "Sublime Merge"]);
+    assert_eq!(installed.len(), 62);
+    let known = voice::names::Known {
+        open,
+        installed,
+        ..Default::default()
+    };
+    let names = voice::names::fitting(&known, true);
+    assert_eq!(names[..3], ["Steam", "Discord", "Spotify"]);
+    assert_eq!(names.len(), voice::names::MOST);
+    // Nothing of this goes anywhere until the person has allowed it.
+    app.bar.prefs.voice_mode = VoiceMode::Cloud;
+    let sent = |app: &App| app.voice_config().names;
+    app.bar.prefs.voice_send_names = false;
+    assert!(sent(&app).open.is_empty() && sent(&app).installed.is_empty());
+    app.bar.prefs.voice_send_names = true;
+    assert_eq!(sent(&app).open.len(), 3);
+    app.bar.writable = false;
+}

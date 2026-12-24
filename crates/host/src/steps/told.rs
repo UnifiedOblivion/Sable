@@ -17,9 +17,11 @@ pub struct Told {
     no: bool,
     /// The lines that said so.
     declined: usize,
-    /// How many acts were done, and how the first of them is taken back.
+    /// How many acts were done, and how all of them are taken back.
     did: usize,
     back: Option<acts::Undo>,
+    /// What had left this PC where it was understood here.
+    known: Option<Sent>,
     /// The end is on the line. What is spoken after it opens nothing.
     pub ended: bool,
     /// What to offer once the answer on the card has been read.
@@ -31,8 +33,12 @@ impl App {
     fn deed_leaves(&self) -> Sent {
         match self.bar.prefs.voice_mode {
             VoiceMode::Local => Sent::Nothing,
-            _ => Sent::Words,
+            _ => self.deeds.told.known.unwrap_or(Sent::Words),
         }
+    }
+    /// The words were understood on this PC, so no model hears of the run.
+    pub fn deed_known(&mut self, spoken: bool) {
+        self.deeds.told.known = Some(if spoken { Sent::Voice } else { Sent::Nothing })
     }
     fn deed_begins(&mut self) {
         if self.deeds.sent == Sent::Nothing {
@@ -75,11 +81,11 @@ impl App {
                     self.deeds.sent = Sent::Controls
                 }
             }
-            // The way back is for the run. After a second act it would take
-            // back only one of them.
+            // The way back is for the run. One change takes back all that was
+            // asked for with it, so there is none where an act has no way.
             (_, Outcome::Done { undo, .. }) => {
                 told.did += 1;
-                told.back = undo.filter(|_| told.did == 1)
+                told.back = undo.filter(|_| told.did == 1 || told.back.is_some())
             }
             (_, Outcome::Unseen { .. }) => {
                 told.did += 1;
@@ -245,6 +251,7 @@ impl App {
     /// Something else took the place of the run: it was cancelled where it
     /// was, and tells nothing of itself any more.
     pub fn deed_dropped(&mut self) {
+        self.acts.dropped();
         let told = std::mem::take(&mut self.deeds.told);
         let waits = matches!(self.deeds.asked, Some(Asked::Run { .. }));
         if waits {

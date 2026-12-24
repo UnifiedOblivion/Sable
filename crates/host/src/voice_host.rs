@@ -130,39 +130,17 @@ impl App {
         }
         self.mark_notches();
     }
-    /// The names an app can be asked for by, where Ask may act on apps.
-    pub fn known_apps(&self) -> std::collections::HashSet<String> {
-        if !self.bar.prefs.desktop_actions {
-            return Default::default();
-        }
-        let mut keys = desktop::known_app_keys(&self.bar.inventory.apps);
-        for stem in discovery::user_process_stems() {
-            let exe_key = voice::desktop::app_key(&stem);
-            if !exe_key.is_empty() {
-                keys.insert(exe_key);
-            }
-        }
-        keys
-    }
     /// What may be said by name in a take. The likeliest come first in each
-    /// list. The tracks for apps and sound add what they know here: apps by
-    /// how lately they were used, and the playlists of the players.
+    /// list. The track for sound adds the playlists of the players here.
     fn names_now(&self) -> voice::names::Known {
         let p = &self.bar.prefs;
         if !p.voice_send_names || p.voice_mode != VoiceMode::Cloud {
             return Default::default();
         }
-        let (open, installed): (Vec<_>, Vec<_>) = self
-            .bar
-            .inventory
-            .apps
-            .iter()
-            .partition(|a| !a.windows.is_empty());
-        let names =
-            |apps: Vec<&discovery::Application>| apps.iter().map(|a| a.name.clone()).collect();
+        let (open, installed) = self.likely_names();
         voice::names::Known {
-            open: names(open),
-            installed: names(installed),
+            open,
+            installed,
             playlists: Vec::new(),
             own: p.dictionary.iter().map(|w| w.written.clone()).collect(),
         }
@@ -170,8 +148,8 @@ impl App {
     pub fn voice_config(&self) -> PipelineConfig {
         PipelineConfig {
             names: self.names_now(),
-            known_apps: if matches!(self.voice_engine.mode(), Some(Mode::Ask { .. })) {
-                self.known_apps()
+            apps: if matches!(self.voice_engine.mode(), Some(Mode::Ask { .. })) {
+                self.apps_now()
             } else {
                 Default::default()
             },
@@ -198,9 +176,9 @@ impl App {
             cleanup_style: self.effective_style(),
             live_preview: self.bar.prefs.voice_live_preview,
             typed: None,
-            // True once `VoiceEvent::Act` is answered below.
-            acts: false,
-            last_app: None,
+            acts: true,
+            last: self.acts.last(),
+            front: self.front_app(),
             stop: Default::default(),
         }
     }
@@ -297,15 +275,24 @@ impl App {
     }
     /// The same with another model, for this once.
     pub(super) fn ask_with(&mut self, words: String, model: Option<String>) -> bool {
-        let p = &self.bar.prefs;
         if !self.bar.writable {
             return false;
         }
+        self.ask_opens();
+        let apps = self.apps_now();
+        let p = &self.bar.prefs;
         // What is known here is done here, and needs no key.
-        let known = p.ask_acts
-            && voice::desktop::parse(&words)
-                .is_some_and(|c| c.targets_installed_app(&self.known_apps()));
-        if !known && p.voice_mode == VoiceMode::Cloud && !voice::secrets::has_key() {
+        let last = self.acts.last();
+        let known = || {
+            let cx = voice::understand::Context {
+                apps: &apps,
+                prefs: p,
+                front: None,
+                last: last.as_ref(),
+            };
+            voice::understand::understand(&words, &cx).is_some()
+        };
+        if p.voice_mode == VoiceMode::Cloud && !voice::secrets::has_key() && !known() {
             self.notice("No OpenRouter key yet. Add one in Voice & Assistant.");
             return false;
         }
@@ -335,7 +322,7 @@ impl App {
         if let Some(model) = model {
             cfg.ask_model = model
         }
-        cfg.known_apps = self.known_apps();
+        cfg.apps = apps;
         cfg.memory = self.memory.context();
         let writer = self.bar.shelf.writer();
         let island = self.island_mut();
@@ -514,6 +501,9 @@ impl App {
         self.aim_notch();
         match self.voice_engine.start_recording(mode) {
             Ok(_) => {
+                if matches!(mode, Mode::Ask { .. }) {
+                    self.ask_opens()
+                }
                 self.previous_turn = previous;
                 self.session_style = None;
                 if let Some(image) = reference {
@@ -868,23 +858,13 @@ impl App {
             unsafe {
                 let _ = UnregisterHotKey(None, WRITE_ESCAPE);
             }
-            let desktop = self.pending_desktop.is_some();
-            if !approve {
-                self.pending_desktop = None;
-            }
             let island = self.island_mut();
             island.connector = None;
             island.pressed = None;
             island.live_preview = Some(island::LivePreview {
                 label: "Voice Ask".into(),
                 text: if approve {
-                    if desktop {
-                        "Running approved action…"
-                    } else {
-                        "Sending approved action…"
-                    }
-                } else if desktop {
-                    "Action cancelled"
+                    "Sending approved action…"
                 } else {
                     "Write cancelled"
                 }
@@ -904,7 +884,6 @@ impl App {
         self.reply_id = None;
         self.decide_edit(EditChoice::Cancel);
         self.decide_write(false);
-        self.pending_desktop = None;
         self.reply_until = None;
         for screen in &mut self.screens {
             if let Some((surface, island)) = &mut screen.notch {
@@ -988,9 +967,14 @@ impl App {
         let events = self.voice_engine.drain();
         for ev in events {
             match ev {
-                // Only sent where `PipelineConfig::acts` is on. A reply that
-                // is dropped says that nothing was done.
-                VoiceEvent::Act { .. } | VoiceEvent::Held { .. } => {}
+                VoiceEvent::Known { spoken } => self.deed_known(spoken),
+                VoiceEvent::Act { act, stop, reply } => self.act(act, stop, acts::To::Run(reply)),
+                VoiceEvent::Held {
+                    held,
+                    yes,
+                    stop,
+                    reply,
+                } => self.held(held, yes, stop, acts::To::Run(reply)),
                 VoiceEvent::Run(lines) => self.deed_run(lines),
                 VoiceEvent::Question {
                     asks,
@@ -1005,8 +989,6 @@ impl App {
                     self.clear_active_voice_notch();
                     self.remember_draft(text)
                 }
-                VoiceEvent::PrepareDesktop(cmd, reply) => self.prepare_desktop_command(cmd, reply),
-                VoiceEvent::Desktop(cmd, reply) => self.desktop_command(cmd, reply),
                 VoiceEvent::Lookup { preset, name } => {
                     let island = self.island_mut();
                     let mut sources = match island.connector.take() {
@@ -1063,7 +1045,6 @@ impl App {
                         unsafe {
                             let _ = UnregisterHotKey(None, WRITE_ESCAPE);
                         }
-                        self.pending_desktop = None;
                     }
                     self.island_mut().connector = None;
                     self.mark_notches();
@@ -1321,6 +1302,8 @@ impl App {
                     artifact,
                     sources,
                 } => {
+                    // "It" is not what an answer spoke of.
+                    self.acts.moved_on();
                     self.reply_id = artifact.as_ref().map(|a| a.id);
                     self.cue(Cue::AnswerReady);
                     if let (Some(a), Some(store)) = (artifact, &mut self.bar.shelf.store) {

@@ -454,7 +454,7 @@ fn a_choice_and_a_confirmation_are_the_person_s_and_not_the_model_s() {
     );
     assert_eq!((seen.held, seen.asked.len()), (vec![(8, false)], 1));
     let record = record(ran);
-    assert_eq!(record.says, "Left as it is.");
+    assert_eq!(record.says, "Left as it was.");
     assert_eq!(record.how, Some(Ended::Declined));
     assert!(record.instead.is_none());
 }
@@ -711,6 +711,40 @@ fn it_thinks_a_little_once_it_works_in_a_window() {
     assert!(sent[1]["max_tokens"].as_u64() > sent[0]["max_tokens"].as_u64());
 }
 
+/// The person took the keyboard. No model is asked what to do about that.
+#[test]
+fn a_touch_ends_the_run_and_what_is_left_is_offered() {
+    let work = r#"{"view":3,"steps":[{"on":1,"do":"press","text":null,"then":null}],"last":true}"#;
+    let model = simple(&[LOOK, ("work", work), QUIT]);
+    let (ran, seen) = play(
+        &settings(),
+        "press mute in Discord",
+        &model,
+        (false, false),
+        &mut |act| match act {
+            // As the host tells it, with the number of the list above it.
+            Act::Look { .. } => Outcome::Read {
+                text: "List 3\n1 button \"Mute\" off\n".into(),
+            },
+            rest => Outcome::Not {
+                says: "You took the keyboard".into(),
+                offer: Some(Offer {
+                    label: "Go on".into(),
+                    act: Box::new(rest.clone()),
+                }),
+            },
+        },
+        &mut nobody,
+    );
+    let record = record(ran);
+    assert_eq!((seen.did.len(), model.sent.lock().unwrap().len()), (2, 2));
+    assert_eq!(record.how, Some(Ended::Failed));
+    let Some(Instead::Act(offer)) = record.instead else {
+        panic!("nothing is offered")
+    };
+    assert_eq!(*offer.act, seen.did[1]);
+}
+
 #[test]
 fn it_ends_by_itself_after_eight_answers() {
     // Another act each time, so that nothing repeats.
@@ -908,6 +942,22 @@ fn a_secret_is_never_asked_for() {
         assert!(seen.asked.is_empty());
         assert!(!record(ran).says.contains(question));
     }
+}
+
+/// The reader names a row of the table of settings by its own short name.
+#[test]
+fn the_line_names_a_setting_as_windows_does() {
+    for row in platform_win::tune::rows() {
+        let line = doing(&Act::Setting {
+            name: row.id.into(),
+            to: "on".into(),
+        });
+        assert_eq!(line, format!("Changing {}", row.title));
+        assert!(!line.contains('_'), "{line}");
+    }
+    let page = |name: &str| doing(&Act::Page { name: name.into() });
+    assert_eq!(page("home"), "Opening Windows Settings");
+    assert_eq!(page("Sound"), "Opening Sound");
 }
 
 #[test]

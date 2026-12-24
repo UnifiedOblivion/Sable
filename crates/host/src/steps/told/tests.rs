@@ -66,12 +66,15 @@ fn the_list_is_the_run_s_own_and_ends_with_what_it_says() {
     assert_eq!(listed(&app), [("Opening Steam", At::Doing)]);
 }
 #[test]
-fn a_run_that_did_one_thing_can_be_taken_back_and_one_that_did_two_cannot() {
+fn a_run_can_be_taken_back_where_all_that_it_did_has_a_way() {
     let (_com, mut app) = shell();
     for (undos, key) in [
         (&[Some(7)][..], Some(&Key::Undo)),
         (&[None], None),
-        (&[Some(7), Some(8)], None),
+        // What was asked for in one go is taken back in one go.
+        (&[Some(7), Some(8)], Some(&Key::Undo)),
+        (&[Some(7), None], None),
+        (&[None, Some(8)], None),
     ] {
         app.deed_run(vec![doing("Opening Steam")]);
         for undo in undos {
@@ -261,12 +264,12 @@ fn a_typed_request_asks_first_then_says_how_it_ended_and_what_else_there_is() {
     assert_eq!(app.island().state, State::Steps);
     stood(&mut app, 0.6);
     app.deed_press(Control::Answer(1));
-    // Nothing carries out an act yet, and that is what is told.
+    // A test may carry out nothing, and that is what is told.
     until(&mut app, |a| !a.voice_engine.is_active());
     assert_eq!(app.bar.prefs.ask_model_acts, Consent::Allowed);
     let steps = app.deed_steps();
     assert_eq!(steps.mark(), At::Failed);
-    assert_eq!(steps.words(), "Sable can’t do this right now");
+    assert_eq!(steps.words(), crate::acts::OFF);
     assert_eq!(steps.key(), Some(&Key::Offer(STRONGER.into())));
     assert_eq!(app.island().state, State::Rest, "no card beside the line");
     assert!(!app.island().is_reply());
@@ -281,6 +284,29 @@ fn a_typed_request_asks_first_then_says_how_it_ended_and_what_else_there_is() {
     let steps = app.deed_steps();
     assert_eq!((steps.mark(), steps.key()), (At::Left, None));
     assert_eq!(app.deeds.records[0].how, How::Declined);
+}
+/// The list of what was done says what had left the PC for it.
+#[test]
+fn what_was_understood_here_never_left_the_pc() {
+    let (_com, mut app) = shell();
+    for (mode, known, sent) in [
+        (VoiceMode::Cloud, Some(false), Sent::Nothing),
+        (VoiceMode::Cloud, Some(true), Sent::Voice),
+        (VoiceMode::Cloud, None, Sent::Words),
+        (VoiceMode::Local, Some(true), Sent::Nothing),
+        (VoiceMode::Local, None, Sent::Nothing),
+    ] {
+        app.bar.prefs.voice_mode = mode;
+        if let Some(spoken) = known {
+            app.deed_known(spoken)
+        }
+        app.deed_run(vec![doing("Opening Steam")]);
+        done(&mut app, None);
+        app.deed_run(vec![seen("Steam is open")]);
+        app.deed_ran("Steam is open.".into(), Ended::Done);
+        assert_eq!(app.deeds.records[0].sent, sent, "{known:?}");
+        app.deed_over()
+    }
 }
 #[test]
 fn an_answer_still_comes_on_its_card() {

@@ -120,7 +120,8 @@ pub struct Deeds {
     /// Esc is Ask's as long as there is something to stop or to answer.
     escape: bool,
     pub records: std::collections::VecDeque<Record>,
-    /// What was last chosen, until what acts takes it.
+    /// What was last chosen, where no acts are joined.
+    #[cfg(test)]
     pub chosen: Option<Chosen>,
     /// The newest record is of a run that was stopped here, before what acts
     /// said so.
@@ -580,6 +581,8 @@ impl App {
         true
     }
     /// The microphone is open for an answer in words, or no longer is.
+    // Nothing listens for a yes or a no yet.
+    #[allow(dead_code)]
     pub fn deed_hears(&mut self, open: bool) {
         self.deed_steps_mut().hear(open);
         self.deed_shown()
@@ -587,10 +590,15 @@ impl App {
 
     // ---- What the person chooses ----
 
-    /// The one place where a choice reaches what acts. Until that is joined
-    /// here, the last one is kept.
+    /// The one place where a choice reaches what acts.
     fn chose(&mut self, chosen: Chosen) {
-        self.deeds.chosen = Some(chosen)
+        // A test of the Notch alone looks at what was chosen.
+        #[cfg(test)]
+        if !self.acts.stands_in() {
+            self.deeds.chosen = Some(chosen);
+            return;
+        }
+        self.chosen(chosen)
     }
     /// End the run. The Ask key, the Notch and Esc all come here. False
     /// where there is none.

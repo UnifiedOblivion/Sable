@@ -8,12 +8,8 @@ pub enum Change {
     Explain(String),
     Show(usize),
     AppStyle(String, AppRule),
-    /// Windows' own dark or light mode, for its apps and for itself.
-    WindowsDark(bool),
     /// "Undo last setting": the last setting, whatever was asked since.
     Undo,
-    /// "Undo that": the last thing that was asked.
-    UndoThat,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppRule {
@@ -45,8 +41,9 @@ fn normalize(s: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
 }
-/// "Dark mode" is Windows'. Sable's own is asked for by its name: "Sable's
-/// dark mode", "make Sable dark". A name said first only calls Sable.
+/// "Dark mode" is Windows', and stands in the table of its settings. Sable's
+/// own is asked for by its name: "Sable's dark mode", "make Sable dark". A
+/// name said first only calls Sable.
 fn dark_mode(input: &str) -> Option<Change> {
     let said = input.trim().trim_end_matches(['.', '!', '?']);
     let whole = said.to_lowercase().replace('’', "'");
@@ -94,15 +91,13 @@ fn dark_mode(input: &str) -> Option<Change> {
         _ => return None,
     };
     let dark = dark == on;
-    Some(if own {
+    own.then(|| {
         apply(
             "settings_theme",
             json!(if dark { "Dark" } else { "Light" }),
             "dark mode",
             if dark { "on" } else { "off" },
         )
-    } else {
-        WindowsDark(dark)
     })
 }
 pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
@@ -123,7 +118,6 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
         "undo last setting" | "undo last settings change" | "undo last sable change" => {
             return Some(Undo)
         }
-        "undo" | "undo that" | "undo it" | "undo this" => return Some(UndoThat),
         "open settings" | "open sable settings" | "show settings" => return Some(Show(0)),
         "open ask history" | "show ask history" | "show previous answers" => return Some(Show(11)),
         "open memory" | "show memory" | "open assistant memory" | "show my memories" => {
@@ -601,22 +595,20 @@ fn only_known_settings_are_writable() {
 #[test]
 fn dark_mode_is_windows_unless_sable_is_named() {
     let p = Preferences::default();
-    for (words, dark) in [
-        ("Turn on dark mode", true),
-        ("Turn dark mode on.", true),
-        ("Dark mode on", true),
-        ("Light mode", false),
-        ("Switch to dark mode", true),
-        ("Switch Windows to light mode", false),
-        ("Turn off dark mode", false),
-        ("Turn light mode off", true),
-        ("Make Windows dark", true),
-        ("Can you turn on dark mode for me, please?", true),
+    // Those are in the table of Windows' settings.
+    for words in [
+        "Turn on dark mode",
+        "Turn dark mode on.",
+        "Light mode",
+        "Switch to dark mode",
+        "Switch Windows to light mode",
+        "Make Windows dark",
+        "Can you turn on dark mode for me, please?",
         // Said first, the name only calls.
-        ("Hey Sable, turn on dark mode", true),
-        ("Sable, dark mode on", true),
+        "Hey Sable, turn on dark mode",
+        "Sable, dark mode on",
     ] {
-        assert_eq!(parse(words, &p), Some(WindowsDark(dark)), "{words}");
+        assert_eq!(parse(words, &p), None, "{words}");
     }
     for (words, theme) in [
         ("Turn on Sable's dark mode", "Dark"),
@@ -642,6 +634,7 @@ fn dark_mode_is_windows_unless_sable_is_named() {
     ] {
         assert_eq!(parse(words, &p), None, "{words}");
     }
-    assert_eq!(parse("Undo that.", &p), Some(UndoThat));
+    // "That" may be anything Ask did, and its journal knows it.
+    assert_eq!(parse("Undo that.", &p), None);
     assert_eq!(parse("Undo last setting", &p), Some(Undo));
 }

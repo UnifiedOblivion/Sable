@@ -91,6 +91,10 @@ pub enum Act {
     Photos {
         of: String,
     },
+    /// Songs on this PC as a playlist file.
+    Songs {
+        of: String,
+    },
     /// Reads the controls of one window. What it finds is material and can
     /// add no act of its own.
     Look {
@@ -332,6 +336,10 @@ impl Stop {
     }
     pub fn stopped(&self) -> bool {
         self.0 .0.load(Ordering::Acquire)
+    }
+    /// For code that knows no `Stop`: to be read there, and never set.
+    pub fn flag(&self) -> &AtomicBool {
+        &self.0 .0
     }
     /// Waits, and comes back at once with `true` when it is stopped.
     pub fn wait(&self, time: Duration) -> bool {

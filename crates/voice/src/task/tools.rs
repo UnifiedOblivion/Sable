@@ -77,24 +77,24 @@ pub fn schemas(inside: bool) -> Vec<Value> {
         ),
         tool(
             "media",
-            "Control what is playing. now: what is playing?",
+            "Control what is playing. now: what is playing? next: skip this one. repeat_one: over and over. like: remember that I love it.",
             json!({"player":maybe("Only if the person named one"),
                 "key":one_of(&["play","pause","next","previous","stop","seek","forward","back","shuffle_on","shuffle_off","repeat_off","repeat_one","repeat_all","like","unlike","now"]),
-                "seconds":number("For seek, forward and back")}),
+                "seconds":number("For forward and back. For seek from the start: 2 minutes 10 is 130")}),
         ),
         tool(
             "music",
-            "Find music and play it, show it or add it to a playlist.",
+            "Find music and play it, show it or add it to a playlist. playing_now: this song. artist: anything by a person or band.",
             json!({"player":maybe("Only if the person named one"),
                 "what":one_of(&["playing_now","song","album","artist","playlist","words"]),
                 "title":maybe("Title, name or search words"),
                 "by":maybe("Artist, for a song or album"),
                 "then":one_of(&["play","show","add"]),
-                "playlist":maybe("Only for add")}),
+                "playlist":maybe("Only for add: its name. Not named: ask_person first")}),
         ),
         tool(
             "setting",
-            "Change one setting of Windows, or of Sable if the person said Sable.",
+            "Change one setting of Windows, or of Sable if the person said Sable. Not of another app.",
             json!({"of":one_of(&["windows","sable"]),
                 "name":text(),
                 "to":json!({"type":"string","description":"on, off, a number or a name"})}),
@@ -127,7 +127,7 @@ pub fn schemas(inside: bool) -> Vec<Value> {
     if inside {
         all.push(tool(
             "look",
-            "Read the controls of one window, as a numbered list. Always before work.",
+            "Read the controls of one window, as a numbered list. Always before work. Start here for anything inside an app, its own settings too: dark mode inside Notion.",
             json!({"app":json!({"type":"string","description":"As the person said it"}),
                 "find":maybe("Words of the control that is looked for")}),
         ));

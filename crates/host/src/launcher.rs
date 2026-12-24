@@ -127,6 +127,8 @@ pub struct Launcher {
     pub status: String,
     pub states: settings::States,
     pub inventory: Inventory,
+    /// Its apps as Ask can name them, from the first words that may ask.
+    names: std::cell::OnceCell<voice::apps::Apps>,
     pub preview: bool,
     pub resizing: Option<u16>,
     pub aliasing: bool,
@@ -287,6 +289,7 @@ impl Launcher {
             status: String::new(),
             states: settings::unknown(),
             inventory: Inventory::default(),
+            names: Default::default(),
             preview: live,
             resizing: None,
             aliasing: false,
@@ -510,19 +513,28 @@ impl Launcher {
     /// has that name.
     fn is_request(&self) -> bool {
         let words = self.query.trim();
-        if !self.live || !self.prefs.ask_acts {
+        // One word alone is looked for, whatever it asks elsewhere.
+        if !self.live || !self.prefs.ask_acts || !words.contains(' ') {
             return false;
         }
-        let Some(command) = voice::desktop::parse(words) else {
-            return false;
-        };
         let best = self.search.hits.first();
         let named = best.and_then(|h| self.search.entry(h.id)).is_some_and(|e| {
             let title = e.title.get(..words.len());
             title.is_some_and(|t| t.eq_ignore_ascii_case(words))
         });
-        !named
-            && command.targets_installed_app(&crate::desktop::known_app_keys(&self.inventory.apps))
+        if named {
+            return false;
+        }
+        // Read as Ask reads them when they are sent, so that the row in
+        // front is one that Sable can do.
+        let apps = || voice::apps::Apps::new(self.inventory.apps.clone(), &[]);
+        let context = voice::understand::Context {
+            apps: self.names.get_or_init(apps),
+            prefs: &self.prefs,
+            front: None,
+            last: None,
+        };
+        voice::understand::understand(words, &context).is_some()
     }
     /// How many results there are, without the rows that were only added.
     pub fn found(&self) -> usize {
@@ -961,6 +973,7 @@ impl Launcher {
             })
             .collect();
         self.inventory = data;
+        self.names.take();
         self.search
             .catalog
             .store(Arc::new(CatalogSnapshot::live(rows)));

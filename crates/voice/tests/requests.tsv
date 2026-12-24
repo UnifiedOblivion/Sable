@@ -24,7 +24,7 @@ apps quit	Okay close Chrome	close:chrome|quit:chrome	cmd
 apps quit	Just close Zoom	close:zoom|quit:zoom	cmd
 apps quit	Close Epic Games	close:epicgameslauncher|quit:epicgameslauncher	cmd
 apps quit	Close Telegram	close:telegram|quit:telegram	cmd
-apps quit	Force close Photoshop, it's frozen	quit:photoshop	cmd
+apps quit	Force close Photoshop, it's frozen	force-quit:photoshop	cmd
 apps quit	Premiere is frozen, kill it	quit:adobepremierepro2026	cmd
 apps quit	Discord is annoying me, close it	quit:discord|close:discord	cmd
 apps quit	Quit Discord and Steam	quit:discord+quit:steam	model

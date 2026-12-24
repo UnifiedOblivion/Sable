@@ -8,6 +8,7 @@ use crate::{
     desktop::app_key,
     http::{self, AskRequest, Piece, Routed, Think, Transport, VoiceError, WebNeed},
     pipeline::{Consenting, PipelineConfig, VoiceEvent},
+    trace::{self, Stage},
     turns::{self, Clock, End, Limit, Next, TICK},
 };
 use frame::{Frame, Verdict, View, NOT_ASKED_FOR};
@@ -410,6 +411,11 @@ fn sort_of(app: &str) -> &'static str {
     }
 }
 
+/// Whether an app of this name plays music.
+pub fn is_player(app: &str) -> bool {
+    sort_of(app) == "a music player"
+}
+
 /// The request of a run. The rules and the tools come first and never change.
 fn body(
     config: &PipelineConfig,
@@ -508,7 +514,7 @@ pub(crate) fn run(
     };
     let mut frame = Frame::of(
         said,
-        config.last_app.as_deref(),
+        config.last.as_ref().and_then(|l| l.app.as_deref()),
         &p.screen_context_excluded_apps,
     );
     // An earlier answer is not the person's, and neither is what a service
@@ -562,6 +568,69 @@ pub(crate) fn run(
         .map(Ran::Routed),
         (Err(e), true) => Err(e),
         (end, _) => Ok(run.record(end, model, left_out)),
+    }
+}
+
+/// Carries out what the person's own words asked for, without a model. The
+/// words are the leave to do it, so nothing is held against a frame here and
+/// nobody is asked whether a model may.
+pub(crate) fn known(
+    config: &PipelineConfig,
+    acts: Vec<Act>,
+    said: &str,
+    emit: &mut dyn FnMut(VoiceEvent),
+) -> Record {
+    let mut run = Run {
+        config,
+        words: said,
+        parts: acts.len(),
+        frame: Frame::of(said, None, &[]),
+        kit: Kit::default(),
+        router: false,
+        acts: Consent::Allowed,
+        inside: Consent::Allowed,
+        view: None,
+        lines: Vec::new(),
+        doing: None,
+        unseen: Vec::new(),
+        seen: Vec::new(),
+        again: 0,
+        done: 0,
+        questions: 0,
+        finish: None,
+        told: None,
+        nearest: None,
+        led: false,
+        emit,
+    };
+    let clock = Clock::new(LIMIT.time);
+    let mut over = Over::Run;
+    let mut ended: Option<Act> = None;
+    for act in acts {
+        if config.stop.stopped() {
+            over = Over::Stopped;
+            break;
+        }
+        // A restart opens the app again only where it was seen to end.
+        if let (Some(quit), Act::Open { app }) = (&ended, &act) {
+            let done = run.lines.last().is_some_and(|l| l.at == At::Seen);
+            if app_of(quit) == Some(app) && !done {
+                break;
+            }
+        }
+        ended = matches!(act, Act::Quit { .. }).then(|| act.clone());
+        match run.carry_out(act, true, &clock) {
+            Next::End(Over::Run) | Next::Back(_) | Next::Failed(_) => {}
+            Next::End(end) => {
+                over = end;
+                break;
+            }
+        }
+    }
+    match run.record(Ok(End::Ended(over)), None, None) {
+        Ran::Record(record) => record,
+        // Only a model that answers in words is routed on.
+        Ran::Routed(_) => Record::default(),
     }
 }
 
@@ -797,7 +866,8 @@ impl Run<'_> {
     /// Where a no leaves a request with one part there is nothing to go on
     /// with. The others may still be done.
     fn refused_by_person(&mut self) -> Next<Over> {
-        let over = self.declined("Left as it is.");
+        // Also after "keep it?", where the no puts it back.
+        let over = self.declined("Left as it was.");
         if self.parts > 1 {
             Next::Back("The person said no to this one. Go on with the rest.".into())
         } else {
@@ -881,12 +951,15 @@ impl Run<'_> {
     fn host(&mut self, act: Act) -> Outcome {
         let (reply, rx) = mpsc::channel();
         let stop = self.config.stop.clone();
+        trace::mark(Stage::Act);
         (self.emit)(VoiceEvent::Act {
             act,
             stop: stop.clone(),
             reply,
         });
-        outcome(&rx, &stop)
+        let came = outcome(&rx, &stop);
+        trace::mark(Stage::Acted);
+        came
     }
 
     fn carry_out(&mut self, act: Act, last: bool, clock: &Clock) -> Next<Over> {
@@ -1006,6 +1079,10 @@ impl Run<'_> {
             Outcome::Not { says, offer } => {
                 self.line(&says, app, At::Failed);
                 self.nearest = offer.or(self.nearest.take());
+                // The person took the keyboard, and only they give it back.
+                if matches!(&self.nearest, Some(o) if matches!(*o.act, Act::Work { .. })) {
+                    return Next::End(Over::Run);
+                }
                 // The reason may name what stands in a window.
                 self.frame.has_read();
                 Next::Failed(format!("Not possible: {says}"))
@@ -1198,7 +1275,7 @@ fn outcome(rx: &Receiver<Outcome>, stop: &Stop) -> Outcome {
 }
 
 /// Whether doing it twice is more than doing it once, as in "skip two songs".
-fn adds_up(act: &Act) -> bool {
+pub(crate) fn adds_up(act: &Act) -> bool {
     matches!(
         act,
         Act::Level {
@@ -1214,7 +1291,7 @@ fn adds_up(act: &Act) -> bool {
 }
 
 /// The app an act is about, as it was said.
-fn app_of(act: &Act) -> Option<&str> {
+pub fn app_of(act: &Act) -> Option<&str> {
     match act {
         Act::Open { app } | Act::Look { app, .. } => Some(app),
         Act::Close { app }
@@ -1268,7 +1345,7 @@ fn with_app(act: Act, name: String) -> Act {
     }
 }
 /// Puts what the person chose where two things fitted.
-fn choose(act: Act, name: String) -> Act {
+pub fn choose(act: Act, name: String) -> Act {
     match act {
         Act::Setting { to, .. } => Act::Setting { name, to },
         Act::Page { .. } => Act::Page { name },
@@ -1306,7 +1383,7 @@ fn choose(act: Act, name: String) -> Act {
 }
 
 /// The line while an act runs.
-fn doing(act: &Act) -> String {
+pub fn doing(act: &Act) -> String {
     let app = app_of(act).unwrap_or("the window");
     match act {
         Act::Open { .. } => format!("Opening {app}"),
@@ -1323,7 +1400,12 @@ fn doing(act: &Act) -> String {
             Then::AddTo(list) => format!("Adding to {list}"),
             _ => "Looking for the music".into(),
         },
-        Act::Setting { name, .. } => format!("Changing {name}"),
+        // The reader names a row of the table, and a person never sees that.
+        Act::Setting { name, .. } => {
+            let row = platform_win::tune::setting(name);
+            format!("Changing {}", row.map_or(name.as_str(), |s| s.title))
+        }
+        Act::Page { name } if name == "home" => "Opening Windows Settings".into(),
         Act::Page { name } => format!("Opening {name}"),
         Act::Link { to } => format!("Opening {to}"),
         Act::Find { .. } => format!("Searching {app}"),

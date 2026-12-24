@@ -258,6 +258,8 @@ impl Frame {
             Act::Photos { .. } => self.says(PHOTO),
             Act::Undo => self.says(UNDO),
             Act::Work { .. } => self.says(WORK),
+            // Only the person's own words make one. No tool of the model does.
+            Act::Songs { .. } => false,
             Act::Look { .. } | Act::Cannot { .. } => true,
         }
     }
