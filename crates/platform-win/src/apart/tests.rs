@@ -173,6 +173,200 @@ fn a_text_that_names_such_a_drive_is_found() {
     assert!(is_named_in_bytes(br"..D:/y") && !is_named_in_bytes(b"abcd://y"));
     assert!(!is_named_in_bytes(&wide[..6]))
 }
+/// The settings can be lost, and the rest of the folder still be there.
+#[test]
+fn what_an_older_sable_has_left_tells_of_it() {
+    for name in LEFT {
+        let data = Data::new("left");
+        data.put(&format!("Sable/{name}"), "{}");
+        assert_eq!(data.list(), (keys(&["D:"]), true), "{name}")
+    }
+    // What is there on the first day of a new one.
+    let data = Data::new("first day");
+    data.put("Sable/files.json", "{}");
+    assert_eq!(data.list(), (vec![], true))
+}
+/// A drive has a second letter, or a folder of it one, or no letter at all.
+/// The answers are those that Windows gives. No letter is made for this.
+#[test]
+fn every_name_of_a_listed_drive_is_one_of_it() {
+    let stands = |name: &str| -> Option<String> {
+        let to = match name {
+            "C:" => r"\Device\HarddiskVolume3",
+            "E:" | "K:" | "Volume{2a}" => r"\Device\HarddiskVolume7",
+            "F:" => r"\??\E:\",
+            "G:" => r"\??\F:\some folder",
+            "H:" => r"\??\C:\some folder",
+            "I:" => r"\??\Volume{2a}\some folder",
+            "J:" => r"\Device\LanmanRedirector\;J:000\server\share",
+            "L:" => r"\??\UNC\server\share",
+            _ => return None,
+        };
+        Some(to.into())
+    };
+    let there = letters(u32::MAX).filter(|l| stands(&format!("{l}:")).is_some());
+    let there = there.fold(0, |all, l| all | bit(l));
+    let all = |mask: u32| letters(with_others(mask, there, &stands)).collect::<String>();
+    assert_eq!(all(bit('E')), "EFGIK");
+    assert_eq!(all(bit('K')), "EFGIK");
+    // Whoever lists the letter of a folder means the folder, not its drive.
+    assert_eq!(all(bit('G')), "G");
+    assert_eq!(all(bit('C')), "CH");
+    assert_eq!(all(bit('J')), "J");
+    assert_eq!(all(0), "");
+    let by_number = stands("Volume{2a}").unwrap();
+    assert!(is_one_of(&by_number, bit('E'), &stands));
+    assert!(!is_one_of(&by_number, bit('C') | bit('G'), &stands));
+    // The names that Windows really has.
+    let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+    let letter = letter_of(&windows).unwrap();
+    let mut name = [0u16; 64];
+    let root = HSTRING::from(format!(r"{letter}:\"));
+    unsafe { GetVolumeNameForVolumeMountPointW(&root, &mut name) }.unwrap();
+    let name = String::from_utf16_lossy(&name);
+    let name = name.trim_matches(['\\', '?', '\0']);
+    assert_eq!(stands_for(name), stands_for(&format!("{letter}:")));
+    assert!(is_one_of(
+        &stands_for(name).unwrap(),
+        bit(letter),
+        &stands_for
+    ))
+}
+/// A junction, also to a place that is not there.
+fn junction(at: &Path, to: &Path) {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::{
+        Foundation::HANDLE,
+        System::{Ioctl::FSCTL_SET_REPARSE_POINT, IO::DeviceIoControl},
+    };
+    fs::create_dir(at).unwrap();
+    let units = |text: String| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let real = units(format!(r"\??\{}", to.display()));
+    let shown = units(to.display().to_string());
+    let (r, s) = (real.len() * 2, shown.len() * 2);
+    let mut data = 0xa000_0003u32.to_le_bytes().to_vec();
+    for n in [8 + r + s, 0, 0, r - 2, r, s - 2] {
+        data.extend((n as u16).to_le_bytes())
+    }
+    data.extend(real.iter().chain(&shown).flat_map(|u| u.to_le_bytes()));
+    let mut how = fs::OpenOptions::new();
+    let how = how.write(true).custom_flags(0x0200_0000 | 0x0020_0000);
+    let link = how.open(at).unwrap();
+    let (link, len) = (HANDLE(link.as_raw_handle()), data.len() as u32);
+    let from = Some(data.as_ptr().cast());
+    unsafe {
+        DeviceIoControl(
+            link,
+            FSCTL_SET_REPARSE_POINT,
+            from,
+            len,
+            None,
+            0,
+            None,
+            None,
+        )
+    }
+    .unwrap()
+}
+/// Shortcuts and links on a good drive that lead to this one.
+struct Leads {
+    /// Whose icons Windows would take from there.
+    icons: Vec<PathBuf>,
+    link: PathBuf,
+    /// The same, to a drive that nobody has listed.
+    good: Vec<PathBuf>,
+}
+impl Leads {
+    fn new(dir: &Path, letter: char) -> Self {
+        use windows::{
+            core::Interface,
+            Win32::{System::Com::*, UI::Shell::*},
+        };
+        let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let program = windows.join("explorer.exe");
+        let there = |name: &str| PathBuf::from(format!(r"{letter}:\some\{name}"));
+        let shortcut = |name: &str, to: &Path, icon: Option<&str>| unsafe {
+            let at = dir.join(name);
+            let link: IShellLinkW =
+                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+            link.SetPath(&HSTRING::from(to)).unwrap();
+            if let Some(icon) = icon {
+                link.SetIconLocation(&HSTRING::from(icon), 0).unwrap()
+            }
+            let file: IPersistFile = link.cast().unwrap();
+            file.Save(&HSTRING::from(at.as_path()), true).unwrap();
+            at
+        };
+        let link = dir.join("link");
+        junction(&link, &there(""));
+        let own = dir.join("own look");
+        fs::create_dir(&own).unwrap();
+        let look = |icon: &str| format!("[.ShellClassInfo]\r\nIconResource={icon},0\r\n");
+        fs::write(
+            own.join("desktop.ini"),
+            look(&there("a.ico").to_string_lossy()),
+        )
+        .unwrap();
+        let web = |name: &str, icon: &str| {
+            let text = format!("[InternetShortcut]\r\nURL=https://a.b/\r\nIconFile={icon}\r\n");
+            fs::write(dir.join(name), text).unwrap();
+            dir.join(name)
+        };
+        let good_icon = program.to_string_lossy();
+        // A link that leads round, and one that leads to a good folder.
+        let (round, fine) = (dir.join("round"), dir.join("fine"));
+        junction(&round, &round);
+        assert!(listing::out_of_reach(&round));
+        let real = dir.join("real");
+        fs::create_dir(&real).unwrap();
+        fs::copy(windows.join(r"System32\where.exe"), real.join("a.exe")).unwrap();
+        junction(&fine, &real);
+        Self {
+            icons: vec![
+                shortcut("to it.lnk", &there("a.exe"), None),
+                shortcut(
+                    "icon.lnk",
+                    &program,
+                    Some(&there("a.ico").to_string_lossy()),
+                ),
+                shortcut("behind.lnk", &link.join("a.exe"), None),
+                web("web.url", &there("a.ico").to_string_lossy()),
+                own,
+                link.clone(),
+                there("a.exe"),
+            ],
+            link,
+            good: vec![
+                shortcut("good.lnk", &program, None),
+                shortcut("env.lnk", &program, Some(r"%SystemRoot%\explorer.exe")),
+                shortcut("fine.lnk", &fine.join("a.exe"), None),
+                web("good.url", &good_icon),
+                fine,
+                program,
+            ],
+        }
+    }
+    fn check(&self, apart: bool) {
+        for path in &self.icons {
+            assert_eq!(listing::is_icon_apart(path), apart, "{path:?}");
+            if apart {
+                assert!(listing::own_icon(path, 32).is_none(), "{path:?}");
+                assert!(crate::icons::extract(&path.to_string_lossy()).is_none())
+            }
+        }
+        for path in &self.good {
+            assert!(!listing::is_icon_apart(path), "{path:?}");
+            assert!(!listing::out_of_reach(path), "{path:?}")
+        }
+        assert!(listing::own_icon(&self.good[0], 32).is_some());
+        for way in [self.link.clone(), self.link.join(r"a\b.txt")] {
+            assert_eq!(listing::out_of_reach(&way), apart, "{way:?}");
+            assert!(!apart || !listing::is_folder(&way))
+        }
+        let says = listing::read(&self.link, &AtomicBool::new(false), |_| ()).map(|_| ());
+        assert_eq!(says == Err(listing::Trouble::KeptOut), apart, "{says:?}")
+    }
+}
 /// All the ways into Sable, with a letter that no drive has. The only test
 /// that changes what this process goes by, and it ends with nothing listed.
 #[test]
@@ -228,9 +422,13 @@ fn nothing_leads_to_a_drive_in_the_list_and_each_process_hears_of_it() {
     let only = Entry::new(String::new(), Some(letter), String::new());
     let both = vec![only, Entry::new(written(STICK), None, String::new())];
     begin(&data.data());
+    let _apartment = crate::Apartment::enter();
+    let leads = Leads::new(&data.0, letter);
     ways(false);
+    leads.check(false);
     keep(&data.data(), both.clone()).unwrap();
     ways(true);
+    leads.check(true);
     assert!(!is(other));
 
     // Another process empties it, and nobody says so here.
@@ -264,6 +462,22 @@ fn nothing_leads_to_a_drive_in_the_list_and_each_process_hears_of_it() {
     assert_eq!(always(), ['D']);
     keep(&data.data(), vec![]).unwrap();
     ways(false);
+    // The list is on this drive, so it cannot be meant, in no form of a path.
+    let own = letter_of(&data.0).unwrap();
+    let guid = given_to(own).unwrap();
+    keep(
+        &data.data(),
+        vec![Entry::new(written((guid, 1)), None, String::new())],
+    )
+    .unwrap();
+    let text = written((guid, 0));
+    let [a, b, c, d, e] = [0..8, 8..12, 12..16, 16..20, 20..32].map(|r| &text[r]);
+    let form = PathBuf::from(format!(r"\\?\Volume{{{a}-{b}-{c}-{d}-{e}}}\x"));
+    let Some(Component::Prefix(prefix)) = form.components().next() else {
+        panic!("{form:?}")
+    };
+    assert_eq!(number_in(&prefix.as_os_str().to_string_lossy()), Some(guid));
+    assert!(!is(own) && !holds(&data.0) && !holds(&form), "{form:?}");
     // What it costs, for it is asked with every path.
     let time = |what: &str| {
         let begun = std::time::Instant::now();

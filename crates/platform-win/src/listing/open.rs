@@ -90,20 +90,64 @@ fn start(
         }
     })
 }
-/// Where a shortcut leads.
-pub(super) fn target(shortcut: &Path) -> Option<PathBuf> {
+/// What stands in a shortcut. Nothing it names is looked for.
+fn read_shortcut(shortcut: &Path) -> Option<IShellLinkW> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         let file: IPersistFile = link.cast().ok()?;
         file.Load(&HSTRING::from(shortcut), STGM_READ).ok()?;
-        let mut path = [0u16; 1024];
-        link.GetPath(&mut path, std::ptr::null_mut(), 0).ok()?;
-        let len = path.iter().position(|u| *u == 0)?;
-        (len > 0).then(|| {
-            <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&path[..len])
-                .into()
-        })
+        Some(link)
     }
+}
+fn path_in(text: &[u16]) -> Option<PathBuf> {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
+    let len = text.iter().position(|u| *u == 0)?;
+    (len > 0).then(|| OsString::from_wide(&text[..len]).into())
+}
+/// Where a shortcut leads.
+pub(super) fn target(shortcut: &Path) -> Option<PathBuf> {
+    let (link, mut path) = (read_shortcut(shortcut)?, [0u16; 1024]);
+    unsafe { link.GetPath(&mut path, std::ptr::null_mut(), 0) }.ok()?;
+    path_in(&path)
+}
+/// Whether Windows would ask a drive that Sable leaves alone for the icon of
+/// this one. A shortcut has the icon of what it leads to, or of a file it
+/// names, and so may a folder. What cannot be read counts as one that does:
+/// the icon of its type is as good.
+pub fn is_icon_apart(path: &Path) -> bool {
+    if !path.is_absolute() || !crate::apart::is_any() {
+        return false;
+    }
+    if out_of_reach(path) {
+        return true;
+    }
+    let ending = path.extension().unwrap_or_default().to_string_lossy();
+    match &*ending.to_lowercase() {
+        "lnk" => read_shortcut(path).is_none_or(|link| {
+            let (mut to, mut icon, mut index) = ([0u16; 1024], [0u16; 1024], 0);
+            unsafe {
+                let _ = link.GetPath(&mut to, std::ptr::null_mut(), 0);
+                let _ = link.GetIconLocation(&mut icon, &mut index);
+            }
+            let icon = path_in(&icon).map(|p| typed::expanded(&p.to_string_lossy()).into());
+            let mut all = path_in(&to).into_iter().chain(icon);
+            all.any(|p: PathBuf| out_of_reach(&p))
+        }),
+        "url" | "website" | "appref-ms" | "library-ms" => is_drive_named_in(path),
+        // The other endings are those of files that bring their own.
+        _ if is_folder(path) => is_drive_named_in(&path.join("desktop.ini")),
+        _ => false,
+    }
+}
+fn is_drive_named_in(file: &Path) -> bool {
+    use std::io::Read;
+    // Such a file is a few lines long.
+    let Ok((file, _)) = crate::pictures::open(file) else {
+        return false;
+    };
+    let mut text = vec![];
+    let read = file.take(64 << 10).read_to_end(&mut text);
+    read.is_err() || crate::apart::is_named_in_bytes(&text)
 }
 
 #[test]

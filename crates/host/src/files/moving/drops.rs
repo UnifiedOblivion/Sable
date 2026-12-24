@@ -151,6 +151,10 @@ fn take_files(offer: &Offer, files: Vec<PathBuf>, landed: Landed, verb: Verb) ->
 fn hold_all(files: &[PathBuf], kept: &Weak<Kept>) -> bool {
     let mut held = vec![];
     let mut all: Vec<PathBuf> = files.into();
+    // The engine says no to those. Nobody opens them before it does.
+    if all.iter().any(|p| platform_win::listing::out_of_reach(p)) {
+        return false;
+    }
     while let Some(path) = all.pop() {
         if held.len() == HOLDS || kept.strong_count() == 0 {
             return false;

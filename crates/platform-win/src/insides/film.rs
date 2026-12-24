@@ -29,7 +29,7 @@ pub fn is_film(ending: &str) -> bool {
 }
 pub fn film(path: &Path) -> Film {
     crate::listing::waits::may();
-    if kept_out(path) {
+    if out_of_reach(path) {
         return Film::default();
     }
     unsafe {
@@ -56,7 +56,7 @@ pub fn film(path: &Path) -> Film {
 /// read, and this comes back when all of it is there.
 pub fn fetch(path: &Path) -> bool {
     crate::listing::waits::may();
-    if kept_out(path) {
+    if out_of_reach(path) {
         return false;
     }
     let Ok(mut file) = File::open(path) else {

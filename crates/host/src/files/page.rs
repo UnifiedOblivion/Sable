@@ -882,4 +882,50 @@ mod tests {
         assert_eq!(super::volume(&entry), Some(VolumeId { guid, serial }));
         assert_eq!(listing::numbers(Path::new(r"D:\")), None)
     }
+    /// What a worker says while a list is being made, in every order,
+    /// and a list that cannot be written: the page always comes to an end.
+    #[test]
+    fn a_list_being_made_always_comes_to_an_end() {
+        let room = Room::new("ends");
+        let mut page = room.page();
+        until(&mut page, known);
+        let making = |page: &Page| page.making.is_some();
+        // Damaged by its own accord in the middle, again and again.
+        page.never(STICK, true);
+        let end = Instant::now() + Duration::from_secs(20);
+        while making(&page) {
+            assert!(Instant::now() < end, "it hangs: {:#}", page.state());
+            page.heard(0, Hear::Never(vec![], false));
+            page.take_news();
+            std::thread::sleep(Duration::from_millis(2))
+        }
+        assert!(matches!(page.list, List::Known(_)) && !page.refused);
+        assert!(apart::list_in(&room.dir)
+            .drives
+            .iter()
+            .any(|d| d.key() == STICK));
+        // Its own list cannot be written: not said to be kept.
+        let copy = room.dir.join("left-alone.backup.json");
+        let _ = std::fs::remove_file(&copy);
+        std::fs::create_dir(&copy).unwrap();
+        page.never(OTHER, true);
+        page.heard(0, Hear::Never(vec![], false));
+        finish(&mut page);
+        assert!(
+            page.refused
+                && !apart::list_in(&room.dir)
+                    .drives
+                    .iter()
+                    .any(|d| d.key() == OTHER)
+        );
+        let state = page.state();
+        assert!(!never(&state).iter().any(|d| d["id"] == OTHER), "{state:#}");
+        std::fs::remove_dir(&copy).unwrap();
+        // Nobody answers any more, before and after it is on the disk.
+        page.never(OTHER, true);
+        page.heard(9, Hear::NoWorker(0));
+        assert!(!making(&page) && page.state()["list"] == "nobody");
+        drop(page);
+        room.is_quiet()
+    }
 }

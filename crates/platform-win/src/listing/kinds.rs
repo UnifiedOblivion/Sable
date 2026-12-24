@@ -277,7 +277,7 @@ fn in_the_middle(icon: &Image, px: u32) -> Image {
 /// The icon a file or folder has for itself, `px` wide.
 pub fn own_icon(path: &Path, px: u32) -> Option<Image> {
     waits::may();
-    if kept_out(path) {
+    if is_icon_apart(path) {
         return None;
     }
     let _others = KeptOut::of_icon(path);

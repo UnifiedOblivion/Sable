@@ -556,7 +556,8 @@ impl Shared {
             self.apart(move |me| {
                 let owner = me.source.manager().filter(|m| m.owns_window(raw));
                 let asked = owner.zip(command_line(process)).and_then(|(m, line)| {
-                    let folder = m.folder_in(&line).filter(|f| f.is_dir())?;
+                    let folder = m.folder_in(&line);
+                    let folder = folder.filter(|f| crate::listing::is_folder(f))?;
                     let file = stand::asked_for(&folder, handle(raw), &me.stopped)?;
                     Some((m, Place::Folder(folder), file))
                 });

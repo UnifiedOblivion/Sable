@@ -81,8 +81,12 @@ pub fn nearest(path: &Path) -> Option<PathBuf> {
         .find(|p| !p.as_os_str().is_empty() && !kept_out(p) && is_folder(p))
         .map(Path::to_owned)
 }
+/// Never one on a drive that Sable leaves alone.
 pub fn is_folder(path: &Path) -> bool {
     waits::may();
+    if out_of_reach(path) {
+        return false;
+    }
     let name = verbatim(path);
     let found = unsafe { GetFileAttributesW(PCWSTR(name.as_ptr())) };
     found != INVALID_FILE_ATTRIBUTES && found & 0x10 != 0
@@ -123,6 +127,12 @@ pub fn fact(path: &Path) -> Option<Fact> {
 /// Whether a path is on a drive that Sable leaves alone.
 pub fn kept_out(path: &Path) -> bool {
     crate::apart::holds(path)
+}
+/// The same, and whether a link on the way leads to one. For whoever is about
+/// to open it: what is behind a link would be asked before anybody could see
+/// where it is.
+pub fn out_of_reach(path: &Path) -> bool {
+    kept_out(path) || crate::apart::is_behind_a_link(path)
 }
 /// A path as Windows takes it at any length and with any name in it, with the
 /// nought at its end.
@@ -166,7 +176,7 @@ impl Drop for Open {
 }
 pub(super) fn open(path: &Path) -> std::result::Result<Open, Trouble> {
     waits::may();
-    if kept_out(path) {
+    if out_of_reach(path) {
         return Err(Trouble::KeptOut);
     }
     let name = verbatim(path);

@@ -27,7 +27,9 @@ use std::{
 use windows::{
     core::HSTRING,
     Win32::{
-        Storage::FileSystem::{GetLogicalDrives, GetVolumeNameForVolumeMountPointW},
+        Storage::FileSystem::{
+            GetDriveTypeW, GetLogicalDrives, GetVolumeNameForVolumeMountPointW, QueryDosDeviceW,
+        },
         System::SystemInformation::GetTickCount64,
     },
 };
@@ -46,17 +48,20 @@ static ALWAYS: AtomicU32 = AtomicU32::new(if cfg!(any(test, debug_assertions)) {
 fn fixed() -> u32 {
     ALWAYS.load(Acquire)
 }
-/// This process proves something or draws pictures. Said before [`begin`].
+/// This process proves something or draws pictures. Said before [`begin`]. So
+/// do those that it starts, which find it in what they are given.
 pub fn prove() {
+    std::env::set_var(PROVES, "1");
     ALWAYS.store(bit(OLD), Release)
 }
+const PROVES: &str = "SABLE_PROVES";
 
 const FILE: &str = "left-alone.json";
 const COPY: &str = "left-alone.backup.json";
 /// So often a process looks whether another one has changed the list, and only
 /// while it asks about paths at all. In milliseconds.
 const SOON: u64 = 1000;
-/// No drive goes by its number, so it is all the same which letters there are.
+/// Nothing is left alone, so it is all the same which letters there are.
 const ANY: u32 = u32::MAX;
 
 const fn bit(letter: char) -> u32 {
@@ -171,12 +176,28 @@ fn whole(path: &Path, open: Open) -> io::Result<Option<Whole>> {
 fn is_damaged(e: &io::Error) -> bool {
     e.kind() == io::ErrorKind::InvalidData
 }
-/// Whether this folder holds the settings of a Sable that had no list yet.
-/// One that cannot be looked at may.
+/// What a Sable that had no list yet has left in its folder. Its settings can
+/// be lost and the rest still be there.
+const LEFT: &[&str] = &[
+    "state.json",
+    "state.backup.json",
+    "state.damaged.json",
+    "agents",
+    "artifacts",
+    "Backups",
+    "dictation-counts.json",
+    "dictations",
+    "EditorWebView",
+    "icons_cache.bin",
+    "notebook.json",
+    "SettingsWebView",
+];
+/// Whether this folder is that of a Sable that had no list yet. One that
+/// cannot be looked at may be.
 fn is_older(data: &Path) -> bool {
-    let old = data.with_file_name("ObsidianShell");
-    let state = |dir: &Path, name: &str| dir.join(name).try_exists().unwrap_or(true);
-    state(data, "state.json") || state(data, "state.backup.json") || state(&old, "state.json")
+    let old = data.with_file_name("ObsidianShell").join("state.json");
+    let left = LEFT.iter().map(|name| data.join(name));
+    left.chain([old]).any(|p| p.try_exists().unwrap_or(true))
 }
 /// The list as it is on the disk. An error only while the file cannot be
 /// opened, which another program may be the reason for.
@@ -246,6 +267,47 @@ fn mask(
     }
     (mask & !own) | always
 }
+/// What Windows has a name stand for, `X:` or `Volume{…}`: a device, or the
+/// path it was made for with `subst`. No drive is asked for it.
+fn stands_for(name: &str) -> Option<String> {
+    let mut all = [0u16; 1024];
+    let len = unsafe { QueryDosDeviceW(&HSTRING::from(name), Some(&mut all)) } as usize;
+    // There may be older ones behind the first.
+    let first = all[..len].split(|u| *u == 0).next()?;
+    (!first.is_empty()).then(|| String::from_utf16_lossy(first))
+}
+type Stands<'a> = &'a dyn Fn(&str) -> Option<String>;
+/// Whether what a name stands for is on one of these drives.
+fn is_one_of(to: &str, mask: u32, stands_for: Stands) -> bool {
+    if let Some(path) = to.strip_prefix(r"\??\") {
+        let name = path.split('\\').next().unwrap_or_default();
+        return match name.as_bytes() {
+            [letter, b':'] => mask & bit(char::from(*letter).to_ascii_uppercase()) != 0,
+            _ if name.starts_with("Volume{") => stands_for(name)
+                .is_some_and(|to| !to.starts_with(r"\??\") && is_one_of(&to, mask, stands_for)),
+            _ => false,
+        };
+    }
+    letters(mask).any(|l| stands_for(&format!("{l}:")).as_deref() == Some(to))
+}
+/// With every other letter of the same drives. Somebody may have given one a
+/// second letter, or a folder on it.
+fn with_others(mut mask: u32, there: u32, stands_for: Stands) -> u32 {
+    while mask != 0 {
+        let is = |l: &char| {
+            let to = stands_for(&format!("{l}:"));
+            to.is_some_and(|to| is_one_of(&to, mask, stands_for))
+        };
+        let more = letters(there & !mask)
+            .filter(is)
+            .fold(0, |all, l| all | bit(l));
+        if more == 0 {
+            break;
+        }
+        mask |= more
+    }
+    mask
+}
 /// The number Windows has given to the drive with this letter. Windows keeps
 /// it itself, and the drive is not asked.
 fn given_to(letter: char) -> Option<u128> {
@@ -304,9 +366,11 @@ impl Rule {
     fn find(&self) {
         let own = self.data.as_deref().and_then(letter_of).map_or(0, bit);
         let (drives, there) = (&self.list.drives, there());
-        MASK.store(mask(drives, (fixed(), own), there, given_to), Release);
-        let by_number = drives.iter().any(|d| d.given().is_some());
-        THERE.store(if by_number { there } else { ANY }, Release)
+        let mask = mask(drives, (fixed(), own), there, given_to);
+        let mask = (with_others(mask, there, &stands_for) & !own) | fixed();
+        MASK.store(mask, Release);
+        let any = mask != 0 || !drives.is_empty();
+        THERE.store(if any { there } else { ANY }, Release)
     }
     /// Read the list again if the file is another one. While somebody else
     /// holds it nothing changes, and the next look finds it.
@@ -326,6 +390,9 @@ impl Rule {
 }
 /// The first thing a process of Sable does that is going to touch any path.
 pub fn begin(data: &Path) {
+    if std::env::var_os(PROVES).is_some() {
+        prove()
+    }
     let mut rule = rule();
     rule.data = Some(data.into());
     let now = stamp(data);
@@ -450,12 +517,55 @@ pub fn holds(path: &Path) -> bool {
     let (Prefix::Verbatim(name) | Prefix::DeviceNS(name)) = prefix.kind() else {
         return false;
     };
-    let number = name.to_str().filter(|n| n.starts_with("Volume{"));
-    let number = number.and_then(number_in);
-    number.is_some() && rule().list.drives.iter().any(|d| d.given() == number)
+    let Some(name) = name.to_str().filter(|n| n.starts_with("Volume{")) else {
+        return false;
+    };
+    let (number, mask) = (number_in(name), current());
+    let rule = rule();
+    // As with its letter: the list is on this one, so it cannot be meant.
+    let own = || rule.data.as_deref().and_then(letter_of).and_then(given_to);
+    // The list may have no more than its letter.
+    let by_letter = || stands_for(name).is_some_and(|to| is_one_of(&to, mask, &stands_for));
+    let listed = |n: u128| rule.list.drives.iter().any(|d| d.given() == Some(n));
+    number.is_some_and(|n| (listed(n) || by_letter()) && own() != number)
 }
-/// Whether a path is on a drive that is left alone whatever the list says. Sable's own
-/// folder is only asked this: the list is in it.
+/// Whether a link on the way leads to a drive that is left alone. Each link is
+/// read before anything behind it is asked for. That costs a little for every
+/// folder on the way, so it is for those who are about to open something.
+pub fn is_behind_a_link(path: &Path) -> bool {
+    let root = letter_of(path).map(|l| HSTRING::from(format!(r"{l}:\")));
+    // The links on a server lead nowhere on this PC.
+    let far = root.is_some_and(|root| unsafe { GetDriveTypeW(&root) } == 4);
+    let server = path.as_os_str().to_string_lossy();
+    let server = server.starts_with(r"\\") && !server.starts_with(r"\\?\");
+    !far && !server && path.is_absolute() && is_any() && leads(path, 8)
+}
+/// Whether any drive is left alone at all.
+pub fn is_any() -> bool {
+    current() != 0 || !rule().list.drives.is_empty()
+}
+fn leads(path: &Path, deep: u32) -> bool {
+    let (mut at, mut parts) = (PathBuf::new(), path.components());
+    while let Some(part) = parts.next() {
+        at.push(part);
+        if !matches!(part, Component::Normal(_)) {
+            continue;
+        }
+        let is_link = |m: fs::Metadata| m.file_attributes() & 0x400 != 0;
+        if !fs::symlink_metadata(&at).is_ok_and(is_link) {
+            continue;
+        }
+        // A file that lies in a cloud has the same sign, and leads nowhere.
+        let Ok(to) = fs::read_link(&at) else {
+            continue;
+        };
+        let to = at.parent().unwrap_or(&at).join(to);
+        return deep == 0 || holds(&to) || leads(&to.join(parts.as_path()), deep - 1);
+    }
+    false
+}
+/// Whether a path is on a drive that is left alone whatever the list says.
+/// Sable's own folder is only asked this: the list is in it.
 pub fn holds_always(path: &Path) -> bool {
     letter_of(path).is_some_and(|l| fixed() & bit(l) != 0)
 }

@@ -4,7 +4,7 @@ use super::{
     head::{passes, Form, Head},
     turned, Image,
 };
-use crate::listing::{kept_out, verbatim, waits};
+use crate::listing::{out_of_reach, verbatim, waits};
 use std::{fs::File, io::Read, os::windows::io::FromRawHandle, path::Path, sync::Mutex};
 use windows::{
     core::{Interface, Result, GUID, PCWSTR},
@@ -61,7 +61,7 @@ pub type Made<T> = std::result::Result<T, Miss>;
 /// not fetched by this, even if it went there a moment ago.
 pub fn open(path: &Path) -> Made<(File, u64)> {
     waits::may();
-    if kept_out(path) {
+    if out_of_reach(path) {
         return Err(Miss::None);
     }
     let name = verbatim(path);

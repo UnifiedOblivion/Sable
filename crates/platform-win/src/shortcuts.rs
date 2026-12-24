@@ -79,12 +79,13 @@ const SETTINGS_APP: &str = r"shell:AppsFolder\windows.immersivecontrolpanel_cw5n
 pub const BIN_FULL: &str = "shortcut:recycle-bin#full";
 fn folder(id: &GUID) -> Option<PathBuf> {
     unsafe {
-        SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)
+        SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None)
             .ok()
             .map(discovery::take)
             .map(PathBuf::from)
-            // A folder moved to the excluded drive is not opened or read.
-            .filter(|p| files::allowed(p))
+            // One that was moved to a drive that is left alone is not opened
+            // or read, and Windows does not look for it either.
+            .filter(|p| files::allowed(p) && p.is_dir())
     }
 }
 fn system32(file: &str) -> Option<String> {

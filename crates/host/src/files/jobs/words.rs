@@ -325,7 +325,7 @@ pub fn trouble(why: &Trouble) -> String {
         Trouble::Missing => "It is not here any more".into(),
         Trouble::Taken => "The name is taken".into(),
         Trouble::Itself => "A folder can’t go into itself".into(),
-        Trouble::Never => "This drive is set to never be changed".into(),
+        Trouble::Never => "Sable leaves this drive alone. You can change that in Settings".into(),
         Trouble::BadName => "Windows can’t use this name".into(),
         Trouble::TooLarge => "The file is too large for this drive".into(),
         Trouble::Link => "Windows doesn’t let you make this link".into(),

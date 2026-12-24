@@ -105,7 +105,7 @@ pub fn of_link(text: &str) -> Option<PathBuf> {
         None => format!(r"\\{bare}").into(),
     })
 }
-fn expanded(text: &str) -> String {
+pub(super) fn expanded(text: &str) -> String {
     if !text.contains('%') {
         return text.into();
     }
@@ -149,7 +149,7 @@ pub fn follow_typed(text: &str, here: &Path) -> Typed {
     let Some(path) = path else {
         return Typed::Trouble(Trouble::Gone(here.into()));
     };
-    if kept_out(&path) {
+    if out_of_reach(&path) {
         return Typed::Trouble(Trouble::KeptOut);
     }
     if is_folder(&path) {

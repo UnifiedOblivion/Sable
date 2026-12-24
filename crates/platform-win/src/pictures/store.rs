@@ -3,7 +3,7 @@
 use super::{fit, Image};
 use crate::{
     icons::{self, resized},
-    listing::{kept_out, waits},
+    listing::{out_of_reach, waits},
     Bitmap,
 };
 use std::{
@@ -32,7 +32,7 @@ impl Store {
     }
     fn ask(&self, path: &Path, px: u32, how: WTS_FLAGS) -> Option<Image> {
         waits::may();
-        if kept_out(path) {
+        if out_of_reach(path) {
             return None;
         }
         unsafe {

@@ -276,11 +276,13 @@ pub fn media_tags(path: &Path, pictures: bool) -> String {
 
 fn folder(id: &GUID) -> Option<PathBuf> {
     unsafe {
-        SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)
+        // Windows would look whether it is there, and it may have been moved to
+        // a drive that is left alone.
+        SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None)
             .ok()
             .map(take)
             .map(PathBuf::from)
-            .filter(|p| crate::files::allowed(p))
+            .filter(|p| crate::files::allowed(p) && p.is_dir())
     }
 }
 fn wide(s: &[u16]) -> String {

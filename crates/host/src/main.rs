@@ -2378,14 +2378,7 @@ fn attach_parent_console_if_cli() {
 }
 fn main() -> AnyResult<()> {
     platform_win::tune::serve();
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|v| v == "--agent-hook")
-    {
-        platform_win::agents::hooks::run(&std::env::args().nth(2).ok_or("Missing harness")?)?;
-        return Ok(());
-    }
-    // Before anything here touches a path of the user's.
+    // Before anything here touches a path of the user's, or of Sable's own.
     let proves = |f: &str| {
         ["--phase", "--proof", "--export-"]
             .iter()
@@ -2397,6 +2390,13 @@ fn main() -> AnyResult<()> {
     artifacts::leave_alone(platform_win::apart::is);
     if let Some(data) = storage::data_dir() {
         platform_win::apart::begin(&data)
+    }
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|v| v == "--agent-hook")
+    {
+        platform_win::agents::hooks::run(&std::env::args().nth(2).ok_or("Missing harness")?)?;
+        return Ok(());
     }
     if let Some(code) = files::role() {
         std::process::exit(code)

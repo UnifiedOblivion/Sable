@@ -5,7 +5,7 @@
 //! others. What does, or reads what is hard to read, is said so and belongs
 //! into a process of its own: [`Document`], [`film`] and [`fetch`].
 use crate::{
-    listing::kept_out,
+    listing::{kept_out, out_of_reach},
     pictures::{open, read, Made, Miss},
 };
 use std::path::Path;
