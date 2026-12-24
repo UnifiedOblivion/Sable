@@ -576,7 +576,7 @@ impl App {
             },
             _ if of(At::Unseen) > 0 || under_way => {
                 let other = if done.is_empty() { "A" } else { "Another" };
-                format!("{done} {other} step may have been done.")
+                format!("{done} {other} step may have run.")
             }
             _ => done,
         };

@@ -1149,7 +1149,7 @@ fn what_came_after_its_run_had_gone_is_told() {
     };
     app.ask_opens();
     let says = late(&mut app, quit("Discord", false));
-    assert_eq!(says, "It took longer. Discord is closed");
+    assert_eq!(says, "Took a bit longer. Discord is closed");
     assert_eq!(app.deeds.records[0].says, says);
     // With the way back, as if it had been in time.
     app.ask_opens();
@@ -1176,7 +1176,7 @@ fn what_came_after_its_run_had_gone_is_told() {
     app.deed_ran("Steam is open.".into(), voice::task::Ended::Done);
     assert_eq!(
         app.deed_steps().words(),
-        "Steam is open. It took longer. Spotify is closed."
+        "Steam is open. Took a bit longer. Spotify is closed."
     );
     // A question of one that is gone takes the place of no other.
     app.ask_opens();
@@ -1548,7 +1548,7 @@ fn the_desktop_is_shown_and_all_windows_come_back() {
         // "It" is none of them.
         assert_eq!(app.acts.last().and_then(|l| l.app), None);
         let came = ask(&mut app, &[Act::Undo]).remove(0);
-        assert_eq!(says(&came), "The windows are back");
+        assert_eq!(says(&came), "Restored the windows");
         stand.log();
         assert_eq!(stand.room().stands, before);
     }
@@ -1565,7 +1565,7 @@ fn the_desktop_is_shown_and_all_windows_come_back() {
     let request = request.map(|c| c.request);
     let ways = app.acts.of_request(request);
     let came = one(&mut app, |app, to| app.take_back(ways, Stop::default(), to));
-    assert_eq!(says(&came), "The windows are back");
+    assert_eq!(says(&came), "Restored the windows");
     let log = stand.log();
     assert!(!log.is_empty() && log.iter().all(|l| l.starts_with("put back")));
     assert!(!log
@@ -1604,10 +1604,10 @@ fn a_value_that_fits_nothing_changes_nothing() {
     let stand = Stand::new();
     let mut app = shell(&stand);
     for (act, no) in [
-        (set("lock", "never"), "“never” doesn’t fit Lock"),
+        (set("lock", "never"), "“never” doesn’t work for Lock"),
         (
             set("screen_off", "disabled"),
-            "“disabled” doesn’t fit Turn the screen off",
+            "“disabled” doesn’t work for Turn the screen off",
         ),
         (set("dark mode", "banana"), "Say what to set Dark mode to"),
         (
@@ -1688,7 +1688,7 @@ fn an_hour_is_chosen_for_its_own_question() {
     assert_eq!(due.wHour, 7);
 
     for (when, no) in [
-        ("every day at 9", "can’t repeat"),
+        ("every day at 9", "can’t set repeating"),
         ("soon", "Say a time"),
         ("today at midnight yesterday", "Say a time"),
     ] {

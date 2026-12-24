@@ -549,7 +549,7 @@ fn desktop(here: &Here) -> Worked {
         }
     }
     if windows.is_empty() {
-        return already("No window is open").into();
+        return already("No windows are open").into();
     }
     let front = here.front.as_ref().map(|w| w.window);
     windows.sort_by_key(|w| front == Some(*w));
@@ -654,7 +654,8 @@ fn find(here: &Here, app: Option<&str>, text: &str) -> Result<Worked, Not> {
         }
         Ok(Came::Stopped { typed }) => {
             let all = hands::harmless(text).chars().count();
-            let left = (typed > 0).then(|| format!("{typed} of {all} letters are in the Find box"));
+            let left =
+                (typed > 0).then(|| format!("{typed} of {all} characters are in the Find box"));
             match here.stop.stopped() {
                 true => Worked {
                     left,
@@ -810,7 +811,7 @@ fn by_words(here: &Here, name: &str, to: &str) -> Result<Worked, Not> {
             to if to.is_empty() => setting(here, s, &Value::Do),
             // "Lock" and "never" is no order to lock.
             to => Ok(Outcome::Not {
-                says: format!("“{to}” doesn’t fit {}", s.title),
+                says: format!("“{to}” doesn’t work for {}", s.title),
                 offer: Some(to_page(s.title)),
             }
             .into()),
@@ -1038,7 +1039,7 @@ fn placed_back(here: &Here, windows: &[(Window, Stood, Option<Stands>)], name: &
     let outcome = match refused {
         _ if here.stop.stopped() => Outcome::Stopped,
         Some(why) => no(why),
-        None if left.is_empty() && all => done("The windows are back".into()),
+        None if left.is_empty() && all => done("Restored the windows".into()),
         None if left.is_empty() => done(format!("Restored {name}")),
         None if all => unseen("Some windows haven’t changed yet".into()),
         None => unseen(format!("Asked {name}, but it hasn’t changed yet")),

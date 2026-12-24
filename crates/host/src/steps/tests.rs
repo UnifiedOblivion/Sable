@@ -247,7 +247,7 @@ fn every_way_to_stop_ends_the_run_at_once() {
         let steps = app.deed_steps();
         assert!(!steps.running());
         // The search was with the app already.
-        let says = "Stopped. 1 step completed. Another step may have been done.";
+        let says = "Stopped. 1 step completed. Another step may have run.";
         assert_eq!(steps.words(), says);
         assert_eq!(steps.run[1].mark, At::Unseen);
         assert!(!app.voice_engine.is_active(), "it does not listen instead");
@@ -286,7 +286,7 @@ fn review_a_stop_does_not_say_that_nothing_was_done() {
     assert_eq!(app.deeds.records[0].how, How::Stopped);
     println!("{wrong:?}");
     for says in &wrong {
-        assert!(says.contains("may have been done"), "{says}");
+        assert!(says.contains("may have run"), "{says}");
         assert!(!says.contains("Nothing"), "{says}");
     }
 

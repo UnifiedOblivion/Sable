@@ -277,7 +277,7 @@ fn review_a_search_never_enters_a_private_app() {
     // The person's own hand ended it, and what follows it does nothing.
     stand.room().touch = Some(2);
     let came = ask(&mut app, &[find("Discord"), find("Discord")]);
-    let said = "You took over, so Sable stopped. 2 of 4 letters are in the Find box. \
+    let said = "You took over, so Sable stopped. 2 of 4 characters are in the Find box. \
                 Say “go on” to continue";
     assert_eq!(says(&came[0]), said);
     assert_eq!(came[1], not(YOURS));
@@ -343,7 +343,7 @@ fn review_a_yes_to_a_text_is_for_the_window_that_was_shown() {
     let came = ask(&mut app, &[to_message(1)]).remove(0);
     assert_eq!(
         asks(&came),
-        "Fill “Message” in “@Mallory - Discord” with “I agree”? The window has changed."
+        "Fill “Message” in “@Mallory - Discord” with “I agree”? The window changed."
     );
     assert!(stand.log().is_empty());
     // And that yes is for Mallory, and for nobody else either.
@@ -495,7 +495,7 @@ fn what_was_begun_is_told_with_its_letters() {
     stand.room().touch = Some(3);
     let act = steps(1, &[(1, Work::Switch(true)), (2, write("hello"))]);
     let came = ask(&mut app, &[look(None), act]).remove(1);
-    let says = "You took over, so Sable stopped. 3 of 5 letters are in “Message”. \
+    let says = "You took over, so Sable stopped. 3 of 5 characters are in “Message”. \
                 Say “go on” to continue";
     assert_eq!(self::says(&came), says);
 
@@ -518,7 +518,10 @@ fn what_was_begun_is_told_with_its_letters() {
     let worked = work::work(&now, &both(list));
     assert_eq!(worked.outcome, Outcome::Stopped);
     let left = worked.left.as_deref();
-    assert_eq!(left, Some("“Mute” is off. 4 of 5 letters are in “Message”"));
+    assert_eq!(
+        left,
+        Some("“Mute” is off. 4 of 5 characters are in “Message”")
+    );
 
     // What fails after a step that was done says both.
     let now = here();

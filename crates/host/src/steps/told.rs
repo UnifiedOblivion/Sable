@@ -115,7 +115,7 @@ impl App {
             Outcome::Not { says, .. } => (says, At::Failed, How::Failed, None),
             _ => return,
         };
-        let says = format!("It took longer. {}", says.trim_end_matches('.'));
+        let says = format!("Took a bit longer. {}", says.trim_end_matches('.'));
         let steps = self.deed_steps();
         if steps.running() || steps.asks() {
             // The run goes on without it, or another one does. That says it

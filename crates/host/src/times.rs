@@ -997,8 +997,8 @@ impl No {
     pub fn says(self) -> &'static str {
         match self {
             No::Unknown => "Say a time like “in 15 minutes” or “at 7:30 PM”",
-            No::Past => "That time has passed already",
-            No::Repeats => "Sable can’t repeat a reminder yet. Say one time",
+            No::Past => "That time has already passed",
+            No::Repeats => "Sable can’t set repeating reminders yet. Say a single time",
         }
     }
 }

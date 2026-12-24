@@ -684,7 +684,7 @@ impl App {
                 None if self.acts.changes.is_empty() => "Nothing to undo",
                 // Only what was asked last goes by "undo". The changes before
                 // it still have their button in what was told of them.
-                None => "Nothing more to undo from your last request",
+                None => "Nothing left to undo from your last request",
             };
             return self.answer_act(&act, not(says), to);
         }

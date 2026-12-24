@@ -99,7 +99,7 @@ fn every_notch_says_it_and_can_end_it() {
     app.deed_press(Control::StopRun);
     assert_eq!(there(&app), (false, String::new(), Grip::Free));
     // Keys were on their way.
-    let says = "Stopped. A step may have been done.";
+    let says = "Stopped. A step may have run.";
     assert_eq!(app.deed_steps().words(), says);
     assert_eq!(app.deeds.chosen, Some(Chosen::Stop));
 }

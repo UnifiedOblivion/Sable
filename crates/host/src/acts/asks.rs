@@ -196,8 +196,8 @@ fn some(text: &str, most: usize) -> String {
     }
     let shown: String = text.chars().take(most).collect();
     let rest = match all - most {
-        1 => "1 more letter".to_owned(),
-        n => format!("{n} more letters"),
+        1 => "1 more character".to_owned(),
+        n => format!("{n} more characters"),
     };
     format!("{} and {rest}", named(&(shown + "…")))
 }
@@ -366,7 +366,7 @@ pub fn ask(asked: &Asked, app: &str, letters: &[Letter]) -> (String, String) {
             says += &format!(" It leads to {}.", place(&leads.to, title.max(32)))
         }
         if asked.risk == Risk::Moved {
-            says += " The window has changed."
+            says += " The window changed."
         }
         for letter in &letters[..fields] {
             says += " ";
@@ -374,7 +374,7 @@ pub fn ask(asked: &Asked, app: &str, letters: &[Letter]) -> (String, String) {
         }
         match letters.len() - fields {
             0 => {}
-            1 => says += " One more field is filled in.",
+            1 => says += " 1 more field is filled in.",
             n => says += &format!(" {n} more fields are filled in."),
         }
         if to_nobody {
@@ -480,7 +480,7 @@ mod tests {
         // A long one with how much of it is not shown, and none at all.
         to.work = Work::Write("word ".repeat(200));
         let (asks, _) = ask(&to, "Outlook", &[]);
-        assert!(fits(&asks) && asks.contains(" more letters?"), "{asks}");
+        assert!(fits(&asks) && asks.contains(" more characters?"), "{asks}");
         to.work = Work::Write(String::new());
         let (asks, yes) = ask(&to, "Outlook", &[]);
         let says = "Clear the text in “To” in “New mail” (Outlook)?";
@@ -623,9 +623,8 @@ mod tests {
                     let asks = press(&asked("Send", title), &vec![one; fields]);
                     assert!(fits(&asks), "{asks}");
                     let shown = asks.matches(&format!("“{text}”")).count();
-                    let cut = asks.matches(" more letter").count();
+                    let cut = asks.matches(" more character").count();
                     let left = match asks.split_once(" more field") {
-                        Some((before, _)) if before.ends_with("One") => 1,
                         Some((before, _)) => {
                             before.rsplit(' ').next().unwrap().parse::<usize>().unwrap()
                         }

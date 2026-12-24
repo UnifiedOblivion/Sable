@@ -392,7 +392,7 @@ fn begun(typed: usize, item: &Item, work: &acts::Work) -> Option<String> {
     };
     (typed > 0).then(|| {
         let field = named(&item.name);
-        format!("{typed} of {all} letters are in {field}")
+        format!("{typed} of {all} characters are in {field}")
     })
 }
 /// What is in the fields Sable has written into, for whoever is to send it.
@@ -535,7 +535,7 @@ pub fn control_back(here: &Here, control: &Control) -> Worked {
     match came {
         Ok(Came::Seen { .. } | Came::Already { .. }) => done(format!("Restored {name}")).into(),
         Ok(Came::Stopped { typed }) => Worked {
-            left: (typed > 0).then(|| format!("{typed} letters are in {name}")),
+            left: (typed > 0).then(|| format!("{typed} characters are in {name}")),
             ..Outcome::Stopped.into()
         },
         Ok(Came::Unseen { .. }) => Worked {
