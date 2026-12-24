@@ -53,7 +53,10 @@ impl Ear {
 }
 impl Drop for Ear {
     fn drop(&mut self) {
-        HEARS.with_borrow_mut(|all| all.retain(|e| e.0 != self.0 .0 as isize));
+        // Its thread may be at its end already, and the list gone with it.
+        let _ = HEARS.try_with(|all| {
+            all.borrow_mut().retain(|e| e.0 != self.0 .0 as isize);
+        });
         unsafe {
             let _ = DestroyWindow(self.0);
         }

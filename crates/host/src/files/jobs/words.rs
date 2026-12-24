@@ -6,12 +6,26 @@ pub const UNDO: &str = "Undo";
 pub const REDO: &str = "Redo";
 pub const CANCEL: &str = "Cancel";
 pub const AGAIN: &str = "Try again";
+/// For every file of a list.
+pub const AGAIN_ALL: &str = "Try all again";
 /// Beside a line that waits for an answer.
 pub const DECIDE: &str = "Decide";
 /// While a step back was asked for, and something newer is not done yet.
 pub const BUSY: &str = "This can be undone once it is finished, or cancel it first";
 pub const NO_UNDO: &str = "There is nothing to undo";
 pub const NO_REDO: &str = "There is nothing to redo";
+/// Lists what was not done, and puts away what was read.
+pub const SEE: &str = "Show";
+pub const CLOSE: &str = "Close";
+/// What a folder is called until somebody says otherwise.
+pub const NEW_FOLDER: &str = "New folder";
+/// Brings the program to the front that has a file open.
+pub fn go_to(program: &str) -> String {
+    format!("Go to {program}")
+}
+pub fn no_window(program: &str) -> String {
+    format!("{program} has no window to go to")
+}
 
 /// The name of a file as a person knows it. Not every name is text, and the
 /// top of a drive has none.
@@ -228,6 +242,73 @@ pub fn note(note: &Note) -> String {
         Note::Fetched => "It was downloaded first".into(),
         Note::Left(name) => format!("What was written of it is kept as “{name}”"),
     }
+}
+/// Over a list of questions.
+pub fn title(all: &[Question]) -> String {
+    let taken = |q: &Question| matches!(q.clash, Clash::Taken(..));
+    match all {
+        [one] => question(one),
+        _ if all.iter().all(taken) => {
+            format!("{} names are taken already", counted(all.len()))
+        }
+        _ => questions(all.len()),
+    }
+}
+/// The same where there is only one, so its buttons are the answer.
+fn question(q: &Question) -> String {
+    match q.clash {
+        Clash::Taken(_, _, false, _) => "There is a file with this name already".into(),
+        Clash::Taken(_, _, true, _) => "There is a folder with this name already".into(),
+        Clash::Twin => "Two of the files have the same name".into(),
+        Clash::NoBin => "The Recycle Bin can’t take this".into(),
+        Clash::Forever => "Delete this for good?".into(),
+        Clash::Streams(_) => "Something kept with the file would be lost".into(),
+        Clash::Stuck(_) => "Windows doesn’t get past this file".into(),
+        Clash::Encryption => "The copy would not be encrypted".into(),
+    }
+}
+/// What is asked about one file. `there` is the true name of the file that
+/// would go, where it is not the same.
+pub fn asks(q: &Question, there: Option<&str>) -> String {
+    let into = q.to.as_deref().or(Some(&q.from)).and_then(Path::parent);
+    let into = into.map(name).unwrap_or_default();
+    match (&q.clash, there) {
+        (Clash::Taken(_, _, folder, undo), there) => {
+            let what = if *folder { "a folder" } else { "a file" };
+            let mut text = match there {
+                Some(there) => format!("“{there}” is in “{into}” already"),
+                None => format!("“{into}” has {what} with this name"),
+            };
+            if !undo && !folder {
+                text.push_str(". Replacing it can’t be undone")
+            }
+            text
+        }
+        (Clash::Twin, _) => format!("Another one of the files has this name. Both go to “{into}”"),
+        (Clash::NoBin, _) => "It can only be deleted for good".into(),
+        (Clash::Forever, _) => "This can’t be undone".into(),
+        (Clash::Streams(names), _) => {
+            format!("“{into}” can’t keep {} of it", names.join(", "))
+        }
+        (Clash::Stuck(32 | 33), _) => "Another program is using it".into(),
+        (Clash::Stuck(code), _) => format!("Windows gives error {code}"),
+        (Clash::Encryption, _) => format!("Whoever has the drive of “{into}” could read it"),
+    }
+}
+pub fn answer(clash: &Clash, answer: Answer) -> &'static str {
+    match (answer, clash) {
+        (Answer::Both, _) => "Keep both",
+        (Answer::Replace, _) => "Replace",
+        (Answer::Skip, _) => "Skip",
+        (Answer::Again, _) => AGAIN,
+        (Answer::Yes, Clash::NoBin | Clash::Forever) => "Delete for good",
+        (Answer::Yes, Clash::Encryption) => "Copy anyway",
+        (Answer::Yes, _) => "Go on without it",
+    }
+}
+/// The one file that was not done, and why, for the line at the foot.
+pub fn failed(path: &Path, why: &Trouble) -> String {
+    format!("“{}” is left. {}", name(path), trouble(why))
 }
 /// All there is to say about one file of a report.
 pub fn ended(e: &Ended) -> String {

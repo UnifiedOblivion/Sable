@@ -73,7 +73,7 @@ impl Manager {
         let light = self.skin.follows_pointer();
         // The next thing may be a menu, or one of the keys that stand in it.
         let asks = matches!(event, Event::Key(..) | Event::Up(..));
-        let can = asks.then(|| self.menus.can());
+        let can = asks.then(|| self.can());
         let w = &mut self.windows[i];
         let f = &mut w.files;
         f.now = now();
@@ -214,6 +214,7 @@ impl Manager {
         unsafe {
             said(DestroyWindow(hwnd));
         }
+        self.window_went(hwnd);
         self.watch();
         if self.windows.is_empty() {
             self.empty = Some(now());
@@ -270,7 +271,11 @@ impl Manager {
             Want::Unpeek(ticket) => self.work.looks.stop(ticket),
             Want::Eject(root) => self.eject(hwnd, root),
             Want::Menu(wish) => self.open_menu(hwnd, wish),
-            Want::Change(what) => self.menus.hands.change(hwnd, what),
+            Want::Change(what) => self.change(hwnd, what),
+            Want::Turn(redo) => self.step(hwnd, redo),
+            Want::Step(number, step) => self.step_of_job(hwnd, number, step),
+            Want::About(number, id, step) => self.step_of_row(hwnd, number, id, step),
+            Want::Answer(number, picks) => self.answered(hwnd, number, picks),
             Want::Errand(what) => self.errand(hwnd, what),
             Want::Keep => self.keep(hwnd, i),
             Want::Window(what) => self.whole(hwnd, i, what),

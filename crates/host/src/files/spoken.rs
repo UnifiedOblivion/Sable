@@ -5,7 +5,8 @@
 use super::*;
 use crate::access::{self, Element, Long, Sought, Tree, Verb, What};
 use ::files::{
-    batch::Press as Naming, preview::Press, Choice, Chosen, Deed, Folder, Reach, Section,
+    batch::Press as Naming, ledger, preview::Press, Choice, Chosen, Deed, Folder, Reach, Section,
+    Step,
 };
 use access::Part;
 use platform_win::listing::{By, Listing, Sort, FOLDER, HIDDEN, LINK};
@@ -37,6 +38,11 @@ const WORDS: i32 = 15;
 /// The sheet for the names of several files, and the names on it.
 const SHEET: i32 = 17;
 pub(super) const NAMES: i32 = 18;
+/// The line about a job, the sheet with what it asks or tells, and the files
+/// on that.
+const JOB: i32 = 19;
+const ASKS: i32 = 20;
+const ASKED: i32 = 21;
 
 /// The number of a control, for as long as the window lives.
 fn number(spot: Spot) -> Option<i32> {
@@ -77,9 +83,25 @@ fn number(spot: Spot) -> Option<i32> {
         Spot::Batch(Naming::Cancel) => (34, 0, 0),
         Spot::Batch(Naming::Rename) => (35, 0, 0),
         Spot::Group(p, of) => (GROUP, p, of),
+        Spot::Doing(step) => (38, 0, step_number(step)),
+        Spot::Ledger(ledger::Press::Foot(i)) => (39, 0, i),
+        Spot::Ledger(ledger::Press::Row(i)) => (40, 0, i),
+        // As many kinds as a row has buttons.
+        Spot::Ledger(ledger::Press::Act(row, k)) => (41 + k.min(7) as i32, 0, row),
         _ => return None,
     };
     Some(numbered(kind, pane, i))
+}
+fn step_number(step: Step) -> usize {
+    match step {
+        Step::Cancel => 0,
+        Step::Turn => 1,
+        Step::Decide => 2,
+        Step::See => 3,
+        Step::Again => 4,
+        Step::Close => 5,
+        Step::Holder(i) => 6 + i,
+    }
 }
 fn numbered(kind: i32, pane: usize, i: usize) -> i32 {
     kind << 20 | (pane as i32 & 1) << 19 | (i as i32 & 0x7ffff)
@@ -358,6 +380,12 @@ impl Maker<'_> {
                 e.help = n.note.clone().unwrap_or_default()
             }
             Spot::Batch(Naming::Field(i)) => e.value = f.batch().map(|b| b.fields[i].text.clone()),
+            Spot::Ledger(ledger::Press::Act(row, k)) => {
+                let Some(b) = f.ledger() else { return };
+                if let Some((ledger::Act::Pick(pick), _)) = b.say.rows[row].acts.get(k) {
+                    e.on = Some(b.picked(row) == Some(*pick))
+                }
+            }
             Spot::Column(p, by) => {
                 let sort: Sort = f.panes()[p].sort();
                 if sort.by == by {
@@ -548,6 +576,81 @@ impl Maker<'_> {
             matches!(s, Spot::Batch(_)) && !field(s)
         })
     }
+    /// The line about a job: what it does, how far it is, and what can be
+    /// done about it.
+    fn job(&mut self) {
+        let files = self.files;
+        let (Some(d), Some(line)) = (files.doing(), &files.layout.doing) else {
+            return;
+        };
+        let mut e = blank(JOB, Part::Group, d.what.clone());
+        e.help = words::DOING.into();
+        e.value = (!d.far.is_empty()).then(|| d.far.clone());
+        let job = self.put(0, e, line.at);
+        self.controls(job, Part::Button, |s| matches!(s, Spot::Doing(_)))
+    }
+    /// The sheet with what a job asks or tells: its files, each with what can
+    /// be answered, and the buttons for all of them.
+    fn asks(&mut self) {
+        let files = self.files;
+        let (Some(b), Some(l)) = (files.ledger(), &files.layout.ledger) else {
+            return;
+        };
+        let sheet = blank(ASKS, Part::Group, b.say.title.clone());
+        let sheet = self.put(0, sheet, l.at);
+        let list = blank(ASKED, Part::List, b.say.title.clone());
+        let list = self.put(sheet, list, l.list);
+        let on = files.ledger_stop();
+        for i in l.rows.clone() {
+            let spot = ledger::Press::Row(i);
+            let row = &b.say.rows[i];
+            let Some(id) = number(Spot::Ledger(spot)) else {
+                continue;
+            };
+            let mut e = blank(id, Part::ListItem, row.name.clone());
+            e.what = Some(What::Files);
+            e.help = [row.more.clone(), self.two(b, i)].join(". ");
+            e.chosen = Some(on == Some(spot));
+            e.place = Some((i as i32 + 1, b.say.rows.len() as i32));
+            let line = self.put(list, e, b.place(l, i));
+            self.controls(
+                line,
+                Part::Button,
+                |s| matches!(s, Spot::Ledger(ledger::Press::Act(row, _)) if row == i),
+            )
+        }
+        self.controls(sheet, Part::Button, |s| {
+            matches!(s, Spot::Ledger(ledger::Press::Foot(_)))
+        })
+    }
+    /// What tells the two files of a question apart.
+    fn two(&self, b: &ledger::Ledger, row: usize) -> String {
+        let Some(two) = b.say.rows[row].two else {
+            return String::new();
+        };
+        let f = self.files;
+        let shared = f.shared.borrow();
+        let marks = b.marks(row);
+        let names = [words::COMES, words::THERE];
+        let say = |(k, name): (usize, &str)| {
+            let i = two[k] as usize;
+            let (mut size, mut time) = (String::new(), String::new());
+            words::size(b.say.list.size(i), &mut size);
+            let m = Moment::of(b.say.list.time(i));
+            words::moment(m, f.today, shared.day_first, shared.whole_day, &mut time);
+            let (newer, larger) = marks[k];
+            let marks = [(newer, words::NEWER), (larger, words::LARGER)];
+            let marks = marks.iter().filter(|m| m.0).map(|m| m.1.to_owned());
+            let all: Vec<String> = [size, time].into_iter().chain(marks).collect();
+            format!("{name}: {}", all.join(", "))
+        };
+        names
+            .into_iter()
+            .enumerate()
+            .map(say)
+            .collect::<Vec<_>>()
+            .join(". ")
+    }
     /// A file that is looked into: what is said of it, the words that are in
     /// sight, and what can be pressed.
     fn look(&mut self, over: bool) {
@@ -577,6 +680,9 @@ fn focus(f: &Files) -> Option<i32> {
             (_, Some(under)) => number(under.by),
             _ => number(Spot::Path(a.pane)),
         };
+    }
+    if let Some(on) = f.ledger_stop() {
+        return number(Spot::Ledger(on));
     }
     if let Some(on) = f.batch().and_then(|b| b.on()) {
         return number(Spot::Batch(on));
@@ -666,6 +772,8 @@ pub(super) fn tree(files: &Files, from: (i32, i32)) -> Tree {
     m.look(false);
     m.look(true);
     m.sheet();
+    m.asks();
+    m.job();
     let status = blank(STATUS, Part::Text, files.status().0);
     if !status.name.is_empty() {
         m.put(0, status, l.foot);
@@ -682,7 +790,7 @@ impl Manager {
     pub fn answer_access(&mut self, hwnd: HWND) {
         let Some(i) = self.at(hwnd) else { return };
         for (id, verb) in access::jobs(hwnd) {
-            let can = self.menus.can();
+            let can = self.can();
             let f = &mut self.windows[i].files;
             (f.now, f.can) = (now(), can);
             asked(f, id, verb);
@@ -729,11 +837,18 @@ impl Manager {
                 access::say(w.hwnd, said)
             }
         }
-        // What is wrong, about a name that is written or whatever was done.
+        // What is wrong, about a name that is written or whatever was done,
+        // and what a job asks, does and has done. How far it is changes all
+        // the time and is only read.
+        let asked = f.ledger().map(|l| match &l.say.rows[..] {
+            [one] => format!("{}. {}. {}", l.say.title, one.name, one.more),
+            _ => l.say.title.clone(),
+        });
+        let doing = || f.doing().map(|d| d.what.clone());
         let noted = match (f.naming(), f.batch()) {
             (Some(n), _) if n.note.is_some() => n.note.clone(),
             (_, Some(b)) if b.bad > 0 => Some(words::clashes(b.bad)),
-            _ => f.note.clone(),
+            _ => f.note.clone().or(asked).or_else(doing),
         };
         if w.noted != noted {
             w.noted = noted;

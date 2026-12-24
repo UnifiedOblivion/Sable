@@ -115,6 +115,8 @@ pub struct Shared {
     /// The folders and files used last. None where Windows is told to keep
     /// no list of them.
     pub used: Vec<Used>,
+    /// Files that were cut and are not pasted yet.
+    pub cut: crate::Cut,
     /// Show files that are marked as hidden.
     pub hidden: bool,
     /// The day is written before the month, and hours run to 24.

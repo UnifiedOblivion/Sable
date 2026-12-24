@@ -5,6 +5,7 @@ pub mod clipboard;
 pub mod contrast;
 pub mod discovery;
 pub mod dragout;
+pub mod exchange;
 pub mod files;
 mod focus;
 pub mod folders;

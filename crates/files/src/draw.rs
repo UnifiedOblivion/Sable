@@ -13,8 +13,10 @@ use render::{
 };
 
 mod bars;
+mod doing;
 mod groups;
 mod icons;
+mod ledger;
 pub(crate) mod marks;
 mod names;
 mod page;
@@ -221,6 +223,7 @@ impl Files {
         self.draw_naming(c, s);
         self.draw_peek(c, s);
         self.draw_batch(c, s);
+        self.draw_ledger(c, s);
         self.draw_choices(c, s);
         self.draw_focus(c, s)
     }
@@ -370,9 +373,12 @@ impl Files {
         let x = l.panes.first().map_or(0., |p| p.sheet.x) + INSET;
         let right = foot.right() - 8. - INSET;
         let pane = self.pane();
+        self.draw_doing(c, s);
+        let Some(mut end) = self.foot_ends(x, right) else {
+            return;
+        };
         let free = pane.folder.as_ref().and_then(|f| f.free);
-        let mut end = right;
-        if let Some(free) = free {
+        if let Some(free) = free.filter(|_| l.doing.is_none()) {
             let w = marks::figure(c, s, &words::free(free), right, y, true);
             end -= w + 24.
         }

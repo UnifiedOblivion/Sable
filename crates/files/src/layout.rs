@@ -99,6 +99,10 @@ pub enum Spot {
     Naming,
     /// The sheet for the names of several files.
     Batch(crate::batch::Press),
+    /// A button in the line about a job, and the sheet with what it asks or
+    /// has to tell.
+    Doing(crate::Step),
+    Ledger(crate::ledger::Press),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Control {
@@ -148,6 +152,9 @@ pub struct Layout {
     pub naming: Option<Rect>,
     pub note: Option<Rect>,
     pub batch: Option<crate::batch::Places>,
+    /// The line about a job, at the foot.
+    pub doing: Option<crate::doing::Line>,
+    pub ledger: Option<crate::ledger::Places>,
     /// The first tab that has room.
     pub first_tab: usize,
     /// Where the tabs end, and the window's own buttons begin.
@@ -210,9 +217,11 @@ impl Files {
         for i in 0..l.panes.len() {
             self.lay_sheet(&mut l, i, r)
         }
+        self.lay_doing(&mut l);
         self.lay_name(&mut l);
         self.lay_views(&mut l);
         self.lay_batch(&mut l);
+        self.lay_ledger(&mut l);
         self.lay_choices(&mut l);
         self.layout = l;
         self.tidy_pictures();
@@ -573,6 +582,10 @@ impl Files {
         if l.batch.as_ref().is_some_and(|b| b.open && b.at.has(at)) {
             let mut all = controls().map(|c| c.spot);
             return all.find(|s| matches!(s, Spot::Batch(_)));
+        }
+        if l.ledger.as_ref().is_some_and(|b| b.open && b.at.has(at)) {
+            let mut all = controls().map(|c| c.spot);
+            return all.find(|s| matches!(s, Spot::Ledger(_)));
         }
         if let Some(c) = controls().next() {
             return Some(c.spot);

@@ -27,8 +27,13 @@ pub enum News {
     Looked(u64, ::files::preview::Told),
     /// What came of new names, by the number of the change: the files that have
     /// not got theirs. Whoever carries it out says so in any case.
-    #[cfg_attr(not(test), expect(dead_code, reason = "no engine is joined yet"))]
     Renamed(u64, Vec<(PathBuf, Refusal)>),
+    /// The worker that changes files has said something.
+    Jobs,
+    /// Such a worker has started for somebody.
+    Worker,
+    /// What is known of the files a job asks about.
+    Found(Box<moving::Found>),
     Followed(u64, Typed),
     Completed(u64, Vec<String>),
     /// By the window it was opened from.
@@ -159,6 +164,13 @@ impl Manager {
                 self.draw_all();
                 self.serve_all()
             }
+            News::Jobs => self.take_jobs(),
+            News::Worker => {
+                if let Some(moving) = &self.moving {
+                    moving.jobs.join()
+                }
+            }
+            News::Found(found) => self.found(*found),
             News::Followed(ticket, to) => {
                 for w in &mut self.windows {
                     w.files.now = now();
@@ -400,6 +412,13 @@ impl Manager {
         let due = self.watched.iter().filter(|w| w.due);
         let due = due.filter(|w| !self.is_held(&w.path));
         due.map(Watched::next).min_by(f64::total_cmp)
+    }
+    /// A job has changed something in a folder. It is read again at once,
+    /// however long ago it was read.
+    pub fn is_new(&mut self, folder: &Path) {
+        for w in self.watched.iter_mut().filter(|w| w.path == folder) {
+            (w.due, w.read.0) = (true, 0.);
+        }
     }
     pub fn look_again(&mut self) {
         let at = now();

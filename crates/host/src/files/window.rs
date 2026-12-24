@@ -39,6 +39,7 @@ mod kept;
 mod lab;
 pub mod looks;
 mod menu;
+mod moving;
 mod outside;
 mod pictures;
 mod spoken;
@@ -200,6 +201,11 @@ struct Manager {
     clock: Process,
     /// The menu of a right click, and what it needs.
     menus: menu::Menus,
+    /// Changes to files. None in a test that makes none.
+    moving: Option<moving::Moving>,
+    /// The window of the program that was gone to last.
+    #[cfg(test)]
+    went_to: Option<HWND>,
     /// When the last window was closed.
     empty: Option<f64>,
     /// Where others ask for a window. None in a test, and in a process that
@@ -305,6 +311,9 @@ impl Manager {
                     TIMER_ALL_ACCESS.0,
                 )?
             }),
+            moving: None,
+            #[cfg(test)]
+            went_to: None,
             // Until the first window it is as after the last.
             empty: Some(now()),
             serving: None,
@@ -488,6 +497,7 @@ impl Manager {
         match from {
             Some(w) => {
                 (files.row, files.folded) = (w.files.row, w.files.folded);
+                files.turns = w.files.turns.clone();
                 (files.beside.on, files.beside.width) = (w.files.beside.on, w.files.beside.width)
             }
             None => self.kept.dress(&mut files),
@@ -569,6 +579,9 @@ impl Manager {
             self.let_go(i);
             return false;
         }
+        // What nobody has answered in the last one comes back in this.
+        self.show_asks();
+        self.line_up(false);
         true
     }
     fn draw(&mut self, i: usize) -> Result<()> {
@@ -699,6 +712,7 @@ impl Manager {
                     .filter(|_| self.keeper.is_none())
                     .map(|e| e + LINGER),
                 self.next_look(),
+                self.next_line(),
                 self.menus.wakes(),
                 self.menu_is_due(),
             ])
@@ -734,6 +748,7 @@ impl Manager {
             self.go_to_rest()
         }
         self.look_again();
+        self.moving_late(at);
         self.menu_late(at);
         true
     }
@@ -742,6 +757,11 @@ impl Manager {
     fn may_end(&mut self) -> bool {
         self.keeper = Keeper::found();
         if self.keeper.is_some() {
+            return false;
+        }
+        if self.moving.as_ref().is_some_and(|m| !m.may_go()) {
+            // A job that has not begun is known to nobody but this process.
+            self.empty = Some(now());
             return false;
         }
         // The door is closed first. Somebody may have come in just before.
@@ -874,6 +894,9 @@ pub fn role() -> AnyResult<()> {
     listing::waits::never_here();
     let data = data.join().ok().flatten();
     let mut manager = Manager::new(data.clone(), (post, news))?;
+    if let Some(data) = &data {
+        manager.join_moving(data)
+    }
     manager.have_guest(data);
     manager.serving = Some(serving);
     manager.keeper = Keeper::found();

@@ -4,6 +4,7 @@ use crate::{
     batch,
     folder::Band,
     layout::{INSET, TITLE},
+    ledger,
     preview::Press,
     under::{LONG, WIDTHS},
     well::Well,
@@ -62,6 +63,8 @@ enum Hold {
     Text(Well),
     /// The thumb beside the new names of several files.
     Names(f32),
+    /// That beside what a job asks.
+    Asked(f32),
     Middle,
     /// The line before the pane that shows what is in a file.
     Beside,
@@ -192,6 +195,7 @@ impl Files {
         self.by_keys = false;
         self.note = None;
         self.asking = None;
+        self.acted();
         self.pointer = Some(at);
         self.over = self.spot(at);
         self.held = Held {
@@ -387,6 +391,14 @@ impl Files {
             }
             Spot::Batch(what @ batch::Press::Track(_)) => return self.press_batch(what),
             Spot::Batch(batch::Press::Sheet) => return,
+            Spot::Ledger(ledger::Press::Thumb) => {
+                let thumb = self.layout.ledger.as_ref().and_then(|l| l.thumb);
+                Hold::Asked(at.1 - thumb.map_or(0., |t| t.y))
+            }
+            Spot::Ledger(what @ (ledger::Press::Track(_) | ledger::Press::Row(_))) => {
+                return self.press_ledger(what)
+            }
+            Spot::Ledger(ledger::Press::Sheet) => return,
             Spot::Middle if clicks > 1 => {
                 self.tabs[self.tab].share = 0.5;
                 return;
@@ -443,6 +455,7 @@ impl Files {
             Hold::Tab(i) => self.drag_tab(i, at),
             Hold::Text(well) => self.mark_text(well, at.0, true, 1),
             Hold::Names(grip) => self.batch_thumb_to(at.1 - grip),
+            Hold::Asked(grip) => self.ledger_thumb_to(at.1 - grip),
             Hold::Middle => {
                 let (left, right) = (self.layout.side.right(), self.size.0);
                 let share = (at.0 - left) / (right - left).max(1.);
@@ -552,6 +565,9 @@ impl Files {
         if let Spot::Batch(what) = spot {
             return self.press_batch(what);
         }
+        if let Spot::Ledger(what) = spot {
+            return self.press_ledger(what);
+        }
         self.leave_name();
         self.close_batch();
         match spot {
@@ -586,6 +602,7 @@ impl Files {
             Spot::Choice(i) => self.take_choice(i),
             Spot::Cell(i, k) => self.open_cell(i, k, m.ctrl),
             Spot::Eject(_) | Spot::Out(..) => self.eject(spot),
+            Spot::Doing(step) => self.step_of(step),
             Spot::Crumb(..) | Spot::Pin(_) | Spot::Place(_) | Spot::Drive(_) => {
                 if let Some(path) = self.leads_to(spot) {
                     if m.ctrl {
@@ -651,9 +668,13 @@ impl Files {
     /// A turn of the wheel in notches, `lines` rows each.
     pub fn wheel(&mut self, turn: f32, lines: f32, m: Mods) {
         self.slow = None;
+        self.acted();
         let far = f64::from((turn * lines * 24. * self.scale).round() / self.scale);
         let whole = self.motion && turn.abs() >= 0.99;
-        if self.wheel_view(far, whole) || self.wheel_batch(far, whole) {
+        if self.wheel_view(far, whole)
+            || self.wheel_batch(far, whole)
+            || self.wheel_ledger(far, whole)
+        {
             return;
         }
         let over = self.pointer.and_then(|at| {
@@ -711,7 +732,7 @@ impl Files {
         for pane in self.panes_mut() {
             more |= pane.step(now, dt, px)
         }
-        more |= self.step_views(dt) | self.step_batch(dt);
+        more |= self.step_views(dt) | self.step_batch(dt) | self.step_ledger(dt);
         if let Some((entry, _)) = self.slow.take_if(|s| s.1 - now < 1e-3) {
             let order = self.pane().folder.as_ref().map(|f| f.rows.clone());
             if let Some(order) = order {

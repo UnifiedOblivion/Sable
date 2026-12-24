@@ -87,6 +87,39 @@ pub fn is_folder(path: &Path) -> bool {
     let found = unsafe { GetFileAttributesW(PCWSTR(name.as_ptr())) };
     found != INVALID_FILE_ATTRIBUTES && found & 0x10 != 0
 }
+/// One file as its folder has it, also while a program has it open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fact {
+    /// In the letters of the drive, and never the short form of a name.
+    pub name: std::ffi::OsString,
+    pub size: u64,
+    /// When it was last written, as Windows counts: 100 ns since 1601.
+    pub time: i64,
+    pub attributes: u32,
+}
+/// What is known of one file. None where it is not there, or is on a drive
+/// Sable leaves alone.
+pub fn fact(path: &Path) -> Option<Fact> {
+    waits::may();
+    if kept_out(path) || path.file_name().is_none() {
+        return None;
+    }
+    let name = verbatim(path);
+    let mut found = WIN32_FIND_DATAW::default();
+    unsafe {
+        let open = FindFirstFileW(PCWSTR(name.as_ptr()), &mut found).ok()?;
+        let _ = FindClose(open);
+    }
+    let two = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
+    let end = found.cFileName.iter().position(|u| *u == 0);
+    let written = found.ftLastWriteTime;
+    Some(Fact {
+        name: std::ffi::OsString::from_wide(&found.cFileName[..end.unwrap_or(260)]),
+        size: two(found.nFileSizeHigh, found.nFileSizeLow),
+        time: two(written.dwHighDateTime, written.dwLowDateTime) as i64,
+        attributes: found.dwFileAttributes,
+    })
+}
 /// Sable never reads or writes drive D.
 pub fn kept_out(path: &Path) -> bool {
     matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(

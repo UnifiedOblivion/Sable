@@ -104,6 +104,31 @@ pub fn place_called(text: &str) -> Option<Place> {
 pub const PLACES: &str = "Places";
 pub const SUGGESTIONS: &str = "Suggestions";
 pub const STATUS: &str = "Status";
+/// The line about a job that changes files.
+pub const DOING: &str = "File operation";
+/// On the sheet with what a job asks: before the answers for every row, over
+/// the file that comes and over the one that is there, and what tells them
+/// apart.
+pub const FOR_ALL: &str = "For all:";
+pub const COMES: &str = "New";
+pub const THERE: &str = "Already here";
+pub const NEWER: &str = "newer";
+pub const LARGER: &str = "larger";
+/// Puts off what is asked after everything else is done.
+pub const LATER: &str = "Later";
+pub fn skip_same(n: usize) -> String {
+    match n {
+        1 => "Skip 1 identical".into(),
+        n => format!("Skip {} identical", counted(n)),
+    }
+}
+/// The button that sends the answers, or says how many there still have to be.
+pub fn go_on(undecided: usize) -> String {
+    match undecided {
+        0 => "Continue".into(),
+        n => format!("{} to decide", counted(n)),
+    }
+}
 pub fn files_in(name: &str) -> String {
     format!("Files in {name}")
 }
@@ -324,6 +349,8 @@ pub fn deed(deed: Deed) -> (&'static str, &'static str) {
         Deed::Go(Place::Bin) => ("Go to the Recycle Bin", ""),
         Deed::Restore => ("Restore what is selected", ""),
         Deed::EmptyBin => ("Empty the Recycle Bin", ""),
+        Deed::Undo => ("Undo the last change", "Ctrl+Z"),
+        Deed::Redo => ("Redo the last change", "Ctrl+Y"),
         Deed::Sort(By::From) => ("Sort by original location", ""),
         Deed::Sort(By::Name) => ("Sort by name", ""),
         Deed::Sort(By::Modified) => ("Sort by date", ""),
