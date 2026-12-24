@@ -101,7 +101,7 @@ impl Manager {
             Event::Leave | Event::Over(None) => f.leave(),
             Event::Down(b, x, y, n) => f.down(input::button(b), unit(x, y), n, m),
             Event::Up(b, x, y) => f.up(input::button(b), unit(x, y), m),
-            Event::Wheel(across, down) if across == 0. => {
+            Event::Wheel(0., down) => {
                 let page = (f.rows_high() / f.row.height()).floor() - 1.;
                 f.wheel(down, input::lines(page), m)
             }

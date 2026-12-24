@@ -123,9 +123,8 @@ impl Files {
             return;
         }
         let text = &mut [0; 4];
-        if self.address.as_ref().is_some_and(|a| a.under.is_none()) {
-            self.write(c.encode_utf8(text))
-        } else if self.part == Part::Filter {
+        let path = self.address.as_ref().is_some_and(|a| a.under.is_none());
+        if path || self.part == Part::Filter {
             self.write(c.encode_utf8(text))
         } else if self.part == Part::List {
             let now = self.now;

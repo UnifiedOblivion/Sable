@@ -203,6 +203,8 @@ impl Row {
 pub const PATIENCE: f64 = 0.3;
 /// More files than this are not opened without a question.
 const MANY: usize = 15;
+/// A folder, and which of its files are in sight without their own icon.
+pub type Iconless = (Arc<Listing>, Vec<(u32, PathBuf)>);
 
 pub struct Files {
     pub shared: Rc<RefCell<Shared>>,
@@ -372,10 +374,10 @@ impl Files {
     }
     /// Files in sight whose own icon is not there yet, by pane, and types
     /// nobody has asked Windows about.
-    pub fn missing(&self) -> (Vec<(Arc<Listing>, Vec<(u32, PathBuf)>)>, Vec<Box<str>>) {
+    pub fn missing(&self) -> (Vec<Iconless>, Vec<Box<str>>) {
         let shared = self.shared.borrow();
         let px = self.icon_px();
-        let (mut own, mut kinds) = (vec![], vec![]);
+        let (mut own, mut kinds) = (vec![], Vec::<Box<str>>::new());
         for (pane, l) in self.panes().iter().zip(&self.layout.panes) {
             let Some(f) = &pane.folder else { continue };
             let mut files = vec![];
@@ -385,9 +387,8 @@ impl Files {
                     continue;
                 }
                 let ending = f.list.extension(f.list.kind(i));
-                if shared.kinds.of(ending, px).is_none()
-                    && !kinds.iter().any(|k: &Box<str>| **k == *ending)
-                {
+                let known = shared.kinds.of(ending, px).is_some();
+                if !known && !kinds.iter().any(|k| **k == *ending) {
                     kinds.push(ending.into())
                 }
                 // What is online only is not fetched for its icon.

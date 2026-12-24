@@ -41,9 +41,10 @@ struct Queue {
     jobs: VecDeque<(Arc<What>, Asker)>,
     busy: Vec<Arc<What>>,
     threads: usize,
-    /// An icon goes with the size and the time of its file.
-    kept: HashMap<(PathBuf, u32), (i64, u64, Option<Arc<Image>>)>,
+    kept: HashMap<(PathBuf, u32), Dated>,
 }
+/// An icon, with the time and the size its file had then.
+type Dated = (i64, u64, Option<Arc<Image>>);
 pub struct Icons {
     queue: Mutex<Queue>,
     bell: Condvar,
@@ -107,7 +108,7 @@ impl Icons {
     /// in sight before.
     pub fn wanted(
         self: &Arc<Self>,
-        own: Vec<(Arc<Listing>, Vec<(u32, PathBuf)>)>,
+        own: Vec<::files::Iconless>,
         kinds: Vec<Box<str>>,
         px: u32,
     ) {

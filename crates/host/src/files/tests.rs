@@ -191,7 +191,7 @@ fn a_screen_reader_reads_a_long_folder() {
                 .unwrap();
             let filter = (0..edits.Length().unwrap())
                 .map(|i| edits.GetElement(i).unwrap())
-                .find(|e| e.CurrentName().unwrap() == BSTR::from(words::FILTER))
+                .find(|e| e.CurrentName().unwrap() == *words::FILTER)
                 .unwrap();
             let text: IUIAutomationValuePattern =
                 filter.GetCurrentPatternAs(UIA_ValuePatternId).unwrap();
@@ -221,8 +221,10 @@ fn nobody_sees_the_graphics_card_take_over() {
             InterfaceStyle::Dither,
             InterfaceStyle::Focus,
         ] {
-            let mut prefs = Preferences::default();
-            prefs.interface_style = style;
+            let prefs = Preferences {
+                interface_style: style,
+                ..Default::default()
+            };
             let hwnd = open(&dir.0, prefs);
             assert!(until(5000, is_there));
             settle(300);
@@ -300,9 +302,11 @@ fn look_at_the_real_window() {
             ("dither", InterfaceStyle::Dither, Material::PureObsidian),
             ("focus", InterfaceStyle::Focus, Material::PureObsidian),
         ] {
-            let mut prefs = Preferences::default();
-            prefs.interface_style = style;
-            prefs.material = material;
+            let prefs = Preferences {
+                interface_style: style,
+                material,
+                ..Default::default()
+            };
             let hwnd = open(&dir.0, prefs);
             assert!(until(5000, is_there));
             settle(400);

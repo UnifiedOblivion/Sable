@@ -83,8 +83,8 @@ fn narrow(src: &[u16], out: &mut Vec<u8>) {
         let tail = |shift: u32| 0x80 | (c >> shift & 63) as u8;
         match c {
             ..0x80 => out.push(c as u8),
-            ..0x800 => out.extend([0xc0 | (c >> 6) as u8, tail(0)]),
-            ..0x10000 => out.extend([0xe0 | (c >> 12) as u8, tail(6), tail(0)]),
+            0x80..0x800 => out.extend([0xc0 | (c >> 6) as u8, tail(0)]),
+            0x800..0x10000 => out.extend([0xe0 | (c >> 12) as u8, tail(6), tail(0)]),
             _ => out.extend([0xf0 | (c >> 18) as u8, tail(12), tail(6), tail(0)]),
         }
     }
@@ -101,8 +101,8 @@ pub fn widen(src: &[u8], out: &mut Vec<u16>) {
         let more = |k: usize| (src[i + k] & 63) as u32;
         let (c, n) = match b {
             ..0x80 => (b, 1),
-            ..0xe0 => ((b & 31) << 6 | more(1), 2),
-            ..0xf0 => ((b & 15) << 12 | more(1) << 6 | more(2), 3),
+            0x80..0xe0 => ((b & 31) << 6 | more(1), 2),
+            0xe0..0xf0 => ((b & 15) << 12 | more(1) << 6 | more(2), 3),
             _ => ((b & 7) << 18 | more(1) << 12 | more(2) << 6 | more(3), 4),
         };
         i += n;
