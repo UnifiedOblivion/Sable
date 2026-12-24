@@ -90,6 +90,8 @@ pub struct Held {
     pub items: Vec<Seen>,
     /// All usable controls of the window, when it was read whole.
     pub page: Option<Vec<(Kind, String, State)>>,
+    /// When that was.
+    pub read: Instant,
     /// What was asked for, when a control was looked for by name.
     pub wish: Option<(ways::Place, u64)>,
 }
@@ -347,6 +349,30 @@ pub fn expanded(state: Option<i32>) -> State {
         _ => State::None,
     }
 }
+/// Windows' own number for a control. Nothing where it has none.
+pub fn identity(el: &IUIAutomationElement) -> Vec<i32> {
+    use windows::Win32::System::Ole::{
+        SafeArrayDestroy, SafeArrayGetElement, SafeArrayGetLBound, SafeArrayGetUBound,
+    };
+    let mut out = vec![];
+    // The array is ours, and holds whole numbers of 32 bits.
+    unsafe {
+        let Ok(array) = el.GetRuntimeId() else {
+            return out;
+        };
+        if let (Ok(first), Ok(last)) = (SafeArrayGetLBound(array, 1), SafeArrayGetUBound(array, 1))
+        {
+            for i in first..=last {
+                let mut n = 0i32;
+                if SafeArrayGetElement(array, &i, (&raw mut n).cast()).is_ok() {
+                    out.push(n)
+                }
+            }
+        }
+        let _ = SafeArrayDestroy(array);
+    }
+    out
+}
 /// What is in a field. Only ever compared, and handed back for the way back.
 pub fn text(el: &IUIAutomationElement) -> Option<String> {
     unsafe {
@@ -514,7 +540,12 @@ impl Hands {
     /// until then a window has only its frame. A page nobody has asked before
     /// it went out of sight builds none until it is shown again. One that was
     /// asked keeps it.
-    fn wake(&mut self, ward: &Ward, root: &IUIAutomationElement, terms: &Terms) -> Done<()> {
+    pub(super) fn wake(
+        &mut self,
+        ward: &Ward,
+        root: &IUIAutomationElement,
+        terms: &Terms,
+    ) -> Done<()> {
         if self.woken.contains(&ward.app) || !chromium(ward) {
             return Ok(());
         }
@@ -660,7 +691,7 @@ impl Hands {
         Ok(view)
     }
     /// Keeps the controls, and gives out their numbers.
-    fn hold(
+    pub(super) fn hold(
         &mut self,
         app: App,
         mut items: Vec<Seen>,
@@ -703,9 +734,108 @@ impl Hands {
             app,
             items,
             page,
+            read: Instant::now(),
             wish,
         });
         view
+    }
+    /// What tells a control from the others of its name, in the words of the
+    /// window: whose row it is in, or what is written beside it.
+    pub(super) fn twin(&self, root: &IUIAutomationElement, all: &[Seen], s: &Seen) -> Option<Twin> {
+        let name = words::fold(&s.name);
+        let alike: Vec<&Seen> = all
+            .iter()
+            .filter(|t| words::fold(&t.name) == name)
+            .collect();
+        if alike.len() < 2 {
+            return None;
+        }
+        let me = identity(&s.el);
+        let mine = alike.iter().position(|t| identity(&t.el) == me)?;
+        let beside = |i: usize| {
+            let others: Vec<RECT> = alike
+                .iter()
+                .enumerate()
+                .filter(|(n, _)| *n != i)
+                .map(|(_, t)| t.place)
+                .collect();
+            self.beside(root, alike[i], &others)
+        };
+        // Two rows may be called the same, and then the name says nothing.
+        let by = beside(mine).filter(|by| {
+            (0..alike.len().min(TWINS))
+                .filter(|i| *i != mine)
+                .all(|i| beside(i).as_ref() != Some(by))
+        });
+        Some(match by {
+            Some(by) => Twin::By(by),
+            None => Twin::Nth(mine + 1, alike.len()),
+        })
+    }
+    /// The name of the nearest thing around a control that none of the others
+    /// is in, or else what is written in it, or on the same line.
+    fn beside(&self, root: &IUIAutomationElement, s: &Seen, others: &[RECT]) -> Option<String> {
+        const UP: usize = 8;
+        let own = words::fold(&s.name);
+        let says = |el: &IUIAutomationElement| {
+            let name = tidy(&unsafe { el.CachedName() }.unwrap_or_default().to_string());
+            (words::named(&name) && words::fold(&name) != own).then(|| cut(&name))
+        };
+        let middle = |r: &RECT| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        let inside =
+            |r: &RECT, (x, y): (i32, i32)| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+        unsafe {
+            let text = self
+                .is(UIA_ControlTypePropertyId, UIA_TextControlTypeId.0.into())
+                .ok()?;
+            let walker = self.uia.ControlViewWalker().ok()?;
+            let mut at = s.el.clone();
+            for _ in 0..UP {
+                let Ok(up) = walker.GetParentElementBuildCache(&at, &self.ask) else {
+                    break;
+                };
+                at = up;
+                let place = at.CachedBoundingRectangle().unwrap_or_default();
+                let top = self
+                    .uia
+                    .CompareElements(&at, root)
+                    .is_ok_and(|b| b.as_bool());
+                if top || others.iter().any(|o| inside(&place, middle(o))) {
+                    break;
+                }
+                let written = || {
+                    let all = self.each(&at, &text).ok()?;
+                    all.iter().find_map(&says)
+                };
+                if let Some(name) = says(&at).or_else(written) {
+                    return Some(name);
+                }
+            }
+            // Windows' own controls all hang from the window itself. What
+            // belongs together stands on one line there.
+            let (x, y) = middle(&s.place);
+            let mut near: Option<(i32, String)> = None;
+            for el in self.each(root, &text).ok()? {
+                let place = el.CachedBoundingRectangle().unwrap_or_default();
+                let (left, _) = middle(&place);
+                if place.right <= place.left || y < place.top || y >= place.bottom {
+                    continue;
+                }
+                // One of the others stands nearer to it.
+                let far = (left - x).abs();
+                let theirs = others.iter().any(|o| {
+                    let (ox, oy) = middle(o);
+                    oy >= place.top && oy < place.bottom && (left - ox).abs() < far
+                });
+                if theirs || near.as_ref().is_some_and(|(n, _)| *n <= far) {
+                    continue;
+                }
+                if let Some(name) = says(&el) {
+                    near = Some((far, name))
+                }
+            }
+            near.map(|(_, name)| name)
+        }
     }
 
     /// From the cheapest question to the dearest: the way that worked, the

@@ -126,6 +126,9 @@ pub struct Deeds {
     /// The newest record is of a run that was stopped here, before what acts
     /// said so.
     stopped: bool,
+    /// The request that was stopped. What was still under way for it can tell
+    /// a little later what came of it.
+    cut: Option<u64>,
 }
 
 fn at(at: acts::At) -> At {
@@ -458,7 +461,7 @@ impl App {
                 }
                 return true;
             }
-            Outcome::Stopped => self.deed_stopped(),
+            Outcome::Stopped => self.deed_stopped(None),
             // An answer is shown as every other answer is.
             Outcome::Read { .. } => {
                 self.deed_steps_mut().clear();
@@ -550,25 +553,62 @@ impl App {
             self.deed_shown()
         }
     }
-    /// The run was stopped: say how far it came.
-    fn deed_stopped(&mut self) {
+    /// The run was stopped: say how far it came. That nothing changed is only
+    /// said where it is known. What was handed to an app a moment ago is done
+    /// all the same.
+    fn deed_stopped(&mut self, waited: Option<String>) {
         let steps = self.deed_steps();
         if !steps.running() {
             return;
         }
-        let done = steps.run.iter().filter(|s| s.mark == At::Seen).count();
-        let next = match done {
-            0 => "Nothing changed.".to_owned(),
+        let of = |mark| steps.run.iter().filter(|s| s.mark == mark).count();
+        let done = match of(At::Seen) {
+            0 => String::new(),
             1 => "1 step completed.".to_owned(),
             n => format!("{n} steps completed."),
         };
+        let under_way = of(At::Doing) > 0 && !self.acts.only_reads();
+        let next = match waited {
+            // It got no further than its question, and says what was before.
+            Some(before) if of(At::Unseen) == 0 => match before.as_str() {
+                "" => done,
+                before => format!("{done} {before}."),
+            },
+            _ if of(At::Unseen) > 0 || under_way => {
+                let other = if done.is_empty() { "A" } else { "Another" };
+                format!("{done} {other} step may have been done.")
+            }
+            _ => done,
+        };
+        let next = match next.trim() {
+            "" => "Nothing changed.",
+            next => next,
+        };
         let says = format!("Stopped. {next}");
+        self.deeds.cut = Some(self.acts.request());
         self.deed_end(&Act::Undo, says, At::Left, None)
+    }
+    /// What the stopped act had done by then, now that it is known. Letters in
+    /// a field stay there, and the person has to know of them.
+    pub fn deed_left(&mut self, what: &str) {
+        let steps = self.deed_steps();
+        let free = !steps.running() && !steps.asks();
+        if !free || self.deeds.cut != Some(self.acts.request()) {
+            return;
+        }
+        let what = what.trim_end_matches('.');
+        self.deed_end(&Act::Undo, format!("Stopped. {what}"), At::Left, None);
+        let says = self.deed_steps().words();
+        if let Some(record) = self.deeds.records.front_mut() {
+            if record.how == How::Stopped {
+                record.says = says
+            }
+        }
     }
     /// The run ends here and now: it is off the screen at once, whatever the
     /// step still needs.
-    fn deed_cut(&mut self) {
-        self.deed_stopped();
+    fn deed_cut(&mut self, waited: Option<String>) {
+        self.deed_stopped(waited);
         let says = self.deed_steps().words();
         let sent = std::mem::take(&mut self.deeds.sent);
         self.deed_record(&says, How::Stopped, sent);
@@ -627,6 +667,7 @@ impl App {
         if !self.deed_steps().running() {
             return false;
         }
+        let waited = self.acts.waits(self.deed_steps().asks());
         if let Some(Asked::May(held)) = self.deeds.asked.take() {
             self.chose(Chosen::No(held))
         }
@@ -635,7 +676,7 @@ impl App {
         self.voice_engine.cancel();
         self.clear_active_voice_notch();
         self.chose(Chosen::Stop);
-        self.deed_cut();
+        self.deed_cut(waited);
         true
     }
     /// The Ask key while a run is under way. While a question waits it is the
@@ -793,7 +834,8 @@ impl App {
                 let run = matches!(self.deeds.asked, Some(Asked::Run { .. }));
                 self.deed_answer(None);
                 if !run && !self.deed_steps().running() {
-                    let says = "No response. Nothing changed.";
+                    // What came before the question may well have been done.
+                    let says = "No response, so Sable didn’t do that.";
                     self.deed_end(&Act::Undo, says.into(), At::Left, None)
                 }
                 return;

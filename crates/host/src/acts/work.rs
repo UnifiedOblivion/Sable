@@ -48,6 +48,8 @@ pub struct Here {
     pub excluded: Vec<String>,
     /// The window that was read last.
     pub viewed: Option<inside::Viewed>,
+    /// What Sable has written into windows lately.
+    pub wrote: Vec<inside::Wrote>,
     pub known: OnceCell<Apps>,
 }
 
@@ -69,6 +71,10 @@ pub struct Worked {
     pub own: Option<(serde_json::Value, String)>,
     /// A window that was read, for the steps in it.
     pub viewed: Option<inside::Viewed>,
+    /// What stands in fields by Sable's hand now.
+    pub wrote: Option<Vec<inside::Wrote>>,
+    /// What had been done by the time it was stopped, in words.
+    pub left: Option<String>,
     /// The person's own hand ended it. Only they start it again.
     pub touched: bool,
     // Of a way back alone.
@@ -91,6 +97,8 @@ impl From<Outcome> for Worked {
             ended: None,
             own: None,
             viewed: None,
+            wrote: None,
+            left: None,
             touched: false,
             over: false,
             rest: None,
@@ -320,9 +328,15 @@ pub fn agreed(here: &Here, held: Held) -> Worked {
             true => Worked::from(done(says)).with(Some(Way::Tune(change))),
             false => not("It already reverted").into(),
         },
-        Held::Rest(rest) => inside::go(here, rest, true),
+        Held::Rest(rest) => inside::go(here, rest),
         Held::Back(control, mut rest) => {
-            let first = inside::control_back(here, &control, true);
+            let mut first = inside::control_back(here, &control);
+            if let Some(Held::Back(_, all)) = &mut first.held {
+                // It is not what they were asked about any more, and they are
+                // asked again.
+                *all = rest;
+                return first;
+            }
             let mut left = vec![];
             if !rest.is_empty() {
                 let Made {
@@ -336,7 +350,7 @@ pub fn agreed(here: &Here, held: Held) -> Worked {
                     way,
                 };
                 if !first.is_over() {
-                    left.push(made(Way::Control(control)))
+                    left.push(made(Way::Control(control.unasked())))
                 }
                 if let Way::All(mut ways) = way {
                     ways.remove(0);
@@ -833,7 +847,7 @@ fn take_back(here: &Here, way: Way) -> Worked {
             }
         }
         Way::Placed(windows, name) => placed_back(here, windows, name),
-        Way::Control(control) => inside::control_back(here, control, false),
+        Way::Control(control) => inside::control_back(here, control),
         // Sable's own is taken back on the thread that holds it, and several
         // have gone their way above.
         Way::Own(..) | Way::Entry(_) | Way::Timer(..) | Way::All(_) => not(OFF).into(),

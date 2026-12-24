@@ -32,6 +32,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
+pub use typing::harmless;
 use windows::{
     core::{Interface, PWSTR},
     Win32::{
@@ -325,16 +326,76 @@ pub enum Worked {
     /// a new look.
     Unseen { name: String },
     /// Nothing was done. It needs a yes to exactly this.
-    Asks {
-        name: String,
-        kind: Kind,
-        risk: Risk,
-    },
+    Asks(Box<Asked>),
     /// Nothing was done. Only real keys reach this field, and the person
-    /// has to be told before they are used.
-    Keys { name: String },
+    /// has to be told before they are used. [`type_in`] finds it there.
+    Keys { name: String, view: u32, on: u16 },
     /// After so many letters. Nothing at all but for typing.
     Stopped { typed: usize },
+}
+/// Everything the person has to know to say yes to one step, and so the one
+/// thing their yes is good for: this control, this work, in this window as it
+/// was. It is handed back with the yes and held against what is there then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub app: App,
+    /// Windows' own number for the control. No other has it while this one
+    /// lives, whatever it is called and wherever it stands.
+    pub control: Vec<i32>,
+    pub name: String,
+    pub kind: Kind,
+    pub risk: Risk,
+    pub work: Work,
+    /// What the title of the window says.
+    pub window: String,
+    /// Where others have the same name, which of them it is.
+    pub twin: Option<Twin>,
+    /// The words that would be written over.
+    pub holds: Option<String>,
+}
+impl Asked {
+    /// Whether a yes to this is a yes to that as well.
+    fn covers(&self, now: &Self) -> bool {
+        let same = |a: &Self, b: &Self| {
+            a.app == b.app
+                && a.control == b.control
+                && a.name == b.name
+                && a.kind == b.kind
+                && a.work == b.work
+                && a.twin == b.twin
+                && a.holds == b.holds
+                && still(&a.window) == still(&b.window)
+        };
+        !self.control.is_empty() && same(self, now)
+    }
+}
+/// What tells a control from others of its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Twin {
+    /// What it belongs to: the name of its row, or what stands beside it.
+    By(String),
+    /// Nothing but its place: the second of three.
+    Nth(usize, usize),
+}
+/// A title without what comes and goes while nothing happens to the window:
+/// the count of what is new, and the mark of what was not saved or read.
+fn still(title: &str) -> &str {
+    let mut rest = title.trim();
+    loop {
+        let before = rest;
+        rest = rest
+            .trim_start_matches(['•', '●', '*', '∙', '·', '!'])
+            .trim_start();
+        if let Some((count, after)) = rest.strip_prefix('(').and_then(|r| r.split_once(')')) {
+            let count = count.trim_end_matches('+');
+            if !count.is_empty() && count.chars().all(|c| c.is_ascii_digit()) {
+                rest = after.trim_start()
+            }
+        }
+        if rest == before {
+            return rest;
+        }
+    }
 }
 /// Why nothing was done. Each has its own words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -896,11 +957,30 @@ pub fn find(app: App, what: &str, kinds: &[Kind], terms: &Terms) -> Result<Found
     let (what, kinds, terms) = (what.to_owned(), kinds.to_vec(), terms.clone());
     ask(move |hands| hands.find(app, &what, &kinds, &terms))
 }
-/// Works one control of the last list, once. `yes` says that the person has
-/// agreed to exactly this step, and holds for this call alone.
-pub fn work(view: u32, on: u16, work: Work, yes: bool, terms: &Terms) -> Result<Worked, Why> {
-    let terms = terms.clone();
-    ask(move |hands| hands.work(view, on, &work, yes, &terms))
+/// Works one control of the last list, once. With a `yes` it is the control
+/// the person was asked about, wherever the list is by now: it is that one
+/// and as it was, or it is asked about anew, or it is gone.
+pub fn work(
+    view: u32,
+    on: u16,
+    work: Work,
+    yes: Option<&Asked>,
+    terms: &Terms,
+) -> Result<Worked, Why> {
+    let (yes, terms) = (yes.cloned(), terms.clone());
+    ask(move |hands| hands.work(view, on, &work, yes.as_ref(), &terms))
+}
+/// What fields of a window hold now, each by its name and kind. `None` for
+/// one that is not there, that is there twice, or that says nothing. For the
+/// question before something is sent, and for nothing else: a model never
+/// gets this.
+pub fn holds(
+    app: App,
+    fields: &[(String, Kind)],
+    terms: &Terms,
+) -> Result<Vec<Option<String>>, Why> {
+    let (fields, terms) = (fields.to_vec(), terms.clone());
+    ask(move |hands| hands.holds(app, &fields, &terms))
 }
 /// Types into a field that [`work`] has called [`Worked::Keys`], with real
 /// keys, while `line` shows it. It never presses Enter, and ends at the
@@ -910,7 +990,7 @@ pub fn type_in(
     view: u32,
     on: u16,
     text: &str,
-    yes: bool,
+    yes: Option<&Asked>,
     line: Arc<dyn Hold>,
     terms: &Terms,
 ) -> Result<Worked, Why> {
@@ -919,7 +999,7 @@ pub fn type_in(
         view,
         on,
         text: text.to_owned(),
-        yes,
+        yes: yes.cloned(),
     };
     // Four thousand letters take about eight seconds.
     ask_for(REST, LIMIT * 3, move |hands| {

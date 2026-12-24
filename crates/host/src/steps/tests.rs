@@ -246,17 +246,62 @@ fn every_way_to_stop_ends_the_run_at_once() {
         assert_eq!(app.deeds.chosen.take(), Some(Chosen::Stop));
         let steps = app.deed_steps();
         assert!(!steps.running());
-        assert_eq!(steps.words(), "Stopped. 1 step completed.");
+        // The search was with the app already.
+        let says = "Stopped. 1 step completed. Another step may have been done.";
+        assert_eq!(steps.words(), says);
         assert_eq!(steps.run[1].mark, At::Unseen);
         assert!(!app.voice_engine.is_active(), "it does not listen instead");
         // What acts says the same a moment later. It is not told twice.
         let records = app.deeds.records.len();
         app.deed_outcome(&quit(), Outcome::Stopped, Sent::Words);
-        assert_eq!(app.deed_steps().words(), "Stopped. 1 step completed.");
+        assert_eq!(app.deed_steps().words(), says);
         assert_eq!(app.deeds.records.len(), records);
         assert_eq!(app.deeds.records[0].sent, Sent::Words);
         assert!(!app.deed_stop());
     }
+}
+/// The attack: Sable says that nothing was done, and the act was on its way.
+#[test]
+fn review_a_stop_does_not_say_that_nothing_was_done() {
+    let (_com, mut app) = shell();
+    let mut wrong = vec![];
+    // Used, and not seen to change. Then the next step, and the stop.
+    let sent = "Tried “Send”, but nothing changed yet";
+    app.deed_line(line(sent, acts::At::Unseen));
+    app.deed_line(line("Working in the window", acts::At::Doing));
+    app.deed_stop();
+    wrong.push(app.deed_steps().words());
+    // An act is under way as it is stopped, and is done all the same.
+    app.deed_line(line("Quitting Discord", acts::At::Doing));
+    app.deed_stop();
+    wrong.push(app.deed_steps().words());
+    let done = Outcome::Done {
+        says: "Discord is closed".into(),
+        undo: None,
+    };
+    // The run hears of it, and so does the person.
+    app.deed_did(&quit(), &done);
+    assert_eq!(app.deed_steps().words(), "Stopped. Discord is closed");
+    assert_eq!(app.deeds.records[0].says, "Stopped. Discord is closed");
+    assert_eq!(app.deeds.records[0].how, How::Stopped);
+    println!("{wrong:?}");
+    for says in &wrong {
+        assert!(says.contains("may have been done"), "{says}");
+        assert!(!says.contains("Nothing"), "{says}");
+    }
+
+    // A request later nobody wants to hear of it.
+    app.deed_line(line("Opening Steam", acts::At::Doing));
+    app.deed_stop();
+    app.ask_opens();
+    let says = app.deed_steps().words();
+    app.deed_did(&quit(), &done);
+    assert_eq!(app.deed_steps().words(), says);
+    // Where only a question was open, nothing changed, and that is said.
+    app.deed_line(line("Working in the window", acts::At::Doing));
+    confirm(&mut app, 3);
+    app.deed_stop();
+    assert_eq!(app.deed_steps().words(), "Stopped. Nothing changed.");
 }
 #[test]
 fn a_question_in_a_run_goes_back_to_the_run() {

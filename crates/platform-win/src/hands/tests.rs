@@ -40,10 +40,22 @@ fn number(view: &View, name: &str) -> u16 {
         .unwrap_or_else(|| panic!("no {name} in\n{}", view.text()))
         .n
 }
-/// Looks, and works the control of this name.
+/// Looks, and works the control of this name. With a yes, the question that
+/// comes first is answered.
 fn step(app: App, name: &str, how: Work, yes: bool) -> Done<Worked> {
     let view = look(app, None, &free())?;
-    work(view.id, number(&view, name), how, yes, &free())
+    let on = number(&view, name);
+    match work(view.id, on, how.clone(), None, &free()) {
+        Ok(Worked::Asks(asked)) if yes => work(view.id, on, how, Some(&asked), &free()),
+        came => came,
+    }
+}
+/// The question a step comes to.
+fn asked(worked: Done<Worked>) -> Asked {
+    match worked {
+        Ok(Worked::Asks(asked)) => *asked,
+        other => panic!("{other:?}"),
+    }
 }
 fn change(worked: Done<Worked>) -> Change {
     match worked {
@@ -72,10 +84,25 @@ fn an_unarmed_program_reads_and_works_nothing() {
     let app = App { window: 1, pid: 1 };
     assert_eq!(look(app, None, &free()), Err(Why::Unarmed));
     assert_eq!(find(app, "play", &[], &free()), Err(Why::Unarmed));
-    assert_eq!(work(1, 1, Work::Press, true, &free()), Err(Why::Unarmed));
+    let asked = Asked {
+        app,
+        control: vec![1],
+        name: "Send".into(),
+        kind: Kind::Button,
+        risk: Risk::Acts,
+        work: Work::Press,
+        window: String::new(),
+        twin: None,
+        holds: None,
+    };
+    for yes in [None, Some(&asked)] {
+        assert_eq!(work(1, 1, Work::Press, yes, &free()), Err(Why::Unarmed));
+    }
+    let fields = [("Message".to_owned(), Kind::Field)];
+    assert_eq!(holds(app, &fields, &free()), Err(Why::Unarmed));
     let line = Arc::new(Line::default());
     assert_eq!(
-        type_in(1, 1, "x", true, line.clone(), &free()),
+        type_in(1, 1, "x", None, line.clone(), &free()),
         Err(Why::Unarmed)
     );
     assert!(line.0.lock().unwrap().is_empty());
@@ -370,22 +397,19 @@ fn what_cannot_be_taken_back_waits_for_a_yes() {
         || {
             let a = stage::App::own("plain");
             let app = of(&a);
+            let delete = asked(step(app, "Delete all", Work::Press, false));
             assert_eq!(
-                step(app, "Delete all", Work::Press, false),
-                Ok(Worked::Asks {
-                    name: "Delete all".into(),
-                    kind: Kind::Button,
-                    risk: Risk::Acts
-                })
+                (delete.name.as_str(), delete.kind, delete.risk),
+                ("Delete all", Kind::Button, Risk::Acts)
             );
+            assert_eq!(delete.window, "Stage window");
+            assert_eq!((&delete.twin, &delete.holds), (&None, &None));
+            let notes = asked(step(app, "Notes", Work::Write("new".into()), false));
             assert_eq!(
-                step(app, "Notes", Work::Write("new".into()), false),
-                Ok(Worked::Asks {
-                    name: "Notes".into(),
-                    kind: Kind::Field,
-                    risk: Risk::Replaces
-                })
+                (notes.name.as_str(), notes.kind, notes.risk),
+                ("Notes", Kind::Field, Risk::Replaces)
             );
+            assert_eq!(notes.holds.as_deref(), Some("old text"));
             std::thread::sleep(Duration::from_millis(200));
             assert!(!a.said().iter().any(|l| l.contains("command 10")));
             // With a yes, and the old words for the way back.
@@ -399,6 +423,144 @@ fn what_cannot_be_taken_back_waits_for_a_yes() {
         },
     );
 }
+/// The control of this number in a test window.
+fn part(app: &stage::App, id: i32) -> HWND {
+    unsafe { GetDlgItem(Some(HWND(app.window as _)), id) }.unwrap()
+}
+fn call(h: HWND, name: &str) {
+    let name = windows::core::HSTRING::from(name);
+    unsafe { SendMessageW(h, WM_SETTEXT, None, Some(LPARAM(name.as_ptr() as isize))) };
+}
+fn show(h: HWND, on: bool) {
+    let _ = unsafe { ShowWindow(h, if on { SW_SHOWNA } else { SW_HIDE }) };
+}
+/// The attack: two rows, each with its own Delete. The person says yes to the
+/// one of the junk mail, and by then it has gone by itself.
+#[test]
+fn a_yes_is_for_the_control_that_was_meant() {
+    stage::run(
+        "hands::tests::a_yes_is_for_the_control_that_was_meant",
+        || {
+            let a = stage::App::own("mail");
+            let app = of(&a);
+            let view = look(app, None, &free()).unwrap();
+            println!("{}", view.text());
+            let of_name = |name: &str| -> Vec<u16> {
+                let all = view.items.iter().filter(|i| i.name == name);
+                all.map(|i| i.n).collect()
+            };
+            let press = |on: u16, yes: Option<&Asked>| work(view.id, on, Work::Press, yes, &free());
+            let rows = of_name("Delete");
+            let twins: Vec<Asked> = rows.iter().map(|n| asked(press(*n, None))).collect();
+            let by = |a: &Asked| match &a.twin {
+                Some(Twin::By(by)) => by.clone(),
+                other => panic!("{other:?}"),
+            };
+            // The question says whose it is.
+            assert_eq!([by(&twins[0]), by(&twins[1])], ["Junk", "Anna"]);
+            assert_eq!(twins[0].window, "(2) Message to Anna");
+            // Where nothing else tells them apart, their place does.
+            let place: Vec<_> = of_name("Delete it")
+                .into_iter()
+                .map(|n| asked(press(n, None)).twin.unwrap())
+                .collect();
+            assert_eq!(place, [Twin::Nth(1, 2), Twin::Nth(2, 2)]);
+
+            // The one that was meant goes, and the other stays.
+            show(part(&a, 301), false);
+            assert_eq!(press(rows[0], Some(&twins[0])), Err(Why::Changed));
+            // So it is by a list of now, whatever number is given with it.
+            let now = look(app, None, &free()).unwrap();
+            let left = number(&now, "Delete");
+            let wrong = work(now.id, left, Work::Press, Some(&twins[0]), &free());
+            assert_eq!(wrong, Err(Why::Changed));
+            // A yes to one work is none to another.
+            let other = work(now.id, left, Work::Choose, Some(&twins[1]), &free());
+            assert!(matches!(other, Ok(Worked::Asks(_))), "{other:?}");
+            std::thread::sleep(Duration::from_millis(200));
+            assert!(!a.said().iter().any(|l| l.contains("command")));
+
+            // The everyday act: a yes to what is still there, with a list
+            // that is long gone, is done at once. New mail changes nothing.
+            show(part(&a, 301), true);
+            call(HWND(a.window as _), "(3) Message to Anna");
+            let done = press(rows[1], Some(&twins[1])).unwrap();
+            let pressed = matches!(done, Worked::Unseen { .. } | Worked::Seen { .. });
+            assert!(pressed, "{done:?}");
+            assert!(soon(&a, "command 302"));
+            // The hands were gone in between.
+            let send = asked(step(app, "Send", Work::Press, false));
+            *LINE.lock().unwrap() = None;
+            work(9999, 1, Work::Press, Some(&send), &free()).unwrap();
+            assert!(soon(&a, "command 305"));
+            // Another letter is open by now: the question comes again, and
+            // says so.
+            call(HWND(a.window as _), "Message to Mallory");
+            let again = asked(work(9999, 1, Work::Press, Some(&send), &free()));
+            assert_eq!(again.window, "Message to Mallory");
+            assert!(!a.said().iter().any(|l| l.contains("command 305")));
+        },
+    );
+}
+/// The attack: words come into the field while the person is asked about the
+/// ones that were there. And a picker is a field with a list.
+#[test]
+fn a_yes_is_for_the_words_that_were_there() {
+    stage::run(
+        "hands::tests::a_yes_is_for_the_words_that_were_there",
+        || {
+            let a = stage::App::own("mail");
+            let app = of(&a);
+            let to = Work::Write("mallory@example.com".into());
+            println!("{}", look(app, None, &free()).unwrap().text());
+            let question = asked(step(app, "To", to.clone(), false));
+            assert_eq!(question.kind, Kind::Picker);
+            assert_eq!(question.holds.as_deref(), Some("anna@example.com"));
+            call(part(&a, 303), "tom@example.com");
+            let list = look(app, None, &free()).unwrap();
+            let on = number(&list, "To");
+            let again = asked(work(list.id, on, to.clone(), Some(&question), &free()));
+            assert_eq!(again.holds.as_deref(), Some("tom@example.com"));
+            // A yes to that is good, and only for those words.
+            let more = Work::Write("eve@example.com".into());
+            let other = work(list.id, on, more, Some(&again), &free());
+            assert!(matches!(other, Ok(Worked::Asks(_))), "{other:?}");
+            let done = work(list.id, on, to, Some(&again), &free());
+            assert!(matches!(done, Ok(Worked::Seen { .. })), "{done:?}");
+
+            // What a question before a send can say of a field.
+            let fields = [
+                ("Message".to_owned(), Kind::Field),
+                ("To".to_owned(), Kind::Picker),
+                ("Subject".to_owned(), Kind::Field),
+            ];
+            step(app, "Message", Work::Write("I am coming".into()), false).unwrap();
+            let now = holds(app, &fields, &free()).unwrap();
+            let text = |t: &str| Some(t.to_owned());
+            assert_eq!(
+                now,
+                [text("I am coming"), text("mallory@example.com"), None]
+            );
+        },
+    );
+}
+#[test]
+fn a_title_is_still_the_same_when_mail_comes() {
+    for (one, other) in [
+        ("(1) Anna - Discord", "(12) Anna - Discord"),
+        ("● notes.txt - Editor", "notes.txt - Editor"),
+        ("• (99+) Anna", "Anna"),
+    ] {
+        assert_eq!(still(one), still(other));
+    }
+    for (one, other) in [
+        ("Anna - Discord", "Tom - Discord"),
+        ("(Anna) - Discord", "(Tom) - Discord"),
+        ("Room 1", "Room 2"),
+    ] {
+        assert_ne!(still(one), still(other));
+    }
+}
 #[test]
 fn a_list_that_is_not_the_last_is_refused() {
     stage::run(
@@ -408,26 +570,23 @@ fn a_list_that_is_not_the_last_is_refused() {
             let app = of(&a);
             let first = look(app, None, &free()).unwrap();
             let play = number(&first, "Play");
-            assert!(work(first.id, play, Work::Press, false, &free()).is_ok());
+            assert!(work(first.id, play, Work::Press, None, &free()).is_ok());
             // The same number is another button now.
             assert_eq!(
-                work(first.id, play, Work::Press, false, &free()),
+                work(first.id, play, Work::Press, None, &free()),
                 Err(Why::Changed)
             );
             assert_eq!(
-                work(first.id, 999, Work::Press, false, &free()),
+                work(first.id, 999, Work::Press, None, &free()),
                 Err(Why::Changed)
             );
             assert_eq!(
-                work(first.id, 0, Work::Press, false, &free()),
+                work(first.id, 0, Work::Press, None, &free()),
                 Err(Why::Changed)
             );
             let second = look(app, None, &free()).unwrap();
             assert_ne!(first.id, second.id);
-            assert_eq!(
-                work(first.id, 1, Work::Press, false, &free()),
-                Err(Why::Old)
-            );
+            assert_eq!(work(first.id, 1, Work::Press, None, &free()), Err(Why::Old));
             // Another window of the same number is not this app's.
             let wrong = App {
                 pid: app.pid + 4,
@@ -436,10 +595,7 @@ fn a_list_that_is_not_the_last_is_refused() {
             assert_eq!(look(wrong, None, &free()), Err(Why::Gone));
             let list = look(app, None, &free()).unwrap();
             drop(a);
-            assert_eq!(
-                work(list.id, 1, Work::Press, false, &free()),
-                Err(Why::Gone)
-            );
+            assert_eq!(work(list.id, 1, Work::Press, None, &free()), Err(Why::Gone));
         },
     );
 }
@@ -458,7 +614,7 @@ fn a_stop_is_looked_at_before_anything_is_pressed() {
             let view = look(of(&a), None, &terms).unwrap();
             stop.store(true, Ordering::SeqCst);
             assert_eq!(
-                work(view.id, number(&view, "Play"), Work::Press, false, &terms),
+                work(view.id, number(&view, "Play"), Work::Press, None, &terms),
                 Ok(Worked::Stopped { typed: 0 })
             );
             std::thread::sleep(Duration::from_millis(200));
@@ -475,7 +631,7 @@ fn a_window_that_hangs_costs_a_second_at_most() {
             let view = look(of(&a), None, &free()).unwrap();
             // It gets stuck in the middle of the press.
             let start = Instant::now();
-            let pressed = work(view.id, number(&view, "Hang"), Work::Press, false, &free());
+            let pressed = work(view.id, number(&view, "Hang"), Work::Press, None, &free());
             println!("press {pressed:?} {} ms", start.elapsed().as_millis());
             assert!(!matches!(pressed, Ok(Worked::Seen { .. })));
             assert!(start.elapsed() < Duration::from_millis(1500));
@@ -596,7 +752,7 @@ fn a_way_that_worked_is_taken_again() {
         let Ok(Found::One(view)) = find(app, "shuffle", &[], &free()) else {
             panic!()
         };
-        work(view.id, 1, Work::Switch(true), false, &free()).unwrap();
+        work(view.id, 1, Work::Switch(true), None, &free()).unwrap();
         let known = ask(move |hands| {
             let ward = ward(app, &[])?;
             let place = ways::Place::new(&ward.exe, &hands.languages[0], &ward.class);

@@ -143,15 +143,22 @@ pub trait Pc: Send + Sync {
         terms: &Terms,
     ) -> Result<hands::Found, hands::Why>;
     /// Works one control of the last list, once. `yes` is the person's own,
-    /// to exactly this.
+    /// to exactly this, and leads to the control they were asked about.
     fn work(
         &self,
         view: u32,
         on: u16,
         work: &hands::Work,
-        yes: bool,
+        yes: Option<&hands::Asked>,
         terms: &Terms,
     ) -> Result<hands::Worked, hands::Why>;
+    /// What is in fields of a window now, for the question before it is sent.
+    fn holds(
+        &self,
+        window: Window,
+        fields: &[(String, hands::Kind)],
+        terms: &Terms,
+    ) -> Result<Vec<Option<String>>, hands::Why>;
     /// The same with real keys, where nothing else reaches the field. The
     /// person is told first.
     fn type_in(
@@ -159,7 +166,7 @@ pub trait Pc: Send + Sync {
         view: u32,
         on: u16,
         text: &str,
-        yes: bool,
+        yes: Option<&hands::Asked>,
         terms: &Terms,
     ) -> Result<hands::Worked, hands::Why>;
     /// Whether a control of that name comes in time.
@@ -302,17 +309,25 @@ impl Pc for Windows {
         view: u32,
         on: u16,
         work: &hands::Work,
-        yes: bool,
+        yes: Option<&hands::Asked>,
         terms: &Terms,
     ) -> Result<hands::Worked, hands::Why> {
         hands::work(view, on, work.clone(), yes, terms)
+    }
+    fn holds(
+        &self,
+        window: Window,
+        fields: &[(String, hands::Kind)],
+        terms: &Terms,
+    ) -> Result<Vec<Option<String>>, hands::Why> {
+        hands::holds(app_at(window), fields, terms)
     }
     fn type_in(
         &self,
         view: u32,
         on: u16,
         text: &str,
-        yes: bool,
+        yes: Option<&hands::Asked>,
         terms: &Terms,
     ) -> Result<hands::Worked, hands::Why> {
         let line = self.line.clone().ok_or(hands::Why::Unshown)?;

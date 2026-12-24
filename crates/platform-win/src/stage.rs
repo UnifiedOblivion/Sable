@@ -450,6 +450,7 @@ fn app() {
         }
         let title = match kind.as_str() {
             "private" => w!("News - Browser (InPrivate)"),
+            "mail" => w!("(2) Message to Anna"),
             _ => w!("Stage window"),
         };
         let fixed = kind == "fixed";
@@ -507,6 +508,22 @@ fn app() {
             }
         } else if kind == "classic" {
             classic(h, module);
+        } else if kind == "mail" {
+            // Two rows with a button of one name, a letter, and two buttons
+            // that nothing but their place tells apart.
+            child(label, w!("Junk"), 0, 10, 0);
+            child(button, w!("Delete"), 0, 1010, 301);
+            child(label, w!("Anna"), 0, 40, 0);
+            child(button, w!("Delete"), 0, 1040, 302);
+            child(label, w!("To"), 0, 70, 0);
+            let to = child(w!("COMBOBOX"), w!(""), CBS_DROPDOWN as u32, 100, 303);
+            let _ = SetWindowTextW(to, w!("anna@example.com"));
+            child(label, w!("Message"), 0, 130, 0);
+            child(edit, w!(""), WS_BORDER.0, 160, 304);
+            child(button, w!("Send"), 0, 190, 305);
+            child(button, w!("OK"), 0, 220, 306);
+            child(button, w!("Delete it"), 0, 250, 307);
+            child(button, w!("Delete it"), 0, 280, 308);
         } else {
             child(button, w!("Play"), 0, 10, PLAY);
             child(button, w!("Shuffle"), BS_AUTOCHECKBOX as u32, 40, 102);
