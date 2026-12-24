@@ -470,7 +470,8 @@ fn talk(
     questions: &[&str],
     with: &dyn Fn(&mut PipelineConfig),
 ) -> (String, Option<Value>) {
-    use crate::pipeline::{Engine, Mode};
+    use crate::pipeline::{one_at_a_time, Engine, Mode};
+    let _one = one_at_a_time();
     let mut engine = Engine::new(Arc::new(|| {}));
     let mut before: Option<(String, String)> = None;
     let mut job = None;
@@ -701,7 +702,8 @@ fn r12_speech_requests_name_no_hosts() {
             Err(VoiceError::NoKey)
         }
     }
-    use crate::pipeline::{synthetic_capture, Engine, Mode};
+    use crate::pipeline::{one_at_a_time, synthetic_capture, Engine, Mode};
+    let _one = one_at_a_time();
     for (mode, on, private) in [
         (Mode::Ask { web_search: false }, true, true),
         (Mode::Ask { web_search: true }, true, true),

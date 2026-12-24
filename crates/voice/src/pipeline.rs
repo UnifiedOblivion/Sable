@@ -43,6 +43,14 @@ pub fn active_workers() -> usize {
     ACTIVE_WORKERS.load(Ordering::SeqCst)
 }
 
+/// Held by each test that sends a request through an engine. They run side by
+/// side in one process, and two of them wait until no worker at all is left.
+#[cfg(test)]
+pub(crate) fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Dictate,
@@ -3269,6 +3277,7 @@ mod tests {
     }
     #[test]
     fn searching_phase_is_strictly_bounded_to_web_request() {
+        let _one = one_at_a_time();
         let log = Arc::new(Mutex::new(Vec::<&'static str>::new()));
         let transport = Arc::new(ScriptedTransport {
             transcript: "What is the current Rust release?".into(),
@@ -3351,6 +3360,7 @@ mod tests {
 
     #[test]
     fn dictate_saves_transcript_and_never_enters_searching() {
+        let _one = one_at_a_time();
         let log = Arc::new(Mutex::new(Vec::new()));
         let transport = Arc::new(ScriptedTransport {
             transcript: "Ship Phase 2B cleanly.".into(),
