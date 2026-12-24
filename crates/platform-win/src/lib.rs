@@ -14,6 +14,7 @@ pub mod hotkeys;
 pub mod icons;
 pub mod insert;
 pub mod places;
+pub mod players;
 pub mod preferences;
 pub mod recycle;
 pub mod screens;

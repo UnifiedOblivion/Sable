@@ -204,6 +204,13 @@ impl App {
             .env(APP, kind);
         Self::start(command)
     }
+    /// The stand-in for a music player, which `hands/player/player.cs` is. The
+    /// compiler that comes with Windows makes it, once for each version of it.
+    pub fn player(args: &[&str]) -> Self {
+        let mut command = Command::new(player());
+        command.args(args);
+        Self::start(command)
+    }
     /// Any program that prints `hwnd=<n>` when its window is there.
     pub fn start(mut command: Command) -> Self {
         assert!(here(), "a test program belongs on the test's own desktop");
@@ -266,6 +273,55 @@ impl Drop for App {
             let _ = file.parent().map(std::fs::remove_dir);
         }
     }
+}
+
+fn player() -> std::path::PathBuf {
+    use std::{
+        hash::{DefaultHasher, Hash, Hasher},
+        os::windows::process::CommandExt,
+    };
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../platform-win/src/hands/player/player.cs");
+    let mut hash = DefaultHasher::new();
+    std::fs::read(&source).unwrap().hash(&mut hash);
+    let dir = std::env::current_exe().unwrap().with_file_name("players");
+    let program = dir.join(format!("player-{:x}.exe", hash.finish()));
+    if program.exists() {
+        return program;
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    let windows = std::env::var("SystemRoot").unwrap();
+    let net = std::path::Path::new(&windows).join(r"Microsoft.NET\Framework64\v4.0.30319");
+    let made = dir.join(format!("{}.exe", once()));
+    let mut compiler = Command::new(net.join("csc.exe"));
+    compiler
+        .args(["/nologo", "/target:winexe", "/optimize+"])
+        .arg(format!("/out:{}", made.display()))
+        .arg(format!("/lib:{}", net.join("WPF").display()));
+    for library in [
+        "PresentationFramework",
+        "PresentationCore",
+        "WindowsBase",
+        "System.Xaml",
+        "UIAutomationTypes",
+        "UIAutomationProvider",
+    ] {
+        compiler.arg(format!("/r:{library}.dll"));
+    }
+    let done = compiler
+        // It takes no path with a slash in it.
+        .arg("player.cs")
+        .current_dir(source.parent().unwrap())
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .output()
+        .expect("the compiler of .NET Framework");
+    let said = String::from_utf8_lossy(&done.stdout);
+    assert!(done.status.success(), "{said}");
+    // Another test may have made it meanwhile, and runs it.
+    if std::fs::rename(&made, &program).is_err() {
+        let _ = std::fs::remove_file(&made);
+    }
+    program
 }
 
 fn say(text: &str) {

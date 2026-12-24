@@ -20,6 +20,7 @@ mod find;
 mod harmless;
 mod leads;
 mod list;
+pub mod player;
 mod price;
 mod sealed;
 mod shows;
@@ -469,6 +470,8 @@ pub enum Why {
     /// Nothing to search with, and nothing that opens it.
     NoBox,
     ReadOnly,
+    /// The person has done something else in the window meanwhile.
+    Taken,
     // For typing alone.
     /// Nothing to type, or too much.
     Length,
@@ -513,6 +516,7 @@ impl Why {
             Self::NoWay => "The app doesn’t support that here.",
             Self::NoBox => "Couldn’t find the app’s Find box, so nothing was typed.",
             Self::ReadOnly => "This field can’t be edited.",
+            Self::Taken => "You were using the window, so Sable stopped.",
             Self::Length => "Nothing to type, or the text is too long.",
             Self::Busy => "You were using the keyboard or mouse. Nothing was typed.",
             Self::Unshown => "Sable couldn’t show that it has the keyboard. Nothing was typed.",
@@ -831,6 +835,8 @@ struct Hands {
     slow: std::cell::Cell<Option<App>>,
     /// The last list, with the controls themselves.
     held: Option<Held>,
+    /// What was read in the window of a music player.
+    player: player::Shown,
     /// Chromium windows whose page has answered.
     woken: Vec<App>,
     /// Which of the last ones are a browser's.
@@ -863,6 +869,7 @@ impl Hands {
                 ask,
                 slow: Default::default(),
                 held: None,
+                player: Default::default(),
                 woken: Vec::new(),
                 browsers: Default::default(),
                 unsure: Vec::new(),

@@ -96,6 +96,7 @@ After Sable checks the result, the Notch tells you what happened. If nothing cha
 | Change the PC’s volume | “Turn the volume down”, “Set the volume to 30 percent” or “Mute” |
 | Adjust one app | “Set Slack to 30 percent”, “Turn Slack down” or “Mute Slack”. The app needs an active audio session. |
 | Control what plays | “Pause”, “Next song”, “Skip to 2:10”, “Shuffle” or “Play this song on repeat” |
+| Find and play music | “Play my gym playlist”, “Search Spotify for Queen” or “Add this song to Road Trip”. What each player can do is in [Music players](players.md). |
 | Find media | “Find photos of London” or “Make a playlist of jazz” |
 
 A terminal closes the same way its close button does, without asking, even while a command is running.

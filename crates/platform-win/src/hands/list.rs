@@ -270,7 +270,7 @@ fn kind(control: UIA_CONTROLTYPE_ID, offers: Offers) -> Option<Kind> {
         _ => return None,
     })
 }
-fn yes(el: &IUIAutomationElement, property: UIA_PROPERTY_ID) -> bool {
+pub fn yes(el: &IUIAutomationElement, property: UIA_PROPERTY_ID) -> bool {
     unsafe { el.GetCachedPropertyValue(property) }
         .ok()
         .and_then(|v| bool::try_from(&v).ok())
@@ -280,7 +280,7 @@ fn number(el: &IUIAutomationElement, property: UIA_PROPERTY_ID) -> Option<f64> {
     let value = unsafe { el.GetCachedPropertyValue(property) }.ok()?;
     f64::try_from(&value).ok()
 }
-fn whole(el: &IUIAutomationElement, property: UIA_PROPERTY_ID) -> Option<i32> {
+pub fn whole(el: &IUIAutomationElement, property: UIA_PROPERTY_ID) -> Option<i32> {
     let value = unsafe { el.GetCachedPropertyValue(property) }.ok()?;
     i32::try_from(&value).ok()
 }
@@ -526,7 +526,7 @@ impl Hands {
     /// is alive: a big window of WPF makes each control when it is asked for
     /// it, and is slow without hanging. Such a window gets the time at once
     /// from then on. Only for what changes nothing: nothing is worked twice.
-    fn patient<T>(&self, ward: &Ward, read: impl Fn() -> Told<T>) -> Done<T> {
+    pub(super) fn patient<T>(&self, ward: &Ward, read: impl Fn() -> Told<T>) -> Done<T> {
         let wait = |ms| unsafe { self.limits.SetTransactionTimeout(ms) }.map_err(fault);
         let late = |told: &Told<T>| {
             told.as_ref()

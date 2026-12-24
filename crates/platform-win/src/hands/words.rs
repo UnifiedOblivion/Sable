@@ -424,7 +424,7 @@ fn runs_together(text: &str) -> bool {
     })
 }
 /// Whether these words stand in the text as whole words, both folded.
-fn says(text: &str, words: &str) -> bool {
+pub fn says(text: &str, words: &str) -> bool {
     if runs_together(words) {
         // One sign alone is part of too many words.
         if words.chars().nth(1).is_none() {
