@@ -31,6 +31,7 @@ mod stage;
 pub mod storage;
 pub mod taskbar;
 pub mod tune;
+pub mod turn;
 pub mod vitals;
 pub mod volume;
 pub mod widgets;

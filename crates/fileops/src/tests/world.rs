@@ -27,7 +27,14 @@ pub fn files(room: &Room, all: &[(&str, &str)]) {
         }
         fs::create_dir_all(at.parent().unwrap()).unwrap();
         let only = content.starts_with('!');
-        fs::write(verbatim(&at).unwrap(), content).unwrap();
+        // Windows' note about something in a bin: where in the room it was.
+        let note = path.rsplit('/').next().unwrap().starts_with("$I");
+        let data = if note {
+            crate::bin::note(&room.at(&content.replace('/', r"\")))
+        } else {
+            content.as_bytes().to_vec()
+        };
+        fs::write(verbatim(&at).unwrap(), data).unwrap();
         if only {
             let mut p = fs::metadata(&at).unwrap().permissions();
             p.set_readonly(true);
@@ -149,7 +156,13 @@ impl World {
     fn say(&self, all: &[Question], answer: fn(&Question) -> Answer) -> Vec<(u32, Answer)> {
         let one = |q: &Question| {
             let a = answer(q);
-            self.agreed.lock().unwrap().extend(agrees(q, a));
+            let mut agreed = self.agreed.lock().unwrap();
+            agreed.extend(agrees(q, a));
+            if let (Answer::Yes, Clash::EmptyBin(..)) = (a, &q.clash) {
+                let drive = Some(&*q.from).filter(|d| !d.as_os_str().is_empty());
+                let bins = self.lab.bins(drive).into_iter();
+                agreed.extend(bins.flat_map(|bin| contents(&tree(&bin))))
+            }
             (q.id, a)
         };
         all.iter().map(one).collect()
@@ -219,12 +232,15 @@ impl World {
     }
     pub fn turn(&self, id: JobId, kind: Kind) -> Result<Report, Vec<(PathBuf, Trouble)>> {
         let number = self.lab.random();
-        let draft = if kind == Kind::Undo {
+        let mut draft = if kind == Kind::Undo {
             self.engine.undo(number, id)
         } else {
             self.engine.redo(number, id)
-        };
-        self.begin(draft?, |q| q.answers[0])
+        }?;
+        let first = |q: &Question| q.answers[0];
+        let answers = self.say(&draft.questions, first);
+        draft.answer(&*self.lab, &answers);
+        self.begin(draft, first)
             .map_err(|why| vec![(PathBuf::new(), why)])
     }
 }
@@ -294,7 +310,7 @@ fn to_a_server(room: &Room) -> Rules {
         ..Rules::default()
     }
 }
-fn from_a_server(room: &Room) -> Rules {
+pub fn from_a_server(room: &Room) -> Rules {
     Rules {
         volumes: vec![(room.at("a"), server(3))],
         windows: true,
@@ -318,6 +334,13 @@ fn protected_elsewhere(room: &Room) -> Rules {
 pub fn no_bin(_: &Room) -> Rules {
     Rules {
         bin: BinIs::Off,
+        ..Rules::default()
+    }
+}
+/// What gives way does not fit into it, and is only set aside.
+fn full_bin(_: &Room) -> Rules {
+    Rules {
+        bin: BinIs::Pretend(0),
         ..Rules::default()
     }
 }
@@ -350,6 +373,42 @@ const TWO: &[(&str, &str)] = &[
     ("b/dir/two.txt", "old two"),
     ("b/dir/kept.txt", "kept"),
 ];
+macro_rules! bin {
+    ($name:literal) => {
+        concat!("$Recycle.Bin/S-1-5-21-0-0-0-1/$", $name)
+    };
+}
+/// A file, one whose name is taken by now, a folder, a file that went out of
+/// that folder before, and one whose folder is gone.
+const IN_THE_BIN: &[(&str, &str)] = &[
+    ("a/two.txt", "there"),
+    (bin!("R1"), "one"),
+    (bin!("I1"), "a/one"),
+    (bin!("R2.txt"), "older"),
+    (bin!("I2.txt"), "a/two.txt"),
+    (bin!("R3/in/in.txt"), "!in"),
+    (bin!("I3"), "a/dir"),
+    (bin!("R4.txt"), "deep"),
+    (bin!("I4.txt"), "a/dir/new/deep.txt"),
+    (bin!("R5.txt"), "side"),
+    (bin!("I5.txt"), "gone/side.txt"),
+];
+const OUT_OF_THE_BIN: &[&str] = &[
+    "a/",
+    "a/dir/",
+    "a/dir/in/",
+    "a/dir/in/in.txt=!in",
+    "a/dir/new/",
+    "a/dir/new/deep.txt=deep",
+    "a/one=one",
+    "a/two.txt=older",
+    "gone/",
+    "gone/side.txt=side",
+];
+fn in_the_bin(room: &Room, ids: &[&str]) -> Vec<PathBuf> {
+    let at = |id: &&str| room.at(&format!("{}{id}", bin!("R")).replace('/', r"\"));
+    ids.iter().map(at).collect()
+}
 fn one_and_dir(room: &Room) -> Vec<PathBuf> {
     vec![room.at("a/one.txt"), room.at("a/dir")]
 }
@@ -664,6 +723,36 @@ pub const CASES: &[Case] = &[
         undo: false,
     },
     Case {
+        name: "out of the bin",
+        files: IN_THE_BIN,
+        rules: plain_rules,
+        ask: |r| Ask::Restore(in_the_bin(r, &["1", "2.txt", "3", "4.txt", "5.txt"])),
+        answer: replace,
+        gone: &[],
+        after: OUT_OF_THE_BIN,
+        undo: true,
+    },
+    Case {
+        name: "out of a full bin",
+        files: IN_THE_BIN,
+        rules: full_bin,
+        ask: |r| Ask::Restore(in_the_bin(r, &["1", "2.txt", "3", "4.txt", "5.txt"])),
+        answer: replace,
+        gone: &["there"],
+        after: OUT_OF_THE_BIN,
+        undo: false,
+    },
+    Case {
+        name: "the bin is emptied",
+        files: IN_THE_BIN,
+        rules: plain_rules,
+        ask: |_| Ask::EmptyBin(None),
+        answer: replace,
+        gone: &["one", "older", "!in", "deep", "side"],
+        after: &["a/", "a/two.txt=there"],
+        undo: false,
+    },
+    Case {
         name: "a new folder",
         files: &[("a/New folder/", "")],
         rules: plain_rules,
@@ -788,6 +877,12 @@ pub fn protects(case: &Case) -> bool {
 /// Every content that was there, and may not be gone.
 pub fn contents(tree: &BTreeMap<String, String>) -> BTreeSet<String> {
     tree.values().filter(|v| !v.is_empty()).cloned().collect()
+}
+/// The same of a whole room and its bins, but for Windows' notes.
+pub fn everything(room: &Room) -> BTreeSet<String> {
+    let mut all = tree(room.path());
+    all.retain(|path, _| !path.contains("/$I"));
+    contents(&all)
 }
 /// The question of all these tests. Every content is somewhere under a name
 /// of the user's or in the bin, whole, and no name of the user's holds

@@ -34,6 +34,9 @@ pub fn forgetful(case: &Case, room: &Room, seed: u64) -> Rules {
     let mut rules = (case.rules)(room);
     rules.volumes.push((room.at("home"), drive(9, Fs::Ntfs)));
     rules.power = Some(seed);
+    // Every other one, or as it is asked for: 1 for all of them, 0 for none.
+    let asked = std::env::var("SABLE_FILES_HARSH").ok();
+    rules.harsh = asked.map_or(seed % 2 == 1, |a| a == "1");
     rules
 }
 /// The job of a case until the power goes, or until it is done.

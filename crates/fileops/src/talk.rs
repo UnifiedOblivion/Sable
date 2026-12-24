@@ -40,11 +40,18 @@ pub enum Say {
     SeenLost = 10,
     /// The drives that are never changed. Without a list, only ask for it.
     Never = 11 (drives: Option<Vec<VolumeId>>),
+    /// The report of this job was shown to the user. Until a window says so,
+    /// each one that comes gets it.
+    Seen = 12 (id: JobId),
+    /// The program is to be replaced or removed: see `work::make_way`.
+    Leave = 13,
 }
 }
 wire! {
 /// From the worker. What is about a job goes to every window, with the number
-/// the job was asked with.
+/// the job was asked with. A window that comes later first gets every `Ended`
+/// that nobody has seen, and then, for each job that is not over, `Begun` and
+/// the last thing that was said about it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hear {
     /// First of all, with the newest version it speaks.
@@ -54,9 +61,11 @@ pub enum Hear {
     /// Nothing goes on with these before they are answered. `begun` is false
     /// while nothing at all has been changed.
     Asked = 3 (round: u64, questions: Vec<Question>, begun: bool),
-    /// It is on record now, and will come to its end whatever happens.
-    Begun = 4 (id: JobId, kind: Kind, told: Vec<(PathBuf, Note)>),
-    Progress = 5 (progress: Progress),
+    /// It is on record now, and will come to its end whatever happens. Only
+    /// when `Halted` with `Journal` comes next, nobody can say yet whether it
+    /// is, and nothing was changed.
+    Begun = 4 (id: JobId, kind: Kind, about: About, told: Vec<(PathBuf, Note)>),
+    Progress = 5 (progress: Progress, about: About),
     /// Settled: on the disk, and nothing more will happen.
     Ended = 6 (report: Report),
     /// Nothing was changed.
@@ -68,7 +77,9 @@ pub enum Hear {
     Past = 10 (jobs: Vec<Past>),
     Holders = 11 (who: Vec<Holder>),
     OnDrive = 12 (numbers: Vec<u128>),
-    /// Files that a damaged journal still named, for the user to look at.
+    /// Files that a damaged journal still named, for the user to look at. The
+    /// journal itself is among them when it was gone: then nobody knows which
+    /// jobs were open.
     Lost = 13 (files: Vec<PathBuf>),
     /// The drives that are never changed. `known` is false when that list was
     /// damaged, and then it also comes without being asked for. Nothing at all
@@ -77,8 +88,15 @@ pub enum Hear {
     /// The worker did not understand. It is older than this window.
     Unknown = 15,
     /// Never sent: the client says it when there is no worker to be had. What
-    /// had begun is still on record.
+    /// had begun is still on record, and so is that the user has ended it.
     NoWorker = 16 (code: u32),
+    /// Sable is to be replaced or the user signs out. What is at work stops at
+    /// its next safe place, and the next worker goes on with it. Until then
+    /// this one still hears `Cancel`.
+    Leaving = 17,
+    /// Windows' own engine does something for another job, and this one comes
+    /// after it. Over as soon as anything else is said about it.
+    Waits = 18,
 }
 }
 wire! {
@@ -87,10 +105,11 @@ pub struct Report {
     /// To take it back with.
     pub id: JobId,
     pub kind: Kind,
-    /// Everything that simply went well.
+    /// How many went well.
     pub done: u32,
-    /// Everything else, with its path: not done, or done with something to
-    /// say about it.
+    /// All there is something to say about, with its path: not done, or done
+    /// with a word to it. What only has another name now (`Ended::well`) is in
+    /// here and in `done`.
     pub rest: Vec<(PathBuf, Ended)>,
 }
 }

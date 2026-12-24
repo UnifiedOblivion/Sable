@@ -1,6 +1,6 @@
 //! What a request comes to: every file one by one, what is in the way, and
 //! what only the user can decide. Nothing on a disk is changed here.
-use crate::{guard::Will, job::*, names::*, sys::*, wire::wire};
+use crate::{bin, guard::Will, job::*, names::*, prove, sys::*, taken::key, wire::wire};
 use std::{
     collections::{hash_map::Entry, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -24,7 +24,36 @@ pub enum Ask {
     Recycle = 5 (what: Vec<PathBuf>),
     /// For good. The user is asked first.
     Delete = 6 (what: Vec<PathBuf>),
+    /// Out of the bin, to where they were. Each by its place there:
+    /// `X:\$Recycle.Bin\<user>\$R…`. A folder that is gone is made again.
+    Restore = 7 (what: Vec<PathBuf>),
+    /// Everything that is in the bin of the drive of this path goes for good,
+    /// or without one in those of all drives. The user is asked first, once
+    /// and with a number and a size, and what comes into the bin after that
+    /// stays.
+    EmptyBin = 8 (drive: Option<PathBuf>),
 }
+}
+impl About {
+    /// As far as the request alone says it. What is in the bin has a name that
+    /// tells nobody anything: where that was, the plan finds out.
+    pub fn of(ask: &Ask) -> Self {
+        let some = |all: &[PathBuf], to: Option<&PathBuf>| Self {
+            first: all.first().map(|p| plain(p)).unwrap_or_default(),
+            count: all.len() as u32,
+            to: to.map(|p| plain(p)),
+        };
+        match ask {
+            Ask::Copy(from, to, _) | Ask::Move(from, to) => some(from, Some(to)),
+            Ask::Rename(pairs) => Self {
+                count: pairs.len() as u32,
+                ..some(pairs.first().map(|p| &p.0).cloned().as_slice(), None)
+            },
+            Ask::NewFolder(at, name) => some(&[at.join(name.os())], None),
+            Ask::Recycle(what) | Ask::Delete(what) | Ask::Restore(what) => some(what, None),
+            Ask::EmptyBin(drive) => some(drive.as_slice(), None),
+        }
+    }
 }
 wire! {
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,6 +129,11 @@ struct Maker<'a> {
     index: HashMap<PathBuf, u32>,
     /// Folders of sources, by the path they were asked with.
     open: HashMap<(PathBuf, Will), Arc<Folder>>,
+    /// Folders to which something goes back, by their path. With the item that
+    /// makes one, or brings it back, when it is not there.
+    homes: HashMap<Vec<u16>, (Dst, Option<usize>)>,
+    /// Folders that come out of the bin themselves, by where they were.
+    back: HashMap<Vec<u16>, usize>,
     moving: bool,
     both: bool,
     may_link: bool,
@@ -125,23 +159,33 @@ pub fn make(sys: &dyn Sys, number: u128, ask: &Ask) -> Draft {
         Ask::NewFolder(..) => Kind::NewFolder,
         Ask::Recycle(_) => Kind::Recycle,
         Ask::Delete(_) => Kind::Delete,
+        Ask::Restore(_) => Kind::Restore,
+        Ask::EmptyBin(_) => Kind::EmptyBin,
     };
     let mut maker = Maker {
         sys,
         draft: Draft::new(sys, number, kind),
         index: HashMap::new(),
         open: HashMap::new(),
+        homes: HashMap::new(),
+        back: HashMap::new(),
         moving: matches!(ask, Ask::Move(..)),
         both: matches!(ask, Ask::Copy(_, _, true)),
         may_link: sys.may_link(),
         holes: 0,
     };
+    maker.draft.plan.about = About::of(ask);
     let r = match ask {
         Ask::Copy(from, to, _) | Ask::Move(from, to) => maker.bring_all(from, to),
         Ask::Rename(pairs) => maker.rename(pairs),
         Ask::NewFolder(at, name) => maker.new_folder(at, name),
         Ask::Recycle(what) => maker.away(what, false),
         Ask::Delete(what) => maker.away(what, true),
+        Ask::Restore(what) => maker.restore(what),
+        Ask::EmptyBin(drive) => {
+            maker.empty_bin(drive.as_deref());
+            Ok(())
+        }
     };
     let mut draft = maker.draft;
     if let Err(f) = r {
@@ -157,10 +201,12 @@ impl Draft {
             plan: Plan {
                 number,
                 kind,
+                about: About::default(),
                 time: sys.now(),
                 folders: vec![],
                 items: vec![],
                 of: None,
+                not: vec![],
             },
             questions: vec![],
             about: vec![],
@@ -190,7 +236,7 @@ impl Draft {
             .shown
             .join(at.name.os())
     }
-    fn ask(&mut self, n: usize, clash: Clash) {
+    pub(crate) fn ask(&mut self, n: usize, clash: Clash) {
         let item = &self.plan.items[n];
         let (from, to) = (
             item.from.as_ref().map(|a| self.shown(a)),
@@ -245,6 +291,8 @@ impl Draft {
             let q = self.questions.remove(q);
             let n = self.about[*id as usize];
             match (answer, &q.clash) {
+                // It was asked about all of them.
+                (Answer::Skip, Clash::EmptyBin(..)) => self.dropped.fill(Drop::Quiet),
                 (Answer::Skip, _) => self.dropped[n] = Drop::Skipped,
                 (Answer::Both, _) => {
                     let to = self.plan.items[n]
@@ -260,6 +308,10 @@ impl Draft {
                     let (stamp, name) = self.there[&n].clone();
                     let item = &mut self.plan.items[n];
                     (item.old, item.old_name) = (Some(Old { stamp, goes }), name);
+                }
+                // What comes back in its place still does.
+                (Answer::Yes, Clash::NoBin) if self.plan.items[n].act == Act::Unmake => {
+                    self.plan.items[n].act = Act::Delete
                 }
                 (Answer::Yes, Clash::NoBin) => self.for_good(sys, n),
                 (Answer::Yes, Clash::Encryption) => self.plan.items[n].open = true,
@@ -280,6 +332,8 @@ impl Draft {
             sys,
             index: HashMap::new(),
             open: HashMap::new(),
+            homes: HashMap::new(),
+            back: HashMap::new(),
             draft: std::mem::replace(self, Draft::new(sys, 0, Kind::Delete)),
             moving: false,
             both: false,
@@ -312,9 +366,27 @@ impl Draft {
         }
         *self = maker.draft;
     }
+    /// Leave out an item, and all that goes with it, because of this.
+    pub(crate) fn leave_out(&mut self, n: usize, why: Trouble) {
+        if self.dropped[n] != Drop::No {
+            return;
+        }
+        self.dropped[n] = Drop::Quiet;
+        let path = self.path(n);
+        let ended = Ended {
+            end: End::Failed(why),
+            notes: vec![],
+        };
+        self.ended.push((path, ended))
+    }
+    /// What an item is about, for the user.
+    pub(crate) fn path(&self, n: usize) -> PathBuf {
+        self.plan.items[n].path(&self.plan.folders)
+    }
     /// The plan as it is carried out: without what was left out, and with the
-    /// names that were chosen.
-    pub fn ready(mut self) -> (JobId, Plan, Vec<(PathBuf, Ended)>) {
+    /// names that were chosen. What was left out is in it as well, only to be
+    /// told.
+    pub fn ready(mut self) -> (JobId, Plan) {
         loop {
             let gone = |n: usize| self.dropped[n] != Drop::No;
             let more: Vec<_> = (0..self.dropped.len())
@@ -325,7 +397,23 @@ impl Draft {
             }
             more.into_iter().for_each(|n| self.dropped[n] = Drop::Quiet)
         }
-        // Below a folder that got another name, everything has another place.
+        self.name_folders();
+        for n in 0..self.plan.items.len() {
+            if self.dropped[n] == Drop::Skipped {
+                let skipped = Ended {
+                    end: End::Skipped,
+                    notes: vec![],
+                };
+                self.ended.push((self.path(n), skipped))
+            }
+        }
+        let mut keep = self.dropped.iter().map(|d| *d == Drop::No);
+        self.plan.items.retain(|_| keep.next().unwrap_or(false));
+        self.plan.not = self.ended;
+        (self.id, self.plan)
+    }
+    /// Below a folder that got another name, everything has another place.
+    pub(crate) fn name_folders(&mut self) {
         for n in 0..self.plan.folders.len() {
             if let Some((above, item)) = self.made[n] {
                 let name = self.plan.items[item]
@@ -339,23 +427,6 @@ impl Draft {
                 (place.place, place.shown) = (above.place.join(&name), above.shown.join(&name));
             }
         }
-        for n in 0..self.plan.items.len() {
-            let item = &self.plan.items[n];
-            if let (Drop::Skipped, Some(at)) =
-                (self.dropped[n], item.from.as_ref().or(item.to.as_ref()))
-            {
-                self.ended.push((
-                    self.shown(at),
-                    Ended {
-                        end: End::Skipped,
-                        notes: vec![],
-                    },
-                ))
-            }
-        }
-        let mut keep = self.dropped.iter().map(|d| *d == Drop::No);
-        self.plan.items.retain(|_| keep.next().unwrap_or(false));
-        (self.id, self.plan, self.ended)
     }
 }
 
@@ -422,6 +493,17 @@ impl Maker<'_> {
             .questions
             .retain(|q| draft.about[q.id as usize] < first)
     }
+    /// Whether this name means the same as one of these, which differ from it
+    /// in letters at most. Some servers tell those apart and do not say so.
+    /// There one name in the list says that it is one file.
+    fn is_one_of(&self, at: &Folder, name: &Name, all: &[Name]) -> bool {
+        let one = || {
+            let list = self.sys.list(at).unwrap_or_default();
+            let like = |e: &&crate::sys::Entry| e.name.fold() == name.fold();
+            list.iter().filter(like).count() == 1
+        };
+        all.contains(name) || (!at.cased && !all.is_empty() && one())
+    }
     /// Every source there is, once. With `one`, those that lie inside of
     /// another source are left out: they go with it. Told by the folder they
     /// really are in, so that two ways to one file are one.
@@ -433,19 +515,18 @@ impl Maker<'_> {
                 Err(why) => self.fail(path.clone(), why),
             }
         }
-        // By folded name, and then as the folder tells names apart.
-        type Same = (bool, Vec<Vec<u16>>);
+        // By folded name, and then letter by letter.
+        type Same = (Arc<Folder>, Vec<Name>);
         let mut known: HashMap<(PathBuf, Vec<u16>), Same> = HashMap::new();
         let (mut out, mut nothing) = (vec![], vec![]);
         for it in all {
-            let key = it.1.folder.key(&it.2);
-            let same = known
+            let (_, same) = known
                 .entry((it.1.folder.place.clone(), it.2.fold()))
-                .or_insert((it.1.folder.cased, vec![]));
-            if same.1.contains(&key) {
+                .or_insert((it.1.folder.clone(), vec![]));
+            if self.is_one_of(&it.1.folder, &it.2, same) {
                 nothing.push(it.0)
             } else {
-                same.1.push(key);
+                same.push(it.2.clone());
                 out.push(it)
             }
         }
@@ -455,11 +536,9 @@ impl Maker<'_> {
                     let (Some(above), Some(name)) = (p.parent(), Name::of(p)) else {
                         return false;
                     };
-                    // The place has the letters of the disk, whatever the
-                    // source was called by.
                     known
                         .get(&(above.to_owned(), name.fold()))
-                        .is_some_and(|(cased, all)| !cased || all.iter().any(|k| k == name.units()))
+                        .is_some_and(|(above, all)| self.is_one_of(above, &name, all))
                 })
             };
             let (inside, rest): (Vec<_>, Vec<_>) = out.into_iter().partition(|it| within(&it.1));
@@ -499,6 +578,12 @@ impl Maker<'_> {
                 self.whole(&src, &name, look, &dst)
             } else if let Err(f) = self.bring(&src, &name, look, &dst, &name, None) {
                 self.fail(path, f)
+            }
+        }
+        // What was named is what goes directly into this folder.
+        for item in &mut self.draft.plan.items {
+            if item.to.as_ref().is_some_and(|to| to.folder == dst.n) {
+                item.asked = item.from.as_ref().map(|from| from.name.clone())
             }
         }
         // Counted as if nothing were freed on the way.
@@ -547,7 +632,13 @@ impl Maker<'_> {
                 .expect("a taken name is a target");
             let place = self.draft.plan.folders[to.folder as usize].clone();
             if let Clash::Taken(size, ..) = self.draft.questions[*q].clash {
-                *need.entry(place.volume).or_default() += size
+                let before = need.entry(place.volume).or_default();
+                *before = size
+                    + if takes(self.sys, Step::RoomInBin) {
+                        *before
+                    } else {
+                        0
+                    }
             }
             if let Entry::Vacant(room) = rooms.entry(place.volume) {
                 let folder = self.sys.folder(&place.place, Will::Read)?;
@@ -667,7 +758,11 @@ impl Maker<'_> {
         };
         if look.folder() {
             let first = self.draft.plan.items.len();
-            let dress = Some((look.attrs, look.written));
+            let dress = Some(Dress {
+                attrs: Some(look.attrs),
+                written: Some(look.written),
+                created: self.moving.then_some(look.created),
+            });
             // Two folders of one name become one, on the disk or in this job.
             let made = twin.filter(|t| self.draft.plan.items[*t].act == Act::Folder);
             let below = match (there, made) {
@@ -840,14 +935,18 @@ impl Maker<'_> {
             let known = dst
                 .folder
                 .as_ref()
-                .and_then(|f| self.sys.name(&self.sys.open(f, name, How::Look).ok()?).ok());
-            self.draft
-                .there
-                .insert(n, (t.stamp, known.filter(|k| k != name)));
+                .and_then(|f| self.sys.name(&self.sys.open(f, name, How::Look).ok()?).ok())
+                .filter(|k| k != name);
+            self.draft.there.insert(n, (t.stamp, known.clone()));
             // A folder and a file never replace each other.
             let folder = t.directory() || self.draft.plan.items[n].folder;
             self.draft
-                .ask(n, Clash::Taken(t.stamp.size, t.written, folder, true))
+                .ask(n, Clash::Taken(t.stamp.size, t.written, folder, true));
+            // The user hears which file would go: `LETTER~1.TXT` may be the
+            // short name of another one.
+            if let (Some(known), Some(q)) = (known, self.draft.questions.last_mut()) {
+                q.to = Some(dst.shown.join(known.os()))
+            }
         }
         self.draft.names.entry((dst.n, dst.key(name))).or_insert(n);
     }
@@ -1011,6 +1110,7 @@ impl Maker<'_> {
                     folder: src.n,
                     name: new.clone(),
                 }),
+                asked: Some(new.clone()),
                 link: look.link(),
                 ..Item::new(Act::Rename)
             };
@@ -1036,6 +1136,7 @@ impl Maker<'_> {
         self.draft.push(
             Item {
                 to: Some(to),
+                asked: Some(name.clone()),
                 folder: true,
                 ..Item::new(Act::Folder)
             },
@@ -1136,6 +1237,264 @@ impl Maker<'_> {
         }
         Ok(self.draft.push(item(Act::Empty), need))
     }
+
+    // --- the bin -------------------------------------------------------------
+
+    /// Where something in a bin was, from Windows' note beside it. On the drive
+    /// that this bin is on: it may have had another letter then.
+    fn was_at(&self, bin: &Folder, name: &Name) -> Result<PathBuf, Trouble> {
+        let note = bin::note_of(name).ok_or(Trouble::NotInBin)?;
+        let read = || -> Res<Vec<u8>> {
+            let note = self.sys.open(bin, &note, How::ReadAnyway)?;
+            let size = note.stamp().size.min(bin::LONGEST as u64);
+            let mut text = vec![0; size as usize];
+            let n = prove::fill(self.sys, &note, 0, &mut text)?;
+            text.truncate(n);
+            Ok(text)
+        };
+        let from = match read() {
+            Ok(text) => bin::note_says(&text).ok_or(Trouble::NoNote)?,
+            Err(f) if f.why() == Why::Missing => return Err(Trouble::NoNote),
+            Err(f) => return Err(f.into()),
+        };
+        let bin = plain(&bin.dos);
+        let root = bin.parent().and_then(Path::parent).ok_or(Trouble::NoNote)?;
+        let skip = if starts_with(&from, root) {
+            root.components().count()
+        } else {
+            2
+        };
+        let rest: PathBuf = from.components().skip(skip).collect();
+        // One that leads somewhere else is none that Windows has written.
+        let whole = verbatim(&root.join(rest)).filter(|_| from.is_absolute());
+        whole.map(|p| plain(&p)).ok_or(Trouble::NoNote)
+    }
+    /// Whether this folder is the bin of this user on its drive.
+    fn is_bin(&self, at: &Folder) -> bool {
+        let bins = self.sys.bins(Some(&at.dos));
+        bins.iter().any(|b| same_path(b, &plain(&at.dos)))
+    }
+    fn restore(&mut self, what: &[PathBuf]) -> Res<()> {
+        let mut all = vec![];
+        let mut bins: HashMap<u32, bool> = HashMap::new();
+        for (path, src, name, look) in self.tops(what, Will::Take, false) {
+            let is_bin = *bins
+                .entry(src.n)
+                .or_insert_with(|| self.is_bin(&src.folder));
+            let from = if is_bin {
+                self.was_at(&src.folder, &name)
+            } else {
+                Err(Trouble::NotInBin)
+            };
+            match from {
+                Ok(from) => all.push((from, src, name, look)),
+                Err(why) => self.fail(path, why),
+            }
+        }
+        for (_, ended) in &mut self.draft.ended {
+            if ended.end == End::Failed(Trouble::Missing) {
+                ended.end = End::Failed(Trouble::NotInBin)
+            }
+        }
+        if let Some(first) = all.first() {
+            self.draft.plan.about.first = first.0.clone()
+        }
+        // A folder comes before what had been thrown away out of it.
+        all.sort_by_key(|it| it.0.components().count());
+        for (from, src, name, look) in all {
+            if let Err(why) = self.comes_back(&from, &src, &name, look) {
+                self.fail(from, why)
+            }
+        }
+        self.can_be_undone()
+    }
+    /// One thing in the bin, to where it was.
+    fn comes_back(
+        &mut self,
+        from: &Path,
+        src: &Src,
+        lies: &Name,
+        look: Look,
+    ) -> Result<(), Trouble> {
+        let (Some(above), Some(name)) = (from.parent(), Name::of(from)) else {
+            return Err(Trouble::NoNote);
+        };
+        // Before a folder is made for it.
+        if shell_reads_another(from) {
+            return Err(Trouble::Name);
+        }
+        let (dst, need) = self.home(above, src.folder.volume.id)?;
+        if shell_reads_another(&dst.shown.join(name.os())) {
+            return Err(Trouble::Name);
+        }
+        let there = self.there(&dst, &name)?;
+        let twin = self.draft.names.get(&(dst.n, dst.key(&name))).copied();
+        // Windows can ask where only an administrator may write.
+        let asking = dst.folder.as_ref().is_some_and(|f| !f.change);
+        let item = Item {
+            writer: if asking { Writer::Asking } else { Writer::Ours },
+            to: Some(At {
+                folder: dst.n,
+                name: name.clone(),
+            }),
+            back: Some(Binned {
+                stamp: look.stamp,
+                place: src.folder.place.join(lies.os()),
+            }),
+            asked: Some(name.clone()),
+            link: look.link(),
+            folder: look.folder(),
+            ..Item::new(Act::Restore)
+        };
+        let n = self.draft.push(item, need);
+        if look.folder() {
+            self.back.entry(key(from)).or_insert(n);
+        }
+        self.takes(n, &dst, &name, there, twin);
+        Ok(())
+    }
+    /// The folder something was in, by its path. What of it is gone is made
+    /// again, once for all that was in it, or comes out of the bin itself.
+    fn home(&mut self, at: &Path, drive: VolumeId) -> Result<(Dst, Option<usize>), Trouble> {
+        if let Some(home) = self.homes.get(&key(at)) {
+            return Ok(home.clone());
+        }
+        let found = match self.sys.folder(at, Will::Change) {
+            Err(f) if f.why() == Why::Denied => self.sys.folder(at, Will::Take),
+            r => r,
+        };
+        let home = match found {
+            Ok(folder) => {
+                // By a link on the way it may be another drive by now.
+                if folder.volume.id != drive {
+                    return Err(Trouble::Folder);
+                }
+                let dst = Dst {
+                    n: self.place(&folder),
+                    volume: folder.volume.clone(),
+                    place: folder.place.clone(),
+                    shown: plain(&folder.dos),
+                    folder: Some(Arc::new(folder)),
+                };
+                (dst, None)
+            }
+            Err(f) if f.why() == Why::Missing => {
+                let (Some(above), Some(name)) = (at.parent(), Name::of(at)) else {
+                    return Err(Trouble::Gone);
+                };
+                let (above, need) = self.home(above, drive)?;
+                let n = match self.back.get(&key(at)) {
+                    Some(n) => *n,
+                    // Nobody can be asked for an administrator for that.
+                    None if above.folder.as_ref().is_some_and(|f| !f.change) => {
+                        return Err(Trouble::Denied)
+                    }
+                    None => {
+                        let to = Some(At {
+                            folder: above.n,
+                            name: name.clone(),
+                        });
+                        let item = Item {
+                            to,
+                            folder: true,
+                            ..Item::new(Act::Folder)
+                        };
+                        let n = self.draft.push(item, need);
+                        self.draft.names.insert((above.n, above.key(&name)), n);
+                        n
+                    }
+                };
+                let place = Place {
+                    place: above.place.join(name.os()),
+                    shown: above.shown.join(name.os()),
+                    volume: drive,
+                };
+                self.draft.plan.folders.push(place.clone());
+                self.draft.made.push(Some((above.n, n)));
+                let dst = Dst {
+                    n: self.draft.plan.folders.len() as u32 - 1,
+                    folder: None,
+                    volume: above.volume,
+                    place: place.place,
+                    shown: place.shown,
+                };
+                (dst, Some(n))
+            }
+            // Something else has its name, say.
+            Err(f) if f.why() == Why::Other => return Err(Trouble::Folder),
+            Err(f) => return Err(f.into()),
+        };
+        self.homes.insert(key(at), home.clone());
+        Ok(home)
+    }
+
+    /// All that lies in these bins now goes for good, each by what it is now.
+    /// Only what has Windows' note beside it: all else is in nobody's list, so
+    /// nobody can say yes to it, and it may be about to come or to go.
+    fn empty_bin(&mut self, drive: Option<&Path>) {
+        let mut tops = vec![];
+        for bin in self.sys.bins(drive) {
+            let root = bin.parent().and_then(Path::parent).unwrap_or(&bin);
+            let folder = self.sys.folder(&bin, Will::Take);
+            let listed = folder.and_then(|f| {
+                // A link in its place leads to something that is no bin.
+                if !self.is_bin(&f) {
+                    return Err(Fault::new(Call::Folder, CHANGED));
+                }
+                Ok((self.sys.list(&f)?, f))
+            });
+            let (list, folder) = match listed {
+                Ok(it) => it,
+                // Nobody has thrown anything away on this drive.
+                Err(f) if f.why() == Why::Missing => continue,
+                Err(f) => {
+                    self.fail(root.to_owned(), f);
+                    continue;
+                }
+            };
+            let src = Src {
+                n: self.place(&folder),
+                folder: Arc::new(folder),
+            };
+            for e in list {
+                let Ok(from) = self.was_at(&src.folder, &e.name) else {
+                    continue;
+                };
+                match self.one_for_good(&src, &e, &from) {
+                    Ok(top) => tops.push(top),
+                    Err(f) => self.fail(from, f),
+                }
+            }
+        }
+        let Some(first) = tops.first() else { return };
+        let items = self.draft.plan.items.iter().zip(&self.draft.dropped);
+        let size = items.filter(|i| *i.1 == Drop::No).map(|i| i.0.size).sum();
+        let count = tops.len() as u32;
+        self.draft.plan.about.count = count;
+        self.draft.ask(*first, Clash::EmptyBin(count, size));
+        if let Some(q) = self.draft.questions.last_mut() {
+            q.from = drive.map(Path::to_owned).unwrap_or_default()
+        }
+    }
+    /// One thing in a bin with everything in it, known by where it was.
+    fn one_for_good(&mut self, src: &Src, e: &crate::sys::Entry, from: &Path) -> Res<usize> {
+        let (items, folders) = (self.draft.plan.items.len(), self.draft.plan.folders.len());
+        // A list may be old. What it is has to be known exactly.
+        let look = self.sys.open(&src.folder, &e.name, How::Look)?.look;
+        let top = self.forever(src, &e.name, look, None).inspect_err(|_| {
+            // All of it or nothing: a folder that is left holds what it held.
+            self.forget(items)
+        })?;
+        self.draft.needs[items..top].fill(Some(top));
+        self.draft.plan.items[top].known = Some(from.to_owned());
+        let lies = src.folder.place.join(e.name.os());
+        for place in &mut self.draft.plan.folders[folders..] {
+            if let Ok(rest) = place.place.strip_prefix(&lies) {
+                place.shown = from.join(rest)
+            }
+        }
+        Ok(top)
+    }
 }
 #[derive(Default)]
 struct Sum {
@@ -1146,5 +1505,6 @@ struct Sum {
 /// Windows' engine takes neither such a name nor such a path to the bin.
 pub(crate) fn fits_bin(path: &Path) -> bool {
     let path = plain(path);
-    !shell_reads_another(&path) && wide(path.as_os_str()).len() < 259
+    let device = Name::of(&path).is_some_and(|n| n.is_a_device());
+    !shell_reads_another(&path) && !device && wide(path.as_os_str()).len() < 259
 }

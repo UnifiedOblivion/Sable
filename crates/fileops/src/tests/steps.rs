@@ -6,7 +6,7 @@ use crate::{job::*, journal, lab::*, sys::*};
 use std::sync::Mutex;
 
 /// Every step, with its name for the table.
-fn steps() -> Vec<Step> {
+pub fn steps() -> Vec<Step> {
     use Step::*;
     let mut all = vec![
         FlushNew,
@@ -22,12 +22,14 @@ fn steps() -> Vec<Step> {
         FlushBack,
         FlushRestored,
         FlushBinned,
+        FlushEmptied,
         FlushDirect,
         FlushFirst,
         FlushCleared,
         FlushEnd,
         FlushAgain,
         FlushRecord,
+        FlushCut,
         FlushFound,
         FlushJournal,
         FlushSwap,
@@ -36,10 +38,16 @@ fn steps() -> Vec<Step> {
         ProofOfLinks,
         ProofOfFolder,
         ProofAgain,
+        ProofOfAside,
+        RoomInBin,
+        SameFile,
+        SameTemp,
+        SameOld,
+        StaysWithOld,
     ];
-    // Those of the first record, a plan, and of the two that are not about a
-    // job have tests of their own: without them nothing goes at all.
-    all.extend((2..=23).filter(|n| ![18, 20].contains(n)).map(Record));
+    // Those of the first record, a plan, of the two that are not about a job,
+    // and of a report that was seen have tests of their own.
+    all.extend((2..=24).filter(|n| ![18, 20].contains(n)).map(Record));
     all
 }
 /// Red in none of the ways below, and why that is so.

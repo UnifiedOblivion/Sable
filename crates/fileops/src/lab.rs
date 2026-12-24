@@ -5,6 +5,7 @@
 //! for: a second drive, a stick, a full disk, a bin that is not the owner's,
 //! a power cut, a drive that is pulled out, a copy that is not one.
 use crate::{
+    bin,
     disk::*,
     guard::*,
     names::*,
@@ -28,8 +29,40 @@ const MARK: &str = "sable-fileops-";
 fn temp() -> PathBuf {
     plain(&std::fs::canonicalize(std::env::temp_dir()).unwrap())
 }
+/// Whether a process with this number runs, or may.
+fn runs(process: u32) -> bool {
+    use windows::Win32::{Foundation::*, System::Threading::*};
+    match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, process) } {
+        Ok(p) => {
+            let ended = unsafe { WaitForSingleObject(p, 0) } == WAIT_OBJECT_0;
+            let _ = unsafe { CloseHandle(p) };
+            !ended
+        }
+        // Nobody has this number.
+        Err(e) => e.code() != ERROR_INVALID_PARAMETER.to_hresult(),
+    }
+}
+/// Rooms of runs that were ended early: older than an hour, and their process
+/// is gone. What a link in one of them leads to stays.
+fn clear_old_rooms() {
+    for e in std::fs::read_dir(temp()).unwrap().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Ok(meta) = e.metadata() else { continue };
+        if !name.starts_with(MARK) || !meta.is_dir() {
+            continue;
+        }
+        let age = meta.created().ok().and_then(|c| c.elapsed().ok());
+        let old = age.is_some_and(|a| a > std::time::Duration::from_secs(3600));
+        let process = name.rsplit('-').nth(1).and_then(|p| p.parse().ok());
+        if old && process.is_some_and(|p| !runs(p)) {
+            let _ = std::fs::remove_dir_all(verbatim(&e.path()).unwrap());
+        }
+    }
+}
 impl Room {
     pub fn new(what: &str) -> Self {
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(clear_old_rooms);
         // One of a process that was killed may still be there.
         let n = windows::core::GUID::new().unwrap().to_u128() as u32;
         let name = format!("{MARK}{what}-{}-{n:08x}", std::process::id());
@@ -104,6 +137,8 @@ pub struct Rules {
     /// The disks remember only what was flushed, and `Lab::lose` is the power
     /// that goes. The number decides what they still had in their memory.
     pub power: Option<u64>,
+    /// And they keep no more than what a flush was really about.
+    pub harsh: bool,
     /// The disks of a process that was killed: what it had not flushed is still
     /// in their memory. In place of new ones.
     pub memory: Option<Arc<Disk>>,
@@ -122,6 +157,8 @@ pub struct Rules {
     /// Attributes and a reparse tag that files below these seem to have: an
     /// encrypted one, or one that a cloud keeps.
     pub marks: Vec<(PathBuf, u32, u32)>,
+    /// A short name, as sticks and older drives give them, and whose it is.
+    pub short: Option<(&'static str, &'static str)>,
     /// The step the engine leaves out.
     pub without: Option<Step>,
     /// The call with this number fails with this code.
@@ -153,6 +190,7 @@ impl Default for Rules {
             stop: None,
             kill: false,
             power: None,
+            harsh: false,
             memory: None,
             deaf: false,
             pull: None,
@@ -160,6 +198,7 @@ impl Default for Rules {
             full: false,
             mute: false,
             marks: vec![],
+            short: None,
             without: None,
             fail: None,
             always: vec![],
@@ -353,10 +392,10 @@ impl Lab {
         Arc::new(Self {
             real: Real::new(Guard::only(room).unwrap()),
             room: room.to_owned(),
-            disk: rules
-                .memory
-                .clone()
-                .or_else(|| rules.power.map(|seed| Arc::new(Disk::new(room, seed)))),
+            disk: rules.memory.clone().or_else(|| {
+                let new = |seed| Arc::new(Disk::new(room, seed, rules.harsh));
+                rules.power.map(new)
+            }),
             rules,
             count: AtomicU64::new(0),
             dead: AtomicBool::new(false),
@@ -512,6 +551,8 @@ impl Lab {
                 id: if v.lasting_ids() { folder.stamp.id } else { 0 },
                 ..folder.stamp
             };
+            // Servers do not say whether they tell letters apart.
+            folder.cased &= v.local;
         }
     }
     /// What this PC cannot make: a file that is encrypted or in a cloud.
@@ -548,10 +589,10 @@ impl Lab {
             for e in list.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 if let Some(rest) = name.strip_prefix("$I") {
-                    let was = std::fs::read_to_string(e.path()).unwrap();
+                    let was = bin::note_says(&std::fs::read(e.path()).unwrap()).unwrap();
                     let place = e.path().with_file_name(format!("$R{rest}"));
                     if std::fs::symlink_metadata(&place).is_ok() {
-                        out.insert(was, place);
+                        out.insert(was.to_string_lossy().into_owned(), place);
                     }
                 }
             }
@@ -582,6 +623,12 @@ impl Lab {
             Some(disk) => disk.rename(volume, file, to, name),
             None => self.real.rename(file, to, name),
         }
+    }
+    /// The file that is really meant by this short name.
+    fn long(&self, at: &Folder, name: &Name) -> Option<Name> {
+        let (short, long) = self.rules.short?;
+        let meant = name.to_string() == short && at.place.join(long).exists();
+        Name::text(long).ok().filter(|_| meant)
     }
     /// Something new is there now.
     fn made(&self, volume: VolumeId, path: &Path) {
@@ -635,7 +682,7 @@ impl Lab {
                     .map(|e| format!(".{}", e.to_string_lossy()))
                     .unwrap_or_default();
                 let note = bin.join(format!("$I{n:08x}{end}"));
-                std::fs::write(&note, plain(&path).to_string_lossy().as_bytes()).map_err(io)?;
+                std::fs::write(&note, bin::note(&plain(&path))).map_err(io)?;
                 self.made(volume, &note);
                 let home = self.real.folder(&bin, Will::Change)?;
                 let new = Name::text(&format!("$R{n:08x}{end}")).unwrap();
@@ -727,7 +774,7 @@ impl Lab {
         unreachable!()
     }
     /// The orders by Windows' own engine, with what it did written down.
-    fn really(&self, orders: &[Order], told: Told) -> Vec<Res<Arrived>> {
+    fn really(&self, orders: &[Order], told: ToldOfAll, waits: &dyn Fn()) -> Vec<Res<Arrived>> {
         let place = |f: &Folder, n: &Name| f.place.join(n.os());
         let was: Vec<_> = orders
             .iter()
@@ -741,7 +788,7 @@ impl Lab {
             })
             .collect();
         // Never with the question for an administrator.
-        let said = self.real.shell(orders, false, told);
+        let said = self.real.shell(orders, false, told, waits);
         for ((order, was), r) in orders.iter().zip(was).zip(&said) {
             let Ok(Arrived::Named(name)) = r else {
                 continue;
@@ -802,7 +849,8 @@ impl Sys for Lab {
             Self::below(Call::Open, at, name),
             || (),
             || {
-                let mut file = self.real.open(at, name, how)?;
+                let long = self.long(at, name).filter(|_| how != How::New);
+                let mut file = self.real.open(at, long.as_ref().unwrap_or(name), how)?;
                 self.marked(&at.dos.join(name.os()), &mut file.look);
                 match (how, &self.disk) {
                     (How::New, _) => self.made(at.volume.id, &at.dos.join(name.os())),
@@ -1029,6 +1077,9 @@ impl Sys for Lab {
                 if file.look.stamp.volume != to.volume.id {
                     return Err(Fault::new(Call::Rename, 17));
                 }
+                if self.long(to, name).is_some() {
+                    return Err(Fault::new(Call::Rename, 183));
+                }
                 self.does_rename(to.volume.id, file, to, name)
             },
         )
@@ -1082,7 +1133,13 @@ impl Sys for Lab {
     fn may_link(&self) -> bool {
         self.rules.links
     }
-    fn shell(&self, orders: &[Order], _asking: bool, told: Told) -> Vec<Res<Arrived>> {
+    fn shell(
+        &self,
+        orders: &[Order],
+        _asking: bool,
+        told: ToldOfAll,
+        waits: &dyn Fn(),
+    ) -> Vec<Res<Arrived>> {
         let real = self.rules.bin == BinIs::Real;
         let (folder, name) = match &orders[0] {
             Order::Copy { to, .. } | Order::Restore { to, .. } => *to,
@@ -1101,7 +1158,7 @@ impl Sys for Lab {
             if orders.is_empty() {
                 vec![]
             } else if real || own {
-                self.really(orders, told)
+                self.really(orders, told, waits)
             } else if self.rules.bin == BinIs::Off
                 && matches!(orders.first(), Some(Order::Recycle { .. }))
             {
@@ -1110,7 +1167,12 @@ impl Sys for Lab {
                     .map(|_| Err(Fault::new(Call::Shell, NO_BIN)))
                     .collect()
             } else {
-                orders.iter().map(|o| self.order(o)).collect()
+                let one = |(n, o)| {
+                    let said = self.order(o);
+                    told(0, n as u32 + 1);
+                    said
+                };
+                orders.iter().enumerate().map(one).collect()
             }
         };
         let half = || {
@@ -1155,6 +1217,15 @@ impl Sys for Lab {
                 _ => Ok(BinRoom { on: false, free: 0 }),
             },
         )
+    }
+    /// Never the owner's, whatever bin the test has.
+    fn bins(&self, drive: Option<&Path>) -> Vec<PathBuf> {
+        let local = self.rules.volumes.iter().filter(|v| v.1.local);
+        let drives = local.map(|v| &v.0).chain([&self.room]);
+        match drive {
+            Some(path) => vec![self.bin_of(path)],
+            None => drives.map(|d| self.bin_of(d)).collect(),
+        }
     }
     fn holders(&self, at: &Folder, name: &Name) -> Vec<Holder> {
         // Windows takes a quarter of a second to say.
@@ -1201,6 +1272,43 @@ mod tests {
         let read = |p: &str| as_windows_reads(Path::new(p)).display().to_string();
         assert_eq!(read(r"\\?\C:\a\twin.\f.txt "), r"C:\a\twin\f.txt");
         assert_eq!(read(r"C:\a\ b\.c"), r"C:\a\ b\.c");
+    }
+    /// Only a room of a run that has ended long ago, and only what is in it.
+    #[test]
+    fn old_rooms_go() {
+        let other = Room::new("stays");
+        std::fs::write(other.at("f"), b"x").unwrap();
+        let mut ended = std::process::Command::new("cmd");
+        let mut ended = ended.args(["/c", "exit"]).spawn().unwrap();
+        ended.wait().unwrap();
+        let ended = ended.id();
+        let sys = Real::new(Guard::only(other.path()).unwrap());
+        // Made in the guarded room, dressed there, and then put beside it.
+        let make = |process: u32, hours: u64| {
+            let name = Name::text(&format!("{MARK}old-{process}-{hours:08x}")).unwrap();
+            let here = other.at(&name.to_string());
+            std::fs::create_dir(&here).unwrap();
+            junction(&here.join("way"), other.path());
+            let home = sys.folder(other.path(), Will::Change).unwrap();
+            let file = sys.open(&home, &name, How::Dress).unwrap();
+            let created = Some(sys.now() - hours * 3600 * 10_000_000 - 1);
+            let dress = Dress {
+                attrs: None,
+                written: None,
+                created,
+            };
+            sys.dress(&file, dress).unwrap();
+            drop(file);
+            let there = temp().join(name.os());
+            std::fs::rename(&here, &there).unwrap();
+            Room(there)
+        };
+        let (old, new) = (make(ended, 2), make(ended, 0));
+        let mine = make(std::process::id(), 3);
+        clear_old_rooms();
+        assert!(!old.path().exists());
+        assert!(new.path().exists() && mine.path().exists());
+        assert!(other.at("f").exists(), "it was only a way to it");
     }
     /// One that was pulled out stays away, by every way to it.
     #[test]
