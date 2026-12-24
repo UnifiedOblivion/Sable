@@ -369,6 +369,18 @@ fn memory(bytes: &[u8]) -> STGMEDIUM {
     }
 }
 
+/// Somebody else may have the clipboard open for a moment, as our own window
+/// has when it hears of something new there. Every program tries again.
+fn tries<T>(mut open: impl FnMut() -> windows::core::Result<T>) -> T {
+    let end = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match open() {
+            Ok(it) => return it,
+            Err(e) => assert!(std::time::Instant::now() < end, "{e}"),
+        }
+        pump(10)
+    }
+}
 fn run(what: &str, files: Vec<PathBuf>) {
     unsafe { OleInitialize(None).unwrap() };
     match what {
@@ -382,7 +394,7 @@ fn run(what: &str, files: Vec<PathBuf>) {
                 later: None,
             }
             .into();
-            unsafe { OleSetClipboard(&object).unwrap() };
+            tries(|| unsafe { OleSetClipboard(&object) });
             say("ready");
             told();
         }
@@ -391,7 +403,7 @@ fn run(what: &str, files: Vec<PathBuf>) {
         "pastes" => {
             say("ready");
             let how = told();
-            let object = unsafe { OleGetClipboard() }.unwrap();
+            let object = tries(|| unsafe { OleGetClipboard() });
             let wants = effect(&object, "Preferred DropEffect");
             let there = platform_win::exchange::Offer::of(&object).files().unwrap();
             for file in &there {
@@ -423,7 +435,7 @@ fn run(what: &str, files: Vec<PathBuf>) {
         "promises" => {
             let all = files.iter().map(|f| f.display().to_string()).collect();
             let object: IDataObject = Promises { all, later: None }.into();
-            unsafe { OleSetClipboard(&object).unwrap() };
+            tries(|| unsafe { OleSetClipboard(&object) });
             say("ready");
             told();
         }
@@ -440,7 +452,7 @@ fn run(what: &str, files: Vec<PathBuf>) {
         }
         // Says that there are files, and has nothing when it is asked.
         "forgets" => unsafe {
-            OpenClipboard(Some(window())).unwrap();
+            tries(|| OpenClipboard(Some(window())));
             EmptyClipboard().unwrap();
             SetClipboardData(CF_HDROP.0.into(), None).ok();
             let wants = memory(&2u32.to_le_bytes());
@@ -453,7 +465,7 @@ fn run(what: &str, files: Vec<PathBuf>) {
         },
         // Has the clipboard open and does not let go of it.
         "holds" => unsafe {
-            OpenClipboard(Some(window())).unwrap();
+            tries(|| OpenClipboard(Some(window())));
             say("ready");
             let mut line = String::new();
             let _ = std::io::stdin().read_line(&mut line);
