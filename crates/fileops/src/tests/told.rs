@@ -341,6 +341,105 @@ fn a_job_that_goes_on_is_as_far_as_it_was() {
     let (_, all) = words(&w, id, true);
     assert!(far(all.last().unwrap()), "{all:?}")
 }
+/// What every job said about itself when it began and while it went on.
+fn abouts(all: &[(u128, Hear)], number: u128) -> (Vec<About>, Vec<About>) {
+    let of = |f: fn(&Hear) -> Option<&About>| {
+        let mine = all.iter().filter(|h| h.0 == number);
+        mine.filter_map(|h| f(&h.1).cloned()).collect()
+    };
+    let begun = of(|h| match h {
+        Hear::Begun(_, _, about, _) => Some(about),
+        _ => None,
+    });
+    let goes_on = of(|h| match h {
+        Hear::Progress(_, about) => Some(about),
+        _ => None,
+    });
+    (begun, goes_on)
+}
+/// A window hears of a job that another process has asked for which files it is
+/// about and where they go: while it runs, when the window comes later, and
+/// from the next worker, which has only the journal.
+#[test]
+fn every_window_hears_what_a_job_is_about() {
+    let room = Room::new("about");
+    let ask = many(&room);
+    let about = About {
+        first: room.at(r"a/0"),
+        count: 60,
+        to: Some(room.at("b")),
+    };
+    let (_, w) = worker(&room, slow(&room), STAYS);
+    let (one, other) = (Window::of(&room), Window::of(&room));
+    other.client.resume();
+    assert!(matches!(other.any(SOON), Some((0, Hear::Hello(_)))));
+    let n = one.client.ask(ask);
+    let is_told = |all: &[(u128, Hear)]| {
+        let (begun, goes_on) = abouts(all, n);
+        assert!(!begun.is_empty() && !goes_on.is_empty(), "{all:?}");
+        for said in begun.iter().chain(&goes_on) {
+            assert_eq!(*said, about)
+        }
+    };
+    assert!(matches!(one.next(n), Hear::Begun(..)));
+    let late = Window::of(&room);
+    late.client.resume();
+    std::thread::sleep(Duration::from_millis(200));
+    crate::work::make_way(&room.at("home"), SOON);
+    w.join().unwrap().unwrap();
+    for window in [&other, &late] {
+        is_told(&all_of(window))
+    }
+    drop((one, other, late));
+
+    let (_, w) = worker(&room, slow(&room), STAYS);
+    let window = Window::of(&room);
+    window.client.resume();
+    let mut all = vec![];
+    while !all.iter().any(|h| matches!(h, (_, Hear::Ended(_)))) {
+        all.push(window.any(SOON).expect("it goes on"))
+    }
+    is_told(&all);
+    // A step back is about the same files.
+    let Some((_, Hear::Ended(r))) = all.pop() else {
+        panic!()
+    };
+    let n = window.client.undo(r.id);
+    let Hear::Begun(_, Kind::Undo, of, _) = window.next(n) else {
+        panic!()
+    };
+    assert_eq!(of, about);
+    window.next_end(n);
+    drop(window);
+    w.join().unwrap().unwrap();
+}
+/// What a job says of itself, by what it was asked for: as the user named it,
+/// and not the files that lie in it.
+#[test]
+fn what_each_request_is_about() {
+    let (at, to) = (|s: &str| std::path::PathBuf::from(s), r"C:\to");
+    let two = || vec![at(r"C:\a\dir"), at(r"C:\a\2")];
+    let name = |s: &str| crate::names::Name::text(s).unwrap();
+    let about = |ask: Ask| About::of(&ask);
+    let some = |first: &str, count, to: Option<&str>| About {
+        first: at(first),
+        count,
+        to: to.map(at),
+    };
+    let dir = r"C:\a\dir";
+    assert_eq!(
+        about(Ask::Copy(two(), at(to), false)),
+        some(dir, 2, Some(to))
+    );
+    assert_eq!(about(Ask::Move(two(), at(to))), some(dir, 2, Some(to)));
+    assert_eq!(about(Ask::Recycle(two())), some(dir, 2, None));
+    assert_eq!(about(Ask::Delete(two())), some(dir, 2, None));
+    let pairs = vec![(at(dir), name("x")), (at(r"C:\a\2"), name("y"))];
+    assert_eq!(about(Ask::Rename(pairs)), some(dir, 2, None));
+    let new = Ask::NewFolder(at(r"C:\a"), name("new"));
+    assert_eq!(about(new), some(r"C:\a\new", 1, None));
+}
+
 /// B34, below the worker: a file or a name that an open job needs is left as
 /// it is, and what else was asked for is done.
 #[test]

@@ -165,11 +165,25 @@ impl Item {
     }
 }
 wire! {
+/// What a job is about, for somebody who did not ask for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct About {
+    /// The first thing that was named, as the user knows it.
+    pub first: PathBuf,
+    /// How many were named. What lies in a folder is not counted.
+    pub count: u32,
+    /// The folder they go to, where they go to one.
+    pub to: Option<PathBuf>,
+}
+}
+wire! {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     /// The number the request came with. The same number is the same job.
     pub number: u128,
     pub kind: Kind,
+    /// For `Undo` and `Redo` that of the first job.
+    pub about: About,
     pub time: u64,
     pub folders: Vec<Place>,
     pub items: Vec<Item>,

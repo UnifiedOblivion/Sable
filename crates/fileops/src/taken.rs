@@ -163,6 +163,7 @@ mod tests {
         Plan {
             number,
             kind: Kind::Copy,
+            about: About::default(),
             time: 0,
             folders: [r"C:\a", r"C:\a\d", r"E:\b", r"E:\b\d", r"C:\"]
                 .map(place)

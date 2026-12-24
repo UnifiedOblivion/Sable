@@ -698,6 +698,7 @@ mod tests {
         Plan {
             number: 1,
             kind: Kind::Copy,
+            about: About::default(),
             time: 2,
             folders: vec![Place {
                 place: r"\\?\C:\x".into(),

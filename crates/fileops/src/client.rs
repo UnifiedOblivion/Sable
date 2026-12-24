@@ -240,7 +240,7 @@ fn is_the_last_word(hear: &Hear) -> bool {
             | Hear::Waits
             | Hear::Asked(..)
             | Hear::Begun(..)
-            | Hear::Progress(_)
+            | Hear::Progress(..)
             | Hear::Halted(_)
             | Hear::Leaving
     )

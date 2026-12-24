@@ -64,8 +64,8 @@ pub enum Hear {
     /// It is on record now, and will come to its end whatever happens. Only
     /// when `Halted` with `Journal` comes next, nobody can say yet whether it
     /// is, and nothing was changed.
-    Begun = 4 (id: JobId, kind: Kind, told: Vec<(PathBuf, Note)>),
-    Progress = 5 (progress: Progress),
+    Begun = 4 (id: JobId, kind: Kind, about: About, told: Vec<(PathBuf, Note)>),
+    Progress = 5 (progress: Progress, about: About),
     /// Settled: on the disk, and nothing more will happen.
     Ended = 6 (report: Report),
     /// Nothing was changed.

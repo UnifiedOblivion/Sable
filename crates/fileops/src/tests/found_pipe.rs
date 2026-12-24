@@ -177,7 +177,11 @@ fn w10_a_job_that_waits_for_its_drive() {
     let n = window.client.ask(ask(&room, 1));
     let pipe = worker.come().unwrap();
     assert_eq!(hears(&pipe).0, n);
-    say(&pipe, n, &Hear::Begun(1, Kind::Recycle, vec![]));
+    say(
+        &pipe,
+        n,
+        &Hear::Begun(1, Kind::Recycle, About::default(), vec![]),
+    );
     say(&pipe, n, &Hear::Halted(Trouble::Gone));
     assert!(matches!(window.next(n), Hear::Begun(..)));
     assert_eq!(window.next(n), Hear::Halted(Trouble::Gone));

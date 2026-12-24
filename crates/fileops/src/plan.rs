@@ -26,6 +26,24 @@ pub enum Ask {
     Delete = 6 (what: Vec<PathBuf>),
 }
 }
+impl About {
+    pub fn of(ask: &Ask) -> Self {
+        let some = |all: &[PathBuf], to: Option<&PathBuf>| Self {
+            first: all.first().map(|p| plain(p)).unwrap_or_default(),
+            count: all.len() as u32,
+            to: to.map(|p| plain(p)),
+        };
+        match ask {
+            Ask::Copy(from, to, _) | Ask::Move(from, to) => some(from, Some(to)),
+            Ask::Rename(pairs) => Self {
+                count: pairs.len() as u32,
+                ..some(pairs.first().map(|p| &p.0).cloned().as_slice(), None)
+            },
+            Ask::NewFolder(at, name) => some(&[at.join(name.os())], None),
+            Ask::Recycle(what) | Ask::Delete(what) => some(what, None),
+        }
+    }
+}
 wire! {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Question {
@@ -144,6 +162,7 @@ pub fn make(sys: &dyn Sys, number: u128, ask: &Ask) -> Draft {
         Ask::Delete(what) => maker.away(what, true),
     };
     let mut draft = maker.draft;
+    draft.plan.about = About::of(ask);
     if let Err(f) = r {
         draft.refused = Some(f.into())
     }
@@ -157,6 +176,7 @@ impl Draft {
             plan: Plan {
                 number,
                 kind,
+                about: About::default(),
                 time: sys.now(),
                 folders: vec![],
                 items: vec![],

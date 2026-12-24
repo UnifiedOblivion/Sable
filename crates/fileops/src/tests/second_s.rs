@@ -419,7 +419,10 @@ fn e11_a_cancel_that_is_forgotten() {
     let (heard, _) = unframe::<Say>(|b| first.read(b)).unwrap();
     assert_eq!(heard, n);
     first
-        .write(&frame(n, &Hear::Begun(7, Kind::Move, vec![])))
+        .write(&frame(
+            n,
+            &Hear::Begun(7, Kind::Move, About::default(), vec![]),
+        ))
         .unwrap();
     assert!(matches!(window.next(n), Hear::Begun(..)));
     drop(first);

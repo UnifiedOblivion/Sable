@@ -63,6 +63,7 @@ pub fn turned(
     // Every job about this one has the same folders.
     draft.over(first.plan.folders.clone());
     draft.plan.of = Some(first.id);
+    draft.plan.about = first.plan.about.clone();
     let mut bad = vec![];
     let mut all: Vec<_> = last(jobs, first).into_iter().enumerate().collect();
     // What came last goes first.

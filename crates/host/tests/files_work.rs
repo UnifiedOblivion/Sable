@@ -148,7 +148,7 @@ impl Window {
                 .heard
                 .recv_timeout(left)
                 .expect("an answer from the worker");
-            if n == number && !matches!(hear, Hear::Progress(_) | Hear::Queued | Hear::Waits) {
+            if n == number && !matches!(hear, Hear::Progress(..) | Hear::Queued | Hear::Waits) {
                 return hear;
             }
         }
@@ -259,7 +259,7 @@ fn as_a_window() {
     window
         .client
         .answer(n, round, vec![(q[0].id, Answer::Both)]);
-    let Hear::Begun(id, Kind::Copy, _) = window.next(n) else {
+    let Hear::Begun(id, Kind::Copy, _, _) = window.next(n) else {
         panic!()
     };
     // Setup offers to end a Sable that hangs, and knows it by such a window.

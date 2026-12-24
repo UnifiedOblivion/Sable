@@ -86,7 +86,7 @@ impl Window {
             let hear = self.about(number, until).expect("an answer in time");
             match hear {
                 // Tests in other processes want their turn with Windows too.
-                Hear::Progress(_) | Hear::Queued | Hear::Waits | Hear::Hello(_) => {}
+                Hear::Progress(..) | Hear::Queued | Hear::Waits | Hear::Hello(_) => {}
                 hear => return hear,
             }
         }
@@ -158,7 +158,7 @@ fn a_job_a_question_and_undo_over_the_pipe() {
     window
         .client
         .answer(n, round, vec![(q[0].id, Answer::Replace)]);
-    let Hear::Begun(id, Kind::Copy, _) = window.next(n) else {
+    let Hear::Begun(id, Kind::Copy, _, _) = window.next(n) else {
         panic!()
     };
     let r = report(window.next(n));

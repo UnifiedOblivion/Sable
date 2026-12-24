@@ -161,7 +161,7 @@ impl Window {
         let Some(q) = queue.as_mut() else { return };
         // One that does not read misses a few numbers of the progress, and
         // one that never reads is let go of.
-        if matches!(hear, Hear::Progress(_)) && q.len() > 50 {
+        if matches!(hear, Hear::Progress(..)) && q.len() > 50 {
             return;
         }
         if q.len() > 10_000 {
@@ -250,10 +250,21 @@ impl Entry {
     /// One that was found in the journal.
     fn of_before(job: &Job) -> Self {
         Self {
-            begun: Some(Hear::Begun(job.id, job.plan.kind, vec![])),
+            begun: Some(Hear::Begun(
+                job.id,
+                job.plan.kind,
+                job.plan.about.clone(),
+                vec![],
+            )),
             unlooked: true,
             silent: job.settled.is_some(),
             ..Self::new(None)
+        }
+    }
+    fn about(&self) -> About {
+        match &self.begun {
+            Some(Hear::Begun(_, _, about, _)) => about.clone(),
+            _ => About::default(),
         }
     }
 }
@@ -298,6 +309,7 @@ impl Drop for Turn<'_> {
 struct Watcher<'a> {
     worker: &'a Worker,
     number: u128,
+    about: About,
     cancel: Arc<AtomicBool>,
     start: Instant,
     told: AtomicU64,
@@ -312,7 +324,8 @@ impl Watch for Watcher<'_> {
                 .compare_exchange(last, now + 50, Relaxed, Relaxed)
                 .is_ok()
         {
-            self.worker.say(self.number, Hear::Progress(p))
+            self.worker
+                .say(self.number, Hear::Progress(p, self.about.clone()))
         }
     }
     fn stop(&self) -> bool {
@@ -337,7 +350,7 @@ impl Worker {
         let mut state = self.state();
         // One that leaves only says what is certain. All else the next worker
         // says anew, to a window that still waits for it.
-        if state.closing && !matches!(hear, Hear::Ended(_) | Hear::Progress(_)) {
+        if state.closing && !matches!(hear, Hear::Ended(_) | Hear::Progress(..)) {
             return;
         }
         if state.jobs.get(&number).is_none_or(|e| !e.silent) {
@@ -503,6 +516,7 @@ impl Worker {
                     draft.answer(&*self.engine.sys, &answers);
                 }
                 let (told, kind) = (draft.told.clone(), draft.plan.kind);
+                let about = draft.plan.about.clone();
                 let (id, not) = match self.engine.begin(draft) {
                     Ok(it) => it,
                     Err(why) => {
@@ -515,7 +529,7 @@ impl Worker {
                     done: 0,
                     rest: not,
                 });
-                let begun = Hear::Begun(id, kind, told);
+                let begun = Hear::Begun(id, kind, about, told);
                 if let Some(e) = self.state().jobs.get_mut(&number) {
                     e.begun = Some(begun.clone())
                 }
@@ -524,10 +538,14 @@ impl Worker {
             }
         };
         while turn.is_some() {
-            let cancel = self.state().jobs[&number].cancel.clone();
+            let (cancel, about) = {
+                let e = &self.state().jobs[&number];
+                (e.cancel.clone(), e.about())
+            };
             let watch = Watcher {
                 worker: self,
                 number,
+                about,
                 cancel,
                 start: Instant::now(),
                 told: AtomicU64::new(0),
