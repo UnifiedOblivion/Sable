@@ -127,47 +127,7 @@ impl Files {
             };
             let _ink = c.pale_scope(c.is_pale() && !red);
             let (x, y) = (c.snap(at.x + at.w / 2.), c.snap(at.mid()));
-            let k = c.px;
-            let half = (5. / k).round() * k;
-            match spot {
-                Spot::Least => c.fill(x - half, y, 2. * half, k, 0., ink, 1.),
-                Spot::Most if self.maximized => {
-                    let two = 2. * (1. / k).round() * k;
-                    c.ring(
-                        x - half,
-                        y - half + two,
-                        2. * half - two,
-                        2. * half - two,
-                        1.,
-                        ink,
-                        1.,
-                        k,
-                    );
-                    c.line(
-                        x - half + two,
-                        y - half + k / 2.,
-                        x + half,
-                        y - half + k / 2.,
-                        k,
-                        ink,
-                        1.,
-                    );
-                    c.line(
-                        x + half - k / 2.,
-                        y - half,
-                        x + half - k / 2.,
-                        y + half - two,
-                        k,
-                        ink,
-                        1.,
-                    )
-                }
-                Spot::Most => c.ring(x - half, y - half, 2. * half, 2. * half, 1., ink, 1., k),
-                _ => {
-                    c.line(x - half, y - half, x + half, y + half, k, ink, 1.);
-                    c.line(x + half, y - half, x - half, y + half, k, ink, 1.)
-                }
-            }
+            marks::caption(c, spot, self.maximized, (x, y), ink)
         }
     }
     pub(super) fn draw_bar(&self, c: &Canvas, s: &Skin) {

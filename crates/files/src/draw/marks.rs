@@ -1,7 +1,7 @@
 //! The marks that make a style: its folder, its choice, its gauge and its
 //! figures.
 use super::{line, Skin};
-use crate::Rect;
+use crate::{Rect, Spot};
 use render::{
     mix, Canvas, Glyph, InterfaceStyle, Line, Palette, Path, RingGauge, Tone, INK, TABULAR, WHITE,
 };
@@ -315,6 +315,41 @@ pub fn window(c: &Canvas, x: f32, y: f32, part: f32, on: bool, ink: u32) {
         c.fill(at, t + line, line, h - 2. * line, 0., ink, 1.)
     })
 }
+/// The mark on one of the window's own buttons, round a point.
+pub fn caption(c: &Canvas, spot: Spot, maximized: bool, (x, y): (f32, f32), ink: u32) {
+    let k = key(
+        6,
+        ink,
+        match spot {
+            Spot::Least => 0,
+            Spot::Most if maximized => 1,
+            Spot::Most => 2,
+            _ => 3,
+        },
+    );
+    let k1 = c.px;
+    let half = (5. / k1).round() * k1;
+    let edge = half + 2. * k1;
+    c.stamp(k, (x - edge, y - edge), (2. * edge, 2. * edge), |c| {
+        let (from, to, k) = (2. * k1, edge + half, k1);
+        let line = |x0, y0, x1, y1| c.line(x0, y0, x1, y1, k, ink, 1.);
+        match spot {
+            Spot::Least => c.fill(from, edge, 2. * half, k, 0., ink, 1.),
+            Spot::Most if maximized => {
+                let two = 2. * (1. / k).round() * k;
+                let side = 2. * half - two;
+                c.ring(from, from + two, side, side, 1., ink, 1., k);
+                line(from + two, from + k / 2., to, from + k / 2.);
+                line(to - k / 2., from, to - k / 2., to - two)
+            }
+            Spot::Most => c.ring(from, from, 2. * half, 2. * half, 1., ink, 1., k),
+            _ => {
+                line(from, from, to, to);
+                line(to, from, from, to)
+            }
+        }
+    })
+}
 /// How full a drive is. It says so in the style's own way.
 pub fn gauge(c: &Canvas, s: &Skin, at: Rect, used: f32) {
     let full = used > 0.9;
@@ -345,10 +380,12 @@ pub fn gauge(c: &Canvas, s: &Skin, at: Rect, used: f32) {
             }
         }
         InterfaceStyle::Focus => {
-            let y = c.snap(at.mid() - 1.);
-            c.fill(at.x, y, at.w, 2., 1., WHITE, 0.14);
+            // On whole pixels, so its ends are as sharp as its sides.
+            let (x, y, h) = (c.snap(at.x), c.snap(at.mid() - 1.), c.snap(2.));
+            let part = c.snap((at.w * used).max(2.));
+            c.fill(x, y, c.snap(at.w), h, 0., WHITE, 0.14);
             let ink = if full { hue } else { s.quiet() };
-            c.fill(at.x, y, (at.w * used).max(2.), 2., 1., ink, 1.)
+            c.fill(x, y, part, h, 0., ink, 1.)
         }
     }
 }
