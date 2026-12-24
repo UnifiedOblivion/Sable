@@ -15,12 +15,14 @@ Read `CONTRIBUTING.md` for setup, checks and releases, `PRODUCT.md` for what eac
 
 - While you work, test only the crate you changed. Before you finish, run the checks in `CONTRIBUTING.md` once.
 - Many tests use real windows, COM and timing. `-- --test-threads=1`, as in CI, is the result that counts. If a test fails only beside others, run it alone once and report both results.
+- Before you test `sable` with `--bin sable`, run `cargo build --locked -p sable --example odd_menu`. The tests of the menu in Files load that library, and `--bin` doesn't build it.
+- Run the tests of `crates/fileops` with `-- --test-threads=1`, one run at a time on the whole PC, and let them end by themselves. They use the copy engine of Windows, which has one lock for every program. Several at once, or one that is killed, make each rename on that PC wait up to 30 seconds.
 
 ## The PC you are on
 
 - Someone is using this PC, and probably runs Sable. Don't start or stop `sable.exe`, run the `--phase*-proof` modes, or touch `%LOCALAPPDATA%\Sable`, unless the task asks for it.
 - Tests must not take the keyboard focus or the pointer, play sound, or change a Windows setting. Use offline pictures (the `--export-*` modes and the ignored review tests).
-- Never write to drive D. Sable excludes it on purpose, in tests too.
+- Never write to drive D, or read from it. On the PC where Sable is built it is failing. Tests, debug builds and proofs leave it alone by themselves. A release build goes by the list in its settings, which is empty in a new profile. Before you start one with a new profile, put a `left-alone.json` into that folder: `{"drives":[{"letter":"D"}]}`.
 
 ## Finish
 
