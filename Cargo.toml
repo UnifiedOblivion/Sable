@@ -65,6 +65,8 @@ windows = { version = "0.62", features = [
     "Win32_Storage_FileSystem",
     "Win32_Storage_Packaging_Appx",
     "Win32_Storage_EnhancedStorage",
+    "Win32_Storage_Xps",
+    "Win32_Globalization",
     "Win32_System_IO",
     "Win32_System_Environment",
     "Win32_System_Variant",
