@@ -1108,7 +1108,7 @@ fn filing(n: usize, s: &Skin) -> Island {
                 ),
                 vec![job(
                     "Copying “A film with a long name.mkv” to Backup",
-                    "Stops here, and goes on when Sable is back",
+                    "Goes on later",
                     Glyph::Copy,
                 )],
             )

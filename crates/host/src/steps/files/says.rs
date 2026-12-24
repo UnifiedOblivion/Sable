@@ -104,6 +104,19 @@ pub fn refused(files: &[PathBuf]) -> Told {
     };
     (plain(says), plain(next))
 }
+/// How far a job is that stands below another one. Both share one line there,
+/// and a long word about it would leave nothing of what it does.
+pub fn beside(job: &Job, now: f64) -> String {
+    match job.state {
+        Stands::Waits | Stands::WaitsForWindows if !job.stopping => "Waiting".into(),
+        Stands::Leaves if !job.stopping => "Goes on later".into(),
+        Stands::Halted(_) | Stands::Alone => "Held up".into(),
+        _ => {
+            let far = words::how_far(job, now);
+            far.split(", ").next().unwrap_or_default().into()
+        }
+    }
+}
 /// The sign on the resting line, for a screen reader.
 pub fn sign(of: Errand) -> String {
     match of {

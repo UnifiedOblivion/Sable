@@ -224,6 +224,29 @@ fn jobs_are_one_sign_until_somebody_asks() {
     s.until("rest", |app| app.island().errand.is_none());
     s.end()
 }
+/// A job below another one has one line for all of it. The word about how far
+/// it is is a short one there, so that what it does can be read.
+#[test]
+fn a_job_below_another_says_what_it_does() {
+    let mut s = Stage::new("notch-below");
+    s.slow(120);
+    let from = s.large(20);
+    let to = s.room.folder("c");
+    let one = s.copy(from.clone(), "b");
+    let two = s.jobs().ask(Wish::Move(from, to));
+    s.until("one waits for the other", |app| {
+        let job = app.deeds.files.job(two);
+        job.is_some_and(|j| matches!(j.state, Stands::Waits))
+    });
+    s.app.island_click(Control::Jobs).unwrap();
+    let below = &s.app.deed_steps().run[0];
+    assert_eq!(below.says, "Moving 20 items to c");
+    assert_eq!(below.far, "Waiting");
+    s.jobs().cancel(one);
+    s.jobs().cancel(two);
+    s.until("rest", |app| app.island().errand.is_none());
+    s.end()
+}
 /// The harmless answer is the first, and what was chosen is what is done.
 #[test]
 fn a_question_has_its_real_answers() {

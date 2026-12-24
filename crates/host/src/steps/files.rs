@@ -634,18 +634,20 @@ impl App {
     }
     /// How far a job is, with the others beside it.
     fn files_goes(&mut self, number: u128, t: f64) {
-        let step = |job: &Job| Step {
+        let step = |job: &Job, far| Step {
             says: says::plain(words::doing(job)),
             face: Some(Face::Glyph(sign_of(job))),
             mark: At::Doing,
-            far: words::how_far(job, t),
+            far,
         };
         let work = &self.deeds.files;
         let new = !matches!(work.on, Some(On::Goes(n)) if n == number);
-        let Some(job) = work.job(number).map(step) else {
+        let Some(job) = work.job(number) else {
             return;
         };
-        let beside = work.open().filter(|j| j.number != number).map(step);
+        let job = step(job, words::how_far(job, t));
+        let beside = work.open().filter(|j| j.number != number);
+        let beside = beside.map(|j| step(j, says::beside(j, t)));
         let beside: Vec<_> = beside.collect();
         if new {
             self.files_take();
