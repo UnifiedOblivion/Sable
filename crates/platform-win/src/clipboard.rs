@@ -258,14 +258,16 @@ pub fn add_png(owner: HWND, png: &[u8]) -> bool {
 }
 /// The bytes of a `CF_HDROP` naming these files: what Explorer's Copy puts
 /// on the clipboard.
-fn drop_list(paths: &[PathBuf]) -> Vec<u8> {
+pub(crate) fn drop_list(paths: &[PathBuf]) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt;
     // DROPFILES: where the names start, a point, and that they are wide.
     let mut bytes = Vec::new();
     for v in [20u32, 0, 0, 0, 1] {
         bytes.extend_from_slice(&v.to_le_bytes())
     }
     for path in paths {
-        for unit in path.as_os_str().to_string_lossy().encode_utf16().chain([0]) {
+        // Unit by unit: a name need not be good UTF-16 to belong to a file.
+        for unit in path.as_os_str().encode_wide().chain([0]) {
             bytes.extend_from_slice(&unit.to_le_bytes())
         }
     }

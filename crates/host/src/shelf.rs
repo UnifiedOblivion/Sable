@@ -1345,10 +1345,11 @@ impl App {
         }
         drop_target::set_outbound(true);
         let card = card.as_ref().map(|(image, grip)| (&**image, *grip));
-        let outcome = dragout::drag(hwnd, &file, card);
+        let carried = [(file, false)];
+        let outcome = dragout::drag(hwnd, &carried, card, true);
         drop_target::set_outbound(false);
         // A file moved away is no longer the Shelf's to show.
-        if outcome == dragout::Outcome::Moved && !file.exists() {
+        if outcome == dragout::Outcome::Moved && !carried[0].0.exists() {
             self.shelf_action(id, Action::Delete)?
         }
         // The drag ran a loop of its own. Catch up with what it missed.
