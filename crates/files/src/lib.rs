@@ -2,7 +2,7 @@
 //! to that, and how it is drawn. It knows no window of Windows' and asks
 //! nothing of a drive. What it wants done goes out as a [`Want`], and the
 //! answer comes back by its ticket, whenever that is.
-use platform_win::listing::{By, Ejected, Listing, Moment, Place, Sort, Trouble};
+use platform_win::listing::{By, Ejected, Head, Listing, Moment, Place, Sort, Trouble};
 use render::{Image, Renderer};
 use std::{
     cell::RefCell,
@@ -21,6 +21,7 @@ mod draw;
 mod field;
 mod folder;
 mod grid;
+mod groups;
 mod keys;
 mod layout;
 pub mod menu;
@@ -51,10 +52,11 @@ pub use draw::Skin;
 pub use field::Field;
 pub use folder::{Folder, Loaded};
 pub use grid::{Grid, Room, Shape};
+pub use groups::{Heading, GROUPS};
 pub use layout::{Control, Layout, PaneLayout, Rect, Spot, CAPTION, TITLE};
 pub use mouse::Button;
 pub use page::{Cell, Page, Section};
-pub use pane::{Column, Columns, Pane};
+pub use pane::{Column, Columns, Ordered, Pane};
 pub use path::{Address, Choice};
 pub use peek::{Beside, Peek};
 pub use reach::Reach;
@@ -139,6 +141,8 @@ pub enum Deed {
     Restore,
     EmptyBin,
     Sort(By),
+    /// Put the files together by something, or no longer.
+    Group(Option<By>),
     Show(By),
     /// List the folders to go back to, or forward.
     Visits(bool),
@@ -259,13 +263,15 @@ pub struct Iconless {
     pub files: Vec<(u32, PathBuf)>,
 }
 /// What will be seen first of a folder that is read.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct First {
     pub grid: Grid,
     /// Of an icon, in pixels.
     pub px: u32,
     pub top: f64,
     pub high: f32,
+    /// The groups that were folded when somebody was there last.
+    pub(crate) folded: Vec<Head>,
 }
 
 pub struct Files {
@@ -474,12 +480,13 @@ impl Files {
     pub fn first(&self, ticket: u64) -> Option<First> {
         let room = self.room(self.pane_of(ticket));
         let mut panes = self.tabs.iter().flat_map(|t| &t.panes);
-        let (shape, top) = panes.find_map(|p| p.bound_to(ticket))?;
+        let (shape, visit) = panes.find_map(|p| p.bound_to(ticket))?;
         Some(First {
             grid: shape.grid(room),
             px: self.px_of(shape),
-            top,
+            top: visit.top,
             high: room.high,
+            folded: visit.folded.clone(),
         })
     }
     /// How far a folder has been read that takes its time.
@@ -491,7 +498,7 @@ impl Files {
         }
     }
     /// The answer to a [`Want::Order`].
-    pub fn ordered(&mut self, ticket: u64, order: Arc<Vec<u32>>) {
+    pub fn ordered(&mut self, ticket: u64, order: Ordered) {
         let room = self.room(0);
         for pane in self.every_pane() {
             pane.ordered(ticket, &order, room)

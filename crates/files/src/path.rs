@@ -60,6 +60,12 @@ impl Address {
             following: 0,
         }
     }
+    /// From this line on it is about something else: how files are put
+    /// together, and no longer how they look.
+    pub(crate) fn begins_part(&self, i: usize) -> bool {
+        let groups = |i: usize| matches!(self.choices[i], Choice::Deed(Deed::Group(_)));
+        self.under.is_some() && i > 0 && groups(i) && !groups(i - 1)
+    }
 }
 /// The list never covers more of the files than this many lines.
 pub const MOST: usize = 9;

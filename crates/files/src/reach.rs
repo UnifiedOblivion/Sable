@@ -43,12 +43,25 @@ impl Files {
                     f.press(row, ctrl)
                 }
             }
-            Reach::Go => f.cursor = Some(entry),
+            Reach::Go => f.go_on(entry),
             _ => f.only(entry),
         }
         p.reveal(row, room);
         if how == Reach::Open {
             self.open_chosen(false)
+        }
+    }
+    /// Choose the files of a group beside the others, or no longer.
+    pub fn reach_group(&mut self, pane: usize, of: usize, on: bool) {
+        let f = self.panes().get(pane).and_then(|p| p.folder.as_ref());
+        if f.is_some_and(|f| f.is_whole(of) != on) {
+            self.reach(Spot::Group(pane, of));
+            let m = Mods {
+                shift: on,
+                ctrl: !on,
+                ..Default::default()
+            };
+            self.press_group(pane, of, m)
         }
     }
     /// Press a control.
@@ -58,6 +71,9 @@ impl Files {
     /// Open the list a control has, with the keyboard on its first line, or
     /// close it.
     pub fn reach_list(&mut self, spot: Spot, open: bool) {
+        if let Spot::Group(pane, of) = spot {
+            return self.fold(pane, of, !open);
+        }
         self.leave_list();
         self.reach(spot);
         if open {
@@ -81,6 +97,13 @@ impl Files {
                 return;
             }
             Spot::Cell(pane, k) => return self.reach_cell(pane, k),
+            Spot::Group(pane, of) | Spot::FoldGroup(pane, of) => {
+                self.leave_wells();
+                let tab = self.tab;
+                self.tabs[tab].pane = pane;
+                self.part = Part::List;
+                return self.reach_head(of);
+            }
             // Whoever writes a name is there already.
             Spot::Naming => return,
             Spot::Batch(what) => return self.reach_batch(what),

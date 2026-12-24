@@ -1,6 +1,6 @@
 //! Where everything is. The pointer, the keyboard, a screen reader and the
 //! drawing all go by the same list, so what is seen is what is pressed.
-use crate::{path::Crumb, words, Cell, Files, Folder, Pane, Section, Shape, Tile};
+use crate::{path::Crumb, words, Cell, Files, Folder, Heading, Pane, Section, Shape, Tile};
 use platform_win::listing::{By, Place};
 use render::Renderer;
 use std::ops::Range;
@@ -74,6 +74,10 @@ pub enum Spot {
     /// The part of a row beside its name, and the space below all rows.
     Beside(usize, usize),
     Blank(usize),
+    /// The heading of a group, by the group's number, and the mark on it that
+    /// folds the group.
+    Group(usize, usize),
+    FoldGroup(usize, usize),
     Thumb(usize),
     /// Above or below the thumb.
     Track(usize, bool),
@@ -121,6 +125,8 @@ pub struct PaneLayout {
     pub names: Vec<f32>,
     /// The same files in a grid.
     pub tiles: Vec<Tile>,
+    /// The headings of the groups in sight.
+    pub headings: Vec<Heading>,
     /// What is on a page, also what is out of sight, with the line over each
     /// section and how high all of it is.
     pub cells: Vec<Cell>,
@@ -166,6 +172,8 @@ pub const BAR_ROOM: f32 = 14.;
 pub const PLACE: f32 = 28.;
 pub const DRIVE: f32 = 40.;
 pub const CHOICE: f32 = 32.;
+/// Between two parts of a list, with a line in it.
+pub const PART: f32 = 9.;
 pub const TEXT: f32 = 13.;
 /// What is said beside it.
 pub const SMALL: f32 = 11.5;
@@ -192,6 +200,7 @@ impl Files {
         };
         self.lay_title(&mut l);
         self.lay_bar(&mut l, r);
+        self.next_day();
         let now = self.now;
         for (i, p) in l.panes.iter().enumerate() {
             let room = self.room_in(p.list);
@@ -468,7 +477,7 @@ impl Files {
         }
         let g = pane.grid(self.room_in(p.list));
         match pane.folder.as_ref().filter(|_| !pane.is_slow(self.now)) {
-            Some(f) if !f.rows.is_empty() => {
+            Some(f) if !f.is_empty() => {
                 p.rows = f.seen(&g, p.list.h);
                 let seen = p.rows.clone();
                 if let Some((_, x, w)) = p.columns.iter().find(|c| c.0 == By::Name) {
@@ -489,6 +498,9 @@ impl Files {
         }
         for (spot, at, name) in found {
             l.add(spot, at, name)
+        }
+        if self.state(i).is_none() {
+            self.lay_groups(l, i)
         }
     }
     /// The next step of a pane that has nothing to show.
@@ -517,15 +529,27 @@ impl Files {
                 Rect::new(p.path.x, p.path.foot() + 4., w, 0.)
             }
         };
-        let h = lines as f32 * CHOICE + 8.;
+        let parts = (0..a.choices.len()).filter(|i| a.begins_part(*i)).count();
+        let more = parts as f32 * PART + 8.;
+        let most = self.size.1 - at.y - GAP;
+        // A list of what can be done here is there with all its lines, in the
+        // lowest window as well.
+        let high = match a.under {
+            Some(_) => ((most - more) / lines as f32).floor().clamp(20., CHOICE),
+            None => CHOICE,
+        };
         let at = Rect {
-            h: h.min(self.size.1 - at.y - GAP),
+            h: (lines as f32 * high + more).min(most),
             ..at
         };
         l.choices = Some(at);
-        let from = at.y + 4. + if a.trouble.is_some() { CHOICE } else { 0. };
+        let mut y = at.y + 4. + if a.trouble.is_some() { CHOICE } else { 0. };
         for (i, c) in a.choices.iter().enumerate() {
-            let row = Rect::new(at.x + 4., from + i as f32 * CHOICE, at.w - 8., CHOICE);
+            if a.begins_part(i) {
+                y += PART
+            }
+            let row = Rect::new(at.x + 4., y, at.w - 8., high);
+            y += high;
             if row.foot() <= at.foot() {
                 l.add(Spot::Choice(i), row, self.choice_name(c))
             }

@@ -21,6 +21,7 @@ impl View {
             sort: Sort {
                 by: By::Modified,
                 down: true,
+                group: None,
             },
             columns: Columns::bin(),
             shape: Shape::Details,
@@ -159,7 +160,11 @@ fn a_view_is_inherited_until_a_folder_has_its_own() {
     use platform_win::listing::By;
     let mut views = Views::default();
     let by = |by| View {
-        sort: Sort { by, down: true },
+        sort: Sort {
+            by,
+            down: true,
+            group: None,
+        },
         ..Default::default()
     };
     views.set(Path::new(r"C:\Photos"), by(By::Modified));

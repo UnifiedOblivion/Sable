@@ -1,7 +1,7 @@
 //! Where each file of a folder stands: in a row of its own, or beside others
 //! in a grid. All of it is reckoned from a file's place in the order, so a
 //! million files take no longer than ten.
-use crate::{Folder, Key, Row};
+use crate::{groups::HEADING, Folder, Key, Row};
 use std::ops::Range;
 
 /// How the files of a folder are shown.
@@ -146,10 +146,10 @@ impl Grid {
 }
 /// Files that follow one another in lines, and where the first line is.
 #[derive(Clone, Copy, Debug)]
-struct Run {
-    from: usize,
-    to: usize,
-    y: f64,
+pub(crate) struct Run {
+    pub from: usize,
+    pub to: usize,
+    pub y: f64,
 }
 impl Run {
     fn y_of(&self, g: &Grid, row: usize) -> f64 {
@@ -162,15 +162,25 @@ impl Run {
     }
 }
 impl Folder {
-    fn run_of(&self, g: &Grid, _row: usize) -> Run {
+    fn whole(&self, g: &Grid) -> Run {
         Run {
             from: 0,
             to: self.rows.len(),
             y: g.pad as f64,
         }
     }
-    fn run_at(&self, g: &Grid, _y: f64) -> Run {
-        self.run_of(g, 0)
+    /// The files a row stands among: those of its group, or all.
+    fn run_of(&self, g: &Grid, row: usize) -> Run {
+        match self.spans[..] {
+            [] => self.whole(g),
+            _ => self.group_run(g, self.group_of(row)),
+        }
+    }
+    fn run_at(&self, g: &Grid, y: f64) -> Run {
+        match self.spans[..] {
+            [] => self.whole(g),
+            _ => self.group_run(g, self.group_at(g, y)),
+        }
     }
     /// How many files are in lines that begin above a height.
     fn begun(&self, g: &Grid, y: f64) -> usize {
@@ -265,6 +275,7 @@ impl Folder {
     /// How high all of it is.
     fn tall(&self, g: &Grid) -> f64 {
         match self.rows.len() {
+            _ if !self.spans.is_empty() => self.tall_groups(g),
             0 => 0.,
             n => self.place(g, n - 1).1 + (g.high + g.pad) as f64,
         }
@@ -274,10 +285,14 @@ impl Folder {
         (self.tall(g) - view as f64).max(0.)
     }
     /// The lines of a file that is to be seen: with the edge of the list,
-    /// where it is the first or the last one.
+    /// where it is the first or the last one, and with the heading over it.
     fn around(&self, g: &Grid, row: usize) -> (f64, f64) {
         let y = self.place(g, row).1;
-        (y - g.pad as f64, y + (g.high + g.pad) as f64)
+        let above = match self.is_first(self.line(g, row).0) {
+            true => HEADING,
+            false => 0.,
+        };
+        (y - (g.pad + above) as f64, y + (g.high + g.pad) as f64)
     }
     /// Scroll as little as brings a file into sight.
     pub fn reveal(&mut self, row: usize, g: &Grid, view: f32) {

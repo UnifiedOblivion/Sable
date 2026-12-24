@@ -3,6 +3,7 @@
 use super::*;
 use crate::folder::tests::loaded;
 use platform_win::listing::{Drive, DriveKind, Home, Typed, Used};
+mod groups;
 mod icons;
 mod preview;
 mod rename;
@@ -90,6 +91,7 @@ impl Stage {
             list: Arc::new(list),
             names: Arc::new(names),
             order: Arc::new(order),
+            groups: None,
             sort,
             at: None,
             free: None,

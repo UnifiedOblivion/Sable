@@ -18,7 +18,7 @@ pub enum News {
     SoFar(u64, usize),
     /// The first files of a folder that takes long.
     Begun(u64, Box<work::Ready>),
-    Order(u64, Arc<Vec<u32>>),
+    Order(u64, ::files::Ordered),
     Icon(icons::Found),
     Picture(pictures::Found),
     /// Nobody makes pictures of this type.

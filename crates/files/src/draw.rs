@@ -13,6 +13,7 @@ use render::{
 };
 
 mod bars;
+mod groups;
 mod icons;
 pub(crate) mod marks;
 mod names;
@@ -385,15 +386,15 @@ impl Files {
             return (String::new(), false);
         };
         let text = if f.chosen.count() > 0 {
-            words::selected(f.chosen.count(), f.rows.len(), f.chosen.bytes())
+            words::selected(f.chosen.count(), f.count(), f.chosen.bytes())
         } else if !f.filter.trim().is_empty() {
-            words::shown(f.rows.len(), f.all)
+            words::shown(f.count(), f.all)
         } else if let Some(going) = pane.going.as_ref().filter(|_| pane.partly) {
             words::reading(going.so_far.max(f.list.len()))
         } else if pane.partly {
-            words::partly(f.rows.len())
+            words::partly(f.count())
         } else {
-            words::items(f.rows.len())
+            words::items(f.count())
         };
         (text, false)
     }

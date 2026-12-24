@@ -12,6 +12,7 @@ use platform_win::listing::{By, Listing, Sort, FOLDER, HIDDEN, LINK};
 use std::{
     borrow::Cow,
     collections::HashMap,
+    ops::Range,
     sync::{Arc, OnceLock},
 };
 
@@ -75,6 +76,7 @@ fn number(spot: Spot) -> Option<i32> {
         Spot::Batch(Naming::Number) => (33, 0, 0),
         Spot::Batch(Naming::Cancel) => (34, 0, 0),
         Spot::Batch(Naming::Rename) => (35, 0, 0),
+        Spot::Group(p, of) => (GROUP, p, of),
         _ => return None,
     };
     Some(numbered(kind, pane, i))
@@ -84,6 +86,8 @@ fn numbered(kind: i32, pane: usize, i: usize) -> i32 {
 }
 /// One of the names on the sheet for many of them.
 const NAME_LINE: i32 = 36;
+/// The heading of a group.
+const GROUP: i32 = 37;
 /// The number of a file. The one its drive knows it by stays when others
 /// come and go beside it.
 fn row_number(list: &Listing, entry: u32, pane: usize) -> i32 {
@@ -110,6 +114,9 @@ struct Rows {
     px: u32,
     /// How many stand beside each other, for a grid.
     across: Option<usize>,
+    /// The rows of each group, or all, and how many lines a grid has above
+    /// them.
+    runs: Vec<(Range<usize>, usize)>,
     /// The row of each number, made when one out of sight is asked for.
     places: OnceLock<HashMap<i32, u32>>,
 }
@@ -125,6 +132,12 @@ impl Rows {
         };
         let on = p.columns.0.iter().filter(|c| c.on && c.by != By::Name);
         let columns = on.map(|c| c.by).filter(|by| there(*by)).collect();
+        let mut above = 0;
+        let runs = f.runs().into_iter().map(|(from, to)| {
+            let lines = (to - from).div_ceil(g.across);
+            above += lines;
+            (from..to, above - lines)
+        });
         Self {
             pane,
             list: f.list.clone(),
@@ -138,6 +151,7 @@ impl Rows {
             whole_day: shared.whole_day,
             px: files.px_of(p.shape),
             across: (!g.is_list()).then_some(g.across),
+            runs: runs.collect(),
             places: OnceLock::new(),
         }
     }
@@ -244,16 +258,26 @@ impl Long for Rows {
     }
     fn grid(&self) -> Option<(i32, i32)> {
         let across = self.across?;
-        Some((self.rows.len().div_ceil(across) as i32, across as i32))
+        let (last, above) = self.runs.last()?;
+        let lines = above + last.len().div_ceil(across);
+        Some((lines as i32, across as i32))
     }
     fn at(&self, line: i32, column: i32) -> Option<i32> {
-        let row = line as usize * self.across? + column as usize;
-        let entry = self.rows.get(row)?;
+        let (line, column) = (usize::try_from(line).ok()?, usize::try_from(column).ok()?);
+        let across = self.across.filter(|n| column < *n)?;
+        // Of several that begin with one line, only the last has files.
+        let run = self.runs.partition_point(|r| r.1 <= line);
+        let (run, above) = self.runs.get(run.checked_sub(1)?)?;
+        let row = run.start + (line - above) * across + column;
+        let entry = self.rows.get(row).filter(|_| row < run.end)?;
         Some(row_number(&self.list, *entry, self.pane))
     }
     fn place(&self, id: i32) -> Option<(i32, i32)> {
-        let (row, across) = (self.row_of(id)?, self.across? as u32);
-        Some(((row / across) as i32, (row % across) as i32))
+        let (row, across) = (self.row_of(id)? as usize, self.across?);
+        let run = self.runs.partition_point(|r| r.0.end <= row);
+        let (run, above) = self.runs.get(run)?;
+        let row = row - run.start;
+        Some(((above + row / across) as i32, (row % across) as i32))
     }
 }
 fn blank(id: i32, part: Part, name: impl Into<String>) -> Element {
@@ -360,7 +384,9 @@ impl Maker<'_> {
                             e.help = words::NO_ROOM.into()
                         }
                     }
-                    Some(c @ Choice::Deed(Deed::Look(_))) => e.on = Some(f.is_on(c)),
+                    Some(c @ Choice::Deed(Deed::Look(_) | Deed::Group(_))) => {
+                        e.on = Some(f.is_on(c))
+                    }
                     _ => {}
                 }
             }
@@ -442,7 +468,11 @@ impl Maker<'_> {
         let cursor = f.cursor_row().filter(|r| !seen.contains(r));
         let above = cursor.filter(|r| *r < seen.start);
         let below = cursor.filter(|r| *r >= seen.end);
+        let mut heads = self.heads(i, f).into_iter().peekable();
         for row in above.into_iter().chain(seen.clone()).chain(below) {
+            while let Some((_, e, at)) = heads.next_if(|h| h.0 <= row) {
+                self.put(list, e, at);
+            }
             let Some(e) = rows.element(row) else { continue };
             let at = files.place(i, row);
             let (top, foot) = (at.y.max(l.list.y), at.foot().min(l.list.foot()));
@@ -453,10 +483,39 @@ impl Maker<'_> {
             };
             self.put(list, e, at);
         }
+        for (_, e, at) in heads {
+            self.put(list, e, at);
+        }
         long.push(Arc::new(rows));
         if i == files.at_pane() {
             self.controls(list, Part::Edit, |s| s == Spot::Naming)
         }
+    }
+    /// The headings of a pane that are in sight, and the one the keyboard is
+    /// on: each with the first row below it and its place in the window.
+    fn heads(&self, pane: usize, f: &Folder) -> Vec<(usize, Element, ::files::Rect)> {
+        let files = self.files;
+        let spot = |of| Spot::Group(pane, of);
+        let mut heads: Vec<usize> = files.layout.panes[pane]
+            .headings
+            .iter()
+            .map(|h| h.of)
+            .collect();
+        heads.extend(f.on_head.filter(|of| !heads.contains(of)));
+        // Their numbers go the way they stand.
+        heads.sort_unstable();
+        let runs = f.runs();
+        let element = |of: usize| {
+            let (k, all) = f.place_among(of)?;
+            let mut e = blank(number(spot(of))?, Part::Group, f.said_of(of)?);
+            e.what = Some(What::Files);
+            e.chosen = Some(f.is_whole(of));
+            e.open = Some(!f.is_folded(of));
+            e.place = Some((k as i32 + 1, all as i32));
+            let at = files.control(spot(of)).map(|c| c.at);
+            Some((runs[k].0, e, at.unwrap_or_default()))
+        };
+        heads.into_iter().filter_map(element).collect()
     }
     /// The sheet for the names of several files: the fields, the old and the
     /// new names in sight, and the buttons.
@@ -535,9 +594,10 @@ fn focus(f: &Files) -> Option<i32> {
             }
         }
         ::files::Part::List => match f.pane().folder.as_ref() {
-            Some(folder) if f.state(pane).is_none() => match folder.cursor {
-                Some(entry) => Some(row_number(&folder.list, entry, pane)),
-                None => Some(LIST + pane as i32),
+            Some(folder) if f.state(pane).is_none() => match (folder.on_head, folder.cursor) {
+                (Some(of), _) => number(Spot::Group(pane, of)),
+                (_, Some(entry)) => Some(row_number(&folder.list, entry, pane)),
+                _ => Some(LIST + pane as i32),
             },
             _ => number(Spot::Step(pane)),
         },
@@ -702,6 +762,9 @@ pub(super) fn asked(f: &mut Files, id: i32, verb: Verb) {
             _ => return,
         };
         return f.reach_row(pane, row, how);
+    }
+    if let (GROUP, Verb::Add(on)) = (id >> 20, &verb) {
+        return f.reach_group(id as usize >> 19 & 1, id as usize & 0x7ffff, *on);
     }
     let mut controls = f.layout.controls.iter();
     let Some(spot) = controls

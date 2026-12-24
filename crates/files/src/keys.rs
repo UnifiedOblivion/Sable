@@ -1,6 +1,7 @@
 //! What each key does. The keys are Windows' own wherever it has one.
 use crate::{
-    menu::Change, pane::Slide, words, Deed, Files, Key, Mods, Part, Row, Shape, Spot, Want, Whole,
+    groups::GROUPS, menu::Change, pane::Slide, words, Deed, Files, Key, Mods, Part, Row, Shape,
+    Spot, Want, Whole,
 };
 use platform_win::listing::{By, Place, Sort, FOLDER};
 
@@ -10,7 +11,7 @@ impl Deed {
         matches!(self, Self::Restore | Self::EmptyBin)
     }
     /// Those that can be found behind `>`, in the order they are listed.
-    pub(crate) const LISTED: [Self; 53] = [
+    pub(crate) const LISTED: [Self; 57] = [
         Self::Restore,
         Self::EmptyBin,
         Self::NewTab,
@@ -36,6 +37,10 @@ impl Deed {
         Self::Sort(By::Kind),
         Self::Sort(By::Size),
         Self::Sort(By::From),
+        Self::Group(GROUPS[0]),
+        Self::Group(GROUPS[1]),
+        Self::Group(GROUPS[2]),
+        Self::Group(GROUPS[3]),
         Self::Show(By::Modified),
         Self::Show(By::Kind),
         Self::Show(By::Size),
@@ -253,6 +258,9 @@ impl Files {
         }
     }
     fn list_key(&mut self, key: Key, m: Mods, again: bool) {
+        if self.group_key(key, m, again) {
+            return;
+        }
         if key == Key::Space && m == Mods::default() {
             // Of a word that is being typed it is a letter.
             let typed = self.part != Part::List || self.pane().is_finding(self.now);
@@ -278,7 +286,7 @@ impl Files {
         if let Some(to) = f.next(key, &g, high) {
             return self.go_to(to, m);
         }
-        let n = f.rows.len();
+        let n = f.count();
         match key {
             Key::Space if m.ctrl => {
                 if let Some(r) = f.cursor_row() {
@@ -359,7 +367,7 @@ impl Files {
             return self.page_state(page, &p.filter.text);
         }
         let f = p.folder.as_ref()?;
-        if !f.rows.is_empty() {
+        if !f.is_empty() {
             return None;
         }
         Some(if f.filter.trim().is_empty() && f.is_bin() {
@@ -516,6 +524,7 @@ impl Files {
                 }
             }
             Deed::Sort(by) => self.sort(self.at_pane(), by),
+            Deed::Group(by) => self.group(by),
             Deed::Show(by) => {
                 if let Some(c) = self.pane_mut().columns.get_mut(by) {
                     c.on = !c.on
@@ -609,7 +618,7 @@ impl Files {
         } else {
             matches!(by, By::Modified | By::Size)
         };
-        let want = p.sort_by(Sort { by, down }, room);
+        let want = p.sort_by(Sort { by, down, ..old }, room);
         self.wants.extend(want);
         self.tabs[self.tab].pane = pane;
         self.keep_view()

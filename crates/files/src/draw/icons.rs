@@ -38,7 +38,7 @@ impl Files {
             _ => None,
         };
         let over = over.filter(|_| self.band().is_none());
-        let by_keys = active && self.by_keys && self.part == Part::List;
+        let by_keys = active && self.by_keys && self.part == Part::List && f.on_head.is_none();
         for (row, tile) in l.rows.clone().zip(&l.tiles) {
             let Some(entry) = f.entry(row) else { continue };
             let chosen = f.chosen.has(entry);

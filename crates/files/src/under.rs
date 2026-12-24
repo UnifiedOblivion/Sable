@@ -2,6 +2,7 @@
 //! columns. They are drawn and reached as the suggestions of the path box
 //! are, and nothing is written while one is open.
 use crate::{
+    groups::GROUPS,
     layout::HEAD,
     pane::{Then, Visit},
     path::{Address, MOST},
@@ -90,7 +91,9 @@ impl Files {
             // A page has one look, and it is its own.
             return;
         }
-        let choices = Deed::LOOKS.map(Choice::Deed).to_vec();
+        let groups = GROUPS.map(Deed::Group);
+        let choices = Deed::LOOKS.into_iter().chain(groups).map(Choice::Deed);
+        let choices = choices.collect();
         let at = (at.x, at.foot() + 5.);
         let pane = self.at_pane();
         self.address = Some(Address::list(pane, choices, Under { at, by }))
@@ -102,6 +105,7 @@ impl Files {
                 // The wheel has sizes between those that are listed.
                 words::deed(Deed::Look(*shape)) == words::deed(Deed::Look(self.pane().shape))
             }
+            Choice::Deed(Deed::Group(by)) => self.pane().sort().group == *by,
             _ => false,
         }
     }

@@ -2,7 +2,7 @@
 //! looked at, how high the rows are, whether the preview is on, and how big
 //! the last window was. It is a file of its own beside Sable's settings,
 //! which only Sable writes.
-use files::{Beside, Column, Columns, Files, Row, Shape, Shared, View};
+use files::{Beside, Column, Columns, Files, Row, Shape, Shared, View, GROUPS};
 use platform_win::listing::{By, Place, Sort};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -31,6 +31,9 @@ struct Look {
     /// How large its icons are, or nought where it is shown in rows.
     #[serde(default, skip_serializing_if = "is_nought")]
     icons: u16,
+    /// What its files are put together by, if by anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<char>,
 }
 fn is_nought(size: &u16) -> bool {
     *size == 0
@@ -44,6 +47,7 @@ impl From<(&str, &View)> for Look {
             down: view.sort.down,
             columns: columns.map(|c| (letter(c.by), c.width, c.on)).collect(),
             icons: view.shape.written(),
+            group: view.sort.group.map(letter),
         }
     }
 }
@@ -151,10 +155,13 @@ impl Look {
         let has = |by| columns.0.iter().any(|c| c.by == by);
         let sort = by(self.by)?;
         let whole = columns.0.len() == of.0.len() && of.0.iter().all(|c| has(c.by));
+        // A later Sable may know more ways. The rest of it still holds.
+        let group = Some(self.group.and_then(by));
         (whole && has(sort)).then_some(View {
             sort: Sort {
                 by: sort,
                 down: self.down,
+                group: group.filter(|g| GROUPS.contains(g)).flatten(),
             },
             columns,
             shape: Shape::read(self.icons),
@@ -172,6 +179,7 @@ fn what_is_kept_comes_back_and_nonsense_does_not() {
         sort: Sort {
             by: By::Size,
             down: true,
+            group: Some(By::Kind),
         },
         ..Default::default()
     };
@@ -202,7 +210,16 @@ fn what_is_kept_comes_back_and_nonsense_does_not() {
     kept.share(&mut shared);
     let read = shared.views.of(Path::new(r"C:\x"));
     assert_eq!((read.sort.by, read.shape), (By::Size, Shape::Details));
-    assert!(!String::from_utf8(kept.bytes()).unwrap().contains("icons"));
+    let written = String::from_utf8(kept.bytes()).unwrap();
+    assert!(!written.contains("icons") && !written.contains("group"));
+    // A later one may group by what this one does not know.
+    for by in ["z", "n"] {
+        let new = old.replace(r#""down""#, &format!(r#""group":"{by}","down""#));
+        let mut shared = Shared::default();
+        let kept: Kept = serde_json::from_str(&new).unwrap();
+        kept.share(&mut shared);
+        assert_eq!(shared.views.of(Path::new(r"C:\x")), read)
+    }
     // A file from another time, or one somebody wrote into.
     for bad in [
         r#"{"size":[1e99,5]}"#,

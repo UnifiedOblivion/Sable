@@ -219,6 +219,7 @@ fn the_bin_is_read_and_its_acts_are_asked_of_the_engine() {
                 order: Arc::new(listing::arranged(&list, &names, sort, &[])),
                 list: Arc::new(list),
                 names,
+                groups: None,
                 sort,
                 at: None,
                 free: None,

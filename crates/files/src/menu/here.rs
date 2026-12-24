@@ -10,6 +10,7 @@ impl Files {
     pub(crate) fn ask_menu(&mut self, over: Option<Spot>, at: (f32, f32), m: Mods) {
         let on = match over {
             Some(Spot::Row(..) | Spot::Beside(..)) => self.picked(),
+            Some(Spot::Group(..) | Spot::FoldGroup(..)) => self.picked(),
             Some(Spot::Blank(_)) => self.open_folder(),
             Some(spot) => self.at_spot(spot),
             None => None,

@@ -253,6 +253,12 @@ impl Files {
                     if !self.pane().folder.as_ref().is_some_and(chosen) {
                         self.press_row(row, Mods::default())
                     }
+                } else if let Some(Spot::Group(i, of) | Spot::FoldGroup(i, of)) = over {
+                    // The menu is for the files of the group, and for others
+                    // that are chosen with them.
+                    if !self.pane().folder.as_ref().is_some_and(|f| f.is_whole(of)) {
+                        self.press_group(i, of, Mods::default())
+                    }
                 } else if let Some(Spot::Cell(i, k)) = over {
                     self.choose_cell(i, k)
                 } else if let Some(Spot::Blank(_)) = over {
@@ -323,6 +329,8 @@ impl Files {
                 }
                 hold
             }
+            Spot::Group(i, of) if clicks > 1 => return self.turn_group(i, of),
+            Spot::Group(i, of) => return self.press_group(i, of, m),
             Spot::Thumb(i) => Hold::Thumb {
                 pane: i,
                 grip: at.1 - self.layout.panes[i].thumb.map_or(0., |t| t.y),
@@ -573,6 +581,8 @@ impl Files {
             Spot::Fold => self.act(Deed::Side),
             Spot::Column(i, by) => self.sort(i, by),
             Spot::Step(i) => self.next_step(i),
+            Spot::Group(i, of) => self.press_group(i, of, m),
+            Spot::FoldGroup(i, of) => self.turn_group(i, of),
             Spot::Choice(i) => self.take_choice(i),
             Spot::Cell(i, k) => self.open_cell(i, k, m.ctrl),
             Spot::Eject(_) | Spot::Out(..) => self.eject(spot),
@@ -758,6 +768,8 @@ fn pane_of(spot: Spot) -> Option<usize> {
         | Spot::Filter(i)
         | Spot::ClearFilter(i)
         | Spot::Blank(i)
+        | Spot::Group(i, _)
+        | Spot::FoldGroup(i, _)
         | Spot::Thumb(i)
         | Spot::Track(i, _)
         | Spot::Step(i)

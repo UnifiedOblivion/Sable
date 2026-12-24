@@ -9,7 +9,7 @@ use super::{
     pictures::Pictures,
     News, Post,
 };
-use files::{First, Loaded};
+use files::{First, Loaded, Ordered};
 use platform_win::{clipboard, listing::*, storage, Apartment};
 use render::{Image, Preferences};
 use std::{
@@ -39,22 +39,10 @@ const TYPED: usize = 6;
 const SHELL: Duration = Duration::from_millis(200);
 
 /// What will be seen of a folder first, and whether hidden files are.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct View {
     pub first: First,
     pub hidden: bool,
-}
-impl View {
-    /// The place of the first file in sight, and how many are.
-    fn seen(&self) -> (usize, usize) {
-        let First {
-            grid, top, high, ..
-        } = self.first;
-        let line = |y: f64| ((y - grid.pad as f64) / grid.high as f64).max(0.) as usize;
-        let from = line(top);
-        let lines = line(top + high as f64) + 1 - from;
-        (from * grid.across, lines * grid.across)
-    }
 }
 /// A folder with everything its first picture needs.
 pub struct Ready {
@@ -126,14 +114,15 @@ impl Work {
                     part = began + began.elapsed() * 8;
                     let (path, list) = (path.clone(), list.clone());
                     let (post, icons, stop) = (post.clone(), icons.clone(), stop.clone());
+                    let view = view.clone();
                     // The reading goes on meanwhile.
                     away("part", move || {
-                        let some = ready(&path, (list, None), sort, view, &icons, &stop, began);
+                        let some = ready(&path, (list, None), sort, &view, &icons, &stop, began);
                         post.send(News::Begun(ticket, Box::new(some)))
                     })
                 }
             };
-            let answer = load(&path, sort, view, &icons, &stop, sofar);
+            let answer = load(&path, sort, &view, &icons, &stop, sofar);
             if !stop.load(Ordering::Relaxed) {
                 post.send(News::Loaded(ticket, Box::new(answer)))
             }
@@ -366,23 +355,41 @@ pub fn settings(data: &Path) -> Option<Preferences> {
     Some(Preferences::restore(&bytes))
 }
 
-/// The entries as a column wants them.
-fn in_order(list: &Listing, names: &Arc<Vec<u32>>, sort: Sort, px: u32) -> Arc<Vec<u32>> {
-    if sort == Sort::default() {
-        return names.clone();
-    }
-    let ranks = if sort.by == By::Kind {
-        ranks(list, px)
-    } else {
-        vec![]
+/// The entries as a column wants them, and in groups where there are to be
+/// some.
+fn in_order(list: &Listing, names: &Arc<Vec<u32>>, sort: Sort, px: u32) -> Ordered {
+    // What Windows calls each ending, where that matters.
+    let kinds = match sort.by == By::Kind || sort.group == Some(By::Kind) {
+        true => list.kinds(),
+        false => 0,
     };
-    Arc::new(arranged(list, names, sort, &ranks))
-}
-/// The place of each extension's words among all of them.
-fn ranks(list: &Listing, px: u32) -> Vec<u32> {
-    let words: Vec<Arc<str>> = (0..list.kinds())
+    let words: Vec<Arc<str>> = (0..kinds)
         .map(|k| kind(list.extension(k as u16), px).words)
         .collect();
+    let plain = Sort {
+        group: None,
+        ..sort
+    };
+    let order = if plain == Sort::default() {
+        names.clone()
+    } else {
+        let ranks = if sort.by == By::Kind {
+            ranks(&words)
+        } else {
+            vec![]
+        };
+        Arc::new(arranged(list, names, sort, &ranks))
+    };
+    match Groups::new(list, sort, &words, Moment::now()) {
+        Some(groups) => (
+            Arc::new(groups.arrange(list, &order)),
+            Some(Arc::new(groups)),
+        ),
+        None => (order, None),
+    }
+}
+/// The place of each extension's words among all of them.
+fn ranks(words: &[Arc<str>]) -> Vec<u32> {
     let mut places: Vec<usize> = (0..words.len()).collect();
     places.sort_by(|a, b| compare(&words[*a], &words[*b]));
     let mut ranks = vec![0; words.len()];
@@ -400,7 +407,7 @@ fn ranks(list: &Listing, px: u32) -> Vec<u32> {
 pub fn load(
     path: &Path,
     sort: Sort,
-    view: View,
+    view: &View,
     icons: &Arc<Icons>,
     stop: &AtomicBool,
     sofar: impl FnMut(&Listing),
@@ -422,18 +429,19 @@ fn ready(
     path: &Path,
     (list, at): (Listing, Option<Whereabouts>),
     sort: Sort,
-    view: View,
+    view: &View,
     icons: &Arc<Icons>,
     stop: &AtomicBool,
     began: Instant,
 ) -> Ready {
     let names = Arc::new(by_name(&list));
-    let order = in_order(&list, &names, sort, view.first.px);
+    let (order, groups) = in_order(&list, &names, sort, view.first.px);
     let list = Arc::new(list);
     let loaded = Loaded {
         path: path.into(),
         names,
         order,
+        groups,
         sort,
         at,
         free: room(path).map(|r| r.0),
@@ -455,16 +463,10 @@ fn ready(
 }
 type Icon = (u32, Option<Arc<Image>>);
 /// The icons of what is seen first. One that takes long comes later.
-fn first_icons(l: &Loaded, v: View, icons: &Arc<Icons>) -> (Vec<(Box<str>, Kind)>, Vec<Icon>) {
-    let ((from, most), px) = (v.seen(), v.first.px);
-    let seen = l
-        .order
-        .iter()
-        .copied()
-        .filter(|i| v.hidden || !l.list.is(*i as usize, HIDDEN))
-        .skip(from)
-        .take(most)
-        .filter(|i| !l.list.is(*i as usize, FOLDER));
+fn first_icons(l: &Loaded, v: &View, icons: &Arc<Icons>) -> (Vec<(Box<str>, Kind)>, Vec<Icon>) {
+    let px = v.first.px;
+    let seen = v.first.files(l, v.hidden).into_iter();
+    let seen = seen.filter(|i| !l.list.is(*i as usize, FOLDER));
     let (send, found) = mpsc::channel();
     let (mut kinds, mut own) = (vec![], vec![]);
     let mut asked: Vec<&str> = vec![];

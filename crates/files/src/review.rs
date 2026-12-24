@@ -6,6 +6,7 @@ use platform_win::{
     listing::{kind, now_ticks, Drive, DriveKind, Home, Used},
 };
 use render::{InterfaceStyle, Material, Preferences, SurfaceId};
+mod groups;
 mod names;
 mod preview;
 
@@ -710,6 +711,9 @@ macro_rules! looks {
                 }
                 if wanted("names") {
                     names::names(&LOOKS[$i], scale)
+                }
+                if wanted("groups") {
+                    groups::groups(&LOOKS[$i], scale)
                 }
             }
             if wanted("scenes") {

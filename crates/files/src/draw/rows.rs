@@ -84,6 +84,7 @@ impl Files {
         } else {
             self.draw_tiles(c, s, i, f, l, dim)
         }
+        self.draw_groups(c, s, i, f, l);
         self.draw_thumb(c, i, l);
         if let Some((pane, band)) = self.band() {
             if pane == i {
@@ -208,17 +209,19 @@ impl Files {
                 continue;
             }
             let from = row;
-            while row < l.rows.end && has(row) {
+            row += 1;
+            // A heading stands between the files of two groups.
+            while row < l.rows.end && has(row) && !f.is_first(row) {
                 row += 1
             }
             let mut at = self.row_rect(i, from, l);
             at.h = (row - from) as f32 * high;
             // A run that goes on past the edge shows no corner there.
-            if from == l.rows.start && from > 0 && has(from - 1) {
+            if from == l.rows.start && from > 0 && has(from - 1) && !f.is_first(from) {
                 at.y -= high;
                 at.h += high
             }
-            if row == l.rows.end && has(row) {
+            if row == l.rows.end && has(row) && !f.is_first(row) {
                 at.h += high
             }
             if f.chosen.count() == 1 {
@@ -228,6 +231,7 @@ impl Files {
             marks::chosen(c, s, at, (high, 32.), lit, active)
         }
         let row = f.cursor_row().filter(|r| l.rows.contains(r));
+        let row = row.filter(|_| f.on_head.is_none());
         if let Some(row) = row.filter(|_| self.by_keys && self.part == Part::List && active) {
             let entry = f.entry(row).unwrap_or(0);
             if f.chosen.count() != 1 || !f.chosen.has(entry) {

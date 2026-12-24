@@ -2,7 +2,7 @@
 //! opens below the path.
 use super::{line, marks, Skin};
 use crate::{
-    layout::{CHOICE, INSET, SMALL, TEXT},
+    layout::{CHOICE, INSET, PART, SMALL, TEXT},
     well::FILTER_TEXT,
     words, Choice, Deed, Field, Files, Part, Rect, Shape, Spot,
 };
@@ -261,6 +261,12 @@ impl Files {
             let Some(row) = self.control(Spot::Choice(i)).map(|c| c.at) else {
                 continue;
             };
+            if a.begins_part(i) {
+                let strong = s.body.contrast || c.theme().is_some();
+                let y = c.snap(row.y - PART / 2.);
+                let a = if strong { 0.4 } else { 0.08 };
+                c.fill(row.x + 8., y, row.w - 16., c.px, 0., WHITE, a)
+            }
             let chosen = a.at == Some(i);
             if chosen {
                 let words = match choice {

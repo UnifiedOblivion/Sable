@@ -74,6 +74,23 @@ impl Moment {
     pub fn now() -> Self {
         Self::of(now_ticks())
     }
+    /// The days from 1601 to a day.
+    pub fn day_of(year: i32, month: u8, day: u8) -> i64 {
+        let month = i64::from(month);
+        // As above, and the other way round.
+        let year = i64::from(year) - i64::from(month <= 2);
+        let mp = if month > 2 { month - 3 } else { month + 9 };
+        let (era, yoe) = (year.div_euclid(400), year.rem_euclid(400));
+        let doy = (153 * mp + 2) / 5 + i64::from(day) - 1;
+        era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 584_694
+    }
+    /// When a day began on the clock of this PC, as Windows counts it.
+    pub fn began(days: i64) -> i64 {
+        let local = days * DAY;
+        // The clock may be changed on that very day.
+        let near = local - ahead(local.max(0));
+        local - ahead(near.max(0))
+    }
 }
 /// The present moment as Windows counts it.
 pub fn now_ticks() -> i64 {
@@ -108,4 +125,13 @@ fn a_moment_is_what_windows_says_it_is() {
         )
     }
     assert!(Moment::now() > Moment::of(now_ticks() - DAY))
+}
+#[test]
+fn a_day_begins_with_its_first_minute() {
+    for days in (100_000..160_000).step_by(7) {
+        let began = Moment::of(Moment::began(days));
+        assert_eq!(began.days, days);
+        assert!(Moment::of(Moment::began(days) - 60 * SECOND).days < days);
+        assert_eq!(Moment::day_of(began.year, began.month, began.day), days)
+    }
 }

@@ -1,7 +1,7 @@
 //! One pane: the folder it shows, the one it is on its way to, and where it
 //! has been. The old folder stays in sight until the new one is whole.
 use crate::{shown::Drift, ticket, Field, Folder, Grid, Loaded, Page, Room, Shape, View, Want};
-use platform_win::listing::{By, Listing, Sort, Trouble};
+use platform_win::listing::{arranged, By, Groups, Head, Listing, Moment, Sort, Trouble};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -58,6 +58,9 @@ impl Columns {
         }
     }
 }
+/// The files of a folder as a column wants them, and the groups they stand
+/// in then.
+pub type Ordered = (Arc<Vec<u32>>, Option<Arc<Groups>>);
 /// A folder someone was in, and what it looked like then.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Visit {
@@ -65,6 +68,8 @@ pub struct Visit {
     pub top: f64,
     pub chosen: Vec<OsString>,
     pub cursor: Option<OsString>,
+    /// The groups that were folded.
+    pub(crate) folded: Vec<Head>,
     /// How a place that is no folder was left.
     pub(crate) page: Option<Page>,
 }
@@ -256,9 +261,11 @@ impl Pane {
         if found.contains(&None) {
             return false;
         }
-        // A filter would keep them out of sight.
+        // A folded group or a filter would keep them out of sight.
+        let found: Vec<u32> = found.into_iter().flatten().collect();
+        f.unfold_for(&found);
         let shown = |i: &u32| f.row_of(*i).is_some();
-        if !f.filter.is_empty() && !found.iter().flatten().all(shown) {
+        if !f.filter.is_empty() && !found.iter().all(shown) {
             self.filter = Field::default();
             f.set_filter("")
         }
@@ -271,9 +278,9 @@ impl Pane {
         true
     }
     /// How the folder behind a ticket will be shown, and from where on.
-    pub(crate) fn bound_to(&self, ticket: u64) -> Option<(Shape, f64)> {
+    pub(crate) fn bound_to(&self, ticket: u64) -> Option<(Shape, &Visit)> {
         let going = self.going.as_ref().filter(|g| g.ticket == ticket)?;
-        Some((going.view.shape, going.visit.top))
+        Some((going.view.shape, &going.visit))
     }
     /// Somebody waits for the folder. A second look at one that is in sight
     /// keeps nobody waiting.
@@ -309,6 +316,7 @@ impl Pane {
                 None => f.list.part(i as usize),
             };
             visit.top = f.top;
+            visit.folded = f.folded.clone();
             visit.cursor = f.cursor.map(name);
             if f.chosen.count() <= NAMES {
                 visit.chosen = f.chosen.each().map(name).collect()
@@ -520,6 +528,10 @@ impl Pane {
         match answer {
             Ok(new) => {
                 let mut f = Folder::new(new, hidden);
+                if !going.visit.folded.is_empty() {
+                    f.folded = going.visit.folded;
+                    f.arrange()
+                }
                 f.choose_names(&going.visit.chosen);
                 if let Some(cursor) = &going.visit.cursor {
                     let bytes = cursor.to_string_lossy();
@@ -586,7 +598,8 @@ impl Pane {
     /// the new order is whole.
     pub(crate) fn sort_by(&mut self, sort: Sort, room: Room) -> Option<Want> {
         let f = self.folder.as_mut()?;
-        if f.list.len() > 20_000 || sort.by == By::Kind {
+        let kinds = sort.by == By::Kind || sort.group == Some(By::Kind);
+        if f.list.len() > 20_000 || kinds {
             let ticket = ticket();
             self.order = Some((ticket, sort));
             return Some(Want::Order {
@@ -596,20 +609,29 @@ impl Pane {
                 sort,
             });
         }
-        let order = platform_win::listing::arranged(&f.list, &f.names, sort, &[]);
-        f.resort(Arc::new(order), sort);
+        let mut order = arranged(&f.list, &f.names, sort, &[]);
+        let groups = Groups::new(&f.list, sort, &[], Moment::now());
+        if let Some(groups) = &groups {
+            order = groups.arrange(&f.list, &order)
+        }
+        f.resort(Arc::new(order), groups.map(Arc::new), sort);
         self.after_sort(room);
         None
     }
-    pub(crate) fn ordered(&mut self, ticket: u64, order: &Arc<Vec<u32>>, room: Room) {
+    pub(crate) fn ordered(&mut self, ticket: u64, (order, groups): &Ordered, room: Room) {
         if let (Some((_, sort)), Some(f)) =
             (self.order.take_if(|o| o.0 == ticket), self.folder.as_mut())
         {
             if order.len() == f.list.len() {
-                f.resort(order.clone(), sort);
+                f.resort(order.clone(), groups.clone(), sort);
                 self.after_sort(room)
             }
         }
+    }
+    /// Its groups go by a day that is over.
+    pub(crate) fn is_of_yesterday(&self, today: Moment) -> bool {
+        let groups = self.folder.as_ref().and_then(|f| f.groups.as_ref());
+        groups.is_some_and(|g| g.day < today.days) && self.sort().group == Some(By::Modified)
     }
     /// The file the keyboard is on stays in sight. Without one the new order
     /// is seen from its beginning.

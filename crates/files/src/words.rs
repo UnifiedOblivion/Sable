@@ -3,10 +3,11 @@ use crate::{menu::Refusal, names::Bad, Deed, Shape};
 use platform_win::{
     insides::Summary,
     listing::{
-        By, Drive, DriveKind, Ejected, Home, Listing, Moment, Place, Trouble, ALWAYS, AWAY, HERE,
+        Age, By, Drive, DriveKind, Ejected, Head, Home, Listing, Moment, Place, Trouble, ALWAYS,
+        AWAY, HERE,
     },
 };
-use std::fmt::Write;
+use std::{borrow::Cow, fmt::Write};
 
 pub const NEW_TAB: &str = "New tab";
 pub const CLOSE_TAB: &str = "Close tab";
@@ -328,12 +329,53 @@ pub fn deed(deed: Deed) -> (&'static str, &'static str) {
         Deed::Sort(By::Modified) => ("Sort by date", ""),
         Deed::Sort(By::Kind) => ("Sort by type", ""),
         Deed::Sort(By::Size) => ("Sort by size", ""),
+        Deed::Group(Some(By::Kind)) => ("Group by type", ""),
+        Deed::Group(Some(By::Size)) => ("Group by size", ""),
+        Deed::Group(Some(_)) => ("Group by date", ""),
+        Deed::Group(None) => ("No groups", ""),
         Deed::Show(By::Modified) => ("Show or hide the dates", ""),
         Deed::Show(By::Kind) => ("Show or hide the types", ""),
         Deed::Show(By::From) => ("Show or hide the original locations", ""),
         Deed::Show(_) => ("Show or hide the sizes", ""),
         Deed::Visits(false) => ("Go back to a folder", ""),
         Deed::Visits(true) => ("Go forward to a folder", ""),
+    }
+}
+/// Over the files of a group.
+pub fn group(head: &Head) -> Cow<'_, str> {
+    let text = match head {
+        Head::Kind(words) => return Cow::Borrowed(words),
+        Head::Age(Age::Year(year)) => return Cow::Owned(year.to_string()),
+        Head::Folders => "Folders",
+        Head::Age(Age::Ahead) => "Later than today",
+        Head::Age(Age::Today) => "Today",
+        Head::Age(Age::Yesterday) => "Yesterday",
+        Head::Age(Age::ThisWeek) => "Earlier this week",
+        Head::Age(Age::LastWeek) => "Last week",
+        Head::Age(Age::ThisMonth) => "Earlier this month",
+        Head::Age(Age::LastMonth) => "Last month",
+        Head::Age(Age::ThisYear) => "Earlier this year",
+        Head::Age(Age::Never) => "No date",
+        // The steps are those of the listing.
+        Head::Size(0) => "Empty",
+        Head::Size(1) => "Under 100 KB",
+        Head::Size(2) => "100 KB to 1 MB",
+        Head::Size(3) => "1 to 10 MB",
+        Head::Size(4) => "10 to 100 MB",
+        Head::Size(5) => "100 MB to 1 GB",
+        Head::Size(_) => "1 GB and more",
+    };
+    text.into()
+}
+/// What a screen reader says of a heading.
+pub fn group_of(name: &str, files: usize) -> String {
+    format!("{name}, {}", items(files))
+}
+/// The mark before a heading.
+pub fn fold_group(name: &str, folded: bool) -> String {
+    match folded {
+        true => format!("Open {name}"),
+        false => format!("Fold {name}"),
     }
 }
 pub fn home(home: Home) -> &'static str {
@@ -364,7 +406,7 @@ pub fn count(n: usize, out: &mut String) {
         out.push(c)
     }
 }
-fn counted(n: usize) -> String {
+pub fn counted(n: usize) -> String {
     let mut out = String::new();
     count(n, &mut out);
     out
