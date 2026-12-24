@@ -1,7 +1,9 @@
-//! The requests of the review, against libraries that are invented like them.
-//! The words are the reviewer's. What is taken without a question has to be
+//! The requests of two reviews, against libraries that are invented like them.
+//! The words are the reviewers'. What is taken without a question has to be
 //! the one that was meant, in every one of them.
 use super::*;
+
+mod second;
 
 enum Came {
     Right,
@@ -226,15 +228,16 @@ const FOR_SONGS: &[Case] = &[
     ("believer", None, &[("Believe", "Shay")], None),
 ];
 
-#[test]
-fn no_wrong_one_is_taken_as_sure() {
+/// How one review comes out, as it was counted there: what is right, asked,
+/// not found and wrong.
+fn counted(lists: &[&str], for_lists: &[(&str, &str)], for_songs: &[Case]) -> [usize; 4] {
     let mut out = vec![];
-    for (said, want) in FOR_LISTS {
-        let want = LISTS.iter().position(|l| *l == want);
-        let came = judge(name(said, &LISTS), want, |i| LISTS[i].into());
+    for (said, want) in for_lists {
+        let want = lists.iter().position(|l| l == want);
+        let came = judge(name(said, lists), want, |i| lists[i].into());
         out.push((format!("list  {said}"), came))
     }
-    for (said, by, all, want) in FOR_SONGS {
+    for (said, by, all, want) in for_songs {
         let all: Vec<Tune> = all.iter().map(|(title, by)| Tune { title, by }).collect();
         let called = |i: usize| format!("{} · {}", all[i].title, all[i].by);
         let came = judge(tune(said, *by, &all), *want, called);
@@ -260,7 +263,13 @@ fn no_wrong_one_is_taken_as_sure() {
     }
     let all = out.len();
     println!("{all} requests: {right} right, {asked} asked, {missed} not found, {wrong} wrong");
-    assert_eq!((all, wrong), (63, 0));
+    [right, asked, missed, wrong]
+}
+#[test]
+fn no_wrong_one_is_taken_as_sure() {
+    let came = counted(&LISTS, &FOR_LISTS, FOR_SONGS);
+    let [_, asked, missed, wrong] = came;
+    assert_eq!((came.iter().sum::<usize>(), wrong), (63, 0));
     assert!(asked <= 12 && missed == 0, "{asked} asked, {missed} missed");
 }
 /// Two recordings that are not one song: "already there" is not said of them.

@@ -32,6 +32,9 @@ fn lists(app: &stage::App) -> Vec<String> {
 fn songs(all: bool) -> Order {
     Order::Songs { all, until: None }
 }
+fn songs_for(_seconds: u64) -> Order {
+    songs(true)
+}
 fn rows(said: Result<Said, Why>) -> Vec<Row> {
     match said {
         Ok(Said::Rows { rows, .. }) => rows,
@@ -403,6 +406,29 @@ fn a_long_playlist_is_read_whole() {
             assert!(!whole && rows.len() > 40, "{}", rows.len());
         },
     )
+}
+/// Measures, and asserts only that nothing is missing. On a quiet PC, and
+/// beside something that builds.
+#[test]
+#[ignore = "measures"]
+fn how_long_a_playlist_takes() {
+    stage::run("hands::player::tests::how_long_a_playlist_takes", || {
+        for songs in [80, 200, 400] {
+            let app = stage::App::player(&[&format!("songs={songs}")]);
+            lists(&app);
+            for _ in 0..3 {
+                assert_eq!(does(&app, Order::Open(0)), Ok(Said::Done));
+                let start = Instant::now();
+                let said = does(&app, songs_for(20));
+                let Ok(Said::Rows { rows, whole, .. }) = said else {
+                    panic!("{said:?}")
+                };
+                let took = start.elapsed().as_millis();
+                println!("READ {songs} songs in {took} ms, whole {whole}");
+                assert!(!whole || rows.len() == songs + 1, "{}", rows.len());
+            }
+        }
+    })
 }
 /// Where the word "playlist" says which entry it is, and where none does.
 #[test]

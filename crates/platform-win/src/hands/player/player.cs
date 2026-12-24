@@ -13,14 +13,17 @@
 //            [nostate] [stuck] [deaf] [shifts] [slow=1400] [middle]
 //            [touch=search|menu|page] [moves] [menulate=1200] [asklate=900]
 //            [hang=search|menu|add] [die=search|add] [button=Try_It_Free]
-//            [says=Play_“{}”] [love=Suggest_Less] [less] [idle]
+//            [says=Play_“{}”] [love=Suggest_Less] [less] [idle] [blank]
+//            [grows=60]
 //
 // What these do that is not plain: `middle` has a song far down in a list
 // that is long, `moves` goes on to the next song while a playlist is read,
 // `button` is what the button of a page is called and `says` the entry that
 // plays a song, `love` is the name of the switch in the menu of the song that
 // plays, `less` puts another switch beside it, and `idle` does nothing for the
-// button of a page. "_" stands for a space.
+// button of a page. `blank` has a last row in a playlist with a button and no
+// words, and with `grows` a list gets so many more songs each time its end is
+// in sight. "_" stands for a space.
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -338,7 +341,36 @@ class Player : Window
                 return head;
             }
         });
-        foreach (var song in songs) list.Items.Add(Row(song, of));
+        var shown = 0;
+        Action more = delegate
+        {
+            foreach (var song in songs.Skip(shown).Take(Number("grows", songs.Count)).ToList())
+            {
+                list.Items.Add(Row(song, of));
+                shown++;
+            }
+        };
+        more();
+        if (Has("grows"))
+        {
+            var comes = false;
+            list.AddHandler(ScrollViewer.ScrollChangedEvent, new ScrollChangedEventHandler(
+                delegate(object from, ScrollChangedEventArgs at)
+                {
+                    var end = at.VerticalOffset + at.ViewportHeight >= at.ExtentHeight - 0.5;
+                    if (!end || comes || shown >= songs.Count) return;
+                    comes = true;
+                    After(120, delegate { comes = false; more(); });
+                }));
+        }
+        if (Has("blank") && of != null)
+            list.Items.Add(new Item
+            {
+                Make = delegate
+                {
+                    return Called(new Button { Content = "\uE710" }, Word("Add Music", "Musik hinzufügen"));
+                }
+            });
         return list;
     }
     int asked = 0;

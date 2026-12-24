@@ -282,6 +282,65 @@ const LANGUAGES: &[(&str, &str, &str)] = &[
     ("vi", "Phát “{}”", "Thêm vào playlist"),
     ("zh", "播放“{}”", "添加到歌单"),
 ];
+/// The songs of the first playlist, read once, and whether that is all of it.
+fn read_all(app: &stage::App) -> (Vec<Row>, bool) {
+    lists(app);
+    assert_eq!(does(app, Order::Open(0)), Ok(Said::Done));
+    match does(app, songs(true)) {
+        Ok(Said::Rows { rows, whole, .. }) => (rows, whole),
+        other => panic!("{other:?}"),
+    }
+}
+/// A row that only has a button, as one to add songs with is. No song is
+/// missing there.
+#[test]
+fn a_row_without_words_is_no_gap() {
+    stage::run(
+        "hands::player::tests::sure::a_row_without_words_is_no_gap",
+        || {
+            for args in [&["songs=5", "blank"][..], &["songs=60", "blank"]] {
+                let (rows, whole) = read_all(&stage::App::player(args));
+                assert!(whole, "{args:?}: {} rows", rows.len());
+                assert!(rows.last().unwrap().title().starts_with("Song 0"));
+            }
+        },
+    )
+}
+/// Every song of it once and in its order, also where the player only gets
+/// the next ones when somebody has come to the end.
+#[test]
+fn a_list_is_read_for_as_long_as_songs_come() {
+    stage::run(
+        "hands::player::tests::sure::a_list_is_read_for_as_long_as_songs_come",
+        || {
+            for args in [&["songs=200", "grows=50"][..], &["songs=130"]] {
+                let (rows, whole) = read_all(&stage::App::player(args));
+                let titles: Vec<&str> = rows[1..].iter().map(Row::title).collect();
+                let all: Vec<String> = (1..=titles.len()).map(|i| format!("Song {i:03}")).collect();
+                assert_eq!(titles, all, "{args:?}");
+                assert!(whole && args[0] == format!("songs={}", all.len()), "{args:?}");
+            }
+        },
+    )
+}
+/// The same words are searched again, over the page that Sable has opened
+/// meanwhile. That page is not what was found, however long the search takes.
+#[test]
+fn the_page_of_sable_is_never_a_result() {
+    stage::run(
+        "hands::player::tests::sure::the_page_of_sable_is_never_a_result",
+        || {
+            let app = stage::App::player(&["songs=30", "find=2800"]);
+            let ferries = || search(&app, "night ferries the lanterns", "Night Ferries");
+            let found = ferries();
+            lists(&app);
+            assert_eq!(does(&app, Order::Open(0)), Ok(Said::Done));
+            assert_eq!(ferries(), found);
+            // The results of that search are results as they were.
+            assert_eq!(ferries(), found);
+        },
+    )
+}
 /// The page that was open before one request is not gone back to by another.
 #[test]
 fn the_page_of_before_is_that_of_the_same_request() {

@@ -173,6 +173,8 @@ fn this_song_is_what_is_heard() {
             says.contains("Chrome") && says.contains("Apple Music"),
             "{says}"
         );
+        // By its name it can be added all the same.
+        assert!(says.contains("Say the song’s name"), "{says}");
     }
     // Something is heard that shows Windows no song: they say whether it is
     // the one that rests.
@@ -449,6 +451,283 @@ fn work_inside_apps_can_be_off() {
     assert!(is_done(&came), "{came:?}");
     app.bar.writable = false;
 }
+/// What needs no window goes on with that: a site, and a link of Apple's.
+#[test]
+fn a_site_and_a_link_need_no_window() {
+    let _com = events::Apartment::enter();
+    let stand = music();
+    let mut tidal = stand.room().apps.last().unwrap().clone();
+    tidal.id = "TIDAL".into();
+    tidal.name = "TIDAL".into();
+    tidal.aumid = String::new();
+    tidal.target = r"C:\Apps\TIDAL.exe".into();
+    tidal.executable = r"c:\apps\tidal.exe".into();
+    tidal.windows = vec![(8, 7)];
+    stand.room().apps.push(tidal);
+    let mut app = shell(&stand);
+    app.bar.prefs.ask_inside_apps = Consent::Refused;
+    app.bar.prefs.ask_song_search = true;
+    let of = |player: &str, what, then| Act::Music {
+        player: name(player),
+        what,
+        then,
+    };
+    let words = || Music::Words("blue harbour".into());
+    let site = "open https://listen.tidal.com/search?q=blue%20harbour";
+    for (what, then) in [
+        (song("blue harbour"), Then::Play),
+        (song("blue harbour"), Then::Show),
+        (words(), Then::Play),
+        (words(), Then::Show),
+    ] {
+        let shows = then == Then::Show;
+        let came = ask(&mut app, &[of("TIDAL", what, then)]).remove(0);
+        assert_eq!(stand.log(), [site], "{came:?}");
+        let says = says(&came);
+        assert!(says.contains("Showing results for “blue harbour”"), "{says}");
+        assert!(is_done(&came) == shows, "{came:?}");
+        assert!(says.contains("Work inside apps") != shows, "{says}");
+    }
+    // By the link that Apple's search has for it.
+    let link = "musics://music.apple.com/us/album/1";
+    stand.room().juke.apple = vec![Known {
+        title: "Blue Harbour".into(),
+        by: "The Lanterns".into(),
+        link: link.into(),
+    }];
+    for what in [words(), song("blue harbour")] {
+        let came = ask(&mut app, &[of("Apple Music", what, Then::Show)]).remove(0);
+        assert!(says(&came).contains("“Blue Harbour” by The Lanterns"));
+        let log = stand.log();
+        assert_eq!(log[1], format!("show {link}"), "{log:?}");
+    }
+    // It knows none, and there is the site as well.
+    stand.room().juke.apple.clear();
+    let came = ask(&mut app, &[of("Apple Music", words(), Then::Show)]).remove(0);
+    let log = stand.log();
+    let site = "open https://music.apple.com/search?term=blue%20harbour";
+    assert_eq!(log[1..], [site], "{came:?}");
+    // What somebody calls a list of theirs goes nowhere.
+    for what in [Music::Words("my gym playlist".into()), list("gym")] {
+        let came = ask(&mut app, &[of("Apple Music", what, Then::Show)]).remove(0);
+        assert!(says(&came).contains("Work inside apps"), "{came:?}");
+        assert!(stand.log().is_empty());
+    }
+    app.bar.writable = false;
+}
+
+// ---- What the second review has found ----
+
+/// To play it, what sounds the same is it. What goes into a list has to have
+/// the same words, and so has the list.
+#[test]
+fn to_add_the_sound_is_never_enough() {
+    let _com = events::Apartment::enter();
+    let with = |said: &'static str, there: &str, by: &str| {
+        let stand = music();
+        stand.room().juke.finds = vec![(said, vec![row(there, by)])];
+        stand
+    };
+    for (said, there, played) in [
+        ("blew harbour", "Blue Harbour", true),
+        ("nite drive", "Night Drive", true),
+        ("a song for you", "For You", false),
+        ("the way i feel", "The Way I Fell", false),
+        ("golden hour", "Golden Hour (Radio Edit)", true),
+    ] {
+        let stand = with(said, there, "Nora K");
+        let came = acted(&stand, wish(song(said), into("road trip"))).outcome;
+        assert!(!added(&stand), "{said}: {came:?}");
+        let came = acted(&stand, wish(song(said), Then::Play)).outcome;
+        assert_eq!(is_done(&came), played, "{said}: {came:?}");
+    }
+    // The person can still say yes to it.
+    let stand = with("blew harbour", "Blue Harbour", "Nora K");
+    let came = acted(&stand, wish(song("blew harbour"), into("road trip")));
+    assert_eq!(asked(&came.outcome), ["Blue Harbour · Nora K"]);
+    let came = acted(&stand, wish(song("blew harbour"), into("rode trip")));
+    assert_eq!(asked(&came.outcome), ["Road Trip"]);
+    let came = acted(&stand, wish(list("rode trip"), Then::Play));
+    assert!(is_done(&came.outcome), "{:?}", came.outcome);
+    let by = |by: &str| Music::Song {
+        title: "august".into(),
+        by: name(by),
+    };
+    for then in [into("road trip"), Then::Play] {
+        let words = "august rain";
+        let stand = with(words, "August", "Earth, Wind & Rain");
+        let came = acted(&stand, wish(by("rain"), then)).outcome;
+        assert_eq!(asked(&came), ["August · Earth, Wind & Rain"]);
+    }
+    // What changes nothing of the words.
+    for (said, there) in [
+        ("the river knows", "River Knows"),
+        ("river knows", "The River Knows"),
+        ("running home", "Runnin’ Home"),
+        ("favorite color", "Favourite Colour"),
+        ("черный ворон", "Чёрный ворон"),
+        ("tango number five", "Tango No. 5"),
+        ("ten thousand miles", "10,000 Miles"),
+        ("mister moonlight", "Mr. Moonlight"),
+        ("okay", "OK"),
+    ] {
+        let stand = with(said, there, "Nora K");
+        let came = acted(&stand, wish(song(said), into("road trip"))).outcome;
+        assert!(is_done(&came) && added(&stand), "{said}: {came:?}");
+    }
+}
+/// 7. The same title with something in brackets or behind a dash, by the same
+/// people: it may be there already.
+#[test]
+fn a_song_that_may_be_there_in_another_writing_is_asked_about() {
+    let _com = events::Apartment::enter();
+    for (plays, by, there, asks) in [
+        ("Slow Motion (with Kay)", "Dex", "Slow Motion", true),
+        ("Slow Motion - Single Version", "Dex", "Slow Motion", true),
+        ("Slow Motion", "Dex", "Slow Motion [Live]", true),
+        ("(No More) Slow Motion", "Dex", "Slow Motion", true),
+        ("Slow Motion (with Kay)", "Oz", "Slow Motion", false),
+        ("Slow Motion (with Kay)", "Dex", "Slow", false),
+    ] {
+        let stand = music();
+        let now = at(APPLE, plays, by, Plays::Playing);
+        stand.room().others.push(now);
+        stand.room().juke.lists[0].1.push(row(there, "Dex"));
+        let came = acted(&stand, wish(Music::This, into("gym"))).outcome;
+        assert_eq!(added(&stand), !asks, "{plays} by {by}: {came:?}");
+        if asks {
+            let (question, _) = confirm(&came);
+            assert!(question.contains("may already have"), "{question}");
+        }
+    }
+}
+/// 5. A yes is to the song in the question. What is found for its words
+/// afterwards can be another one.
+#[test]
+fn a_yes_is_to_that_one_song() {
+    let _com = events::Apartment::enter();
+    for (title, by, goes_in) in [
+        ("Blue Harbour - 2011 Remaster", "The Lanterns", false),
+        ("Blue Harbour (Live)", "The Lanterns", false),
+        ("Blue Harbor", "Lanterns", false),
+        ("Blue Harbour", "The Lanterns", true),
+    ] {
+        let stand = music();
+        stand.room().juke.part = Some(1);
+        stand.room().juke.finds = vec![("Blue Harbour The Lanterns", vec![row(title, by)])];
+        let blue = at(APPLE, "Blue Harbour", "The Lanterns", Plays::Playing);
+        stand.room().others.push(blue);
+        let came = acted(&stand, wish(Music::This, into("gym")));
+        confirm(&came.outcome);
+        // The next song has begun by the time they say yes.
+        stand.room().others[0] = at(APPLE, "Quiet Engine", "Ada Quill", Plays::Playing);
+        let came = work::agreed(&inside::inside_of(&stand), came.held.unwrap()).outcome;
+        assert_eq!(added(&stand), goes_in, "{title}: {came:?}");
+        if goes_in {
+            assert!(is_done(&came), "{came:?}");
+            continue;
+        }
+        assert!(matches!(came, Outcome::Not { .. }), "{came:?}");
+        let says = says(&came);
+        for part in [
+            format!("“{title}”").as_str(),
+            "“Blue Harbour” by The Lanterns",
+            "“Gym 2025”",
+        ] {
+            assert!(says.contains(part), "{says}");
+        }
+    }
+}
+/// 6. The song that begins stands where nobody has read.
+#[test]
+fn a_long_list_on_shuffle_plays() {
+    let _com = events::Apartment::enter();
+    for unread in [false, true] {
+        let stand = music();
+        {
+            let mut room = stand.room();
+            room.juke.lists[0].1 = (0..900).map(|i| row(&format!("No {i}"), "Anna")).collect();
+            room.juke.part = Some(if unread { 0 } else { 200 });
+            room.juke.silent = true;
+            let before = at(APPLE, "Before", "Anna", Plays::Paused);
+            room.others.push(before);
+        }
+        let other = stand.clone();
+        let begins = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            other.room().others[0] = at(APPLE, "No 600", "Anna", Plays::Playing)
+        });
+        let came = acted(&stand, wish(list("gym"), Then::Play)).outcome;
+        begins.join().unwrap();
+        // Of a page that nobody could read at all nothing is known.
+        assert_eq!(is_done(&came), !unread, "{came:?}");
+        if !unread {
+            assert_eq!(says(&came), "Playing “Gym 2025” in Apple Music");
+        }
+    }
+}
+/// 1 and 8. All that takes long at once. The person sees what goes on, no
+/// song is missed, and an answer is there before Ask gives up.
+#[test]
+fn a_long_list_is_read_whole_and_in_time() {
+    crate::stage::run(
+        "acts::tests::players::sure::a_long_list_is_read_whole_and_in_time",
+        || {
+            hardware::arm();
+            let stand = real(&["songs=400", "lists=60", "find=3000"], QUIET);
+            let told = Arc::new(Mutex::new(vec![]));
+            let tell = told.clone();
+            let here = Here {
+                tell: Arc::new(move |line: Line| tell.lock().unwrap().push(line.says)),
+                ..inside::inside_of(&stand)
+            };
+            let ferries = named("Night Ferries", "The Lanterns");
+            let began = Instant::now();
+            let came = work::work(&here, &wish(ferries, into("gym")));
+            let took = began.elapsed();
+            println!("TOOK {} ms: {:?}", took.as_millis(), came.outcome);
+            assert!(took < Duration::from_secs(20), "{took:?}");
+            let told = told.lock().unwrap().clone();
+            assert!(told.contains(&"Reading “Gym”…".to_owned()), "{told:?}");
+            // Beside others that build it can come to a question. That is
+            // answered, and the song is in there once.
+            let mut came = came;
+            if let Some(held) = came.held.take() {
+                println!("ASKED {:?}", came.outcome);
+                came = work::agreed(&inside::inside_of(&stand), held)
+            }
+            assert!(is_done(&came.outcome), "{:?}", came.outcome);
+            let did = did(&stand);
+            let added = did.iter().filter(|d| d.starts_with("added"));
+            let added: Vec<&String> = added.collect();
+            assert_eq!(added, ["added Night Ferries | Gym | p0"], "{did:?}");
+        },
+    )
+}
+/// 2. With a search that takes its time, a yes finds the song once more.
+#[test]
+fn a_yes_finds_what_was_found_before() {
+    crate::stage::run(
+        "acts::tests::players::sure::a_yes_finds_what_was_found_before",
+        || {
+            hardware::arm();
+            let stand = real(&["songs=30", "find=2800"], QUIET);
+            // The same song with something behind it is there already.
+            let ferries = || named("Blue Harbour (Club Remix)", "The Lanterns");
+            let act = |list: &str| wish(ferries(), into(list));
+            let harbour = named("Blue Harbour", "The Lanterns");
+            let here = inside::inside_of(&stand);
+            let came = work::work(&here, &wish(harbour, into("k-pop")));
+            assert!(is_done(&came.outcome), "{:?}", came.outcome);
+            let came = work::work(&here, &act("k-pop"));
+            let (asks, _) = confirm(&came.outcome);
+            assert!(asks.contains("may already have"), "{asks}");
+            let came = work::agreed(&here, came.held.unwrap());
+            assert!(is_done(&came.outcome), "{:?}", came.outcome);
+        },
+    )
+}
+
 /// 12. A title ends no quotes, and turns no letters round.
 #[test]
 fn a_title_stays_inside_its_quotes() {
