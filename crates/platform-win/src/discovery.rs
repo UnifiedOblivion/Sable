@@ -1254,6 +1254,11 @@ pub struct Program {
 /// For each process its program, and then those that started it, nearest
 /// first. A chain ends where a process no longer runs.
 pub fn lineage(pids: &[u32]) -> Vec<Vec<Program>> {
+    let programs = |chain: Vec<(u32, Process)>| chain.iter().map(|(_, p)| program(p)).collect();
+    started_by(pids).into_iter().map(programs).collect()
+}
+/// Each process with those that started it, nearest first.
+fn started_by(pids: &[u32]) -> Vec<Vec<(u32, Process)>> {
     let mut parents = HashMap::new();
     if let Ok(snap) = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.map(Process) {
         let mut entry = PROCESSENTRY32W {
@@ -1282,7 +1287,7 @@ pub fn lineage(pids: &[u32]) -> Vec<Vec<Program>> {
                     Ok((birth, _)) if birth <= child => child = birth,
                     _ => break,
                 }
-                chain.push(program(&p));
+                chain.push((at, p));
                 let Some(next) = parents.get(&at).filter(|next| **next != at) else {
                     break;
                 };

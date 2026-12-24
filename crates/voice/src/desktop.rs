@@ -446,10 +446,12 @@ fn sound(s: &str) -> Option<Command> {
             .and_then(|(what, n)| Some((what, percent(&n)?)))
     });
     if let Some((what, n)) = to {
-        let what = before(&what, " up")
-            .or_else(|| before(&what, " down"))
-            .unwrap_or(what);
-        return Some(level(sound_of(&what)?.0, n, false));
+        let turned = before(&what, " up").or_else(|| before(&what, " down"));
+        // "Set it to 50" may mean anything that was talked about.
+        if turned.is_none() && what.eq_ignore_ascii_case("it") {
+            return None;
+        }
+        return Some(level(sound_of(&turned.unwrap_or(what))?.0, n, false));
     }
     // "Volume 20" and "Spotify volume to 20" need no verb.
     let lower = s.to_ascii_lowercase();
@@ -917,6 +919,9 @@ fn sound_is_the_pcs_unless_an_app_is_named() {
         // Out of range, or no level at all.
         ("Set the volume to 130", None),
         ("Set the volume to -5", None),
+        // "It" was something else a moment ago, and 100 may be loud.
+        ("Set it to 50", None),
+        ("Change it to full", None),
         ("Volume of a sphere", None),
         ("Lower the bar for new hires", None),
         ("Set Apple Music to shuffle", None),

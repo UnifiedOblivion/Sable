@@ -418,6 +418,10 @@ fn media_step(want: Media, playing: Option<bool>, sounding: bool) -> Step {
     use hardware::MediaKey::*;
     match (want, playing) {
         (Media::Play, Some(true)) => Step::Say("It’s already playing."),
+        // The key would go to the player that rests, and start it.
+        (Media::Pause, Some(false)) if sounding => {
+            Step::Say("The player is already paused. The sound comes from another app.")
+        }
         (Media::Pause, Some(false)) => Step::Say("Nothing is playing."),
         (_, Some(_)) => Step::Player,
         // The key turns play and pause around. Pressed into silence it would
@@ -463,16 +467,21 @@ fn comes_true(stop: &AtomicBool, mut so: impl FnMut() -> bool) -> bool {
 }
 fn ask_player(want: Media, stop: &AtomicBool) -> String {
     use windows::Media::Control::{
+        GlobalSystemMediaTransportControlsSession as Session,
         GlobalSystemMediaTransportControlsSessionManager as Manager,
         GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
     };
-    let session = answer!(Manager::RequestAsync()).and_then(|m| m.GetCurrentSession().ok());
-    let state = || -> Option<bool> {
-        let info = session.as_ref()?.GetPlaybackInfo().ok()?;
-        match info.PlaybackStatus().ok()? {
-            Status::Closed => None,
-            status => Some(status == Status::Playing),
-        }
+    let status = |s: &Session| s.GetPlaybackInfo().ok()?.PlaybackStatus().ok();
+    // The one that Windows holds for the current one may be paused while
+    // another plays. What is heard is what the person means.
+    let session = answer!(Manager::RequestAsync()).and_then(|m| {
+        let all = m.GetSessions().ok();
+        all.and_then(|all| all.into_iter().find(|s| status(s) == Some(Status::Playing)))
+            .or_else(|| m.GetCurrentSession().ok())
+    });
+    let state = || match status(session.as_ref()?)? {
+        Status::Closed => None,
+        status => Some(status == Status::Playing),
     };
     let sounding = || hardware::sessions().iter().any(|s| s.active);
     let title = || {
@@ -481,7 +490,7 @@ fn ask_player(want: Media, stop: &AtomicBool) -> String {
         Some((info.Title().ok()?, info.Artist().ok()?))
     };
     let playing = state();
-    let step = media_step(want, playing, playing.is_none() && sounding());
+    let step = media_step(want, playing, playing != Some(true) && sounding());
     let key = |key| hardware::apply(&hardware::Action::Media { key }, &Default::default());
     match step {
         Step::Say(said) => said.into(),
@@ -852,7 +861,9 @@ fn say_ending(label: &str, ending: Ending, had_elevated: bool) -> String {
             format!("Quit {label}, except administrator processes Windows protected.")
         }
         Ending::Gone => format!("Quit {label}."),
-        Ending::Asks(_) => format!("{label} asks whether to save, so I left it open."),
+        // What it asks nobody can tell from outside. It need not be to save.
+        Ending::Asks(Some(_)) => format!("{label} is asking you something, so I left it open."),
+        Ending::Asks(None) => format!("{label} says it can’t end now, so I left it running."),
         Ending::Stays(_) => format!("{label} is still open. It may be waiting for your answer."),
         Ending::Silent => {
             format!("{label} isn’t answering. Say “force quit {label}” to end it anyway.")
@@ -861,6 +872,9 @@ fn say_ending(label: &str, ending: Ending, had_elevated: bool) -> String {
             "{label} has no window I can ask to close. Say “force quit {label}” to end it anyway."
         ),
         Ending::Runs => format!("Asked {label} to quit. It is still running."),
+        Ending::Behind => format!(
+            "Closed {label}, but part of it still runs. Say “force quit {label}” to end that too."
+        ),
         Ending::Hid => format!("{label} went out of sight and is still running."),
         Ending::Denied => format!("Windows refused to quit {label}."),
         Ending::Stopped => format!("Stopped. {label} may still be closing."),
@@ -2098,6 +2112,10 @@ fn pause_never_starts_the_music() {
     assert_eq!(media_step(Media::Next, None, false), quiet);
     assert_eq!(media_step(Media::Pause, Some(true), false), Step::Player);
     assert_eq!(media_step(Media::Next, Some(false), false), Step::Player);
+    // One player rests and something else sounds: neither is it silent, nor
+    // is the player that rests to be started.
+    let other = media_step(Media::Pause, Some(false), true);
+    assert!(matches!(other, Step::Say(_)) && other != quiet);
     // The same key plays and pauses, so it is not pressed for a "play" that
     // is already true.
     let already = Step::Say("It’s already playing.");
@@ -2136,6 +2154,7 @@ fn an_app_that_starts_again_is_noticed() {
         Ending::Silent,
         Ending::Unasked,
         Ending::Runs,
+        Ending::Behind,
         Ending::Denied,
         Ending::Stopped,
         Ending::Unarmed,

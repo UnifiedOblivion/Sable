@@ -18,9 +18,11 @@ const BY_ITSELF: i32 = 7;
 const SHUTDOWN: u32 = WM_APP + 1;
 /// What one still works after its window is gone.
 const SAVES: Duration = Duration::from_millis(3500);
-const KINDS: [&str; 18] = [
+const KINDS: [&str; 20] = [
     "saving",
     "saving behind",
+    "hides, then saves",
+    "hides for good",
     "lingers",
     "two windows",
     "plain",
@@ -81,6 +83,14 @@ unsafe extern "system" fn stand(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
                 std::process::exit(BY_ITSELF)
             });
         }
+        // It says yes to everything meanwhile, and does not listen.
+        (WM_CLOSE, "hides, then saves") => {
+            let _ = ShowWindow(h, SW_HIDE);
+            std::thread::spawn(|| {
+                std::thread::sleep(SAVES);
+                std::process::exit(BY_ITSELF)
+            });
+        }
         (WM_CLOSE, "asks" | "asking") => ask(h),
         (WM_CLOSE, "asks inside") => {}
         (WM_CLOSE, _) => {
@@ -96,7 +106,8 @@ unsafe extern "system" fn stand(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
             return LRESULT(0);
         }
         (WM_QUERYENDSESSION, _) => return LRESULT(1),
-        (WM_ENDSESSION, "deaf tray" | "saving behind") => {}
+        (WM_ENDSESSION, "deaf tray" | "saving behind" | "hides, then saves" | "hides for good") => {
+        }
         (WM_ENDSESSION, _) if w.0 != 0 => {
             let _ = DestroyWindow(h);
         }
@@ -124,6 +135,19 @@ fn stand_in() {
     if kind == "no window" {
         std::thread::sleep(Duration::from_secs(25))
     }
+    // One that a helper belongs to, as every Electron app has some.
+    let kind = match kind.strip_suffix(" with a helper") {
+        Some(kind) => {
+            let me = std::env::current_exe().unwrap();
+            let mut helper = Command::new(me);
+            helper.args(std::env::args().skip(1)).env(KIND, "no window");
+            helper.stdout(Stdio::null()).stderr(Stdio::null());
+            // It outlives this process unless somebody ends it.
+            std::mem::forget(helper.spawn().unwrap());
+            kind.to_owned()
+        }
+        None => kind,
+    };
     let at = KINDS.iter().position(|k| *k == kind).unwrap();
     MODE.store(at as u8, Ordering::Relaxed);
     unsafe {
@@ -142,6 +166,33 @@ fn stand_in() {
             }
             "saving behind" => {
                 let _ = ShowWindow(show(None), SW_HIDE);
+            }
+            // What Electron makes for its icon.
+            "tray" | "deaf tray" => {
+                unsafe extern "system" fn quiet(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+                    DefWindowProcW(h, m, w, l)
+                }
+                let icon = WNDCLASSW {
+                    lpfnWndProc: Some(quiet),
+                    lpszClassName: w!("SableStandIn_NotifyIconHostWindow"),
+                    ..class
+                };
+                RegisterClassW(&icon);
+                CreateWindowExW(
+                    WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                    icon.lpszClassName,
+                    None,
+                    WS_POPUP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    None,
+                    None,
+                    Some(class.hInstance),
+                    None,
+                )
+                .unwrap();
             }
             "reason" => ShutdownBlockReasonCreate(window, w!("Saving")).unwrap(),
             "hung" => std::thread::sleep(Duration::from_secs(25)),
@@ -239,8 +290,12 @@ impl StandIn {
     fn quit(&mut self) -> (Ending, u128) {
         let began = Instant::now();
         let stop = AtomicBool::new(false);
-        let ending = ask_to_end(&[self.key()], &[], None, false, &stop);
+        let ending = ask_to_end(&[self.key()], &[], None, None, &stop);
         (ending, began.elapsed().as_millis())
+    }
+    /// How it ended in the end.
+    fn last(&mut self) -> Option<i32> {
+        self.0.wait().unwrap().code()
     }
 }
 
@@ -257,22 +312,18 @@ fn an_app_that_ends_when_asked_is_never_ended_from_outside() {
     }
 }
 /// A window that is gone does not say that the work is done. Whoever saves
-/// behind it is waited for, and whoever never leaves is ended in the end.
-/// Of a Store app that is up to Windows.
+/// behind it is never ended from outside, however long that takes.
 #[test]
 fn an_app_that_saves_after_its_window_is_gone_gets_the_time() {
     let stop = AtomicBool::new(false);
     std::thread::scope(|s| {
-        for kind in ["saving", "saving behind"] {
+        for kind in ["saving", "saving behind", "hides, then saves"] {
             s.spawn(move || {
                 let mut app = StandIn::start(kind);
                 let (ending, ms) = app.quit();
-                println!("{kind}: {ms} ms");
-                assert_eq!(
-                    (ending, app.ended()),
-                    (Ending::Gone, Some(BY_ITSELF)),
-                    "{kind}"
-                );
+                println!("{kind}: {ms} ms {ending:?}");
+                assert!(matches!(ending, Ending::Gone | Ending::Behind), "{kind}");
+                assert_eq!(app.last(), Some(BY_ITSELF), "{kind}");
             });
             let stop = &stop;
             s.spawn(move || {
@@ -280,27 +331,176 @@ fn an_app_that_saves_after_its_window_is_gone_gets_the_time() {
                 let key = app.key();
                 let closing = close_with_app(app.window(), || vec![key], stop);
                 assert_eq!(closing, Closing::App, "close {kind}");
-                assert_eq!(app.0.wait().unwrap().code(), Some(BY_ITSELF), "{kind}");
+                assert_eq!(app.last(), Some(BY_ITSELF), "close {kind}");
             });
         }
         s.spawn(|| {
             let mut app = StandIn::start("lingers");
             let (ending, ms) = app.quit();
             println!("lingers: {ms} ms");
-            assert_eq!((ending, app.ended()), (Ending::Gone, Some(0)));
+            assert_eq!((ending, app.ended()), (Ending::Behind, None));
         });
         s.spawn(|| {
             let mut app = StandIn::start("lingers");
-            let ending = ask_to_end(&[app.key()], &[app.window()], None, false, &stop);
-            assert_eq!((ending, app.ended()), (Ending::Runs, None));
+            let ending = ask_to_end(&[app.key()], &[app.window()], None, None, &stop);
+            assert_eq!((ending, app.ended()), (Ending::Behind, None));
         });
     });
 }
+/// One without an icon might be saving, and gets longer before it is ended.
 #[test]
 fn a_tray_app_that_does_not_go_is_ended() {
+    for (kind, least) in [("deaf tray", ICON), ("hides for good", SAVING)] {
+        let mut app = StandIn::start(kind);
+        let (ending, ms) = app.quit();
+        println!("{kind}: {ms} ms");
+        assert_eq!((ending, app.ended()), (Ending::Gone, Some(0)), "{kind}");
+        assert!(ms >= least.as_millis(), "{kind} {ms}");
+    }
+}
+/// Another process of the same program was never asked: `blender -b` that
+/// renders while the window of Blender is closed. What the app itself started
+/// goes with it.
+#[test]
+fn only_what_said_yes_is_ended_and_what_it_started() {
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|s| {
+        for (kind, code) in [("plain", BY_ITSELF), ("deaf tray", 0)] {
+            let stop = &stop;
+            s.spawn(move || {
+                let (mut app, mut job) = (StandIn::start(kind), StandIn::start("no window"));
+                let keys = [app.key(), job.key()];
+                let ending = ask_to_end(&keys, &[], None, None, stop);
+                assert_eq!(ending, Ending::Behind, "{kind}");
+                assert_eq!((app.ended(), job.ended()), (Some(code), None), "{kind}");
+                // Once more: only the job is left, and it cannot be asked.
+                let ending = ask_to_end(&keys, &[], None, None, stop);
+                assert_eq!((ending, job.ended()), (Ending::Unasked, None), "{kind}");
+            });
+            s.spawn(move || {
+                let (mut app, mut job) = (StandIn::start(kind), StandIn::start("no window"));
+                let keys = vec![app.key(), job.key()];
+                let closing = close_with_app(app.window(), || keys, stop);
+                assert_eq!(closing, Closing::App, "close {kind}");
+                assert_eq!((app.last(), job.ended()), (Some(code), None), "{kind}");
+            });
+        }
+        // Nor is another one told that it ends, if it only sits in the tray.
+        s.spawn(|| {
+            let (mut app, mut other) = (StandIn::start("deaf tray"), StandIn::start("tray"));
+            assert_eq!(close_one(other.window(), &stop), Ending::Hid);
+            let ending = ask_to_end(&[app.key(), other.key()], &[], None, None, &stop);
+            assert_eq!((ending, app.ended()), (Ending::Behind, Some(0)));
+            assert_eq!(other.ended(), None);
+        });
+        s.spawn(|| {
+            let mut app = StandIn::start("deaf tray with a helper");
+            let mut keys = vec![app.key()];
+            let (me, exe) = (app.0.id(), keys[0].2.clone());
+            let same: Vec<_> = user_processes()
+                .into_iter()
+                .filter(|p| p.pid != me && p.executable == exe)
+                .collect();
+            let pids: Vec<u32> = same.iter().map(|p| p.pid).collect();
+            let chains = started_by(&pids);
+            let helper = same
+                .iter()
+                .zip(&chains)
+                .find(|(_, chain)| chain.iter().any(|(pid, _)| *pid == me))
+                .expect("a helper");
+            keys.push((helper.0.pid, helper.0.birth, exe));
+            let ending = ask_to_end(&keys, &[], None, None, &stop);
+            assert_eq!((ending, app.ended()), (Ending::Gone, Some(0)));
+            let (pid, birth) = (helper.0.pid, helper.0.birth);
+            let left = user_processes();
+            assert!(!left.iter().any(|p| (p.pid, p.birth) == (pid, birth)));
+        });
+    });
+}
+/// A shell in the panel of an editor or in a terminal has a window that
+/// Windows made. It answers yes, whatever the shell is doing.
+#[test]
+fn a_shell_with_a_job_in_a_terminal_is_left_alone() {
+    use windows::Win32::System::{Console::*, Pipes::CreatePipe};
+    unsafe {
+        let [mut read, mut keys, mut screen, mut write] = [HANDLE::default(); 4];
+        CreatePipe(&mut read, &mut keys, None, 0).unwrap();
+        CreatePipe(&mut screen, &mut write, None, 0).unwrap();
+        let console = CreatePseudoConsole(COORD { X: 80, Y: 25 }, read, write, 0).unwrap();
+        // Nobody else reads what it draws, and it would wait for that.
+        let raw = screen.0 as usize;
+        std::thread::spawn(move || {
+            let mut b = [0u8; 4096];
+            let from = HANDLE(raw as _);
+            while windows::Win32::Storage::FileSystem::ReadFile(from, Some(&mut b), None, None)
+                .is_ok()
+            {}
+        });
+        let mut size = 0;
+        let _ = InitializeProcThreadAttributeList(None, 1, None, &mut size);
+        let mut room = vec![0u64; size / 8 + 1];
+        let list = LPPROC_THREAD_ATTRIBUTE_LIST(room.as_mut_ptr().cast());
+        InitializeProcThreadAttributeList(Some(list), 1, None, &mut size).unwrap();
+        UpdateProcThreadAttribute(
+            list,
+            0,
+            PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
+            Some(console.0 as *const _),
+            size_of::<HPCON>(),
+            None,
+            None,
+        )
+        .unwrap();
+        let mut start = STARTUPINFOEXW::default();
+        start.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
+        start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        start.lpAttributeList = list;
+        let mut made = PROCESS_INFORMATION::default();
+        let mut line: Vec<u16> = "cmd.exe /c ping -n 20 127.0.0.1\0".encode_utf16().collect();
+        CreateProcessW(
+            None,
+            Some(PWSTR(line.as_mut_ptr())),
+            None,
+            None,
+            false,
+            EXTENDED_STARTUPINFO_PRESENT,
+            None,
+            None,
+            (&raw const start).cast(),
+            &mut made,
+        )
+        .unwrap();
+        let shell = Process(made.hProcess);
+        let _thread = Process(made.hThread);
+        std::thread::sleep(Duration::from_millis(1500));
+        let p = user_processes()
+            .into_iter()
+            .find(|p| p.pid == made.dwProcessId)
+            .expect("the shell runs");
+        let stop = AtomicBool::new(false);
+        let ending = ask_to_end(&[(p.pid, p.birth, p.executable)], &[], None, None, &stop);
+        let alive = !exited(&shell);
+        let _ = TerminateProcess(shell.0, 1);
+        ClosePseudoConsole(console);
+        for h in [read, keys, write] {
+            let _ = CloseHandle(h);
+        }
+        assert_eq!((ending, alive), (Ending::Unasked, true));
+    }
+}
+/// Told that it ends, an app may be half shut down. Then a stop comes late.
+#[test]
+fn a_stop_after_the_app_was_told_leaves_nothing_half_done() {
     let mut app = StandIn::start("deaf tray");
-    let (ending, ms) = app.quit();
-    println!("deaf tray: {ms} ms");
+    let key = app.key();
+    let stop = AtomicBool::new(false);
+    assert_eq!(close_one(app.window(), &stop), Ending::Hid);
+    let ending = std::thread::scope(|s| {
+        let quit = s.spawn(|| ask_to_end(&[key], &[], None, None, &stop));
+        std::thread::sleep(TOLD / 2);
+        stop.store(true, Ordering::Release);
+        quit.join().unwrap()
+    });
     assert_eq!((ending, app.ended()), (Ending::Gone, Some(0)));
 }
 /// The law: nothing with a question open, or with a sign of unsaved work, is
@@ -350,10 +550,8 @@ fn a_question_on_a_window_is_left_alone_when_that_window_is_closed() {
     assert_eq!(close_one(tray.window(), &stop), Ending::Hid);
     assert!(tray.ended().is_none() && !has_window(&[tray.key()]));
     let mut plain = StandIn::start("plain");
-    let key = plain.key();
     assert_eq!(close_one(plain.window(), &stop), Ending::Gone);
-    assert!(leaves_by_itself(&[key], &stop));
-    assert_eq!(plain.ended(), Some(BY_ITSELF));
+    assert_eq!(plain.last(), Some(BY_ITSELF));
 }
 /// "Close X" does what is meant: an app that only hides goes as well. One
 /// with another window stays, and so does one that has something to lose.
@@ -378,7 +576,13 @@ fn closing_an_app_ends_one_that_only_hides() {
             Some(want) => assert_eq!(closing, want, "{kind}"),
             None => assert!(matches!(closing, Closing::Left(Ending::Asks(Some(_))))),
         }
-        assert_eq!(app.ended(), code, "{kind}");
+        // One whose window is gone may take a moment for the rest.
+        let ended = if code.is_some() {
+            app.last()
+        } else {
+            app.ended()
+        };
+        assert_eq!(ended, code, "{kind}");
     }
 }
 #[test]
@@ -405,7 +609,7 @@ fn stop_ends_the_ladder_and_not_the_app() {
     let stop = AtomicBool::new(false);
     let key = app.key();
     let ending = std::thread::scope(|s| {
-        let quit = s.spawn(|| ask_to_end(&[key], &[], None, false, &stop));
+        let quit = s.spawn(|| ask_to_end(&[key], &[], None, None, &stop));
         std::thread::sleep(Duration::from_millis(200));
         stop.store(true, Ordering::Release);
         quit.join().unwrap()
@@ -413,7 +617,7 @@ fn stop_ends_the_ladder_and_not_the_app() {
     assert_eq!((ending, app.ended()), (Ending::Stopped, None));
     // Stopped before it began, even a tray app is left to run.
     let mut tray = StandIn::start("deaf tray");
-    let ending = ask_to_end(&[tray.key()], &[], None, false, &stop);
+    let ending = ask_to_end(&[tray.key()], &[], None, None, &stop);
     assert_eq!((ending, tray.ended()), (Ending::Stopped, None));
 }
 #[test]
@@ -428,7 +632,7 @@ fn an_app_with_a_command_of_its_own_ends_by_it() {
         "--ignored",
     ];
     let stop = AtomicBool::new(false);
-    let ending = ask_to_end(&[key], &[], Some((&exe, args)), false, &stop);
+    let ending = ask_to_end(&[key], &[], Some((&exe, args)), None, &stop);
     let _ = std::fs::remove_file(mark());
     assert_eq!((ending, app.ended()), (Ending::Gone, Some(BY_ITSELF)));
 
@@ -487,7 +691,7 @@ fn another_process_of_the_same_id_is_not_ended() {
         (pid, birth, r"C:\Apps\other.exe".to_owned()),
     ] {
         assert_eq!(
-            ask_to_end(std::slice::from_ref(&wrong), &[], None, false, &stop),
+            ask_to_end(std::slice::from_ref(&wrong), &[], None, None, &stop),
             Ending::Gone
         );
         force(&[wrong]);
@@ -495,10 +699,7 @@ fn another_process_of_the_same_id_is_not_ended() {
     }
     // Nor is what Windows needs, whatever it is called by.
     let shell = (pid, birth, r"C:\Windows\explorer.exe".to_owned());
-    assert_eq!(
-        ask_to_end(&[shell], &[], None, false, &stop),
-        Ending::Denied
-    );
+    assert_eq!(ask_to_end(&[shell], &[], None, None, &stop), Ending::Denied);
     assert_eq!(app.ended(), None);
 }
 #[test]
