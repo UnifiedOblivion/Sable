@@ -106,12 +106,7 @@ impl Icons {
     }
     /// What is in sight and has no icon yet. It takes the place of what was
     /// in sight before.
-    pub fn wanted(
-        self: &Arc<Self>,
-        own: Vec<::files::Iconless>,
-        kinds: Vec<Box<str>>,
-        px: u32,
-    ) {
+    pub fn wanted(self: &Arc<Self>, own: Vec<::files::Iconless>, kinds: Vec<Box<str>>, px: u32) {
         let mut q = self.queue();
         q.jobs.retain(|(_, asker)| asker.is_some());
         let kinds = kinds.into_iter().map(|k| What::Kind(k, px));

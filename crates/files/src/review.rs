@@ -329,6 +329,7 @@ macro_rules! looks {
         fn $name() {
             window(&LOOKS[$i], 1.);
             window(&LOOKS[$i], 1.5);
+            window(&LOOKS[$i], 2.);
             scenes(&LOOKS[$i])
         }
     )*};

@@ -448,15 +448,18 @@ pub fn figure(c: &Canvas, s: &Skin, text: &str, x: f32, y: f32, right: bool) -> 
             ..line(text, if right { x - 400. } else { x }, y, 400., 12., ink)
         })
     };
-    const HIGH: f32 = 12.;
+    const HIGH: f32 = 10.;
     let n = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(0);
     // A figure with a part behind a point has no form in points.
     let whole = n > 0 && !text[n..].starts_with(['.', ',']);
-    if !whole || !s.is(InterfaceStyle::Dither) || !c.points_fit(HIGH) || c.theme().is_some() {
+    // Points come in whole pixels. Where that makes them taller than the
+    // words beside them, they would reach into the last row.
+    let high = c.matrix_height(HIGH);
+    let fit = c.points_fit(HIGH) && high < HIGH + 1.;
+    if !whole || !s.is(InterfaceStyle::Dither) || !fit || c.theme().is_some() {
         return plain(x, right, text, ink);
     }
     let (count, rest) = text.split_at(n);
-    let high = c.matrix_height(HIGH);
     let wide = c.matrix_width(count, HIGH);
     let rest = rest.trim_start();
     let after = c.renderer().line_width(rest, 12., TABULAR);
