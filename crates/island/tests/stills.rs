@@ -992,7 +992,7 @@ fn filed(n: usize, s: &Skin) -> Island {
     }
     i
 }
-const SHEETS: usize = 8;
+const SHEETS: usize = 10;
 /// The same with something under the line: what is asked, and how far each is.
 fn filing(n: usize, s: &Skin) -> Island {
     let mut i = rest(1, s);
@@ -1084,6 +1084,33 @@ fn filing(n: usize, s: &Skin) -> Island {
                 "Another program is using “Budget 2026.xlsx”",
                 Glyph::Copy,
                 &[("Try again", Glyph::Restart), both, skip],
+            )
+        }
+        7 => ask(
+            &mut i,
+            "Delete 1,284 items for good? 3.2 GB",
+            Glyph::Trash,
+            &[skip, ("Empty the Recycle Bin", Glyph::Trash)],
+        ),
+        8 => {
+            let job = |says: &str, far: &str, sign| Step {
+                says: says.into(),
+                far: far.into(),
+                face: glyph(sign),
+                mark: At::Doing,
+            };
+            i.errand = Some(Errand::Files(None));
+            i.steps.job(
+                job(
+                    "Emptying the Recycle Bin",
+                    "Waiting for Windows to finish another job",
+                    Glyph::Trash,
+                ),
+                vec![job(
+                    "Copying “A film with a long name.mkv” to Backup",
+                    "Stops here, and goes on when Sable is back",
+                    Glyph::Copy,
+                )],
             )
         }
         _ => {
