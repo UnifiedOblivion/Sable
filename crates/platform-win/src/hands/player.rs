@@ -66,6 +66,27 @@ pub struct Row {
     /// In seconds, where the row tells one.
     pub length: Option<u32>,
 }
+impl Row {
+    fn names(&self) -> &[String] {
+        match self.cells.first() {
+            Some(first) if self.cells.len() > 1 && first.bytes().all(|b| b.is_ascii_digit()) => {
+                &self.cells[1..]
+            }
+            _ => &self.cells,
+        }
+    }
+    pub fn title(&self) -> &str {
+        self.names().first().map_or("", String::as_str)
+    }
+    /// Who it is by, for a song and an album.
+    pub fn by(&self) -> &str {
+        self.names().get(1).map_or("", String::as_str)
+    }
+    /// Whether it is a song, and no album, artist or heading.
+    pub fn song(&self) -> bool {
+        self.length.is_some() || self.names().len() > 2
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub enum Order {
     /// Whether the window can be worked by now.
@@ -82,6 +103,12 @@ pub enum Order {
         words: String,
         title: String,
     },
+    /// Reads what a search shows that a link has opened.
+    Results {
+        title: String,
+    },
+    /// Waits for the page of this name, which a link has opened.
+    Shown(String),
     /// Shows the page of a row that was found.
     Enter(usize),
     /// Plays all of the page that was shown last.
@@ -254,6 +281,17 @@ struct Room<'a> {
     /// Entries that are in no menu Sable has opened: those of a menu bar, and
     /// the one of every title bar.
     still: RefCell<Vec<Vec<i32>>>,
+}
+/// The page before a search.
+#[derive(Default)]
+struct Old {
+    before: Vec<(Row, Vec<i32>)>,
+    page: Vec<String>,
+    /// It was for the same words.
+    again: bool,
+}
+fn trace((row, el): &(Row, El)) -> (Row, Vec<i32>) {
+    (row.clone(), list::identity(el))
 }
 /// An entry of an open menu.
 struct Entry {
@@ -914,11 +952,15 @@ impl Room<'_> {
         };
         let lists = self.kind(UIA_ListControlTypeId).ok()?;
         let queue = |el: &El| !self.parts.queue.is_empty() && id(el).starts_with(self.parts.queue);
+        let walker = unsafe { self.hands.uia.RawViewWalker() }.ok()?;
         let mut near = None;
-        for el in self.all(&self.root, &lists, &self.tree) {
-            let Some(head) = inside(&el).into_iter().next().filter(|_| !queue(&el)) else {
+        for el in self.all(&self.root, &lists, &self.one) {
+            if queue(&el) {
                 continue;
-            };
+            }
+            // Only the head is fetched, as a page can have many rows.
+            let head = unsafe { walker.GetFirstChildElementBuildCache(&el, &self.tree) };
+            let Ok(head) = head else { continue };
             let whole = |t: &String| words::fold(t) == called;
             // "Gym" is not the head of "Gym 2025" while it says its name alone.
             let cells = cells(&head);
@@ -968,6 +1010,38 @@ impl Room<'_> {
             }
         }
         rows
+    }
+    /// The same for one list, which is gone through once and not once more for
+    /// each of its rows.
+    fn rows_of(&self, list: &El) -> Vec<(Row, El)> {
+        fn go(el: &El, deep: usize, out: &mut Vec<(Row, El)>) {
+            for part in inside(el) {
+                match row(&part).filter(|_| a_row(&part)) {
+                    Some(row) => out.push((row, part)),
+                    None if deep > 0 => go(&part, deep - 1, out),
+                    None => {}
+                }
+            }
+        }
+        let mut out = vec![];
+        if let Some(whole) = self.whole(list) {
+            go(&whole, 4, &mut out)
+        }
+        out
+    }
+    /// The lists whose rows no search has found: what comes next, and the one
+    /// at the side with the playlists in it.
+    fn beside(&self) -> Vec<El> {
+        let mut all = self.like(&self.root, self.parts.queue);
+        let side = self.sides().into_iter().next().and_then(|side| {
+            let walker = unsafe { self.hands.uia.RawViewWalker() }.ok()?;
+            let of = unsafe { walker.GetParentElement(&side.el) }.ok()?;
+            // Where the playlists stand in the window itself it holds all.
+            let kind = unsafe { of.CurrentControlType() }.ok()?;
+            matches!(kind, UIA_ListControlTypeId | UIA_TreeControlTypeId).then_some(of)
+        });
+        all.extend(side);
+        all
     }
     fn button_of_the_page(&self, page: &El, called: &str) -> Option<El> {
         let bar = self.first(&self.root, self.parts.bar);
@@ -1052,16 +1126,16 @@ impl Room<'_> {
         let Some(field) = self.box_to_search() else {
             return Ok(Said::Lost(Lost::Search));
         };
-        let trace = |(row, el): &(Row, El)| (row.clone(), list::identity(el));
-        let queues = self.like(&self.root, self.parts.queue);
+        let queues = self.beside();
         let before: Vec<_> = self.rows(&self.root, &queues).iter().map(trace).collect();
         let value =
             unsafe { field.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) };
         let Ok(value) = value else {
             return Ok(Said::Lost(Lost::Search));
         };
-        unsafe { value.SetValue(&BSTR::from(text.as_str())) }.map_err(fault)?;
         let written = || list::text(&field).map(|now| harmless(&now));
+        let again = written().as_ref() == Some(&text);
+        unsafe { value.SetValue(&BSTR::from(text.as_str())) }.map_err(fault)?;
         if self
             .until(FOLLOWS, || (written()? == text).then_some(()))
             .is_none()
@@ -1071,31 +1145,45 @@ impl Room<'_> {
                 false => Said::Lost(Lost::Search),
             });
         }
-        let Some(go) = self.starter() else {
-            return Ok(Said::Lost(Lost::Search));
-        };
         let page = self.texts();
-        self.press(&go)?;
+        match self.starter() {
+            Some(go) => self.press(&go)?,
+            // Many players search with each letter.
+            None if self.parts.go.is_empty() => {}
+            None => return Ok(Said::Lost(Lost::Search)),
+        }
+        let old = Old { before, page, again };
+        // An empty box is one the player has cleared.
+        let ours = || written().is_none_or(|now| now.is_empty() || now == text);
+        self.results(shown, title, &queues, old, ours)
+    }
+    /// Waits for what a search has found, while the search is still ours.
+    fn results(
+        &self,
+        shown: &mut Shown,
+        title: &str,
+        queues: &[El],
+        old: Old,
+        ours: impl Fn() -> bool,
+    ) -> Done<Said> {
         let (start, wanted) = (Instant::now(), words::fold(title));
         let (mut last, mut since) = (0, Instant::now());
         let (mut bare, mut quiet) = (vec![], Instant::now());
         let mut rows = vec![];
+        // The page of before can stay for a moment. Only the same search finds
+        // the same rows again.
+        let stays = if old.again { TURNS } else { TURNS * 3 };
         while start.elapsed() < RESULTS {
             if self.terms.stopped() {
                 return Ok(Said::Stopped { back: None });
             }
             self.wait();
-            // An empty box is one the player has cleared.
-            if written().is_some_and(|now| !now.is_empty() && now != text) {
+            if !ours() {
                 return Err(Why::Taken);
             }
-            rows = self.rows(&self.root, &queues);
-            // The page of the last search can stay for a moment, and the same
-            // search can find the same rows again.
-            if start.elapsed() < TURNS {
-                rows.retain(|r| !before.contains(&trace(r)))
-            } else {
-                rows.retain(|r| r.0.cells.len() > 1 || !before.contains(&trace(r)))
+            rows = self.rows(&self.root, queues);
+            if start.elapsed() < stays {
+                rows.retain(|r| !old.before.contains(&trace(r)))
             }
             if rows.len() != last {
                 (last, since) = (rows.len(), Instant::now());
@@ -1110,17 +1198,16 @@ impl Room<'_> {
                 let now = self.texts();
                 if now != bare {
                     (bare, quiet) = (now, Instant::now())
-                } else if bare != page && quiet.elapsed() >= NOTHING && !self.busy() {
+                } else if bare != old.page && quiet.elapsed() >= NOTHING && !self.busy() {
                     break;
                 }
                 continue;
             }
-            let there = !wanted.is_empty()
-                && rows
-                    .iter()
-                    .any(|(r, _)| r.cells.iter().take(2).any(|c| words::fold(c) == wanted));
-            // Its parts come one by one. What was asked for ends the wait.
-            let still = Duration::from_millis(if there { 100 } else { 900 });
+            // Its parts come one by one. A song that was asked for ends the
+            // wait, and an album of its name does not come alone.
+            let is = |r: &Row| r.song() && words::fold(r.title()) == wanted;
+            let there = !wanted.is_empty() && rows.iter().any(|(r, _)| is(r));
+            let still = Duration::from_millis(if there { 100 } else { 700 });
             if since.elapsed() >= still {
                 break;
             }
@@ -1153,7 +1240,7 @@ impl Room<'_> {
         };
         // Its rows stand in one list, and the first of them is the head.
         let read = |keep: &mut Vec<(Row, El)>| {
-            for (row, el) in self.rows(&page, &[]) {
+            for (row, el) in self.rows_of(&page) {
                 if keep.len() < MOST && !keep.iter().any(|(r, _)| *r == row) {
                     keep.push((row, el))
                 }
@@ -1215,12 +1302,11 @@ impl Room<'_> {
     /// The entry of a menu that plays this song: the one with its title.
     /// One that the list of Ask has something against, as "Delete", is not it.
     fn that_plays(&self, menu: Vec<Entry>, row: &Row) -> Option<Entry> {
-        let titles = row.cells.iter().take(2).map(|c| words::fold(c));
-        let titles: Vec<String> = titles.filter(|t| !t.is_empty()).collect();
+        let title = words::fold(row.title());
         let has = |e: &Entry| {
-            let name = words::fold(&e.name);
             !e.opens
-                && titles.iter().any(|t| name.contains(t.as_str()))
+                && !title.is_empty()
+                && words::fold(&e.name).contains(&title)
                 && (self.terms.weigh)(&without(&e.name, &row.cells)) == Weight::Free
         };
         let mut all: Vec<Entry> = menu.into_iter().filter(has).collect();
@@ -1334,7 +1420,17 @@ impl Room<'_> {
                 let Some(el) = self.side(&id) else {
                     return Err(Why::Changed);
                 };
-                let open = self.chosen(&el) && old.is_some();
+                let chosen = self.chosen(&el);
+                let open = chosen && old.is_some();
+                if chosen && !open {
+                    // The results of a search lie over it, and to choose what
+                    // is chosen does nothing. By way of another one it does.
+                    let other = shown.lists.iter().find(|s| s.id != id);
+                    if let Some(other) = other.and_then(|s| self.side(&s.id)) {
+                        self.select(&other)?;
+                        self.until(SAME, || (!self.chosen(&el)).then_some(()));
+                    }
+                }
                 if !open {
                     self.select(&el)?
                 }
@@ -1349,9 +1445,26 @@ impl Room<'_> {
                 Said::Done
             }
             Order::Search { words, title } => self.search(shown, &words, &title)?,
+            Order::Results { title } => {
+                let queues = self.beside();
+                self.results(shown, &title, &queues, Old::default(), || true)?
+            }
+            Order::Shown(called) => {
+                let there = self.turns_to(&called, None, None)?;
+                if self.terms.stopped() {
+                    return Ok(Said::Stopped { back: None });
+                }
+                match there {
+                    true => {
+                        shown.page = Some((called, None));
+                        Said::Done
+                    }
+                    false => Said::Lost(Lost::Page),
+                }
+            }
             Order::Enter(at) => {
                 let (row, el) = self.again(shown, at)?;
-                let called = row.cells[0].clone();
+                let called = row.title().to_owned();
                 let old = self.page(&called).map(|el| list::identity(&el));
                 self.press_for(&el, &row.cells)?;
                 let there = self.turns_to(&called, old, None)?;

@@ -109,6 +109,10 @@ const PLAIN: Player = Player {
     parts: UNKNOWN,
 };
 
+/// Any other app the person has named for music. Nothing is known of it, and
+/// the general ways of the hands are all there is.
+pub static OTHER: Player = PLAIN;
+
 pub static PLAYERS: &[Player] = &[
     // The ids are from three projects that work this window: see
     // `docs/players.md`. What only the app itself can show is marked there.
