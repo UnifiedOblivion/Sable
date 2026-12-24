@@ -92,6 +92,16 @@ impl Moment {
         local - ahead(near.max(0))
     }
 }
+/// When a file was written, or nought where nobody knows. A program without a
+/// date writes the first one there is, and by its own clock that may be some
+/// hours later: no file has a real one from the year 1601.
+pub(crate) fn known_time(time: i64) -> i64 {
+    if time < 365 * DAY {
+        0
+    } else {
+        time
+    }
+}
 /// The present moment as Windows counts it.
 pub fn now_ticks() -> i64 {
     let t = unsafe { GetSystemTimeAsFileTime() };

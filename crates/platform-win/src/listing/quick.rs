@@ -107,7 +107,7 @@ pub fn quick() -> Option<Quick> {
                 path,
                 folder,
                 time: time.map_or(0, |t| {
-                    ((t.dwHighDateTime as i64) << 32) | t.dwLowDateTime as i64
+                    known_time(((t.dwHighDateTime as i64) << 32) | t.dwLowDateTime as i64)
                 }),
             })
         }

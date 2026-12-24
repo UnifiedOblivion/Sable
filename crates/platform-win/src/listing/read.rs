@@ -253,7 +253,7 @@ fn records(b: &[u64], end: usize, (class, name): (u32, usize), f: &mut dyn FnMut
                 text,
                 Found {
                     size: at(b, p + 40),
-                    time: at(b, p + 24),
+                    time: known_time(at(b, p + 24)),
                     attributes: at(b, p + 56),
                     tag: if ids { at(b, p + 68) } else { 0 },
                     id: if ids { at(b, p + 72) } else { 0 },
@@ -399,6 +399,28 @@ mod tests {
         assert_ne!(at.unwrap().id, 0);
         assert_eq!(folders_from(&dir, "in", 9), ["inner"]);
         assert!(folders_from(&dir, "a", 9).is_empty())
+    }
+    /// A program that knows no date writes the first one Windows can count,
+    /// or one a few hours beside it in its own zone.
+    #[test]
+    fn a_date_that_is_not_there_is_none() {
+        use std::time::{Duration, UNIX_EPOCH};
+        const TO_1970: u64 = 11_644_473_600;
+        let dir = Scratch::new("dates");
+        let day = 86_400;
+        for (name, after) in [("first", 1), ("zone", 13 * 3600), ("real", 400 * day)] {
+            let path = dir.file(name, 1);
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(UNIX_EPOCH - Duration::from_secs(TO_1970 - after))
+                .unwrap()
+        }
+        let list = all(&dir).unwrap();
+        let time = |n: &str| list.time(list.find(n.as_bytes()).unwrap());
+        assert_eq!((time("first"), time("zone")), (0, 0));
+        assert_eq!(Moment::of(time("real")).year, 1602);
+        let facts = |n: &str| crate::insides::facts(&dir.join(n)).unwrap().time;
+        assert_eq!((facts("first"), facts("zone")), (0, 0));
+        assert_eq!(facts("real"), time("real"))
     }
     #[test]
     fn names_past_every_old_limit_are_read() {
