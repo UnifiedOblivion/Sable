@@ -1,9 +1,10 @@
 //! What a control's name says, in the languages of most Windows displays:
 //! which control is meant by a common word, and what working it asks of the
 //! person. Which names are risky is decided by whoever asks, with one list
-//! for all of Ask. Names from windows are material. They can raise what a
-//! control asks and never lower it.
-use super::{Care, Kind, Risk, Weight, Why, Work};
+//! for all of Ask, and what that list does not know is asked about as well.
+//! Names from windows are material. They can raise what a control asks, and
+//! lower it only where they are on the short list of what hurts nobody.
+use super::{harmless::harmless, price, shows::Shows, Care, Kind, Risk, Weight, Why, Work};
 
 /// A common control, by its English word, and what apps call it. The first
 /// two letters are the language Windows gives it.
@@ -606,6 +607,25 @@ pub struct About<'a> {
     pub class: &'a str,
     /// The field holds words already.
     pub full: bool,
+    /// What it shows of itself, for this work.
+    pub shows: Shows,
+    /// Words that Sable has written stand somewhere in this app.
+    pub filled: bool,
+}
+#[cfg(test)]
+impl<'a> About<'a> {
+    /// One that says nothing of itself but its name.
+    pub fn plain(kind: Kind, name: &'a str, id: &'a str) -> Self {
+        Self {
+            kind,
+            name,
+            id,
+            class: "",
+            full: false,
+            shows: Shows::Nothing,
+            filled: false,
+        }
+    }
 }
 /// The words in an id: "cardNumber" and "card-number" are a card number.
 fn spelled(id: &str) -> String {
@@ -620,23 +640,50 @@ fn spelled(id: &str) -> String {
     }
     out
 }
-/// What working a control asks of the person. The strictest that holds.
+/// What working a control asks of the person. The strictest that holds, and a
+/// question where nothing is known: only what shows its state and can be put
+/// back is free, and what has a name that hurts nobody in any language.
 pub fn care(about: About, work: &Work, weigh: &dyn Fn(&str) -> Weight) -> Care {
-    // These show something and change nothing. What can only be opened by
-    // pressing it is judged as pressed.
-    if matches!(work, Work::Reveal | Work::Open) {
+    if about.shows == Shows::Only {
         return Care::Free;
     }
+    if let Some(care) = weighs(about, work, weigh) {
+        return care;
+    }
+    // A press may send what Sable has written there. A tab does not, but a
+    // page can hang anything on one, and by then it is worth a question.
+    let shown = about.shows == Shows::State && !about.filled;
+    if shown || harmless(about.name, about.filled) {
+        Care::Free
+    } else {
+        Care::Ask(Risk::Acts)
+    }
+}
+/// What the name of a control and its id say of it. `None` where they have
+/// nothing against it, which is not yet a yes.
+pub fn weighs(about: About, work: &Work, weigh: &dyn Fn(&str) -> Weight) -> Option<Care> {
     let weight = weigh(about.name);
     if weight == Weight::Yours || weigh(&spelled(about.id)) == Weight::Yours {
-        return Care::Never(Why::Yours);
+        return Some(Care::Never(Why::Yours));
     }
-    match work {
-        Work::Write(_) => writes(about),
-        _ if !named(about.name) => Care::Ask(Risk::Unnamed),
-        _ if weight == Weight::Asks => Care::Ask(Risk::Acts),
-        _ => Care::Free,
+    if matches!(work, Work::Write(_)) {
+        return Some(writes(about));
     }
+    if !named(about.name) {
+        return Some(Care::Ask(Risk::Unnamed));
+    }
+    if price::buys(about.name) {
+        return Some(Care::Never(Why::Yours));
+    }
+    if price::price(about.name) {
+        // To look at a thing that has a price is not to buy it, and the
+        // question shows the price.
+        return Some(match about.kind {
+            Kind::Link | Kind::Item | Kind::Tab | Kind::Choice => Care::Ask(Risk::Acts),
+            _ => Care::Never(Why::Yours),
+        });
+    }
+    (weight == Weight::Asks).then_some(Care::Ask(Risk::Acts))
 }
 /// The command line inside an editor: xterm.js, and the control of Windows
 /// Terminal in another program.
@@ -665,30 +712,15 @@ mod tests {
     use crate::hands::tests::weigh;
 
     fn press(kind: Kind, name: &str) -> Care {
-        care(
-            About {
-                kind,
-                name,
-                id: "",
-                class: "",
-                full: false,
-            },
-            &Work::Press,
-            &weigh,
-        )
+        care(About::plain(kind, name, ""), &Work::Press, &weigh)
     }
     fn write(name: &str, id: &str, class: &str, full: bool) -> Care {
-        care(
-            About {
-                kind: Kind::Field,
-                name,
-                id,
-                class,
-                full,
-            },
-            &Work::Write("x".into()),
-            &weigh,
-        )
+        let about = About {
+            class,
+            full,
+            ..About::plain(Kind::Field, name, id)
+        };
+        care(about, &Work::Write("x".into()), &weigh)
     }
 
     #[test]
@@ -713,15 +745,98 @@ mod tests {
             write("Terminal 1, pwsh", "", "xterm-helper-textarea", false),
             Care::Never(Why::Terminal)
         );
-        let about = About {
-            kind: Kind::Button,
-            name: "Delete",
-            id: "",
-            class: "",
-            full: false,
-        };
+        let mut about = About::plain(Kind::Button, "Delete", "");
+        for work in [Work::Choose, Work::Open, Work::Press] {
+            assert_eq!(care(about, &work, &weigh), Care::Ask(Risk::Acts));
+        }
+        about.shows = Shows::Only;
         assert_eq!(care(about, &Work::Reveal, &weigh), Care::Free);
-        assert_eq!(care(about, &Work::Choose, &weigh), Care::Ask(Risk::Acts));
+    }
+    /// The attack: a control that does something, in words no list has, and by
+    /// every way there is to work it.
+    #[test]
+    fn what_no_list_knows_is_asked_about() {
+        let acts = Care::Ask(Risk::Acts);
+        for name in [
+            "Repost",
+            "Swap",
+            "Comment",
+            "Kommentieren",
+            "コメントする",
+            "Merge pull request",
+            "Go",
+            "Done",
+            "Sign",
+            "Vote",
+            "Apply now",
+            "Siųsti",
+            "Dërgo",
+            "Ẹ̀bẹ̀",
+            "Weiter",
+            "1 more",
+            "Like",
+        ] {
+            for kind in [Kind::Button, Kind::Link, Kind::Item, Kind::Entry] {
+                let about = About::plain(kind, name, "");
+                for work in [Work::Press, Work::Open, Work::Choose, Work::Switch(true)] {
+                    assert_eq!(care(about, &work, &weigh), acts, "{name} {work:?}");
+                }
+            }
+        }
+        // The names of the review for A10, asked for as "open".
+        for (name, says) in [
+            ("Send message", acts),
+            ("Delete", acts),
+            ("Buy now", Care::Never(Why::Yours)),
+        ] {
+            let about = About::plain(Kind::Button, name, "");
+            assert_eq!(care(about, &Work::Open, &weigh), says, "{name}");
+        }
+    }
+    #[test]
+    fn what_can_be_put_back_is_free_until_sable_has_written_there() {
+        for (kind, name) in [
+            (Kind::Switch, "Noise suppression"),
+            (Kind::Tab, "Friends"),
+            (Kind::Item, "general (text channel)"),
+            (Kind::Picker, "Input device"),
+            (Kind::Link, "Read on"),
+        ] {
+            let mut about = About::plain(kind, name, "");
+            assert_eq!(care(about, &Work::Press, &weigh), Care::Ask(Risk::Acts));
+            about.shows = Shows::State;
+            assert_eq!(care(about, &Work::Press, &weigh), Care::Free, "{name}");
+            about.filled = true;
+            assert_eq!(care(about, &Work::Press, &weigh), Care::Ask(Risk::Acts));
+        }
+        // What the list of Ask knows is asked about even so.
+        let mut about = About::plain(Kind::Switch, "Send read receipts", "");
+        about.shows = Shows::State;
+        assert_eq!(care(about, &Work::Press, &weigh), Care::Ask(Risk::Acts));
+        // Names that hurt nobody stay as they are, but for what goes on.
+        for (name, says) in [
+            ("Mute", Care::Free),
+            ("Bold (Ctrl+B)", Care::Free),
+            ("Next page", Care::Free),
+            ("Next", Care::Ask(Risk::Acts)),
+        ] {
+            let mut about = About::plain(Kind::Button, name, "");
+            assert_eq!(care(about, &Work::Press, &weigh), Care::Free, "{name}");
+            about.filled = true;
+            assert_eq!(care(about, &Work::Press, &weigh), says, "{name}");
+        }
+    }
+    #[test]
+    fn what_costs_money_is_left_to_the_person() {
+        let yours = Care::Never(Why::Yours);
+        for name in ["$4.99", "Get 4,99 €", "Koop nu", "Приобрести", "Assinar"] {
+            assert_eq!(press(Kind::Button, name), yours, "{name}");
+        }
+        // To look at a thing is not to buy it.
+        let mouse = "Mouse without a wheel, $24.99";
+        assert_eq!(press(Kind::Link, mouse), Care::Ask(Risk::Acts));
+        assert_eq!(press(Kind::Item, mouse), Care::Ask(Risk::Acts));
+        assert_eq!(press(Kind::Link, "Koop nu"), yours);
     }
     #[test]
     fn words_that_are_there_are_asked_about() {
@@ -737,17 +852,11 @@ mod tests {
     #[test]
     fn review_words_in_a_picker_are_asked_about_too() {
         let to = |kind, name, full| {
-            care(
-                About {
-                    kind,
-                    name,
-                    id: "",
-                    class: "",
-                    full,
-                },
-                &Work::Write("x".into()),
-                &weigh,
-            )
+            let about = About {
+                full,
+                ..About::plain(kind, name, "")
+            };
+            care(about, &Work::Write("x".into()), &weigh)
         };
         for kind in [Kind::Field, Kind::Picker] {
             assert_eq!(to(kind, "To", true), Care::Ask(Risk::Replaces));

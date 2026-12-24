@@ -211,10 +211,14 @@ fn a_page() {
     let more = b.change("Show more", Work::Press);
     assert_eq!(more, "new: \"Fresh control\"; gone: 0");
     // It comes a while after the press.
-    let late = b.change("Show late", Work::Press);
-    assert_eq!(late, "new: \"Late control\"; gone: 0");
+    let late = b.step("Show late", Work::Press, true);
+    let new = |change: &Change| change.text() == "new: \"Late control\"; gone: 0";
+    assert!(
+        matches!(&late, Ok(Worked::Seen { change, .. }) if new(change)),
+        "{late:?}"
+    );
     assert_eq!(appears(b.of, "Late control", &free()), Ok(true));
-    let nothing = b.step("Does nothing", Work::Press, false);
+    let nothing = b.step("Does nothing", Work::Press, true);
     assert!(matches!(nothing, Ok(Worked::Unseen { .. })), "{nothing:?}");
 
     // A box that only listens to keys says so, and nothing is written.
@@ -281,7 +285,7 @@ fn a_window_of_wpf_is_worked() {
     stage::run("hands::apps::a_window_of_wpf_is_worked", || {
         let mut b = Bench::new(script("apps/wpfwin.ps1"));
         println!("{}", b.look().text());
-        b.step("Press me", Work::Press, false).unwrap();
+        b.step("Press me", Work::Press, true).unwrap();
         assert!(b.heard("click"));
         assert_eq!(b.change("Shuffle", Work::Switch(true)), "off -> on");
         // Its header is a switch, and that is what there is to open it.
@@ -314,7 +318,7 @@ fn a_window_of_winforms_is_worked() {
     stage::run("hands::apps::a_window_of_winforms_is_worked", || {
         let mut b = Bench::new(script("apps/formswin.ps1"));
         println!("{}", b.look().text());
-        b.step("Press me", Work::Press, false).unwrap();
+        b.step("Press me", Work::Press, true).unwrap();
         assert!(b.heard("click"));
         assert_eq!(b.change("Shuffle", Work::Switch(true)), "off -> on");
         assert_eq!(b.change("Row 3", Work::Choose), "not selected -> selected");
@@ -332,7 +336,7 @@ fn a_page_inside_an_app_is_worked() {
         b.look();
         // A page that has just come takes no clicks before it was drawn.
         std::thread::sleep(Duration::from_secs(1));
-        b.step("Go now", Work::Press, false).unwrap();
+        b.step("Go now", Work::Press, true).unwrap();
         assert_eq!(b.change("Shuffle", Work::Switch(true)), "off -> on");
         assert_eq!(
             b.change("Search", Work::Write("abc".into())),
@@ -448,6 +452,81 @@ fn chromium_clicks_for_every_pattern() {
         }
         println!("{clicked:?}");
         assert!(clicked.contains(&("send", "expand")));
+    });
+}
+/// The same page by the way every request goes. What may do something is
+/// asked about and not clicked, by whatever verb and in whatever language, and
+/// what people use all day is clicked at once.
+#[test]
+#[ignore = "needs the test programs of SABLE_LAB"]
+fn a_page_is_not_clicked_unasked() {
+    stage::run("hands::apps::a_page_is_not_clicked_unasked", || {
+        let mut b = Bench::new(page("expand.html"));
+        b.look();
+        std::thread::sleep(Duration::from_secs(1));
+        for name in [
+            "Send message",
+            "Post",
+            "Publish",
+            "Submit order",
+            "Vote",
+            "Upvote",
+            "Sign now",
+            "Like",
+            "Delete for everyone",
+            "Cats",
+            "Siųsti",
+            "Skelbti",
+            "Atsijungti",
+            "A row",
+        ] {
+            for how in [Work::Press, Work::Open, Work::Choose] {
+                let done = b.step(name, how, false);
+                let not = matches!(done, Ok(Worked::Asks(_)) | Err(Why::NoWay | Why::Yours));
+                assert!(not, "{name}: {done:?}");
+            }
+        }
+        assert_eq!(b.step("Get $4.99", Work::Press, true), Err(Why::Yours));
+        std::thread::sleep(Duration::from_millis(300));
+        b.never(&["click"]);
+        // Its state shows, or its name hurts nobody.
+        for (name, how, id) in [
+            ("Noise suppression", Work::Switch(true), "switch"),
+            ("Shuffle", Work::Switch(true), "check"),
+            ("Compact", Work::Choose, "compact"),
+            ("Quality", Work::Open, "select"),
+            ("Notes", Work::Choose, "twig"),
+            ("Photos", Work::Press, "tab"),
+            ("Read on", Work::Open, "plain"),
+            ("Show the grid", Work::Press, "mark"),
+            ("Mute", Work::Press, "mute"),
+            ("Bold (Ctrl+B)", Work::Press, "bold"),
+            ("Play (k)", Work::Press, "play"),
+            ("Next page", Work::Press, "nextpage"),
+        ] {
+            let done = b.step(name, how, false);
+            assert!(
+                matches!(done, Ok(Worked::Seen { .. } | Worked::Unseen { .. })),
+                "{name}: {done:?}"
+            );
+            assert!(b.heard(&format!("click {id} trusted=true")), "{name}");
+        }
+        // Once Sable has written there, only the names are left.
+        let to = b.step("To", Work::Write("Anna".into()), false);
+        assert!(matches!(to, Ok(Worked::Seen { .. })), "{to:?}");
+        for name in ["Photos", "Noise suppression", "Read on"] {
+            b.asks(name, Work::Press, Risk::Acts);
+        }
+        b.said.clear();
+        let play = b.step("Play (k)", Work::Press, false);
+        assert!(!matches!(play, Ok(Worked::Asks(_)) | Err(_)), "{play:?}");
+        assert!(b.heard("click play"));
+        // What the person agrees to is done, and what stood there is seen.
+        let sent = b.step("Siųsti", Work::Press, true);
+        assert!(!matches!(sent, Ok(Worked::Asks(_)) | Err(_)), "{sent:?}");
+        assert!(b.heard("click unknown "));
+        let tab = b.step("Photos", Work::Press, false);
+        assert!(!matches!(tab, Ok(Worked::Asks(_))), "{tab:?}");
     });
 }
 

@@ -300,7 +300,7 @@ fn every_kind_of_work_is_done_once_and_read_back() {
                 Change::Opened
             );
             assert_eq!(
-                step(app, "Deep", Work::Press, false),
+                step(app, "Deep", Work::Press, true),
                 Ok(Worked::Unseen {
                     name: "Deep".into()
                 })
@@ -321,7 +321,7 @@ fn an_app_hears_what_was_chosen_in_a_classic_control() {
             let a = stage::App::own("classic");
             let app = of(&a);
             let hears = |what: &str| assert!(soon(&a, what), "{what}");
-            step(app, "Tool two", Work::Press, false).unwrap();
+            step(app, "Tool two", Work::Press, true).unwrap();
             hears("command 302 0");
             let chosen = "not selected -> selected";
             for (name, told) in [
@@ -819,10 +819,9 @@ fn a_window_that_hangs_costs_a_second_at_most() {
         "hands::tests::a_window_that_hangs_costs_a_second_at_most",
         || {
             let a = stage::App::own("plain");
-            let view = look(of(&a), None, &free()).unwrap();
             // It gets stuck in the middle of the press.
             let start = Instant::now();
-            let pressed = work(view.id, number(&view, "Hang"), Work::Press, None, &free());
+            let pressed = step(of(&a), "Hang", Work::Press, true);
             println!("press {pressed:?} {} ms", start.elapsed().as_millis());
             assert!(!matches!(pressed, Ok(Worked::Seen { .. })));
             assert!(start.elapsed() < Duration::from_millis(1500));

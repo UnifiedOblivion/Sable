@@ -7,15 +7,21 @@
 //! first request and gone half a minute after the last, with the client and
 //! all it held.
 //!
-//! What a window says is material: names are cut, cleaned and handed on, and
-//! can raise what a control asks of the person, never lower it. Three doors
+//! What a window says is material: names are cut, cleaned and handed on. A
+//! control is worked without a question only where its state shows and can be
+//! put back, or where its name is on the list of those that hurt nobody.
+//! Every other one is asked about, also in a language nobody here reads.
+//! Three doors
 //! lead to a control, and each only to one that was read: [`look`] and
 //! [`find`] give a numbered list, [`work`] works a number of it. Where only
 //! real keys help, [`work`] says so and [`type_in`] does it.
 mod classic;
 mod find;
+mod harmless;
 mod list;
+mod price;
 mod sealed;
+mod shows;
 mod system;
 mod typing;
 mod ways;
@@ -220,7 +226,7 @@ impl State {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Risk {
     /// By its name it does something that others notice or that cannot be
-    /// taken back.
+    /// taken back, or nothing says that it does not.
     Acts,
     /// Has no name anybody could say.
     Unnamed,
@@ -593,10 +599,14 @@ impl Ward {
         HWND(self.app.window as _)
     }
     /// What working this control in this window asks of the person.
-    fn care(&self, s: &list::Seen, work: &Work, terms: &Terms) -> Care {
+    fn care(&self, uia: &IUIAutomation, s: &list::Seen, work: &Work, terms: &Terms) -> Care {
+        self.asks(s.about(work, Some(uia)), work, terms)
+    }
+    fn asks(&self, mut about: words::About, work: &Work, terms: &Terms) -> Care {
+        about.filled = work::filled(self.app.pid);
         match self.system {
-            true => system::care(&self.exe, s.about(), work, &*terms.weigh),
-            false => words::care(s.about(), work, &*terms.weigh),
+            true => system::care(&self.exe, about, work, &*terms.weigh),
+            false => words::care(about, work, &*terms.weigh),
         }
     }
 }

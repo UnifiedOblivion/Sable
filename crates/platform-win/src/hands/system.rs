@@ -7,6 +7,7 @@
 //! Only what is known to lead somewhere counts as leading there. All else is
 //! asked about, so a control of a coming Windows costs a question and no more.
 use super::{
+    shows::Shows,
     words::{self, About},
     *,
 };
@@ -138,21 +139,27 @@ fn leads(about: About) -> bool {
 /// What working a control of such a window asks of the person: what it would
 /// ask anywhere, and at least this.
 pub fn care(exe: &str, about: About, work: &Work, weigh: &dyn Fn(&str) -> Weight) -> Care {
-    let care = words::care(about, work, weigh);
-    let free = match work {
-        Work::Reveal | Work::Open => true,
-        // Only to look for something. A box with a list to it may be a
-        // setting, like the one for the program that searches.
-        Work::Write(_) => about.kind == Kind::Field && words::search_box(about.name, about.id),
-        Work::Press | Work::Choose => leads(about),
-        Work::Switch(_) => false,
+    let free = about.shows == Shows::Only
+        || match work {
+            // Only to look for something. A box with a list to it may be a
+            // setting, like the one for the program that searches.
+            Work::Write(_) => about.kind == Kind::Field && words::search_box(about.name, about.id),
+            Work::Press | Work::Choose | Work::Open => leads(about),
+            Work::Switch(_) | Work::Reveal => false,
+        };
+    // The list of names that hurt nobody was made for apps and does not count
+    // here.
+    let said = match about.shows {
+        Shows::Only => None,
+        _ => words::weighs(about, work, weigh).filter(|care| *care != Care::Free),
     };
-    match care {
-        care if free => care,
-        Care::Never(why) => Care::Never(why),
+    match said {
+        None if free => Care::Free,
+        Some(care) if free => care,
+        Some(Care::Never(why)) => Care::Never(why),
         _ if yours(exe, about) => Care::Never(Why::Yours),
-        Care::Free => Care::Ask(Risk::Setting),
-        care => care,
+        Some(care) => care,
+        None => Care::Ask(Risk::Setting),
     }
 }
 
@@ -162,13 +169,11 @@ mod tests {
     use crate::hands::tests::weigh;
 
     fn asks(kind: Kind, name: &str, id: &str, work: Work) -> Care {
-        let about = About {
-            kind,
-            name,
-            id,
-            class: "",
-            full: false,
-        };
+        let mut about = About::plain(kind, name, id);
+        // The strictest: only to scroll to it is known to do nothing.
+        if work == Work::Reveal {
+            about.shows = Shows::Only;
+        }
         care("systemsettings", about, &work, &weigh)
     }
     #[test]
@@ -197,12 +202,21 @@ mod tests {
             (Kind::Button, "Back", press.clone()),
             (Kind::Tab, "Hardware", Work::Choose),
             (Kind::Switch, "Bluetooth", Work::Reveal),
-            (Kind::Item, "Advanced display", Work::Open),
             // They are only shown.
             (Kind::Item, "Reset this PC", Work::Reveal),
         ] {
             assert_eq!(asks(kind, name, "", work), Care::Free, "{name}");
         }
+        // A card that opens a page, a card that folds out, and one of which
+        // nobody knows what it does.
+        let card = |id, shows| {
+            let mut about = About::plain(Kind::Item, "Advanced display", id);
+            about.shows = shows;
+            care("systemsettings", about, &Work::Open, &weigh)
+        };
+        assert_eq!(card("SettingsPageDisplay", Shows::Nothing), Care::Free);
+        assert_eq!(card("", Shows::Only), Care::Free);
+        assert_eq!(card("", Shows::State), ask);
         let page = "SettingsPageAppsDefaults";
         let shows = asks(Kind::Item, "Default apps", page, press.clone());
         let does = asks(Kind::Button, "Save", page, press);
@@ -243,13 +257,7 @@ mod tests {
         }
         // Whole programs of it, but for what leaves them.
         let there = |name| {
-            let about = About {
-                kind: Kind::Button,
-                name,
-                id: "",
-                class: "",
-                full: false,
-            };
+            let about = About::plain(Kind::Button, name, "");
             care("useraccountcontrolsettings", about, &Work::Press, &weigh)
         };
         assert_eq!((there("OK"), there("Cancel")), (yours, Care::Free));

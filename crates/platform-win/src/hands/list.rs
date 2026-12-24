@@ -2,7 +2,10 @@
 //! asked for, and the numbered list.
 // UI Automation's own names for its kinds and states.
 #![allow(non_upper_case_globals)]
-use super::{words, *};
+use super::{
+    shows::{shows, Looks, Shows},
+    words, *,
+};
 use std::time::Instant;
 use windows::{
     core::{Result as Told, BSTR},
@@ -55,13 +58,17 @@ pub struct Seen {
     pub password: bool,
     /// Windows answers for it, not the app.
     pub classic: bool,
+    /// It is part of a page.
+    pub web: bool,
     place: RECT,
 }
 impl Seen {
     pub fn short(&self) -> String {
         cut(&self.name)
     }
-    pub fn about(&self) -> words::About<'_> {
+    /// `closely`: the control is asked for what a list has no time for. Until
+    /// then a link leads nowhere, and what may be a vote is one.
+    pub fn about(&self, work: &Work, closely: Option<&IUIAutomation>) -> words::About<'_> {
         words::About {
             kind: self.kind,
             name: &self.name,
@@ -70,7 +77,33 @@ impl Seen {
             // What is chosen from a list is no work of the person's that is
             // gone when something else is chosen.
             full: self.state == State::Full && !self.offers.fixed,
+            shows: self.shows(work, closely),
+            filled: false,
         }
+    }
+    fn shows(&self, work: &Work, closely: Option<&IUIAutomation>) -> Shows {
+        let mut looks = Looks {
+            kind: self.kind,
+            offers: self.offers,
+            web: self.web,
+            pressed: self.web,
+            address: None,
+            other: false,
+            // What Windows calls a row in its folders, and in every dialog
+            // that opens or saves a file.
+            file: self.class == "UIItem",
+        };
+        let asked = closely.filter(|_| self.web && !matches!(work, Work::Write(_) | Work::Reveal));
+        let address = match self.kind {
+            Kind::Link if asked.is_some() => address(&self.el),
+            _ => String::new(),
+        };
+        looks.address = Some(&address);
+        if let Some(uia) = asked {
+            looks.pressed = self.kind == Kind::Switch && !switches(&self.el);
+            looks.other = self.kind == Kind::Choice && another_is_chosen(uia, &self.el);
+        }
+        shows(&looks, work)
     }
     /// What tells one state of a page from the next. A slider that runs
     /// along with a song says nothing about what was pressed.
@@ -327,6 +360,7 @@ pub fn seen(el: IUIAutomationElement) -> Option<Seen> {
             // Unknown counts as one.
             password: !el.CachedIsPassword().is_ok_and(|b| !b.as_bool()),
             classic: super::classic::is(&framework),
+            web,
             place: el.CachedBoundingRectangle().unwrap_or_default(),
             el,
         })
@@ -392,6 +426,59 @@ pub fn text(el: &IUIAutomationElement) -> Option<String> {
             text
         })
     }
+}
+/// Where a link of a page leads. Chromium gives it as its value, and Firefox
+/// to the older interface.
+fn address(el: &IUIAutomationElement) -> String {
+    [
+        UIA_ValueValuePropertyId,
+        UIA_LegacyIAccessibleValuePropertyId,
+    ]
+    .into_iter()
+    .filter_map(|p| unsafe { el.GetCurrentPropertyValue(p) }.ok())
+    .filter_map(|v| BSTR::try_from(&v).ok())
+    .map(|text| text.to_string())
+    .find(|text| !text.is_empty())
+    .unwrap_or_default()
+}
+/// Whether a control of a page that is on or off is a switch, by what the page
+/// calls it. The other kind is a button that stays pressed.
+fn switches(el: &IUIAutomationElement) -> bool {
+    if unsafe { el.CachedControlType() } == Ok(UIA_CheckBoxControlTypeId) {
+        return true;
+    }
+    let role = unsafe { el.CurrentAriaRole() }.unwrap_or_default();
+    matches!(
+        role.to_string().as_str(),
+        "checkbox" | "switch" | "menuitemcheckbox"
+    )
+}
+/// Whether one is chosen in the group a choice belongs to: the nearest part of
+/// the page that has more than one choice. The pattern for it is of no use,
+/// Chromium names no chosen one there.
+fn another_is_chosen(uia: &IUIAutomation, el: &IUIAutomationElement) -> bool {
+    const UP: usize = 5;
+    let chosen = || -> Told<bool> {
+        unsafe {
+            let choice = uia.CreatePropertyCondition(
+                UIA_ControlTypePropertyId,
+                &UIA_RadioButtonControlTypeId.0.into(),
+            )?;
+            let on =
+                uia.CreatePropertyCondition(UIA_SelectionItemIsSelectedPropertyId, &true.into())?;
+            let on = uia.CreateAndCondition(&choice, &on)?;
+            let walker = uia.ControlViewWalker()?;
+            let mut at = el.clone();
+            for _ in 0..UP {
+                at = walker.GetParentElement(&at)?;
+                if at.FindAll(TreeScope_Descendants, &choice)?.Length()? > 1 {
+                    return Ok(at.FindFirst(TreeScope_Descendants, &on).is_ok());
+                }
+            }
+            Ok(false)
+        }
+    };
+    chosen().unwrap_or(false)
 }
 /// Whether nothing is in a field that anybody could see.
 pub fn blank(text: &str) -> bool {
@@ -715,14 +802,13 @@ impl Hands {
                     kind: s.kind,
                     name: s.short(),
                     state: s.state.clone(),
-                    care: ward.care(
-                        s,
-                        &match s.kind {
+                    care: {
+                        let work = match s.kind {
                             Kind::Field | Kind::Slider => Work::Write(String::new()),
                             _ => Work::Press,
-                        },
-                        terms,
-                    ),
+                        };
+                        ward.asks(s.about(&work, None), &work, terms)
+                    },
                 })
                 .collect(),
             left_out,

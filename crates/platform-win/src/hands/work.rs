@@ -255,6 +255,33 @@ impl Poll {
     }
 }
 
+/// The programs Sable has written into lately. It outlives the hands, which
+/// rest after half a minute: what was written does not.
+static FILLED: Mutex<Vec<(u32, Instant)>> = Mutex::new(Vec::new());
+/// How long what was written counts as standing there. By then the person has
+/// seen it, or sent it.
+const STANDS: Duration = Duration::from_secs(300);
+
+/// Whether something in this program may still have Sable's words in it. The
+/// menu of a window can be a window of its own, so it counts for all of them.
+pub(super) fn filled(pid: u32) -> bool {
+    let all = FILLED.lock().unwrap_or_else(|e| e.into_inner());
+    all.iter().any(|(p, at)| *p == pid && at.elapsed() < STANDS)
+}
+fn letters(pid: u32, there: bool) {
+    let mut all = FILLED.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|(p, at)| *p != pid && at.elapsed() < STANDS);
+    if there {
+        all.push((pid, Instant::now()));
+    }
+}
+/// Remembers words in a field. A search is nothing that anybody sends.
+fn fill(ward: &Ward, s: &Seen, text: &str) {
+    if !list::blank(text) && !words::search_box(&s.name, &s.id) {
+        letters(ward.app.pid, true);
+    }
+}
+
 /// A window, and all that can be used in it.
 type Around = (IUIAutomationElement, Vec<Seen>);
 /// The control a step is about.
@@ -273,6 +300,9 @@ struct Question<'a> {
     old: Option<&'a str>,
     around: Option<&'a Around>,
     yes: Option<&'a Asked>,
+    /// The control offers a way to do it. Nobody is asked about what cannot
+    /// be done.
+    way: bool,
 }
 
 impl Hands {
@@ -393,12 +423,19 @@ impl Hands {
         if field {
             let full = old.as_ref().is_some_and(|t| !list::blank(t));
             s.state = if full { State::Full } else { State::Empty };
+        } else if s.classic && !classic::quiet(&self.uia, &s.el, s.kind) {
+            // What is left of these would be a click.
+            s.offers.invoke = false;
+            s.offers.legacy = false;
+            s.offers.expand &= s.kind != Kind::Entry;
         }
+        let mut doors = doors(work, &s);
         let question = Question {
             ward: &ward,
             old: old.as_deref(),
             around: around.as_ref(),
             yes,
+            way: field || !doors.is_empty(),
         };
         if let Some(asks) = self.asks(&question, &s, work, terms)? {
             return Ok(asks);
@@ -410,25 +447,14 @@ impl Hands {
             let (view, on) = at;
             return Ok(Worked::Keys { name, view, on });
         }
-        let mut doors = doors(work, &s);
-        if s.classic && !classic::quiet(&self.uia, &s.el, s.kind) {
-            // What is left of them would be a click.
-            doors.retain(|d| match d {
-                Door::Invoke | Door::Legacy => false,
-                Door::Expand => s.kind != Kind::Entry,
-                _ => true,
-            });
-        }
         let door = *doors.first().ok_or(Why::NoWay)?;
-        // Opening is free. Opening by pressing is pressing, and is no way out
-        // for what could not be opened.
-        if *work == Work::Open {
-            if door == Door::Invoke {
-                if let Some(asks) = self.asks(&question, &s, &Work::Press, terms)? {
-                    return Ok(asks);
-                }
-            } else {
-                doors.retain(|d| *d != Door::Invoke);
+        // What was free because it only shows something, or can be put back,
+        // is not pressed where that fails.
+        let presses = |d: &Door| matches!(d, Door::Invoke | Door::Legacy);
+        if yes.is_none() && !presses(&door) {
+            let known = ward.asks(s.about(&Work::Press, None), &Work::Press, terms);
+            if known != Care::Free {
+                doors.retain(|d| !presses(d));
             }
         }
         if s.kind == Kind::Slider && writes {
@@ -451,15 +477,24 @@ impl Hands {
         if ward.hidden && matches!(done, Worked::Unseen { .. }) {
             self.unsure.push(unsure);
         }
+        if matches!(done, Worked::Seen { .. } | Worked::Unseen { .. }) {
+            match work {
+                Work::Write(text) if field => fill(&ward, &s, text),
+                // The person has seen what stands there and let it go.
+                Work::Press if yes.is_some() => letters(ward.app.pid, false),
+                _ => {}
+            }
+        }
         self.remember(&ward, &s, &done);
         Ok(done)
     }
     /// The question a step needs, if it needs one and has no yes to just
     /// this. `work` is what the step comes to with this control.
     fn asks(&self, q: &Question, s: &Seen, work: &Work, terms: &Terms) -> Done<Option<Worked>> {
-        let risk = match q.ward.care(s, work, terms) {
+        let risk = match q.ward.care(&self.uia, s, work, terms) {
             Care::Never(why) => return Err(why),
             Care::Free => return Ok(None),
+            Care::Ask(_) if !q.way => return Err(Why::NoWay),
             Care::Ask(risk) => risk,
         };
         let twin = match q.around {
@@ -847,6 +882,7 @@ impl Hands {
             old: old.as_deref(),
             around: None,
             yes: letter.yes.as_ref(),
+            way: true,
         };
         if let Some(asks) = self.asks(&question, &s, &work, terms)? {
             return Ok(asks);
@@ -855,7 +891,11 @@ impl Hands {
             return Err(Why::ReadOnly);
         }
         let mut body = Body::new(self, &s.el, &ward.exe, line, terms);
-        let done = match write(&mut body, ward.app.window, &letter.text, full) {
+        let end = write(&mut body, ward.app.window, &letter.text, full);
+        if !matches!(end, typing::End::Not(_) | typing::End::Stopped(0)) {
+            fill(&ward, &s, &letter.text);
+        }
+        let done = match end {
             typing::End::Seen => written(s.short(), old),
             typing::End::Unseen => Worked::Unseen { name: s.short() },
             typing::End::Stopped(typed) => {

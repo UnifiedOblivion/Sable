@@ -127,7 +127,7 @@ impl Hands {
             let full = list::text(&s.el).is_some_and(|t| !list::blank(&t));
             s.state = if full { State::Full } else { State::Empty };
             // One that would have to be asked about is another kind of field.
-            if ward.care(&s, &Work::Write(String::new()), terms) != Care::Free {
+            if ward.care(&self.uia, &s, &Work::Write(String::new()), terms) != Care::Free {
                 continue;
             }
             let plain = words::opens_search(&s.name);
@@ -164,7 +164,8 @@ impl Hands {
     /// Presses what is called "Search" and nothing else, or "Find" in the
     /// menu "Edit". Only where the name asks nothing of the person.
     fn behind_a_button(&mut self, ward: &Ward, all: &[Seen], terms: &Terms) -> Done<Option<Seen>> {
-        let free = |s: &&Seen| ward.care(s, &Work::Press, terms) == Care::Free && s.enabled;
+        let uia = self.uia.clone();
+        let free = |s: &&Seen| ward.care(&uia, s, &Work::Press, terms) == Care::Free && s.enabled;
         let opens = |s: &&Seen| {
             let kind = matches!(
                 s.kind,
@@ -172,7 +173,8 @@ impl Hands {
             );
             kind && words::opens_search(&s.name)
         };
-        if let Some(button) = all.iter().filter(free).find(opens).cloned() {
+        // By its name first: to weigh one may ask the app for more of it.
+        if let Some(button) = all.iter().filter(opens).find(free).cloned() {
             let page = all.iter().map(Seen::trace).collect();
             if self.press_once(ward, button, Some(page), terms)? {
                 if let Some(found) = self.box_comes(ward, terms)? {
@@ -221,8 +223,8 @@ impl Hands {
                 entry = all
                     .unwrap_or_default()
                     .iter()
-                    .filter(free)
-                    .find(named)
+                    .filter(named)
+                    .find(free)
                     .cloned();
                 if entry.is_some() {
                     break;
