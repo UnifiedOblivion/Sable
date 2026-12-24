@@ -16,7 +16,7 @@ use windows::{
 
 /// Run `work` on a thread that stands on the hidden desktop: only there can
 /// it reach the menu's window.
-fn there<T: Send>(s: &Stage, work: impl FnOnce() -> T + Send) -> T {
+pub(super) fn there<T: Send>(s: &Stage, work: impl FnOnce() -> T + Send) -> T {
     let desk = s._desk.0 .0 as isize;
     std::thread::scope(|scope| {
         let work = move || {

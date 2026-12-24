@@ -2,6 +2,7 @@
 //! stands, and what a press on it does.
 use super::*;
 use crate::files::guest::tests::{
+    errands::{close, titled},
     start_on,
     whole::{gone, Popup},
     Odd, GOOD, HANGS_WHEN_ASKED, TYPE,
@@ -288,6 +289,57 @@ fn look_at_windows_menu() {
                     assert!(until(2000, |m| !shown(m)))
                 }
             }
+            leave()
+        }
+    })
+}
+/// The programs Windows recommends, and Windows' own properties. No program
+/// is started.
+#[test]
+#[ignore = "Writes pictures to the folder in SABLE_REVIEW"]
+fn look_at_open_with_and_properties() {
+    let Ok(dir) = std::env::var("SABLE_REVIEW") else {
+        return;
+    };
+    on_stage(|| {
+        let files = few("menu-with");
+        for (name, light) in [("dark", false), ("light", true)] {
+            let prefs = Preferences {
+                material: if light {
+                    Material::LightLiquidGlass
+                } else {
+                    Material::LiquidGlass
+                },
+                ..Default::default()
+            };
+            let hwnd = open(&files.0, prefs);
+            join();
+            assert!(until(5000, is_there));
+            record();
+            let save = |hwnd: HWND, what: &str| {
+                let path = Path::new(&dir).join(format!("with-{name}-{what}.png"));
+                std::fs::write(path, encode_png(&photograph(hwnd)).unwrap()).unwrap()
+            };
+            for (what, at) in [("text", 1), ("picture", 3)] {
+                right_click(hwnd, manager(|m| row(m, at)).unwrap());
+                assert!(until(2000, is_open));
+                settle(1200);
+                press(words::OPEN_WITH);
+                settle(400);
+                save(sheet(), what);
+                key(sheet(), VK_ESCAPE);
+                key(sheet(), VK_ESCAPE);
+                assert!(until(2000, is_shut))
+            }
+            right_click(hwnd, manager(|m| row(m, 1)).unwrap());
+            assert!(until(2000, is_open));
+            press(words::PROPERTIES);
+            assert!(until(2000, is_shut));
+            let it = titled("a.txt");
+            settle(500);
+            println!("{name}: {:?} of {:?}", edges(it), edges(hwnd));
+            save(it, "properties");
+            close(it);
             leave()
         }
     })

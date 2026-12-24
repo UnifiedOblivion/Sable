@@ -24,6 +24,7 @@ use windows::{
     },
 };
 
+pub mod errands;
 pub mod whole;
 
 /// The guest itself. Its last word on the command line is the pipe.
@@ -518,7 +519,16 @@ fn a_guest_has_the_lowest_rights_that_do() {
             (*elevated.as_ptr().cast::<TOKEN_ELEVATION>()).TokenIsElevated,
             0
         );
-        for h in [token, process] {
+        // Windows can still ask for an administrator on its behalf, as it can
+        // for the program that started it.
+        let kind = ask(TokenElevationType, 4)[0] as i32;
+        let mut own = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut own).unwrap();
+        let (mut ours, mut n) = (0i32, 0);
+        let to = Some((&raw mut ours).cast());
+        GetTokenInformation(own, TokenElevationType, to, 4, &mut n).unwrap();
+        assert_eq!(kind, ours);
+        for h in [own, token, process] {
             CloseHandle(h).unwrap()
         }
     }

@@ -8,7 +8,7 @@ use platform_win::icons;
 use std::{path::Path, sync::Arc};
 use windows::{
     core::*,
-    Win32::{Foundation::*, System::Com::CoTaskMemFree, UI::Shell::*},
+    Win32::{Foundation::*, Storage::Packaging::Appx::*, System::Com::CoTaskMemFree, UI::Shell::*},
 };
 
 #[derive(Default)]
@@ -42,16 +42,92 @@ fn usual(ending: &str) -> Vec<String> {
         .filter_map(ask)
         .collect()
 }
-fn icon(one: &IAssocHandler, name: &str, px: u32) -> Option<Arc<render::Image>> {
-    if !Path::new(name).is_absolute() {
-        // It comes out of a package, and has no file with an icon in it.
-        return rows::fit(icons::extract(&format!(r"shell:AppsFolder\{name}"))?, px);
+/// The programs of a package, by the names Windows starts them by.
+fn started_by(package: &str) -> Vec<String> {
+    let mut out = vec![];
+    unsafe {
+        let mut of = std::ptr::null_mut();
+        if OpenPackageInfoByFullName(&HSTRING::from(package), None, &mut of) != ERROR_SUCCESS {
+            return out;
+        }
+        let (mut len, mut n) = (0, 0);
+        let _ = GetPackageApplicationIds(of, &mut len, None, Some(&mut n));
+        // The addresses of the names stand first, and the names after them.
+        let mut room = vec![0u64; len as usize / 8 + 1];
+        let to = room.as_mut_ptr();
+        if GetPackageApplicationIds(of, &mut len, Some(to.cast()), Some(&mut n)) == ERROR_SUCCESS {
+            let all = std::slice::from_raw_parts(to.cast::<PCWSTR>(), n as usize);
+            out.extend(all.iter().filter_map(|a| a.to_string().ok()))
+        }
+        let _ = ClosePackageInfo(of);
     }
-    let mut place = PWSTR::null();
-    let mut index = 0;
-    unsafe { one.GetIconLocation(&mut place, &mut index) }.ok()?;
-    let file = said(Ok(place))?;
-    rows::fit(icons::located(&file, index)?, px)
+    out
+}
+/// A program that can open a file.
+struct One {
+    by: IAssocHandler,
+    name: String,
+    /// The file with its icon, and which of them.
+    icon: (String, i32),
+    /// Lower case: its own file, or what it is started by.
+    known: Vec<String>,
+}
+impl One {
+    fn new(by: IAssocHandler) -> Option<Self> {
+        let name = clean(&said(unsafe { by.GetUIName() })?);
+        if name.is_empty() {
+            return None;
+        }
+        let mut place = PWSTR::null();
+        let mut index = 0;
+        let icon = unsafe { by.GetIconLocation(&mut place, &mut index) };
+        let mut icon = said(icon.map(|_| place)).unwrap_or_default();
+        let mut known: Vec<String> = said(unsafe { by.GetName() }).into_iter().collect();
+        // One out of a package names a place among the pictures in there.
+        let package = icon.strip_prefix("@{").and_then(|i| i.split_once('?'));
+        if let Some((package, _)) = package {
+            let apps = started_by(package);
+            let first = apps.first().cloned().unwrap_or_default();
+            icon = format!(r"shell:AppsFolder\{first}");
+            known.extend(apps)
+        }
+        known.iter_mut().for_each(|k| *k = k.to_lowercase());
+        Some(Self {
+            by,
+            name,
+            icon: (icon, index),
+            known,
+        })
+    }
+    fn is_usual(&self, usual: &[String]) -> bool {
+        self.known.iter().any(|k| usual.contains(k))
+    }
+    fn icon(&self, px: u32) -> Option<Arc<render::Image>> {
+        let (place, index) = &self.icon;
+        let image = if place.starts_with("shell:") {
+            icons::extract(place)
+        } else {
+            icons::located(place, *index)
+        };
+        rows::fit(image?, px)
+    }
+}
+fn all(ending: &str, which: ASSOC_FILTER) -> Vec<One> {
+    let mut out = vec![];
+    unsafe {
+        let Ok(all) = SHAssocEnumHandlers(&HSTRING::from(ending), which) else {
+            return out;
+        };
+        while out.len() < MOST {
+            let mut one = [None];
+            if all.Next(&mut one, None).is_err() {
+                break;
+            }
+            let [Some(one)] = one else { break };
+            out.extend(One::new(one))
+        }
+    }
+    out
 }
 impl Adds for Programs {
     fn load(&mut self) -> Result<()> {
@@ -68,33 +144,27 @@ impl Adds for Programs {
             return Ok(Answer::With(vec![]));
         };
         let usual = usual(&ending);
-        let mut out: Vec<Program> = vec![];
-        unsafe {
-            let all = SHAssocEnumHandlers(&HSTRING::from(&*ending), ASSOC_FILTER_RECOMMENDED)?;
-            while self.all.len() < MOST {
-                let mut one = [None];
-                if all.Next(&mut one, None).is_err() {
-                    break;
-                }
-                let [Some(one)] = one else { break };
-                let Some(file) = said(one.GetName()) else {
-                    continue;
-                };
-                let name = said(one.GetUIName()).map(|n| clean(&n)).unwrap_or_default();
-                if name.is_empty() || out.iter().any(|p| p.name == name) {
-                    continue;
-                }
-                out.push(Program {
-                    id: self.all.len() as u32,
-                    icon: icon(&one, &file, q.px),
-                    usual: usual.contains(&file.to_lowercase()),
-                    name,
-                });
-                self.all.push(one)
-            }
+        let mut ones = all(&ending, ASSOC_FILTER_RECOMMENDED);
+        if !ones.iter().any(|o| o.is_usual(&usual)) {
+            // Somebody chose it who was not among those it is meant for.
+            let others = all(&ending, ASSOC_FILTER_NONE);
+            ones.extend(others.into_iter().find(|o| o.is_usual(&usual)))
         }
         // The usual one is what most look for.
-        out.sort_by_key(|p| !p.usual);
+        ones.sort_by_key(|o| !o.is_usual(&usual));
+        let mut out: Vec<Program> = vec![];
+        for one in ones {
+            if out.iter().any(|p| p.name == one.name) {
+                continue;
+            }
+            out.push(Program {
+                id: self.all.len() as u32,
+                icon: one.icon(q.px),
+                usual: out.is_empty() && one.is_usual(&usual),
+                name: one.name,
+            });
+            self.all.push(one.by)
+        }
         Ok(Answer::With(out))
     }
     fn forget(&mut self) {

@@ -22,6 +22,7 @@ use windows::{
     Storage::*,
     Win32::{
         Foundation::*,
+        System::{Com::*, DataExchange::RegisterClipboardFormatW, Memory::*},
         UI::{Shell::*, WindowsAndMessaging::*},
     },
 };
@@ -39,7 +40,7 @@ pub fn run(hall: Arc<Hall>, at: (u128, u16), task: Task, on: Target, place: (i32
             // Some of these windows are another process'.
             let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
             let done = Owner::at(place).and_then(|owner| match task {
-                Task::Properties => properties(&on),
+                Task::Properties => properties(&on, place),
                 Task::Choose => choose(&on, owner.0),
                 Task::Admin => admin(&on, owner.0),
                 Task::Share => share(&on, owner.0),
@@ -58,16 +59,45 @@ fn first(on: &Target) -> Result<HSTRING> {
     let path = on.paths().into_iter().next();
     Ok(HSTRING::from(path.ok_or(E_INVALIDARG)?.as_path()))
 }
-/// Windows makes a thread for the window. It is there until that is closed.
-fn properties(on: &Target) -> Result<()> {
-    let several = matches!(on, Target::Items { names, .. } if names.len() > 1);
+/// Say where things are on the display, as a folder does for what is dragged
+/// out of it.
+fn stand(data: &IDataObject, (x, y): (i32, i32)) -> Result<()> {
     unsafe {
-        if several {
-            SHMultiFileProperties(&Lists::of(on)?.data()?, 0)?
-        } else {
-            SHObjectProperties(None, SHOP_FILEPATH, &first(on)?, PCWSTR::null()).ok()?
+        let kind = RegisterClipboardFormatW(CFSTR_SHELLIDLISTOFFSET);
+        let of = FORMATETC {
+            cfFormat: kind as u16,
+            ptd: std::ptr::null_mut(),
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+        };
+        // The place of all of them, and of the first from there.
+        let block = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, size_of::<[POINT; 2]>())?;
+        let to = GlobalLock(block).cast::<POINT>();
+        if to.is_null() {
+            let _ = GlobalFree(Some(block));
+            return Err(E_OUTOFMEMORY.into());
         }
+        to.write(POINT { x, y });
+        let _ = GlobalUnlock(block);
+        let it = STGMEDIUM {
+            tymed: TYMED_HGLOBAL.0 as u32,
+            u: STGMEDIUM_0 { hGlobal: block },
+            ..Default::default()
+        };
+        let done = data.SetData(&of, &it, true);
+        if done.is_err() {
+            let _ = GlobalFree(Some(block));
+        }
+        done
     }
+}
+/// Windows makes a thread for the window. It is there until that is closed.
+fn properties(on: &Target, place: (i32, i32)) -> Result<()> {
+    let data = Lists::of(on)?.data()?;
+    // Without a place it comes up in a corner, however far that is.
+    let _ = stand(&data, place);
+    unsafe { SHMultiFileProperties(&data, 0)? }
     let begun = Instant::now();
     while !has_windows(false) && begun.elapsed() < COMES {
         rest(50)
@@ -102,7 +132,7 @@ fn admin(on: &Target, owner: HWND) -> Result<()> {
     unsafe { ShellExecuteExW(&mut how) }
 }
 /// Files in a form every program that takes something shared can read.
-fn parcel(on: &Target) -> Result<DataPackage> {
+pub fn parcel(on: &Target) -> Result<DataPackage> {
     let one = |path: PathBuf| {
         let at = HSTRING::from(path.as_path());
         let file = StorageFile::GetFileFromPathAsync(&at)?.join()?;
