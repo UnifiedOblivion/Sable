@@ -615,7 +615,7 @@ fn stt_model() -> String {
     "whisper-1".into()
 }
 fn llm_model() -> String {
-    "llama3.2".into()
+    "qwen3.5:4b".into()
 }
 
 /// Strict authority and path grammar shared by the settings bridge and WinHTTP.
