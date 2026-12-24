@@ -11,6 +11,7 @@ mod tokens;
 mod tongue;
 pub use guard::{accepts, keeps_what_was_said, numbers_kept, preserves_intent, unwrapped};
 use platform_win::preferences::{CleanupStrength, CleanupStyle, Preferences};
+pub(crate) use prompt::EDIT;
 pub use prompt::{cleanup_prompt, prompt_for, POLISH};
 
 /// Human-readable label shown in the Active Notch live dictation chip and Settings.
