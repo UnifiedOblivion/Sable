@@ -86,6 +86,50 @@ fn a_window_opens_whole_and_hears_of_changes() {
     })
 }
 
+/// Whoever asks from outside opens the folder elsewhere when it takes too
+/// long. Then no window may come after all.
+#[test]
+fn a_window_that_comes_too_late_is_never_seen() {
+    use std::time::Instant;
+    on_stage(|| {
+        let dir = mixed("late", 12);
+        open(&dir.0, Preferences::default());
+        assert!(until(5000, is_there));
+        let post = manager(|m| m.post.clone()).unwrap();
+        let folder = || Ask::Folder(dir.0.clone());
+        let after = |ms| Instant::now() + Duration::from_millis(ms);
+        let count = || manager(|m| m.windows.len()).unwrap();
+
+        let window = beside(|| post.show(folder(), after(5000))).expect("in time");
+        assert!(unsafe { IsWindowVisible(HWND(window as _)) }.as_bool());
+        assert_eq!(count(), 2);
+        // The windows' thread is busy for longer than anybody waits.
+        let told = std::thread::scope(|s| {
+            let asks = s.spawn(|| post.show(folder(), after(50)));
+            std::thread::sleep(Duration::from_millis(150));
+            asks.join().unwrap()
+        });
+        assert_eq!(told, None);
+        settle(400);
+        assert_eq!(count(), 2);
+        // It is made in time, and the time is up before it can be shown.
+        let asked = Asked::new(after(300));
+        post.send(News::Ask(folder(), asked.clone()));
+        manager(|m| m.take_news());
+        let made = manager(|m| m.windows[2].hwnd).unwrap();
+        std::thread::sleep(Duration::from_millis(350));
+        settle(400);
+        assert_eq!(count(), 2);
+        assert!(!unsafe { IsWindow(Some(made)) }.as_bool());
+        assert_eq!(asked.wait(), None);
+        // Setup knows a Sable by the name of its windows' class.
+        assert!(unsafe { frame::CLASS.to_string() }
+            .unwrap()
+            .starts_with("Sable."));
+        leave()
+    })
+}
+
 /// UI Automation itself, as Narrator uses it, on a folder longer than a
 /// window. Run it by hand:
 /// `cargo test -p sable a_screen_reader -- --ignored`

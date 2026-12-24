@@ -9,6 +9,8 @@ const AGAIN: f64 = 0.3;
 
 /// What a worker leaves in the inbox.
 pub enum News {
+    /// Somebody outside wants to see something, and waits for it.
+    Ask(Ask, Arc<Asked>),
     /// The graphics card is ready to take over from the processor.
     Card(Result<Card>),
     Loaded(u64, Box<std::result::Result<work::Ready, Trouble>>),
@@ -64,6 +66,16 @@ impl Manager {
     }
     fn hear(&mut self, news: News) {
         match news {
+            News::Ask(ask, asked) => {
+                if asked.is_over() {
+                    return;
+                }
+                let at = said(self.ask(ask)).and_then(|hwnd| self.at(hwnd));
+                match at {
+                    Some(i) => self.windows[i].asked = Some(asked),
+                    None => asked.refuse(),
+                }
+            }
             News::Card(card) => {
                 self.calling = false;
                 let Some(card) = said(card) else {

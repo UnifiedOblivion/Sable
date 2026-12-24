@@ -158,10 +158,15 @@ impl Manager {
         }
     }
     fn close(&mut self, i: usize) {
-        let w = self.windows.remove(i);
+        let w = &self.windows[i];
         let size = self.own_size(w.hwnd, &w.files);
         self.kept = Kept::of(&w.files, size, frame::maximized(w.hwnd));
         self.work.keep(self.kept.bytes());
+        self.let_go(i)
+    }
+    /// End a window without a word about how it was left.
+    pub fn let_go(&mut self, i: usize) {
+        let w = self.windows.remove(i);
         let panes = w.files.tabs.iter().flat_map(|t| &t.panes);
         for going in panes.filter_map(|p| p.going.as_ref()) {
             self.work.stop(going.ticket)
@@ -273,7 +278,7 @@ impl Manager {
                 if let Some(k) = self.at(new) {
                     self.windows[k].files.wake();
                     // Its files are there already.
-                    self.reveal(k)
+                    self.reveal(k);
                 }
                 self.serve(new)
             }

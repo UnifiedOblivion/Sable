@@ -83,14 +83,19 @@ impl Folder {
             self.rows = self.order.clone();
             return;
         }
-        let kept = matching(&self.list, &self.filter);
-        let rows = self
-            .order
-            .iter()
-            .copied()
-            .filter(|i| kept[*i as usize] && (self.show_hidden || !self.is_hidden(*i as usize)))
-            .collect();
-        self.rows = Arc::new(rows)
+        // All names are gone through as they lie, which takes half the time.
+        let kept = matching(&self.list, n, |i| i, &self.filter);
+        let rows = self.order.iter().copied();
+        let rows = rows.filter(|i| kept[*i as usize]);
+        let rows = rows.filter(|i| self.show_hidden || !self.is_hidden(*i as usize));
+        self.rows = Arc::new(rows.collect())
+    }
+    /// Keep of what is shown what matches the filter.
+    fn narrow(&mut self) {
+        let at = |row: usize| self.rows[row] as usize;
+        let kept = matching(&self.list, self.rows.len(), at, &self.filter);
+        let rows = self.rows.iter().zip(kept).filter(|(_, kept)| *kept);
+        self.rows = Arc::new(rows.map(|(i, _)| *i).collect())
     }
     pub fn entry(&self, row: usize) -> Option<u32> {
         self.rows.get(row).copied()
@@ -125,8 +130,15 @@ impl Folder {
         if self.filter == filter {
             return;
         }
-        self.filter = filter.into();
-        self.arrange();
+        // One letter more finds nothing that was not found before. A pattern
+        // may: it is for the whole of a name.
+        let old = std::mem::replace(&mut self.filter, filter.into());
+        let on = !old.trim().is_empty() && filter.starts_with(&old);
+        if on && !filter.contains(['*', '?']) {
+            self.narrow()
+        } else {
+            self.arrange()
+        }
         self.only_visible()
     }
     pub fn set_hidden(&mut self, show: bool) {
@@ -341,33 +353,40 @@ fn begins(name: &[u8], wanted: &[char]) -> bool {
     let mut letters = name.chars().flat_map(char::to_lowercase);
     wanted.iter().all(|w| letters.next() == Some(*w))
 }
-/// Whether each file matches a filter: every word of it somewhere in the
-/// name, or a pattern with `*` and `?` for the whole of it.
-fn matching(list: &Listing, filter: &str) -> Vec<bool> {
+/// Whether each of `n` files matches a filter: every word of it somewhere in
+/// the name, or a pattern with `*` and `?` for the whole of it. `at` says
+/// where each is in the list.
+fn matching(
+    list: &Listing,
+    n: usize,
+    at: impl Fn(usize) -> usize + Sync,
+    filter: &str,
+) -> Vec<bool> {
     let words: Vec<Word> = filter.split_whitespace().map(Word::new).collect();
-    let mut kept = vec![true; list.len()];
+    let mut kept = vec![true; n];
     if words.is_empty() {
         return kept;
     }
     // A long folder is gone through by several hands, so that every letter
     // is answered in the next picture.
-    let hands = match list.len() {
+    let hands = match n {
         0..20_000 => 1,
         _ => std::thread::available_parallelism().map_or(1, |n| n.get().min(8)),
     };
-    let part = list.len().div_ceil(hands).max(1);
+    let part = n.div_ceil(hands).max(1);
     let look = |from: usize, kept: &mut [bool]| {
         // One room for all names. With one for each, the hands would wait
         // for each other at the heap.
         let mut letters = vec![];
         for (i, kept) in kept.iter_mut().enumerate() {
-            let name = list.name(from + i);
+            let i = at(from + i);
+            let name = list.name(i);
             *kept = if name.is_ascii() {
                 // Most names are, and are compared where they lie.
                 words.iter().all(|w| w.is_in_plain(name))
             } else {
                 letters.clear();
-                letters.extend(small(&list.shown(from + i)));
+                letters.extend(small(&list.shown(i)));
                 words.iter().all(|w| w.is_in(&letters))
             }
         }
@@ -376,6 +395,7 @@ fn matching(list: &Listing, filter: &str) -> Vec<bool> {
         look(0, &mut kept);
         return kept;
     }
+    let look = &look;
     std::thread::scope(|s| {
         for (hand, kept) in kept.chunks_mut(part).enumerate() {
             s.spawn(move || look(hand * part, kept));
@@ -662,6 +682,17 @@ pub mod tests {
             f.set_filter(filter);
             assert_eq!(f.rows.len(), n, "{filter:?}")
         }
+        // Typed letter by letter, and taken back, it finds the same.
+        for word in ["übung 7.t", "9 1", "n 2*.txt", "last"] {
+            let ends = word.char_indices().map(|(i, c)| i + c.len_utf8());
+            let ends: Vec<usize> = ends.collect();
+            for end in ends.iter().chain(ends.iter().rev()) {
+                f.set_filter(&word[..*end]);
+                let mut at_once = folder(&long);
+                at_once.set_filter(&word[..*end]);
+                assert_eq!(f.rows, at_once.rows, "{:?}", &word[..*end])
+            }
+        }
     }
     #[test]
     #[ignore = "Prints how long a filter over 100,000 names takes"]
@@ -686,7 +717,7 @@ pub mod tests {
                 all.sort();
                 (all[4], all[8])
             };
-            let names = time(&mut || drop(matching(&list, filter)));
+            let names = time(&mut || drop(matching(&list, list.len(), |i| i, filter)));
             let whole = time(&mut || {
                 f.filter.clear();
                 f.set_filter(filter)

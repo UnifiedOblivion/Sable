@@ -15,7 +15,7 @@ use render::chain::{Card, Composer, Engine, Screen};
 use std::{
     cell::RefCell,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{mpsc, Arc},
 };
 
 pub mod ask;
@@ -27,6 +27,7 @@ mod input;
 mod kept;
 #[cfg(test)]
 mod lab;
+mod outside;
 mod spoken;
 #[cfg(test)]
 mod stage;
@@ -36,6 +37,7 @@ mod work;
 use ask::Ask;
 use hear::{News, Watched};
 use kept::Kept;
+use outside::Asked;
 use work::Work;
 
 /// A folder has this long before its window opens without it.
@@ -80,6 +82,8 @@ struct Win {
     period: f64,
     /// It is not shown yet, and is at this moment, folder or not.
     waits: Option<f64>,
+    /// Who waits for it until then.
+    asked: Option<Arc<Asked>>,
     /// The size its icons were asked for.
     px: u32,
     /// When it looks different although nothing happens.
@@ -341,6 +345,7 @@ impl Manager {
             drawn: 0.,
             period: frame::period(hwnd),
             waits: Some(now() + PATIENCE),
+            asked: None,
             wakes: None,
             tells: None,
             said: None,
@@ -353,12 +358,18 @@ impl Manager {
     fn at(&self, hwnd: HWND) -> Option<usize> {
         self.windows.iter().position(|w| w.hwnd == hwnd)
     }
-    /// Draw a window that was not shown yet, and show it.
-    fn reveal(&mut self, i: usize) {
+    /// Draw a window that was not shown yet, and show it. False when it came
+    /// too late for whoever asked: it is gone, and was never seen.
+    fn reveal(&mut self, i: usize) -> bool {
         if self.windows[i].waits.take().is_none() {
-            return;
+            return true;
         }
         said(self.draw(i));
+        let w = &mut self.windows[i];
+        if w.asked.take().is_some_and(|a| !a.may_show(w.hwnd)) {
+            self.let_go(i);
+            return false;
+        }
         let first = self.windows.len() == 1;
         let how = if first && self.kept.maximized && self.show == SW_SHOWNORMAL {
             SW_SHOWMAXIMIZED
@@ -368,6 +379,7 @@ impl Manager {
         unsafe {
             let _ = ShowWindow(self.windows[i].hwnd, how);
         }
+        true
     }
     fn draw(&mut self, i: usize) -> Result<()> {
         let w = &mut self.windows[i];
@@ -503,9 +515,10 @@ impl Manager {
         if self.empty.is_some_and(|e| e + LINGER <= at) {
             return false;
         }
-        for i in 0..self.windows.len() {
-            if self.windows[i].waits.is_some_and(|t| t <= at) {
-                self.reveal(i)
+        // From the last to the first, for one that comes too late is gone.
+        for i in (0..self.windows.len()).rev() {
+            if self.windows[i].waits.is_some_and(|t| t <= at) && !self.reveal(i) {
+                continue;
             }
             let w = &mut self.windows[i];
             if w.wakes.is_some_and(|t| t <= at) {
