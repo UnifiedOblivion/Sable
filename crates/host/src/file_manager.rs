@@ -9,10 +9,17 @@ pub const KEPT: u32 = WM_APP + 71;
 
 /// The watch on File Explorer's windows. With the setting off there is none:
 /// no thread, no hook and nothing registered.
-pub struct Handover<W = Watch>(Option<W>);
+pub struct Handover<W = Watch> {
+    watch: Option<W>,
+    /// Only where folders open in Sable itself.
+    here: Option<files::Here>,
+}
 impl<W> Default for Handover<W> {
     fn default() -> Self {
-        Self(None)
+        Self {
+            watch: None,
+            here: None,
+        }
     }
 }
 impl<W> Handover<W> {
@@ -21,39 +28,48 @@ impl<W> Handover<W> {
     /// was ended may have left a window hidden, whatever the setting is now.
     fn sync(
         &mut self,
-        prefs: &Preferences,
+        wanted: bool,
         live: bool,
         recover: impl FnOnce(),
         start: impl FnOnce() -> Option<W>,
     ) {
-        if live && self.0.is_none() {
+        if live && self.watch.is_none() {
             recover()
         }
-        if !live || !prefs.replace_explorer {
-            self.0 = None
-        } else if self.0.is_none() {
-            self.0 = start()
+        if !live || !wanted {
+            self.watch = None
+        } else if self.watch.is_none() {
+            self.watch = start()
         }
     }
 }
 impl Handover {
     /// A window of some program has appeared.
     pub fn appeared(&self, window: isize) {
-        if let Some(watch) = &self.0 {
+        if let Some(watch) = &self.watch {
             watch.appeared(window)
         }
     }
 }
 impl App {
-    /// At start, and when the setting changes.
+    /// At start, when the setting changes, and when folders are taken or
+    /// given back.
     pub fn sync_handover(&mut self) {
-        let (prefs, live) = (&self.bar.prefs, self.bar.writable);
+        let live = self.bar.writable;
+        // The watch asks who opens folders, so whoever does is there first.
+        let held = live && files::held_here();
+        if !held {
+            self.handover.here = None
+        } else if self.handover.here.is_none() {
+            self.handover.here = files::Here::new()
+        }
         let shell = unsafe { GetCurrentThreadId() };
         let kept = move || unsafe {
             let _ = PostThreadMessageW(shell, KEPT, WPARAM(0), LPARAM(0));
         };
         let start = || Watch::new(kept);
-        self.handover.sync(prefs, live, folders::recover, start)
+        let wanted = held || self.bar.prefs.replace_explorer;
+        self.handover.sync(wanted, live, folders::recover, start)
     }
 }
 
@@ -72,7 +88,7 @@ fn nothing_watches_file_explorer_until_it_is_asked_to() {
     // How many run after it, and how often hidden windows were looked for.
     let mut sync = |prefs: &Preferences, live| {
         let recover = || looks.set(looks.get() + 1);
-        handover.sync(prefs, live, recover, || {
+        handover.sync(prefs.replace_explorer, live, recover, || {
             watches.set(watches.get() + 1);
             Some(Counted(&watches))
         });

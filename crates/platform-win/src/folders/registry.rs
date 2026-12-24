@@ -501,6 +501,12 @@ impl Pen {
 #[cfg(test)]
 pub struct Own(pub Pen);
 #[cfg(test)]
+impl Default for Own {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+#[cfg(test)]
 impl Own {
     pub fn new() -> Self {
         let id = windows::core::GUID::new().unwrap().to_u128();

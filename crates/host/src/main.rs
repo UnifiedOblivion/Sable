@@ -22,6 +22,7 @@ mod export_dock;
 mod export_taskbar;
 mod export_voice;
 mod file_manager;
+mod files;
 mod fullscreen;
 mod glass;
 mod installed;
@@ -2342,6 +2343,9 @@ fn main() -> AnyResult<()> {
     {
         platform_win::agents::hooks::run(&std::env::args().nth(2).ok_or("Missing harness")?)?;
         return Ok(());
+    }
+    if let Some(code) = files::role() {
+        std::process::exit(code)
     }
     attach_parent_console_if_cli();
     dpi_aware()?;

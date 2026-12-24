@@ -15,7 +15,7 @@ use std::{
     cell::RefCell,
     ffi::c_void,
     rc::Rc,
-    sync::atomic::{AtomicBool, Ordering::SeqCst},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
 };
 use windows::{
     core::{implement, IUnknown, Interface, Ref, Result, BOOL, BSTR, GUID, HRESULT},
@@ -239,9 +239,20 @@ impl Drop for Listed {
     }
 }
 /// The file a waiting program wants selected in this folder, if there is one.
-/// `window` is the file manager's: Windows brings it to the front. The entry
-/// is out of the list again before this returns, and soon after `stopped`.
 pub fn asked_for(folder: &Path, window: HWND, stopped: &AtomicBool) -> Option<PathBuf> {
+    let all = all_asked_for(folder, window, stopped, Duration::ZERO);
+    all.into_iter().next()
+}
+/// Every file it wants selected: they come one by one, and the last is known
+/// by nothing coming for as long as `more`. `window` is the file manager's:
+/// Windows brings it to the front. The entry is out of the list again before
+/// this returns, and soon after `stopped`.
+fn all_asked_for(
+    folder: &Path,
+    window: HWND,
+    stopped: &AtomicBool,
+    more: Duration,
+) -> Vec<PathBuf> {
     let heard = Heard::default();
     let _listed: Vec<Listed> = [List::of(folder), List::by_desktop(folder)]
         .into_iter()
@@ -249,15 +260,68 @@ pub fn asked_for(folder: &Path, window: HWND, stopped: &AtomicBool) -> Option<Pa
         .filter_map(|list| Listed::new(list, window, &heard).ok())
         .collect();
     let end = Instant::now() + LISTED;
-    while heard.borrow().is_empty() {
-        if stopped.load(SeqCst) || Instant::now() >= end {
-            return None;
+    let (mut known, mut last) = (0, Instant::now());
+    while !stopped.load(SeqCst) && Instant::now() < end {
+        let count = heard.borrow().len();
+        if count > known {
+            (known, last) = (count, Instant::now())
         }
-        wait(50);
+        if known > 0 && last.elapsed() >= more {
+            break;
+        }
+        wait(if known > 0 { 10 } else { 50 });
         pump()
     }
-    let first = heard.borrow().first().cloned();
-    first
+    heard.take()
+}
+
+/// Programs that asked for a file in a folder which Sable has just opened.
+#[derive(Default)]
+pub struct Waiting(Arc<Looks>);
+#[derive(Default)]
+struct Looks {
+    stopped: AtomicBool,
+    now: AtomicU32,
+}
+/// How long after one file the next may come.
+const MORE: Duration = Duration::from_millis(60);
+impl Waiting {
+    /// Returns at once. `then` gets the names a program waits to have
+    /// selected in the folder that `window` shows, if there is one.
+    pub fn look(
+        &self,
+        folder: &Path,
+        window: isize,
+        then: impl FnOnce(Vec<OsString>) + Send + 'static,
+    ) {
+        /// Counted until the thread is done, however it ends.
+        struct Look(Arc<Looks>);
+        impl Drop for Look {
+            fn drop(&mut self) {
+                self.0.now.fetch_sub(1, SeqCst);
+            }
+        }
+        self.0.now.fetch_add(1, SeqCst);
+        let (look, folder) = (Look(self.0.clone()), folder.to_path_buf());
+        apart(move || {
+            let files = all_asked_for(&folder, handle(window), &look.0.stopped, MORE);
+            let names = files.iter().filter_map(|f| f.file_name());
+            let names: Vec<_> = names.map(OsString::from).collect();
+            if !names.is_empty() {
+                then(names)
+            }
+        });
+    }
+    /// Take every entry out of Windows' list, and put none in any more. One
+    /// that is left behind would hold up every later "Show in folder" for
+    /// that folder. An Explorer that hangs is not waited for.
+    pub fn end(&self) {
+        self.0.stopped.store(true, SeqCst);
+        let end = Instant::now() + Duration::from_millis(500);
+        while self.0.now.load(SeqCst) > 0 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5))
+        }
+    }
 }
 fn pump() {
     let mut msg = MSG::default();
@@ -275,7 +339,10 @@ mod tests {
     /// Ask for a file as a program does, once the folder is in the list. If
     /// it never gets there this gives up, so nothing is ever started.
     fn ask(folder: List, file: &Path) -> Option<bool> {
-        let file = List::of(file)?;
+        ask_for(folder, &[file.to_path_buf()])
+    }
+    fn ask_for(folder: List, files: &[PathBuf]) -> Option<bool> {
+        let files: Vec<_> = files.iter().filter_map(|f| List::of(f)).collect();
         let end = Instant::now() + Duration::from_secs(2);
         unsafe {
             let list: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
@@ -285,7 +352,7 @@ mod tests {
                 let _ = list.FindWindowSW(&place, &root, SWC_BROWSER, &mut window, how);
                 std::thread::sleep(Duration::from_millis(5));
             }
-            let files = [file.0.cast_const()];
+            let files: Vec<_> = files.iter().map(|f| f.0.cast_const()).collect();
             (window != 0).then(|| SHOpenFolderAndSelectItems(folder.0, Some(&files), 0).is_ok())
         }
     }
@@ -318,6 +385,35 @@ mod tests {
             println!("handed over in {:?}", start.elapsed());
             assert_eq!(told.recv().unwrap(), Some(true));
         }
+        // Several at once, as for Sable itself.
+        let others = ["b.txt", "c.txt"].map(|name| dir.join(name));
+        others.iter().for_each(|f| std::fs::write(f, "").unwrap());
+        let waiting = Waiting::default();
+        let (tell, told) = mpsc::channel();
+        waiting.look(&dir, window.0 .0 as isize, move |names| {
+            tell.send(names).unwrap()
+        });
+        let (folder, all) = (
+            dir.clone(),
+            [file.clone(), others[0].clone(), others[1].clone()],
+        );
+        assert!(apart(move || {
+            let folder = List::of(&folder).unwrap();
+            assert_eq!(ask_for(folder, &all), Some(true));
+        }));
+        let start = Instant::now();
+        let names = loop {
+            // The entry's calls come to its own thread, and Explorer asks
+            // the window on this one.
+            pump();
+            match told.try_recv() {
+                Ok(names) => break names,
+                Err(_) => assert!(start.elapsed() < Duration::from_secs(3)),
+            }
+            wait(5)
+        };
+        assert_eq!(names, ["näme with space.txt", "b.txt", "c.txt"]);
+        waiting.end();
         // Told to stop, it does not wait its time out.
         let start = Instant::now();
         assert_eq!(asked_for(&dir, window.0, &AtomicBool::new(true)), None);
