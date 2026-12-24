@@ -29,11 +29,14 @@ fn lists(app: &stage::App) -> Vec<String> {
         other => panic!("{other:?}"),
     }
 }
+/// All of them, in the time a request has for it, or the end.
 fn songs(all: bool) -> Order {
+    let all = all.then_some(Duration::from_secs(10));
     Order::Songs { all, until: None }
 }
-fn songs_for(_seconds: u64) -> Order {
-    songs(true)
+fn songs_for(seconds: u64) -> Order {
+    let all = Some(Duration::from_secs(seconds));
+    Order::Songs { all, until: None }
 }
 fn rows(said: Result<Said, Why>) -> Vec<Row> {
     match said {
@@ -367,7 +370,7 @@ fn a_song_goes_into_a_playlist_and_is_seen_there() {
                 assert!(end.len() < 60, "only the end: {}", end.len());
                 // From its top, and no further than to the song.
                 let to = Order::Songs {
-                    all: true,
+                    all: Some(Duration::from_secs(10)),
                     until: Some("song 004".into()),
                 };
                 let Ok(Said::Rows { rows, whole, .. }) = does(&app, to) else {

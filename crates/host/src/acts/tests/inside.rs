@@ -216,6 +216,8 @@ pub fn inside_of(stand: &Stand) -> Here {
         apps: stand.room().apps.clone(),
         front: None,
         stop: Stop::default(),
+        // Others may be building beside a test, and nobody waits for it.
+        time: Duration::from_secs(60),
         hides_taskbar: false,
         excluded: vec![],
         viewed: None,

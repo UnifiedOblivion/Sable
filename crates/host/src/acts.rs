@@ -43,6 +43,12 @@ pub const OFF: &str = "Windows actions are off";
 const YOURS: &str = "Sable paused for you. Say “go on” to continue";
 /// "It" is the last thing done for so long. Later nobody means that.
 const IT: Duration = Duration::from_secs(300);
+/// How long Ask waits for the outcome of an act before it stops that.
+const WAITS: Duration = match cfg!(test) {
+    // Others may be building beside a test, and nobody waits for it.
+    true => Duration::from_secs(60),
+    false => Duration::from_secs(20),
+};
 /// How many changes can still be taken back.
 const KEPT: usize = 40;
 
@@ -346,6 +352,7 @@ impl App {
             apps: self.bar.inventory.apps.clone(),
             front: self.voice_target.as_ref().map(pc::Seen::of),
             stop,
+            time: WAITS,
             hides_taskbar: self.bar.prefs.hide_windows_taskbar,
             excluded: self.bar.prefs.screen_context_excluded_apps.clone(),
             viewed: self.acts.viewed.clone().filter(|_| inside),

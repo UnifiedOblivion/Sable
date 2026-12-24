@@ -116,7 +116,7 @@ fn kind(order: &Order) -> (&'static str, String) {
         Order::Enter(i) => ("enter", i.to_string()),
         Order::PlayPage => ("page", String::new()),
         Order::Play(i) => ("play", i.to_string()),
-        Order::Songs { all, .. } => ("songs", all.to_string()),
+        Order::Songs { all, .. } => ("songs", all.is_some().to_string()),
         Order::Add { row, list } => ("add", format!("{row:?} {list}")),
         Order::Remove(i) => ("remove", i.to_string()),
         Order::Home => ("home", String::new()),
@@ -263,10 +263,11 @@ pub fn in_player(
             let list = juke.open.map_or(&juke.page[..], |i| &juke.lists[i].1);
             match juke.late {
                 0 if juke.part.is_some() => {
+                    // Its end is read in any case.
                     let n = juke.part.unwrap().min(list.len());
-                    let from = if all { 0 } else { list.len() - n };
+                    let top = &list[..all.map_or(0, |_| n)];
                     Said::Rows {
-                        rows: list[from..from + n].to_vec(),
+                        rows: [top, &list[list.len() - n..]].concat(),
                         whole: false,
                         count: Some(list.len() as u32),
                     }
@@ -1137,7 +1138,10 @@ fn the_hands_and_the_brain_work_one_window() {
             let added =
                 |to: &str| format!("Added “Blue Harbour” by The Lanterns to “{to}” in Apple Music");
             said(&came, &added("Gym"));
+            // By its sound alone nothing goes into a list.
             let (came, _) = does(&stand, wish(Music::This, into("jim")));
+            assert_eq!(asked(&came), ["Gym"]);
+            let (came, _) = does(&stand, wish(Music::This, into("Gym")));
             assert!(matches!(came, Outcome::Already { .. }), "{came:?}");
             let (came, _) = does(&stand, wish(named(), into("kpop")));
             said(&came, &added("K-Pop"));

@@ -58,13 +58,18 @@ const NOTHING: Duration = Duration::from_millis(1500);
 /// A page of the same name as the one before it: nothing else tells that it
 /// has come.
 const SAME: Duration = Duration::from_millis(400);
-/// How long a list may be gone through.
-const READS: Duration = match cfg!(test) {
+/// How long the playlists at the side may be gone through.
+const SIDES: Duration = match cfg!(test) {
     // Others may be building beside a test.
     true => Duration::from_secs(9),
     false => Duration::from_secs(4),
 };
+/// A list that has come to its end can get more songs then, and is looked at
+/// for so long before it counts as whole.
+const GROWS: Duration = Duration::from_millis(300);
 const LOOK: Duration = Duration::from_millis(50);
+/// Between two looks at something that moves at once.
+const SOON: Duration = Duration::from_millis(10);
 /// A song is where it was told to be if it is so near, in seconds.
 const NEAR: f64 = 2.5;
 /// Songs of one page that are kept. The end of a longer list is still read.
@@ -141,10 +146,11 @@ pub enum Order {
     PlayPage,
     /// Plays one row that was found.
     Play(usize),
-    /// Reads the songs of the page that was shown last: all of them as long
-    /// as the time allows, or only the end. One of this title ends it.
+    /// Reads the songs of the page that was shown last: all of them, for as
+    /// long as new ones come and this much time is left, and else the end.
+    /// One of this title ends it.
     Songs {
-        all: bool,
+        all: Option<Duration>,
         until: Option<String>,
     },
     /// Puts the row, or the song that plays, into the playlist of this name.
@@ -227,8 +233,18 @@ pub(super) struct Shown {
     rows: Vec<(Row, El)>,
     /// The page that Sable has opened, and the playlist it is, by its place.
     page: Option<(String, Option<String>)>,
+    /// The list on that page, while no search has been made since.
+    list: Option<El>,
     /// The playlist that was open before.
     home: Option<Option<String>>,
+}
+impl Shown {
+    fn shows(&mut self, called: String, of: Option<String>, page: Option<El>) {
+        // Of a player nobody knows more of the window is the page, and what a
+        // search finds stands in that as well.
+        self.list = page.filter(|el| is(el, UIA_ListControlTypeId));
+        self.page = Some((called, of))
+    }
 }
 
 pub fn play(
@@ -337,6 +353,26 @@ struct Old {
 fn trace((row, el): &(Row, El)) -> (Row, Vec<i32>) {
     (row.clone(), list::identity(el))
 }
+/// What one look at a list gives.
+#[derive(Default)]
+struct Stop {
+    rows: Vec<(Row, El)>,
+    /// A row there has no words yet, or nothing was there at all.
+    gap: bool,
+    /// One has a button and no place for words, as one to add songs with.
+    bare: bool,
+}
+/// How many rows at the top of a stop are known from the one before: the last
+/// of those, and all before it. None where the two do not meet, and rows may
+/// lie between them.
+fn meet(before: &[Row], now: &[(Row, El)]) -> Option<usize> {
+    let last = before.last()?;
+    let is = |at: &usize| {
+        let above = now[..*at].iter().rev().zip(before.iter().rev().skip(1));
+        now[*at].0 == *last && above.into_iter().all(|((a, _), b)| a == b)
+    };
+    (0..now.len()).rev().find(is).map(|at| at + 1)
+}
 /// An entry of an open menu.
 struct Entry {
     el: El,
@@ -370,6 +406,14 @@ fn inside(el: &El) -> Vec<El> {
 fn a_row(el: &El) -> bool {
     is(el, UIA_ListItemControlTypeId) || is(el, UIA_DataItemControlTypeId)
 }
+/// What the rows of a list can stand in.
+const HOLDS: [UIA_CONTROLTYPE_ID; 5] = [
+    UIA_ListControlTypeId,
+    UIA_DataGridControlTypeId,
+    UIA_GroupControlTypeId,
+    UIA_PaneControlTypeId,
+    UIA_CustomControlTypeId,
+];
 /// The words of a row in their order, without those on its buttons and those
 /// of rows inside it.
 fn cells(row: &El) -> Vec<String> {
@@ -429,6 +473,14 @@ fn buttons(row: &El) -> Vec<El> {
     go(row, 5, &mut out);
     out
 }
+/// Whether a row has a place for words, beside those on its buttons.
+fn worded(row: &El, deep: usize) -> bool {
+    inside(row).iter().any(|part| {
+        let button = is(part, UIA_ButtonControlTypeId) || is(part, UIA_SplitButtonControlTypeId);
+        let text = is(part, UIA_TextControlTypeId) || is(part, UIA_HyperlinkControlTypeId);
+        text || deep > 0 && !button && worded(part, deep - 1)
+    })
+}
 fn toggled(el: &El) -> Option<bool> {
     let toggle =
         unsafe { el.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId) };
@@ -448,8 +500,17 @@ impl Room<'_> {
         what: &IUIAutomationCondition,
         with: &IUIAutomationCacheRequest,
     ) -> Vec<El> {
+        self.found(of, TreeScope_Descendants, what, with)
+    }
+    fn found(
+        &self,
+        of: &El,
+        scope: TreeScope,
+        what: &IUIAutomationCondition,
+        with: &IUIAutomationCacheRequest,
+    ) -> Vec<El> {
         let found = self.hands.patient(self.ward, || unsafe {
-            match of.FindAllBuildCache(TreeScope_Descendants, what, with) {
+            match of.FindAllBuildCache(scope, what, with) {
                 Ok(found) => Ok(Some(found)),
                 // Nothing found is no array at all.
                 Err(e) if e.code().is_ok() => Ok(None),
@@ -965,8 +1026,9 @@ impl Room<'_> {
 
     // ---- Lists ----
 
-    /// What scrolls the list something stands in, and a list itself.
-    fn scroller(&self, el: &El) -> Option<IUIAutomationScrollPattern> {
+    /// What scrolls the list something stands in, and a list itself, with the
+    /// part that has all of it.
+    fn scroller(&self, el: &El) -> Option<(IUIAutomationScrollPattern, El)> {
         let walker = unsafe { self.hands.uia.RawViewWalker() }.ok()?;
         let mut at = el.clone();
         for _ in 0..10 {
@@ -975,7 +1037,7 @@ impl Room<'_> {
             };
             if let Ok(scroll) = scroll {
                 if unsafe { scroll.CurrentVerticallyScrollable() }.is_ok_and(|b| b.as_bool()) {
-                    return Some(scroll);
+                    return Some((scroll, at));
                 }
             }
             at = unsafe { walker.GetParentElement(&at) }.ok()?;
@@ -983,28 +1045,148 @@ impl Room<'_> {
         None
     }
     fn scroll(&self, by: &IUIAutomationScrollPattern, to: f64) {
+        self.moves(by, to);
+        // The rows come a moment after the list has moved.
+        std::thread::sleep(LOOK)
+    }
+    /// Moves a list, and waits until it says that it is there. Lists of rows
+    /// stop at the row that is nearest.
+    fn moves(&self, by: &IUIAutomationScrollPattern, to: f64) {
+        let at = || unsafe { by.CurrentVerticalScrollPercent() }.unwrap_or(to);
+        let from = at();
         // Minus one leaves the other way alone.
         if unsafe { by.SetScrollPercent(-1., to) }.is_err() {
             return;
         }
-        let mut last = f64::NAN;
-        self.until(Duration::from_millis(400), || {
-            let now = unsafe { by.CurrentVerticalScrollPercent() }.ok()?;
-            let still = (now - to).abs() < 0.6 || now == last;
+        let near = (to - from).abs() / 10.;
+        let (mut last, mut same) = (from, 0);
+        let end = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < end && !self.terms.stopped() {
+            let now = at();
+            same = if now == last && now != from {
+                same + 1
+            } else {
+                0
+            };
+            if (now - to).abs() <= near || same > 3 {
+                return;
+            }
             last = now;
-            still.then_some(())
-        });
-        // The rows come a moment after the list has moved.
-        std::thread::sleep(LOOK)
+            std::thread::sleep(SOON)
+        }
     }
-    /// Goes through a list from its top, and hands each stop to `look`, until
-    /// that has enough or the time is over. The list is put back. Whether it
-    /// came to the end.
+    /// Reads a list from its top for as long as new rows come, and says
+    /// whether that was all of it. Where the time is over, its end is read all
+    /// the same: new songs stand there. `ends`: this row is enough.
+    ///
+    /// A stop goes on by nearly all that is in sight, and each of them has to
+    /// begin with rows of the one before. Where it does not, one fell between
+    /// the two, and it goes back.
+    fn read_on(
+        &self,
+        list: &El,
+        by: &IUIAutomationScrollPattern,
+        time: Duration,
+        ends: impl Fn(&Row) -> bool,
+        rows: &mut Vec<(Row, El)>,
+    ) -> bool {
+        let at = || unsafe { by.CurrentVerticalScrollPercent() }.unwrap_or(0.);
+        let sight = || unsafe { by.CurrentVerticalViewSize() }.unwrap_or(50.);
+        // As much as is in sight, on the way that the list can go.
+        let view = || {
+            let sight = sight();
+            sight / (100. - sight).max(1.) * 100.
+        };
+        let (was, end) = (at(), Instant::now() + time);
+        let over = || self.terms.stopped() || Instant::now() >= end;
+        // Adds what is new, and says whether there was room for it.
+        let mut keep = |new: Vec<(Row, El)>| {
+            let mut room = true;
+            for (row, el) in new {
+                if rows.iter().any(|(r, _)| *r == row) {
+                    continue;
+                }
+                match rows.len() < MOST {
+                    true => rows.push((row, el)),
+                    false => room = false,
+                }
+            }
+            room
+        };
+        let (mut last, mut least): (Vec<Row>, _) = (vec![], usize::MAX);
+        let (mut here, mut to) = (0f64, 0f64);
+        let (mut whole, mut found) = (true, false);
+        self.scroll(by, 0.);
+        loop {
+            self.moves(by, to);
+            let mut stop = self.look_at(list, &last, false);
+            let known = match last.is_empty() {
+                true => Some(0),
+                false => meet(&last, &stop.rows),
+            };
+            // Less than a fifth of what is in sight is no way back.
+            if known.is_none() && to - here > view() / 5. {
+                if over() {
+                    whole = false;
+                    break;
+                }
+                to = here + (to - here) / 2.;
+                continue;
+            }
+            whole &= known.is_some() && !stop.gap;
+            least = least.min(stop.rows.len());
+            found = stop.rows.iter().any(|(r, _)| ends(r));
+            let new = stop.rows.split_off(known.unwrap_or(0).min(stop.rows.len()));
+            let read = stop.rows.iter().chain(&new).map(|(r, _)| r.clone());
+            let read: Vec<Row> = read.collect();
+            if !read.is_empty() {
+                last = read
+            }
+            whole &= keep(new);
+            if found {
+                break;
+            }
+            (here, to) = (to, to.max(here));
+            if to >= 100. {
+                // More can come once somebody has seen the end. These are all
+                // of them when the last one still is the last.
+                let full = sight();
+                let grows = || (at() < 99.5 || (sight() - full).abs() > 1e-6).then_some(());
+                if self.until(GROWS, grows).is_none() {
+                    let now = self.in_sight(list, false).rows;
+                    if now.last().map(|(r, _)| r) == last.last() && grows().is_none() {
+                        break;
+                    }
+                }
+                here = at()
+            }
+            if over() {
+                whole = false;
+                break;
+            }
+            // At least two rows of this one are in the next.
+            let part = match least {
+                0..5 => 0.7,
+                n => (n - 3) as f64 / n as f64,
+            };
+            to = (here + (view() * part).max(0.01)).min(100.)
+        }
+        if !whole && !found && to < 100. && !self.terms.stopped() {
+            self.scroll(by, 100.);
+            keep(self.look_at(list, &[], false).rows);
+        }
+        // As it was, and nobody waits for that.
+        let _ = unsafe { by.SetScrollPercent(-1., was.max(0.)) };
+        whole && !found
+    }
+    /// Goes through the playlists at the side from their top, and hands each
+    /// stop to `look`, until that has enough or the time is over. The list is
+    /// put back. Whether it came to the end.
     fn through(&self, by: &IUIAutomationScrollPattern, mut look: impl FnMut() -> bool) -> bool {
         let at = |p: &IUIAutomationScrollPattern| {
             unsafe { p.CurrentVerticalScrollPercent() }.unwrap_or(0.)
         };
-        let (was, end) = (at(by), Instant::now() + READS);
+        let (was, end) = (at(by), Instant::now() + SIDES);
         // Seven tenths of what is in sight: no row falls between two stops.
         let sight = unsafe { by.CurrentVerticalViewSize() }.unwrap_or(50.);
         let step = (sight / (100. - sight).max(1.) * 70.).clamp(0.5, 100.);
@@ -1027,7 +1209,11 @@ impl Room<'_> {
         whole
     }
     fn sides(&self) -> Vec<Side> {
-        let found = self.like(&self.root, self.parts.playlist);
+        self.sides_of(&self.root)
+    }
+    /// The same in a part of the window, which takes less time.
+    fn sides_of(&self, of: &El) -> Vec<Side> {
+        let found = self.like(of, self.parts.playlist);
         found
             .into_iter()
             .filter(|el| words::named(&name(el)))
@@ -1041,13 +1227,13 @@ impl Room<'_> {
     /// With whether these are all of them.
     fn lists(&self) -> (Vec<Side>, bool) {
         let mut all = self.sides();
-        let Some(by) = all.first().and_then(|s| self.scroller(&s.el)) else {
+        let Some((by, of)) = all.first().and_then(|s| self.scroller(&s.el)) else {
             return (all, true);
         };
         // In the order of the window from here on.
         all.clear();
         let whole = self.through(&by, || {
-            for side in self.sides() {
+            for side in self.sides_of(&of) {
                 if !all.iter().any(|s| s.id == side.id) {
                     all.push(side)
                 }
@@ -1060,10 +1246,10 @@ impl Room<'_> {
     fn side(&self, id: &str) -> Option<El> {
         self.first(&self.root, id).or_else(|| {
             let any = self.sides();
-            let by = self.scroller(&any.first()?.el)?;
+            let (by, of) = self.scroller(&any.first()?.el)?;
             let mut found = None;
             self.through(&by, || {
-                found = self.first(&self.root, id);
+                found = self.first(&of, id);
                 // It is gone again once the list is back where it was.
                 if let Some(el) = &found {
                     let _ = self.select(el);
@@ -1073,109 +1259,183 @@ impl Room<'_> {
             found
         })
     }
-    /// The page of this name: the list whose head has it, or whatever else
-    /// says it outside the lists at the side.
-    fn page(&self, called: &str) -> Option<El> {
+    /// Whether the head of a list has this name: all of it, or a text that
+    /// only begins with it.
+    fn headed(&self, list: &El, called: &str) -> Option<bool> {
         let called = words::fold(called);
         let begins = |text: &str| {
             let text = words::fold(text);
             text.strip_prefix(called.as_str())
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
         };
+        let walker = unsafe { self.hands.uia.RawViewWalker() }.ok()?;
+        // Only the head is fetched, as a page can have many rows.
+        let head = unsafe { walker.GetFirstChildElementBuildCache(list, &self.tree) }.ok()?;
+        // "Gym" is not the head of "Gym 2025" while it says its name alone.
+        let cells = cells(&head);
+        if cells.first().is_some_and(|t| words::fold(t) == called) {
+            return Some(true);
+        }
+        (begins(&name(&head)) && (cells.is_empty() || begins(&cells[0]))).then_some(false)
+    }
+    /// The page of this name: the list whose head has it, or whatever else
+    /// says it outside the lists at the side.
+    fn page(&self, called: &str) -> Option<El> {
         let lists = self.kind(UIA_ListControlTypeId).ok()?;
         let queue = |el: &El| !self.parts.queue.is_empty() && id(el).starts_with(self.parts.queue);
-        let walker = unsafe { self.hands.uia.RawViewWalker() }.ok()?;
         let mut near = None;
         for el in self.all(&self.root, &lists, &self.one) {
             if queue(&el) {
                 continue;
             }
-            // Only the head is fetched, as a page can have many rows.
-            let head = unsafe { walker.GetFirstChildElementBuildCache(&el, &self.tree) };
-            let Ok(head) = head else { continue };
-            let whole = |t: &String| words::fold(t) == called;
-            // "Gym" is not the head of "Gym 2025" while it says its name alone.
-            let cells = cells(&head);
-            if cells.first().is_some_and(whole) {
-                return Some(el);
-            }
-            if near.is_none() && begins(&name(&head)) && (cells.is_empty() || begins(&cells[0])) {
-                near = Some(el)
+            match self.headed(&el, called) {
+                Some(true) => return Some(el),
+                Some(false) if near.is_none() => near = Some(el),
+                _ => {}
             }
         }
         if near.is_some() || !self.parts.playlist.is_empty() {
             return near;
         }
         // A player nobody knows more of.
+        let called = words::fold(called);
         let text = self.kind(UIA_TextControlTypeId).ok()?;
         let says = self.all(&self.root, &text, &self.one);
         let there = says.iter().any(|el| words::fold(&name(el)) == called);
         there.then(|| self.root.clone())
     }
-    /// The songs in sight, from the top down, without those of `queues`: what
-    /// comes next stands in the same window, and is no result.
-    fn rows(&self, of: &El, queues: &[El]) -> Vec<(Row, El)> {
-        let either = || -> Told<IUIAutomationCondition> {
-            let (a, b) = (
+    /// The songs in the window, from the top down, without those of `queues`:
+    /// what comes next stands in there as well, and is no result. Nor is the
+    /// page that Sable itself has opened, and whether that still is there
+    /// comes with it.
+    fn rows(&self, queues: &[El], shown: &Shown) -> (Vec<(Row, El)>, bool) {
+        let what = || -> Told<(IUIAutomationCondition, IUIAutomationCondition)> {
+            let (item, data, list) = (
                 self.kind(UIA_ListItemControlTypeId)?,
                 self.kind(UIA_DataItemControlTypeId)?,
+                self.kind(UIA_ListControlTypeId)?,
             );
-            unsafe { self.hands.uia.CreateOrCondition(&a, &b) }
+            let rows = unsafe { self.hands.uia.CreateOrCondition(&item, &data) }?;
+            let all = unsafe { self.hands.uia.CreateOrCondition(&rows, &list) }?;
+            Ok((all, rows))
         };
-        let Ok(what) = either() else {
-            return vec![];
+        let Ok((what, rows)) = what() else {
+            return (vec![], false);
         };
+        // The whole window is gone through once for all of it.
+        let all = self.all(&self.root, &what, &self.one);
+        // A list that was taken away can still answer. And one can be filled
+        // with what was found, which its head tells.
+        let own = shown.list.as_ref().filter(|own| {
+            let number = list::identity(own);
+            let there = all.iter().any(|el| list::identity(el) == number);
+            let called = shown.page.as_ref().map_or("", |p| &p.0);
+            there && self.headed(own, called).is_some()
+        });
         let side =
             |el: &El| !self.parts.playlist.is_empty() && id(el).contains(self.parts.playlist);
         let next: Vec<Vec<i32>> = queues
             .iter()
-            .flat_map(|queue| self.all(queue, &what, &self.one))
+            .chain(own)
+            .flat_map(|queue| self.all(queue, &rows, &self.one))
             .map(|el| list::identity(&el))
             .collect();
-        let mut rows: Vec<(Row, El)> = vec![];
-        for el in self.all(of, &what, &self.tree) {
-            if side(&el) || !next.is_empty() && next.contains(&list::identity(&el)) {
-                continue;
-            }
-            if let Some(row) = row(&el) {
-                rows.push((row, el))
+        let known = |el: &El| side(el) || !next.is_empty() && next.contains(&list::identity(el));
+        // What is in a row is only read for those that count. On a busy PC
+        // that takes longer than all the rest.
+        let all = all.iter().filter(|el| a_row(el) && !known(el));
+        let all = all.filter_map(|el| self.whole(el));
+        let rows = all.filter_map(|el| Some((row(&el)?, el)));
+        (rows.collect(), own.is_some())
+    }
+    /// The rows of a list as parts of the window, without what is in them.
+    /// They can stand in groups.
+    fn parts_of(&self, list: &El, deep: usize, out: &mut Vec<El>) {
+        let Ok(any) = (unsafe { self.hands.uia.CreateTrueCondition() }) else {
+            return;
+        };
+        for part in self.found(list, TreeScope_Children, &any, &self.one) {
+            if a_row(&part) {
+                out.push(part)
+            } else if deep > 0 && HOLDS.iter().any(|kind| is(&part, *kind)) {
+                self.parts_of(&part, deep - 1, out)
             }
         }
-        rows
     }
-    /// The same for one list, which is gone through once and not once more for
-    /// each of its rows. With whether all of them had their words by then.
-    fn rows_of(&self, list: &El) -> (Vec<(Row, El)>, bool) {
-        fn go(el: &El, deep: usize, out: &mut Vec<(Row, El)>) -> bool {
-            let mut full = true;
-            for part in inside(el) {
-                let before = out.len();
-                match row(&part).filter(|_| a_row(&part)) {
-                    Some(row) => out.push((row, part)),
-                    None => {
-                        full &= deep == 0 || go(&part, deep - 1, out);
-                        full &= !a_row(&part) || out.len() > before
-                    }
+    /// The rows of a list that are in sight. It keeps some above and below
+    /// them, and can keep others from where it was before: reading those
+    /// takes most of the time, and nobody knows what lies between. Where none
+    /// says that it is in sight, as in a window that is away, all are read.
+    /// `all`: so they are in any case, as in a list that does not move.
+    fn in_sight(&self, list: &El, all: bool) -> Stop {
+        fn take(part: El, deep: usize, stop: &mut Stop) {
+            if !a_row(&part) {
+                if deep > 0 {
+                    let all = inside(&part);
+                    all.into_iter().for_each(|p| take(p, deep - 1, stop))
+                }
+                return;
+            }
+            let before = stop.rows.len();
+            if let Some(row) = row(&part) {
+                return stop.rows.push((row, part));
+            }
+            let all = inside(&part);
+            all.into_iter()
+                .for_each(|p| take(p, deep.saturating_sub(1), stop));
+            if stop.rows.len() == before {
+                match worded(&part, 5) || buttons(&part).is_empty() {
+                    true => stop.gap = true,
+                    false => stop.bare = true,
                 }
             }
-            full
         }
-        let read = || {
-            let mut out = vec![];
-            let whole = self
-                .hands
-                .patient(self.ward, || unsafe { list.BuildUpdatedCache(&self.tree) });
-            let full = whole.is_ok_and(|whole| go(&whole, 4, &mut out));
-            let full = full && !out.is_empty();
-            (out, full)
+        let mut there = vec![];
+        self.parts_of(list, 3, &mut there);
+        let seen = |el: &El| unsafe { el.CachedIsOffscreen() }.is_ok_and(|b| !b.as_bool());
+        let (from, to) = match all {
+            true => (0, usize::MAX),
+            false => (
+                there.iter().position(seen).unwrap_or(0),
+                there.iter().rposition(seen).unwrap_or(usize::MAX),
+            ),
         };
-        // A row gets its words a moment after it has come into sight.
-        let mut last = (vec![], false);
-        self.until(EMPTY, || {
-            last = read();
-            last.1.then_some(())
-        });
-        last
+        let mut stop = Stop::default();
+        for (at, el) in there.iter().enumerate() {
+            if (from..=to).contains(&at) {
+                match self.whole(el) {
+                    Some(el) => take(el, 4, &mut stop),
+                    None => stop.gap = true,
+                }
+            }
+        }
+        stop.gap |= stop.rows.is_empty();
+        stop
+    }
+    /// The same once the list has moved. `last` are those of the stop before:
+    /// it can answer with them for a moment, and is asked again then.
+    fn look_at(&self, list: &El, last: &[Row], all: bool) -> Stop {
+        let start = Instant::now();
+        let (mut looks, mut stop) = (0, Stop::default());
+        // A row gets its words a moment after it has come into sight, and one
+        // that is to stay without them has none at the second look either.
+        while !self.terms.stopped() && self.lost.get().is_none() {
+            stop = self.in_sight(list, all);
+            looks += 1;
+            let known = meet(last, &stop.rows);
+            let new = last.is_empty() || known.is_some_and(|n| n < stop.rows.len());
+            let patience = match new || known.is_none() {
+                true => EMPTY,
+                // Most often there is nothing more.
+                false => EMPTY / 3,
+            };
+            let good = new && !stop.gap && !(stop.bare && looks < 2);
+            if good || looks > 2 && start.elapsed() >= patience {
+                break;
+            }
+            std::thread::sleep(SOON)
+        }
+        stop
     }
     /// The lists whose rows no search has found: what comes next, and the one
     /// at the side with the playlists in it.
@@ -1279,7 +1539,7 @@ impl Room<'_> {
             return Ok(Said::Lost(Lost::Search));
         };
         let queues = self.beside();
-        let before: Vec<_> = self.rows(&self.root, &queues).iter().map(trace).collect();
+        let before: Vec<_> = self.rows(&queues, shown).0.iter().map(trace).collect();
         let value =
             unsafe { field.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) };
         let Ok(value) = value else {
@@ -1337,7 +1597,8 @@ impl Room<'_> {
             if !ours() {
                 return Err(Why::Taken);
             }
-            rows = self.rows(&self.root, queues);
+            let own;
+            (rows, own) = self.rows(queues, shown);
             if start.elapsed() < stays {
                 rows.retain(|r| !old.before.contains(&trace(r)))
             }
@@ -1348,6 +1609,9 @@ impl Room<'_> {
             if rows.is_empty() {
                 if self.asks() {
                     return Ok(Said::Asks);
+                }
+                if own {
+                    continue;
                 }
                 // Another page has come, it stays as it is and nothing goes
                 // round on it: it says that there is nothing.
@@ -1368,6 +1632,10 @@ impl Room<'_> {
                 break;
             }
         }
+        if !rows.is_empty() {
+            // Another page has come over it.
+            shown.list = None
+        }
         shown.rows = rows;
         Ok(self.told(shown, true, None))
     }
@@ -1386,7 +1654,7 @@ impl Room<'_> {
             .filter(|n| *n > 0)
     }
     /// The songs of the page that Sable has opened.
-    fn songs(&self, shown: &mut Shown, all: bool, until: Option<&str>) -> Done<Said> {
+    fn songs(&self, shown: &mut Shown, all: Option<Duration>, until: Option<&str>) -> Done<Said> {
         let page = shown
             .page
             .as_ref()
@@ -1395,46 +1663,34 @@ impl Room<'_> {
             return Ok(Said::Lost(Lost::Page));
         };
         // Its rows stand in one list, and the first of them is the head.
-        // A stop where something could not be read is a gap, and so is what
-        // there is no room for.
-        let mut gap = false;
-        let mut read = |keep: &mut Vec<(Row, El)>| {
-            let (there, full) = self.rows_of(&page);
-            gap |= !full;
-            for (row, el) in there {
-                if keep.iter().any(|(r, _)| *r == row) {
-                    continue;
+        let title = until.map(words::fold);
+        let ends = |r: &Row| r.song() && title.as_ref() == Some(&words::fold(r.title()));
+        let mut rows: Vec<(Row, El)> = vec![];
+        let end = Instant::now() + all.unwrap_or_default();
+        let whole = loop {
+            match (self.scroller(&page), all) {
+                (Some((by, _)), Some(_)) => {
+                    let time = end.saturating_duration_since(Instant::now());
+                    rows.clear();
+                    break self.read_on(&page, &by, time, ends, &mut rows);
                 }
-                match keep.len() < MOST {
-                    true => keep.push((row, el)),
-                    false => gap = true,
+                (Some((by, _)), None) => {
+                    self.scroll(&by, 100.);
+                    rows = self.look_at(&page, &[], false).rows;
+                    break false;
                 }
-            }
-        };
-        let mut rows = vec![];
-        let whole = match self.scroller(&page) {
-            None => {
-                read(&mut rows);
-                true
-            }
-            Some(by) if all => {
-                let title = until.map(words::fold);
-                let is = |(r, _): &(Row, El)| {
-                    r.song() && title.as_ref() == Some(&words::fold(r.title()))
-                };
-                let mut found = false;
-                let end = self.through(&by, || {
-                    let before = rows.len();
-                    read(&mut rows);
-                    found = rows[before..].iter().any(is);
-                    found
-                });
-                end && !found
-            }
-            Some(by) => {
-                self.scroll(&by, 100.);
-                read(&mut rows);
-                false
+                (None, _) => {
+                    let stop = self.look_at(&page, &[], true);
+                    let known = rows.iter().map(|(r, _)| r);
+                    let same = known.eq(stop.rows.iter().map(|(r, _)| r));
+                    rows = stop.rows;
+                    // Its head can be there before its songs.
+                    let over = self.terms.stopped() || Instant::now() >= end;
+                    if same || over {
+                        break (same || all.is_none()) && !stop.gap;
+                    }
+                    std::thread::sleep(GROWS)
+                }
             }
         };
         let count = rows.last().and_then(|(_, el)| self.count(el));
@@ -1442,13 +1698,13 @@ impl Room<'_> {
         if self.terms.stopped() {
             return Ok(Said::Stopped { back: None });
         }
-        Ok(self.told(shown, whole && !gap, count))
+        Ok(self.told(shown, whole, count))
     }
-    /// Waits for the page of this name. `old` is the one that was there
-    /// before, of the same name.
+    /// Waits for the page of this name, and gives it. `old` is the one that
+    /// was there before, of the same name.
     /// `of` is the list at the side it belongs to: while that is the one that
     /// is selected, nobody has gone elsewhere.
-    fn turns_to(&self, called: &str, old: Option<Vec<i32>>, of: Option<&El>) -> Done<bool> {
+    fn turns_to(&self, called: &str, old: Option<Vec<i32>>, of: Option<&El>) -> Done<Option<El>> {
         let start = Instant::now();
         let mut ours = false;
         let turned = self.until(PAGE, || {
@@ -1461,9 +1717,9 @@ impl Room<'_> {
             }
             let page = self.page(called)?;
             let same = old.as_ref() == Some(&list::identity(&page));
-            (!same || start.elapsed() >= SAME).then_some(Ok(true))
+            (!same || start.elapsed() >= SAME).then_some(Ok(page))
         });
-        turned.unwrap_or(Ok(false))
+        turned.transpose()
     }
     /// A row that was read, if it still is what it was.
     fn again<'s>(&self, shown: &'s Shown, at: usize) -> Done<(&'s Row, El)> {
@@ -1653,14 +1909,17 @@ impl Room<'_> {
                 if !open {
                     self.select(&el)?
                 }
-                let there = open || self.turns_to(&called, old, Some(&el))?;
+                let there = match open {
+                    true => self.page(&called),
+                    false => self.turns_to(&called, old, Some(&el))?,
+                };
                 if self.terms.stopped() {
                     return Ok(Said::Stopped { back: None });
                 }
-                if !there {
+                if there.is_none() {
                     return Ok(Said::Lost(Lost::Page));
                 }
-                shown.page = Some((called, Some(id)));
+                shown.shows(called, Some(id), there);
                 Said::Done
             }
             Order::Search { words, title } => self.search(shown, &words, &title)?,
@@ -1673,13 +1932,11 @@ impl Room<'_> {
                 if self.terms.stopped() {
                     return Ok(Said::Stopped { back: None });
                 }
-                match there {
-                    true => {
-                        shown.page = Some((called, None));
-                        Said::Done
-                    }
-                    false => Said::Lost(Lost::Page),
+                if there.is_none() {
+                    return Ok(Said::Lost(Lost::Page));
                 }
+                shown.shows(called, None, there);
+                Said::Done
             }
             Order::Enter(at) => {
                 let (row, el) = self.again(shown, at)?;
@@ -1690,13 +1947,13 @@ impl Room<'_> {
                 if self.terms.stopped() {
                     return Ok(Said::Stopped { back: None });
                 }
-                if !there {
+                if there.is_none() {
                     return Ok(match self.asks() {
                         true => Said::Asks,
                         false => Said::Lost(Lost::Page),
                     });
                 }
-                shown.page = Some((called, None));
+                shown.shows(called, None, there);
                 Said::Done
             }
             Order::PlayPage => {

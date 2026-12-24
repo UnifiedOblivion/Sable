@@ -70,9 +70,7 @@ impl At<'_> {
             false => it(other),
         };
         let name = &self.name;
-        format!(
-            "{what} is playing in {there}, not {name}. Sable can only add songs playing in {name}"
-        )
+        format!("{what} is playing in {there}, not {name}. Say the song’s name to add it in {name}")
     }
     /// A question with this one song and this one list in it. A yes is to
     /// them and to nothing else.
@@ -136,7 +134,7 @@ impl At<'_> {
         // One that was named and is the very song that plays needs no search.
         let this = this.or_else(|| self.now().filter(|now| exactly(now, &title, by.as_deref())));
 
-        let (there, whole) = self.songs(i)?;
+        let (there, whole) = self.songs(i, name, this.is_none())?;
         let already = |song: &str| {
             let _ = self.order(Order::Home);
             Ok(already(&format!("{} is already in {}", quoted(song), quoted(name))).into())
@@ -152,7 +150,10 @@ impl At<'_> {
                 ) {
                     return already(there[k].title());
                 }
-                let (row, k) = self.find(&title, by.as_deref(), Of::Song, true)?;
+                let (row, k) = match self.agreed {
+                    true => self.find_that(&title, by.as_deref(), name)?,
+                    false => self.find(&title, by.as_deref(), Of::Song, true)?,
+                };
                 (Some(k), row)
             }
         };
@@ -161,19 +162,26 @@ impl At<'_> {
         if is(pick::very_same) {
             return already(song.title());
         }
-        // What was not seen is not missing.
-        if !self.unread && (!whole || is(pick::same)) {
+        // What was not seen is not missing. And what cannot be seen to its end
+        // any more, before nobody waits for it, is not begun: a yes has all of
+        // the time again.
+        let maybe = is(pick::same) || is(pick::may_be);
+        let late = self.left() < ADDS;
+        if !self.unread && (!whole || maybe) || late {
             let _ = self.order(Order::Home);
             let list = quoted(name);
-            let asks = match whole {
-                false => format!(
-                    "Couldn’t read all of {list} in {}. Add {whose} anyway?",
-                    self.name
-                ),
-                true => format!(
+            let asks = if self.unread || whole && !maybe {
+                format!("Add {whose} to {list} in {}?", self.name)
+            } else if whole {
+                format!(
                     "{list} in {} may already have {whose}. Add it anyway?",
                     self.name
-                ),
+                )
+            } else {
+                format!(
+                    "Couldn’t read all of {list} in {}. Add {whose} anyway?",
+                    self.name
+                )
             };
             return Ok(self.sure(asks, &song, name, true));
         }
@@ -246,26 +254,24 @@ impl At<'_> {
         Ok(Worked::from(done(says)).with(back))
     }
     /// The songs of one of the lists, and whether these are all of them. New
-    /// ones stand at its end, so that is read where the time was not enough.
-    fn songs(&self, i: usize) -> Result<(Vec<Row>, bool), Not> {
+    /// ones stand at its end, which is read in any case. `searches`: the song
+    /// has to be found after that.
+    fn songs(&self, i: usize, name: &str, searches: bool) -> Result<(Vec<Row>, bool), Not> {
+        // Who has said yes does not wait for all of it once more.
+        if !self.unread {
+            self.here
+                .says(&format!("Reading {}…", quoted(name)), &self.name)
+        }
         if self.order(Order::Open(i))? != Said::Done {
             return Ok((vec![], false));
         }
-        let read = |all: bool| -> Result<(Vec<Row>, bool), Not> {
-            Ok(match self.order(Order::Songs { all, until: None })? {
-                Said::Rows { rows, whole, .. } => (rows, whole),
-                _ => (vec![], false),
-            })
+        let after = if searches { SEARCHES + ADDS } else { ADDS };
+        let time = READS.min(self.left().saturating_sub(after));
+        let all = (!self.unread).then_some(time);
+        let (rows, mut whole) = match self.order(Order::Songs { all, until: None })? {
+            Said::Rows { rows, whole, .. } => (rows, whole),
+            _ => (vec![], false),
         };
-        // Who has said yes to a list that is not read whole does not wait for
-        // it once more.
-        let (mut rows, mut whole) = match self.unread {
-            true => (vec![], false),
-            false => read(true)?,
-        };
-        if !whole {
-            rows.extend(read(false)?.0)
-        }
         // The head of an empty list is a row. More of them, and no song among
         // them, are rows that nobody here can read.
         whole &= rows.len() < 2 || rows.iter().any(Row::song);
@@ -276,7 +282,7 @@ impl At<'_> {
         let end = Instant::now() + LANDS;
         let ask = |order: Order| match self.window.get() {
             Some(window) if !self.here.stop.stopped() => {
-                let (parts, terms) = (&self.known.parts, self.here.terms());
+                let (parts, terms) = (&self.known.parts, self.terms());
                 self.here
                     .pc
                     .in_player(window, parts, order, &terms, &any_song())
@@ -298,7 +304,7 @@ impl At<'_> {
             }
             let rows = match ask(Order::Open(i)) {
                 Ok(Said::Done) => ask(Order::Songs {
-                    all: false,
+                    all: None,
                     until: None,
                 }),
                 other => other,
@@ -313,7 +319,7 @@ impl At<'_> {
                 Err(why) => return lost(why),
                 Ok(_) => {}
             }
-            if fresh && Instant::now() >= end {
+            if fresh && Instant::now() >= end || self.left().is_zero() {
                 return Landed::Missing;
             }
             // Some pages are only new once they were left.

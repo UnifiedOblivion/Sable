@@ -484,7 +484,10 @@ fn a_site_and_a_link_need_no_window() {
         let came = ask(&mut app, &[of("TIDAL", what, then)]).remove(0);
         assert_eq!(stand.log(), [site], "{came:?}");
         let says = says(&came);
-        assert!(says.contains("Showing results for “blue harbour”"), "{says}");
+        assert!(
+            says.contains("Showing results for “blue harbour”"),
+            "{says}"
+        );
         assert!(is_done(&came) == shows, "{came:?}");
         assert!(says.contains("Work inside apps") != shows, "{says}");
     }
@@ -511,7 +514,8 @@ fn a_site_and_a_link_need_no_window() {
     for what in [Music::Words("my gym playlist".into()), list("gym")] {
         let came = ask(&mut app, &[of("Apple Music", what, Then::Show)]).remove(0);
         assert!(says(&came).contains("Work inside apps"), "{came:?}");
-        assert!(stand.log().is_empty());
+        // Its window is there to be seen, and that is all.
+        assert_eq!(stand.log(), ["forward 3"]);
     }
     app.bar.writable = false;
 }
@@ -679,6 +683,8 @@ fn a_long_list_is_read_whole_and_in_time() {
             let tell = told.clone();
             let here = Here {
                 tell: Arc::new(move |line: Line| tell.lock().unwrap().push(line.says)),
+                // As long as Ask waits.
+                time: Duration::from_secs(20),
                 ..inside::inside_of(&stand)
             };
             let ferries = named("Night Ferries", "The Lanterns");

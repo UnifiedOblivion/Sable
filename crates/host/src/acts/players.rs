@@ -55,13 +55,18 @@ const OPENS: Duration = match cfg!(test) {
     false => Duration::from_secs(3),
 };
 const LOOK: Duration = Duration::from_millis(100);
-/// Whoever waits for the outcome waits twenty seconds. What was not begun by
-/// then is not begun any more.
-const ALL: Duration = match cfg!(test) {
-    // Others may be building beside a test, and nobody waits for it.
-    true => Duration::from_secs(40),
-    false => Duration::from_secs(16),
-};
+/// So long before whoever asked stops waiting it all ends, with an outcome.
+const MARGIN: Duration = Duration::from_secs(1);
+/// In less time than this nothing new is begun.
+const BEGINS: Duration = Duration::from_secs(3);
+/// How long the songs of a list are read for. A list that takes longer counts
+/// as read in part.
+const READS: Duration = Duration::from_secs(10);
+/// The same while something else is waited for.
+const LOOKS: Duration = Duration::from_secs(4);
+/// What a search takes, and what it takes to add a song and to see it there.
+const SEARCHES: Duration = Duration::from_secs(4);
+const ADDS: Duration = Duration::from_secs(6);
 
 /// What Sable did in the window of a player, and what takes it back.
 #[derive(Clone)]
@@ -221,22 +226,26 @@ struct At<'a> {
     stays: Cell<bool>,
     /// Sable has just started it.
     cold: Cell<bool>,
-    /// The person knows that the list could not be read whole, and wants the
-    /// song in it all the same.
+    /// The person said yes to this song in this list, and to no other.
+    agreed: bool,
+    /// They know what is in the list, or that it could not be read whole, and
+    /// want the song in it all the same.
     unread: bool,
     /// Words of it went to Apple's search.
     apple: Cell<bool>,
+    /// Nobody waits for the outcome any more.
     end: Instant,
 }
 
 pub fn music(here: &Here, act: &Act) -> Result<Worked, Not> {
-    go(here, act, false)
+    go(here, act, None)
 }
 /// The person said yes to this song in this list.
 pub fn agreed(here: &Here, act: &Act, unread: bool) -> Worked {
-    go(here, act, unread).unwrap_or_else(|no| *no)
+    go(here, act, Some(unread)).unwrap_or_else(|no| *no)
 }
-fn go(here: &Here, act: &Act, unread: bool) -> Result<Worked, Not> {
+fn go(here: &Here, act: &Act, yes: Option<bool>) -> Result<Worked, Not> {
+    let end = Instant::now() + here.time.saturating_sub(MARGIN);
     let Act::Music { player, what, then } = act else {
         return Ok(not("That isn’t music").into());
     };
@@ -253,9 +262,10 @@ fn go(here: &Here, act: &Act, unread: bool) -> Result<Worked, Not> {
         front: here.pc.front(),
         stays: Cell::new(*then == Then::Show),
         cold: Default::default(),
-        unread,
+        agreed: yes.is_some(),
+        unread: yes == Some(true),
         apple: Default::default(),
-        end: Instant::now() + ALL,
+        end,
         name,
         app,
         known,
@@ -272,6 +282,9 @@ fn go(here: &Here, act: &Act, unread: bool) -> Result<Worked, Not> {
         (what, Then::AddTo(list)) => at.add(what, list),
         (Music::Song { title, by }, _) if shut => at.link(title, by.as_deref(), Of::Song, then),
         (Music::Playlist(name), _) => at.playlist(name, then),
+        (Music::Words(words), Then::Show) if shut && !pick::is_list(words) => {
+            at.link(words, None, Of::Song, then)
+        }
         (Music::Words(words), Then::Show) => at.show(words),
         (Music::Words(words), Then::Play) if pick::is_list(words) => at.playlist(words, then),
         (Music::Words(words), Then::Play) if shut => at.link(words, None, Of::Song, then),
@@ -400,6 +413,17 @@ impl At<'_> {
         };
         barred(what, &self.name).into()
     }
+    /// How long somebody still waits for this.
+    fn left(&self) -> Duration {
+        self.end.saturating_duration_since(Instant::now())
+    }
+    /// What stops the hands: the person, and the end of that time.
+    fn terms(&self) -> hands::Terms {
+        let (mut terms, end) = (self.here.terms(), self.end);
+        let stopped = terms.stop.clone();
+        terms.stop = Arc::new(move || stopped() || Instant::now() >= end);
+        terms
+    }
     /// The same for the song that plays, as long as that is the one.
     fn order_for(&self, order: Order, still: &Still) -> Result<Said, Not> {
         if self.here.stop.stopped() {
@@ -411,15 +435,23 @@ impl At<'_> {
         let Some(window) = self.window.get() else {
             return Err(self.not(format!("{} has no open window", self.name)));
         };
-        if Instant::now() >= self.end {
-            return Err(unseen(format!("{} is taking too long", self.name)).into());
+        let late = || Box::new(unseen(format!("{} is taking too long", self.name)).into());
+        // To put its page back takes no time.
+        let least = match order {
+            Order::Home => Duration::ZERO,
+            _ => BEGINS,
+        };
+        if self.left() <= least {
+            return Err(late());
         }
-        let terms = self.here.terms();
         let said = self
             .here
             .pc
-            .in_player(window, &self.known.parts, order, &terms, still);
+            .in_player(window, &self.known.parts, order, &self.terms(), still);
         match said {
+            Ok(Said::Stopped { .. }) if self.left().is_zero() && !self.here.stop.stopped() => {
+                Err(late())
+            }
             Ok(Said::Stopped { .. }) => Err(Outcome::Stopped.into()),
             Ok(Said::Asks) => Err(self.asks()),
             Ok(said) => Ok(said),
@@ -570,7 +602,7 @@ impl At<'_> {
             }
         }
         let now = RefCell::new(None);
-        let plays = self.here.until(PLAYS, LOOK, || {
+        let plays = self.here.until(PLAYS.min(self.left()), LOOK, || {
             let new = self.now();
             let so = new
                 .as_ref()
@@ -657,6 +689,41 @@ impl At<'_> {
         self.apple.set(self.apple.get() || went);
         known
     }
+    fn search(&self, words: &str, title: &str) -> Result<Vec<Row>, Not> {
+        let order = Order::Search {
+            words: words.to_owned(),
+            title: title.to_owned(),
+        };
+        match self.order(order)? {
+            Said::Rows { rows, .. } => Ok(rows),
+            _ => Err(self.not(format!("Couldn’t search in {}", self.name))),
+        }
+    }
+    /// The song the person has said yes to, as it was written in the question.
+    /// Whatever else is found for its words is not that one.
+    fn find_that(&self, title: &str, by: Option<&str>, list: &str) -> Result<(Row, usize), Not> {
+        self.searching();
+        let rows = self.search(&together(title, by), title)?;
+        let that = Tune {
+            title,
+            by: by.unwrap_or_default(),
+        };
+        let is = |r: &Row| r.song() && pick::written_alike(of(r), that);
+        if let Some(i) = rows.iter().position(is) {
+            return Ok((rows[i].clone(), i));
+        }
+        let found = match self.meant(&rows, title, by, Of::Song) {
+            Fit::One(i) => i,
+            Fit::Few(few) => few[0],
+            Fit::None => return Err(self.found_none(title, by)),
+        };
+        Err(self.not(format!(
+            "Found {} instead, so Sable didn’t add {} to {}",
+            called(rows[found].title(), rows[found].by()),
+            called(title, that.by),
+            quoted(list)
+        )))
+    }
     /// The one row that is meant. The player's own search goes first, and
     /// Apple's helps where the words are not quite those of the title.
     /// `helps`: it may, as they are no name of a list of the person's.
@@ -672,19 +739,7 @@ impl At<'_> {
         let mut helped = !helps;
         self.searching();
         loop {
-            let ends = if of == Of::Song {
-                name.clone()
-            } else {
-                String::new()
-            };
-            let order = Order::Search {
-                words: words.clone(),
-                title: ends,
-            };
-            let rows = match self.order(order)? {
-                Said::Rows { rows, .. } => rows,
-                _ => return Err(self.not(format!("Couldn’t search in {}", self.name))),
-            };
+            let rows = self.search(&words, if of == Of::Song { &name } else { "" })?;
             match self.meant(&rows, &name, whose.as_deref(), of) {
                 Fit::One(i) => return Ok((rows[i].clone(), i)),
                 Fit::Few(few) => {
@@ -829,10 +884,16 @@ impl At<'_> {
         ))
         .into()
     }
-    /// By Apple's link alone, where its window is closed to Sable.
+    /// By Apple's link alone, where its window is closed to Sable, and else on
+    /// its site.
     fn link(&self, name: &str, by: Option<&str>, of: Of, then: &Then) -> Result<Worked, Not> {
         let Some(known) = self.by_link(name, by, of) else {
-            return Err(self.barred());
+            let words = together(name, by);
+            return match self.on_site(&words)? {
+                false => Err(self.barred()),
+                true if *then == Then::Show => Ok(opened(&words, &self.name, then, true)),
+                true => Ok(self.there_only(&format!("results for {}", quoted(&words)))),
+            };
         };
         self.stays.set(true);
         let what = called(&known.title, &known.by);
@@ -882,6 +943,13 @@ impl At<'_> {
                 });
             }
         }
+        if !here.in_apps {
+            // Its site needs no window.
+            return match self.on_site(words)? {
+                true => Ok(Shows::Opened),
+                false => Err(self.barred()),
+            };
+        }
         self.open()?;
         let order = Order::Search {
             words: words.to_owned(),
@@ -894,20 +962,26 @@ impl At<'_> {
             }
             _ => {}
         }
-        if !self.known.site.is_empty() && !self.known.parts.menus {
-            let before = here.pc.front();
-            if here.pc.open(&players::filled(self.known.site, words)) {
-                here.until(OPENS, LOOK, || here.pc.front() != before)?;
-                // It is the browser that the person looks at now.
-                self.window.set(None);
-                return Ok(Shows::Opened);
-            }
+        if !self.known.parts.menus && self.on_site(words)? {
+            return Ok(Shows::Opened);
         }
         Err(Outcome::Not {
             says: format!("Couldn’t search in {}", self.name),
             offer: self.to_see(),
         }
         .into())
+    }
+    /// Has its site search, where it has one.
+    fn on_site(&self, words: &str) -> Result<bool, Not> {
+        let pc = &self.here.pc;
+        let before = pc.front();
+        if self.known.site.is_empty() || !pc.open(&players::filled(self.known.site, words)) {
+            return Ok(false);
+        }
+        self.here.until(OPENS, LOOK, || pc.front() != before)?;
+        // It is the browser that the person looks at now.
+        self.window.set(None);
+        Ok(true)
     }
 
     // ---- Albums and artists ----
@@ -917,6 +991,9 @@ impl At<'_> {
         if !self.known.parts.menus {
             self.results(&words, "")?;
             self.stays.set(true);
+            if !self.here.in_apps && *then == Then::Play {
+                return Ok(self.there_only(&format!("results for {}", quoted(&words))));
+            }
             return Ok(opened(&words, &self.name, then, true));
         }
         self.open()?;
@@ -965,17 +1042,22 @@ impl At<'_> {
         let there = !known.link.is_empty() && here.pc.show_in(&self.app, &known.link, &here.stop);
         there.then_some(known)
     }
-    /// Whether the song that plays is one of the page that is open. `None`
-    /// where that cannot be read.
+    /// Whether the song that plays is one of the page that is open. One that
+    /// began with the press is, where the page is too long to be read whole:
+    /// it can stand in the rest. `None` where it cannot be read at all.
     fn holds(&self, now: &Playing) -> Option<bool> {
         let order = Order::Songs {
-            all: true,
+            all: Some(LOOKS.min(self.left())),
             until: Some(now.title.clone()),
         };
         match self.order(order) {
             Ok(Said::Rows { rows, whole, .. }) => {
                 let there = rows.iter().any(|r| pick::same(of(r), song_of(now)));
-                (there || whole).then_some(there)
+                // At one of its title by somebody else nobody has read on.
+                let title = now.title.to_lowercase();
+                let other = rows.iter().any(|r| r.title().to_lowercase() == title);
+                let part = !whole && !other && rows.iter().any(Row::song);
+                (there || whole || part).then_some(there || part)
             }
             _ => None,
         }
@@ -1086,9 +1168,10 @@ impl At<'_> {
         }
         let exact: Vec<usize> = (0..all.len()).filter(|i| all[*i] == said).collect();
         // The only one with a word in it is that among all of them.
-        let fit = match whole {
-            true => pick::name(said, &names),
-            false => pick::whole_name(said, &names),
+        let fit = match then {
+            Then::AddTo(_) => pick::name_to_keep(said, &names, whole),
+            _ if whole => pick::name(said, &names),
+            _ => pick::whole_name(said, &names),
         };
         let few = match (exact.as_slice(), fit) {
             ([one], _) => return Ok(Some(*one)),
@@ -1526,7 +1609,7 @@ pub fn back(here: &Here, undoing: &Undoing) -> Worked {
             let gone = || theirs(&quoted(list));
             let read = || {
                 let end = Order::Songs {
-                    all: false,
+                    all: None,
                     until: None,
                 };
                 ask(*window, parts, end)
