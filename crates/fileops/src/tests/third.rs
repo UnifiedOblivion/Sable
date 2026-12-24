@@ -692,10 +692,112 @@ fn no_administrator_is_asked_for_after_a_restart() {
     let w = World::new(&room, cut).unwrap();
     let _ = w.job(&ask(&room), replace);
     drop(w);
+    // Nobody is there, however often it starts.
+    for _ in 0..2 {
+        let w = World::new(&room, rules(&room)).unwrap();
+        let r = w.engine.run(w.engine.open_jobs()[0], &Unwatched, true);
+        let asked = w.lab.log().iter().any(|l| l.call == Call::Shell);
+        assert!(!asked, "{r:?}")
+    }
     let w = World::new(&room, rules(&room)).unwrap();
     let r = w.repair(replace).unwrap();
-    let asked = w.lab.log().iter().any(|l| l.call == Call::Shell);
-    assert!(!asked, "{r:?}")
+    assert_eq!(r[0].asked.len(), 1, "{r:?}");
+    assert_eq!(read(&room, "b/one.txt").as_deref(), Some("one"))
+}
+/// Where a job that needs an administrator can be cut, with what is there
+/// before and what comes of it. All of `b` is protected.
+type Asks = (&'static [(&'static str, &'static str)], fn(&Room) -> Ask);
+const ASKS: [Asks; 4] = [
+    (&[("a/1", "1"), ("a/2", "2"), ("b/", "")], |r| {
+        copy(r, &["a/1", "a/2"], "b")
+    }),
+    (&[("a/1", "1"), ("a/2", "2"), ("b/", "")], |r| {
+        moved(r, &["a/1", "a/2"], "b")
+    }),
+    (&[("b/1", "1"), ("b/2", "2"), ("b/3", "3")], |r| {
+        let to = [("b/1", "4"), ("b/2", "5"), ("b/3", "6")];
+        Ask::Rename(to.map(|(at, new)| (r.at(at), name(new))).into())
+    }),
+    // One of them has a name of ours for a while.
+    (&[("b/1", "1"), ("b/2", "2")], |r| {
+        let to = [("b/1", "2"), ("b/2", "1")];
+        Ask::Rename(to.map(|(at, new)| (r.at(at), name(new))).into())
+    }),
+];
+/// Each of them is cut at every call, and a new worker comes. Without a word it
+/// has Windows do nothing, and asks once for all of it. With a yes the job comes
+/// to its end, with a no the rest stays, and a file under a name of ours is
+/// never left there: for that one there is only the yes.
+#[test]
+fn a_cut_job_asks_once_before_windows_does() {
+    let rules = |r: &Room| Rules {
+        protected: vec![r.at("b")],
+        ..Rules::default()
+    };
+    let shell = |w: &World| w.lab.log().iter().any(|l| l.call == Call::Shell);
+    let hidden = |room: &Room| seen(room).keys().any(|p| p.to_string().contains(".sable"));
+    let (mut asked, mut only_yes) = (0, 0);
+    for (all, ask) in ASKS {
+        let (room, w) = world("t3-cut", all, rules);
+        let begun = w.lab.count();
+        w.job(&ask(&room), replace).unwrap();
+        let (calls, after) = (w.lab.count(), shown(&seen(&room)));
+        drop((room, w));
+        for n in begun + 1..=calls {
+            for how in ["yes", "no", "cancel"] {
+                let (room, w) = world("t3-cut", all, |r| Rules {
+                    stop: Some(Stop::After(n)),
+                    ..rules(r)
+                });
+                let _ = w.job(&ask(&room), replace);
+                drop(w);
+                let w = World::new(&room, rules(&room)).unwrap();
+                let Some(id) = w.engine.open_jobs().first().copied() else {
+                    continue;
+                };
+                if how == "cancel" {
+                    w.engine.cancel(id).unwrap()
+                }
+                let was = hidden(&room);
+                let mut r = w.engine.run(id, &Unwatched, true);
+                assert!(!shell(&w), "{how} after {n}: {r:?}");
+                if let Outcome::Waiting(q) = &r {
+                    let can = (&q[0].clash, &q[0].answers[..]);
+                    let (Clash::Asks(_), [Answer::Yes, rest @ ..]) = can else {
+                        panic!("{how} after {n}: {q:?}")
+                    };
+                    assert_eq!((q.len(), rest.is_empty()), (1, was), "{how} after {n}");
+                    asked += 1;
+                    only_yes += usize::from(was);
+                    let no = how == "no" && !was;
+                    let answer = if no { Answer::Skip } else { Answer::Yes };
+                    w.engine.answer(id, &[(q[0].id, answer)]).unwrap();
+                    r = w.engine.run(id, &Unwatched, false);
+                    assert_eq!(shell(&w), !no, "{how} after {n}: {r:?}");
+                } else {
+                    assert!(!was, "{how} after {n}: {r:?}")
+                }
+                // Half of a circle goes on where the other half was ended.
+                if let (Outcome::Waiting(q), "cancel", true) = (&r, how, was) {
+                    assert!(matches!(q[0].clash, Clash::Taken(..)), "{q:?}");
+                    let both = [(q[0].id, Answer::Both)];
+                    w.engine.answer(id, &both).unwrap();
+                    r = w.engine.run(id, &Unwatched, false)
+                }
+                let Outcome::Settled(ends) = r else {
+                    panic!("{how} after {n}: {r:?}")
+                };
+                assert!(!hidden(&room), "{how} after {n}: {ends:?}");
+                let left = |e: &Ended| e.end == End::Failed(Trouble::Left) || !e.notes.is_empty();
+                if how == "yes" && !ends.iter().any(left) {
+                    assert_eq!(shown(&seen(&room)), after, "{how} after {n}: {ends:?}")
+                }
+                drop(w);
+                clean(&room).unwrap()
+            }
+        }
+    }
+    assert!(asked > 20 && only_yes > 2, "{asked} {only_yes}")
 }
 /// Taken out: a folder in the bin that cannot be read whole is left whole.
 #[test]

@@ -866,6 +866,11 @@ impl<'a> Run<'a> {
         Some(At { name, ..*at })
     }
     fn questions(&self) -> Vec<Question> {
+        let open = |n: &usize| self.sofar.ends[*n].is_none();
+        // One question for all that need an administrator, at the first of them.
+        let asks = |n: &usize| matches!(self.job.state[*n].waiting, Some(Clash::Asks(_)));
+        let all = || (0..self.job.state.len()).filter(open);
+        let first = all().find(asks);
         let shown = |at: &At| {
             self.job.plan.folders[at.folder as usize]
                 .shown
@@ -887,6 +892,11 @@ impl<'a> Run<'a> {
                 .filter(|_| matches!(clash, Clash::Taken(..)));
             let own = own.and_then(|at| self.own_name(at));
             let to = own.as_ref().or(item.to.as_ref()).map(shown);
+            // The answer is for all of them.
+            let gone = match clash {
+                Clash::Asks(_) => all().filter(asks).any(|n| self.sofar.parked[n]),
+                _ => self.gone(n),
+            };
             Some(Question {
                 id: n as u32,
                 from: item
@@ -896,17 +906,12 @@ impl<'a> Run<'a> {
                     .or(to.clone())
                     .unwrap_or_default(),
                 to,
-                answers: clash
-                    .answers(self.gone(n))
-                    .iter()
-                    .filter(can)
-                    .copied()
-                    .collect(),
+                answers: clash.answers(gone).iter().filter(can).copied().collect(),
                 clash,
             })
         };
-        (0..self.job.state.len())
-            .filter(|n| self.sofar.ends[*n].is_none())
+        all()
+            .filter(|n| !asks(n) || first == Some(*n))
             .filter_map(ask)
             .collect()
     }
@@ -991,7 +996,26 @@ impl<'a> Run<'a> {
         }
         self.put(vec![Record::Made(made)])?;
         self.unpin();
+        if self.resumed {
+            let all = self.would_ask();
+            let one = |n: &usize| (*n as u32, Clash::Asks(all.len() as u32));
+            self.put(vec![Record::Waiting(all.iter().map(one).collect())])?
+        }
         Ok(())
+    }
+    /// What would have Windows ask for an administrator from here on. Whoever
+    /// began the job may be gone by now, so somebody has to say yes first. A
+    /// job that was ended asks only for what it cannot leave as it is.
+    fn would_ask(&self) -> Vec<usize> {
+        let goes_on = |n: usize| {
+            let s = &self.job.state[n];
+            s.waiting.is_none() && (self.forward(n) || !(self.job.cancelled || s.skip))
+        };
+        let asks = |n: &usize| self.item(*n).writer == Writer::Asking && goes_on(*n);
+        let all = 0..self.job.state.len();
+        all.filter(|n| self.sofar.ends[*n].is_none())
+            .filter(asks)
+            .collect()
     }
     /// The disk would not say how far this item had come. Where a file may be
     /// waiting under a name of ours, the user says when to look once more.
@@ -1375,9 +1399,8 @@ impl<'a> Run<'a> {
         Ok(())
     }
     fn direct_again(&mut self, n: usize) -> Go {
+        // Not begun.
         if !self.job.state[n].direct {
-            // Not begun. It would ask for an administrator, with nobody there.
-            self.fail(n, Trouble::Left);
             return Ok(());
         }
         let (from, to) = (self.from(n), self.to(n));

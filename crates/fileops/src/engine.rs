@@ -224,6 +224,12 @@ impl Engine {
                     }
                 }
             };
+            // One question for all that need an administrator.
+            let asks = matches!(q.clash, Clash::Asks(_));
+            let same = |s: &State| asks && s.waiting.as_ref() == Some(&q.clash);
+            let all = job.state.iter().enumerate().filter(|(_, s)| same(s));
+            let more = all.map(|(m, _)| m as u32).filter(|m| m != n);
+            changes.extend(more.map(|m| (m, change.clone())));
             changes.push((*n, change));
         }
         let mut noted = vec![];

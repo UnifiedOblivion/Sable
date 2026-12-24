@@ -244,6 +244,9 @@ pub enum Clash {
     /// So many things in the bin, of this size together, go for good. One
     /// question for all of them, and a yes to just these.
     EmptyBin = 8 (count: u32, size: u64),
+    /// Windows will ask for an administrator, and whoever began the job may not
+    /// be there any more: it was cut. One question for so many items of it.
+    Asks = 9 (count: u32),
 }
 }
 wire! {
@@ -266,10 +269,12 @@ impl Clash {
             Self::Taken(..) if gone => &[Answer::Both],
             Self::Taken(_, _, true, _) | Self::Twin => &[Answer::Both, Answer::Skip],
             Self::Taken(..) => &[Answer::Both, Answer::Replace, Answer::Skip],
+            Self::Asks(_) if gone => &[Answer::Yes],
             Self::NoBin
             | Self::Streams(_)
             | Self::Forever
             | Self::Encryption
+            | Self::Asks(_)
             | Self::EmptyBin(..) => &[Answer::Yes, Answer::Skip],
             Self::Stuck(_) if gone => &[Answer::Again, Answer::Both],
             Self::Stuck(_) => &[Answer::Again, Answer::Both, Answer::Skip],
