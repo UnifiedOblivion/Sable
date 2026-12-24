@@ -253,6 +253,8 @@ impl Work {
     /// What stands at the side and on the pages. A drive that does not answer
     /// keeps none of the others waiting, and neither does the shell.
     pub fn places(&self) {
+        let post = self.post.clone();
+        away("names", move || post.send(News::Called(Called::ask())));
         let (post, reading) = (self.post.clone(), self.reading.clone());
         away("places", move || {
             let known = |home: Home| Some((Some(home), home.path()?));

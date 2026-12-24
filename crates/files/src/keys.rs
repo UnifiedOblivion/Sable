@@ -464,16 +464,25 @@ impl Files {
             Deed::SelectAll => self.choose(|f| f.choose_all()),
             Deed::SelectNone => self.choose(|f| f.chosen.clear()),
             Deed::Invert => self.choose(|f| f.invert()),
-            Deed::Hidden => self.decide(|c| c.hidden = !c.hidden),
+            Deed::Hidden => {
+                self.decide(|c| c.hidden = !c.hidden);
+                let shown = self.choices().hidden;
+                self.told = Some(words::hidden_files(shown, &self.tally()))
+            }
             Deed::CopyPath => self.copy_path(),
             Deed::Side => {
                 self.folded = !self.folded;
+                // The button itself says so to whoever is on it.
+                let told = words::side_bar(!self.is_folded());
+                self.told = (self.stop_at() != Some(Spot::Fold)).then(|| told.into());
                 self.want(Want::Keep)
             }
             Deed::Split => self.split(),
             Deed::Preview => self.preview(),
             Deed::Beside => {
                 self.beside.on = !self.beside.on;
+                let told = words::preview_pane(self.beside.on);
+                self.told = (self.stop_at() != Some(Spot::Preview)).then(|| told.into());
                 self.want(Want::Keep)
             }
             Deed::OtherPane => {
@@ -528,7 +537,12 @@ impl Files {
             Deed::Group(by) => self.group(by),
             Deed::Show(by) => {
                 if let Some(c) = self.pane_mut().columns.get_mut(by) {
-                    c.on = !c.on
+                    c.on = !c.on;
+                    let on = c.on;
+                    // In the list of the columns its own line says so.
+                    let name = self.choice_name(&crate::Choice::Column(by));
+                    let told = words::column_shown(&name, on);
+                    self.told = self.listed().is_none().then_some(told)
                 }
                 self.keep_view()
             }
@@ -543,7 +557,8 @@ impl Files {
         let pane = self.pane_mut();
         pane.slide = None;
         if let Some(f) = &mut pane.folder {
-            how(f)
+            how(f);
+            self.told = Some(self.tally())
         }
     }
     pub fn refresh(&mut self) {
@@ -588,6 +603,7 @@ impl Files {
         let pane = self.pane_mut();
         if pane.page.is_none() && pane.shape != shape {
             pane.shape = shape;
+            self.told = Some(words::deed(Deed::Look(shape)).0.into());
             self.keep_view()
         }
         if self.part == Part::Header {
@@ -608,6 +624,8 @@ impl Files {
         let want = p.sort_by(Sort { by, down, ..old }, room);
         self.wants.extend(want);
         self.tabs[self.tab].pane = pane;
+        let column = self.choice_name(&crate::Choice::Column(by));
+        self.told = Some(words::by_order(&column, words::sorted(by, down)));
         self.keep_view()
     }
     /// The folder is looked at in this way from now on.

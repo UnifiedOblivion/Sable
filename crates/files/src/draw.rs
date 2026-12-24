@@ -6,7 +6,7 @@ use crate::{
     sheet::Sheet,
     words, Files, Part, Rect, Spot,
 };
-use platform_win::listing::{By, FOLDER, LINK};
+use platform_win::listing::{By, FOLDER};
 use render::{
     mix, reading, Canvas, ContrastTheme, Cut, Glyph, InterfaceStyle, Line, Look, Palette,
     Preferences, DIM, INK, TABULAR, WHITE,
@@ -380,14 +380,19 @@ impl Files {
         if let Some(note) = &self.note {
             return (note.clone(), true);
         }
+        (self.tally(), false)
+    }
+    /// What that line says while nothing is the matter: how much there is, and
+    /// how much of it is chosen.
+    pub fn tally(&self) -> String {
         let pane = self.pane();
         if self.has_page() {
-            return (self.page_status(), false);
+            return self.page_status();
         }
         let Some(f) = pane.folder.as_ref().filter(|_| !pane.is_slow(self.now)) else {
-            return (String::new(), false);
+            return String::new();
         };
-        let text = if f.chosen.count() > 0 {
+        if f.chosen.count() > 0 {
             words::selected(f.chosen.count(), f.count(), f.chosen.bytes())
         } else if !f.filter.trim().is_empty() {
             words::shown(f.count(), f.all)
@@ -397,8 +402,7 @@ impl Files {
             words::partly(f.count())
         } else {
             words::items(f.count())
-        };
-        (text, false)
+        }
     }
     /// What stands in a cell beside the name.
     pub fn cell(&self, f: &crate::Folder, entry: u32, by: By, out: &mut String) {
@@ -421,7 +425,7 @@ impl Files {
                     words::moment(m, now, shared.day_first, shared.whole_day, out)
                 }
             }
-            By::Kind if folder => out.push_str(words::FOLDER),
+            By::Kind if folder => out.push_str(self.shared.borrow().folder()),
             By::Kind => {
                 let shared = self.shared.borrow();
                 let ending = f.list.extension(f.list.kind(i));
@@ -447,24 +451,5 @@ impl Files {
                 self.renderer.line_width(&text, 12., TABULAR)
             })
             .fold(head, f32::max)
-    }
-    /// What a screen reader adds to a name.
-    pub fn marks_of(&self, f: &crate::Folder, entry: u32) -> Vec<&'static str> {
-        let i = entry as usize;
-        let mut out = vec![];
-        if f.list.is(i, FOLDER) {
-            out.push(words::FOLDER)
-        }
-        if f.list.is(i, LINK) {
-            out.push(words::LINK)
-        }
-        out.extend(words::cloud(&f.list, i));
-        if f.list.is(i, platform_win::listing::HIDDEN) {
-            out.push(words::HIDDEN)
-        }
-        if f.cut.has(entry) {
-            out.push(words::CUT)
-        }
-        out
     }
 }

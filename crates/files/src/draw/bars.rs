@@ -326,7 +326,7 @@ impl Files {
             match choice {
                 Choice::Folder { name, text } => {
                     let path = (text != name && a.under.is_none()).then_some(text.as_str());
-                    folder(name, words::place_called(text), path)
+                    folder(name, self.shared.borrow().place_called(text), path)
                 }
                 Choice::Visit { name, path, .. } => {
                     let place = Place::of(path);

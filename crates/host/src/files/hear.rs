@@ -2,7 +2,7 @@
 //! sight.
 use super::*;
 use ::files::{menu::Refusal, Choices};
-use platform_win::listing::{Drive, Ejected, Typed, Used};
+use platform_win::listing::{Called, Drive, Ejected, Typed, Used};
 use std::sync::Arc;
 
 /// A folder that changes all the time is read again this often at most.
@@ -50,6 +50,8 @@ pub enum News {
     /// been changed here when it was read. None of what could not be read.
     Settings(Option<Box<Preferences>>, Option<(Choices, u64)>),
     Pins(Vec<(Option<Home>, PathBuf)>),
+    /// What Windows calls its own folders, This PC and the bin.
+    Called(Called),
     /// What was used last.
     Used(Vec<Used>),
     Drives(Vec<Drive>),
@@ -222,6 +224,9 @@ impl Manager {
                 let pins: Vec<Pin> = pins.into_iter().map(pin).collect();
                 self.known(|shared| std::mem::replace(&mut shared.pins, pins.clone()) != pins);
                 self.reveal_pages()
+            }
+            News::Called(called) => {
+                self.known(|shared| std::mem::replace(&mut shared.called, called.clone()) != called)
             }
             News::Used(used) => {
                 self.known(|shared| std::mem::replace(&mut shared.used, used.clone()) != used)

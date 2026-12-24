@@ -175,10 +175,12 @@ impl Files {
             // The pane with the keyboard stays.
             let mut gone = tab.panes.remove(1 - tab.pane);
             tab.pane = 0;
-            self.wants.extend(gone.let_go())
+            self.wants.extend(gone.let_go());
+            self.told = Some(words::JOIN.into())
         } else {
             tab.panes.push(tab.panes[0].twin());
             tab.pane = 1;
+            self.told = Some(words::SPLIT.into());
             self.wake()
         }
         self.part = Part::List

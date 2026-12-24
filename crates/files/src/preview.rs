@@ -550,6 +550,23 @@ impl View {
             return vec![];
         };
         let mut all = vec![facts.kind.clone()];
+        all.extend(self.found());
+        if let Some(is) = facts.is {
+            if !is.folder {
+                let mut size = String::new();
+                words::size(is.size, &mut size);
+                all.push(size)
+            }
+            if is.time > 0 {
+                all.push(self.moment(is.time))
+            }
+        }
+        all.retain(|t| !t.is_empty());
+        all
+    }
+    /// The pieces that nobody knows who has not looked into the file.
+    fn found(&self) -> Vec<String> {
+        let mut all = vec![];
         match &self.body {
             Some(Body::Picture { of, long, .. }) => {
                 all.extend(of.map(words::across));
@@ -563,17 +580,6 @@ impl View {
             }
             _ => {}
         }
-        if let Some(is) = facts.is {
-            if !is.folder {
-                let mut size = String::new();
-                words::size(is.size, &mut size);
-                all.push(size)
-            }
-            if is.time > 0 {
-                all.push(self.moment(is.time))
-            }
-        }
-        all.retain(|t| !t.is_empty());
         all
     }
     fn moment(&self, time: i64) -> String {
@@ -594,6 +600,20 @@ impl View {
         };
         let mut all = vec![facts.name.clone()];
         all.extend(self.told_of());
+        all.extend(self.kept());
+        all.join(", ")
+    }
+    /// The same without what the list says of the file already, for somebody
+    /// who goes through the list and has just heard that.
+    pub fn adds(&self) -> String {
+        let mut all = self.found();
+        all.extend(self.kept());
+        all.retain(|t| !t.is_empty());
+        all.join(", ")
+    }
+    /// What is in a folder, or why nobody has looked.
+    fn kept(&self) -> Vec<String> {
+        let mut all = vec![];
         if let Some(Body::Folder(summary)) = &self.body {
             all.extend(words::folder(summary))
         }
@@ -602,7 +622,7 @@ impl View {
         } else if self.is_away() {
             all.push(words::ONLINE_ONLY.into())
         }
-        all.join(", ")
+        all
     }
     /// The words of a text that are in sight, for a screen reader.
     pub fn reads(&self) -> Option<String> {

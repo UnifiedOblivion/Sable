@@ -36,6 +36,7 @@ pub const COLUMNS: &str = "Columns";
 pub const NO_ROOM: &str = "no room now";
 /// What a screen reader calls the lists under the two arrows.
 pub const VISITS: (&str, &str) = ("Folders to go back to", "Folders to go forward to");
+/// The type of a folder, until Windows has said what it calls it.
 pub const FOLDER: &str = "Folder";
 pub const HIDDEN: &str = "hidden";
 /// What a cloud's program says of a file.
@@ -86,18 +87,14 @@ pub fn room(d: &Drive, ejecting: bool, long: bool) -> String {
         None => NOTHING_IN.into(),
     }
 }
-/// A place that is no folder.
-pub fn place(place: Place) -> &'static str {
+/// A place that is no folder. The last two are called as Windows calls them,
+/// and so until it has said how: see [`crate::Shared::place`].
+pub(crate) fn place(place: Place) -> &'static str {
     match place {
         Place::Home => "Home",
         Place::Pc => "This PC",
         Place::Bin => "Recycle Bin",
     }
-}
-/// The place somebody writes by its name.
-pub fn place_called(text: &str) -> Option<Place> {
-    let named = |p: &Place| place(*p).to_lowercase() == text.trim().to_lowercase();
-    Place::ALL.into_iter().find(named)
 }
 /// What a screen reader calls the parts that have no words on them. The
 /// first also stands over the places at the side.
@@ -121,6 +118,49 @@ pub fn sorted(by: By, down: bool) -> &'static str {
 /// What it says when a folder has come up.
 pub fn arrived(name: &str, status: &str) -> String {
     format!("{name}, {status}")
+}
+/// What it says of what a command has just changed.
+pub fn by_order(column: &str, sorted: &str) -> String {
+    format!("{column}, {sorted}")
+}
+pub fn hidden_files(shown: bool, status: &str) -> String {
+    match shown {
+        true => format!("Hidden files shown, {status}"),
+        false => format!("Hidden files not shown, {status}"),
+    }
+}
+pub fn side_bar(open: bool) -> &'static str {
+    match open {
+        true => "Side bar open",
+        false => "Side bar folded",
+    }
+}
+pub fn preview_pane(open: bool) -> &'static str {
+    match open {
+        true => "Preview pane open",
+        false => "Preview pane closed",
+    }
+}
+pub fn column_shown(column: &str, on: bool) -> String {
+    match on {
+        true => format!("{column} shown"),
+        false => format!("{column} not shown"),
+    }
+}
+/// How many folders the path box has found for what is typed.
+pub fn suggestions(n: usize) -> String {
+    match n {
+        1 => "1 suggestion".into(),
+        n => format!("{} suggestions", counted(n)),
+    }
+}
+/// What it adds to a name with signs in it that nobody sees, and that may
+/// turn its letters round. `ending` is the one the file really goes by.
+pub fn hides_signs(ending: &str) -> String {
+    match ending {
+        "" => "hidden signs in the name".into(),
+        ending => format!("hidden signs in the name, ends in {ending}"),
+    }
 }
 /// The arrow behind a part of the path.
 pub fn inside(name: &str) -> String {
@@ -382,7 +422,8 @@ pub fn fold_group(name: &str, folded: bool) -> String {
         false => format!("Fold {name}"),
     }
 }
-pub fn home(home: Home) -> &'static str {
+/// The same for the folders Windows gives everyone.
+pub(crate) fn home(home: Home) -> &'static str {
     match home {
         Home::Desktop => "Desktop",
         Home::Downloads => "Downloads",

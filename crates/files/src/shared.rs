@@ -1,7 +1,7 @@
 //! What all windows know together: how each folder is looked at, the types
 //! of files met so far, the pinned folders, the drives and what was used last.
 use crate::{words, Choices, Columns, Shape};
-use platform_win::listing::{By, Drive, DriveKind, Home, Kind, Place, Sort, Used};
+use platform_win::listing::{By, Called, Drive, DriveKind, Home, Kind, Place, Sort, Used};
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -115,6 +115,8 @@ pub struct Shared {
     /// Types that nobody on this PC makes pictures of.
     pub bare: HashSet<Box<str>>,
     pub pins: Vec<Pin>,
+    /// What Windows calls its own folders and places, once it was asked.
+    pub called: Called,
     pub profile: Option<PathBuf>,
     pub drives: Vec<Drive>,
     /// Drives that Windows is asked to let go at this moment.
@@ -165,15 +167,34 @@ impl Shared {
     pub fn name_of(&self, path: &Path) -> String {
         let mut pins = self.pins.iter().filter(|p| p.path == path);
         if let Some(home) = pins.find_map(|p| p.home) {
-            return words::home(home).into();
+            let name = self.called.home(home);
+            return name.unwrap_or(words::home(home)).into();
         }
         if let Some(place) = Place::of(path) {
-            return words::place(place).into();
+            return self.place(place).into();
         }
         match path.file_name() {
             Some(name) => name.to_string_lossy().into_owned(),
             None => self.drive_name(path),
         }
+    }
+    /// A place that is no folder.
+    pub fn place(&self, place: Place) -> &str {
+        self.called.place(place).unwrap_or(words::place(place))
+    }
+    /// The place somebody writes by its name, as Windows has it here or as
+    /// Sable does.
+    pub fn place_called(&self, text: &str) -> Option<Place> {
+        let text = text.trim().to_lowercase();
+        let named = |p: &Place| {
+            let names = [self.place(*p), words::place(*p)];
+            names.iter().any(|n| n.to_lowercase() == text)
+        };
+        Place::ALL.into_iter().find(named)
+    }
+    /// The type of a folder, in the words Windows has for the other types.
+    pub fn folder(&self) -> &str {
+        self.called.folder().unwrap_or(words::FOLDER)
     }
     fn drive_name(&self, root: &Path) -> String {
         if let Some(d) = self.drives.iter().find(|d| d.root == root) {
@@ -299,6 +320,26 @@ fn a_folder_has_the_name_of_its_place() {
         assert_eq!(shared.base(&place.path()), Path::new(r"C:\Users\one"));
         assert!(!is_root(&place.path()))
     }
+    let german = Shared {
+        called: Called::sample(
+            &[(Home::Downloads, "Meine Downloads")],
+            "Dieser PC",
+            "Papierkorb",
+            "Dateiordner",
+        ),
+        pins: shared.pins.clone(),
+        ..Default::default()
+    };
+    let name = |p: &str| german.name_of(Path::new(p));
+    assert_eq!(name(r"C:\Users\one\Stuff"), "Meine Downloads");
+    assert_eq!(german.name_of(&Place::Pc.path()), "Dieser PC");
+    assert_eq!(german.folder(), "Dateiordner");
+    // It is found by either name.
+    for typed in ["papierkorb ", "Recycle Bin"] {
+        assert_eq!(german.place_called(typed), Some(Place::Bin))
+    }
+    assert_eq!(german.place_called("dieser"), None);
+    let name = |p: &str| shared.name_of(Path::new(p));
     assert!(is_root(Path::new(r"C:\")) && !is_root(Path::new(r"\\a\b\")));
     assert_eq!(name(r"C:\Users"), "Users");
     assert_eq!(name(r"C:\"), "C:");

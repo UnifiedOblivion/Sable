@@ -5,8 +5,13 @@ use std::{
     path::{Path, PathBuf},
 };
 use windows::{
-    core::{HSTRING, PCWSTR},
-    Win32::{Storage::FileSystem::*, System::Com::CoTaskMemFree, UI::Shell::*},
+    core::{w, GUID, HSTRING, PCWSTR, PWSTR},
+    Win32::{
+        Foundation::E_FAIL,
+        Storage::FileSystem::*,
+        System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_INPROC_SERVER},
+        UI::Shell::*,
+    },
 };
 
 /// Somewhere to be that is no folder on a drive. It goes by a path all the
@@ -184,10 +189,8 @@ impl Home {
         Self::Music,
         Self::Videos,
     ];
-    /// Where it is now: a user can move it, and OneDrive often has.
-    pub fn path(self) -> Option<PathBuf> {
-        waits::may();
-        let id = match self {
+    fn id(self) -> &'static GUID {
+        match self {
             Self::Desktop => &FOLDERID_Desktop,
             Self::Downloads => &FOLDERID_Downloads,
             Self::Documents => &FOLDERID_Documents,
@@ -195,16 +198,149 @@ impl Home {
             Self::Music => &FOLDERID_Music,
             Self::Videos => &FOLDERID_Videos,
             Self::Profile => &FOLDERID_Profile,
-        };
+        }
+    }
+    /// Where it is now: a user can move it, and OneDrive often has.
+    pub fn path(self) -> Option<PathBuf> {
+        waits::may();
         unsafe {
-            let name = SHGetKnownFolderPath(id, KF_FLAG_DONT_VERIFY, None).ok()?;
+            let name = SHGetKnownFolderPath(self.id(), KF_FLAG_DONT_VERIFY, None).ok()?;
             let path = std::ffi::OsString::from_wide(name.as_wide());
             CoTaskMemFree(Some(name.0.cast()));
             Some(PathBuf::from(path)).filter(|p| !kept_out(p))
         }
     }
 }
+/// What Windows calls its own folders and places, in its language: Dokumente,
+/// Dieser PC, Papierkorb. What it does not say is empty.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Called {
+    homes: Vec<(Home, String)>,
+    pc: String,
+    bin: String,
+    /// The type of a folder.
+    folder: String,
+}
+impl Called {
+    /// Ask Windows. The folders themselves are not opened: one may lie on a
+    /// server that sleeps.
+    pub fn ask() -> Self {
+        waits::may();
+        let place = |id: &GUID| unsafe {
+            let item: IShellItem = SHGetKnownFolderItem(id, KF_FLAG_DEFAULT, None).ok()?;
+            Some(taken(item.GetDisplayName(SIGDN_NORMALDISPLAY).ok()?))
+        };
+        let homes = Home::PINNED.into_iter();
+        Self {
+            homes: homes.filter_map(|h| Some((h, named(h.id())?))).collect(),
+            pc: place(&FOLDERID_ComputerFolder).unwrap_or_default(),
+            bin: place(&FOLDERID_RecycleBinFolder).unwrap_or_default(),
+            folder: folder_type(),
+        }
+    }
+    /// The same made by hand, for tests and pictures.
+    pub fn sample(homes: &[(Home, &str)], pc: &str, bin: &str, folder: &str) -> Self {
+        Self {
+            homes: homes.iter().map(|h| (h.0, h.1.into())).collect(),
+            pc: pc.into(),
+            bin: bin.into(),
+            folder: folder.into(),
+        }
+    }
+    pub fn home(&self, home: Home) -> Option<&str> {
+        let mut all = self.homes.iter();
+        all.find(|h| h.0 == home).map(|h| &*h.1)
+    }
+    /// The start page is Sable's own, and so is its name.
+    pub fn place(&self, place: Place) -> Option<&str> {
+        let name = match place {
+            Place::Home => return None,
+            Place::Pc => &self.pc,
+            Place::Bin => &self.bin,
+        };
+        Some(&**name).filter(|n| !n.is_empty())
+    }
+    pub fn folder(&self) -> Option<&str> {
+        Some(&*self.folder).filter(|n| !n.is_empty())
+    }
+}
+fn taken(text: PWSTR) -> String {
+    unsafe {
+        let own = String::from_utf16_lossy(text.as_wide());
+        CoTaskMemFree(Some(text.0.cast()));
+        own
+    }
+}
+/// The name Windows has for a folder it gives everyone, out of the list of
+/// them and not out of the folder.
+fn named(id: &GUID) -> Option<String> {
+    unsafe {
+        let all: IKnownFolderManager =
+            CoCreateInstance(&KnownFolderManager, None, CLSCTX_INPROC_SERVER).ok()?;
+        let mut is = KNOWNFOLDER_DEFINITION::default();
+        all.GetFolder(id).ok()?.GetFolderDefinition(&mut is).ok()?;
+        let mut out = [0u16; 260];
+        let read = match is.pszLocalizedName {
+            name if name.is_null() => Err(E_FAIL.into()),
+            name => SHLoadIndirectString(name, &mut out, None),
+        };
+        // All of it is handed over, whether it is wanted or not.
+        for text in [
+            is.pszName,
+            is.pszDescription,
+            is.pszRelativePath,
+            is.pszParsingName,
+            is.pszTooltip,
+            is.pszLocalizedName,
+            is.pszIcon,
+            is.pszSecurity,
+        ] {
+            CoTaskMemFree(Some(text.0.cast()))
+        }
+        read.ok()?;
+        let len = out.iter().position(|u| *u == 0).unwrap_or(0);
+        Some(String::from_utf16_lossy(&out[..len])).filter(|n| !n.is_empty())
+    }
+}
+fn folder_type() -> String {
+    let mut info = SHFILEINFOW::default();
+    unsafe {
+        SHGetFileInfoW(
+            w!("folder"),
+            FILE_ATTRIBUTE_DIRECTORY,
+            Some(&mut info),
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_USEFILEATTRIBUTES | SHGFI_TYPENAME,
+        );
+    }
+    let len = info.szTypeName.iter().position(|u| *u == 0).unwrap_or(0);
+    String::from_utf16_lossy(&info.szTypeName[..len])
+}
 
+/// Whatever the language of this PC is, the names are those that Explorer
+/// writes, and the folders were not opened for them.
+#[test]
+fn its_own_folders_are_called_as_windows_calls_them() {
+    use windows::Win32::System::Com::*;
+    std::thread::spawn(|| unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap();
+        let from = std::time::Instant::now();
+        let called = Called::ask();
+        println!("{:?}: {called:?}", from.elapsed());
+        let item: IShellItem =
+            SHGetKnownFolderItem(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None).unwrap();
+        let shown = taken(item.GetDisplayName(SIGDN_NORMALDISPLAY).unwrap());
+        assert_eq!(called.home(Home::Desktop), Some(&*shown));
+        let mut homes = Home::PINNED.into_iter();
+        assert!(homes.all(|h| called.home(h).is_some_and(|n| !n.starts_with('@'))));
+        assert!(called.place(Place::Pc).is_some() && called.place(Place::Bin).is_some());
+        assert_eq!(called.place(Place::Home), None);
+        assert_eq!(called.folder(), Some(&*kind(ANY_FOLDER, 16).words));
+        assert_eq!(Called::default().folder(), None)
+    })
+    .join()
+    .unwrap()
+}
 #[test]
 fn places_are_found_and_drive_d_is_not_asked() {
     let all = drives();

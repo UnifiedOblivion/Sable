@@ -94,7 +94,7 @@ impl Files {
     /// A path as the box has it. A place goes by its name.
     pub fn path_text(&self, path: &Path) -> String {
         match Place::of(path) {
-            Some(place) => words::place(place).into(),
+            Some(place) => self.shared.borrow().place(place).into(),
             None => path.to_string_lossy().into_owned(),
         }
     }
@@ -242,8 +242,9 @@ impl Files {
     fn follow(&mut self, text: String) {
         let here = self.pane().path.clone();
         let ticket = ticket();
+        let place = self.shared.borrow().place_called(&text);
         if let Some(a) = self.address.as_mut() {
-            if let Some(place) = words::place_called(&text) {
+            if let Some(place) = place {
                 self.tabs[self.tab].pane = a.pane;
                 return self.show(&place.path(), vec![]);
             }
@@ -311,7 +312,8 @@ impl Files {
             Key::Tab if !m.ctrl => match a.choices.get(a.at.unwrap_or(0)) {
                 Some(Choice::Folder { text, .. }) if a.under.is_none() => {
                     let mut text = text.clone();
-                    if !text.ends_with('\\') && words::place_called(&text).is_none() {
+                    let place = self.shared.borrow().place_called(&text);
+                    if !text.ends_with('\\') && place.is_none() {
                         text.push('\\')
                     }
                     a.field.all();
@@ -378,8 +380,8 @@ fn places(shared: &crate::Shared, text: &str) -> Vec<Choice> {
         return vec![];
     }
     let places = Place::ALL.into_iter().map(|p| Choice::Folder {
-        name: words::place(p).into(),
-        text: words::place(p).into(),
+        name: shared.place(p).into(),
+        text: shared.place(p).into(),
     });
     let all = places
         .chain(inside(shared, Place::Home))

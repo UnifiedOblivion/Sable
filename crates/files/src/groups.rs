@@ -1,8 +1,8 @@
 //! Files put together under headings: where each group stands, folding one,
 //! and what the keys and the pointer do with a heading.
 use crate::{
-    grid::Run, words, Choices, Files, First, Folder, Grid, Key, Layout, Loaded, Mods, Part, Rect,
-    Spot,
+    grid::Run, words, Choices, Deed, Files, First, Folder, Grid, Key, Layout, Loaded, Mods, Part,
+    Rect, Spot,
 };
 use platform_win::listing::{By, Sort};
 use std::sync::Arc;
@@ -298,6 +298,7 @@ impl Files {
         }
         let want = pane.sort_by(Sort { group: by, ..sort }, room);
         self.wants.extend(want);
+        self.told = Some(words::deed(Deed::Group(by)).0.into());
         self.keep_view()
     }
     /// Midnight has passed: what was written today was written yesterday now.

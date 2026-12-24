@@ -66,7 +66,7 @@ pub use rename::Naming;
 pub use shared::{is_root, Known, Pin, Shared, View, Views};
 pub use shown::Picture;
 pub use tabs::Tab;
-pub use tile::Tile;
+pub use tile::{has_hidden_signs, Tile};
 pub use under::Under;
 
 /// The keys held down with another, or with a button.
@@ -320,6 +320,9 @@ pub struct Files {
     active_since: f64,
     /// One line about what went wrong, until the next thing is done.
     pub note: Option<String>,
+    /// What the last command has changed, for whoever does not see it. Read
+    /// once by whoever has somebody to tell it to.
+    pub told: Option<String>,
     /// Files that wait for a yes before they are opened.
     asking: Option<Vec<PathBuf>>,
     pub layout: Layout,
@@ -370,6 +373,7 @@ impl Files {
             double: 0.5,
             active_since: 0.,
             note: None,
+            told: None,
             asking: None,
             layout: Layout::default(),
             now: 0.,

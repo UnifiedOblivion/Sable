@@ -106,7 +106,7 @@ fn what_is_in_a_file_is_found_and_said() {
         };
         assert_eq!(
             (&*facts.kind, facts.is.unwrap().folder),
-            (words::FOLDER, true)
+            (&*kind(ANY_FOLDER, 16).words, true)
         );
         assert!(matches!(a.hear(), Told::Body(Body::Folder(s)) if s.files == 7));
         assert!(matches!(a.hear(), Told::Body(Body::Folder(s)) if s.whole));

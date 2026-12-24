@@ -132,14 +132,9 @@ struct Win {
     title: String,
     /// When it looks different although nothing happens.
     wakes: Option<f64>,
-    /// When screen readers hear what changed, and the folder and filter they
-    /// were told of last.
+    /// When screen readers hear what changed, and what they were told last.
     tells: Option<f64>,
-    said: Option<(PathBuf, String)>,
-    /// The same for the preview over the list.
-    looked: Option<String>,
-    /// And for what went wrong.
-    noted: Option<String>,
+    heard: spoken::Heard,
     /// When each picture was begun and done, for the lab.
     #[cfg(test)]
     log: Vec<(f64, f64)>,
@@ -544,9 +539,7 @@ impl Manager {
             title: String::new(),
             wakes: None,
             tells: None,
-            said: None,
-            looked: None,
-            noted: None,
+            heard: Default::default(),
             #[cfg(test)]
             log: vec![],
         });

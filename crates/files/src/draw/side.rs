@@ -55,7 +55,7 @@ impl Files {
                 c.glyph_stamp(mark, to.0, to.1, 16., ink.1)
             }
             if !folded {
-                let name = words::place(place);
+                let name = shared.place(place);
                 c.line_of(line(name, at.x + 32., at.mid(), at.w - 40., TEXT, ink.0));
             }
         }

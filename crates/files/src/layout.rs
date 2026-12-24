@@ -425,7 +425,7 @@ impl Files {
         let pins = pins.map(|(i, p)| (Spot::Pin(i), shared.name_of(&p.path)));
         group(l, PLACE, pins.collect());
         let places = Place::ALL.into_iter().enumerate();
-        let places = places.map(|(i, p)| (Spot::Place(i), words::place(p).to_owned()));
+        let places = places.map(|(i, p)| (Spot::Place(i), shared.place(p).to_owned()));
         group(l, PLACE, places.collect());
         let drives = shared.drives.iter().enumerate();
         let named = drives.map(|(i, d)| (Spot::Drive(i), words::drive(&d.label, d.letter)));

@@ -28,6 +28,10 @@ fn turns(c: char) -> bool {
     matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'
         | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{61c}')
 }
+/// Whether a name holds such marks, for whoever only hears it.
+pub fn has_hidden_signs(name: &str) -> bool {
+    name.contains(turns)
+}
 /// A name without such marks, so its letters stand in the order they are in.
 /// It is a new one only where there were any.
 pub(crate) fn told(name: Cow<str>) -> (Cow<str>, bool) {

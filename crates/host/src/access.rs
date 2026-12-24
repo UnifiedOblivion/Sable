@@ -386,9 +386,9 @@ pub fn is_followed(hwnd: HWND, active: bool) -> bool {
     listening() && (active || known(hwnd).is_some_and(|w| w.read_lately()))
 }
 /// Have a screen reader say something about such a window.
-pub fn say(hwnd: HWND, text: &str) {
+pub fn say(hwnd: HWND, text: &str, say: Say) {
     if listening() {
-        provider::notify(&record(hwnd), text, Say::News)
+        provider::notify(&record(hwnd), text, say)
     }
 }
 /// Whether any client is there to hear of a change. Nothing below builds,
