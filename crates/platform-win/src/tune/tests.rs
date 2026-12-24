@@ -147,7 +147,7 @@ fn values(kind: Kind) -> Vec<Value> {
 /// state means the value again: reading back would see it.
 #[test]
 fn every_value_is_read_back_as_what_it_is() {
-    let _own = crate::Apartment::enter();
+    let _own = com();
     let mut wrong = vec![];
     let mut read = 0;
     for s in rows()
@@ -181,7 +181,7 @@ fn every_value_is_read_back_as_what_it_is() {
 /// anyway: should a guard be missing, the test fails and the PC is the same.
 #[test]
 fn no_door_changes_anything_for_a_test() {
-    let _own = crate::Apartment::enter();
+    let _own = com();
     assert!(!hardware::armed());
     let mut tried = 0;
     for s in rows() {
@@ -210,7 +210,7 @@ fn a_whole_change_is_refused_for_a_test() {
         "taskbar_hide",
     ] {
         let s = row(id);
-        let _own = crate::Apartment::enter();
+        let _own = com();
         let (Ok((_, was)), Some(other)) = (state(s), trial::other(s)) else {
             continue;
         };

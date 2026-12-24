@@ -321,7 +321,7 @@ mod tests {
     /// an address has no place in the output of a test.
     #[test]
     fn every_question_of_the_table_has_an_answer() {
-        let _own = crate::Apartment::enter();
+        let _own = com();
         for s in rows() {
             let Some(name) = s.doors.strip_prefix("q:") else {
                 continue;
