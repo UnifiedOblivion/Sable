@@ -255,8 +255,10 @@ struct Log {
     said: Vec<Option<Said>>,
 }
 impl Log {
+    /// Windows says a path of 260 letters and more with `\\?\` before it,
+    /// whatever it was asked with.
     fn key(path: &Path) -> Vec<u16> {
-        fold(&wide(path.as_os_str()))
+        fold(&wide(plain(path).as_os_str()))
     }
     fn say(&mut self, item: &Ref<IShellItem>, hr: HRESULT, new: Option<PathBuf>) {
         let Some(path) = text(item.as_ref(), SIGDN_FILESYSPATH) else {
@@ -475,5 +477,35 @@ trait TakeSaid {
 impl TakeSaid for Rc<RefCell<Log>> {
     fn take_said(&self) -> Vec<Option<Said>> {
         std::mem::take(&mut self.borrow_mut().said)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lab::Room;
+
+    /// The last net before a file is destroyed in place of going to the bin.
+    /// The sink is asked just as Windows' engine asks it, and nothing goes
+    /// anywhere. That Windows does ask it is in `tests::measure`.
+    #[test]
+    fn what_would_be_destroyed_is_refused() {
+        let room = Room::new("sink");
+        let at = room.at("f");
+        std::fs::write(&at, b"x").unwrap();
+        let _own = apartment();
+        let log = Rc::new(RefCell::new(Log {
+            wait: HashMap::from([(Log::key(&at), vec![0])]),
+            said: vec![None],
+        }));
+        let sink: IFileOperationProgressSink = Sink(log.clone()).into();
+        let item: IShellItem =
+            unsafe { SHCreateItemFromParsingName(&HSTRING::from(at.as_os_str()), None) }.unwrap();
+        let ask = |flags: i32| unsafe { sink.PreDeleteItem(flags as u32, &item) };
+        assert!(ask(TSF_DELETE_RECYCLE_IF_POSSIBLE.0).is_ok());
+        assert_eq!(log.borrow().said, [None], "it goes to the bin");
+        assert!(ask(TSF_NORMAL.0).is_err());
+        let said = log.take_said();
+        assert_eq!(said, [Some((HRESULT(NO_BIN as i32), None))]);
     }
 }

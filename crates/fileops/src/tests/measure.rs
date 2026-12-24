@@ -2,7 +2,11 @@
 //! Each test states the answer the engine is built on, so that a Windows
 //! that answers otherwise is seen.
 use crate::{guard::*, lab::*, names::*, real::Real, sys::*};
-use std::{fs, path::Path, time::Instant};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 fn real(room: &Room) -> Real {
     Real::new(Guard::only(room.path()).unwrap())
@@ -343,6 +347,64 @@ fn into_the_bin_and_out_by_id() {
     // Windows leaves its notes behind, shows none of them and counts none. The
     // engine leaves them to Windows. A test takes its own away again.
     println!("notes that Windows left behind: {notes}");
+}
+
+/// A file with a path that Windows' bin does not take.
+fn a_long_one(room: &Room) -> (PathBuf, Name) {
+    let folder = room.at(&["x".repeat(90), "y".repeat(90)].join("/"));
+    fs::create_dir_all(verbatim(&folder).unwrap()).unwrap();
+    let file = "z".repeat(90);
+    fs::write(verbatim(&folder.join(&file)).unwrap(), b"long").unwrap();
+    assert!(folder.join(&file).as_os_str().len() > 259);
+    (folder, name(&file))
+}
+/// Windows gives a long path another beginning when it says how it went.
+#[test]
+fn windows_answers_for_a_long_path() {
+    let room = Room::new("long");
+    let sys = real(&room);
+    let (folder, long) = a_long_one(&room);
+    let at = sys.folder(&folder, Will::Change).unwrap();
+    let home = sys.folder(room.path(), Will::Change).unwrap();
+    // Out of there and into it again.
+    let short = name("short");
+    for (from, to) in [
+        ((&at, &long), (&home, &short)),
+        ((&home, &short), (&at, &short)),
+    ] {
+        let r = sys.shell(&[Order::Copy { from, to }], false, GO);
+        assert_eq!(r, [Ok(Arrived::Named(short.clone()))]);
+    }
+}
+/// What Windows would destroy in place of taking it to the bin stays, and that
+/// is said. No plan has such an order; this is the net below.
+#[test]
+#[ignore = "asks the real bin for a file that it does not take"]
+fn the_bin_does_not_take_it_and_it_stays() {
+    let room = Room::new("refused");
+    let sys = real(&room);
+    let (folder, long) = a_long_one(&room);
+    let at = sys.folder(&folder, Will::Change).unwrap();
+    let before = sys.open(&at, &long, How::Look).unwrap().stamp();
+    let r = sys.shell(
+        &[Order::Recycle {
+            at: &at,
+            name: &long,
+        }],
+        false,
+        GO,
+    );
+    println!("{r:?}");
+    if let Ok(Arrived::Binned(b)) = &r[0] {
+        // A Windows that does take it. It is the test's own, and comes out.
+        let back = Order::Restore {
+            bin: &b.place,
+            to: (&at, &long),
+        };
+        println!("out again: {:?}", sys.shell(&[back], false, GO));
+    }
+    assert_eq!(r, [Err(Fault::new(Call::Shell, NO_BIN))]);
+    assert_eq!(sys.open(&at, &long, How::Look).unwrap().stamp(), before);
 }
 
 /// A flush without waiting for the disk, and one full flush for all.
