@@ -45,7 +45,7 @@ pub fn fitting(known: &Known, asks: bool) -> Vec<String> {
     // How many of each at most. What one leaves free the next ones take.
     let lists: [(&Vec<String>, usize); 4] = [
         (&known.own, 16),
-        (&known.open, 10),
+        (&known.open, if asks { 10 } else { 24 }),
         (if asks { &known.playlists } else { none }, 10),
         (if asks { &known.installed } else { none }, MOST),
     ];
