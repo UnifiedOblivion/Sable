@@ -1,7 +1,7 @@
 //! Who hears of what: reports that nobody has seen, a job that was ended when
 //! nobody was there to hear it, and files that an open job still needs.
 use super::{
-    found::{begin, copy, moved, read, world},
+    found::{begin, copy, ends_with, moved, read, world},
     second_s::left_aside,
     worker::{report, rules, worker, Window},
     world::*,
@@ -99,6 +99,12 @@ fn what_is_only_cleared_away_is_not_told() {
     assert!(w.engine.report(id).is_some(), "{said:?}");
     let gone = || Rules {
         always: vec![(Call::Folder, r"\b".into(), 1167)],
+        // The window comes while the worker still looks at it.
+        hook: Some(Box::new(|_, call, at| {
+            if call == Call::Folder && ends_with(at, r"\b") {
+                std::thread::sleep(Duration::from_millis(200))
+            }
+        })),
         ..two_drives_no_bin(&room)
     };
     drop(w);
@@ -174,6 +180,10 @@ fn s9_a_window_that_goes_right_after() {
     assert!(matches!(window.next(n), Hear::Begun(..)));
     window.client.cancel(n);
     drop(window);
+    // The program may end here, and nobody would say it again.
+    let home = room.at("home");
+    let left = journal::has_cancels(&home);
+    assert!(left || journal::jobs_in(&home)[0].cancelled);
     w.join().unwrap().unwrap();
     ended_in_the_middle(&room)
 }
