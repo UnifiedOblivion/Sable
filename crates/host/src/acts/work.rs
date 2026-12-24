@@ -176,14 +176,14 @@ impl Here {
         match known.find(said, among) {
             Found::One(name) => match apps::one(known.entries(), &name) {
                 Ok(Some(app)) => Ok((name, app[0])),
-                _ => Err(not(&format!("I found no app named {said} on this PC")).into()),
+                _ => Err(not(&format!("Couldn’t find an app named {said}")).into()),
             },
             Found::Several(answers) => Err(Outcome::Which {
                 asks: format!("Which {said}?"),
                 answers,
             }
             .into()),
-            Found::None => Err(not(&format!("I found no app named {said} on this PC")).into()),
+            Found::None => Err(not(&format!("Couldn’t find an app named {said}")).into()),
         }
     }
     /// Waits until something is so. `Err` where the person stopped it.
@@ -239,7 +239,7 @@ pub fn work(here: &Here, act: &Act) -> Worked {
         return Outcome::Stopped.into();
     }
     let worked = match act.class() {
-        Class::Never => Ok(not("That part is yours. Sable leaves it alone").into()),
+        Class::Never => Ok(not("Sable leaves that to you").into()),
         Class::Ask => ask(here, act),
         Class::AtOnce | Class::Undoable => carry_out(here, act),
     };
@@ -266,8 +266,8 @@ fn ask(here: &Here, act: &Act) -> Result<Worked, Not> {
 }
 pub fn question(asks: String, yes: String, held: Held) -> Worked {
     let no = match held {
-        Held::Keep(..) => "Put it back",
-        _ => "Don’t",
+        Held::Keep(..) => "Revert",
+        _ => "Cancel",
     };
     Worked {
         held: Some(held),
@@ -296,7 +296,7 @@ pub fn agreed(here: &Here, held: Held) -> Worked {
         Held::Setting(s, to) => told(s, &to, here.pc.change(s, &to, true, &here.stop)),
         Held::Keep(change, says) => match here.pc.keep(change) {
             true => Worked::from(done(says)).with(Some(Way::Tune(change))),
-            false => not("It had gone back already").into(),
+            false => not("It already reverted").into(),
         },
         Held::Rest(rest) => inside::go(here, rest, true),
         Held::Back(control, rest) => {
@@ -371,8 +371,8 @@ fn bring(here: &Here, app: &Application) -> Result<Worked, Not> {
         })?;
         // Windows decides who may come to the front.
         return Ok(match there {
-            true => done(format!("{name} is in front")),
-            false => unseen(format!("{name} is open. Look for it on the taskbar")),
+            true => done(format!("Switched to {name}")),
+            false => unseen(format!("{name} is open, but couldn’t come to the front")),
         }
         .into());
     }
@@ -400,7 +400,7 @@ fn bring(here: &Here, app: &Application) -> Result<Worked, Not> {
     })?;
     Ok(match there {
         true => done(format!("{name} is open")),
-        false => unseen(format!("{name} was started, and has no window yet")),
+        false => unseen(format!("Started {name}, but no window appeared yet")),
     }
     .into())
 }
@@ -425,7 +425,7 @@ pub fn windows_of(here: &Here, app: Option<&str>) -> Result<(Vec<Window>, String
     let Some(said) = app else {
         let front = here.front.as_ref().filter(|w| here.pc.same(w));
         let Some(w) = front else {
-            return Err(not("I can’t tell which window you mean. Click it and ask again").into());
+            return Err(not("Couldn’t tell which window you mean. Click it and try again").into());
         };
         return Ok((vec![w.window], "The window".into()));
     };
@@ -444,7 +444,7 @@ pub fn windows_of(here: &Here, app: Option<&str>) -> Result<(Vec<Window>, String
         }
     }
     if windows.is_empty() {
-        return Err(not(&format!("{name} has no window open")).into());
+        return Err(not(&format!("{name} has no open window")).into());
     }
     Ok((windows, name))
 }
@@ -452,7 +452,7 @@ fn place(here: &Here, app: Option<&str>, to: Place) -> Result<Worked, Not> {
     let is = match to {
         Place::Minimized => "is minimized",
         Place::Maximized => "is maximized",
-        Place::Restored => "is back in its size",
+        Place::Restored => "is restored",
         Place::Left => "is on the left half",
         Place::Right => "is on the right half",
         Place::NextScreen => "is on the next display",
@@ -490,10 +490,12 @@ fn place(here: &Here, app: Option<&str>, to: Place) -> Result<Worked, Not> {
     let outcome = match (back.is_empty(), refused) {
         _ if here.stop.stopped() => Outcome::Stopped,
         (_, Some(why)) => no(why),
-        (true, None) if to == Place::NotOnTop => already(&format!("{name} doesn’t stay on top")),
+        (true, None) if to == Place::NotOnTop => {
+            already(&format!("{name} isn’t set to stay on top"))
+        }
         (true, None) => already(&format!("{name} {is} already")),
         (false, _) if followed => done(format!("{name} {is}")),
-        _ => unseen(format!("{name} was asked, and doesn’t follow yet")),
+        _ => unseen(format!("Asked {name}, but it hasn’t changed yet")),
     };
     let back = (!back.is_empty()).then(|| Way::Placed(back, name.clone()));
     Ok(Worked::from(outcome).with(back).of(&name))
@@ -513,7 +515,7 @@ fn find(here: &Here, app: Option<&str>, text: &str) -> Result<Worked, Not> {
         many => match front.filter(|w| many.contains(w)) {
             Some(window) => window,
             None => {
-                let says = format!("{name} has several windows open. Click one and ask again");
+                let says = format!("{name} has multiple windows open. Click one and try again");
                 return Ok(not(&says).into());
             }
         },
@@ -555,10 +557,10 @@ fn link(here: &Here, to: &str) -> Result<Worked, Not> {
             let name = sub.unwrap_or(list);
             match at {
                 Some(at) => (at.to_string_lossy().into_owned(), name.to_owned()),
-                None => return Ok(not(&format!("I found no {name} folder")).into()),
+                None => return Ok(not(&format!("Couldn’t find the {name} folder")).into()),
             }
         }
-        None => return Ok(not(&format!("I found no site or folder named {to}")).into()),
+        None => return Ok(not(&format!("Couldn’t find a site or folder named {to}")).into()),
     };
     let before = here.pc.front();
     if !here.pc.open(&what) {
@@ -575,7 +577,7 @@ fn link(here: &Here, to: &str) -> Result<Worked, Not> {
 /// A page of Windows' settings, to open it with one click.
 pub fn to_page(name: &str) -> Offer {
     Offer {
-        label: "Open the page".into(),
+        label: "Open page".into(),
         act: Box::new(Act::Page { name: name.into() }),
     }
 }
@@ -588,7 +590,7 @@ fn page(here: &Here, said: &str) -> Result<Worked, Not> {
     } else {
         let mut found = tune::pages(said);
         match found.len() {
-            0 => return Ok(not(&format!("Windows has no page named {said}")).into()),
+            0 => return Ok(not(&format!("No Windows Settings page named {said}")).into()),
             1 => {
                 let page = found.remove(0);
                 (page.name, page.uri)
@@ -604,7 +606,7 @@ fn page(here: &Here, said: &str) -> Result<Worked, Not> {
     };
     let before = here.pc.front();
     if !here.pc.page(&address) {
-        return Ok(not("Windows couldn’t open its Settings").into());
+        return Ok(not("Couldn’t open Windows Settings").into());
     }
     Ok(
         match here.until(OPENS, LOOK, || here.pc.front() != before)? {
@@ -633,14 +635,14 @@ fn by_words(here: &Here, name: &str, to: &str) -> Result<Worked, Not> {
         let found = tune::find(name);
         if found.len() > 1 {
             return Ok(Outcome::Which {
-                asks: "Which one do you mean?".into(),
+                asks: "Which setting?".into(),
                 answers: found.iter().map(|w| w.setting.title.into()).collect(),
             }
             .into());
         }
         let page = tune::pages(name);
         return Ok(Outcome::Not {
-            says: format!("I found no setting named {name}"),
+            says: format!("Couldn’t find a setting named {name}"),
             offer: page.first().map(|p| to_page(&p.name)),
         }
         .into());
@@ -655,7 +657,7 @@ fn by_words(here: &Here, name: &str, to: &str) -> Result<Worked, Not> {
         Want::Unsaid if s.kind == Kind::Action => setting(here, s, &Value::Do),
         Want::Unsaid if s.part() == Some(Part::Sound) => sounds::choose(here, s),
         Want::Unsaid => Ok(Outcome::Not {
-            says: format!("Say what {} should be", s.title),
+            says: format!("Say what to set {} to", s.title),
             offer: Some(to_page(s.title)),
         }
         .into()),
@@ -729,7 +731,7 @@ fn undone(came: tune::Outcome) -> Outcome {
         Came::Unseen { says } => unseen(says),
         Came::Stopped => Outcome::Stopped,
         Came::Ask { .. } | Came::Which { .. } | Came::Read { .. } | Came::Elsewhere(_) => {
-            not("That can’t be taken back")
+            not("That can’t be undone")
         }
     }
 }
@@ -800,20 +802,20 @@ fn placed_back(here: &Here, windows: &[(Window, Stood, Option<Stands>)], name: &
     }
     match refused {
         Some(why) => no(why),
-        None if there => done(format!("{name} is as it was")),
-        None => unseen(format!("{name} was asked, and doesn’t follow yet")),
+        None if there => done(format!("Restored {name}")),
+        None => unseen(format!("Asked {name}, but it hasn’t changed yet")),
     }
 }
 /// Somebody changed it since, and what they made of it stays.
 pub fn theirs(what: &str) -> Outcome {
-    not(&format!("{what} was changed since, so I left it alone"))
+    not(&format!(
+        "{what} changed since then, so Sable left it alone"
+    ))
 }
 /// Several outcomes as one: the worst of them, with all that was said.
 pub fn together(mut all: Vec<Outcome>) -> Outcome {
     if all.len() < 2 {
-        return all
-            .pop()
-            .unwrap_or_else(|| not("There is nothing to take back"));
+        return all.pop().unwrap_or_else(|| not("Nothing to undo"));
     }
     let mut says = vec![];
     let (mut worst, mut stopped) = (0, false);

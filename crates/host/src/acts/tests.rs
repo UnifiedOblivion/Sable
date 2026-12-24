@@ -781,7 +781,7 @@ fn unarmed_no_act_changes_the_pc() {
     }
     assert_eq!(
         one(&mut app, |a, to| a.held(1, true, Stop::default(), to)),
-        { not("That question is no longer open, so nothing was done") }
+        { not("That question closed, so nothing changed") }
     );
     assert!(app.acts.under_way.is_empty() && app.acts.changes.is_empty());
     app.bar.writable = false;
@@ -974,7 +974,7 @@ fn undo_takes_back_the_last_request_and_nothing_older() {
     let stand = Stand::new();
     let mut app = shell(&stand);
     let undo = |app: &mut App| ask(app, &[Act::Undo]).remove(0);
-    assert!(says(&undo(&mut app)).starts_with("There is nothing"));
+    assert!(says(&undo(&mut app)).starts_with("Nothing to undo"));
     // Two things in one sentence go back together, the last one first.
     let came = ask(&mut app, &[louder(10), set("dark_mode", "dark")]);
     assert!(came.iter().all(is_done), "{came:?}");
@@ -982,7 +982,7 @@ fn undo_takes_back_the_last_request_and_nothing_older() {
     assert!(is_done(&undo(&mut app)));
     assert_eq!(stand.log(), ["undo 1", "sound back"]);
     assert_eq!(stand.room().level, 0.4);
-    assert!(says(&undo(&mut app)).starts_with("There is nothing"));
+    assert!(says(&undo(&mut app)).starts_with("Nothing to undo"));
 
     // An older change is not taken in place of one that has no way back.
     ask(&mut app, &[louder(10)]);

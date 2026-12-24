@@ -112,7 +112,7 @@ fn resolve_quit_app(
     let protected_msg = "Sable can’t quit protected Windows system processes or itself";
     if voice::desktop::current_window(name) {
         let Some(t) = target else {
-            return no("I couldn’t identify the active app. Focus it and try again");
+            return no("Couldn’t identify the active app. Focus it and try again");
         };
         if discovery::is_protected_process(&t.process) {
             return no(protected_msg);
@@ -265,7 +265,7 @@ fn resolve_quit_app(
         }
         return match inv_matches.first() {
             Some(app) => QuitResolution::Immediate(already(&format!("{} isn’t running", app.name))),
-            None => no(&format!("I found no app named {name} on this PC")),
+            None => no(&format!("Couldn’t find an app named {name}")),
         };
     }
 
@@ -323,7 +323,7 @@ fn say_forced(label: &str, report: discovery::QuitReport, had_elevated: bool) ->
         ..
     } = report;
     if report.matched == 0 {
-        already(&format!("{label} isn’t running any more"))
+        already(&format!("{label} is no longer running"))
     } else if still_running + denied == 0 && !had_elevated {
         done(format!("{label} is closed"))
     } else if exited == 0 {
@@ -454,7 +454,7 @@ impl Leaving<'_> {
                 targets,
                 had_elevated,
             } => {
-                let asks = format!("Force quit {label}? Unsaved work in it is lost");
+                let asks = format!("Force quit {label}? Unsaved work may be lost");
                 let forced = Forced {
                     label,
                     targets,
@@ -516,7 +516,7 @@ impl Leaving<'_> {
         let gone = || not("That window is no longer available");
         let (window, label) = if voice::desktop::current_window(self.name) {
             let w = self.front.as_ref().ok_or_else(|| {
-                not("I couldn’t identify one window. Focus it and say “close this window”")
+                not("Couldn’t tell which window you mean. Focus it and say “close this window”")
             })?;
             let same =
                 insert::WindowIdentity::inspect(HWND(w.hwnd as _)).is_some_and(|c| c.matches(w));
@@ -540,7 +540,7 @@ impl Leaving<'_> {
                     .filter(|w| many.contains(w))
                     .ok_or_else(|| Outcome::Not {
                         says: format!(
-                            "{} windows of {label} are open, and I can’t tell which one you mean",
+                            "{label} has {} windows open. Focus one or quit the app",
                             many.len()
                         ),
                         offer: Some(Offer {
@@ -655,7 +655,7 @@ impl App {
         let (patch, summary) = match change {
             Show(tab) => {
                 let said = match self.show_settings_tab(Some(tab)) {
-                    Ok(_) => done("Sable’s settings are open".into()),
+                    Ok(_) => done("Settings is open".into()),
                     Err(_) => not("Couldn’t open Settings"),
                 };
                 return (said, None);
@@ -665,7 +665,7 @@ impl App {
                 match style_patch(&self.bar.prefs, &self.bar.inventory.apps, &query, rule) {
                     Some(patch) => patch,
                     None => {
-                        let says = "I couldn’t match one installed app. Use Styles by app in Voice settings";
+                        let says = "Couldn’t match one installed app. Use Styles by app in Voice & Assistant";
                         return (not(says), None);
                     }
                 }
@@ -762,7 +762,7 @@ pub fn find_in(h: HWND, text: &str) -> Outcome {
     if filled {
         done("Filled the app’s Find box".into())
     } else {
-        not("I couldn’t find the app’s Find box, so I typed nothing")
+        not("Couldn’t find the app’s Find box, so nothing was typed")
     }
 }
 // Only fill an explicitly identified Find field. Never type into an arbitrary

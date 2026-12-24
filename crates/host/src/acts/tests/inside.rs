@@ -193,7 +193,10 @@ fn what_was_worked_goes_back_where_all_of_it_can() {
     };
     let field = within::Control::sample((1, 7), Kind::Field, "Message", "old words");
     let worked = within::control_back(&here(Care::Ask(Risk::Replaces)), field, false);
-    assert_eq!(asks(&worked.outcome), "Put “Message” back to what it was?");
+    assert_eq!(
+        asks(&worked.outcome),
+        "Restore “Message” to its previous value?"
+    );
     assert!(stand.log().is_empty());
     let Some(held) = worked.held else {
         panic!("nothing is held for it")
@@ -269,7 +272,7 @@ fn a_window_that_was_moved_since_stays_there() {
         to: Place::NextScreen,
     };
     let came = ask(&mut app, &[next]).remove(0);
-    assert_eq!(came, not("There is only one display"));
+    assert_eq!(came, not("There’s only one display"));
     app.bar.writable = false;
 }
 /// What the person chooses on the Notch comes back here, with no run that

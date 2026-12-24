@@ -20,9 +20,9 @@ pub fn music(here: &Here, act: &Act) -> Result<Worked, Not> {
     };
     let mut no = yet(match (then, what) {
         (Then::AddTo(_), _) => "add songs to a playlist",
-        (Then::Show, _) => "look something up in a player",
+        (Then::Show, _) => "search inside a media player",
         (Then::Play, Music::This) => "play that",
-        (Then::Play, _) => "play something by its name",
+        (Then::Play, _) => "play a song by name",
     });
     let Some(said) = player else { return Ok(no) };
     let (name, app) = here.app(said, Among::Installed)?;

@@ -76,20 +76,20 @@ fn why(heard: &Heard, why: Why) -> Worked {
     match why {
         Why::Off => not(OFF),
         Why::Silent => not(&format!(
-            "{} has no sound yet that could be changed",
+            "Start playing audio in {} and try again",
             heard.noun
         )),
         Why::NoDevice => not(match heard.source {
-            Source::Microphone => "I found no microphone",
-            _ => "I found no speakers or headphones",
+            Source::Microphone => "No microphone found",
+            _ => "No speakers or headphones found",
         }),
         Why::Refused => refused("sound"),
         Why::Unseen(change) => unseen(format!(
-            "Windows was asked, and {} reads {}%",
+            "Asked Windows, and {} is at {}%",
             small(&heard.level),
             change.percent()
         )),
-        Why::Late => unseen("Windows didn’t say in time what came of it".into()),
+        Why::Late => unseen("Windows didn’t respond in time".into()),
         Why::Stopped => Outcome::Stopped,
     }
     .into()
@@ -116,9 +116,9 @@ fn set(here: &Here, heard: Heard, want: Want) -> Worked {
     let (level, n) = (&heard.level, change.percent());
     let same = change.nothing();
     let says = match want {
-        Want::Mute(true) if same => format!("{} was muted already", heard.noun),
+        Want::Mute(true) if same => format!("{} is already muted", heard.noun),
         Want::Mute(true) => format!("{} is muted", heard.noun),
-        Want::Mute(false) if same => format!("{level} is on already, at {n}%"),
+        Want::Mute(false) if same => format!("{level} is already on at {n}%"),
         Want::Mute(false) => format!("{level} is back on at {n}%"),
         _ if change.muted() => format!("{level} is now {n}%, still muted"),
         _ if same => format!("{level} is already at {n}%"),
@@ -220,7 +220,7 @@ pub fn is(here: &Here, s: &'static Setting) -> Result<Worked, Not> {
             return Ok(match all.iter().find(|d| d.default) {
                 Some(d) if flow == Flow::Output => read(format!("Sound goes to {}", d.name)),
                 Some(d) => read(format!("The microphone is {}", d.name)),
-                None => not("Windows has no such device now").into(),
+                None => not("No matching audio device is connected").into(),
             });
         }
         _ => return Ok(no_door(s)),
@@ -230,7 +230,7 @@ pub fn is(here: &Here, s: &'static Setting) -> Result<Worked, Not> {
         Ok(now) => {
             let n = now.iter().map(|h| h.percent()).max().unwrap_or(0);
             let muted = now.iter().all(|h| h.muted);
-            let muted = if muted { ", and muted" } else { "" };
+            let muted = if muted { ", muted" } else { "" };
             read(format!("{} is at {n}%{muted}", heard.level))
         }
         Err(no) => why(&heard, no),
@@ -309,7 +309,7 @@ fn which(s: &'static Setting, names: &[&str], fit: &[usize]) -> Worked {
     Worked {
         values: Some((s, Value::Name(String::new()))),
         ..Outcome::Which {
-            asks: "Which one?".into(),
+            asks: "Which device?".into(),
             answers: fit.iter().map(|i| names[*i].to_owned()).collect(),
         }
         .into()
@@ -323,8 +323,8 @@ pub fn choose(here: &Here, s: &'static Setting) -> Result<Worked, Not> {
     let all = here.pc.devices(flow(s));
     let names: Vec<_> = all.iter().map(|d| d.name.as_str()).collect();
     Ok(match names.as_slice() {
-        [] => not("Windows has no such device now").into(),
-        [one] => already(&format!("{one} is the only one here")).into(),
+        [] => not("No audio device is available").into(),
+        [one] => already(&format!("{one} is the only available device")).into(),
         _ => which(s, &names, &(0..names.len()).collect::<Vec<_>>()),
     })
 }
@@ -349,7 +349,7 @@ fn device(here: &Here, s: &'static Setting, flow: Flow, said: &str) -> Result<Wo
                 .collect();
             let Some(set) = one_of(&sets, said) else {
                 return Ok(Outcome::Not {
-                    says: format!("I found no device named {said}"),
+                    says: format!("Couldn’t find a device named {said}"),
                     offer: Some(to_page(s.title)),
                 }
                 .into());
@@ -368,7 +368,7 @@ fn device(here: &Here, s: &'static Setting, flow: Flow, said: &str) -> Result<Wo
             Ok(match now.into_inner() {
                 Some(d) => use_device(here, flow, &d.id, &set.name, connected),
                 None => Worked::from(unseen(format!(
-                    "{} is connected. Windows doesn’t list it as a device yet",
+                    "{} is connected, but Windows doesn’t list it yet",
                     set.name
                 )))
                 .with(connected.into_iter().next()),
@@ -416,11 +416,14 @@ fn not_connected(set: &Headset, no: Why) -> Worked {
         Why::Off => not(OFF),
         Why::Stopped => Outcome::Stopped,
         Why::Late => Outcome::Not {
-            says: format!("{} doesn’t answer. It may be off or out of reach", set.name),
+            says: format!(
+                "{} isn’t responding. It may be off or out of range",
+                set.name
+            ),
             offer: bluetooth,
         },
         _ => Outcome::Not {
-            says: format!("Windows couldn’t connect {}", set.name),
+            says: format!("Windows couldn’t connect to {}", set.name),
             offer: bluetooth,
         },
     }
@@ -447,7 +450,7 @@ pub fn connect(here: &Here, s: &'static Setting, said: &str) -> Result<Worked, N
             return Ok(asks);
         }
         return Ok(Outcome::Not {
-            says: format!("I found no paired headphones or speaker named {said}"),
+            says: format!("Couldn’t find a paired audio device named {said}"),
             offer: Some(to_page("bluetooth")),
         }
         .into());
@@ -458,7 +461,7 @@ pub fn connect(here: &Here, s: &'static Setting, said: &str) -> Result<Worked, N
             let back = Way::Headset(set.clone());
             Worked::from(done(format!("{} is {word}", set.name))).with(Some(back))
         }
-        Ok(false) => already(&format!("{} is {word} already", set.name)).into(),
+        Ok(false) => already(&format!("{} is already {word}", set.name)).into(),
         Err(no) => not_connected(set, no),
     })
 }
@@ -511,13 +514,13 @@ fn told_by(key: Key, answer: Answer, app: Option<&str>) -> Worked {
         Answer::Already(now) if key == Key::Now => read(playing(&now, app)),
         Answer::Already(now) => already(&match (key, now.state) {
             (Key::Pause | Key::Stop, _) => "Nothing is playing".to_owned(),
-            (Key::Play, _) => format!("{who} is playing already"),
+            (Key::Play, _) => format!("{who} is already playing"),
             _ => format!("{} already", shows(key, &now)),
         })
         .into(),
-        Answer::NotOffered(_) => not(&format!("{who} doesn’t let Windows do that")).into(),
-        Answer::Unsure(_) => unseen(format!("{who} was asked, and shows no change yet")).into(),
-        Answer::NoPlayer => not(&format!("{who} has nothing to play now")).into(),
+        Answer::NotOffered(_) => not(&format!("{who} doesn’t support that control")).into(),
+        Answer::Unsure(_) => unseen(format!("Asked {who}, but nothing changed yet")).into(),
+        Answer::NoPlayer => not(&format!("{who} has nothing to play")).into(),
         Answer::Off => not(OFF).into(),
         Answer::Stopped => Outcome::Stopped.into(),
     }
@@ -535,7 +538,7 @@ fn shows(key: Key, now: &Playing) -> String {
         Key::Stop => "Stopped".into(),
         Key::Seek(_) | Key::Skip(_) => {
             let at = now.position.unwrap_or(0.) as u32;
-            format!("The song is at {}:{:02}", at / 60, at % 60)
+            format!("Now at {}:{:02}", at / 60, at % 60)
         }
         Key::Shuffle(is) => format!("Shuffle is {}", on(is)),
         Key::RepeatOff => "Repeat is off".into(),
@@ -557,7 +560,7 @@ fn playing(now: &Playing, app: Option<&str>) -> String {
     let from = app.map_or(String::new(), |app| format!(", in {app}"));
     let state = match now.state {
         State::Playing => "",
-        _ => " It is paused.",
+        _ => " It’s paused.",
     };
     format!("“{}”{by}{from}.{state}", now.title)
 }
@@ -569,7 +572,7 @@ fn by_key(here: &Here, key: Key) -> Result<Worked, Not> {
         Key::Pause | Key::Stop if sounds => (MediaKey::PlayPause, Some(false)),
         Key::Next if sounds => (MediaKey::Next, None),
         Key::Previous if sounds => (MediaKey::Prev, None),
-        Key::Play if sounds => return Ok(already("Something is playing already").into()),
+        Key::Play if sounds => return Ok(already("Something is already playing").into()),
         Key::Now => return Ok(read("Nothing is playing".into())),
         // With no player there is nothing that the key could start, and no
         // telling what else it would.
@@ -617,7 +620,7 @@ pub fn sound_back(here: &Here, source: &Source, change: &Change) -> Worked {
     }
     match here.pc.sound_back(change) {
         Ok(back) if back.muted() => done(format!("{} is muted again", heard.noun)).into(),
-        Ok(back) => done(format!("{} is {}% again", heard.level, back.percent())).into(),
+        Ok(back) => done(format!("{} is back to {}%", heard.level, back.percent())).into(),
         Err(no) => why(&heard, no),
     }
 }
@@ -629,7 +632,7 @@ pub fn device_back(here: &Here, moved: &Moved) -> Worked {
         Ok(_) => {
             let all = here.pc.devices(moved.flow);
             let name = all.iter().find(|d| d.default).map(|d| d.name.as_str());
-            let name = name.unwrap_or("the device of before");
+            let name = name.unwrap_or("the previous device");
             done(match moved.flow {
                 Flow::Output => format!("Sound goes to {name} again"),
                 Flow::Input => format!("The microphone is {name} again"),

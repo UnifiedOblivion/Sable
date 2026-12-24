@@ -67,7 +67,7 @@ pub fn look(here: &Here, said: &str, find: Option<&str>) -> Result<Worked, Not> 
         // It has to be there before it can be read.
         if let Outcome::Not { offer, .. } = &mut no.outcome {
             *offer = Some(Offer {
-                label: "Open it".into(),
+                label: "Open".into(),
                 act: Box::new(Act::Open { app: said.into() }),
             })
         }
@@ -87,7 +87,7 @@ pub fn look(here: &Here, said: &str, find: Option<&str>) -> Result<Worked, Not> 
     }
     let view = view.map_err(no)?;
     if view.items.is_empty() {
-        return Ok(not(&format!("{name} shows nothing that Sable can read")).into());
+        return Ok(not(&format!("Sable can’t read any controls in {name}")).into());
     }
     let mut text = format!("List {}\n", view.id);
     if find.is_some() && !view.matched {
@@ -160,12 +160,12 @@ fn steps(here: &Here, rest: &Rest, mut yes: bool, did: &mut Did) -> Option<Worke
                 }))
             }
             Ok(Came::Already { name }) if did.ways.is_empty() => {
-                did.says = format!("{} was so already", named(&name))
+                did.says = format!("{} is already set", named(&name))
             }
             Ok(Came::Already { .. }) => {}
             Ok(Came::Unseen { name }) => {
                 did.ways.push(None);
-                let says = format!("{} was used, and nothing changed yet", named(&name));
+                let says = format!("Tried {}, but nothing changed yet", named(&name));
                 return Some(unseen(says).into());
             }
             Ok(Came::Asks { name, risk, .. }) => {
@@ -191,7 +191,7 @@ fn steps(here: &Here, rest: &Rest, mut yes: bool, did: &mut Did) -> Option<Worke
             match here.pc.appears(view.window, next, &here.terms()) {
                 Ok(true) => {}
                 _ if here.stop.stopped() => return Some(Outcome::Stopped.into()),
-                Ok(false) => return Some(unseen(format!("{} did not appear", named(next))).into()),
+                Ok(false) => return Some(unseen(format!("{} didn’t appear", named(next))).into()),
                 Err(why) => return Some(no(why).into()),
             }
         }
@@ -251,19 +251,19 @@ fn told(name: &str, change: &Change, app: &str) -> String {
 }
 fn question_of(name: &str, risk: Risk, work: &acts::Work, app: &str) -> (String, String) {
     if risk == Risk::Replaces {
-        let asks = format!("Replace what is in {} in {app}?", named(name));
+        let asks = format!("Replace the text in {} in {app}?", named(name));
         return (asks, "Replace".into());
     }
     let verb = match work {
         acts::Work::Press => "Press",
         acts::Work::Switch(_) => "Switch",
-        acts::Work::Write(_) => "Write in",
+        acts::Work::Write(_) => "Fill",
         acts::Work::Choose => "Choose",
         acts::Work::Open => "Open",
         acts::Work::Reveal => "Show",
     };
     let what = match risk {
-        Risk::Unnamed => "a control without a name".to_owned(),
+        Risk::Unnamed => "an unnamed control".to_owned(),
         _ => named(name),
     };
     let yes = verb.trim_end_matches(" in").to_owned();
@@ -279,7 +279,7 @@ fn touched(rest: Rest) -> Worked {
     Worked {
         touched: true,
         ..Outcome::Not {
-            says: "You took the keyboard, so Sable stopped. Say “go on” for the rest".into(),
+            says: "You took over, so Sable stopped. Say “go on” to continue".into(),
             offer: Some(Offer {
                 label: "Go on".into(),
                 act: Box::new(act),
@@ -307,16 +307,14 @@ pub fn control_back(here: &Here, control: Control, yes: bool) -> Worked {
     });
     let name = named(name);
     match came {
-        Ok(Came::Seen { .. } | Came::Already { .. }) => done(format!("{name} is as it was")).into(),
+        Ok(Came::Seen { .. } | Came::Already { .. }) => done(format!("Restored {name}")).into(),
         Ok(Came::Stopped { .. }) => Outcome::Stopped.into(),
-        Ok(Came::Unseen { .. }) => {
-            unseen(format!("{name} was used, and nothing changed yet")).into()
-        }
+        Ok(Came::Unseen { .. }) => unseen(format!("Tried {name}, but nothing changed yet")).into(),
         Ok(Came::Asks { .. }) => {
-            let asks = format!("Put {name} back to what it was?");
-            question(asks, "Put it back".into(), Held::Back(control, vec![]))
+            let asks = format!("Restore {name} to its previous value?");
+            question(asks, "Restore".into(), Held::Back(control, vec![]))
         }
-        Ok(Came::Keys { .. }) => not("That can’t be taken back").into(),
+        Ok(Came::Keys { .. }) => not("That can’t be undone").into(),
         Err(why) => no(why).into(),
     }
 }

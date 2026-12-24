@@ -37,7 +37,7 @@ mod tests;
 /// In a proof, in a test, and where the person has switched it off.
 pub const OFF: &str = "Windows actions are off";
 /// To a run that would go on where the person has taken the keyboard.
-const YOURS: &str = "The keyboard is yours. Say “go on” for the rest";
+const YOURS: &str = "Sable paused for you. Say “go on” to continue";
 /// "It" is the last thing done for so long. Later nobody means that.
 const IT: Duration = Duration::from_secs(300);
 /// How many changes can still be taken back.
@@ -313,7 +313,7 @@ impl App {
     pub fn held(&mut self, number: u64, yes: bool, stop: Stop, to: To) {
         let held = self.acts.held.take_if(|(n, ..)| *n == number);
         let Some((_, held, act)) = held else {
-            let says = "That question is no longer open, so nothing was done";
+            let says = "That question closed, so nothing changed";
             return self.answer_act(&Act::Undo, not(says), to);
         };
         if !self.may_act() {
@@ -353,7 +353,7 @@ impl App {
             let (worker, act, to) = self.acts.under_way.remove(at);
             let worked = worker
                 .join()
-                .unwrap_or_else(|| unseen("Sable can’t tell what came of it".into()).into());
+                .unwrap_or_else(|| unseen("Sable couldn’t verify the result".into()).into());
             self.came(act, worked, to)
         }
     }
@@ -467,7 +467,7 @@ impl App {
                     let back = change.map(|(was, is)| Way::Own(was, is));
                     Worked::from(outcome).with(back)
                 }
-                None => not("Sable has no setting like that").into(),
+                None => not("Sable doesn’t have that setting").into(),
             },
             Act::Note { text } => entry(self.save_entry(text.clone(), Some(0), false)),
             Act::Remind { text, when } => {
@@ -514,7 +514,7 @@ impl App {
                 }
                 self.ui.dirty = true;
                 let back = Way::Timer(body.clone(), *all, left);
-                Worked::from(done("The timer is stopped".into())).with(Some(back))
+                Worked::from(done("Timer stopped".into())).with(Some(back))
             }
             _ => Outcome::Not {
                 says: "Several timers are running. Choose one in Notes & Alerts".into(),
@@ -536,8 +536,8 @@ impl App {
         }
         if ways.is_empty() {
             let says = match self.acts.acted {
-                Some(_) => "That can’t be taken back",
-                None => "There is nothing to take back",
+                Some(_) => "That can’t be undone",
+                None => "Nothing to undo",
             };
             return self.answer_act(&act, not(says), to);
         }
@@ -562,25 +562,25 @@ impl App {
                 if !desktop::holds(&now, &is) {
                     return work::theirs("That setting");
                 }
-                let says = "Your previous setting is back".into();
+                let says = "Restored your previous setting".into();
                 self.patch_spoken(was, says).0
             }
             Way::Entry(id) => {
                 let there = self.notebook.entries.iter().any(|n| n.id == id && !n.done);
                 if !there {
-                    return not("It is over already");
+                    return not("That’s already done");
                 }
                 self.ui.dirty = true;
                 match self.notebook.edit(id, String::new(), 0, false, true) {
-                    true => done("It is gone again".into()),
-                    false => not("Couldn’t take that entry away"),
+                    true => done("Removed that entry".into()),
+                    false => not("Couldn’t remove that entry"),
                 }
             }
             Way::Timer(body, all, left) => {
                 self.ui.dirty = true;
                 match self.notebook.run_timer(body, all, left) {
-                    Some(_) => done("The timer goes on".into()),
-                    None => not("The timer is over"),
+                    Some(_) => done("Timer resumed".into()),
+                    None => not("The timer already ended"),
                 }
             }
             _ => not(OFF),
