@@ -2379,6 +2379,11 @@ fn main() -> AnyResult<()> {
         platform_win::agents::hooks::run(&std::env::args().nth(2).ok_or("Missing harness")?)?;
         return Ok(());
     }
+    // Before anything here touches a path of the user's.
+    artifacts::leave_alone(platform_win::apart::is);
+    if let Some(data) = storage::data_dir() {
+        platform_win::apart::begin(&data)
+    }
     if let Some(code) = files::role() {
         std::process::exit(code)
     }
@@ -2550,7 +2555,11 @@ fn run() -> AnyResult<()> {
                 eprintln!("Sable is already running with this profile.");
                 return Ok(());
             };
-            _only = name
+            _only = name;
+            // While it can still be seen whether the profile is an older one.
+            if let Err(e) = platform_win::apart::write_first(&dir) {
+                eprintln!("The drives that are left alone: {e}")
+            }
         }
     }
     let keys = if flag().is_none() {

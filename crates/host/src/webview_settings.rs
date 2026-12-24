@@ -355,8 +355,20 @@ pub(super) fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
             p.search_roots = files::roots(old);
         }
     }
-    if p.search_roots.iter().any(|path| !files::allowed(path)) {
+    // A folder on a drive that is left alone cannot be added. One that was
+    // there before the drive was waits for it, and the page does not show it.
+    let old_roots = &old.search_roots;
+    let mut new = p.search_roots.iter();
+    if new.any(|path| !files::allowed(path) && !old_roots.contains(path)) {
         return None;
+    }
+    if patch.get("search_roots").is_some() {
+        let waits = old_roots.iter().filter(|r| !files::allowed(r));
+        let waits: Vec<_> = waits
+            .filter(|r| !p.search_roots.contains(r))
+            .cloned()
+            .collect();
+        p.search_roots.extend(waits)
     }
     if loopback(&p.local_stt_url).is_none()
         || loopback(&p.local_llm_url).is_none()
@@ -503,6 +515,11 @@ impl Settings {
     }
     pub fn invalidate_imports(&mut self) {
         self.cache.imports = None;
+    }
+    /// Other drives may be searched than before.
+    pub fn search_elsewhere(&mut self) {
+        self.cache.search_env = None;
+        self.dirty = true
     }
     pub fn invalidate_writing(&mut self) {
         self.cache.writing = None;
@@ -1097,7 +1114,8 @@ impl App {
                 "available":!self.glass_failed,
                 "tunable":self.glass.as_ref().is_none_or(glass::Glass::tunable)},
             "fixed_drives":fixed_drives,
-            "folders":folders,"roots":files::roots(&b.prefs),"custom":b.prefs.search_roots,
+            "folders":folders,"roots":files::roots(&b.prefs),
+            "custom":b.prefs.search_roots.iter().filter(|r| files::allowed(r)).collect::<Vec<_>>(),
             "everything_running":everything_running,"hotkey":search_hotkey,
             "hotkey_status":hotkey_status,"writable":b.writable,"dock_pins":pins,
             "dock_shortcuts":shortcuts,"dock_widgets":widgets,"max_pins":storage::MAX_PINS,
@@ -1116,6 +1134,7 @@ impl App {
         state["state"]["deeds"] = json!(self.deeds.records);
         state["state"]["activity"] = self.activity.snapshot();
         state["state"]["files"] = self.file_page();
+        state["state"]["left_alone"] = json!(platform_win::apart::now());
         state["state"]["search_depths"] = json!({
             "Quick":SearchScopePreset::Quick.default_depth(),
             "Standard":SearchScopePreset::Standard.default_depth(),

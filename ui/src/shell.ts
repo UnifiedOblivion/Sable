@@ -406,6 +406,8 @@ export type Snapshot = {
   agents: AgentTools
   dock_shortcuts: BuiltIn[]; dock_widgets: BuiltIn[]; max_pins: number; displays: Display[]
   preferences: Prefs; folders: string[]; fixed_drives: string[]; roots: string[]; custom: string[]
+  /** The letters of the drives Sable leaves alone. */
+  left_alone?: string[]
   controls: Control[]; materials: Material[]; hardware: Hardware; voice: VoiceStatus; import?: ImportStatus
   glass: { active: number; available: boolean; tunable?: boolean }
   everything_running: boolean; hotkey: string; hotkey_status?: Record<string, HotkeyStatus>; writable?: boolean
@@ -449,13 +451,16 @@ export type FilesPage = {
   found: 'whole' | 'copied' | 'lost' | 'held'
   /** The last choice could be written down. */
   kept: boolean
-  /** Nothing until every drive has answered, or had its time. No id: it did not. */
-  drives?: { id?: string | null; name?: string | null; kind: 'fixed' | 'removable' | 'network' | 'away'; here: boolean; never: boolean }[] | null
-  /** Drives Sable never looks at, whatever is chosen here. */
+  /** Nothing until every drive has answered, or had its time. One that did not goes by its letter.
+   *  `apart` is there and left alone, so nothing more is known of it. `needed`: Windows or Sable is on it. */
+  drives?: { id: string; name?: string | null; kind: 'fixed' | 'removable' | 'network' | 'apart' | 'away'; never: boolean; needed: boolean }[] | null
+  /** Drives that are left alone whatever is chosen here. */
   alone: string[]
-  /** What the engine says of the list of drives. `damaged` is not an empty one: nothing is changed until it is said again. */
+  /** `damaged` is not an empty list. What is still known of it holds until it is made again. */
   list: 'asked' | 'known' | 'damaged' | 'nobody'
-  /** The engine did not take the last change. */
+  /** The engine's own list was damaged too, and it changes nothing at all until then. */
+  stopped: boolean
+  /** The last change could not be kept. */
   refused: boolean
   /** Who is left out of the menu, because it hung or ended the process. */
   out: { id: string; name: string; file: string }[]

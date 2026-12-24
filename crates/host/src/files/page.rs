@@ -1,23 +1,29 @@
 //! What the page of Files in Settings shows and changes: what was chosen, the
-//! drives that are never changed, and who is left out of the menu.
+//! drives that are left alone, and who is left out of the menu.
 //!
 //! It is there while that page is on screen, and at no other time. Whatever
 //! may wait is asked on a thread of its own: the drives, the libraries of
-//! other makers, and the engine, which has the list of drives and is the only
-//! one that can say whether it could be read.
+//! other makers, and the engine.
+//!
+//! The list of drives is Sable's own, [`apart`]. The engine that changes files
+//! has one as well, behind it: it changes nothing on those drives whoever
+//! asks, and nothing at all where it cannot read its list. What is chosen here
+//! goes into both, and a drive that is in one of them is shown as listed.
 use super::{
     choices::{self, Found, Names, Writer},
     guest::left::Left,
 };
 use ::files::Choices;
 use fileops::{client::Client, sys::VolumeId, talk::Hear};
-use platform_win::listing::{self, Drive, DriveKind, Watch};
+use platform_win::{
+    apart::{self, Entry},
+    listing::{self, Drive, DriveKind, Watch},
+};
 use serde_json::{json, Value};
 use std::{
-    collections::HashMap,
     io,
-    path::PathBuf,
-    sync::{atomic::AtomicBool, mpsc, Arc},
+    path::{Path, PathBuf},
+    sync::{atomic::AtomicBool, mpsc, Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 use windows::Win32::{
@@ -28,15 +34,17 @@ use windows::Win32::{
 
 /// Something was read, or the engine has answered.
 pub const NEWS: u32 = WM_APP + 73;
-/// A drive that has not answered by then cannot be chosen.
+/// A drive that has not answered by then goes by its letter.
 const ANSWERS: Duration = Duration::from_secs(4);
 
-/// A drive that is there now.
+/// A drive that is there now, and not left alone.
+#[derive(Clone)]
 struct Volume {
-    name: String,
+    /// How it would stand in the list.
+    entry: Entry,
     kind: &'static str,
-    /// None where it did not answer, or has nothing to be known by.
-    id: Option<VolumeId>,
+    /// Windows, the user's own folder or Sable is on it.
+    needed: bool,
 }
 /// Somebody who is left out of the menu.
 struct Out {
@@ -48,7 +56,10 @@ enum News {
     /// With how often something had been chosen when it was read.
     Chosen(Choices, Found, Option<u64>),
     Out(Vec<Out>),
-    Drives(Vec<Volume>),
+    /// The drives there are, and the letters that those in the list have now.
+    Drives(Vec<Volume>, Vec<(String, char)>),
+    /// The list with this number was written down, or could not be.
+    Listed(u64, bool),
     Watching(Watch),
     /// Something in Sable's folder has changed.
     Changed,
@@ -70,7 +81,14 @@ impl Post {
         }
     }
 }
-/// The drives that are never changed, as the engine has them.
+/// A list that was made here and is not in both places yet.
+struct Making {
+    count: u64,
+    entries: Vec<Entry>,
+    /// The question to the engine, once Sable's own list is written.
+    asked: Option<u128>,
+}
+/// The drives that are left alone, as the engine has them.
 enum List {
     /// It has not answered yet.
     Asked,
@@ -92,15 +110,26 @@ pub struct Page {
     kept: bool,
     out: Vec<Out>,
     drives: Option<Vec<Volume>>,
-    /// What the drives in the list were called when they were put into it.
-    names: HashMap<String, String>,
+    /// The letters that the drives in the list have now.
+    letters: Vec<(String, char)>,
+    /// Taken off the list just now. They keep their rows until the drives have
+    /// been looked at again, and the keyboard its place.
+    leaving: Vec<Entry>,
+    own: apart::List,
     engine: Client,
     list: List,
-    /// The list that was made here last and is not confirmed yet.
-    sent: Option<(u128, Vec<VolumeId>)>,
-    /// The engine did not take it.
+    making: Option<Making>,
+    count: u64,
+    /// The newest list, for whoever writes it down.
+    waits: Arc<Mutex<Option<(u64, Vec<Entry>)>>>,
+    /// The last list could not be kept.
     refused: bool,
+    /// Something is left alone that was not, or the other way round.
+    changed: bool,
     _watch: Option<Watch>,
+}
+fn held<T>(what: &Mutex<T>) -> MutexGuard<'_, T> {
+    what.lock().unwrap_or_else(|e| e.into_inner())
 }
 /// Whatever may wait does it there.
 fn away(work: impl FnOnce() + Send + 'static) {
@@ -112,20 +141,36 @@ fn away(work: impl FnOnce() + Send + 'static) {
         eprintln!("The page of Files: {e}")
     }
 }
-fn written(id: VolumeId) -> String {
-    format!("{:032x}-{:016x}", id.guid, id.serial)
+/// What the engine knows a drive by. It has no use for a letter.
+fn volume(entry: &Entry) -> Option<VolumeId> {
+    let (guid, serial) = entry.numbers()?;
+    Some(VolumeId { guid, serial })
 }
-fn meant(text: &str) -> Option<VolumeId> {
-    let (guid, serial) = text.split_once('-')?;
-    Some(VolumeId {
-        guid: u128::from_str_radix(guid, 16).ok()?,
-        serial: u64::from_str_radix(serial, 16).ok()?,
-    })
-    .filter(|id| (id.guid, id.serial) != (0, 0))
+/// Whether both are the same drive.
+fn is_same(a: &Entry, b: &Entry) -> bool {
+    match (volume(a), volume(b)) {
+        (Some(a), Some(b)) => a.either(&b),
+        _ => a.letter.is_some() && a.letter == b.letter,
+    }
+}
+/// Whether it goes by its letter, and that is left alone on every PC. It is
+/// not shown among those the user can choose.
+fn is_fixed(entry: &Entry) -> bool {
+    let always = |l| apart::always().contains(&l);
+    volume(entry).is_none() && entry.letter.is_some_and(always)
+}
+/// The drives nobody can do without: those of Windows, of the user's own
+/// folder and of Sable.
+fn needed(data: &Path) -> Vec<char> {
+    let named = ["SystemRoot", "USERPROFILE"];
+    let named = named.into_iter().filter_map(std::env::var_os);
+    let own = [Some(data.to_owned()), std::env::current_exe().ok()];
+    let all = named.map(PathBuf::from).chain(own.into_iter().flatten());
+    all.filter_map(|p| apart::letter_of(&p)).collect()
 }
 /// The drives there are, each asked for its name and its numbers. One that
 /// does not answer keeps the others waiting only so long.
-fn drives() -> Vec<Volume> {
+fn drives(needed: &[char]) -> Vec<Volume> {
     let all = listing::drives();
     let all: Vec<Drive> = all
         .into_iter()
@@ -146,11 +191,14 @@ fn drives() -> Vec<Volume> {
         _ => "fixed",
     };
     let volume = |d: &Drive, id: Option<(u128, u64)>| Volume {
-        name: ::files::words::drive(&d.label, d.letter),
+        entry: Entry::new(
+            id.filter(|id| *id != (0, 0))
+                .map_or(String::new(), apart::written),
+            Some(d.letter),
+            ::files::words::drive(&d.label, d.letter),
+        ),
         kind: kind(d),
-        id: id
-            .map(|(guid, serial)| VolumeId { guid, serial })
-            .filter(|id| (id.guid, id.serial) != (0, 0)),
+        needed: needed.contains(&d.letter),
     };
     let mut found: Vec<Volume> = all.iter().map(|d| volume(d, None)).collect();
     let end = Instant::now() + ANSWERS;
@@ -169,7 +217,7 @@ impl Page {
         let post = Post { to, thread };
         // It is small and lies beside the settings that are read here, too.
         let (choices, found) = choices::read(&data);
-        let names = choices::drives(&data);
+        let own = apart::list_in(&data);
         let heard = post.clone();
         let engine = Client::new(&fileops::work::home(&data), start, move |number, hear| {
             heard.send(News::Heard(number, hear))
@@ -185,11 +233,16 @@ impl Page {
             kept: true,
             out: vec![],
             drives: None,
-            names,
+            letters: vec![],
+            leaving: vec![],
+            own,
             engine,
             list: List::Asked,
-            sent: None,
+            making: None,
+            count: 0,
+            waits: Arc::default(),
             refused: false,
+            changed: false,
             _watch: None,
         };
         page.look();
@@ -212,8 +265,13 @@ impl Page {
     }
     /// See which drives there are. One may have been plugged in.
     pub fn look(&mut self) {
-        let post = self.post.clone();
-        away(move || post.send(News::Drives(drives())))
+        let (post, data) = (self.post.clone(), self.data.clone());
+        away(move || {
+            let listed = apart::list_in(&data).drives;
+            let at = listed.iter().filter_map(|d| Some((d.key(), d.at()?)));
+            let at = at.collect();
+            post.send(News::Drives(drives(&needed(&data)), at))
+        })
     }
     fn look_at_others(&self) {
         let (post, data) = (self.post.clone(), self.data.clone());
@@ -249,9 +307,19 @@ impl Page {
                     }
                 }
                 News::Out(out) => self.out = out,
-                News::Drives(drives) => self.drives = Some(drives),
+                News::Drives(drives, at) => {
+                    (self.drives, self.letters) = (Some(drives), at);
+                    let making = self.making.as_ref();
+                    if making.is_none_or(|m| m.asked.is_some()) {
+                        self.leaving.clear()
+                    }
+                }
+                News::Listed(count, kept) => self.listed_down(count, kept),
                 News::Watching(watch) => self._watch = Some(watch),
                 News::Changed => {
+                    if self.making.is_none() {
+                        self.own = apart::list_in(&self.data)
+                    }
                     self.read_again();
                     self.look_at_others()
                 }
@@ -267,23 +335,46 @@ impl Page {
     fn heard(&mut self, number: u128, hear: Hear) {
         // An answer to an older list says nothing about the one that was made
         // since.
-        let mine = self.sent.as_ref().is_none_or(|s| s.0 == number);
+        let making = self.making.as_ref();
+        let mine = making.is_none_or(|m| m.asked == Some(number));
         match hear {
             Hear::Never(drives, known) if mine || !known => {
-                self.sent = None;
+                self.making = None;
                 self.list = if known {
                     List::Known(drives)
                 } else {
                     List::Damaged
                 }
             }
-            Hear::Refused(_) if mine && self.sent.is_some() => {
-                (self.sent, self.refused) = (None, true);
+            Hear::Refused(_) if mine && making.is_some() => {
+                (self.making, self.refused) = (None, true);
                 self.engine.never(None);
             }
-            Hear::NoWorker(_) => (self.sent, self.list) = (None, List::Nobody),
+            Hear::NoWorker(_) => (self.making, self.list) = (None, List::Nobody),
             _ => {}
         }
+    }
+    /// Sable's own list is on the disk, or not. Then it is the engine's turn.
+    fn listed_down(&mut self, count: u64, kept: bool) {
+        self.changed |= kept;
+        let Some(making) = self.making.as_mut().filter(|m| m.count == count) else {
+            return;
+        };
+        if kept {
+            self.own = apart::List {
+                drives: making.entries.clone(),
+                known: true,
+            };
+            let drives = making.entries.iter().filter_map(volume).collect();
+            making.asked = Some(self.engine.never(Some(drives)))
+        } else {
+            (self.making, self.refused) = (None, true)
+        }
+        self.look()
+    }
+    /// Whether other drives are left alone since this was asked last.
+    pub fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
     }
     /// The user has chosen something. Says what holds now.
     pub fn choose(&mut self, what: Names) -> Choices {
@@ -315,74 +406,130 @@ impl Page {
         })
     }
     /// The list as the user has made it, confirmed or not.
-    fn listed(&self) -> Option<&[VolumeId]> {
-        match (&self.sent, &self.list) {
-            (Some((_, drives)), _) | (None, List::Known(drives)) => Some(drives),
-            _ => None,
+    fn listed(&self) -> Vec<Entry> {
+        if let Some(making) = &self.making {
+            return making.entries.clone();
         }
+        let mut all = self.own.drives.clone();
+        if let List::Known(drives) = &self.list {
+            for id in drives {
+                let id = apart::written((id.guid, id.serial));
+                let only = Entry::new(id, None, String::new());
+                if !all.iter().any(|e| is_same(e, &only)) {
+                    all.push(only)
+                }
+            }
+        }
+        all
     }
-    /// Never change this drive, or change it again.
+    /// The drive that this name stands for on the page.
+    fn meant(&self, id: &str) -> Option<Entry> {
+        let there = self.drives.iter().flatten().map(|v| v.entry.clone());
+        let mut known = self.listed().into_iter().chain(there);
+        let known = known.find(|e| e.key() == id);
+        known.or_else(|| apart::meant(id).map(|_| Entry::new(id.into(), None, String::new())))
+    }
+    fn is_needed(&self, entry: &Entry) -> bool {
+        let mut there = self.drives.iter().flatten();
+        there.any(|v| v.needed && is_same(&v.entry, entry))
+    }
+    /// Leave this drive alone, or no longer.
     pub fn never(&mut self, id: &str, on: bool) {
-        let (Some(id), Some(listed)) = (meant(id), self.listed()) else {
+        let known = self.own.known && matches!(self.list, List::Known(_));
+        let Some(drive) = self.meant(id).filter(|_| known || self.making.is_some()) else {
             return;
         };
-        let mut drives = listed.to_vec();
-        drives.retain(|d| !d.either(&id));
+        let mut entries = self.listed();
+        entries.retain(|e| !is_same(e, &drive));
+        self.leaving.retain(|e| !is_same(e, &drive));
         if on {
-            drives.push(id)
+            entries.push(drive)
+        } else {
+            self.leaving.push(drive)
         }
-        self.send(drives)
+        self.send(entries)
     }
     /// The whole list, said again because the old one could not be read.
     pub fn never_only(&mut self, ids: &[String]) {
-        self.send(ids.iter().filter_map(|id| meant(id)).collect())
+        let mut entries: Vec<Entry> = ids.iter().filter_map(|id| self.meant(id)).collect();
+        // What the page does not show was not left out by the user.
+        let hidden = self.own.drives.iter().filter(|e| is_fixed(e));
+        let hidden = hidden.filter(|e| !entries.iter().any(|o| is_same(o, e)));
+        let hidden: Vec<Entry> = hidden.cloned().collect();
+        entries.extend(hidden);
+        self.send(entries)
     }
     /// Try to reach the engine once more.
     pub fn ask_engine(&mut self) {
         self.list = List::Asked;
         self.engine.never(None);
     }
-    fn send(&mut self, drives: Vec<VolumeId>) {
-        let there = self.drives.iter().flatten();
-        let there = there.filter_map(|v| Some((written(v.id?), v.name.clone())));
-        self.names.extend(there);
-        let listed: Vec<String> = drives.iter().map(|d| written(*d)).collect();
-        self.names.retain(|id, _| listed.contains(id));
-        let (data, names) = (self.data.clone(), self.names.clone());
-        away(move || {
-            if let Err(e) = choices::call_drives(&data, &names) {
-                eprintln!("The page of Files: names of drives: {e}")
-            }
-        });
+    fn send(&mut self, mut entries: Vec<Entry>) {
+        entries.retain(|e| !self.is_needed(e));
+        self.count += 1;
         self.refused = false;
-        self.sent = Some((self.engine.never(Some(drives.clone())), drives))
+        *held(&self.waits) = Some((self.count, entries.clone()));
+        self.making = Some(Making {
+            count: self.count,
+            entries,
+            asked: None,
+        });
+        let (post, data, waits) = (self.post.clone(), self.data.clone(), self.waits.clone());
+        away(move || {
+            // Whoever comes first writes the newest, and the others nothing.
+            static ONE: Mutex<()> = Mutex::new(());
+            let _alone = held(&ONE);
+            let Some((count, entries)) = held(&waits).take() else {
+                return;
+            };
+            let kept = apart::keep(&data, entries);
+            if let Err(e) = &kept {
+                eprintln!("The page of Files: the drives that are left alone: {e}")
+            }
+            post.send(News::Listed(count, kept.is_ok()))
+        })
+    }
+    /// The drives on the page, by their letters. Those that are not there come
+    /// last.
+    fn rows(&self, there: &[Volume]) -> Vec<Value> {
+        let listed: Vec<Entry> = self.listed();
+        let at = |e: &Entry| self.letters.iter().find(|l| l.0 == e.key()).map(|l| l.1);
+        let mut rows: Vec<(Option<char>, Value)> = vec![];
+        for v in there {
+            let is = listed.iter().any(|e| is_same(e, &v.entry));
+            rows.push((
+                v.entry.letter,
+                json!({"id":v.entry.key(),"name":v.entry.name,"kind":v.kind,"never":is,
+                    "needed":v.needed}),
+            ))
+        }
+        let on = listed.iter().map(|e| (e, true));
+        for (e, on) in on.chain(self.leaving.iter().map(|e| (e, false))) {
+            if is_fixed(e) || there.iter().any(|v| is_same(&v.entry, e)) {
+                continue;
+            }
+            let at = at(e);
+            let name = Some(&e.name).filter(|n| !n.is_empty());
+            let kind = if at.is_some() { "apart" } else { "away" };
+            rows.push((
+                at,
+                json!({"id":e.key(),"name":name,"kind":kind,"never":on,"needed":false}),
+            ))
+        }
+        rows.sort_by_key(|(at, _)| (at.is_none(), *at));
+        rows.into_iter().map(|r| r.1).collect()
     }
     /// All of it, for the page.
     pub fn state(&self) -> Value {
-        let listed = self.listed().unwrap_or_default();
-        let there = self.drives.as_deref().unwrap_or_default();
-        let is = |id: &VolumeId| listed.iter().any(|l| l.either(id));
-        let mut drives: Vec<Value> = there
-            .iter()
-            .map(|v| {
-                json!({"id":v.id.map(written),"name":v.name,"kind":v.kind,"here":true,
-                    "never":v.id.is_some_and(|id| is(&id))})
-            })
-            .collect();
-        let away = |id: &&VolumeId| !there.iter().any(|v| v.id.is_some_and(|v| v.either(id)));
-        if self.drives.is_some() {
-            drives.extend(listed.iter().filter(away).map(|id| {
-                let id = written(*id);
-                json!({"name":self.names.get(&id),"id":id,"kind":"away","here":false,"never":true})
-            }))
-        }
+        let drives = self.drives.as_deref().map(|there| self.rows(there));
         let out = |o: &Out| json!({"id":o.id,"name":o.name,"file":o.file.to_string_lossy()});
         let list = match self.list {
-            _ if self.sent.is_some() => "known",
+            _ if self.making.is_some() => "known",
+            List::Nobody => "nobody",
+            _ if !self.own.known => "damaged",
             List::Asked => "asked",
             List::Known(_) => "known",
             List::Damaged => "damaged",
-            List::Nobody => "nobody",
         };
         json!({
             "choices":choices::written(&self.choices),
@@ -393,9 +540,11 @@ impl Page {
                 Found::Held => "held",
             },
             "kept":self.kept,
-            "drives":self.drives.is_some().then_some(drives),
-            "alone":listing::left_alone(),
+            "drives":drives,
+            "alone":apart::always(),
             "list":list,
+            // Nothing at all is changed before the list is made again.
+            "stopped":matches!(self.list, List::Damaged) && self.making.is_none(),
             "refused":self.refused,
             "out":self.out.iter().map(out).collect::<Vec<_>>(),
         })
@@ -406,7 +555,19 @@ impl Page {
 mod tests {
     use super::*;
     use fileops::{guard::Guard, work, Real};
-    use std::{path::Path, sync::Mutex};
+
+    /// Two drives that are not there.
+    const STICK: &str = "0000000000000000000000000000002a-0000000000000007";
+    const OTHER: &str = "0000000000000000000000000000002b-0000000000000008";
+    /// Until a list that was made is in both places, or is refused.
+    fn finish(page: &mut Page) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while page.making.is_some() {
+            assert!(Instant::now() < end, "{:#}", page.state());
+            page.take_news();
+            std::thread::sleep(Duration::from_millis(5))
+        }
+    }
 
     /// A folder below the system's temporary one, and an engine that cannot
     /// reach anything outside of it.
@@ -475,46 +636,113 @@ mod tests {
     }
 
     #[test]
-    fn the_drives_that_are_never_changed_are_the_engines_own_list() {
+    fn the_drives_that_are_left_alone_are_in_both_lists() {
         let room = Room::new("never");
         let mut page = room.page();
         let state = until(&mut page, known);
         assert!(never(&state).is_empty());
-        let drives = state["drives"].as_array().unwrap();
-        assert!(drives
-            .iter()
-            .all(|d| !d["name"].as_str().unwrap().contains("(D:)")));
-        let system = drives
-            .iter()
-            .find(|d| d["name"].as_str().unwrap().ends_with("(C:)"))
-            .unwrap();
-        let (id, name) = (system["id"].as_str().unwrap(), system["name"].clone());
-        page.never(id, true);
-        // It is shown at once, and the engine confirms it.
-        assert_eq!(never(&page.state()).len(), 1);
-        until(&mut page, |_| true);
-        let end = Instant::now() + Duration::from_secs(10);
-        while page.sent.is_some() && Instant::now() < end {
-            until(&mut page, |_| true);
-            std::thread::sleep(Duration::from_millis(5))
-        }
-        assert!(page.sent.is_none() && !page.refused);
-        // Another drive that is not there today stays in it.
-        page.never("0000000000000000000000000000002a-0000000000000007", true);
-        until(&mut page, |s| never(s).len() == 2);
-        while page.sent.is_some() {
-            page.take_news();
-            std::thread::sleep(Duration::from_millis(5))
-        }
+        let row = |state: &Value, id: &str| {
+            let rows = state["drives"].as_array().unwrap().iter();
+            rows.cloned().find(|d| d["id"] == id)
+        };
+        // Those that nobody can do without cannot be chosen.
+        let windows = std::env::var_os("SystemRoot").unwrap();
+        let letter = apart::letter_of(Path::new(&windows)).unwrap();
+        let system = listing::numbers(Path::new(&format!(r"{letter}:\"))).unwrap();
+        let system = apart::written(system);
+        assert_eq!(row(&state, &system).unwrap()["needed"], true);
+        page.never(&system, true);
+        assert!(never(&page.state()).is_empty());
+        finish(&mut page);
+        page.take_changed();
+
+        // A stick, and a drive that does not answer. No drive has its letter.
+        let used = listing::drives();
+        let free = |l: &char| used.iter().all(|d| d.letter != *l);
+        let mut free = ('G'..='Z').rev().filter(free);
+        let (free, silent) = (free.next().unwrap(), free.next().unwrap());
+        let named =
+            |id: &str, letter| Entry::new(id.into(), Some(letter), format!("A drive ({letter}:)"));
+        let volume = |entry| Volume {
+            entry,
+            kind: "removable",
+            needed: false,
+        };
+        // Played here, for a test plugs nothing in.
+        let there = vec![volume(named(STICK, free)), volume(named("", silent))];
+        page.post.send(News::Drives(there, vec![]));
+        let by_letter = format!("{silent}:");
+        until(&mut page, |s| row(s, &by_letter).is_some());
+        page.never(STICK, true);
+        // It is shown at once.
+        assert_eq!(row(&page.state(), STICK).unwrap()["never"], true);
+        finish(&mut page);
+        assert!(!page.refused && page.take_changed() && !page.take_changed());
+        let own = || apart::list_in(&room.dir).drives;
+        assert_eq!(own(), [named(STICK, free)]);
+        let engines = |page: &Page| match &page.list {
+            List::Known(all) => all.len(),
+            _ => panic!(),
+        };
+        assert_eq!(engines(&page), 1);
+        let away = until(&mut page, |s| row(s, &by_letter).is_none());
+        assert_eq!(row(&away, STICK).unwrap()["kind"], "away");
+        // The engine has no use for a letter, and Sable has. One that no drive
+        // has cannot be chosen.
+        page.never(&by_letter, true);
+        assert!(page.making.is_none());
+        let there = vec![volume(named("", silent))];
+        page.post.send(News::Drives(there, vec![]));
+        until(&mut page, |s| row(s, &by_letter).is_some());
+        page.never(&by_letter, true);
+        finish(&mut page);
+        assert_eq!((own().len(), engines(&page)), (2, 1));
         drop(page);
         room.is_quiet();
         let mut page = room.page();
         let state = until(&mut page, |s| known(s) && never(s).len() == 2);
-        let names: Vec<&Value> = never(&state).iter().map(|d| &d["name"]).collect();
-        assert_eq!(names, [&name, &Value::Null]);
-        assert_eq!(never(&state)[1]["here"], false);
-        page.never(id, false);
-        until(&mut page, |s| never(s).len() == 1);
+        let name = format!("A drive ({free}:)");
+        assert_eq!(never(&state)[0]["name"], name);
+        // Off the list its row stays until the drives have been looked at.
+        page.never(&by_letter, false);
+        assert_eq!(row(&page.state(), &by_letter).unwrap()["never"], false);
+        until(&mut page, |s| row(s, &by_letter).is_none());
+        finish(&mut page);
+        assert_eq!(own().len(), 1);
+        drop(page);
+        room.is_quiet();
+        // What only the engine knows of is shown as well, and nothing is lost
+        // when the list is made from it.
+        for file in ["left-alone.json", "left-alone.backup.json"] {
+            std::fs::remove_file(room.dir.join(file)).unwrap()
+        }
+        let mut page = room.page();
+        let state = until(&mut page, |s| known(s) && never(s).len() == 1);
+        assert_eq!(row(&state, STICK).unwrap()["name"], Value::Null);
+        drop(page);
+        room.is_quiet()
+    }
+    /// It is left alone in any case, so there is no switch for it. The list
+    /// has it all the same, whatever is chosen here.
+    #[test]
+    fn d_stays_in_the_list_of_an_older_profile() {
+        let room = Room::new("older");
+        std::fs::write(room.dir.join("state.json"), "{}").unwrap();
+        let keys = || {
+            let list = apart::list_in(&room.dir);
+            list.drives.iter().map(Entry::key).collect::<Vec<_>>()
+        };
+        assert_eq!(keys(), ["D:"]);
+        let mut page = room.page();
+        let state = until(&mut page, known);
+        assert!(never(&state).is_empty());
+        assert_eq!(state["alone"], json!(["D"]));
+        page.never(STICK, true);
+        finish(&mut page);
+        assert_eq!(keys(), ["D:", STICK]);
+        page.never_only(&[]);
+        finish(&mut page);
+        assert_eq!(keys(), ["D:"]);
         drop(page);
         room.is_quiet()
     }
@@ -525,11 +753,21 @@ mod tests {
         let room = Room::new("damaged");
         let mut page = room.page();
         until(&mut page, known);
-        page.never("0000000000000000000000000000002a-0000000000000007", true);
-        while page.sent.is_some() {
-            page.take_news();
-            std::thread::sleep(Duration::from_millis(5))
-        }
+        page.never(STICK, true);
+        finish(&mut page);
+        drop(page);
+        room.is_quiet();
+        // Sable's own one. The copy still names the drive.
+        std::fs::write(room.dir.join("left-alone.json"), "{").unwrap();
+        let mut page = room.page();
+        let damaged = |s: &Value| s["list"] == "damaged" && s["drives"].is_array();
+        let state = until(&mut page, damaged);
+        assert_eq!((never(&state).len(), &state["stopped"]), (1, &json!(false)));
+        page.never(STICK, false);
+        assert_eq!(page.state()["list"], "damaged");
+        page.never_only(&[STICK.into()]);
+        finish(&mut page);
+        assert!(known(&page.state()) && apart::list_in(&room.dir).known);
         drop(page);
         room.is_quiet();
         let home = work::home(&room.dir);
@@ -542,20 +780,16 @@ mod tests {
             }
         }
         let mut page = room.page();
-        let state = until(&mut page, |s| {
-            s["list"] == "damaged" && s["drives"].is_array()
-        });
-        assert!(never(&state).is_empty());
+        let state = until(&mut page, damaged);
+        assert_eq!((never(&state).len(), &state["stopped"]), (1, &json!(true)));
         // One switch alone does not say that the rest of the list is empty.
-        page.never("0000000000000000000000000000002a-0000000000000007", true);
+        page.never(OTHER, true);
         assert_eq!(page.state()["list"], "damaged");
-        page.never_only(&["0000000000000000000000000000002a-0000000000000007".into()]);
-        let state = until(&mut page, |s| known(s) && !never(s).is_empty());
-        assert_eq!(never(&state).len(), 1);
-        while page.sent.is_some() {
-            page.take_news();
-            std::thread::sleep(Duration::from_millis(5))
-        }
+        page.never_only(&[OTHER.into()]);
+        finish(&mut page);
+        let state = until(&mut page, known);
+        assert_eq!((never(&state).len(), &state["stopped"]), (1, &json!(false)));
+        assert_eq!(never(&state)[0]["id"], OTHER);
         drop(page);
         room.is_quiet();
         let mut page = room.page();
@@ -569,8 +803,9 @@ mod tests {
         let mut page = Page::open(room.dir.clone(), || Err(io::ErrorKind::NotFound.into()));
         let state = until(&mut page, |s| s["list"] == "nobody");
         assert_eq!(state["choices"]["hidden"], false);
-        page.never("0000000000000000000000000000002a-0000000000000007", true);
-        assert_eq!(page.state()["list"], "nobody")
+        page.never(STICK, true);
+        assert_eq!(page.state()["list"], "nobody");
+        assert!(apart::list_in(&room.dir).drives.is_empty())
     }
     /// Two windows side by side: Files with its keys, and Settings.
     #[test]
@@ -609,10 +844,8 @@ mod tests {
     fn a_drive_is_known_by_what_the_engine_knows_it_by() {
         let (guid, serial) = listing::numbers(Path::new(r"C:\")).unwrap();
         assert!(guid != 0 && serial != 0);
-        let id = VolumeId { guid, serial };
-        assert_eq!(meant(&written(id)), Some(id));
-        assert_eq!(meant("0-0"), None);
-        assert_eq!(meant("x"), None);
+        let entry = Entry::new(apart::written((guid, serial)), None, String::new());
+        assert_eq!(super::volume(&entry), Some(VolumeId { guid, serial }));
         assert_eq!(listing::numbers(Path::new(r"D:\")), None)
     }
 }

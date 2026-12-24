@@ -4,7 +4,7 @@ use super::{entries::*, *};
 use std::{
     ffi::c_void,
     os::windows::ffi::{OsStrExt, OsStringExt},
-    path::{Component, Path, PathBuf, Prefix},
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 use windows::{
@@ -87,12 +87,9 @@ pub fn is_folder(path: &Path) -> bool {
     let found = unsafe { GetFileAttributesW(PCWSTR(name.as_ptr())) };
     found != INVALID_FILE_ATTRIBUTES && found & 0x10 != 0
 }
-/// Sable never reads or writes drive D.
+/// Whether a path is on a drive that Sable leaves alone.
 pub fn kept_out(path: &Path) -> bool {
-    matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(
-        p.kind(),
-        Prefix::Disk(b) | Prefix::VerbatimDisk(b) if b.eq_ignore_ascii_case(&b'D')
-    ))
+    crate::apart::holds(path)
 }
 /// A path as Windows takes it at any length and with any name in it, with the
 /// nought at its end.
@@ -212,11 +209,7 @@ pub fn numbers(root: &Path) -> Option<(u128, u64)> {
     let (root, mut volume) = (verbatim(root), [0u16; 64]);
     let given =
         unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(root.as_ptr()), &mut volume) }.is_ok();
-    let given = given.then(|| {
-        let text = String::from_utf16_lossy(&volume);
-        let number = text.split_once('{')?.1.split_once('}')?.0.replace('-', "");
-        u128::from_str_radix(&number, 16).ok()
-    });
+    let given = given.then(|| crate::apart::number_in(&String::from_utf16_lossy(&volume)));
     Some((given.flatten().unwrap_or(0), carried))
 }
 fn at<T: Copy>(b: &[u64], byte: usize) -> T {

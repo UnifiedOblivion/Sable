@@ -577,7 +577,7 @@
   oncancel={onCancelCapture}
   onrestore={onRestoreShortcut}
 />
-<h2>Import standalone history<span>Optional read-only import. Sable leaves source folders unchanged and skips drive D.</span></h2>
+<h2>Import standalone history<span>Optional read-only import. Sable leaves source folders unchanged and skips drives it leaves alone.</span></h2>
 <section id="s-standalone_import" class:found={found === 'standalone_import'}>
   <div class="row">
     <div>

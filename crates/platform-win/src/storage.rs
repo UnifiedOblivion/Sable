@@ -4,11 +4,16 @@ use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
+/// Where Sable's own files may be. The list of drives that are left alone is
+/// one of them, so it cannot be asked for this.
+fn may_be_ours(path: &Path) -> bool {
+    crate::files::whole(path) && !crate::apart::holds_always(path)
+}
 pub fn data_dir_in(local_app_data: &Path) -> Option<PathBuf> {
-    Some(local_app_data.join("Sable")).filter(|p| crate::files::allowed(p))
+    Some(local_app_data.join("Sable")).filter(|p| may_be_ours(p))
 }
 pub fn legacy_data_dir_in(local_app_data: &Path) -> Option<PathBuf> {
-    Some(local_app_data.join("ObsidianShell")).filter(|p| crate::files::allowed(p))
+    Some(local_app_data.join("ObsidianShell")).filter(|p| may_be_ours(p))
 }
 // Choose once per process. The updater replaces only sable.exe, so the marker
 // survives a restart. Never redirect LOCALAPPDATA for apps launched by Sable.
@@ -20,14 +25,14 @@ enum Profile {
 impl Profile {
     fn detect(exe: &Path) -> io::Result<Self> {
         let folder = exe.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        if !crate::files::allowed(folder) {
+        if !may_be_ours(folder) {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         let marker = folder.join("sable.portable");
         match fs::symlink_metadata(&marker) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::Standard),
             Err(err) => return Err(err),
-            Ok(meta) if meta.is_file() && crate::files::local(&marker) => {}
+            Ok(meta) if meta.is_file() && crate::files::direct(&marker) => {}
             _ => return Err(io::ErrorKind::InvalidData.into()),
         }
         let data = folder.join("Data");
@@ -36,7 +41,7 @@ impl Profile {
             Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
             Err(err) => return Err(err),
         }
-        if !crate::files::local(&data) || !data.is_dir() {
+        if !crate::files::direct(&data) || !data.is_dir() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         Ok(Self::Portable(data))

@@ -212,7 +212,7 @@ export const INDEX: Find[] = [
   [FILES, 'files_pictures', 'Pictures instead of icons', 'files file manager thumbnails previews photos videos documents'],
   [FILES, 'files_network', 'Look into files on the network', 'files file manager share server nas slow thumbnails preview'],
   [FILES, 'files_online', 'Files that are only online', 'files file manager onedrive cloud download placeholder preview'],
-  [FILES, 'files_never', 'Protected drives', 'files file manager never change drive read only backup safe delete protect lock'],
+  [FILES, 'files_never', 'Drives left alone', 'files file manager never change drive skip ignore exclude hide failing bad disk backup safe protect lock'],
   [FILES, 'files_out', 'Other apps in the menu', 'files file manager context menu right click extension shell crashed left out ask again'],
   [9, 'settings_theme', 'Settings appearance', 'theme light dark system'],
   [9, 'settings_density', 'List spacing', 'density compact spacious regular layout'],

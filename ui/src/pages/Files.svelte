@@ -1,6 +1,6 @@
 <script lang="ts">
   /** Sable's own file manager: whether folders open in it, how its windows open, what its lists
-   *  show, what it reads of a file, which drives it never changes, and which programs its menu
+   *  show, what it reads of a file, which drives Sable leaves alone, and which programs its menu
    *  has left out. The choices are kept by Files itself and not with Sable's other settings. */
   import { tick } from 'svelte'
   import Row from '../Row.svelte'
@@ -56,13 +56,16 @@
     : files.found === 'copied' ? 'The settings of Files were damaged. The last good copy is in use.' : '')
 
   // ---- Drives ----
-  // While the list is damaged nothing is sent for a single switch. It is made here, and sent as a whole.
-  let draft = $state<string[]>([])
+  // While the list is damaged nothing is sent for a single switch. It is made here, from what is still
+  // known of it, and sent as a whole.
+  let changed = $state<string[]>()
   const damaged = $derived(files?.list === 'damaged')
-  $effect(() => { if (!damaged) draft = [] })
-  const kinds = { fixed: 'Drive in or on this PC', removable: 'Removable drive', network: 'Network drive', away: 'Not connected now' }
+  const draft = $derived(changed ?? (files?.drives ?? []).filter(d => d.never).map(d => d.id))
+  $effect(() => { if (!damaged) changed = undefined })
+  const kinds = { fixed: 'Drive in or on this PC', removable: 'Removable drive', network: 'Network drive', apart: 'Connected, and left alone', away: 'Not connected now' }
   function never(id: string, on: boolean) {
-    if (damaged) draft = on ? [...draft, id] : draft.filter(d => d !== id)
+    const others = draft.filter(d => d !== id)
+    if (damaged) changed = on ? [...others, id] : others
     else ask('never', { id, on })
   }
 
@@ -167,29 +170,29 @@
 </section>
 
 {:else}
-<h2>Protected drives</h2>
+<h2>Drives left alone</h2>
 <section id="s-files_never" class:found={s.found === 'files_never'}>
-  <Row label="Drives Sable never changes" hint="Sable shows what is on them, and never moves, renames, deletes or saves anything there. Other apps still can. It goes by the drive and not by its letter."/>
-  <Notice inset tone="bad" text={damaged ? 'The list of these drives was damaged. Until you make it again, Sable changes nothing on any drive. Choose the drives, then save the list.'
-    : files?.list === 'nobody' ? 'Sable couldn’t read the list of these drives, so it isn’t known which are protected.'
+  <Row label="Drives Sable leaves alone" hint="For a drive that is failing, or one that Sable should keep away from. Sable doesn’t show, search, read or change anything on it, in Files or anywhere else. Other apps still can. It goes by the drive and not by its letter."/>
+  <Notice inset tone="bad" text={damaged ? `The list of these drives was damaged. Those Sable still knows of are left alone. ${files?.stopped ? 'Until you make the list again, Files changes nothing on any drive. ' : ''}Choose the drives, then save the list.`
+    : files?.list === 'nobody' ? 'The part of Files that changes files doesn’t answer, so this list can’t be changed now.'
     : files?.refused ? 'Sable couldn’t save this list. It is as it was before.' : ''}>
     {#snippet action()}
-      {#if damaged}<button class="add" onclick={() => ask('never_only', { ids: draft })}>{draft.length ? 'Save the list' : 'Protect none'}</button>
+      {#if damaged}<button class="add" onclick={() => ask('never_only', { ids: draft })}>{draft.length ? 'Save the list' : 'Leave none alone'}</button>
       {:else if files?.list === 'nobody'}<button class="add" onclick={() => ask('ask_engine')}><Icon name="retry" size={15}/>Try again</button>{/if}
     {/snippet}
   </Notice>
-  {#each files?.drives ?? [] as drive, i (drive.id ?? i)}
-    {@const name = drive.name || 'A drive without a name'}
-    {@const ready = !!drive.id && (damaged || files?.list === 'known')}
+  {#each files?.drives ?? [] as drive (drive.id)}
+    {@const name = drive.name || (/^[A-Z]:$/.test(drive.id) ? drive.id : 'A drive without a name')}
+    {@const ready = !drive.needed && (damaged || files?.list === 'known')}
     <!-- A row that cannot be used stays readable, because it says why. -->
-    <Row label={name} hint={drive.id ? kinds[drive.kind] : 'It doesn’t answer, so it can’t be protected now.'}>
-      <Switch label="Never change {name}" disabled={!ready} checked={damaged ? draft.includes(drive.id ?? '') : drive.never} onchange={on => never(drive.id!, on)}/>
+    <Row label={name} hint={drive.needed ? 'Windows, your own folder or Sable is on it.' : kinds[drive.kind]}>
+      <Switch label="Leave {name} alone" disabled={!ready} checked={damaged ? draft.includes(drive.id) : drive.never} onchange={on => never(drive.id, on)}/>
     </Row>
   {:else}
     <Row label={files ? 'Looking for drives…' : 'Drives'} off/>
   {/each}
   {#each files?.alone ?? [] as letter (letter)}
-    <Row label="{letter}:" hint="Sable never opens this drive at all."><span class="fact"><Icon name="lock" size={14}/>Always</span></Row>
+    <Row label="{letter}:" hint="Left alone on every PC."><span class="fact"><Icon name="lock" size={14}/>Always</span></Row>
   {/each}
 </section>
 

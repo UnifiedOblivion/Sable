@@ -58,8 +58,8 @@ pub fn quick() -> Option<Quick> {
     waits::may();
     let _apartment = Apartment::enter();
     let drives = unsafe { GetLogicalDrives() };
-    // A drive that was pulled out would only be asked in vain, and D is
-    // never asked at all.
+    // A drive that was pulled out would only be asked in vain, and one that is
+    // left alone is never asked at all.
     let there = |path: &Path| {
         let letter = path.to_string_lossy().bytes().next().unwrap_or(0);
         let drive = letter.to_ascii_uppercase().wrapping_sub(b'A');

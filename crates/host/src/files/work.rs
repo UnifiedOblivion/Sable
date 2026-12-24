@@ -11,7 +11,7 @@ use super::{
     News, Post,
 };
 use files::{Choices, First, Loaded, Ordered};
-use platform_win::{clipboard, listing::*, storage, Apartment};
+use platform_win::{apart, clipboard, listing::*, storage, Apartment};
 use render::{Image, Preferences};
 use std::{
     collections::HashMap,
@@ -318,7 +318,9 @@ impl Work {
             let (choices, found) = choices::read(&data);
             let count = count.filter(|_| found != choices::Found::Held);
             let looks = settings(&data).map(Box::new);
-            post.send(News::Settings(looks, count.map(|count| (choices, count))))
+            let choices = count.map(|count| (choices, count));
+            apart::look_again();
+            post.send(News::Settings(looks, choices, apart::now()))
         })
     }
     /// How often something was chosen here.

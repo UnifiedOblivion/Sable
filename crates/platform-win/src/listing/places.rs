@@ -82,11 +82,13 @@ pub struct Drive {
 /// more than a good one.
 pub fn drives() -> Vec<Drive> {
     waits::may();
+    // One that has just come may be one of those that are left alone.
+    crate::apart::look_again();
     let used = unsafe { GetLogicalDrives() };
     (0..26u8)
         .filter(|i| used & 1 << i != 0)
         .map(|i| (b'A' + i) as char)
-        .filter(|letter| !kept_out(Path::new(&format!("{letter}:\\"))))
+        .filter(|letter| !crate::apart::is(*letter))
         .filter_map(|letter| {
             let root = format!("{letter}:\\");
             let kind = match unsafe { GetDriveTypeW(&HSTRING::from(&root)) } {
@@ -106,16 +108,6 @@ pub fn drives() -> Vec<Drive> {
                 comes_out: matches!(kind, DriveKind::Removable | DriveKind::Disc),
             })
         })
-        .collect()
-}
-/// The letters of drives that Sable leaves alone in everything it does.
-pub fn left_alone() -> Vec<char> {
-    waits::may();
-    let used = unsafe { GetLogicalDrives() };
-    (0..26u8)
-        .filter(|i| used & 1 << i != 0)
-        .map(|i| (b'A' + i) as char)
-        .filter(|letter| kept_out(Path::new(&format!("{letter}:\\"))))
         .collect()
 }
 impl Drive {

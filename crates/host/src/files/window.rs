@@ -177,6 +177,8 @@ struct Manager {
     kept: Kept,
     /// What the user has chosen for every window, as all of them have it.
     chosen: Choices,
+    /// The letters of the drives that are left alone.
+    apart: Vec<char>,
     /// When Windows was last asked for the pinned folders and the drives, and
     /// whether there was no window for a while since.
     looked: f64,
@@ -292,6 +294,7 @@ impl Manager {
             prefs,
             kept: begin.kept,
             chosen: begin.choices,
+            apart: platform_win::apart::now(),
             looked: now(),
             stale: false,
             watched: vec![],

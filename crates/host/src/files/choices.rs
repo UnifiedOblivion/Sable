@@ -12,7 +12,6 @@
 use ::files::{Choices, Value};
 use platform_win::{storage, Process};
 use std::{
-    collections::HashMap,
     io,
     path::Path,
     sync::{
@@ -30,9 +29,6 @@ pub const FILE: &str = "files-settings.json";
 const COPY: &str = "files-settings.backup.json";
 /// The other one is through within milliseconds.
 const WAIT: Duration = Duration::from_secs(3);
-
-/// The names of the drives in it.
-const DRIVES: &str = "never_changed_names";
 
 pub type Names = serde_json::Map<String, serde_json::Value>;
 
@@ -182,22 +178,6 @@ impl Writer {
 pub fn write(data: &Path, mut new: Names) -> io::Result<Choices> {
     new.retain(|name, v| value(v).is_some_and(|v| Choices::default().take(name, v)));
     change(data, |names| names.extend(new)).map(|names| meant(&names))
-}
-/// What the drives are called that are never changed. One that is not there
-/// can still be told from the others by it.
-pub fn drives(data: &Path) -> HashMap<String, String> {
-    let (names, _) = found(data);
-    let drives = names.get(DRIVES).and_then(|d| d.as_object());
-    let each = drives.into_iter().flatten();
-    each.filter_map(|(id, name)| Some((id.clone(), name.as_str()?.into())))
-        .collect()
-}
-pub fn call_drives(data: &Path, drives: &HashMap<String, String>) -> io::Result<()> {
-    let drives = serde_json::to_value(drives)?;
-    change(data, |names| {
-        names.insert(DRIVES.into(), drives);
-    })
-    .map(|_| ())
 }
 fn change(data: &Path, how: impl FnOnce(&mut Names)) -> io::Result<Names> {
     let _alone = Alone::on(data)?;

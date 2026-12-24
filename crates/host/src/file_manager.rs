@@ -21,7 +21,7 @@ pub enum FilesChange {
     Choose {
         patch: serde_json::Map<String, serde_json::Value>,
     },
-    /// Never change this drive, or change it again.
+    /// Leave this drive alone, or no longer.
     Never { id: String, on: bool },
     /// The whole list of those, because the old one could not be read.
     NeverOnly { ids: Vec<String> },
@@ -193,9 +193,20 @@ impl App {
         page.map_or(serde_json::Value::Null, files::page::Page::state)
     }
     pub fn file_page_news(&mut self) {
-        if let Some(page) = &mut self.handover.page {
-            self.ui.dirty |= page.take_news()
+        let Some(page) = &mut self.handover.page else {
+            return;
+        };
+        self.ui.dirty |= page.take_news();
+        if page.take_changed() {
+            self.drives_left_alone()
         }
+    }
+    /// Other drives are left alone than before. What was found on them goes,
+    /// and what is on the others is looked for.
+    fn drives_left_alone(&mut self) {
+        self.bar.files = Some(live::FileWorker::new(self.bar.prefs.clone()));
+        self.ui.search_elsewhere();
+        self.ui.invalidate_imports()
     }
     /// The user has changed something on it.
     pub fn change_files(&mut self, what: FilesChange) {

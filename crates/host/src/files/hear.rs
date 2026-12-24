@@ -47,8 +47,9 @@ pub enum News {
     Settling(Watch),
     Settled,
     /// How Sable looks, and what is chosen for Files, with how often that had
-    /// been changed here when it was read. None of what could not be read.
-    Settings(Option<Box<Preferences>>, Option<(Choices, u64)>),
+    /// been changed here when it was read. None of what could not be read. And
+    /// the letters of the drives that are left alone.
+    Settings(Option<Box<Preferences>>, Option<(Choices, u64)>, Vec<char>),
     Pins(Vec<(Option<Home>, PathBuf)>),
     /// What Windows calls its own folders, This PC and the bin.
     Called(Called),
@@ -205,7 +206,11 @@ impl Manager {
                 self.work.settings();
                 self.menus.renew_guest()
             }
-            News::Settings(prefs, choices) => {
+            News::Settings(prefs, choices, apart) => {
+                // Whoever is in one of them leaves it, as when it is pulled out.
+                if std::mem::replace(&mut self.apart, apart.clone()) != apart {
+                    self.work.places()
+                }
                 if let Some(prefs) = prefs.filter(|p| **p != self.prefs) {
                     self.prefs = *prefs;
                     self.dress(ContrastTheme::current())
