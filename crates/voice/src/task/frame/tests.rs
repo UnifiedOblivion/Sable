@@ -59,6 +59,20 @@ fn verdict(apps: &Apps, said: &str, act: &Act, read: bool) -> Verdict {
     f.held(act, None, reader)
 }
 
+/// Either half of "A no B" may be meant, and never both.
+#[test]
+fn a_run_that_does_both_halves_of_a_correction_is_asked() {
+    for said in ["close Discord no close Steam", "cierra Discord, no Steam"] {
+        let mut f = frame(said);
+        assert_eq!(f.judge(&quit("Steam"), None), Do, "{said}");
+        f.tries(&quit("Steam"));
+        assert_eq!(f.judge(&quit("Discord"), None), Ask(vec![]), "{said}");
+        let mut f = frame(said);
+        f.tries(&quit("Discord"));
+        assert_eq!(f.judge(&quit("Steam"), None), Ask(vec![]), "{said}");
+    }
+}
+
 fn quit(app: &str) -> Act {
     Act::Quit {
         app: Some(app.into()),
@@ -166,21 +180,6 @@ fn whole_requests_come_out_as_the_table_has_them() {
     }
     println!("{lines} requests, {asked} asked about without need");
     assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
-}
-
-#[test]
-fn zz_debug() {
-    let apps = apps();
-    let prefs = Preferences::default();
-    let cx = Context {
-        apps: &apps,
-        prefs: &prefs,
-        front: None,
-        last: None,
-    };
-    for said in std::env::var("ZZ").unwrap_or_default().split('|') {
-        println!("{said}: {:?}\n{:?}", understand::orders(said, &cx), frame(said).said.parts);
-    }
 }
 
 #[test]

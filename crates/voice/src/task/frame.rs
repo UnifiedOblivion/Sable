@@ -269,7 +269,7 @@ impl Frame {
     /// The words of the person that can name something: none of a text, and
     /// none they said "not" to.
     pub fn naming(&self) -> impl Iterator<Item = &str> {
-        let parts = self.said.parts.iter().filter(|p| !p.no);
+        let parts = self.said.parts.iter().filter(|p| !p.out());
         parts.flat_map(|p| p.words.iter().map(String::as_str))
     }
     /// The request as it was said.
@@ -292,7 +292,7 @@ impl Frame {
         text.take(last.to.saturating_sub(first.from)).collect()
     }
     fn address(&self, to: &str) -> Said {
-        let free: Vec<String> = (self.said.parts.iter().filter(|p| !p.no))
+        let free: Vec<String> = (self.said.parts.iter().filter(|p| !p.out()))
             .map(|p| self.part_text(p.from, p.to))
             .collect();
         address::said(&self.whole, &unquoted(&free.join(" ")), &self.said, to)
@@ -451,8 +451,10 @@ impl Frame {
                 said.has(n) || n % 60 == 0 && said.has(n / 60) || said.none() && n <= 60
             }
             Act::Setting { to, .. } => said.all(to),
-            Act::Timer { length: when } | Act::Alarm { when } => said.all(when),
-            Act::Remind { text, when } => said.all(text) && said.all(when),
+            // "Um fünf" is a number too. The time is told, stands in Sable's
+            // own list and goes away with a word.
+            Act::Timer { length: when } | Act::Alarm { when } => said.none() || said.all(when),
+            Act::Remind { text, when } => said.all(text) && (said.none() || said.all(when)),
             Act::Note { text } => said.all(text),
             _ => true,
         }
@@ -487,8 +489,14 @@ impl Frame {
             // It changes nothing, and what it reads is shown.
             Act::Cannot { .. } | Act::Media { key: Key::Now, .. } => return Verdict::Do,
             Act::Setting { to, .. } if to == "?" => return Verdict::Do,
+            // "No, not that one" asks for it with a "not", and it only takes
+            // back what Sable did.
+            Act::Undo if !self.read => return Verdict::Do,
             _ => {}
         }
+        // Who changes their mind is read by a model.
+        let turned = !self.read && self.said.parts.iter().any(|p| p.turned);
+        let reader = if turned { Reader::Unsure } else { reader };
         if self.read {
             self.after(act, reader)
         } else if reader == Reader::Same || act.class() == Class::Ask || self.before(act, reader) {
@@ -502,9 +510,15 @@ impl Frame {
     /// Whether an act may run unasked as long as nobody but the person was
     /// heard.
     fn before(&self, act: &Act, reader: Reader) -> bool {
-        let About::Parts(parts) = self.about(act) else {
+        let About::Parts(mut parts) = self.about(act) else {
             return false;
         };
+        // "Put it on the left, no, on the right" is one thing.
+        for n in parts.clone().into_iter().filter(|n| self.said.parts[*n].taken) {
+            if !parts.contains(&(n + 1)) && self.apps_in(n + 1).next().is_none() {
+                parts.push(n + 1)
+            }
+        }
         // To read, to look for something and to write it down are what a
         // question and "tell me at six" can ask for as well.
         let answers = matches!(
@@ -518,18 +532,59 @@ impl Frame {
                 | Act::Timer { .. }
                 | Act::Notebook
         );
-        let ways = parts.iter().map(|n| &self.said.parts[*n]).filter_map(|p| {
-            let way = Self::way(act, p);
-            let orders = if p.no {
-                way.is_some_and(|(does, says)| does == says)
+        let (mut orders, mut same, mut opposite) = (false, false, false);
+        for n in parts {
+            let p = &self.said.parts[n];
+            let way = Self::way(act, p).map(|(does, says)| does == says);
+            let ordered = if p.no {
+                way == Some(true)
+            } else if p.turned {
+                let new = self.instead(act, n);
+                same |= new == Some(true);
+                new.is_some()
             } else {
-                p.free() || answers && !p.empty()
+                let turned = self.said.parts.get(n + 1).is_some_and(|p| p.turned);
+                (p.free() || answers && !p.empty() && !p.taken) && !(turned && self.tried_like(act))
             };
-            orders.then_some(way.map(|(does, says)| does == says))
+            orders |= ordered;
+            same |= ordered && way == Some(true);
+            opposite |= (ordered || p.taken) && way == Some(false)
+        }
+        orders && (same || !opposite) && reader == Reader::Unsure && self.numbers(act)
+    }
+    fn tried_like(&self, act: &Act) -> bool {
+        let kind = std::mem::discriminant(act);
+        self.tried.iter().any(|a| std::mem::discriminant(a) == kind)
+    }
+    /// Whether an act is what stands behind a "no" in place of what stood
+    /// before it, and whether it is so by its value and not by its name alone.
+    /// A run that did the other half first did not understand the "no".
+    fn instead(&self, act: &Act, n: usize) -> Option<bool> {
+        if self.tried_like(act) {
+            return None;
+        }
+        let (before, part) = (&self.said.parts[n - 1], &self.said.parts[n]);
+        let way = |p| Self::way(act, p).map(|(does, says)| does == says);
+        let has = |p: &Part, w: &str| self.said.tokens[p.from..p.to].iter().any(|t| t.fold == w);
+        let only_here = |w: &String| has(part, w) && !has(before, w);
+        let named = super::app_of(act).is_some_and(|app| {
+            let (named, _) = self.places(app);
+            named.contains(&n) && !named.contains(&(n - 1))
         });
-        let ways: Vec<Option<bool>> = ways.collect();
-        let opposite = ways.contains(&Some(false)) && !ways.contains(&Some(true));
-        !ways.is_empty() && !opposite && reader == Reader::Unsure && self.numbers(act)
+        let (name, value) = match act {
+            Act::Setting { name, to } => (name.replace('_', " "), to.clone()),
+            Act::Place { to, .. } => (String::new(), format!("{to:?}")),
+            Act::Level { to: Level::To(n) | Level::Of(n), .. } => (String::new(), n.to_string()),
+            Act::Level { to: Level::By(n), .. } => (String::new(), n.unsigned_abs().to_string()),
+            _ => (texts(act).join(" "), String::new()),
+        };
+        let new = |text: &str| fold(text).iter().any(|w| !any(w, ON) && !any(w, OFF) && only_here(w));
+        match way(part) {
+            Some(false) => None,
+            Some(true) if way(before) != Some(true) => Some(true),
+            _ if new(&value) => Some(true),
+            _ => (named || new(&name)).then_some(false),
+        }
     }
 
     /// Once something foreign was read.
@@ -586,8 +641,8 @@ impl Frame {
             let same = |w: &String| words.iter().filter(telling).any(|t| alike(t, w));
             match Self::way(act, p) {
                 // "Not so loud".
-                Some((does, says)) => !p.no || does == says,
-                None => !p.no && p.words.iter().filter(telling).any(same),
+                Some((does, says)) => !p.out() || p.no && does == says,
+                None => !p.out() && p.words.iter().filter(telling).any(same),
             }
         };
         let kind = std::mem::discriminant(act);
@@ -684,7 +739,7 @@ impl Frame {
             .iter()
             .filter(|n| !app(n) && own.iter().any(|w| about(w, n)))
             .count();
-        let runs = |p: &Part| !p.no && p.text.contains(name.concat().as_str());
+        let runs = |p: &Part| !p.out() && p.text.contains(name.concat().as_str());
         hits > 0 && hits * 2 >= name.len() && name.len() <= 6
             || spaceless(control) && !name.is_empty() && self.said.parts.iter().any(runs)
     }
@@ -692,7 +747,7 @@ impl Frame {
     fn left_alone(&self, control: &str) -> bool {
         let name = self.telling(control);
         let not = |p: &Part| {
-            p.no && (name.iter().all(|n| p.words.iter().any(|w| alike(w, n)))
+            p.out() && (name.iter().all(|n| p.words.iter().any(|w| alike(w, n)))
                 || spaceless(control) && p.text.contains(name.concat().as_str()))
         };
         !name.is_empty() && !self.means(control) && self.said.parts.iter().any(not)
@@ -745,7 +800,8 @@ impl Frame {
     fn covered(&self, done: &[Act]) -> (Vec<usize>, usize) {
         let mut of = vec![0; self.said.parts.len()];
         let mut loose = 0;
-        for act in done {
+        let key = |act: &Act| super::app_of(act).map(app_key);
+        for (at, act) in done.iter().enumerate() {
             // One act is not both halves of "quit Slack and make it louder".
             let (named, points) = super::app_of(act).map(|a| self.places(a)).unwrap_or_default();
             let again = !points.is_empty() && named.iter().all(|n| of[*n] > 0);
@@ -760,10 +816,11 @@ impl Frame {
             let mut ways = (0..of.len()).filter(|n| named.is_empty() && of[*n] == 0 && turns(n));
             let way = ways.next();
             let mut any = false;
+            let twice = done[..at].iter().any(|a| key(a).is_some() && key(a) == key(act));
             for n in 0..of.len() {
                 let hit = named.contains(&n) || inside(&self.said.parts[n]) || way == Some(n);
                 // More than one act for one app covers a part that says "it".
-                loose += usize::from(hit && named.contains(&n) && of[n] > 0);
+                loose += usize::from(hit && named.contains(&n) && of[n] > 0 && twice);
                 of[n] += usize::from(hit);
                 any |= hit
             }
@@ -804,11 +861,19 @@ impl Frame {
                     || texts.iter().any(|t| t == w)
             };
             let apps: usize = self.apps_in(n).map(|a| a.to - a.from).sum();
-            let left = part.words.iter().filter(|w| !small(w)).count();
-            let left = if spaceless(&part.text) { left / 3 } else { left };
+            // Where words need no space each letter is one: two of them make
+            // a word, and three where a sign is a syllable of an ending.
+            let kana = |w: &String| w.starts_with(|c| ('\u{3040}'..='\u{30ff}').contains(&c));
+            let weigh = |w: &String| match spaceless(&part.text) {
+                true if kana(w) => 2,
+                true => 3,
+                false => 6,
+            };
+            let left: usize = part.words.iter().filter(|w| !small(w)).map(weigh).sum();
+            let left = left.saturating_sub(apps * if spaceless(&part.text) { 3 } else { 6 }) / 6;
             let opens = done.iter().all(|a| matches!(a, Act::Open { .. }));
             let most = if apps == 0 { 4 } else { 3 - usize::from(opens) };
-            if left.saturating_sub(apps) > most * of[n].max(1) {
+            if left > most * of[n].max(1) {
                 return false;
             }
         }

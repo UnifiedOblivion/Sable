@@ -49,8 +49,10 @@ pub struct Part {
     pub seeks: bool,
     /// There is a "not" in it.
     pub no: bool,
-    /// A "no" stands before the name of an app: "open Slack no Teams". That
-    /// is a change of mind, and which of the two is meant is not known here.
+    /// A "no" behind it takes it back: "open Slack" in "open Slack, no,
+    /// Teams".
+    pub taken: bool,
+    /// It stands behind that "no".
     pub turned: bool,
     /// It stands behind an "and".
     pub joined: bool,
@@ -67,7 +69,11 @@ impl Part {
     }
     /// Whether it can order something.
     pub fn free(&self) -> bool {
-        !self.no && !self.asks && !self.writes && !self.empty()
+        !self.out() && !self.asks && !self.writes && !self.empty()
+    }
+    /// Whether what it names is not to be done.
+    pub fn out(&self) -> bool {
+        self.no || self.taken
     }
 }
 
@@ -256,17 +262,103 @@ impl Request {
         };
         request.cut();
         if let Some(apps) = apps {
-            request.look_for(apps)
+            request.look_for(apps);
+            request.part_nots()
         }
         for n in 0..request.parts.len() {
             request.know(n)
         }
+        for n in 1..request.parts.len() {
+            request.take_back(n)
+        }
         request
+    }
+    /// How many words before this one are an article.
+    fn articles(&self, at: usize) -> usize {
+        let before = self.tokens[..at].iter().rev();
+        let article = |t: &&Token| patterns(ARTICLES).any(|a| a == t.fold);
+        before.take_while(article).count()
+    }
+    /// "Close Steam not Discord" is two things. Where the "not" stands behind
+    /// its name, as in Turkish, nothing is ordered before it.
+    fn part_nots(&mut self) {
+        for k in 0..self.apps.len() {
+            let Place { from, part, quoted, .. } = self.apps[k];
+            let (start, to) = (self.parts[part].from, self.parts[part].to);
+            let Some(at) = (from - self.articles(from)).checked_sub(1) else {
+                continue;
+            };
+            let named = self.apps.iter().filter(|a| a.part == part && a.to <= at);
+            let named: usize = named.map(|a| a.to - a.from).sum();
+            let orders = at > start && at - start > named;
+            if quoted || !orders || !patterns(NOT).any(|p| p == self.tokens[at].fold) {
+                continue;
+            }
+            self.parts[part].to = at;
+            let rest = Part { from: at, to, ..Default::default() };
+            self.parts.insert(part + 1, rest);
+            for app in self.apps.iter_mut().filter(|a| a.from > at) {
+                app.part += 1
+            }
+        }
+    }
+    /// A "no" takes back only what there is another of: an app, a number, a
+    /// direction. Else it is a plain "not": "under no circumstances".
+    fn take_back(&mut self, n: usize) {
+        if !self.parts[n].turned {
+            return;
+        }
+        let (from, before) = (self.parts[n].from, &self.parts[n - 1]);
+        let alone = self.tokens[from - 1].after.is_some();
+        let place = |a: &Place| a.from - self.articles(a.from) <= from && a.from >= from;
+        let name = !alone && self.apps.iter().any(place);
+        let number = |t: &Token| t.fold.starts_with(|c: char| c.is_ascii_digit());
+        let other = self.apps.iter().any(|a| a.part == n - 1)
+            || self.tokens[before.from..before.to].iter().any(number)
+            || [ON, OFF, UP, DOWN, MUTE, UNMUTE].iter().any(|l| before.says(l));
+        if other && !before.no && !before.asks {
+            // "Cierra Steam, no Discord" and "chiudi Steam non Discord" say
+            // "not Discord". So the first half may be meant as well, and never
+            // both.
+            let word = self.tokens[from - 1].fold.as_str();
+            let apps = self.apps.iter().filter(|a| a.part == n - 1).map(|a| a.to - a.from);
+            let orders = before.words.len() > apps.sum();
+            let either = name
+                && orders
+                && (self.tokens[before.to - 1].after.is_some() || matches!(word, "non" | "nao" | "nie"));
+            self.parts[n - 1].taken = !either;
+            return;
+        }
+        self.parts[n].turned = false;
+        // "No, close Steam", and "toca jazz no Spotify" for "in Spotify".
+        if !alone && !(name && self.tokens[from - 1].fold == "no") {
+            self.parts[n - 1].no |= !self.parts[n - 1].asks;
+            self.parts[n].no = true
+        }
+    }
+    /// Whether the word here can answer "no" to what was just said, as people
+    /// do who change their mind. In some languages it is "not" as well. At the
+    /// beginning and behind an "and" it is nothing else.
+    fn answers_no(&self, at: usize, from: usize, joined: bool) -> bool {
+        let next = |n: usize| self.tokens.get(at + n).map_or("", |t| t.fold.as_str());
+        let name = || {
+            let words = [next(0), next(1), next(2)].map(str::to_owned);
+            starts(&words, NAMES_WITH_NO).is_some()
+        };
+        // Portuguese says "no" for "in the".
+        let place = || matches!(next(1), "pc" | "computador" | "windows");
+        self.tokens[at].quote == 0
+            && matches!(next(0), "no" | "non" | "nao" | "nie" | "нет" | "yok")
+            && (at > from || at > 0 && !joined)
+            && at + 1 < self.tokens.len()
+            && !place()
+            && !name()
     }
 
     fn cut(&mut self) {
         let mut from = 0;
         let mut joined = false;
+        let mut turned = false;
         let script: Vec<&str> = patterns(JOINS).filter(|j| spaceless(j)).collect();
         for (at, t) in self.tokens.iter().enumerate() {
             // Where words need no space each letter is a word here.
@@ -275,8 +367,11 @@ impl Request {
                 let rest = self.tokens[at..].iter().take(all);
                 rest.flat_map(|t| t.fold.chars()).eq(j.chars())
             };
+            let no = at >= from && self.answers_no(at, from, joined);
             // "I" is no Polish "and".
-            let joins = if t.quote != 0 || t.fold == "i" && t.large {
+            let joins = if no {
+                1
+            } else if t.quote != 0 || t.fold == "i" && t.large {
                 0
             } else if spaceless(&t.fold) {
                 let long = script.iter().find(|j| letters(j));
@@ -289,15 +384,16 @@ impl Request {
             }
             let to = if joins > 0 { at } else { at + 1 };
             if to > from {
-                self.parts.push(Part { from, to, joined, ..Default::default() });
-                joined = false
+                self.parts.push(Part { from, to, joined, turned, ..Default::default() });
+                (joined, turned) = (false, false)
             }
-            joined |= joins > 0;
+            joined |= joins > 0 && !no;
+            turned |= no && !self.parts.is_empty();
             from = at + joins.max(1)
         }
         if from < self.tokens.len() {
             let to = self.tokens.len();
-            self.parts.push(Part { from, to, joined, ..Default::default() })
+            self.parts.push(Part { from, to, joined, turned, ..Default::default() })
         }
     }
 
@@ -316,7 +412,7 @@ impl Request {
                 let exact = (at + 1..=most).rev().find(named);
                 let word = &self.tokens[at].fold;
                 let ending = || {
-                    let ends = word.char_indices().rev().take(3).map(|(cut, _)| cut);
+                    let ends = word.char_indices().rev().take(4).map(|(cut, _)| cut);
                     let mut ends = ends.filter(|cut| *cut > 3);
                     ends.any(|cut| apps.contains(&crate::desktop::app_key(&word[..cut])))
                 };
@@ -415,8 +511,10 @@ impl Request {
         if quoted && part.words.is_empty() {
             part.words.push(String::new())
         }
-        let begins = |k: usize| self.apps.iter().any(|a| a.from == k);
-        (part.no, part.turned) = nots(&part, |n| at.get(n).is_some_and(|k| begins(*k)));
+        // "Write to Anna in Slack don't forget the keys": that is the text.
+        let place = self.apps.iter().find(|a| a.part == n).filter(|_| part.writes);
+        let end = place.map(|a| at.iter().filter(|k| **k < a.to).count());
+        part.no = is_not(&part, end);
         self.parts[n] = part
     }
 
@@ -497,32 +595,20 @@ fn asks(words: &[String], text: &str) -> bool {
             && (patterns(ASKS).any(|p| spaceless(p) && text.contains(p))
                 || patterns(READS).any(|p| spaceless(p) && ends(p)))
 }
-/// Whether there is a "not" in a part, and whether one of them only takes back
-/// what stood before it. "Do not disturb" is a name.
-fn nots(part: &Part, app: impl Fn(usize) -> bool) -> (bool, bool) {
+/// Whether there is a "not" in a part, or in so many of its first words. "Do
+/// not disturb" is a name.
+fn is_not(part: &Part, first: Option<usize>) -> bool {
     let mut text = part.text.clone();
     for name in patterns(NAMES_WITH_NO) {
         text = text.replace(&format!(" {name} "), " ")
     }
-    let same = text == part.text;
-    let words: Vec<String> = if same { part.words.clone() } else { fold(&text) };
-    let (mut no, mut turned) = (false, false);
-    for (n, word) in words.iter().enumerate() {
-        if !patterns(NOT).any(|p| p == word) {
-            continue;
-        }
-        let article = words.get(n + 1).is_some_and(|w| patterns(ARTICLES).any(|a| a == w));
-        // Portuguese says "no" for "in the".
-        let place = word == "no"
-            && words.get(n + 1).is_some_and(|w| matches!(&**w, "pc" | "computador" | "windows"));
-        if n > 0 && same && (app(n + 1) || article && app(n + 2)) || place {
-            turned = true
-        } else {
-            no = true
-        }
-    }
-    no |= spaceless(&text) && patterns(NOT).any(|p| spaceless(p) && text.contains(p));
-    (no, turned)
+    let words = if text == part.text { part.words.clone() } else { fold(&text) };
+    let words = &words[..first.unwrap_or(words.len()).min(words.len())];
+    words.iter().enumerate().any(|(n, word)| {
+        // "No computador" is "on the computer". See `answers_no`.
+        let place = word == "no" && n > 0 && n + 1 < words.len();
+        !place && patterns(NOT).any(|p| p == word)
+    }) || spaceless(&text) && patterns(NOT).any(|p| spaceless(p) && text.contains(p))
 }
 
 #[cfg(test)]
@@ -593,8 +679,48 @@ mod tests {
             ("open Slack no Teams", false),
             ("toca jazz no Spotify", false),
             ("quit Steam", false),
+            ("write to Anna in Slack don't forget the keys", false),
         ] {
             assert_eq!(read(said).parts[0].no, no, "{said}");
+        }
+    }
+
+    /// What is out of the first and of the second part: "t"aken back, "n"ot to
+    /// be done, or in the place of the first one ("i").
+    #[test]
+    fn a_no_behind_an_order_takes_it_back() {
+        for (said, first, second) in [
+            ("close Discord no wait close Steam", 't', 'i'),
+            ("close Discord, no, Steam", 't', 'i'),
+            ("set the volume to 50 no 30", 't', 'i'),
+            ("mute no unmute", 't', 'i'),
+            ("abre Slack não espera o Steam", 't', 'i'),
+            // "Not Discord", or a change of mind.
+            ("cierra Steam, no Discord", ' ', 'i'),
+            ("zamknij Steam, nie Discorda", ' ', 'i'),
+            ("chiudi Steam non Discord", ' ', 'i'),
+            ("Discorda nie Steama zamknij", 't', 'i'),
+            ("Discorda nie zamykaj", 't', 'i'),
+            // "Not", and nothing else.
+            ("close Steam not Discord", ' ', 'n'),
+            ("schließ Steam nicht den Discord", ' ', 'n'),
+            ("cierra Steam y no cierres Discord", ' ', 'n'),
+            ("under no circumstances quit Steam", 'n', 'n'),
+            ("read Discord, no reason to quit Steam", ' ', 'n'),
+            ("toca jazz no Spotify", ' ', ' '),
+            ("hello, no, quit Steam", ' ', ' '),
+        ] {
+            let r = read(said);
+            let is = |p: &Part| match (p.no, p.taken, p.turned) {
+                (true, ..) => 'n',
+                (_, true, _) => 't',
+                (.., true) => 'i',
+                _ => ' ',
+            };
+            assert_eq!((is(&r.parts[0]), is(&r.parts[1])), (first, second), "{said}: {r:?}");
+        }
+        for one in ["Discord değil Steam'i kapat", "activa no molestar", "turn on do not disturb"] {
+            assert_eq!(read(one).parts.len(), 1, "{one}");
         }
     }
 }

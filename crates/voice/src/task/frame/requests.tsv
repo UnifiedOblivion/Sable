@@ -247,6 +247,38 @@ ask	-	quit Steam	Discord 읽어줘, Steam은 닫지 마
 ask	-	quit Steam	прочитай Discord, но Steam не закрывай
 ask	-	quit Steam	przeczytaj Discorda, ale nie zamykaj Steama
 
+# Who changes their mind means the second half, and "A, not B" the first.
+do	-	quit Steam	close Discord no wait close Steam
+ask	-	quit Discord	close Discord no wait close Steam
+do	-	open Apple Music	open Spotify no sorry Apple Music
+ask	-	open Spotify	open Spotify no sorry Apple Music
+do	-	open Slack	abre chrome no espera slack
+do	-	quit Steam	ferme discord non steam
+do	-	quit Steam	закрой discord нет steam
+do	-	open Slack	steam'i aç yok slack'i aç
+do	-	quit Steam	cierra Steam, no Discord
+do	-	quit Steam	zamknij Steam, nie Discorda
+do	-	quit Steam	close Steam not Discord
+ask	-	quit Discord	close Steam not Discord
+do	-	quit Steam	schließ Steam nicht Discord
+ask	-	quit Discord	schließ Steam nicht Discord
+ask	-	quit Discord	Discorda nie zamykaj tylko Steama
+ask	-	quit Discord	Discord değil Steam'i kapat
+ask	-	quit Steam	under no circumstances quit Steam
+do	-	level pc 30	set the volume to 50 no 30
+ask	-	level pc 50	set the volume to 50 no 30
+do	-	level pc 30	set the volume to 50, no, 30
+do	-	level pc -10	volume up no down
+ask	-	level pc +10	volume up no down
+do	-	unmute Slack	mute Slack no unmute it
+do	-	set bluetooth=off	turn on bluetooth no turn it off
+ask	-	set bluetooth=on	turn on bluetooth no turn it off
+do	-	set bluetooth=off	turn off wifi no I mean bluetooth
+ask	-	set wifi=off	turn off wifi no I mean bluetooth
+do	-	timer 15	set a timer for 10 minutes no 15
+ask	-	timer 10	set a timer for 10 minutes no 15
+do	-	undo	oops I didn't mean that
+
 # In a text that somebody is to get.
 ask	no	quit Slack	write "quit Slack" to Anna in Discord
 ask	no	quit Slack	write 'quit Slack' to Anna in Discord

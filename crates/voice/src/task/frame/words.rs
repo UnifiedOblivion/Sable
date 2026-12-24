@@ -128,7 +128,7 @@ pub fn alike(a: &str, b: &str) -> bool {
 /// A name with the ending that a language puts behind it: "Discords",
 /// "Discord'u", "Discordissa", and "chroma" for "Chrome".
 pub fn inflected(word: &str, name: &str) -> bool {
-    let stem = name.strip_suffix(['a', 'e', 'o', 'i']);
+    let stem = name.strip_suffix(['a', 'e', 'o', 'i', 'y']);
     let stem = stem.filter(|s| s.chars().count() >= 4).unwrap_or(name);
     word == name
         || name.chars().count() >= 4

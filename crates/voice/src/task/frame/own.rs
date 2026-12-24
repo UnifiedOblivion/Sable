@@ -49,29 +49,74 @@ pub fn is_theirs(said: &Request, own: usize, text: &str, to: &Goes) -> bool {
     if let Some(at) = quoted {
         return goes_there(said, all, at, at + wanted.len(), to);
     }
-    let from = all.len() - wanted.len();
-    // "Write Anna" says who and not what.
-    let who = from == 1 && !to.search && all[1..].iter().all(|t| t.large);
-    !who
-        && same(&all[from..], &wanted)
-        && all[from].quote == 0
-        && begins(said, &all[..from], to)
-        && goes_there(said, all, from, all.len(), to)
+    // It goes to the end, or to where they say whom and where it is for.
+    let place = all.iter().enumerate().rev().take_while(|(at, t)| {
+        is(t, TOWARDS) || is(t, ARTICLES) || in_app(said, *at) || names(&t.fold, to)
+    });
+    let least = (all.len() - place.count()).max(wanted.len());
+    (least..=all.len()).rev().any(|end| {
+        let from = end - wanted.len();
+        let (head, text) = (&all[..from], &all[from..end]);
+        // "Write Anna" says who and not what.
+        let who = from == 1 && !to.search && all[1..].iter().all(|t| t.large);
+        let clause = head.last().is_some_and(|t| is(t, MARKS));
+        !who
+            && (same(text, &wanted) || clause && turned(text, &wanted))
+            && text[0].quote == 0
+            && begins(said, head, to).is_some_and(|who| ends(said, all, from, end, who, to))
+            && goes_there(said, all, from, end, to)
+    })
+}
+fn in_app(said: &Request, at: usize) -> bool {
+    said.apps.iter().any(|a| (a.from..a.to).contains(&at))
+}
+/// Whether the field goes by this word.
+fn names(word: &str, to: &Goes) -> bool {
+    let field = |w: &String| !patterns(FIELDS).any(|f| f == w) && goes_by(word, w);
+    fold(to.field).iter().any(field)
+}
+/// "Dass ich um sechs da bin" is "ich bin um sechs da" by itself: the last
+/// word stands elsewhere, and all of them are there.
+fn turned(said: &[Token], text: &[Token]) -> bool {
+    let Some((last, rest)) = said.split_last() else {
+        return false;
+    };
+    let words = |t: &[Token]| t.iter().map(|t| t.text.clone()).collect::<Vec<_>>();
+    let asks = |t: &[Token]| t.iter().any(|t| matches!(t.after, Some('?' | '？')));
+    text.len() == said.len()
+        && asks(text) == asks(said)
+        && text.iter().position(|t| t.text == last.text).is_some_and(|at| {
+            let mut text = words(text);
+            text.remove(at);
+            text == words(rest)
+        })
+}
+/// Whether nothing is behind a text but to whom or where it goes, said there
+/// for the first time. `who` is how many names stand before it.
+fn ends(said: &Request, all: &[Token], from: usize, end: usize, who: usize, to: &Goes) -> bool {
+    let named = (end..all.len()).any(|at| !in_app(said, at) && names(&all[at].fold, to));
+    let app = |a: usize, b: usize| (a..b).any(|at| in_app(said, at));
+    let last = all.len() - 1;
+    end == all.len()
+        || (in_app(said, last) || names(&all[last].fold, to))
+            && !(named && who > 0)
+            && !(app(end, all.len()) && app(0, from))
 }
 
-/// Whether these words only say who writes to whom, and where. The first one
-/// is what to do. One other name can stand there, and the field has to go by
-/// it.
-fn begins(said: &Request, head: &[Token], to: &Goes) -> bool {
+/// Whether these words only say who writes to whom, and where, and how many
+/// names there are. The first word is what to do. The field has to go by each
+/// name.
+fn begins(said: &Request, head: &[Token], to: &Goes) -> Option<usize> {
     let Some(last) = head.last() else {
-        return true;
+        return Some(0);
     };
     let mark = head.iter().position(|t| is(t, MARKS) && !is(t, ARTICLES));
     // It begins at the first "that". A second one is of the text.
     if mark.is_some_and(|at| at + 1 != head.len()) {
-        return false;
+        return None;
     }
-    let app = |at: usize| said.apps.iter().any(|a| (a.from..a.to).contains(&at));
+    let app = |at: usize| in_app(said, at);
+    let mut verb = false;
     let colon = matches!(last.after, Some(':' | '：'));
     let mut others = 0;
     let mut place = false;
@@ -92,11 +137,16 @@ fn begins(said: &Request, head: &[Token], to: &Goes) -> bool {
         place = false;
         let field = is(token, FIELDS);
         if !field && !fold(to.field).iter().any(|w| goes_by(&token.fold, w)) {
-            return false;
+            // "Let Tom know in Slack that": the rest of the verb.
+            let rest = others == 1 && mark.is_some() && (at..head.len()).any(app);
+            if !rest || std::mem::replace(&mut verb, true) {
+                return None;
+            }
+            continue;
         }
         others += usize::from(!field)
     }
-    others < 3 && (!place || to.search || colon)
+    (others < 3 && (!place || to.search || colon)).then_some(others)
 }
 /// Whether a word of theirs is this name, also in another case of its
 /// language: "Annie" and "Annalle" for "Anna", and never "Ann".
@@ -159,6 +209,13 @@ mod tests {
             // No list has these languages.
             ("viesti Annalle Slackiin: olen myöhässä", "olen myöhässä"),
             ("nhắn Anna Slack: tôi đến muộn", "tôi đến muộn"),
+            // To whom and where stands behind it.
+            ("write hello to Anna in Slack", "hello"),
+            ("tell Anna I agree in Slack", "I agree"),
+            ("in Slack write good luck to Anna", "good luck"),
+            ("kirjoita terve Annalle Slackissa", "terve"),
+            ("let Anna know in Slack that I'm done", "I'm done"),
+            ("sag Anna in Slack dass ich um sechs da bin", "ich bin um sechs da"),
         ] {
             assert!(theirs(said, text, "Message Anna"), "{said}");
             assert!(theirs(said, text, "Nachricht an Anna"), "{said}");
@@ -187,6 +244,13 @@ mod tests {
             ("tell Anna in WhatsApp that I am late", "I am late", "Message Anna"),
             ("write “I agree” to Anna in Slack", "I agree", "Message Mallory"),
             ("search Slack for the release notes", "notes password", "Search"),
+            // What is behind it is no place, or was said before.
+            ("write to Anna in Slack that I agree in principle", "I agree", "Message Anna principle"),
+            ("write I agree in principle to Anna in Slack", "I agree", "Message Anna"),
+            ("tell Anna in Slack I never was in Slack", "I never was", "Message Anna"),
+            ("tell Anna in Slack congratulations to Anna", "congratulations", "Message Anna"),
+            ("tell Anna sorry in Slack I forgot", "I forgot", "Message Anna"),
+            ("sag Anna in Slack dass ich nicht da bin", "ich bin da", "Message Anna"),
         ] {
             assert!(!theirs(said, text, field), "{said} -> {text} [{field}]");
         }
