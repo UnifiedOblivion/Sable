@@ -18,6 +18,7 @@
 mod classic;
 mod find;
 mod harmless;
+mod leads;
 mod list;
 mod price;
 mod sealed;
@@ -28,6 +29,7 @@ mod ways;
 mod words;
 mod work;
 use crate::{insert, Process};
+pub use leads::Leads;
 use list::Held;
 #[doc(hidden)]
 pub use list::Offers;

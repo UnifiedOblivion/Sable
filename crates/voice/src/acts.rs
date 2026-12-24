@@ -2,6 +2,7 @@
 //! person's own words and the model both end here, and nothing else acts.
 //! Names stay as they were said until the host finds them on this PC, so no
 //! list of apps ever leaves it.
+use platform_win::hands::Leads;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -274,6 +275,8 @@ pub enum Outcome {
     Read {
         text: String,
     },
+    /// The same of a window that is to be worked.
+    Listed(Listed),
     Not {
         says: String,
         offer: Option<Offer>,
@@ -291,6 +294,30 @@ pub enum Outcome {
         held: u64,
     },
     Stopped,
+}
+/// The controls of a window. Only their text goes to a model. The rest is for
+/// the rules, and for whoever is asked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Listed {
+    pub text: String,
+    /// The window as a question names it: by its title, in its quotes, and by
+    /// its app where the title does not say that.
+    pub window: String,
+    /// Where its links lead, by their numbers.
+    pub links: Vec<(u16, Leads)>,
+}
+impl Outcome {
+    /// What was read, with as much as is known of where that was.
+    pub fn listed(self) -> Listed {
+        match self {
+            Self::Listed(listed) => listed,
+            Self::Read { text } => Listed {
+                text,
+                ..Default::default()
+            },
+            _ => Default::default(),
+        }
+    }
 }
 /// The number of a change in the host's journal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

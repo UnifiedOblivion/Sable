@@ -16,7 +16,7 @@ use address::Said;
 use own::Goes;
 pub use parts::unquoted;
 use parts::{Part, Place as At, Request, Token};
-use platform_win::tune;
+use platform_win::{hands::Leads, tune};
 use std::collections::HashSet;
 use words::*;
 pub use words::{any, fold, harmless, yours, NOT};
@@ -106,6 +106,20 @@ pub enum Reader {
 pub struct View {
     pub app: String,
     pub text: String,
+    /// The window as a question names it. Nothing where only its app is known.
+    pub window: String,
+    /// Where its links lead, by their numbers. One that is not here gives no
+    /// address.
+    pub links: Vec<(u16, Leads)>,
+}
+impl View {
+    /// The window for a question: with whom a talk is stands in its title.
+    pub fn named(&self) -> &str {
+        match self.window.as_str() {
+            "" => &self.app,
+            window => window,
+        }
+    }
 }
 
 pub const NOT_ASKED_FOR: &str =

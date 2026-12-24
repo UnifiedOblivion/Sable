@@ -928,15 +928,18 @@ impl Run<'_> {
                         .into(),
                 )
             }
-            Outcome::Read { text } => {
+            Outcome::Read { .. } | Outcome::Listed(_) => {
                 self.doing = None;
-                let text: String = text.chars().take(12_000).collect();
+                let read = outcome.listed();
+                let text: String = read.text.chars().take(12_000).collect();
                 self.frame.has_looked();
                 let from = match &act {
                     Act::Look { app, .. } => {
                         self.view = Some(View {
                             app: app.clone(),
                             text: text.clone(),
+                            window: read.window,
+                            links: read.links,
                         });
                         format!("the window of {app}")
                     }
@@ -1347,8 +1350,8 @@ fn question(act: &Act, shown: &[Shown], view: Option<&View>, front: Option<&str>
     let (asks, yes) = asked(act, shown, view, front);
     let head = match (act, shown) {
         (Act::Work { .. }, [Shown::Text { field, .. }]) => {
-            let app = view.map_or("the window", |v| v.app.as_str());
-            format!("Write into {} in {app}:", quoted(field))
+            let window = view.map_or("the window", View::named);
+            format!("Write into {} in {window}:", quoted(field))
         }
         // The question stands below it, whole.
         _ => "Is this right?".into(),
@@ -1520,7 +1523,7 @@ fn asked(
                     }
                 }
             }
-            let window = view.map_or("the window", |v| v.app.as_str());
+            let window = view.map_or("the window", View::named);
             let yes = if shown.iter().all(writes) {
                 "Write"
             } else {

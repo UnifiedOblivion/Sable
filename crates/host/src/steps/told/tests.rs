@@ -162,7 +162,7 @@ fn what_left_the_pc_is_told_by_the_farthest_that_went() {
         };
         app.deed_did(&act, &outcome)
     };
-    let read = || Outcome::Read { text: "1".into() };
+    let read = || Outcome::Listed(Default::default());
     let not = || Outcome::Not {
         says: "Not open".into(),
         offer: None,
