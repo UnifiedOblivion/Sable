@@ -269,6 +269,10 @@ impl App {
     /// the Notch, as it does to a spoken question. False where it cannot be
     /// asked, and the Notch has said why.
     pub fn ask_typed(&mut self, words: String) -> bool {
+        self.ask_with(words, None)
+    }
+    /// The same with another model, for this once.
+    pub(super) fn ask_with(&mut self, words: String, model: Option<String>) -> bool {
         let p = &self.bar.prefs;
         if !self.bar.writable {
             return false;
@@ -300,9 +304,13 @@ impl App {
         self.reply_until = None;
         self.reply_id = None;
         self.reply_route = Some(self.answer_route());
+        self.deed_dropped();
         self.aim_notch();
         self.voice_start = now();
         let mut cfg = self.voice_config();
+        if let Some(model) = model {
+            cfg.ask_model = model
+        }
         cfg.known_apps = self.known_apps();
         cfg.memory = self.memory.context();
         let writer = self.bar.shelf.writer();
@@ -477,6 +485,8 @@ impl App {
         self.dictation_tap = None;
         self.redirect = None;
         self.voice_target = insert::WindowIdentity::capture();
+        // A new take ends what the last one still had under way.
+        self.deed_dropped();
         self.aim_notch();
         match self.voice_engine.start_recording(mode) {
             Ok(_) => {
@@ -758,6 +768,7 @@ impl App {
         self.voice_chord = VoiceChord::None;
         self.voice_target = None;
         self.voice_engine.cancel();
+        self.deed_dropped();
         self.clear_active_voice_notch();
         if pending {
             self.notice("Write cancelled. Nothing was sent.")
@@ -776,6 +787,7 @@ impl App {
         if self.write_reply.is_some() || self.edit_review.is_some() {
             self.cancel_voice();
         }
+        self.deed_dropped();
         self.aim_notch();
         self.voice_start = now();
         let island = self.island_mut();
@@ -954,12 +966,17 @@ impl App {
             match ev {
                 // Only sent where `PipelineConfig::acts` is on. A reply that
                 // is dropped says that nothing was done.
-                VoiceEvent::Act { .. }
-                | VoiceEvent::Held { .. }
-                | VoiceEvent::Run(_)
-                | VoiceEvent::Question { .. }
-                | VoiceEvent::Consented { .. }
-                | VoiceEvent::Instead(_) => {}
+                VoiceEvent::Act { .. } | VoiceEvent::Held { .. } => {}
+                VoiceEvent::Run(lines) => self.deed_run(lines),
+                VoiceEvent::Question {
+                    asks,
+                    answers,
+                    may,
+                    reply,
+                } => self.deed_question(asks, answers, may, reply),
+                VoiceEvent::Consented { what, yes } => self.deed_consented(what, yes),
+                VoiceEvent::Ran { says, how } => self.deed_ran(says, how),
+                VoiceEvent::Instead(instead) => self.deed_instead(instead),
                 VoiceEvent::MemoryDraft(text) => {
                     self.clear_active_voice_notch();
                     self.remember_draft(text)
@@ -1070,12 +1087,15 @@ impl App {
                         self.island_state(State::Active);
                     }
                     Phase::Searching => {
+                        self.deed_gives_way();
                         let island = self.island_mut();
                         island.mood = avatar::Mood::Searching;
                         island.spectrum = None;
                         island.energy = None;
                         self.island_state(State::Active);
                     }
+                    // What is read out stands on the line of Ask already.
+                    Phase::Speaking if self.deeds.told.ended => {}
                     Phase::Speaking => {
                         let island = self.island_mut();
                         island.mood = avatar::Mood::Speaking;
@@ -1133,6 +1153,9 @@ impl App {
                     style,
                     streaming,
                 } => {
+                    if label == "Assistant reply" {
+                        self.deed_gives_way()
+                    }
                     if self.bar.prefs.voice_live_preview || label == "Assistant reply" {
                         let frame = self.voice_engine.stabilizer.finish(&text);
                         let island = self.island_mut();
@@ -1302,6 +1325,7 @@ impl App {
                     self.island_mut().answer_status = msg;
                     self.mark_notches();
                 }
+                VoiceEvent::Notice(msg) | VoiceEvent::Error(msg) if self.deed_broke(&msg) => {}
                 VoiceEvent::Notice(msg) | VoiceEvent::Error(msg) => {
                     self.cue(Cue::Alert);
                     self.voice_hold = None;
@@ -1323,6 +1347,7 @@ impl App {
                     }
                 }
                 VoiceEvent::Done => {
+                    self.deed_over();
                     self.voice_hold = None;
                     self.voice_target = None;
                     self.trim_at = Some(now() + 2.);

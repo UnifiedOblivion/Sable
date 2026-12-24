@@ -4,14 +4,14 @@ use super::*;
 use crate::access::{Place, What};
 use std::time::Duration;
 
-struct Com;
+pub(super) struct Com;
 impl Drop for Com {
     fn drop(&mut self) {
         unsafe { windows::Win32::System::Com::CoUninitialize() }
     }
 }
 /// A shell on one display, after what has to outlive it.
-fn shell() -> (Com, App) {
+pub(super) fn shell() -> (Com, App) {
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
     unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
     let mut app = App::new(false).unwrap();
@@ -19,7 +19,7 @@ fn shell() -> (Com, App) {
     app.screens[app.notch_at].notch_surface_mut().shown = true;
     (Com, app)
 }
-fn line(says: &str, at: acts::At) -> Line {
+pub(super) fn line(says: &str, at: acts::At) -> Line {
     Line {
         says: says.into(),
         app: None,
@@ -60,7 +60,7 @@ fn which(app: &mut App) {
     assert!(app.deed_outcome(&quit(), ask, Sent::Words));
 }
 /// The question has stood for so many seconds.
-fn stood(app: &mut App, seconds: f32) {
+pub(super) fn stood(app: &mut App, seconds: f32) {
     app.deed_steps_mut().span.at = Some(Instant::now() - Duration::from_secs_f32(seconds));
 }
 /// The keyboard comes to the Notch before its answers are out, and goes to
@@ -73,7 +73,7 @@ fn enter(app: &mut App) -> Place {
     place
 }
 /// So many seconds go by for the words on the line.
-fn wait(app: &mut App, seconds: f64) {
+pub(super) fn wait(app: &mut App, seconds: f64) {
     app.deed_tick(app.deeds.at + seconds)
 }
 
@@ -388,6 +388,16 @@ fn settings_lists_the_newest_acts_and_no_more_than_it_keeps() {
     assert_eq!(app.deeds.records.len(), KEPT);
     assert_eq!(app.deeds.records[0].says, format!("Act {}", KEPT + 2));
     assert_eq!(app.deeds.records[0].sent, Sent::Words);
+    // The page knows each of these by its name.
+    for (sent, name) in [
+        (Sent::Nothing, "nothing"),
+        (Sent::Voice, "voice"),
+        (Sent::Words, "words"),
+        (Sent::Controls, "controls"),
+        (Sent::Picture, "picture"),
+    ] {
+        assert_eq!(serde_json::json!(sent), name)
+    }
     // A no and a stop hide nothing of what had been sent by then.
     confirm(&mut app, 1);
     app.deed_answer(None);

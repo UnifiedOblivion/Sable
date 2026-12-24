@@ -82,6 +82,8 @@ pub enum Tone {
     Failed,
     Done,
     Timer,
+    /// The person stopped it or said no.
+    Left,
 }
 impl Tone {
     fn status(self) -> Option<Status> {
@@ -90,7 +92,7 @@ impl Tone {
             Self::Waiting => Status::Waiting,
             Self::Failed => Status::Error,
             Self::Done => Status::Completed,
-            Self::Timer => return None,
+            Self::Timer | Self::Left => return None,
         })
     }
     fn word(self) -> &'static str {
@@ -99,13 +101,13 @@ impl Tone {
             Self::Waiting => "Needs you",
             Self::Failed => "Failed",
             Self::Done => "Done",
-            Self::Timer => "",
+            Self::Timer | Self::Left => "",
         }
     }
     /// The ink a state is named in, as the Notch's Agents tab names it.
     fn ink(self, pale: bool, dim: u32) -> u32 {
         let (dark, light) = match self {
-            Self::Working => return dim,
+            Self::Working | Self::Left => return dim,
             Self::Waiting => (0xffc56b, 0x7a460a),
             Self::Failed => (0xff839b, 0x9c1b3a),
             Self::Done => (0x64e2bb, 0x065a42),
@@ -1525,7 +1527,8 @@ fn ask_item(steps: &island::steps::Steps) -> Item {
             match steps.mark() {
                 At::Failed => Tone::Failed,
                 At::Unseen => Tone::Waiting,
-                _ => Tone::Done,
+                At::Left => Tone::Left,
+                At::Doing | At::Seen => Tone::Done,
             },
             match key {
                 Some(Key::Undo) => (words(&["Undo"]), None),

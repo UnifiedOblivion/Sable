@@ -21,12 +21,15 @@ pub enum At {
     Seen,
     Unseen,
     Failed,
+    /// The person stopped it or said no. Nothing went wrong, and nothing was
+    /// done.
+    Left,
 }
 impl At {
     /// What a list says beside a step that did not go as asked.
     pub fn word(self) -> &'static str {
         match self {
-            Self::Doing | Self::Seen => "",
+            Self::Doing | Self::Seen | Self::Left => "",
             Self::Unseen => "Not confirmed",
             Self::Failed => "Failed",
         }
@@ -325,6 +328,13 @@ impl Steps {
     /// A step began, or the one that was on came to an end. One that never
     /// said how it ended was not seen to.
     pub fn step(&mut self, step: Step) {
+        self.go_on(step, true)
+    }
+    /// The step that was on served only this one, and is no line of the list.
+    pub fn step_instead(&mut self, step: Step) {
+        self.go_on(step, false)
+    }
+    fn go_on(&mut self, step: Step, keep: bool) {
         if !self.running() {
             self.run.clear()
         }
@@ -333,7 +343,7 @@ impl Steps {
         let before = self.listed();
         let last = self.run.last_mut().filter(|s| s.mark == At::Doing);
         match last {
-            Some(last) if step.mark != At::Doing => *last = step.clone(),
+            Some(last) if !keep || step.mark != At::Doing => *last = step.clone(),
             last => {
                 if let Some(last) = last {
                     last.mark = At::Unseen
@@ -382,12 +392,23 @@ impl Steps {
             mark: end.mark,
             tail: match end.key {
                 Some(key) => Tail::Key(key),
-                // Neither done nor failed: it was stopped, or never begun.
-                None if end.mark == At::Doing => Tail::Bare,
+                None if matches!(end.mark, At::Doing | At::Left) => Tail::Bare,
                 None => Tail::Mark(end.mark),
             },
             ..Default::default()
         })
+    }
+    /// What else could be tried, named beside an end that has been told.
+    pub fn offer(&mut self, name: String, at: Instant, long: f32) {
+        if self.running || self.ask.is_some() || !self.speaks() {
+            return;
+        }
+        self.span = Span::new(at, long);
+        let said = Said {
+            tail: Tail::Key(Key::Offer(name)),
+            ..self.said.clone()
+        };
+        self.say(said)
     }
     /// The question has its answer. A run goes on with the step it was on,
     /// and otherwise there is nothing to say until the act has been done.
@@ -793,7 +814,7 @@ impl Island {
         }
         // How it went stands on the corner of what it is about, where the
         // end of the line has something to press.
-        if matches!(said.tail, Tail::Key(_)) && !matches!(said.mark, At::Seen | At::Doing) {
+        if matches!(said.tail, Tail::Key(_)) && matches!(said.mark, At::Unseen | At::Failed) {
             let at = (x + size - 2.5, y + size / 2. - 2.5);
             c.dot(at.0, at.1, 7., 0, 1.);
             self.badge(c, self.lit_mark(p, said.mark), said.mark, at, 5.5)
@@ -934,7 +955,7 @@ impl Island {
                 c.moving(Moving::DownloadCheck, t, (x - 9., y - 9.), 18., ink, how)
             }
             At::Unseen | At::Failed => self.badge(c, ink, mark, (x, y), 7.5),
-            At::Doing => {}
+            At::Doing | At::Left => {}
         }
     }
     /// The time that is left, inside what will go or be taken when it is
@@ -1087,6 +1108,7 @@ impl Island {
             At::Doing => {}
             At::Seen => c.glyph(Glyph::Check, x - 7., y - 7., 14., ink),
             At::Unseen | At::Failed => self.badge(c, ink, mark, (x, y), 6.5),
+            At::Left => c.glyph(Glyph::Minus, x - 7., y - 7., 14., p.secondary_ink()),
         }
         let word = mark.word();
         let mut room = right - x - WORDS;
@@ -1096,7 +1118,7 @@ impl Island {
             room -= wide
         }
         let said = match mark {
-            At::Seen => p.secondary_ink(),
+            At::Seen | At::Left => p.secondary_ink(),
             _ => WHITE,
         };
         c.text(&step.says, x + WORDS, y - 0.5, room, 13., 1, said)
@@ -1191,7 +1213,9 @@ mod tests {
         });
         assert_eq!((s.run.len(), s.run[1].mark), (2, At::Seen));
         s.step(doing("Adding"));
-        s.end(end("Stopped", At::Failed, None), Instant::now(), 0.);
+        s.step_instead(doing("Pressing Play"));
+        assert_eq!((s.run.len(), s.run[2].says.as_str()), (3, "Pressing Play"));
+        s.end(end("Stopped", At::Left, None), Instant::now(), 0.);
         assert_eq!(s.run[2].mark, At::Unseen);
         assert_ne!(At::Unseen.word(), At::Seen.word());
         assert_ne!(At::Unseen.word(), At::Failed.word());

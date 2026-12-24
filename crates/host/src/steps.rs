@@ -82,6 +82,11 @@ pub struct Record {
 enum Asked {
     May(u64),
     Which,
+    /// To a run that waits for it. The first answer of a `may` is its yes.
+    Run {
+        may: bool,
+        reply: std::sync::mpsc::Sender<Option<usize>>,
+    },
 }
 #[derive(Default)]
 pub struct Deeds {
@@ -96,7 +101,8 @@ pub struct Deeds {
     /// What had left this PC when the question was put.
     sent: Sent,
     undo: Option<acts::Undo>,
-    offer: Option<Act>,
+    offer: Option<voice::task::Instead>,
+    pub told: told::Told,
     /// Seconds the words still have where they can be read, and when that was
     /// last counted.
     words: f64,
@@ -382,20 +388,30 @@ impl App {
 
     /// A step of a run began, or came to an end.
     pub fn deed_line(&mut self, line: Line) {
+        let mark = at(line.at);
+        self.deed_step(line, mark, true)
+    }
+    /// With `keep` the step before it stays on the list.
+    fn deed_step(&mut self, line: Line, mark: At, keep: bool) {
         let face = self.deed_face(line.app.as_deref(), None);
         self.deed_ready();
-        let mark = at(line.at);
-        let said = match mark {
-            At::Doing | At::Seen => line.says.clone(),
-            other => format!("{}. {}", line.says.trim_end_matches('.'), other.word()),
+        let said = match mark.word() {
+            "" => line.says.clone(),
+            word => format!("{}. {word}", line.says.trim_end_matches('.')),
         };
         (self.deeds.asked, self.deeds.undo, self.deeds.offer) = (None, None, None);
         self.deeds.words = LOST;
-        self.deed_steps_mut().step(Step {
+        let step = Step {
             says: line.says,
             face,
             mark,
-        });
+        };
+        let steps = self.deed_steps_mut();
+        if keep {
+            steps.step(step)
+        } else {
+            steps.step_instead(step)
+        }
         self.deed_shown();
         // What was seen to is said with the step that follows it.
         if mark != At::Seen {
@@ -409,7 +425,7 @@ impl App {
             Outcome::Done { .. } | Outcome::Already { .. } => (At::Seen, How::Done),
             Outcome::Unseen { .. } => (At::Unseen, How::Unseen),
             Outcome::Not { .. } => (At::Failed, How::Failed),
-            _ => (At::Doing, How::Stopped),
+            _ => (At::Left, How::Stopped),
         };
         self.deeds.sent = sent;
         match outcome {
@@ -423,7 +439,7 @@ impl App {
             Outcome::Not { says, offer } => {
                 let key = offer.as_ref().map(|o| Key::Offer(o.label.clone()));
                 self.deed_end(act, says, mark, key);
-                self.deeds.offer = offer.map(|o| *o.act)
+                self.deeds.offer = offer.map(voice::task::Instead::Act)
             }
             // The person stopped it here, and has been told. What had been
             // sent by then is known only now.
@@ -503,7 +519,7 @@ impl App {
         match mark {
             At::Seen => self.cue(Cue::Done),
             At::Unseen | At::Failed => self.cue(Cue::NotDone),
-            At::Doing => {}
+            At::Doing | At::Left => {}
         }
         let good = mark == At::Seen;
         self.announce_as(&said, Say::End(good))
@@ -521,7 +537,16 @@ impl App {
             n => format!("{n} steps were done."),
         };
         let says = format!("Stopped. {next}");
-        self.deed_end(&Act::Undo, says, At::Doing, None)
+        self.deed_end(&Act::Undo, says, At::Left, None)
+    }
+    /// The run ends here and now: it is off the screen at once, whatever the
+    /// step still needs.
+    fn deed_cut(&mut self) {
+        self.deed_stopped();
+        let says = self.deed_steps().words();
+        let sent = std::mem::take(&mut self.deeds.sent);
+        self.deed_record(&says, How::Stopped, sent);
+        self.deeds.stopped = true
     }
     fn deed_ask(&mut self, asks: String, face: Option<Face>, ask: Ask, asked: Asked) -> bool {
         (self.deeds.undo, self.deeds.offer) = (None, None);
@@ -566,13 +591,12 @@ impl App {
         if let Some(Asked::May(held)) = self.deeds.asked.take() {
             self.chose(Chosen::No(held))
         }
+        self.deeds.told = Default::default();
+        // The run and the hands it has look at this before all they do.
+        self.voice_engine.cancel();
+        self.clear_active_voice_notch();
         self.chose(Chosen::Stop);
-        // It is off the screen at once, whatever the step still needs.
-        self.deed_stopped();
-        let says = self.deed_steps().words();
-        let sent = std::mem::take(&mut self.deeds.sent);
-        self.deed_record(&says, How::Stopped, sent);
-        self.deeds.stopped = true;
+        self.deed_cut();
         true
     }
     /// The Ask key while a run is under way. While a question waits it is the
@@ -589,6 +613,12 @@ impl App {
             return;
         };
         let chosen = match (asked, which) {
+            (Asked::Run { may, reply }, which) => {
+                self.deed_steps_mut().answered();
+                self.deeds.words = LOST;
+                self.deed_shown();
+                return self.deed_reply(may, reply, which);
+            }
             (Asked::May(held), Some(1)) => Chosen::Yes(held),
             (Asked::May(held), _) => {
                 let asks = self.deed_steps().words();
@@ -645,10 +675,17 @@ impl App {
                 }
             }
             Control::Offer => {
-                if let Some(act) = self.deeds.offer.take() {
-                    self.deed_steps_mut().clear();
-                    self.deed_shown();
-                    self.chose(Chosen::Offer(act))
+                use voice::task::Instead;
+                let Some(offer) = self.deeds.offer.take() else {
+                    return;
+                };
+                self.deed_steps_mut().clear();
+                self.deed_shown();
+                match offer {
+                    Instead::Act(offer) => self.chose(Chosen::Offer(*offer.act)),
+                    Instead::Stronger { words, model } => {
+                        self.ask_with(words, Some(model));
+                    }
                 }
             }
             _ => {}
@@ -685,10 +722,12 @@ impl App {
             match self.deeds.asked.take() {
                 Some(Asked::May(held)) => self.chose(Chosen::No(held)),
                 Some(Asked::Which) => self.chose(Chosen::Which(None)),
+                Some(Asked::Run { may, reply }) => self.deed_reply(may, reply, None),
                 None => {}
             }
             self.deed_escape(false)
         }
+        self.deed_later();
         if !self.deed_steps().shows() {
             return;
         }
@@ -710,10 +749,12 @@ impl App {
         let steps = self.deed_steps();
         if steps.asks() {
             if steps.span.gone() >= steps.span.long {
+                // A run says itself what it makes of that.
+                let run = matches!(self.deeds.asked, Some(Asked::Run { .. }));
                 self.deed_answer(None);
-                if !self.deed_steps().running() {
+                if !run && !self.deed_steps().running() {
                     let says = "No answer. Nothing was done.";
-                    self.deed_end(&Act::Undo, says.into(), At::Doing, None)
+                    self.deed_end(&Act::Undo, says.into(), At::Left, None)
                 }
                 return;
             }
@@ -803,6 +844,8 @@ impl App {
             .reduce(f64::min)
     }
 }
+
+mod told;
 
 #[cfg(test)]
 mod tests;
