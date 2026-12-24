@@ -1022,7 +1022,12 @@ mod tests {
         drop(j);
         let (_, j) = open(&room, Rules::default());
         let j = j.unwrap();
-        println!("open {:?}, foreign {:?}, lost {:?}", j.open_jobs(), j.foreign, j.lost);
+        println!(
+            "open {:?}, foreign {:?}, lost {:?}",
+            j.open_jobs(),
+            j.foreign,
+            j.lost
+        );
         assert!(has_news(room.path()) || has_open_jobs(room.path()))
     }
     /// Any single byte that turns, anywhere: nothing panics, and no record is

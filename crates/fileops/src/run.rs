@@ -49,9 +49,32 @@ pub trait Watch: Sync {
     fn leave(&self) -> bool {
         false
     }
-    /// Windows' own engine is at work for another job, and this one comes
-    /// after it. Over with the next progress.
+    /// Windows' own engine is at work for somebody else of Sable, and this job
+    /// comes after that. It may take as long as a question of Windows stays on
+    /// the screen, and is said several times a second. Over with the next
+    /// progress.
     fn waits(&self) {}
+    /// That engine is at work for this job, until this is said with false.
+    fn inside(&self, _: bool) {}
+}
+/// Who can still keep an order for Windows' engine from being given, while the
+/// job waits for its turn and right before it.
+#[derive(Clone, Copy, PartialEq)]
+enum Must {
+    /// The user, and the program when it has to end.
+    No,
+    /// Only the program. The user cannot any more, because an old file has made
+    /// way, say. The next worker sees to it.
+    Go,
+    /// Nobody: it puts right what no record tells the next worker of.
+    Now,
+}
+/// It was not done because the user did not want it.
+fn is_cancelled(fault: &Fault) -> bool {
+    fault.why() == Why::Cancelled
+}
+fn by_user(why: &Trouble) -> bool {
+    matches!(why, Trouble::Other(code) if is_cancelled(&Fault::new(Call::Shell, *code)))
 }
 /// For a job nobody watches.
 pub struct Unwatched;
@@ -574,10 +597,9 @@ impl<'a> Run<'a> {
         let why = why.into();
         // The user said stop, here or to Windows' question for an
         // administrator.
-        let by_user = matches!(why, Trouble::Other(code) if Fault::new(Call::Shell, code).why() == Why::Cancelled);
         self.end(
             n,
-            if by_user {
+            if by_user(&why) {
                 End::Cancelled
             } else {
                 End::Failed(why)
@@ -695,10 +717,39 @@ impl<'a> Run<'a> {
         }
     }
     /// Through Windows' own engine. For all but a copy that is one at a time in
-    /// all of Sable, and the user hears when this job waits for another one.
-    fn windows(&self, orders: &[Order], asking: bool, told: ToldOfAll) -> Vec<Res<Arrived>> {
-        let waits = || self.watch.waits();
-        self.sys.shell(orders, asking, told, &waits)
+    /// all of Sable: the user hears when this job waits for another one, for as
+    /// long as that takes, and can end it up to the moment before the order is
+    /// given. Then nothing is done, and each has ended as `Cancelled`.
+    fn windows(
+        &self,
+        orders: &[Order],
+        asking: bool,
+        must: Must,
+        told: ToldOfAll,
+    ) -> Go<Vec<Res<Arrived>>> {
+        let copies = matches!(orders.first(), Some(Order::Copy { .. }));
+        let may = |waiting: bool| {
+            if waiting {
+                self.watch.waits()
+            }
+            let may = match must {
+                Must::No => !self.watch.stop() && !self.watch.leave(),
+                Must::Go => !self.watch.leave(),
+                Must::Now => true,
+            };
+            if may && !waiting && !copies {
+                self.watch.inside(true)
+            }
+            may
+        };
+        let r = self.sys.shell(orders, asking, told, &may);
+        if !copies {
+            self.watch.inside(false)
+        }
+        if r.iter().any(|r| r.as_ref().is_err_and(is_cancelled)) {
+            self.leaving()?
+        }
+        Ok(r)
     }
     /// The same for the copies of these items, one order for each. Windows says
     /// how far it is, and that is passed on.
@@ -707,8 +758,9 @@ impl<'a> Run<'a> {
         items: &[usize],
         orders: &[Order],
         asking: bool,
+        must: Must,
         goes_on: &(dyn Fn() -> bool + Sync),
-    ) -> Vec<Res<Arrived>> {
+    ) -> Go<Vec<Res<Arrived>>> {
         let (bytes, ahead) = (self.bytes.load(Relaxed), self.ahead.load(Relaxed));
         let all: u64 = items.iter().map(|n| to_write(self.item(*n))).sum();
         let told = |done: u64, said: u32| {
@@ -717,7 +769,7 @@ impl<'a> Run<'a> {
             self.tell(false);
             goes_on()
         };
-        let said = self.windows(orders, asking, &told);
+        let said = self.windows(orders, asking, must, &told);
         self.bytes.store(bytes, Relaxed);
         items.iter().for_each(|n| self.count(*n));
         self.ahead.store(ahead + items.len() as u32, Relaxed);
@@ -1531,6 +1583,8 @@ impl<'a> Run<'a> {
     }
     /// Streams, attributes and dates, when everything is inside.
     fn dress_folders(&mut self) -> Go {
+        // On record by now if the last word was said while the job waited.
+        self.stopping()?;
         for n in self.left(&[Act::Folder]).into_iter().rev() {
             let (to, from) = (self.to(n), self.item(n).from.clone());
             if self.job.cancelled {
@@ -2269,7 +2323,8 @@ impl<'a> Run<'a> {
             let forward = held.iter().any(|h| self.forward(h.0));
             let goes_on = || (!watch.stop() || forward) && !watch.leave();
             let items: Vec<_> = held.iter().map(|h| h.0).collect();
-            let said = self.all_by_windows(&items, &orders, false, &goes_on);
+            let must = if forward { Must::Go } else { Must::No };
+            let said = self.all_by_windows(&items, &orders, false, must, &goes_on)?;
             drop(orders);
             for ((n, _, target, _, h, again), said) in held.into_iter().zip(said) {
                 let r = match said {
@@ -2660,29 +2715,30 @@ impl<'a> Run<'a> {
             }
         }
         for part in bin.chunks(AT_ONCE) {
+            let mut stay = vec![];
+            if self.stopping()? {
+                stay.extend(part.iter().map(|p| p.0));
+                self.stay(stay, &mut going)?;
+                continue;
+            }
             self.put(vec![Record::ToBin(
                 part.iter().map(|p| p.0 as u32).collect(),
             )])?;
-            let mut said = self.to_bin(
-                part.iter()
-                    .map(|(_, at, to, old)| (at.as_ref(), &to.name, old.stamp))
-                    .collect(),
-                false,
-            );
+            let all = part.iter();
+            let all = all.map(|(_, at, to, old)| (at.as_ref(), &to.name, old.stamp));
+            let mut said = self.all_to_bin(all.collect(), false, &|_, _| true)?;
             // Somebody may hold one for a moment.
             for (k, r) in said.iter_mut().enumerate() {
                 if matches!(r, Err(f) if f.why() == Why::Busy) {
                     let (_, at, to, old) = &part[k];
-                    *r = self.patiently(|| {
-                        self.to_bin(vec![(at, &to.name, old.stamp)], false)
-                            .pop()
-                            .expect("one answer")
-                    });
+                    *r = self.to_bin(at, &to.name, old.stamp, false)?;
                 }
             }
             let mut lie = vec![];
             for ((n, at, to, old), r) in part.iter().zip(said) {
                 match r {
+                    // It waited for its turn, and the user has ended it.
+                    Err(f) if is_cancelled(&f) => stay.push(*n),
                     Ok(Some(b)) if b.stamp.same_file(&old.stamp) => {
                         lie.push((*n as u32, b));
                         going.push(*n)
@@ -2706,7 +2762,9 @@ impl<'a> Run<'a> {
                 }
             }
             self.flush_drives(Step::FlushBinned, lie.iter().map(|l| l.0 as usize))?;
-            self.put(vec![Record::InBin(lie)])?;
+            let back = stay.iter().map(|n| *n as u32).collect();
+            self.put(vec![Record::InBin(lie), Record::NotGone(back)])?;
+            self.stay(stay, &mut going)?
         }
         if !aside.is_empty() {
             let mut homes: HashMap<u32, Arc<Folder>> = HashMap::new();
@@ -2781,21 +2839,49 @@ impl<'a> Run<'a> {
         }
         Ok(going)
     }
+    /// The user has ended the job, and the old files of these stand at their
+    /// names. All that was written goes, but for what is the only one left.
+    fn stay(&mut self, all: Vec<usize>, going: &mut Vec<usize>) -> Go {
+        for n in all {
+            if !self.take_back(n, End::Cancelled)? {
+                going.push(n)
+            }
+        }
+        Ok(())
+    }
     /// The first old file has gone, so what stands there now is another one.
     fn gone_already(&self, n: usize) -> bool {
         self.job.state[n].bin.is_some()
     }
+    /// Send this to the bin, as soon as nobody has it open. See below.
+    fn to_bin(
+        &self,
+        at: &Folder,
+        name: &Name,
+        was: Stamp,
+        asking: bool,
+    ) -> Go<Res<Option<Binned>>> {
+        let mut halt = None;
+        let r = self.patiently(|| {
+            let said = self.all_to_bin(vec![(at, name, was)], asking, &|_, _| true);
+            said.map_or_else(
+                |h| {
+                    halt = Some(h);
+                    Err(Fault::new(Call::Shell, STOPPED))
+                },
+                |mut said| said.pop().expect("one answer"),
+            )
+        });
+        halt.map_or(Ok(r), Err)
+    }
     /// Send these to the bin. Where each lies now, or nothing when it went and
     /// nobody can find it. The stamp is what each was before.
-    fn to_bin(&self, all: Vec<(&Folder, &Name, Stamp)>, asking: bool) -> Vec<Res<Option<Binned>>> {
-        self.all_to_bin(all, asking, &|_, _| true)
-    }
     fn all_to_bin(
         &self,
         all: Vec<(&Folder, &Name, Stamp)>,
         asking: bool,
         told: ToldOfAll,
-    ) -> Vec<Res<Option<Binned>>> {
+    ) -> Go<Vec<Res<Option<Binned>>>> {
         let orders: Vec<_> = all
             .iter()
             .map(|(at, name, _)| Order::Recycle { at, name })
@@ -2811,8 +2897,8 @@ impl<'a> Run<'a> {
             },
             Err(f) => Err(f),
         };
-        let said = self.windows(&orders, asking, told);
-        all.iter().zip(said).map(took).collect()
+        let said = self.windows(&orders, asking, Must::No, told)?;
+        Ok(all.iter().zip(said).map(took).collect())
     }
     /// Old files of items that did not come to an end go back to their names.
     fn asides_back(&mut self) -> Go {
@@ -2899,7 +2985,7 @@ impl<'a> Run<'a> {
                 stamp: old.stamp,
                 place: place.unwrap_or_default(),
             };
-            match self.out_of_bin(&at, &bin)? {
+            match self.out_of_bin(&at, &bin, Must::Go)? {
                 Ok(name) if name == at.name => {}
                 Ok(name) => self.note(n, Note::OldNamed(name)),
                 // It was to go there, and nobody has ever seen it there.
@@ -3110,12 +3196,18 @@ impl<'a> Run<'a> {
         {
             self.unpin();
         }
-        let going = self.make_way(
+        let mut going = self.make_way(
             group
                 .iter()
                 .filter_map(|t| if let Turn::Go(n) = t { Some(*n) } else { None })
                 .collect(),
         )?;
+        // That may have taken long. None of these has another name yet.
+        if !started && self.stopping()? {
+            let (on, not) = going.into_iter().partition(|n| self.forward(*n));
+            going = on;
+            self.stay(not, &mut going)?
+        }
         let mut done: Vec<Turn> = vec![];
         let mut refused = None;
         for turn in group.iter().copied() {
@@ -3143,7 +3235,7 @@ impl<'a> Run<'a> {
                 if let Turn::Go(n) = t {
                     let there = stay.contains(t);
                     if going.contains(n) && self.job.state[*n].waiting.is_none() && !there {
-                        let why = if *n == bad {
+                        let why = if *n == bad || by_user(&why) {
                             why.clone()
                         } else {
                             Trouble::Left
@@ -3219,7 +3311,8 @@ impl<'a> Run<'a> {
             self.put(vec![Record::Parking(vec![n as u32])])?;
         }
         if self.item(n).writer != Writer::Ours {
-            let r = self.turn_windows(n, (&a, now), (place, new))?;
+            let must = if self.forward(n) { Must::Go } else { Must::No };
+            let r = self.turn_windows(n, must, (&a, now), (place, new))?;
             if r.is_none() && self.job.state[n].waiting.is_none() {
                 self.sofar.parked[n] = park
             }
@@ -3268,6 +3361,7 @@ impl<'a> Run<'a> {
     fn turn_windows(
         &mut self,
         n: usize,
+        must: Must,
         from: (&Folder, &Name),
         to: (&Folder, &Name),
     ) -> Go<Option<Trouble>> {
@@ -3282,19 +3376,20 @@ impl<'a> Run<'a> {
             Ok(None) => return Ok(Some(Trouble::Missing)),
             Err(f) => return Ok(Some(f.into())),
         }
-        match self
-            .windows(&[Order::Rename { from, to }], asking, &|_, _| true)
-            .pop()
-            .expect("one answer")
-        {
+        let one = |order: Order, must| -> Go<Res<Arrived>> {
+            let mut said = self.windows(&[order], asking, must, &|_, _| true)?;
+            Ok(said.pop().expect("one answer"))
+        };
+        match one(Order::Rename { from, to }, must)? {
             Ok(Arrived::Named(name)) if name == *to.1 => Ok(None),
             Ok(Arrived::Named(name)) => {
                 let back = Order::Rename {
                     from: (to.0, &name),
                     to: from,
                 };
-                let back = self.windows(&[back], asking, &|_, _| true).pop();
-                let back = matches!(back, Some(Ok(Arrived::Named(b))) if b == *from.1);
+                // Under a name that nobody else knows.
+                let back = one(back, Must::Now)?;
+                let back = matches!(back, Ok(Arrived::Named(b)) if b == *from.1);
                 if !back && *to.1 == self.to(n).name {
                     // It stays under the name that Windows gave it.
                     self.note(n, Note::Named(name.clone()));
@@ -3340,7 +3435,7 @@ impl<'a> Run<'a> {
             (&b, &to.name)
         };
         let back = if self.item(n).writer != Writer::Ours {
-            self.turn_windows(n, (at, name), (&a, &from.name))?
+            self.turn_windows(n, Must::Go, (at, name), (&a, &from.name))?
                 .is_none()
                 && self.job.state[n].waiting.is_none()
         } else {
@@ -3427,15 +3522,11 @@ impl<'a> Run<'a> {
                 .collect(),
             asking,
             &told,
-        );
+        )?;
         let mut lie = vec![];
         for ((n, at, from, was), mut r) in go.into_iter().zip(said) {
             if matches!(&r, Err(f) if f.why() == Why::Busy) {
-                r = self.patiently(|| {
-                    self.to_bin(vec![(&at, &from.name, was)], asking)
-                        .pop()
-                        .expect("one answer")
-                })
+                r = self.to_bin(&at, &from.name, was, asking)?
             }
             match r {
                 Ok(Some(b)) if b.stamp.same_file(&was) || was.id == 0 => {
@@ -3755,7 +3846,17 @@ impl<'a> Run<'a> {
             self.tell(false);
             true
         };
-        let said = self.all_out_of_bin(&all, will == Will::Take, &told);
+        let asking = will == Will::Take;
+        let mut said = self.all_out_of_bin(&all, asking, Must::No, &told)?;
+        // The user has ended it before its turn had come. For these an old file
+        // has made way, so they only go on.
+        let ended = |k: &usize| said[*k].as_ref().is_err_and(by_user) && self.forward(items[*k]);
+        let on: Vec<_> = (0..items.len()).filter(ended).collect();
+        if !on.is_empty() {
+            let all: Vec<_> = on.iter().map(|k| all[*k].clone()).collect();
+            let again = self.all_out_of_bin(&all, asking, Must::Go, &told)?;
+            on.into_iter().zip(again).for_each(|(k, r)| said[k] = r)
+        }
         if said.iter().any(Result::is_ok) {
             self.flush_all(Step::FlushRestored)?
         }
@@ -3780,15 +3881,15 @@ impl<'a> Run<'a> {
         done.into_iter().for_each(|n| self.end(n, End::Done));
         Ok(())
     }
-    /// One thing comes back to a name.
-    fn out_of_bin(&mut self, to: &At, bin: &Binned) -> Go<Result<Name, Trouble>> {
+    /// One thing comes back to a name, whatever the user says by now.
+    fn out_of_bin(&mut self, to: &At, bin: &Binned, must: Must) -> Go<Result<Name, Trouble>> {
         let at = match self.folder(to.folder, Will::Change)? {
             Ok(f) => f,
             Err(f) => return Ok(Err(no_folder(f))),
         };
         let all = [(at, to.name.clone(), bin.clone())];
-        let said = self.all_out_of_bin(&all, false, &|_, _| true).pop();
-        let said = said.expect("one answer");
+        let mut said = self.all_out_of_bin(&all, false, must, &|_, _| true)?;
+        let said = said.pop().expect("one answer");
         if said.is_ok() {
             self.flush_all(Step::FlushRestored)?
         }
@@ -3842,8 +3943,9 @@ impl<'a> Run<'a> {
         &self,
         all: &[(Arc<Folder>, Name, Binned)],
         asking: bool,
+        must: Must,
         told: ToldOfAll,
-    ) -> Vec<Result<Name, Trouble>> {
+    ) -> Go<Vec<Result<Name, Trouble>>> {
         let ways: Vec<_> = all
             .iter()
             .map(|(at, name, bin)| self.way_back(at, name, bin))
@@ -3857,7 +3959,7 @@ impl<'a> Run<'a> {
         }
         let mut said = vec![];
         if !orders.is_empty() {
-            said = self.windows(&orders, asking, told)
+            said = self.windows(&orders, asking, must, told)?
         }
         drop(orders);
         let mut said = said.into_iter();
@@ -3872,7 +3974,7 @@ impl<'a> Run<'a> {
                 }
             })
         }
-        out
+        Ok(out)
     }
     /// The name of what Windows has given back, seen there.
     fn has_come(
@@ -3903,11 +4005,12 @@ impl<'a> Run<'a> {
     /// to that one. It gets its name again, or `name (2)`, or the user hears
     /// that it is in the bin.
     fn wrong_one_back(&mut self, n: usize, at: &At, bin: &Binned) -> Go {
-        let mut back = self.out_of_bin(at, bin)?;
+        // On no record: only this knows that it is there.
+        let mut back = self.out_of_bin(at, bin, Must::Now)?;
         if back == Err(Trouble::Taken) {
             if let Ok(folder) = self.folder(at.folder, Will::Change)? {
                 let name = self.free(&folder, &at.name);
-                back = self.out_of_bin(&At { name, ..*at }, bin)?
+                back = self.out_of_bin(&At { name, ..*at }, bin, Must::Now)?
             }
         }
         match back {
@@ -3928,7 +4031,7 @@ impl<'a> Run<'a> {
                 continue;
             }
             from.name = item.old_name.clone().unwrap_or(from.name);
-            match self.out_of_bin(&from, &back)? {
+            match self.out_of_bin(&from, &back, Must::Go)? {
                 Ok(name) if name != from.name => self.note(n, Note::OldNamed(name)),
                 Ok(_) => {}
                 Err(why) => self.note(n, Note::OldInBin(why)),
@@ -3983,7 +4086,7 @@ impl<'a> Run<'a> {
         } else {
             let items: Vec<_> = go.iter().map(|g| g.0).collect();
             self.ahead.store(0, Relaxed);
-            self.all_by_windows(&items, &orders, true, &|| !watch.stop())
+            self.all_by_windows(&items, &orders, true, Must::No, &|| !watch.stop())?
         };
         drop(orders);
         let mut away = vec![];
@@ -4041,11 +4144,9 @@ impl<'a> Run<'a> {
             };
             self.put(vec![Record::Removing(vec![n as u32])])?;
             let was = self.item(n).was.unwrap_or_default();
-            match self
-                .to_bin(vec![(&at, &from.name, was)], false)
-                .pop()
-                .expect("one answer")
-            {
+            match self.to_bin(&at, &from.name, was, false)? {
+                // It waited for its turn, and the user has ended it.
+                Err(f) if is_cancelled(&f) => self.note(n, Note::Stays(Trouble::Left)),
                 Ok(Some(b)) if b.stamp.same_file(&was) || was.id == 0 => {
                     self.note(n, Note::Binned);
                     self.flush_drives(Step::FlushBinned, [n])?;

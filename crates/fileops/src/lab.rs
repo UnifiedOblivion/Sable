@@ -774,7 +774,7 @@ impl Lab {
         unreachable!()
     }
     /// The orders by Windows' own engine, with what it did written down.
-    fn really(&self, orders: &[Order], told: ToldOfAll, waits: &dyn Fn()) -> Vec<Res<Arrived>> {
+    fn really(&self, orders: &[Order], told: ToldOfAll, may: May) -> Vec<Res<Arrived>> {
         let place = |f: &Folder, n: &Name| f.place.join(n.os());
         let was: Vec<_> = orders
             .iter()
@@ -788,7 +788,7 @@ impl Lab {
             })
             .collect();
         // Never with the question for an administrator.
-        let said = self.real.shell(orders, false, told, waits);
+        let said = self.real.shell(orders, false, told, may);
         for ((order, was), r) in orders.iter().zip(was).zip(&said) {
             let Ok(Arrived::Named(name)) = r else {
                 continue;
@@ -1138,7 +1138,7 @@ impl Sys for Lab {
         orders: &[Order],
         _asking: bool,
         told: ToldOfAll,
-        waits: &dyn Fn(),
+        may: May,
     ) -> Vec<Res<Arrived>> {
         let real = self.rules.bin == BinIs::Real;
         let (folder, name) = match &orders[0] {
@@ -1154,11 +1154,16 @@ impl Sys for Lab {
             && orders
                 .iter()
                 .all(|o| matches!(o, Order::Copy { .. } | Order::Rename { .. }));
+        // The real engine asks by itself, when its turn has come.
+        if !real && !own && !may(false) {
+            let not = |_| Err(Fault::new(Call::Shell, 1223));
+            return orders.iter().map(not).collect();
+        }
         let all = |orders: &[Order]| -> Vec<Res<Arrived>> {
             if orders.is_empty() {
                 vec![]
             } else if real || own {
-                self.really(orders, told, waits)
+                self.really(orders, told, may)
             } else if self.rules.bin == BinIs::Off
                 && matches!(orders.first(), Some(Order::Recycle { .. }))
             {

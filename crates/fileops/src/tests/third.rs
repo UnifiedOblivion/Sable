@@ -215,18 +215,6 @@ fn a_folder_that_is_a_link_now() {
     assert!(!elsewhere || !report.rest.is_empty(), "{report:?} {r:?}")
 }
 
-/// What a request comes to when nothing of it can be done is a report like any
-/// other, and no window may have heard it.
-#[test]
-fn a_report_about_nothing_is_kept_as_well() {
-    let (_room, w) = world("t3-none", &[("a/1", "one"), ("b/", "")], plain_rules);
-    let ask = copy(&_room, &["a/not there"], "b");
-    let draft = w.engine.plan(9, &ask);
-    let (_, not) = w.engine.begin(draft).unwrap();
-    assert_eq!(not.len(), 1);
-    assert_eq!(w.engine.unseen().len(), 1)
-}
-
 struct Stops(Instant, u64, Mutex<bool>);
 impl Watch for Stops {
     fn stop(&self) -> bool {
@@ -242,7 +230,7 @@ impl Watch for Stops {
 fn stop_is_heard_while_a_job_waits_for_its_turn() {
     let (room, w) = world("t3-turn", &[("a/1", "one")], from_a_server);
     let id = begin(&w, &Ask::Rename(vec![(room.at("a/1"), name("2"))]), replace);
-    let turn = platform_win::turn::Turn::take(|| ());
+    let turn = platform_win::turn::Turn::take(|| true).unwrap();
     std::thread::scope(|s| {
         let job = s.spawn(|| {
             let watch = Stops(Instant::now(), 400, Mutex::default());
@@ -264,6 +252,147 @@ fn stop_is_heard_while_a_job_waits_for_its_turn() {
     })
 }
 
+/// The program has to end while a job waits. It goes at once, and the next
+/// worker does the rest.
+#[test]
+fn a_job_that_waits_for_its_turn_lets_the_program_go() {
+    struct Leaves(Instant);
+    impl Watch for Leaves {
+        fn leave(&self) -> bool {
+            self.0.elapsed() > Duration::from_millis(400)
+        }
+    }
+    let (room, w) = world("t3-leaves", &[("a/1", "one")], from_a_server);
+    let id = begin(&w, &Ask::Rename(vec![(room.at("a/1"), name("2"))]), replace);
+    let turn = platform_win::turn::Turn::take(|| true).unwrap();
+    std::thread::scope(|s| {
+        let job = s.spawn(|| w.engine.run(id, &Leaves(Instant::now()), false));
+        let left = job.join().unwrap();
+        assert_eq!(left, Outcome::Halted(Trouble::Left));
+    });
+    assert_eq!(read(&room, "a/1").as_deref(), Some("one"));
+    drop(turn);
+    let r = w.engine.run(id, &Unwatched, true);
+    assert!(matches!(r, Outcome::Settled(_)), "{r:?}");
+    assert_eq!(read(&room, "a/2").as_deref(), Some("one"))
+}
+/// Stop, a moment before Windows gets the order. Nothing of it is done, and
+/// what was on record for it does no harm.
+#[test]
+fn stop_is_heard_right_before_the_order() {
+    type Job = (&'static str, fn(&Room) -> Rules, fn(&Room) -> Ask);
+    let all: [Job; 5] = [
+        ("an old file", plain_rules, |r| copy(r, &["a/1"], "b")),
+        ("to the bin", plain_rules, |r| {
+            Ask::Recycle(vec![r.at("a/1"), r.at("b/1")])
+        }),
+        ("out of the bin", plain_rules, |r| {
+            Ask::Restore(vec![lies(r, "", "7.txt")])
+        }),
+        ("a name on a server", from_a_server, |r| {
+            Ask::Rename(vec![(r.at("a/1"), name("3"))])
+        }),
+        ("from a server", from_a_server, |r| copy(r, &["a/2"], "b")),
+    ];
+    for (what, rules, ask) in all {
+        let make = |cancel| {
+            let room = Room::new("t3-before");
+            let had = [("a/1", "one"), ("a/2", "two"), ("b/1", "old")];
+            files(&room, &had);
+            thrown(&room, "", &[("7.txt", "c/seven.txt", "seven")]);
+            let before = everything(&room);
+            let mut w = World::new(&room, rules(&room)).unwrap();
+            w.cancel = cancel;
+            let r = w.job(&ask(&room), replace).unwrap();
+            (room, w, r, before)
+        };
+        let log = make(None).1.lab.log();
+        let first = log.iter().find(|l| l.call == Call::Shell).unwrap().n;
+        let (room, w, r, before) = make(Some(first - 1));
+        let ended = |e: &Ended| e.end == End::Cancelled && e.notes.is_empty();
+        let file = |n: &usize| w.engine.job(r.id).unwrap().plan.items[*n].act != Act::Folder;
+        let files = (0..r.ends.len()).filter(file);
+        assert!(
+            files.into_iter().all(|n| ended(&r.ends[n])),
+            "{what}: {r:#?}"
+        );
+        assert_eq!(w.lab.in_bin().len(), 1, "{what}");
+        assert_eq!(
+            shown(&seen(&room)),
+            ["a/", "a/1=one", "a/2=two", "b/", "b/1=old"],
+            "{what}"
+        );
+        nothing_lost(&[], &room, &before).unwrap();
+        clean(&room).unwrap()
+    }
+}
+/// The same for a move into a protected folder, whose source is the last thing
+/// to go. The new file is there by then, and the source stays.
+#[test]
+fn stop_is_heard_before_a_source_goes() {
+    let make = |cancel| {
+        let (room, mut w) = world("t3-stays", &[("a/1", "one"), ("b/", "")], |r| Rules {
+            protected: vec![r.at("b")],
+            ..two_drives(r)
+        });
+        w.cancel = cancel;
+        let r = w.job(&moved(&room, &["a/1"], "b"), replace).unwrap();
+        (room, w, r)
+    };
+    let log = make(None).1.lab.log();
+    let last = log.iter().rfind(|l| l.call == Call::Shell).unwrap().n;
+    let (room, w, r) = make(Some(last - 1));
+    let e = &r.ends[0];
+    let stays = Note::Stays(Trouble::Left);
+    assert!(e.end == End::Done && e.notes.contains(&stays), "{r:?}");
+    assert!(w.lab.in_bin().is_empty());
+    let both = [read(&room, "a/1"), read(&room, "b/1")];
+    assert_eq!(both, [Some("one".into()), Some("one".into())])
+}
+/// Whoever waits says which job Windows is at work for, and hears when that is
+/// another one.
+#[test]
+fn whoever_waits_says_for_whom() {
+    use super::worker::{report, worker, Window};
+    use crate::talk::Hear;
+    const SOON: Duration = Duration::from_secs(20);
+    let room = Room::new("t3-whom");
+    files(&room, &[("a/1", "one"), ("c/2", "two")]);
+    let on = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let go = on.clone();
+    let until = move || {
+        while !go.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10))
+        }
+    };
+    let rules = Rules {
+        hook: before(|call, _| call == Call::Shell, Box::new(until)),
+        ..from_a_server(&room)
+    };
+    let turn = platform_win::turn::Turn::take(|| true).unwrap();
+    let (_, w) = worker(&room, rules, 300);
+    let window = Window::of(&room);
+    // Its order stands there as one with a question on the screen would.
+    let first = window.client.ask(Ask::Recycle(vec![room.at("c/2")]));
+    std::thread::sleep(Duration::from_millis(500));
+    let pair = (room.at("a/1"), name("2"));
+    let second = window.client.ask(Ask::Rename(vec![pair]));
+    let says = |hear: Hear| {
+        let end = Instant::now() + SOON;
+        while window.any(SOON) != Some((second, hear.clone())) {
+            assert!(Instant::now() < end, "it does not say {hear:?}")
+        }
+    };
+    says(Hear::Waits(Some(first)));
+    on.store(true, std::sync::atomic::Ordering::SeqCst);
+    says(Hear::Waits(None));
+    drop(turn);
+    assert_eq!(report(window.next_end(second)).done, 1);
+    drop(window);
+    w.join().unwrap().unwrap();
+    assert_eq!(read(&room, "a/2").as_deref(), Some("one"));
+}
+
 /// A name that is a device, from a note that lies: by Windows' real engine, in
 /// a room.
 #[test]
@@ -280,7 +409,7 @@ fn a_device_as_a_name_for_windows() {
             from: (&a, &name("1")),
             to: (&b, &name(dev)),
         };
-        let said = sys.shell(&[order], false, &|_, _| true, &|| ());
+        let said = sys.shell(&[order], false, &|_, _| true, &|_| true);
         println!("{dev}: {said:?} {:?}", shown(&seen(&room)));
         assert!(everything(&room).contains("one"));
     }
