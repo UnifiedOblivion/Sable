@@ -3656,14 +3656,30 @@ impl<'a> Run<'a> {
 
     // --- away ------------------------------------------------------------
 
+    /// A folder stays when something was to leave it before and is still in it:
+    /// it would go along, and be reported as what stayed.
     fn recycle(&mut self) -> Go {
+        let over =
+            |n: &usize| self.sofar.ends[*n].is_some() || self.job.state[*n].waiting.is_some();
+        let over: Vec<_> = (0..self.job.plan.items.len())
+            .filter(|n| self.item(*n).act == Act::Recycle && over(n))
+            .collect();
+        let mut held = self.still_in(&over);
         for part in self.apart(self.left(&[Act::Recycle])) {
             self.unpin();
+            if !self.stopping()? {
+                for n in &part {
+                    if self.item(*n).folder && held.contains(&self.key_of(&self.from(*n))) {
+                        self.fail(*n, Trouble::NotEmpty)
+                    }
+                }
+            }
             for asking in [false, true] {
                 let part: Vec<_> = part
                     .iter()
                     .copied()
                     .filter(|n| (self.item(*n).writer == Writer::Asking) == asking)
+                    .filter(|n| self.sofar.ends[*n].is_none())
                     .collect();
                 if self.stopping()? {
                     part.into_iter().for_each(|n| self.end(n, End::Cancelled));
@@ -3671,8 +3687,24 @@ impl<'a> Run<'a> {
                 }
                 self.recycle_part(part, asking)?;
             }
+            held.extend(self.still_in(&part))
         }
         Ok(())
+    }
+    /// The folders in which one of these still is, however deep.
+    fn still_in(&self, all: &[usize]) -> HashSet<Vec<u16>> {
+        let gone =
+            |end: &Option<End>| matches!(end, Some(End::Done | End::Failed(Trouble::Missing)));
+        let stay = all.iter().filter(|n| !gone(&self.sofar.ends[**n]));
+        let within: HashSet<_> = stay.map(|n| self.from(*n).folder).collect();
+        within.into_iter().flat_map(|f| self.around(f)).collect()
+    }
+    /// The path of this folder, and of those it is in.
+    fn around(&self, folder: u32) -> Vec<Vec<u16>> {
+        let place = key(&self.job.plan.folders[folder as usize].place);
+        let mut all: Vec<_> = above(&place).map(<[u16]>::to_vec).collect();
+        all.push(place);
+        all
     }
     /// As many as go to the bin at once. A folder goes after what this job has
     /// taken out of it, and nobody can move it while that is in hand.
@@ -3688,9 +3720,7 @@ impl<'a> Run<'a> {
                 open.clear()
             }
             if seen.insert(from.folder) {
-                let place = key(&self.job.plan.folders[from.folder as usize].place);
-                open.extend(above(&place).map(<[u16]>::to_vec));
-                open.insert(place);
+                open.extend(self.around(from.folder))
             }
             parts.last_mut().expect("there is one by now").push(n)
         }

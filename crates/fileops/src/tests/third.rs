@@ -143,6 +143,75 @@ fn a_restored_folder_that_has_grown() {
     let not = w.turn(r.id, Kind::Redo).unwrap_err();
     assert_eq!(not, [(room.at(r"a\d"), Trouble::NotInBin)])
 }
+/// A folder that came out of the bin, and a file that had gone out of it before
+/// and came back into it.
+fn a_file_in_its_folder() -> (Room, JobId) {
+    let room = Room::new("t3-nested");
+    thrown(
+        &room,
+        "",
+        &[
+            ("2/in.txt", "a/d", "in d"),
+            ("1.txt", "a/d/new.txt", "deep"),
+        ],
+    );
+    files(&room, &[("a/", "")]);
+    let w = World::new(&room, plain_rules(&room)).unwrap();
+    let what = ["2", "1.txt"].map(|n| lies(&room, "", n));
+    let r = w.job(&Ask::Restore(what.into()), replace).unwrap();
+    assert!(r.all_done(), "{r:?}");
+    drop(w);
+    (room, r.id)
+}
+/// Both go back into the bin, one after the other. Whatever fails on the way:
+/// what is said to stay is there, so the folder does not go without a file that
+/// could not.
+#[test]
+fn a_folder_stays_with_what_could_not_leave_it() {
+    let mut stayed = 0;
+    for n in 1.. {
+        let (room, id) = a_file_in_its_folder();
+        let rules = Rules {
+            fail: Some((n, 32)),
+            ..Rules::default()
+        };
+        let Ok(w) = World::new(&room, rules) else {
+            continue;
+        };
+        let calls = w.lab.count();
+        let r = w.turn(id, Kind::Undo);
+        if w.lab.count() < n {
+            assert!(calls > 0 && stayed > 0, "{stayed}");
+            break;
+        }
+        let Ok(r) = r else { continue };
+        let job = w.engine.job(r.id).unwrap();
+        for (item, end) in job.plan.items.iter().zip(&r.ends) {
+            if let (End::Failed(why), Act::Recycle) = (&end.end, item.act) {
+                let at = item.path(&job.plan.folders);
+                assert!(at.exists(), "{n}: {at:?} went, {r:#?}");
+                stayed += usize::from(*why == Trouble::NotEmpty)
+            }
+        }
+    }
+}
+/// They count together, and once. Without room for both, the question is about
+/// the folder with all that is in it.
+#[test]
+fn a_folder_and_a_file_in_it_count_once() {
+    let (room, id) = a_file_in_its_folder();
+    let w = World::new(&room, small(8)).unwrap();
+    assert!(w.engine.undo(2, id).unwrap().questions.is_empty());
+    drop(w);
+    let w = World::new(&room, small(7)).unwrap();
+    let asked = w.engine.undo(2, id).unwrap().questions;
+    let about: Vec<_> = asked.iter().map(|q| (&q.clash, &q.from)).collect();
+    assert_eq!(about, [(&Clash::NoBin, &room.at(r"a\d"))]);
+    let undone = w.turn(id, Kind::Undo).unwrap();
+    assert!(undone.all_done(), "{undone:#?}");
+    assert_eq!(shown(&seen(&room)), ["a/"]);
+    assert!(w.lab.in_bin().is_empty())
+}
 /// With a yes, the old file of a Replace that is done again goes for good, and
 /// not before the new one is there.
 #[test]
