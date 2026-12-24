@@ -13,7 +13,17 @@ Sable tries these methods in order:
 
 After each step, Sable checks the result. If nothing can be started automatically, Ask tells you what it couldn’t find or start and leaves the page open.
 
-Sable doesn’t use player web APIs and doesn’t require API keys — Spotify and TIDAL don’t allow assistants to use theirs. The only external request is Apple’s public search, used when Apple Music’s own search finds no clear match. You can turn this off under **Song lookup** in **Settings → Ask**; it sends only the song name, artist (if named) and your PC’s country (`acts/players/lookup.rs`).
+When **Work inside apps** is off, methods 1, 2 and 4 are the only ones used, and the answer says so where it ends.
+
+Sable doesn’t use player web APIs and doesn’t require API keys — Spotify and TIDAL don’t allow assistants to use theirs. The only external request is Apple’s public search, used when Apple Music’s own search finds no clear match for a song. You can turn this off under **Song lookup** in **Settings → Ask**; it sends only the song name, artist (if named) and your PC’s country (`acts/players/lookup.rs`). Playlist names are never sent there. The list of what Ask did names Apple whenever something was sent.
+
+## When Ask asks first
+
+- **Names.** A name is only taken as certain when it has the same words or the same sound in the same order, with nothing left over except additions that change nothing, such as “feat. …” or “Remastered 2011”. For a live version, a different number or a longer title, Ask shows up to three choices. A playlist is also certain when every word you said is a whole word in exactly one of your playlists. The rules and 63 example requests are in `acts/players/pick.rs` and `pick/requests.rs`.
+- **Adding.** Ask reads the whole playlist first. If the song may already be in it, or if the playlist couldn’t be read to the end, Ask asks before adding.
+- **“This song”.** This means the song you hear. If it plays in another app than the one with the playlist, Ask names both and adds nothing.
+
+Right before Sable adds or favorites a song, it compares the title and artist again. If another song has started, it closes the menu, changes nothing and tells you what’s playing now.
 
 ## What works where
 
@@ -40,6 +50,7 @@ These are internal automation IDs from Apple Music’s window. They stay the sam
 | `shuffle`, `repeat` | `ShuffleButton`, `RepeatButton` | Reading and changing shuffle and repeat state |
 | `marks` | `F5E7`, `E8EE`, `E8ED` | Repeat button glyphs (off, all, one) from the Windows icon font — **unverified**; falls back to the button’s label in ten languages |
 | `menu` | `ActionButton` | Current song menu, including Favorite |
+| `favourite` | empty | The Favorite switch in that menu (ID unknown; found by its name until then) |
 | `search`, `go` | `TextBox`, `QueryButton` | Searching |
 | `playlist` | contains `IKIND:ePlaylist` | Sidebar playlists |
 | `queue` | starts with `PlayQueueListView` | Up Next queue (ignored as search results) |
@@ -47,7 +58,7 @@ These are internal automation IDs from Apple Music’s window. They stay the sam
 | `away` | `Light Dismiss` | Closing an open menu |
 | `remove` | empty | Removing a song from a playlist (ID unknown; Undo after adding stays disabled until known) |
 
-Menu entries aren’t matched by fixed labels. “Play” is the first item containing the song title that isn’t “next”, and “Add to Playlist” is the item that opens your list of playlists.
+An ID alone isn’t enough for a button that plays: its name must also say “play”, or it must have no name. Play entries and the Favorite switch go by their names where no ID is known, listed for each supported language in `hands/player/says.rs`. “Add to Playlist” is the submenu that shows your own playlists. Sable leaves anything else alone and tells you it couldn’t find the control. It never picks a switch because it’s the only one there.
 
 ## Adding a new player
 
