@@ -413,7 +413,7 @@ pub fn side_list(n: &side::Side, frame: Frame) -> Tree {
                 let name = joined([word.map_or("", String::as_str), &item.title]);
                 let e = list.spot(rows, Part::Button, what, name, &s);
                 if k == 0 && choices.lead == Some(1) {
-                    e.help = "Chosen when there is no answer".into()
+                    e.help = "Selected if you don’t respond".into()
                 }
             }
             Hit::Act => {

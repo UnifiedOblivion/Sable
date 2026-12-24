@@ -194,7 +194,7 @@ fn add(list: &mut List, n: &Island, s: &Spot<Control>) {
             Some(island::steps::Ask::May { no, yes }) => {
                 let at = button(None, if i == 0 { no } else { yes });
                 if i == 0 {
-                    list.items[at].help = "Chosen when there is no answer".into();
+                    list.items[at].help = "Selected if you don’t respond".into();
                     list.items[at].keys = "Esc".into()
                 }
             }
