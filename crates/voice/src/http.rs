@@ -3258,6 +3258,10 @@ mod tests {
                 }
             }
         }
+        // Closed with sound still unread, Windows throws the words away too.
+        let _ = s.shutdown(std::net::Shutdown::Write);
+        let mut rest = [0u8; 4096];
+        while s.read(&mut rest).is_ok_and(|n| n > 0) {}
     }
 
     /// The words, whether it ended well, and how long the end took.
