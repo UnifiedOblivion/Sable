@@ -398,8 +398,12 @@ impl App {
             self.ui.dirty = true
         }
     }
-    /// Empty the bin of every allowed drive, off the render thread.
+    /// Empty the bin of every allowed drive, off the render thread. For whoever
+    /// uses Files the engine does that, and only what the page said goes.
     pub fn empty_bin(&mut self) {
+        if self.uses_files() {
+            return self.bin_empties();
+        }
         if !self.bar.writable {
             return;
         }

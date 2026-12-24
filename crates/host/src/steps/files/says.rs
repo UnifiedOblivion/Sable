@@ -2,7 +2,7 @@
 //! `files/jobs/words.rs`, which the windows of Files have as well. One line
 //! has to name the file here, where a window shows it.
 use super::*;
-use ::files::words::{counted, items};
+use ::files::words::{counted, items, size};
 
 /// Puts a question away. It waits behind the sign.
 pub const LATER: &str = "Later";
@@ -36,6 +36,11 @@ pub fn asks(q: &Question, many: usize) -> String {
         Clash::Stuck(_) => format!("Windows doesn’t get past {all}"),
         Clash::Encryption if one => format!("The copy of “{file}” would not be encrypted"),
         Clash::Encryption => format!("The copies of {all} would not be encrypted"),
+        Clash::EmptyBin(count, bytes) => {
+            let mut text = format!("Delete {} for good? ", items(*count as usize));
+            size(*bytes, &mut text);
+            text
+        }
     })
 }
 /// An answer, by what it does to all of them.

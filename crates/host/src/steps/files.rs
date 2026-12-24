@@ -21,6 +21,7 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering::SeqCst},
 };
+mod bin;
 pub mod says;
 
 /// Wakes the loop. What a job has said is taken up in the next pass.
@@ -34,6 +35,9 @@ const LOOKS: f64 = 6.;
 /// Seconds the engine has to say what can be taken back. Then the end is told
 /// without a way back.
 const TURNS: f64 = 0.5;
+/// Seconds a window of Files has to be in front for what went wrong to be read
+/// there. When it goes before that, it is told here.
+const READS: f64 = 6.;
 
 /// Questions that are the same but for the file, and get one answer.
 struct Group {
@@ -88,6 +92,10 @@ pub struct Work {
     /// Jobs that are over and nobody was told of yet, and since when.
     ends: VecDeque<(u128, f64)>,
     told: VecDeque<Told>,
+    /// The page that empties the bin, while it asks, and the jobs of pages
+    /// that were closed without a yes.
+    bin: Option<bin::Page>,
+    quiet: Vec<u128>,
     /// The person has seen that these wait, and comes back to them.
     later: Vec<u128>,
     /// This one was held up, and the person had it tried once more.
@@ -146,14 +154,14 @@ impl Asked {
     }
 }
 fn waits(job: &Job) -> bool {
-    !job.questions().is_empty() || matches!(job.state, Stands::Halted(_))
+    !job.questions().is_empty() || job.is_halted()
 }
 fn sign_of(job: &Job) -> Glyph {
     match job.kind {
         Some(Kind::Copy) => Glyph::Copy,
         Some(Kind::Rename) => Glyph::Pencil,
-        Some(Kind::Recycle | Kind::Delete) => Glyph::Trash,
-        Some(Kind::Undo | Kind::Redo) => Glyph::Restart,
+        Some(Kind::Recycle | Kind::Delete | Kind::EmptyBin) => Glyph::Trash,
+        Some(Kind::Undo | Kind::Redo | Kind::Restore) => Glyph::Restart,
         Some(Kind::Move | Kind::NewFolder) | None => Glyph::Folder,
     }
 }
@@ -163,7 +171,9 @@ fn sign_for(reply: Reply, clash: &Clash) -> Glyph {
         Reply::Replace => Glyph::Paste,
         Reply::Skip => Glyph::Right,
         Reply::Again => Glyph::Restart,
-        Reply::Yes if matches!(clash, Clash::NoBin | Clash::Forever) => Glyph::Trash,
+        Reply::Yes if matches!(clash, Clash::NoBin | Clash::Forever | Clash::EmptyBin(..)) => {
+            Glyph::Trash
+        }
         Reply::Yes => Glyph::Check,
     }
 }
@@ -219,7 +229,7 @@ impl Work {
     }
     fn open(&self) -> impl Iterator<Item = &Job> {
         let jobs = self.jobs.iter().flat_map(|j| &j.board.jobs);
-        jobs.filter(|j| !j.is_over())
+        jobs.filter(|j| !j.is_over() && !self.is_quiet(j.number))
     }
     fn seen(&mut self, number: u128) {
         if let Some(jobs) = &mut self.jobs {
@@ -246,6 +256,9 @@ impl Work {
                     self.tried = None
                 }
             }
+            Said::Over(number) if self.is_quiet(number) && !self.bin_is_over(number) => {
+                self.seen(number)
+            }
             Said::Over(number) => {
                 let here = match &self.on {
                     Some(On::Asks(asked)) => asked.number == number,
@@ -257,10 +270,11 @@ impl Work {
                 }
                 self.over += 1;
                 self.later.retain(|n| *n != number);
-                let left = match self.job(number).map(|j| &j.state) {
-                    Some(Stands::Over(over)) => mark_of(over) == At::Left,
-                    _ => return,
+                let Some(job) = self.job(number) else { return };
+                let Stands::Over(over) = &job.state else {
+                    return;
                 };
+                let left = mark_of(over) == At::Left && !job.has_trouble();
                 // Whoever ended it elsewhere knows that.
                 if here || !left {
                     self.ends.push_back((number, t))
@@ -274,7 +288,9 @@ impl Work {
             | Said::Holders(..)
             | Said::OnDrive(..)
             | Said::Lost(_)
-            | Said::DrivesUnknown => {}
+            | Said::Drives { .. } => {}
+            // Each of the jobs says it by itself.
+            Said::Leaving => {}
         }
     }
     /// One sign for all jobs together.
@@ -320,11 +336,12 @@ impl App {
         let woken = work.woken.clone();
         work.ear = Ear::new(move || woken.store(true, SeqCst)).ok();
         // A job of before may be under way already, and its worker has rung
-        // before there was anybody to hear it.
+        // before there was anybody to hear it. Or one has come to its end and
+        // nobody was told.
         let (woken, ring) = (work.woken.clone(), work.ring());
         let look = move || {
             let home = storage::data_dir().map(|d| fileops::work::home(&d));
-            if home.is_some_and(|h| fileops::journal::has_open_jobs(&h)) {
+            if home.is_some_and(|h| fileops::journal::has_news(&h)) {
                 woken.store(true, SeqCst);
                 ring()
             }
@@ -333,17 +350,13 @@ impl App {
             .name("files-jobs".into())
             .spawn(look);
     }
-    fn files_join(&mut self) {
+    fn files_jobs(&mut self) -> Option<&mut Jobs> {
         let work = &mut self.deeds.files;
         if work.jobs.is_none() {
-            let Some(data) = storage::data_dir() else {
-                return;
-            };
+            let data = storage::data_dir()?;
             work.jobs = Some(Jobs::of_sable(&data, work.ring()))
         }
-        if let Some(jobs) = &work.jobs {
-            jobs.join()
-        }
+        work.jobs.as_mut()
     }
     /// What the resting line has to say of files.
     pub fn files_sign(&self) -> Option<Errand> {
@@ -387,15 +400,21 @@ impl App {
     /// Take up what the jobs have said, and say what is due.
     pub(super) fn files_tick(&mut self, t: f64) {
         if self.deeds.files.woken.swap(false, SeqCst) {
-            self.files_join()
+            if let Some(jobs) = self.files_jobs() {
+                jobs.join()
+            }
         }
         let work = &mut self.deeds.files;
         let news = work.rung.swap(false, SeqCst);
-        let mut over = false;
+        let (mut over, mut emptied) = (false, false);
         match &mut work.jobs {
             Some(jobs) if news => {
                 for said in jobs.take_up(t) {
-                    over |= matches!(said, Said::Over(_));
+                    if let Said::Over(number) = said {
+                        let kind = work.job(number).and_then(|j| j.kind);
+                        over = true;
+                        emptied |= kind == Some(Kind::EmptyBin)
+                    }
                     work.heard(said, t)
                 }
             }
@@ -406,6 +425,10 @@ impl App {
             // It may have moved what was dropped from the Shelf.
             self.look_again()
         }
+        if emptied && self.bar.writable {
+            self.count_bin()
+        }
+        self.bin_tick();
         let work = &mut self.deeds.files;
         if jobs_are_over(work) {
             (work.since, work.over) = (None, 0)
@@ -428,7 +451,7 @@ impl App {
     pub(super) fn files_due(&self) -> Option<f64> {
         let work = &self.deeds.files;
         let sign = work.since.map(|since| since + QUIET);
-        let end = work.ends.front().map(|end| end.1 + TURNS);
+        let end = work.ends.iter().flat_map(|e| [e.1 + TURNS, e.1 + READS]);
         let t = now();
         let coming = sign.into_iter().chain(end).filter(|at| *at > t);
         coming.reduce(f64::min).map(|at| at - t + 0.005)
@@ -522,19 +545,18 @@ impl App {
             };
             return self.files_say(end, On::Told((says, next)));
         }
-        if let Some((number, since)) = work.ends.front().copied() {
-            let Some(job) = work.job(number) else {
-                self.deeds.files.ends.pop_front();
-                return;
-            };
-            let turned = matches!(job.kind, Some(Kind::Undo | Kind::Redo));
-            if turned || t >= since + TURNS || work.way_back(job).is_some() {
-                self.deeds.files.ends.pop_front();
+        let ours = |end: &(u128, f64)| !front || work.job(end.0).is_none_or(|j| j.own);
+        if let Some(i) = work.ends.iter().position(ours) {
+            let (number, since) = work.ends[i];
+            let turned = |j: &Job| matches!(j.kind, Some(Kind::Undo | Kind::Redo));
+            let ready = |j: &Job| turned(j) || work.way_back(j).is_some();
+            if t >= since + TURNS || work.job(number).is_none_or(ready) {
+                self.deeds.files.ends.remove(i);
                 self.files_end(number)
             }
             return;
         }
-        if let Some(number) = next(&|j| matches!(j.state, Stands::Halted(_))) {
+        if let Some(number) = next(&|j| j.is_halted()) {
             return self.files_halted(number);
         }
         // Where there is no Notch there is no sign either, so the line in the
@@ -554,7 +576,8 @@ impl App {
                 continue;
             };
             let good = !job.has_trouble();
-            if front && !job.own || good && t > since + BACK as f64 {
+            let shown = front && !job.own && (good || t > since + READS);
+            if shown || good && t > since + BACK as f64 {
                 work.seen(number)
             } else {
                 work.ends.push_back((number, since))
@@ -650,12 +673,9 @@ impl App {
         let Some(job) = self.deeds.files.job(number) else {
             return;
         };
-        let Stands::Halted(why) = &job.state else {
-            return;
-        };
         let end = End {
             says: says::plain(words::doing(job)),
-            next: words::trouble(why),
+            next: words::how_far(job, now()),
             face: Some(Face::Glyph(sign_of(job))),
             mark: At::Failed,
             key: Some(Key::Offer(words::AGAIN.into())),
@@ -674,9 +694,11 @@ impl App {
             None => (None, String::new()),
         };
         let failed = mark == At::Failed;
+        // What was in the bin is told by the place it had before that.
+        let there = !matches!(job.kind, Some(Kind::EmptyBin | Kind::Restore));
         let key = match (&turn, &show) {
             (Some(_), _) => Some(Key::Undo),
-            (None, Some(_)) if failed => Some(Key::Offer(words::SEE.into())),
+            (None, Some(_)) if failed && there => Some(Key::Offer(words::SEE.into())),
             _ => None,
         };
         let says = words::over(job);

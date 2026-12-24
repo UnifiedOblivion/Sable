@@ -387,11 +387,14 @@ pub fn widget_items(present: impl Fn(&str) -> bool) -> Vec<Item> {
     }
     rows
 }
+fn empties(count: &str) -> String {
+    format!("Empty {count}")
+}
 /// The one row that empties the bin, naming how much goes.
 pub fn confirm_empty_items(count: &str) -> Vec<Item> {
     vec![
         back(),
-        Item::new(ConfirmEmpty, format!("Empty {count}"), Glyph::Trash, "")
+        Item::new(ConfirmEmpty, empties(count), Glyph::Trash, "")
             .danger()
             .group(),
     ]
@@ -916,6 +919,15 @@ impl Menu {
         m.highlight = Spring::new(m.top(0));
         m.room = m.height();
         m
+    }
+    /// Say on the page that empties the bin how much goes, and whether that is
+    /// news. None where another page is shown.
+    pub fn empties(&mut self, count: &str) -> Option<bool> {
+        let row = self.rows.iter_mut().find(|r| r.action == ConfirmEmpty)?;
+        let label = empties(count);
+        let new = row.label != label;
+        row.label = label.into();
+        Some(new)
     }
     /// Height of a page of `rows` in a menu like this one.
     pub fn height_of(&self, rows: &[Item]) -> f32 {

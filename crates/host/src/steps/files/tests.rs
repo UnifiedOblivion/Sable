@@ -370,7 +370,8 @@ fn an_answer_from_a_window_counts_here() {
     s.asks();
     let id = window.jobs.board.job(n).unwrap().questions()[0].id;
     window.jobs.answer(n, vec![(id, Reply::Both)]);
-    s.says("1 item copied");
+    // The engine says to everybody which file it is about.
+    s.says("“x.txt” copied");
     assert_eq!(s.app.deed_steps().key(), Some(&Key::Undo));
     s.app.deed_press(Control::Undo);
     s.says("Undone");
@@ -483,6 +484,147 @@ fn a_window_in_front_says_it_itself() {
     assert!(!s.app.deed_steps().shows(), "the window has said it");
     assert!(s.app.deeds.files.ends.is_empty());
     drop(window);
+    s.end()
+}
+/// What went wrong is read in the window that is in front. When that goes
+/// before anybody can have read it, it is the Notch's to tell.
+#[test]
+fn a_window_that_goes_leaves_it_to_the_notch() {
+    let mut s = Stage::new("notch-left");
+    let mut window = Other::new(&s.room);
+    s.app.deeds.files.in_front = true;
+    let there = s.room.file("a/there.txt", "x");
+    let gone = s.room.at("a/gone.txt");
+    let to = s.room.folder("b");
+    s.meet(&mut window);
+    for stays in [false, true] {
+        let from = vec![there.clone(), gone.clone()];
+        let n = window.jobs.ask(Wish::Copy(from, to.clone(), true));
+        window.until(|b| b.job(n).is_some_and(Job::is_over));
+        s.until("the end", |app| !app.deeds.files.ends.is_empty());
+        std::thread::sleep(Duration::from_millis(700));
+        s.app.deed_tick(now());
+        assert_eq!(s.app.deed_steps().words(), "", "the window says it");
+        if stays {
+            s.app.deed_tick(now() + READS);
+            assert!(s.app.deeds.files.ends.is_empty())
+        }
+        s.app.deeds.files.in_front = false;
+        s.app.deed_tick(now());
+        assert_eq!(s.app.deed_steps().shows(), !stays);
+        s.app.deeds.files.in_front = true;
+        if !stays {
+            assert_eq!(s.app.deed_steps().mark(), At::Failed);
+            s.app.deed_press(Control::Undo);
+            s.says("Undone");
+            s.app.files_give_way()
+        }
+    }
+    drop(window);
+    s.end()
+}
+/// The page in the menu of the bin's tile, with so much in the bin as far as
+/// the Dock knows.
+fn bin_page(s: &mut Stage, items: u64) {
+    use crate::menu::{Item, Menu};
+    s.app.items.bin = recycle::Bin { items, bytes: 1 };
+    s.app.bin_opens();
+    let rows: Vec<Item> = crate::menu::confirm_empty_items(&s.app.bin_holds());
+    s.app.popup = Some(Menu::new(rows, Some(0), 0))
+}
+fn page_says(app: &App) -> &str {
+    app.popup.as_ref().unwrap().rows[1].label()
+}
+fn thrown(s: &mut Stage, names: &[&str]) {
+    let file = |name: &&str| s.room.file(&format!("a/{name}"), name);
+    let files = names.iter().map(file).collect();
+    let n = s.jobs().ask(Wish::Recycle(files));
+    s.until("it is in the bin", |app| {
+        app.deeds.files.job(n).is_some_and(Job::is_over)
+    });
+    s.until("the end", |app| app.deed_steps().shows());
+    s.app.files_give_way()
+}
+/// A yes to the page is one to what the page said. What came into the bin
+/// after that stays there.
+#[test]
+fn the_bin_loses_what_the_page_has_said() {
+    let mut s = Stage::new("notch-bin");
+    thrown(&mut s, &["1.txt", "2.txt"]);
+    assert_eq!(s.room.in_bin().len(), 2);
+    bin_page(&mut s, 3);
+    assert_eq!(page_says(&s.app), "Empty 3 items");
+    s.until("the engine has counted", |app| {
+        page_says(app) == "Empty 2 items, 10 B"
+    });
+    // The page asks, and nobody else.
+    std::thread::sleep(Duration::from_millis(900));
+    s.app.deed_tick(now());
+    assert!(!s.app.deed_steps().shows() && s.errand().is_none());
+    let late = s.room.file("a/late.txt", "late");
+    let mut other = Other::new(&s.room);
+    let n = other.jobs.ask(Wish::Recycle(vec![late.clone()]));
+    other.until(|b| b.job(n).is_some_and(Job::is_over));
+    s.app.popup = None;
+    s.app.empty_bin();
+    s.says("2 items deleted for good");
+    assert_eq!(s.app.deed_steps().key(), None);
+    assert_eq!(s.room.in_bin(), [late]);
+    drop(other);
+    s.end()
+}
+/// A page that is closed again has asked nothing, and one that nobody opens
+/// costs nothing.
+#[test]
+fn a_page_that_is_closed_empties_nothing() {
+    let mut s = Stage::new("notch-page");
+    s.app.handover.pretends = false;
+    s.app.items.bin = recycle::Bin { items: 7, bytes: 1 };
+    s.app.bin_opens();
+    assert!(s.app.deeds.files.bin.is_none());
+    assert_eq!(s.app.bin_holds(), "7 items");
+    s.app.handover.pretends = true;
+    thrown(&mut s, &["1.txt"]);
+    for counted in [true, false] {
+        bin_page(&mut s, 1);
+        if counted {
+            s.until("the engine has counted", |app| {
+                page_says(app) == "Empty 1 item, 5 B"
+            })
+        }
+        s.app.popup = None;
+        s.until("it is over", |app| {
+            app.deeds.files.quiet.is_empty() && app.deeds.files.bin.is_none()
+        });
+        assert!(s.jobs().board.jobs.is_empty());
+        assert!(!s.app.deed_steps().shows() && s.errand().is_none());
+        assert_eq!(s.room.in_bin().len(), 1)
+    }
+    s.end()
+}
+/// Somebody is quicker than the engine. Where the Dock knew how many there
+/// are, that is a yes to them, and otherwise the Notch asks with the right
+/// figures.
+#[test]
+fn a_quick_yes_is_to_what_was_said() {
+    let mut s = Stage::new("notch-quick");
+    for (said, asks) in [(2, false), (1, true)] {
+        thrown(&mut s, &["1.txt", "2.txt"]);
+        bin_page(&mut s, said);
+        s.app.popup = None;
+        s.app.empty_bin();
+        if asks {
+            s.asks();
+            let words = s.app.deed_steps().words();
+            assert_eq!(words, "Delete 2 items for good? 10 B");
+            assert_eq!(s.answers(), ["Skip", "Empty the Recycle Bin"]);
+            assert_eq!(s.room.in_bin().len(), 2);
+            s.app.deed_press(Control::Answer(1))
+        }
+        s.says("2 items deleted for good");
+        assert!(s.room.in_bin().is_empty());
+        s.app.files_give_way()
+    }
     s.end()
 }
 #[test]
