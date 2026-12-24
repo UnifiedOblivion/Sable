@@ -316,7 +316,13 @@ fn steps(here: &Here, rest: &Rest, did: &mut Did) -> Option<Worked> {
                 }
                 return Some(match here.stop.stopped() {
                     true => Outcome::Stopped.into(),
-                    false => touched(left(None, None), did.begun.as_deref()),
+                    false => {
+                        let act = Act::Work {
+                            view: view.id,
+                            steps: steps[i..].to_vec(),
+                        };
+                        touched(act, did.begun.as_deref())
+                    }
                 });
             }
             Err(why) => return Some(refused(why, did)),
@@ -438,11 +444,7 @@ fn told(name: &str, change: &Change, app: &str) -> String {
 }
 /// The person took the keyboard. Only they start it again, and what was
 /// begun is told as it is.
-fn touched(rest: Rest, begun: Option<&str>) -> Worked {
-    let act = Act::Work {
-        view: rest.view.id,
-        steps: rest.steps,
-    };
+pub fn touched(act: Act, begun: Option<&str>) -> Worked {
     let begun = begun.map_or(String::new(), |b| format!("{b}. "));
     Worked {
         touched: true,

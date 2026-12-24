@@ -181,7 +181,13 @@ pub trait Pc: Send + Sync {
     /// What would be ended by force. Ends nothing.
     fn force(&self, leaving: &Leaving) -> Result<(String, Forced), Outcome>;
     fn end(&self, forced: Forced) -> (Outcome, Option<Ended>);
-    fn find_in(&self, window: Window, text: &str) -> Outcome;
+    /// Fills the search box of a window, and opens it first where it has to.
+    fn find_in(
+        &self,
+        window: Window,
+        text: &str,
+        terms: &Terms,
+    ) -> Result<hands::Worked, hands::Why>;
 
     fn heard(&self, source: &Source) -> Result<Vec<Heard>, Why>;
     fn sound(&self, source: &Source, want: Want) -> Result<Change, Why>;
@@ -366,11 +372,14 @@ impl Pc for Windows {
             false => off(),
         }
     }
-    fn find_in(&self, window: Window, text: &str) -> Outcome {
-        match hardware::armed() {
-            true => desktop::find_in(HWND(window.0 as _), text),
-            false => super::not(super::OFF),
-        }
+    fn find_in(
+        &self,
+        window: Window,
+        text: &str,
+        terms: &Terms,
+    ) -> Result<hands::Worked, hands::Why> {
+        let line = self.line.clone().ok_or(hands::Why::Unshown)?;
+        hands::search(app_at(window), text, line, terms)
     }
 
     fn heard(&self, source: &Source) -> Result<Vec<Heard>, Why> {

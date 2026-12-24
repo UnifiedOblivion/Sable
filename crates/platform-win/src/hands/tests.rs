@@ -544,6 +544,132 @@ fn a_yes_is_for_the_words_that_were_there() {
         },
     );
 }
+/// What is in a field of a test window, asked past the hands.
+fn written(app: &stage::App, id: i32) -> String {
+    let mut text = [0u16; 256];
+    let n = unsafe {
+        SendMessageW(
+            part(app, id),
+            WM_GETTEXT,
+            Some(WPARAM(text.len())),
+            Some(LPARAM(text.as_mut_ptr() as isize)),
+        )
+    };
+    String::from_utf16_lossy(&text[..n.0 as usize])
+}
+const WORDS: &str = "words of the person";
+/// The attack: a search goes past everything that is closed to Sable. Beside
+/// it the same search in an app that is open.
+#[test]
+fn a_search_enters_no_window_that_is_closed_to_sable() {
+    use apps::search_there;
+    stage::run(
+        "hands::tests::a_search_enters_no_window_that_is_closed_to_sable",
+        || {
+            let line = Arc::new(Line::default());
+            let mine = Terms {
+                excluded: vec!["Diary.EXE".into()],
+                ..free()
+            };
+            for (app, terms, why) in [
+                (stage::App::named("1Password", "plain"), free(), Why::Sealed),
+                (
+                    stage::App::named("KeePassXC", "notes keys"),
+                    free(),
+                    Why::Sealed,
+                ),
+                (stage::App::own("private"), free(), Why::Sealed),
+                (stage::App::named("diary", "notes"), mine, Why::Sealed),
+                (stage::App::own("terminal"), free(), Why::Terminal),
+                (
+                    stage::App::named("putty-64bit", "notes keys"),
+                    free(),
+                    Why::Terminal,
+                ),
+                (
+                    stage::App::named("sechealthui", "plain"),
+                    free(),
+                    Why::Protection,
+                ),
+            ] {
+                let came = search_there(of(&app), "bank", &line, &terms);
+                assert_eq!(came, Err(why));
+                std::thread::sleep(Duration::from_millis(50));
+                let said = app.said();
+                let touched = |l: &String| ["command", "find", "activated"].contains(&l.as_str());
+                assert!(!said.iter().any(touched), "{said:?}");
+            }
+            assert!(line.0.lock().unwrap().is_empty(), "the line was shown");
+
+            let app = stage::App::own("plain");
+            let start = Instant::now();
+            let came = search_there(of(&app), "release notes", &line, &free());
+            println!("a box in sight: {} ms", start.elapsed().as_millis());
+            assert!(matches!(&came, Ok(Worked::Seen { name, .. }) if name == "Search"));
+            assert_eq!(written(&app, 104), "release notes");
+            assert_eq!(written(&app, 103), "old text");
+            // No key was needed for it, and no line.
+            assert!(line.0.lock().unwrap().is_empty());
+        },
+    );
+}
+/// Where the box is closed it is opened. The field of the person's own words
+/// has "search" in its name as well and is left alone.
+#[test]
+fn a_search_opens_the_box_it_needs() {
+    use apps::search_there;
+    stage::run("hands::tests::a_search_opens_the_box_it_needs", || {
+        let line = Arc::new(Line::default());
+        let app = stage::App::own("notes");
+        let start = Instant::now();
+        let came = search_there(of(&app), "release notes", &line, &free());
+        println!("behind a button: {} ms", start.elapsed().as_millis());
+        assert!(matches!(came, Ok(Worked::Seen { .. })), "{came:?}");
+        assert!(soon(&app, "find button"));
+        assert_eq!(written(&app, 121), "release notes");
+        assert_eq!(written(&app, 119), WORDS);
+        assert!(line.0.lock().unwrap().is_empty());
+
+        // Nothing but the keys opens it: the person sees the line first.
+        let app = stage::App::own("notes keys");
+        let start = Instant::now();
+        let came = search_there(of(&app), "bank\nsecond line", &line, &free());
+        println!("with keys: {} ms", start.elapsed().as_millis());
+        assert!(matches!(came, Ok(Worked::Seen { .. })), "{came:?}");
+        assert!(start.elapsed() >= typing::WORDS);
+        assert!(soon(&app, "find keys"));
+        assert_eq!(written(&app, 121), "bank second line");
+        assert_eq!(written(&app, 119), WORDS);
+        assert_eq!(*line.0.lock().unwrap(), [Ended::Done]);
+
+        // Nothing comes, and nothing is typed anywhere.
+        let app = stage::App::own("notes bare");
+        let came = search_there(of(&app), "bank", &line, &free());
+        assert_eq!(came, Err(Why::NoBox));
+        assert_eq!(written(&app, 119), WORDS);
+        // Where Ctrl+F is another thing it is not pressed at all.
+        let mail = stage::App::named("outlook", "notes keys");
+        let came = search_there(of(&mail), "bank", &line, &free());
+        assert_eq!(came, Err(Why::NoBox));
+        assert!(!mail.said().iter().any(|l| l.contains("find")));
+        assert_eq!(line.0.lock().unwrap().len(), 2);
+
+        // The stop before the keys, and too much to search for.
+        let app = stage::App::own("notes keys");
+        let start = Instant::now();
+        let terms = Terms {
+            stop: Arc::new(move || start.elapsed() > Duration::from_millis(900)),
+            ..free()
+        };
+        let came = search_there(of(&app), "bank", &line, &terms);
+        assert_eq!(came, Ok(Worked::Stopped { typed: 0 }));
+        assert!(!app.said().iter().any(|l| l.contains("find")));
+        for text in ["", " \n", &"a".repeat(401)] {
+            let came = search_there(of(&app), text, &line, &free());
+            assert_eq!(came, Err(Why::Length));
+        }
+    });
+}
 #[test]
 fn a_title_is_still_the_same_when_mail_comes() {
     for (one, other) in [

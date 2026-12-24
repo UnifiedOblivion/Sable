@@ -455,6 +455,15 @@ impl World for OnStage<'_, '_> {
             })
         }
     }
+    fn takes_shortcuts(&self) -> Result<(), Why> {
+        // On this desktop the keyboard is in no control that can be asked.
+        Ok(())
+    }
+    fn press_find(&mut self) -> bool {
+        assert!(self.told().is_some_and(|ago| ago >= typing::WORDS));
+        let window = HWND(self.front.get() as _);
+        unsafe { PostMessageW(Some(window), stage::PRESS_FIND, WPARAM(0), LPARAM(0)) }.is_ok()
+    }
     fn text(&self) -> Option<String> {
         self.body.text()
     }
@@ -488,6 +497,38 @@ fn type_there(
             };
             typing::write(&mut stage, window, text, over)
         })
+    })
+}
+/// The same for a search.
+pub(super) fn search_there(
+    app: App,
+    text: &str,
+    line: &Arc<Line>,
+    terms: &Terms,
+) -> Result<Worked, Why> {
+    let (text, line, terms) = (text.to_owned(), line.clone(), terms.clone());
+    ask_for(REST, LIMIT * 2, move |hands| {
+        let front = Cell::new(0);
+        hands.search(
+            app,
+            &text,
+            &*line,
+            &terms,
+            |body, window| {
+                let mut stage = OnStage {
+                    body,
+                    front: front.clone(),
+                };
+                typing::find(&mut stage, window)
+            },
+            |body, window, text, over| {
+                let mut stage = OnStage {
+                    body,
+                    front: Cell::new(0),
+                };
+                typing::write(&mut stage, window, text, over)
+            },
+        )
     })
 }
 const LATE: &str = "I will be ten minutes late, sorry 🙂 see you there";

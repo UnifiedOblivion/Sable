@@ -39,6 +39,11 @@
 //! Enter would send half a message. Before that it goes to the window they
 //! are in. Movement and clicks go where they point. Enter is never pressed:
 //! there is no code for it here.
+//!
+//! One shortcut is, for an app whose search box is closed and has no button
+//! that could be found: Ctrl+F. It goes the same way as the letters, without
+//! 7, 10 and 11: there is no box yet, and the person asked for the window it
+//! opens in.
 use super::{Ended, Pass, Why};
 use std::{
     sync::{
@@ -103,6 +108,11 @@ pub trait World {
     /// Chooses the words that are there.
     fn choose_all(&mut self) -> bool;
     fn send(&mut self, block: &[u16]) -> bool;
+    /// Whether the keyboard is where a shortcut is one: in no command line
+    /// and in no password.
+    fn takes_shortcuts(&self) -> Result<(), Why>;
+    /// Presses Ctrl+F.
+    fn press_find(&mut self) -> bool;
     fn text(&self) -> Option<String>;
     fn stopped(&self) -> bool;
     fn wait(&self, time: Duration);
@@ -158,6 +168,15 @@ pub fn write(world: &mut impl World, window: isize, text: &str, replace: bool) -
     if text.is_empty() || text.chars().count() > MOST {
         return End::Not(Why::Length);
     }
+    guarded(world, window, |world| shown(world, window, &text, replace))
+}
+/// Presses Ctrl+F in a window, and leaves it in front. `Seen` says that the
+/// keys went in, and nothing of what came of them.
+pub fn find(world: &mut impl World, window: isize) -> End {
+    guarded(world, window, |world| pressed(world, window))
+}
+/// What comes before the first key and after the last, whatever they are.
+fn guarded<W: World>(world: &mut W, window: isize, keys: impl FnOnce(&mut W) -> End) -> End {
     let mut waited = Duration::ZERO;
     while world.still() < QUIET || world.engaged() {
         if world.stopped() {
@@ -176,7 +195,7 @@ pub fn write(world: &mut impl World, window: isize, text: &str, replace: bool) -
     } else {
         match world.take(window) {
             Err(why) => End::Not(why),
-            Ok(()) => shown(world, window, &text, replace),
+            Ok(()) => keys(world),
         }
     };
     world.end(match end {
@@ -189,12 +208,48 @@ pub fn write(world: &mut impl World, window: isize, text: &str, replace: bool) -
 fn over(world: &impl World) -> bool {
     world.touched() || world.stopped() || world.told().is_none()
 }
-fn shown(world: &mut impl World, window: isize, text: &str, replace: bool) -> End {
+/// The person has the time to say no. False where they did.
+fn unopposed(world: &impl World) -> bool {
     while world.told().is_some_and(|ago| ago < WORDS) {
         if over(world) {
-            return End::Stopped(0);
+            return false;
         }
         world.wait(LOOK);
+    }
+    true
+}
+fn pressed(world: &mut impl World, window: isize) -> End {
+    if !unopposed(world) {
+        return End::Stopped(0);
+    }
+    world.keep_keys();
+    if over(world) {
+        return End::Stopped(0);
+    }
+    if world.front() != window && !world.bring(window) {
+        return End::Not(Why::Behind);
+    }
+    if over(world) {
+        return End::Stopped(0);
+    }
+    if let Err(why) = world.takes_shortcuts() {
+        return End::Not(why);
+    }
+    if world.engaged() || !world.clear(window) {
+        return End::Stopped(0);
+    }
+    if !world.press_find() {
+        return End::Not(Why::Refuses);
+    }
+    world.wait(GAP);
+    if !world.hears() || over(world) {
+        return End::Stopped(0);
+    }
+    End::Seen
+}
+fn shown(world: &mut impl World, window: isize, text: &str, replace: bool) -> End {
+    if !unopposed(world) {
+        return End::Stopped(0);
     }
     let before = world.front();
     world.keep_keys();
@@ -383,27 +438,50 @@ impl Drop for Watch {
 pub fn front() -> isize {
     unsafe { GetAncestor(GetForegroundWindow(), GA_ROOT) }.0 as isize
 }
-/// Sends one block as it stands, on any keyboard layout: the one place that
-/// presses keys in an app. Only against a pass, and only while the window it
-/// is for has the keyboard. Windows takes nothing for the window of an
-/// administrator, and nothing on another desktop.
+/// Sends one block as it stands, on any keyboard layout.
 pub fn send(pass: &Pass, block: &[u16]) -> bool {
+    let keys = block.iter().flat_map(|unit| {
+        [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP].map(|f| KEYBDINPUT {
+            wScan: *unit,
+            dwFlags: f,
+            ..Default::default()
+        })
+    });
+    put_in(pass, keys.collect())
+}
+/// How many events Ctrl+F is.
+pub const FIND: u32 = 4;
+/// Presses Ctrl+F, all of it as one piece, so that Ctrl cannot stay down.
+pub fn send_find(pass: &Pass) -> bool {
+    let down = KEYBD_EVENT_FLAGS(0);
+    let keys: [_; FIND as usize] = [
+        (VK_CONTROL, down),
+        (VK_F, down),
+        (VK_F, KEYEVENTF_KEYUP),
+        (VK_CONTROL, KEYEVENTF_KEYUP),
+    ];
+    let keys = keys.map(|(key, flags)| KEYBDINPUT {
+        wVk: key,
+        dwFlags: flags,
+        ..Default::default()
+    });
+    put_in(pass, keys.into())
+}
+/// The one place that presses keys in an app. Only against a pass, and only
+/// while the window it is for has the keyboard. Windows takes nothing for the
+/// window of an administrator, and nothing on another desktop.
+fn put_in(pass: &Pass, keys: Vec<KEYBDINPUT>) -> bool {
     if !super::may() || !pass.fits(front()) {
         return false;
     }
-    let events: Vec<INPUT> = block
-        .iter()
-        .flat_map(|unit| {
-            [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP].map(|f| (*unit, f))
-        })
-        .map(|(unit, flags)| INPUT {
+    let events: Vec<INPUT> = keys
+        .into_iter()
+        .map(|key| INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
-                    wScan: unit,
-                    dwFlags: flags,
                     dwExtraInfo: MARK,
-                    ..Default::default()
+                    ..key
                 },
             },
         })
@@ -465,6 +543,7 @@ mod tests {
         deaf: bool,
         old: &'static str,
         chosen: bool,
+        command_line: bool,
     }
     impl Play {
         fn new() -> Self {
@@ -489,6 +568,7 @@ mod tests {
                 deaf: false,
                 old: "",
                 chosen: false,
+                command_line: false,
             }
         }
         fn pass(&self) -> u32 {
@@ -629,6 +709,23 @@ mod tests {
             }
             self.sends
         }
+        fn takes_shortcuts(&self) -> Result<(), Why> {
+            self.pass();
+            match self.command_line {
+                true => Err(Why::Terminal),
+                false => Ok(()),
+            }
+        }
+        fn press_find(&mut self) -> bool {
+            // The same laws, but for the box: there is none yet.
+            self.inside = true;
+            let sent = self.send(&[]);
+            self.inside = false;
+            if sent {
+                self.log("find")
+            }
+            sent
+        }
         fn text(&self) -> Option<String> {
             self.pass();
             let typed = String::from_utf16(&self.typed.borrow()).unwrap();
@@ -720,6 +817,52 @@ mod tests {
                     _ => {}
                 }
             }
+        }
+    }
+    /// The attack on the one shortcut: it goes the way of the letters, and a
+    /// hand at any moment before it keeps it back.
+    #[test]
+    fn a_shortcut_goes_the_way_of_the_letters() {
+        let find_in = |play: &mut Play| find(play, CHAT);
+        let mut calm = Play::new();
+        assert_eq!(find_in(&mut calm), End::Seen);
+        let all = [
+            "watch", "take", "keep", "bring 1", "send", "find", "end", "unwatch",
+        ];
+        assert_eq!(*calm.did.borrow(), all);
+        // The person asked for that window, so it stays in front.
+        assert_eq!(calm.front.get(), CHAT);
+        assert_eq!(*calm.ended.lock().unwrap(), [Ended::Done]);
+        let moments = calm.moment.get();
+        assert!(moments > 20);
+        for at in 1..=moments {
+            for which in 0..4 {
+                let mut play = Play::new();
+                *[
+                    &mut play.touch,
+                    &mut play.stop,
+                    &mut play.thief,
+                    &mut play.question,
+                ][which] = at;
+                let end = find_in(&mut play);
+                let did = play.did.borrow();
+                let sent = did.iter().any(|d| d == "find");
+                assert!(sent || end != End::Seen, "{which} at {at}: {end:?}");
+                assert!(!play.watching);
+                assert_eq!(did.last().is_none_or(|d| d == "unwatch"), true);
+                assert!(play.ended.lock().unwrap().len() <= 1);
+            }
+        }
+        // In a command line the same keys are an order to it.
+        let mut play = Play::new();
+        play.command_line = true;
+        assert_eq!(find_in(&mut play), End::Not(Why::Terminal));
+        // No line, no hands.
+        let mut dark = Play::new();
+        dark.shows = false;
+        assert_eq!(find_in(&mut dark), End::Not(Why::Unshown));
+        for play in [play, dark] {
+            assert!(!play.did.borrow().iter().any(|d| d == "send"));
         }
     }
     #[test]
@@ -850,6 +993,7 @@ mod tests {
         assert!(!crate::hardware::armed());
         let pass = Pass::shown(HWND(front() as _), std::time::Instant::now(), |_| {});
         assert!(!send(&pass, &[b'x' as u16]));
+        assert!(!send_find(&pass));
         crate::stage::run(
             "hands::typing::tests::nothing_is_sent_unarmed_or_against_a_void_pass",
             || {
@@ -861,6 +1005,7 @@ mod tests {
                 pass.end(Ended::Stopped);
                 unsafe { SetLastError(WIN32_ERROR(0)) };
                 assert!(!send(&pass, &[b'x' as u16]));
+                assert!(!send_find(&pass));
                 // Windows was not even asked.
                 assert_ne!(unsafe { GetLastError() }, ERROR_ACCESS_DENIED);
             },

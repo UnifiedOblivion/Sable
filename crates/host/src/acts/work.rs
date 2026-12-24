@@ -7,7 +7,7 @@ use crate::{
 };
 use platform_win::{
     discovery::Application,
-    hands::{Terms, Why},
+    hands::{self, Terms, Why, Worked as Came},
     sound::{Change, Headset, Moved, Source},
     tune::{self, Kind, Part, Risk, Setting, Value, Want},
 };
@@ -588,7 +588,52 @@ fn find(here: &Here, app: Option<&str>, text: &str) -> Result<Worked, Not> {
             }
         },
     };
-    let worked: Worked = here.pc.find_in(window, text).into();
+    // By its program alone it can be closed to Sable. The hands ask that
+    // again, and what only the window itself can tell.
+    let mut exes: Vec<String> = here
+        .known()
+        .entries()
+        .iter()
+        .filter(|a| a.windows.contains(&window))
+        .map(apps::effective_exe_stem)
+        .collect();
+    let mine = here.front.as_ref().filter(|w| w.window == window);
+    exes.extend(mine.map(|w| apps::exe_stem(&w.identity().process).to_owned()));
+    let closed = exes
+        .iter()
+        .filter(|exe| !exe.is_empty())
+        .find_map(|exe| hands::closed(exe, "", "", &here.excluded));
+    if let Some(why) = closed {
+        return Ok(no(why).into());
+    }
+    let worked: Worked = match here.pc.find_in(window, text, &here.terms()) {
+        Ok(Came::Seen { .. } | Came::Already { .. }) => {
+            done("Filled the app’s Find box".into()).into()
+        }
+        Ok(Came::Unseen { .. }) => {
+            unseen("Wrote in the app’s Find box, but couldn’t confirm it".into()).into()
+        }
+        Ok(Came::Stopped { typed }) => {
+            let all = hands::harmless(text).chars().count();
+            let left = (typed > 0).then(|| format!("{typed} of {all} letters are in the Find box"));
+            match here.stop.stopped() {
+                true => Worked {
+                    left,
+                    ..Outcome::Stopped.into()
+                },
+                false => inside::touched(
+                    Act::Find {
+                        app: app.map(str::to_owned),
+                        text: text.to_owned(),
+                    },
+                    left.as_deref(),
+                ),
+            }
+        }
+        // What would have to be asked about is no box to search with.
+        Ok(Came::Asks(_) | Came::Keys { .. }) => no(Why::NoBox).into(),
+        Err(why) => no(why).into(),
+    };
     Ok(match app {
         Some(_) => worked.of(&name),
         None => worked,

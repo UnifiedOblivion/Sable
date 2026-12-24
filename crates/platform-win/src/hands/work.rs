@@ -209,7 +209,7 @@ fn level(state: &State) -> Option<f64> {
 }
 
 /// The windows of an app that can be seen.
-fn windows_of(pid: u32) -> Vec<isize> {
+pub(super) fn windows_of(pid: u32) -> Vec<isize> {
     struct Look(u32, Vec<isize>);
     unsafe extern "system" fn each(h: HWND, l: LPARAM) -> windows::core::BOOL {
         let look = &mut *(l.0 as *mut Look);
@@ -859,16 +859,7 @@ impl Hands {
         if s.offers.read_only {
             return Err(Why::ReadOnly);
         }
-        let mut body = Body {
-            uia: &self.uia,
-            el: &s.el,
-            app: &ward.exe,
-            line,
-            terms,
-            watch: None,
-            pass: None,
-            sent: 0,
-        };
+        let mut body = Body::new(self, &s.el, &ward.exe, line, terms);
         let done = match write(&mut body, ward.app.window, &letter.text, full) {
             typing::End::Seen => written(s.short(), old),
             typing::End::Unseen => Worked::Unseen { name: s.short() },
@@ -966,6 +957,26 @@ pub(super) struct Body<'a> {
     pass: Option<Pass>,
     /// Events of Sable's own the watch must have heard.
     sent: u32,
+}
+impl<'a> Body<'a> {
+    pub(super) fn new(
+        hands: &'a Hands,
+        el: &'a IUIAutomationElement,
+        app: &'a str,
+        line: &'a dyn Hold,
+        terms: &'a Terms,
+    ) -> Self {
+        Self {
+            uia: &hands.uia,
+            el,
+            app,
+            line,
+            terms,
+            watch: None,
+            pass: None,
+            sent: 0,
+        }
+    }
 }
 impl typing::World for Body<'_> {
     fn still(&self) -> Duration {
@@ -1115,6 +1126,29 @@ impl typing::World for Body<'_> {
     fn send(&mut self, block: &[u16]) -> bool {
         self.sent += 2 * block.len() as u32;
         self.pass.as_ref().is_some_and(|p| typing::send(p, block))
+    }
+    fn takes_shortcuts(&self) -> Done<()> {
+        unsafe {
+            let at = self.uia.GetFocusedElement().map_err(fault)?;
+            if !at.CurrentIsPassword().is_ok_and(|b| !b.as_bool()) {
+                return Err(Why::Password);
+            }
+            // A command line inside an editor, and all it is made of.
+            let walker = self.uia.RawViewWalker().map_err(fault)?;
+            let mut at = Ok(at);
+            for _ in 0..5 {
+                let Ok(el) = at else { break };
+                if words::command_line(&el.CurrentClassName().unwrap_or_default().to_string()) {
+                    return Err(Why::Terminal);
+                }
+                at = walker.GetParentElement(&el);
+            }
+        }
+        Ok(())
+    }
+    fn press_find(&mut self) -> bool {
+        self.sent += typing::FIND;
+        self.pass.as_ref().is_some_and(typing::send_find)
     }
     fn text(&self) -> Option<String> {
         list::text(self.el)

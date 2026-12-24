@@ -223,6 +223,67 @@ fn inside_of(stand: &Stand) -> Here {
         known: OnceCell::new(),
     }
 }
+/// The attack: a search in an app that is closed to Sable, by what it is or
+/// by the person's own list. No door is so much as tried. Beside it the same
+/// words in an app that is open, with how each end of it is told.
+#[test]
+fn review_a_search_never_enters_a_private_app() {
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    let closed = [
+        ("1Password", 3),
+        ("Windows Terminal", 4),
+        ("Windows Security", 5),
+        ("Diary", 6),
+    ];
+    for (name, window) in closed {
+        let exe = match name {
+            "Windows Security" => "sechealthui".into(),
+            _ => name.to_lowercase().replace(' ', ""),
+        };
+        let new = discovery::Application {
+            id: name.into(),
+            name: name.into(),
+            target: format!(r"C:\Apps\{name}.exe"),
+            executable: format!(r"c:\apps\{exe}.exe"),
+            source: "Start Menu",
+            windows: vec![(window, 7)],
+            ..Default::default()
+        };
+        stand.room().apps.push(new.clone());
+        app.bar.inventory.apps.push(new);
+    }
+    app.bar.prefs.screen_context_excluded_apps = vec!["diary.exe".into()];
+    let find = |a: &str| Act::Find {
+        app: name(a),
+        text: "bank".into(),
+    };
+    for (name, _) in closed {
+        let came = ask(&mut app, &[find(name)]).remove(0);
+        assert!(matches!(came, Outcome::Not { .. }), "{name}: {came:?}");
+        assert!(stand.log().is_empty(), "{name}");
+    }
+
+    let came = ask(&mut app, &[find("Discord")]).remove(0);
+    assert_eq!(came, done("Filled the app’s Find box".into()));
+    assert_eq!(stand.log(), ["find \"bank\" in 1"]);
+    // Nothing was seen of it.
+    stand.room().stuck = true;
+    let came = ask(&mut app, &[find("Discord")]).remove(0);
+    assert!(matches!(came, Outcome::Unseen { .. }), "{came:?}");
+    stand.room().stuck = false;
+    stand.log();
+    // The person's own hand ended it, and what follows it does nothing.
+    stand.room().touch = Some(2);
+    let came = ask(&mut app, &[find("Discord"), find("Discord")]);
+    let said = "You took over, so Sable stopped. 2 of 4 letters are in the Find box. \
+                Say “go on” to continue";
+    assert_eq!(says(&came[0]), said);
+    assert_eq!(came[1], not(YOURS));
+    assert_eq!(stand.log().len(), 1);
+    app.bar.writable = false;
+}
 /// The attack: two rows, each with a Delete of its own. The one that was
 /// meant goes while the question stands, and the yes finds the other.
 #[test]

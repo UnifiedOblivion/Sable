@@ -347,7 +347,7 @@ impl App {
         if let Some(worked) = self.sables_own(&act) {
             return self.came(act, worked, to);
         }
-        let inside = matches!(act, Act::Work { .. });
+        let inside = matches!(act, Act::Work { .. } | Act::Find { .. });
         if inside && self.acts.touched == Some(self.acts.request) {
             return self.answer_act(&act, not(YOURS), to);
         }

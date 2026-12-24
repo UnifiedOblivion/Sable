@@ -13,6 +13,7 @@
 //! [`find`] give a numbered list, [`work`] works a number of it. Where only
 //! real keys help, [`work`] says so and [`type_in`] does it.
 mod classic;
+mod find;
 mod list;
 mod sealed;
 mod typing;
@@ -428,6 +429,8 @@ pub enum Why {
     Yours,
     /// The control offers no way to do this.
     NoWay,
+    /// Nothing to search with, and nothing that opens it.
+    NoBox,
     ReadOnly,
     // For typing alone.
     /// Nothing to type, or too much.
@@ -471,6 +474,7 @@ impl Why {
             Self::Password => "Passwords are yours to type.",
             Self::Yours => "Sable leaves this part to you.",
             Self::NoWay => "The app doesn’t support that here.",
+            Self::NoBox => "Couldn’t find the app’s Find box, so nothing was typed.",
             Self::ReadOnly => "This field can’t be edited.",
             Self::Length => "Nothing to type, or the text is too long.",
             Self::Busy => "You were using the keyboard or mouse. Nothing was typed.",
@@ -646,6 +650,19 @@ fn runs_programs(h: HWND, class: &str) -> bool {
         && unsafe { GetDlgItem(Some(h), FIELD) }
             .is_ok_and(|field| self::class(field).eq_ignore_ascii_case("ComboBox"))
 }
+/// What a window is closed to Sable for, by its program, class and title. A
+/// caller who knows the program alone can ask with that, before anything.
+pub fn closed(exe: &str, class: &str, title: &str, excluded: &[String]) -> Option<Why> {
+    if sealed(exe, title, false, excluded) {
+        return Some(Why::Sealed);
+    }
+    let exe = exe.to_lowercase();
+    let exe = exe.strip_suffix(".exe").unwrap_or(&exe);
+    if terminal(exe, class) {
+        return Some(Why::Terminal);
+    }
+    (exe == "sechealthui").then_some(Why::Protection)
+}
 /// Everything that is looked at before a window is touched, each time it is.
 fn ward(app: App, excluded: &[String]) -> Done<Ward> {
     if !may() {
@@ -675,14 +692,8 @@ fn ward(app: App, excluded: &[String]) -> Done<Ward> {
         .file_stem()
         .map(|s| s.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    if sealed(&exe, &title(h), false, excluded) {
-        return Err(Why::Sealed);
-    }
-    if terminal(&exe, &class) {
-        return Err(Why::Terminal);
-    }
-    if exe == "sechealthui" {
-        return Err(Why::Protection);
+    if let Some(why) = closed(&exe, &class, &title(h), excluded) {
+        return Err(why);
     }
     if runs_programs(h, &class) {
         return Err(Why::RunBox);
@@ -1006,6 +1017,22 @@ pub fn type_in(
         hands.type_in(letter, &*line, &terms, |body, window, text, over| {
             typing::write(body, window, text, over)
         })
+    })
+}
+/// Writes into the search box of an app and leaves the person there. Where
+/// the box is closed it is opened, with a button, a menu, or Ctrl+F at last:
+/// real keys, so `line` shows them.
+pub fn search(app: App, text: &str, line: Arc<dyn Hold>, terms: &Terms) -> Result<Worked, Why> {
+    let (text, terms) = (text.to_owned(), terms.clone());
+    ask_for(REST, LIMIT * 2, move |hands| {
+        hands.search(
+            app,
+            &text,
+            &*line,
+            &terms,
+            |body, window| typing::find(body, window),
+            |body, window, text, over| typing::write(body, window, text, over),
+        )
     })
 }
 /// Waits until a control of this name is there, for a second and a half at

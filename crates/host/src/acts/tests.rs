@@ -408,9 +408,25 @@ impl Pc for Stand {
         self.note(format!("end {}", forced.label()));
         (done("ended".into()), None)
     }
-    fn find_in(&self, window: Window, _: &str) -> Outcome {
-        self.note(format!("find {}", window.0));
-        done("found".into())
+    fn find_in(&self, window: Window, text: &str, _: &Terms) -> Result<hands::Worked, hands::Why> {
+        use hands::{Change, Worked};
+        self.note(format!("find {text:?} in {}", window.0));
+        let mut room = self.room();
+        if let Some(typed) = room.touch.take() {
+            if let Some(stop) = room.stops.take() {
+                stop.stop()
+            }
+            return Ok(Worked::Stopped { typed });
+        }
+        let name = "Find".to_owned();
+        Ok(match room.stuck {
+            true => Worked::Unseen { name },
+            false => Worked::Seen {
+                name,
+                change: Change::Opened,
+                back: None,
+            },
+        })
     }
 
     fn heard(&self, source: &Source) -> Result<Vec<Heard>, Why> {
@@ -904,7 +920,8 @@ fn unarmed_no_act_changes_the_pc() {
     assert_eq!(pc.close(&leaving).0, not(OFF));
     assert_eq!(pc.quit(&leaving).0, not(OFF));
     assert_eq!(pc.end(Forced::sample("Nothing")).0, not(OFF));
-    assert_eq!(pc.find_in((1, 1), "x"), not(OFF));
+    let found = |pc: &Windows| pc.find_in((1, 1), "x", &terms).unwrap_err();
+    assert_eq!((found(&pc), found(&lined)), (hands::Why::Unshown, off));
     assert_eq!(pc.files(false, "x", &stop), not(OFF));
     // A PC without speakers has nothing to refuse.
     let refused = [Err(Why::Off), Err(Why::NoDevice)];
