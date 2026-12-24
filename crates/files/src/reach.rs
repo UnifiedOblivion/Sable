@@ -55,6 +55,15 @@ impl Files {
     pub fn reach_press(&mut self, spot: Spot) {
         self.press(spot, Mods::default())
     }
+    /// Open the list a control has, with the keyboard on its first line, or
+    /// close it.
+    pub fn reach_list(&mut self, spot: Spot, open: bool) {
+        self.leave_list();
+        self.reach(spot);
+        if open {
+            self.list_by_key(spot)
+        }
+    }
     /// Bring the keyboard to a control.
     pub fn reach(&mut self, spot: Spot) {
         self.by_keys = true;

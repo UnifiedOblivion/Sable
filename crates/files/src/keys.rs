@@ -8,7 +8,7 @@ impl Deed {
         matches!(self, Self::Restore | Self::EmptyBin)
     }
     /// Those that can be found behind `>`, in the order they are listed.
-    pub(crate) const LISTED: [Self; 42] = [
+    pub(crate) const LISTED: [Self; 46] = [
         Self::Restore,
         Self::EmptyBin,
         Self::NewTab,
@@ -26,9 +26,11 @@ impl Deed {
         Self::Sort(By::Modified),
         Self::Sort(By::Kind),
         Self::Sort(By::Size),
+        Self::Sort(By::From),
         Self::Show(By::Modified),
         Self::Show(By::Kind),
         Self::Show(By::Size),
+        Self::Show(By::From),
         Self::Fit,
         Self::SelectAll,
         Self::SelectNone,
@@ -39,6 +41,8 @@ impl Deed {
         Self::FullScreen,
         Self::Back,
         Self::Forward,
+        Self::Visits(false),
+        Self::Visits(true),
         Self::Up,
         Self::Go(Place::Home),
         Self::Go(Place::Pc),
@@ -133,8 +137,10 @@ impl Files {
             return;
         }
         let text = &mut [0; 4];
-        let path = self.address.as_ref().is_some_and(|a| a.under.is_none());
-        if path || self.part == Part::Filter {
+        if self.listed().is_some() {
+            return self.find_choice(c);
+        }
+        if self.address.is_some() || self.part == Part::Filter {
             self.write(c.encode_utf8(text))
         } else if self.part == Part::List {
             let now = self.now;
@@ -511,6 +517,10 @@ impl Files {
                 }
                 self.keep_view()
             }
+            Deed::Visits(forward) => self.list_by_key(match forward {
+                true => Spot::Forward,
+                false => Spot::Back,
+            }),
         }
     }
     fn choose(&mut self, how: impl FnOnce(&mut crate::Folder)) {
@@ -616,7 +626,7 @@ impl Files {
     pub(crate) fn fit(&mut self, pane: usize, by: By) {
         let wide = self.widest(pane, by);
         if let Some(c) = self.panes_mut()[pane].columns.get_mut(by) {
-            c.width = (wide + 24.).clamp(48., 400.)
+            c.width = (wide + 24.).clamp(crate::under::WIDTHS.0, 400.)
         }
         self.keep_view()
     }
@@ -678,6 +688,16 @@ impl Files {
     fn part_key(&mut self, key: Key, m: Mods, again: bool) {
         let n = self.stops().len();
         let at = self.place.min(n.saturating_sub(1));
+        if self.part == Part::Header && self.header_key(key, m) {
+            return;
+        }
+        if let (Key::Down, Part::Bar) = (key, self.part) {
+            // As a button of Windows' with a list does.
+            let lists = |s: &Spot| matches!(s, Spot::Back | Spot::Forward | Spot::Inside(..));
+            if let Some(spot) = self.stop_at().filter(lists) {
+                return self.list_by_key(spot);
+            }
+        }
         match key {
             Key::Left | Key::Up => self.place = at.saturating_sub(1),
             Key::Right | Key::Down => self.place = (at + 1).min(n.saturating_sub(1)),

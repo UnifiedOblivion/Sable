@@ -2,7 +2,7 @@
 //! opens below the path.
 use super::{line, marks, Skin};
 use crate::{
-    layout::{CHOICE, INSET, TEXT},
+    layout::{CHOICE, INSET, SMALL, TEXT},
     mouse::FILTER_TEXT,
     words, Choice, Deed, Field, Files, Part, Rect, Spot,
 };
@@ -249,8 +249,8 @@ impl Files {
             let chosen = a.at == Some(i);
             if chosen {
                 let words = match choice {
-                    Choice::Folder { .. } => 32.,
-                    Choice::Deed(_) => 8.,
+                    Choice::Deed(_) if a.under.is_none() => 8.,
+                    _ => 32.,
                 };
                 marks::chosen(c, s, row, (row.h, words), None, true)
             } else if self.over == Some(Spot::Choice(i)) {
@@ -268,31 +268,57 @@ impl Files {
             let _own = theme.map(|_| c.pale_scope(false));
             let ink = theme.map_or(WHITE, |t| t.chosen);
             let quiet = theme.map_or(s.quiet(), |t| t.chosen);
+            let (x, y) = (row.x + 8., row.mid() - 8.);
+            // A folder, and where it is if its name does not say it.
+            let folder = |name: &str, place: Option<Place>, path: Option<&str>| {
+                match (place, theme) {
+                    (Some(place), _) => c.glyph_stamp(marks::of_place(place), x, y, 16., quiet),
+                    (_, Some(_)) => c.glyph_stamp(Glyph::Folder, x, y, 16., ink),
+                    _ => marks::folder(c, s, x, y, 16., 1.),
+                }
+                let w = c.renderer().line_width(name, TEXT, 0).min(row.w - 48.);
+                c.line_of(line(name, row.x + 32., row.mid(), row.w - 40., TEXT, ink));
+                if let Some(path) = path {
+                    let x = row.x + 32. + w + 14.;
+                    let mut l = line(path, x, row.mid(), row.right() - 10. - x, SMALL, quiet);
+                    l.cut = render::Cut::Middle;
+                    c.line_of(l);
+                }
+            };
+            let aside = |text: &str| {
+                c.line_of(Line {
+                    right: true,
+                    ..line(text, row.x + 10., row.mid(), row.w - 20., SMALL, quiet)
+                });
+            };
             match choice {
                 Choice::Folder { name, text } => {
-                    let (x, y) = (row.x + 8., row.mid() - 8.);
-                    match (words::place_called(text), theme) {
-                        (Some(place), _) => c.glyph_stamp(marks::of_place(place), x, y, 16., quiet),
-                        (_, Some(_)) => c.glyph_stamp(Glyph::Folder, x, y, 16., ink),
-                        _ => marks::folder(c, s, x, y, 16., 1.),
+                    let path = (text != name && a.under.is_none()).then_some(text.as_str());
+                    folder(name, words::place_called(text), path)
+                }
+                Choice::Visit { name, path, .. } => {
+                    let place = Place::of(path);
+                    let text = path.to_string_lossy();
+                    folder(name, place, place.is_none().then_some(&text))
+                }
+                Choice::Column(by) => {
+                    let (on, fits) = self.column_state(*by);
+                    if on {
+                        c.glyph_stamp(Glyph::Check, x, y, 16., if fits { ink } else { quiet })
                     }
-                    let w = c.renderer().line_width(name, TEXT, 0).min(row.w - 48.);
-                    c.line_of(line(name, row.x + 32., row.mid(), row.w - 40., TEXT, ink));
-                    // Where it is, if its name does not say it.
-                    if text != name && a.under.is_none() {
-                        let x = row.x + 32. + w + 14.;
-                        let mut l = line(text, x, row.mid(), row.right() - 10. - x, 11.5, quiet);
-                        l.cut = render::Cut::Middle;
-                        c.line_of(l);
+                    let name = self.choice_name(choice);
+                    let ink = if on { ink } else { quiet };
+                    c.line_of(line(&name, row.x + 32., row.mid(), row.w - 40., TEXT, ink));
+                    if on && !fits {
+                        aside(words::NO_ROOM)
                     }
                 }
                 Choice::Deed(deed) => {
                     let (name, keys) = words::deed(*deed);
-                    c.line_of(line(name, row.x + 10., row.mid(), row.w - 20., TEXT, ink));
-                    c.line_of(Line {
-                        right: true,
-                        ..line(keys, row.x + 10., row.mid(), row.w - 20., 11.5, quiet)
-                    });
+                    // Under the header it stands in line with the columns.
+                    let x = row.x + if a.under.is_some() { 32. } else { 10. };
+                    c.line_of(line(name, x, row.mid(), row.right() - 10. - x, TEXT, ink));
+                    aside(keys)
                 }
             }
         }

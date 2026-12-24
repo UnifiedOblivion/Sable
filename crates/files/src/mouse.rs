@@ -3,7 +3,8 @@
 use crate::{
     folder::Band,
     layout::{INSET, TEXT, TITLE},
-    Chosen, Deed, Files, Mods, Part, Rect, Spot, Want, Whole,
+    under::{LONG, WIDTHS},
+    Choice, Chosen, Deed, Files, Mods, Part, Rect, Spot, Want, Whole,
 };
 use platform_win::listing::{By, Place, FOLDER};
 
@@ -53,16 +54,20 @@ enum Hold {
     /// Marking text in the path box, or else in the filter.
     Text(bool),
     Middle,
+    /// A list came up under an arrow that was held down. The line on which
+    /// the button is let go is the one that is taken.
+    List,
 }
 #[derive(Default)]
 pub(crate) struct Held {
     what: Hold,
     from: (f32, f32),
     moved: bool,
+    since: f64,
 }
 impl Held {
     pub fn is_busy(&self) -> bool {
-        self.moved && !matches!(self.what, Hold::Nothing | Hold::Spot(_))
+        self.moved && !matches!(self.what, Hold::Nothing | Hold::Spot(_) | Hold::List)
     }
 }
 impl Files {
@@ -110,6 +115,23 @@ impl Files {
             .or(columns.last())?;
         Some((*pane, *by, to.0))
     }
+    /// The line behind a column that is pulled, or could be.
+    pub fn edge(&self) -> Option<(usize, By)> {
+        match (&self.held.what, self.over) {
+            (Hold::Edge { pane, by, .. }, _) => Some((*pane, *by)),
+            (Hold::Nothing, Some(Spot::Edge(pane, by))) => Some((pane, by)),
+            _ => None,
+        }
+    }
+    /// When the arrow that is held down will list where it leads.
+    fn lists_at(&self) -> Option<f64> {
+        let arrow = |s: &Spot| match s {
+            Spot::Back => self.can(Deed::Back),
+            Spot::Forward => self.can(Deed::Forward),
+            _ => false,
+        };
+        self.pressed().filter(arrow).map(|_| self.held.since + LONG)
+    }
     /// The pointer would size something across.
     pub fn sizes(&self) -> bool {
         match self.held.what {
@@ -139,6 +161,7 @@ impl Files {
         self.over = self.spot(at);
         self.held = Held {
             from: at,
+            since: self.now,
             ..Default::default()
         };
         let over = self.over;
@@ -146,8 +169,8 @@ impl Files {
             let own = match over {
                 Some(Spot::Choice(_)) => true,
                 Some(Spot::Path(i)) => i == a.pane && a.under.is_none(),
-                // A second press on the arrow closes the list it opened.
-                Some(Spot::Inside(..)) if a.under.is_some() => {
+                // A second press on a control closes the list it opened.
+                Some(s) if a.under.is_some_and(|u| u.by == s) => {
                     self.address = None;
                     return;
                 }
@@ -175,6 +198,8 @@ impl Files {
                     self.choose_cell(i, k)
                 } else if let Some(Spot::Blank(_)) = over {
                     self.clear_choice()
+                } else if let Some(s @ (Spot::Back | Spot::Forward | Spot::Column(..))) = over {
+                    self.held.what = Hold::Spot(s)
                 }
             }
             Button::Middle => {
@@ -360,7 +385,7 @@ impl Files {
             } => {
                 let by_much = (at.0 - from.0) * if after { -1. } else { 1. };
                 if let Some(c) = self.panes_mut()[pane].columns.get_mut(by) {
-                    c.width = (width + by_much).clamp(48., 480.)
+                    c.width = (width + by_much).clamp(WIDTHS.0, WIDTHS.1)
                 }
             }
             Hold::Tab(i) => self.drag_tab(i, at),
@@ -425,6 +450,12 @@ impl Files {
         match (b, held.what) {
             (Button::Left, Hold::Spot(s)) if same(s) => self.press(s, m),
             (Button::Middle, Hold::Spot(s)) if same(s) => self.open_behind(s),
+            (Button::Right, Hold::Spot(s)) if same(s) => self.list_of(s, at.0),
+            (_, Hold::List) => {
+                if let Some(Spot::Choice(i)) = self.over {
+                    self.take_choice(i)
+                }
+            }
             (Button::Left, Hold::File(row)) if !held.moved => self.press_row(row, Mods::default()),
             (Button::Left, Hold::Column(i, by)) if !held.moved => self.sort(i, by),
             (Button::Left, Hold::Column(i, by)) => {
@@ -432,15 +463,12 @@ impl Files {
                     what: Hold::Column(i, by),
                     from: held.from,
                     moved: true,
+                    since: held.since,
                 };
                 let to = self.moving_column();
                 self.held = Held::default();
                 if let Some((_, by, to)) = to.filter(|(_, by, to)| by != to) {
-                    let columns = &mut self.panes_mut()[i].columns;
-                    if let Some(at) = columns.0.iter().position(|c| c.by == to) {
-                        columns.move_to(by, at)
-                    }
-                    self.keep_view()
+                    self.move_column(i, by, to)
                 }
             }
             (Button::Left, Hold::Edge { .. }) if held.moved => self.keep_view(),
@@ -517,6 +545,10 @@ impl Files {
                 let entry = f.entry(row)?;
                 f.list.is(entry as usize, FOLDER).then(|| f.path_of(entry))
             }
+            Spot::Choice(i) => match self.address.as_ref()?.choices.get(i)? {
+                Choice::Visit { path, .. } => Some(path.clone()),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -525,6 +557,7 @@ impl Files {
             return self.close_tab(i);
         }
         if let Some(path) = self.leads_to(spot) {
+            self.leave_list();
             self.open_tab(&path, true)
         }
     }
@@ -582,6 +615,13 @@ impl Files {
         for pane in self.panes_mut() {
             more |= pane.step(now, dt, px)
         }
+        // A wait may end a hair before its time.
+        if self.lists_at().is_some_and(|t| t - now < 1e-3) {
+            if let Some(arrow) = self.pressed() {
+                self.held.what = Hold::List;
+                self.list_of(arrow, 0.)
+            }
+        }
         more | self.pull(dt)
     }
     /// A rectangle held past an edge draws the rows along.
@@ -610,7 +650,7 @@ impl Files {
     /// When it has to be drawn again although nothing happens.
     pub fn wake_at(&self) -> Option<f64> {
         let at = self.panes().iter().filter_map(|p| p.wake_at(self.now));
-        at.min_by(f64::total_cmp)
+        at.chain(self.lists_at()).min_by(f64::total_cmp)
     }
 }
 /// From the edge of the filter to its text.

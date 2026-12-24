@@ -1,5 +1,5 @@
 //! Tabs, and the two panes a tab can have.
-use crate::{is_root, pane::Then, words, Files, Pane, Part, Want, Whole};
+use crate::{is_root, words, Files, Pane, Part, Want, Whole};
 use platform_win::listing::Place;
 use std::{ffi::OsString, path::Path};
 
@@ -180,12 +180,12 @@ impl Files {
         self.part = Part::List
     }
     pub(crate) fn turn_back(&mut self, forward: bool) {
-        let then = if forward { Then::Forward } else { Then::Back };
-        let (now, shared) = (self.now, self.shared.clone());
-        let view = |p: &Path| shared.borrow_mut().views.of(p);
-        let wants = self.pane_mut().turn(then, view, now);
-        self.part = Part::List;
-        self.wants.extend(wants)
+        self.leave_list();
+        match self.pane().one_more(forward) {
+            Some(then) => self.turn(then),
+            // The way back from where it was going to: it stays.
+            None => self.stop(),
+        }
     }
     /// The folder above, with the one a person comes from chosen in it. The
     /// drives lie in This PC.

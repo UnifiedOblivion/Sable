@@ -511,6 +511,179 @@ fn columns_are_sorted_moved_sized_and_kept() {
     assert_eq!(width(&s, By::Size), 88.);
     assert_eq!(s.names(), ["Folder", "a.txt", "b.txt", "c.png"])
 }
+/// What the open list says, and which line the keyboard is on.
+fn listed(s: &Stage) -> (Vec<String>, Option<usize>) {
+    let Some(a) = &s.f.address else {
+        return (vec![], None);
+    };
+    let all = a.choices.iter().map(|c| s.f.choice_name(c));
+    (all.collect(), a.at)
+}
+#[test]
+fn columns_are_chosen_from_a_list_and_moved_by_keys() {
+    let mut s = Stage::new();
+    s.show(r"C:\work", &FEW);
+    let order = |s: &Stage| -> Vec<By> {
+        let columns = s.f.layout.panes[0].columns.iter();
+        columns.map(|c| c.0).collect()
+    };
+    // The right button lists them where it was pressed.
+    let at = s.middle(Spot::Column(0, By::Size));
+    s.f.down(Button::Right, at, 1, NONE);
+    assert!(s.f.address.is_none());
+    s.f.up(Button::Right, at, NONE);
+    s.f.lay();
+    let all = ["Modified", "Type", "Size", "Fit the columns"].map(String::from);
+    assert_eq!(listed(&s), (all.to_vec(), None));
+    let list = s.f.layout.choices.unwrap();
+    assert!(list.right() <= s.f.size.0 && list.y > at.1);
+    // It stays open, and what was chosen is seen at once.
+    s.press(Spot::Choice(1));
+    s.press(Spot::Choice(0));
+    assert_eq!(order(&s), [By::Name, By::Size]);
+    s.press(Spot::Choice(0));
+    assert_eq!(order(&s), [By::Name, By::Modified, By::Size]);
+    assert_eq!(s.f.column_state(By::Kind), (false, false));
+    // One that has no room says so.
+    s.press(Spot::Choice(1));
+    s.f.size.0 = 760.;
+    s.f.lay();
+    assert_eq!(s.f.column_state(By::Kind), (true, false));
+    s.f.size.0 = 1180.;
+    s.f.lay();
+    // A press on the files closes it, and does what it always does.
+    s.click(s.row(2, false), NONE);
+    assert!(s.f.address.is_none() && s.chosen() == ["b.txt"]);
+    // By keys alone: to the header, and one column on.
+    s.key(Key::F(6), SHIFT);
+    s.key(Key::Right, NONE);
+    assert_eq!(s.f.stop_at(), Some(Spot::Column(0, By::Modified)));
+    s.key(Key::Right, CTRL);
+    s.key(Key::Right, CTRL);
+    s.key(Key::Right, CTRL);
+    assert_eq!(order(&s), [By::Name, By::Kind, By::Size, By::Modified]);
+    assert_eq!(s.f.stop_at(), Some(Spot::Column(0, By::Modified)));
+    s.key(Key::Left, CTRL);
+    assert_eq!(order(&s), [By::Name, By::Kind, By::Modified, By::Size]);
+    let width = |s: &Stage| {
+        let columns = &s.f.pane().columns.0;
+        columns.iter().find(|c| c.by == By::Modified).unwrap().width
+    };
+    s.key(Key::Right, SHIFT);
+    s.key(Key::Right, SHIFT);
+    s.key(Key::Left, SHIFT);
+    assert_eq!(width(&s), 156.);
+    (0..90).for_each(|_| s.key(Key::Left, SHIFT));
+    assert_eq!(width(&s), 48.);
+    // The list, and back to the column it was opened from.
+    s.key(Key::Down, NONE);
+    let (all, at) = listed(&s);
+    assert_eq!((&*all[0], at), ("Type", Some(0)));
+    s.key(Key::Space, NONE);
+    assert_eq!(order(&s), [By::Name, By::Modified, By::Size]);
+    // A letter goes to the line it begins, and no key gets past the list.
+    s.text("s");
+    assert_eq!(listed(&s).1, Some(2));
+    s.key(Key::PageDown, NONE);
+    s.key(Key::End, NONE);
+    s.key(Key::Enter, NONE);
+    assert!(s.f.address.is_none() && width(&s) > 60. && s.chosen() == ["b.txt"]);
+    s.key(Key::Down, NONE);
+    s.key(Key::Escape, NONE);
+    assert_eq!(s.f.part, Part::Header);
+    // All of it is kept for the folders below.
+    let columns = s.f.pane().columns.clone();
+    s.show(r"C:\work\Folder", &FEW);
+    assert_eq!(s.f.pane().columns, columns)
+}
+#[test]
+fn the_arrows_list_where_they_lead() {
+    let mut s = Stage::new();
+    for folder in [r"C:\a", r"C:\a\b", r"C:\c", r"C:\d"] {
+        s.show(folder, &FEW)
+    }
+    // Nothing is ahead yet, so there is no list there.
+    let right = |s: &mut Stage, spot: Spot| {
+        let at = s.middle(spot);
+        s.f.down(Button::Right, at, 1, NONE);
+        s.f.up(Button::Right, at, NONE);
+        s.f.lay()
+    };
+    right(&mut s, Spot::Forward);
+    assert!(s.f.address.is_none());
+    right(&mut s, Spot::Back);
+    let names = |all: &[&str]| all.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    assert_eq!(listed(&s), (names(&["c", "b", "a"]), None));
+    assert_eq!(s.f.choices_name(), words::VISITS.0);
+    // A second press closes it, and goes nowhere.
+    s.press(Spot::Back);
+    assert!(s.f.address.is_none() && s.f.wants().is_empty());
+    // Held down, the arrow lists them after half a second and not before.
+    let at = s.middle(Spot::Back);
+    s.f.now = 10.;
+    s.f.down(Button::Left, at, 1, NONE);
+    assert_eq!(s.f.wake_at(), Some(10.5));
+    s.f.now = 10.4;
+    s.f.step(0.1);
+    assert!(s.f.address.is_none());
+    s.f.now = 10.5;
+    s.f.step(0.1);
+    s.f.lay();
+    assert_eq!((listed(&s).0.len(), s.f.wake_at()), (3, None));
+    // The button is let go on a line, and that is the one.
+    let line = s.middle(Spot::Choice(1));
+    s.f.moved(line, NONE);
+    s.f.up(Button::Left, line, NONE);
+    assert_eq!(s.answer(&FEW), Path::new(r"C:\a\b"));
+    let way = |s: &Stage| (s.f.pane().back.len(), s.f.pane().forward.len());
+    assert_eq!((way(&s), s.f.address.is_none()), ((1, 2), true));
+    right(&mut s, Spot::Forward);
+    assert_eq!(listed(&s).0, names(&["c", "d"]));
+    s.key(Key::Escape, NONE);
+    // Let go where it was pressed, it stays open.
+    s.f.now = 20.;
+    s.f.down(Button::Left, at, 1, NONE);
+    s.f.now = 20.5;
+    s.f.step(0.1);
+    s.f.up(Button::Left, at, NONE);
+    s.f.lay();
+    assert_eq!(listed(&s).0, names(&["a"]));
+    // The middle button opens a line in a tab behind.
+    let line = s.middle(Spot::Choice(0));
+    s.f.down(Button::Middle, line, 1, NONE);
+    s.f.up(Button::Middle, line, NONE);
+    s.answer(&FEW);
+    assert_eq!((s.f.tabs.len(), s.f.tab, way(&s)), (2, 0, (1, 2)));
+    // A short press goes back by one, as it always did.
+    s.press(Spot::Back);
+    assert_eq!(s.answer(&FEW), Path::new(r"C:\a"));
+    // By keys: from the arrow down into its list, or by its command.
+    s.key(Key::F(6), NONE);
+    s.key(Key::F(6), NONE);
+    s.key(Key::F(6), NONE);
+    s.key(Key::Home, NONE);
+    assert_eq!(s.f.stop_at(), Some(Spot::Forward));
+    s.key(Key::Down, NONE);
+    assert_eq!(listed(&s), (names(&["b", "c", "d"]), Some(0)));
+    s.key(Key::Escape, NONE);
+    assert_eq!((s.f.part, s.f.stop_at()), (Part::Bar, Some(Spot::Forward)));
+    s.f.write_path(Some(">go back to a"));
+    assert!(s.f.address.as_ref().unwrap().choices.is_empty());
+    s.f.write_path(Some(">go forward to a"));
+    s.key(Key::Enter, NONE);
+    s.key(Key::End, NONE);
+    s.key(Key::Enter, NONE);
+    assert_eq!(s.answer(&FEW), Path::new(r"C:\d"));
+    assert_eq!(way(&s), (3, 0));
+    // Twice in a row, before the first folder is there.
+    s.key(Key::Left, ALT);
+    s.key(Key::Left, ALT);
+    let last = s.f.wants().into_iter().rev().find_map(|w| match w {
+        Want::Read { path, .. } => Some(path),
+        _ => None,
+    });
+    assert_eq!(last.unwrap(), Path::new(r"C:\a\b"))
+}
 #[test]
 fn many_files_are_opened_only_after_a_yes() {
     let mut s = Stage::new();

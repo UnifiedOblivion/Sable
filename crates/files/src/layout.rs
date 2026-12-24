@@ -1,6 +1,6 @@
 //! Where everything is. The pointer, the keyboard, a screen reader and the
 //! drawing all go by the same list, so what is seen is what is pressed.
-use crate::{path::Crumb, words, Cell, Choice, Field, Files, Pane, Section};
+use crate::{path::Crumb, words, Cell, Field, Files, Pane, Section};
 use platform_win::listing::{By, Place};
 use render::Renderer;
 use std::ops::Range;
@@ -143,6 +143,8 @@ pub const PLACE: f32 = 28.;
 pub const DRIVE: f32 = 40.;
 pub const CHOICE: f32 = 32.;
 pub const TEXT: f32 = 13.;
+/// What is said beside it.
+pub const SMALL: f32 = 11.5;
 /// The least a name is shown in before another column gives way to it.
 const NAME: f32 = 240.;
 
@@ -470,20 +472,24 @@ impl Files {
             return;
         }
         let Some(p) = l.panes.get(a.pane) else { return };
-        let x = a.under.unwrap_or(p.path.x);
-        let w = p.path.w.clamp(240., 520.).min(self.size.0 - x - GAP);
+        let at = match a.under {
+            Some(under) => self.list_at(under, &a.choices),
+            None => {
+                let w = p.path.w.clamp(240., 520.).min(self.size.0 - p.path.x - GAP);
+                Rect::new(p.path.x, p.path.foot() + 4., w, 0.)
+            }
+        };
         let h = lines as f32 * CHOICE + 8.;
-        let at = Rect::new(x, p.path.foot() + 4., w, h.min(self.size.1 - 90.));
+        let at = Rect {
+            h: h.min(self.size.1 - at.y - GAP),
+            ..at
+        };
         l.choices = Some(at);
         let from = at.y + 4. + if a.trouble.is_some() { CHOICE } else { 0. };
         for (i, c) in a.choices.iter().enumerate() {
             let row = Rect::new(at.x + 4., from + i as f32 * CHOICE, at.w - 8., CHOICE);
             if row.foot() <= at.foot() {
-                let name = match c {
-                    Choice::Folder { name, .. } => name.clone(),
-                    Choice::Deed(d) => words::deed(*d).0.into(),
-                };
-                l.add(Spot::Choice(i), row, name)
+                l.add(Spot::Choice(i), row, self.choice_name(c))
             }
         }
     }

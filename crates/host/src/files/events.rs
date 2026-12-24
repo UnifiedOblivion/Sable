@@ -103,7 +103,8 @@ impl Manager {
             Event::Active(on) => {
                 f.active = on;
                 if !on {
-                    f.let_loose()
+                    f.let_loose();
+                    f.leave_list()
                 }
                 let any = self.windows.iter().any(|w| w.files.active);
                 listing::watch_closely(any)

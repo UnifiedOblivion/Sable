@@ -32,6 +32,7 @@ mod shared;
 mod tabs;
 #[cfg(test)]
 mod tests;
+mod under;
 pub mod words;
 pub use chosen::Chosen;
 pub use draw::Skin;
@@ -45,6 +46,7 @@ pub use path::{Address, Choice};
 pub use reach::Reach;
 pub use shared::{is_root, Known, Pin, Shared, View, Views};
 pub use tabs::Tab;
+pub use under::Under;
 
 /// The keys held down with another, or with a button.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -113,6 +115,8 @@ pub enum Deed {
     EmptyBin,
     Sort(By),
     Show(By),
+    /// List the folders to go back to, or forward.
+    Visits(bool),
 }
 /// The part of the window the keyboard is in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

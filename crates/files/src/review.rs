@@ -407,6 +407,59 @@ fn places(l: &Look, scale: f32) {
     s.f.lay();
     picture(&mut s, l, "cloud")
 }
+/// Where an arrow leads, and the columns: one list under the pointer, and
+/// one under the keyboard.
+fn lists(l: &Look, scale: f32) {
+    let files = project();
+    let mut s = stage(scale);
+    s.f.size = (940., 560.);
+    for folder in [
+        r"C:\Users\one\Downloads",
+        r"C:\Users\one\Projects",
+        r"C:\Users\one\Projects\Summer film, first cut\Interviews\Morocco\Second day",
+    ] {
+        s.show(folder, &files)
+    }
+    s.f.act(Deed::Go(Place::Bin));
+    s.answer_bin(&bin());
+    s.show(r"C:\Users\one\Projects\Sable", &files);
+    let right = |s: &mut Stage, spot: Spot| {
+        let at = s.middle(spot);
+        s.f.down(Button::Right, at, 1, NONE);
+        s.f.up(Button::Right, at, NONE);
+        s.f.lay()
+    };
+    right(&mut s, Spot::Back);
+    s.f.moved(s.middle(Spot::Choice(2)), NONE);
+    picture(&mut s, l, "visits");
+    // There is no room for the types, and the sizes are not wanted.
+    s.key(Key::Escape, NONE);
+    s.f.size.0 = 760.;
+    s.f.lay();
+    s.f.act(Deed::Show(By::Size));
+    s.key(Key::F(6), SHIFT);
+    s.key(Key::Right, NONE);
+    s.key(Key::Down, NONE);
+    s.key(Key::Down, NONE);
+    picture(&mut s, l, "columns");
+    if scale != 1. {
+        return;
+    }
+    // A column on its way to another place, and one that is made wider.
+    s.key(Key::Escape, NONE);
+    s.f.size.0 = 940.;
+    s.f.act(Deed::Show(By::Size));
+    s.f.lay();
+    let from = s.middle(Spot::Column(0, By::Size));
+    s.f.down(Button::Left, from, 1, NONE);
+    s.f.moved(s.middle(Spot::Column(0, By::Modified)), NONE);
+    picture(&mut s, l, "moving");
+    s.f.let_loose();
+    let from = s.middle(Spot::Edge(0, By::Modified));
+    s.f.down(Button::Left, from, 1, NONE);
+    s.f.moved((from.0 - 60., from.1), NONE);
+    picture(&mut s, l, "sizing")
+}
 macro_rules! looks {
     ($($name:ident: $i:expr),*) => {$(
         #[test]
@@ -421,6 +474,9 @@ macro_rules! looks {
                 }
                 if wanted("places") {
                     places(&LOOKS[$i], scale)
+                }
+                if wanted("lists") {
+                    lists(&LOOKS[$i], scale)
                 }
             }
             if wanted("scenes") {

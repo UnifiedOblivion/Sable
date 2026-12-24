@@ -26,6 +26,10 @@ pub const CLOSE: &str = "Close";
 pub const TABS: &str = "Tabs";
 pub const FILES: &str = "Files";
 pub const COLUMNS: &str = "Columns";
+/// Beside a column that is chosen but too much for so small a window.
+pub const NO_ROOM: &str = "no room now";
+/// What a screen reader calls the lists under the two arrows.
+pub const VISITS: (&str, &str) = ("Folders to go back to", "Folders to go forward to");
 pub const FOLDER: &str = "Folder";
 pub const HIDDEN: &str = "hidden";
 /// What a cloud's program says of a file.
@@ -166,7 +170,10 @@ pub fn deed(deed: Deed) -> (&'static str, &'static str) {
         Deed::Sort(By::Size) => ("Sort by size", ""),
         Deed::Show(By::Modified) => ("Show or hide the dates", ""),
         Deed::Show(By::Kind) => ("Show or hide the types", ""),
+        Deed::Show(By::From) => ("Show or hide the original locations", ""),
         Deed::Show(_) => ("Show or hide the sizes", ""),
+        Deed::Visits(false) => ("Go back to a folder", ""),
+        Deed::Visits(true) => ("Go forward to a folder", ""),
     }
 }
 pub fn home(home: Home) -> &'static str {

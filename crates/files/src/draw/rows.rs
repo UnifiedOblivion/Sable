@@ -91,7 +91,8 @@ impl Files {
         for (by, x, w) in l.columns.iter().copied() {
             let spot = Spot::Column(i, by);
             let on = sort.by == by;
-            let hot = self.over == Some(spot);
+            // While the line beside it is pulled, it is only in the way.
+            let hot = self.over == Some(spot) && self.edge().is_none();
             let ink = if on || hot { WHITE } else { s.quiet() };
             let ink = if moving.is_some_and(|m| m.1 == by) {
                 mix(ink, 0, 0.5)
@@ -121,7 +122,7 @@ impl Files {
                 };
                 c.glyph_stamp(g, at, y - 5., 10., s.quiet())
             }
-            if self.over == Some(Spot::Edge(i, by)) {
+            if self.edge() == Some((i, by)) {
                 let left = l.columns.iter().position(|c| c.0 == by)
                     > l.columns.iter().position(|c| c.0 == By::Name);
                 let edge = if left { x } else { x + w };

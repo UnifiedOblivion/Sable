@@ -1,8 +1,11 @@
 //! The one box above the files. At rest it is the path, a button for each
 //! part. Written in, it takes a path, the name of a place or a folder, or,
 //! behind `>`, a command, and shows below what it has understood.
-use crate::{field::Did, ticket, words, Deed, Field, Files, Key, Mods, Part, Rect, Want};
-use platform_win::listing::{Place, Trouble, Typed};
+use crate::{
+    field::Did, pane::Then, ticket, words, Deed, Field, Files, Key, Mods, Part, Rect, Spot, Under,
+    Want,
+};
+use platform_win::listing::{By, Place, Trouble, Typed};
 use std::path::{Path, PathBuf};
 
 /// One part of the path.
@@ -20,6 +23,14 @@ pub enum Choice {
         text: String,
     },
     Deed(Deed),
+    /// A folder this pane was in, and how many steps away it is.
+    Visit {
+        name: String,
+        path: PathBuf,
+        steps: usize,
+    },
+    /// A column, which is shown or is not.
+    Column(By),
 }
 /// The box while it is open.
 pub struct Address {
@@ -30,11 +41,26 @@ pub struct Address {
     pub at: Option<usize>,
     /// What is wrong with the text, with the text left as it is.
     pub trouble: Option<words::State>,
-    /// It lists the folders behind a part of the path, from here on. Nothing
-    /// is written then.
-    pub under: Option<f32>,
+    /// It is no box, but a list that a control opened. Nothing is written
+    /// then.
+    pub under: Option<Under>,
     completing: u64,
     following: u64,
+}
+impl Address {
+    /// A list under a control.
+    pub(crate) fn list(pane: usize, choices: Vec<Choice>, under: Under) -> Self {
+        Self {
+            pane,
+            field: Field::default(),
+            choices,
+            at: None,
+            trouble: None,
+            under: Some(under),
+            completing: 0,
+            following: 0,
+        }
+    }
 }
 /// The list never covers more of the files than this many lines.
 pub const MOST: usize = 9;
@@ -104,7 +130,7 @@ impl Files {
         else {
             return;
         };
-        let (path, x) = (c.path.clone(), c.at.x);
+        let (path, at) = (c.path.clone(), (c.at.x, c.at.foot() + 6.));
         let ticket = ticket();
         let mut text = path.to_string_lossy().into_owned();
         if !text.ends_with('\\') {
@@ -116,15 +142,10 @@ impl Files {
         if place.is_some() && choices.is_empty() {
             return;
         }
+        let by = Spot::Inside(pane, crumb);
         self.address = Some(Address {
-            pane,
-            field: Field::default(),
-            choices,
-            at: None,
-            trouble: None,
-            under: Some(x),
             completing: ticket,
-            following: 0,
+            ..Address::list(pane, choices, Under { at, by })
         });
         if place.is_none() {
             self.want(Want::Complete {
@@ -135,7 +156,9 @@ impl Files {
         }
     }
     pub fn leave_address(&mut self) {
-        if self.address.take().is_some() && self.part == Part::Bar {
+        // From a list the keyboard goes back to the control that opened it.
+        let was = self.address.take();
+        if was.is_some_and(|a| a.under.is_none()) && self.part == Part::Bar {
             self.part = Part::List
         }
     }
@@ -151,11 +174,20 @@ impl Files {
         let text = a.field.text.clone();
         if let Some(start) = text.strip_prefix('>') {
             // What is done with the bin is there where somebody can do it.
-            let acts = self.shared.borrow().acts && Place::of(&here) == Some(Place::Bin);
-            let found = deeds(start).into_iter().filter(|d| acts || !d.is_act());
-            a.choices = found.map(Choice::Deed).collect();
-            a.choices.truncate(MOST);
-            a.at = (!a.choices.is_empty()).then_some(0);
+            let bin = Place::of(&here) == Some(Place::Bin);
+            let acts = bin && self.shared.borrow().acts;
+            let there = |d: &Deed| match d {
+                Deed::Sort(By::From) | Deed::Show(By::From) => bin,
+                Deed::Visits(false) => self.can(Deed::Back),
+                Deed::Visits(true) => self.can(Deed::Forward),
+                d => acts || !d.is_act(),
+            };
+            let found = deeds(start).into_iter().filter(there).take(MOST);
+            let found: Vec<_> = found.map(Choice::Deed).collect();
+            if let Some(a) = self.address.as_mut() {
+                a.at = (!found.is_empty()).then_some(0);
+                a.choices = found
+            }
             return;
         }
         a.choices = places(&self.shared.borrow(), &text);
@@ -189,6 +221,16 @@ impl Files {
                 self.act(deed)
             }
             Some(Choice::Folder { text, .. }) => self.follow(text),
+            Some(Choice::Visit { steps, .. }) => {
+                let forward = self.listed() == Some(Spot::Forward);
+                self.leave_address();
+                self.turn(match forward {
+                    true => Then::Forward(steps),
+                    false => Then::Back(steps),
+                })
+            }
+            // The list stays, for whoever wants to change another one.
+            Some(Choice::Column(by)) => self.act(Deed::Show(by)),
             None => {}
         }
     }
@@ -273,7 +315,20 @@ impl Files {
                 }
                 _ => self.leave_address(),
             },
-            _ if a.under.is_some() => return false,
+            _ if a.under.is_some() => match (key, a.at) {
+                (Key::Space, Some(i)) => self.take_choice(i),
+                (Key::Home, _) if !m.alt => a.at = (n > 0).then_some(0),
+                (Key::End, _) => a.at = n.checked_sub(1),
+                // Nothing else reaches what lies under the list, but for the
+                // keys that do the same everywhere.
+                _ => {
+                    let everywhere = Deed::of(key, m).is_some();
+                    if everywhere {
+                        self.leave_address()
+                    }
+                    return !everywhere;
+                }
+            },
             _ => {
                 let did = a.field.key(key, m);
                 let (chosen, can) = (a.field.chosen().to_owned(), !a.field.marked().is_empty());
@@ -343,7 +398,7 @@ fn places(shared: &crate::Shared, text: &str) -> Vec<Choice> {
         .chain(inside(shared, Place::Pc));
     let fits = |c: &Choice| match c {
         Choice::Folder { name, .. } => name.to_lowercase().starts_with(&wanted),
-        Choice::Deed(_) => false,
+        _ => false,
     };
     all.filter(fits).collect()
 }

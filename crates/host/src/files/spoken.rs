@@ -4,7 +4,7 @@
 //! found and read one at a time on the reader's own thread.
 use super::*;
 use crate::access::{self, Element, Long, Sought, Tree, Verb, What};
-use ::files::{Chosen, Folder, Reach, Section};
+use ::files::{Choice, Chosen, Deed, Folder, Reach, Section};
 use access::Part;
 use platform_win::listing::{By, Listing, Sort, FOLDER, HIDDEN, LINK};
 use std::{
@@ -278,10 +278,25 @@ impl Maker<'_> {
                 if sort.by == by {
                     e.help = words::sorted(by, sort.down).into()
                 }
+                e.open = Some(f.listed() == Some(spot))
             }
+            Spot::Back if f.can(Deed::Back) => e.open = Some(f.listed() == Some(spot)),
+            Spot::Forward if f.can(Deed::Forward) => e.open = Some(f.listed() == Some(spot)),
+            Spot::Inside(..) => e.open = Some(f.listed() == Some(spot)),
             Spot::Choice(i) => {
-                let at = f.address.as_ref().and_then(|a| a.at);
-                e.chosen = Some(at == Some(i))
+                let Some(a) = &f.address else { return };
+                e.chosen = Some(a.at == Some(i));
+                match a.choices.get(i) {
+                    Some(Choice::Visit { path, .. }) => e.help = f.path_text(path),
+                    Some(Choice::Column(by)) => {
+                        let (on, fits) = f.column_state(*by);
+                        e.on = Some(on);
+                        if on && !fits {
+                            e.help = words::NO_ROOM.into()
+                        }
+                    }
+                    _ => {}
+                }
             }
             Spot::Fold => e.open = Some(!f.is_folded()),
             Spot::Pin(_) | Spot::Place(_) | Spot::Drive(_) => {
@@ -377,9 +392,10 @@ impl Maker<'_> {
 /// The element the keyboard is on.
 fn focus(f: &Files) -> Option<i32> {
     if let Some(a) = &f.address {
-        return match a.at {
-            Some(i) => number(Spot::Choice(i)),
-            None => number(Spot::Path(a.pane)),
+        return match (a.at, a.under) {
+            (Some(i), _) => number(Spot::Choice(i)),
+            (_, Some(under)) => number(under.by),
+            _ => number(Spot::Path(a.pane)),
         };
     }
     let pane = f.at_pane();
@@ -438,7 +454,7 @@ fn tree(files: &Files, from: (i32, i32)) -> Tree {
     let edit = |s: Spot| matches!(s, Spot::Path(_) | Spot::Filter(_));
     m.controls(bar, Part::Edit, edit);
     if let Some(at) = l.choices {
-        let choices = m.put(0, blank(CHOICES, Part::List, words::SUGGESTIONS), at);
+        let choices = m.put(0, blank(CHOICES, Part::List, files.choices_name()), at);
         m.controls(choices, Part::ListItem, |s| matches!(s, Spot::Choice(_)));
         let trouble = files.address.as_ref().and_then(|a| a.trouble.as_ref());
         if let Some(t) = trouble {
@@ -544,8 +560,13 @@ fn asked(f: &mut Files, id: i32, verb: Verb) {
         // On a page, one thing can be chosen without being opened.
         Verb::Choose if matches!(spot, Spot::Cell(..)) => f.reach(spot),
         Verb::Press | Verb::Choose | Verb::Flip => f.reach_press(spot),
-        // The one thing that opens and closes is the bar at the side.
-        Verb::Open(on) if on == f.is_folded() => f.reach_press(spot),
+        // The bar at the side, and the lists under some of the buttons.
+        Verb::Open(on) if spot == Spot::Fold => {
+            if on == f.is_folded() {
+                f.reach_press(spot)
+            }
+        }
+        Verb::Open(on) => f.reach_list(spot, on),
         Verb::Focus => f.reach(spot),
         Verb::Write(text) => f.reach_write(spot, &text),
         _ => {}
@@ -634,5 +655,48 @@ mod tests {
         // on the page.
         let out = words::eject("Stick (E:)");
         assert_eq!(t.items.iter().filter(|e| e.name == out).count(), 2)
+    }
+    /// The lists under the arrows and the header, opened by a client.
+    #[test]
+    fn a_list_under_a_button_is_read_and_answered() {
+        super::super::stage::on_stage(read_the_lists)
+    }
+    fn read_the_lists() {
+        let shared = Rc::new(RefCell::new(Shared::default()));
+        let mut f = Files::new(shared, Rc::new(Renderer::new().unwrap()));
+        f.show(&Place::Home.path(), vec![]);
+        f.show(&Place::Pc.path(), vec![]);
+        f.lay();
+        let read = |f: &Files, spot: Spot| {
+            let t = tree(f, (0, 0));
+            let mut items = t.items.into_iter();
+            (items.find(|e| Some(e.id) == number(spot)), t.focus)
+        };
+        // Nothing lies ahead, so that arrow opens nothing.
+        assert_eq!(read(&f, Spot::Forward).0.unwrap().open, None);
+        assert_eq!(read(&f, Spot::Back).0.unwrap().open, Some(false));
+        let back = number(Spot::Back).unwrap();
+        asked(&mut f, back, Verb::Open(true));
+        f.lay();
+        let (line, focus) = read(&f, Spot::Choice(0));
+        let line = line.unwrap();
+        assert_eq!((&*line.name, &*line.help), ("Home", "Home"));
+        assert_eq!((line.chosen, focus), (Some(true), Some(line.id)));
+        assert_eq!(read(&f, Spot::Back).0.unwrap().open, Some(true));
+        let name = |f: &Files| {
+            let t = tree(f, (0, 0));
+            t.items
+                .into_iter()
+                .find(|e| e.id == CHOICES)
+                .map(|e| e.name)
+        };
+        assert_eq!(name(&f).as_deref(), Some(words::VISITS.0));
+        asked(&mut f, back, Verb::Open(false));
+        f.lay();
+        assert_eq!((name(&f), read(&f, Spot::Back).1), (None, Some(back)));
+        asked(&mut f, back, Verb::Open(true));
+        f.lay();
+        asked(&mut f, line.id, Verb::Press);
+        assert_eq!(f.pane().path, Place::Home.path())
     }
 }

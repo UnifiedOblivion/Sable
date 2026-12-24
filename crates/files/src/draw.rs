@@ -236,7 +236,8 @@ impl Files {
         let Some(at) = self.control(spot).map(|c| c.at) else {
             return;
         };
-        if self.pressed() == Some(spot) {
+        // It stays down for as long as its list is open.
+        if [self.pressed(), self.listed()].contains(&Some(spot)) {
             marks::face(c, s, at, 0.14)
         } else if self.over == Some(spot) {
             marks::face(c, s, at, 0.08)

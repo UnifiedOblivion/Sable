@@ -133,6 +133,46 @@ fn a_drive_that_is_to_go_is_held_by_nobody_here() {
     })
 }
 
+/// The buttons of the window with the messages Windows sends for a mouse.
+/// Nothing but the press itself wakes it for the list of an arrow.
+#[test]
+fn an_arrow_is_clicked_or_held_down_for_its_list() {
+    on_stage(|| {
+        let dir = mixed("held", 6);
+        let hwnd = open(&dir.0, Preferences::default());
+        assert!(until(5000, is_there));
+        manager(|m| go(m, &Place::Pc.path()));
+        manager(|m| go(m, &Place::Home.path()));
+        let drawn = |m: &mut Manager| !m.windows[0].dirty && !m.windows[0].moving;
+        assert!(until(2000, drawn));
+        let arrow = manager(|m| m.windows[0].files.control(Spot::Back).unwrap().at).unwrap();
+        let scale = frame::scale(hwnd);
+        let at = |r: ::files::Rect| {
+            let (x, y) = ((r.x + r.w / 2.) * scale, r.mid() * scale);
+            LPARAM((y as isize) << 16 | x as isize)
+        };
+        let send = |msg, at| unsafe { PostMessageW(Some(hwnd), msg, WPARAM(1), at).unwrap() };
+        send(WM_LBUTTONDOWN, at(arrow));
+        send(WM_LBUTTONUP, at(arrow));
+        assert!(until(1000, |m| place(m) == Some(Place::Pc)), "a click");
+        manager(|m| go(m, &Place::Home.path()));
+        assert!(until(2000, drawn));
+        send(WM_LBUTTONDOWN, at(arrow));
+        let listed = |m: &mut Manager| m.windows[0].files.listed() == Some(Spot::Back);
+        assert!(!until(350, listed), "it came too early");
+        assert!(until(400, listed));
+        assert!(until(500, drawn));
+        let line = manager(|m| m.windows[0].files.control(Spot::Choice(1)).unwrap().at);
+        send(WM_LBUTTONUP, at(line.unwrap()));
+        assert!(until(5000, is_there));
+        manager(|m| {
+            let pane = m.windows[0].files.pane();
+            assert_eq!((pane.path.as_path(), pane.forward.len()), (&*dir.0, 2))
+        });
+        leave()
+    })
+}
+
 /// Keeps what it is asked for, and does none of it.
 struct Stand(Rc<RefCell<Vec<Act>>>);
 impl Engine for Stand {

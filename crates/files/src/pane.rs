@@ -82,8 +82,9 @@ const GLIDE: f64 = 0.045;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Then {
     New,
-    Back,
-    Forward,
+    /// By so many folders.
+    Back(usize),
+    Forward(usize),
     /// The same folder, looked at again.
     Again,
 }
@@ -96,6 +97,12 @@ pub struct Going {
     pub(crate) then: Then,
     view: View,
     visit: Visit,
+}
+/// Go so many steps along `from`. What is passed on the way is behind then,
+/// and the last one is where the pane is.
+fn pass(from: &mut Vec<Visit>, behind: &mut Vec<Visit>, steps: usize) {
+    let passed = from.split_off(from.len().saturating_sub(steps));
+    behind.extend(passed.into_iter().skip(1).rev())
 }
 /// The place the light of a chosen row slides from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -314,23 +321,38 @@ impl Pane {
         };
         self.set_out(visit, Then::New, view, now)
     }
-    /// Go back or forward by one folder.
+    /// Go back or forward by some folders, counted from the one that is shown.
     pub(crate) fn turn(
         &mut self,
         then: Then,
         view: impl FnOnce(&Path) -> View,
         now: f64,
     ) -> Vec<Want> {
-        let all = if then == Then::Back {
-            &self.back
-        } else {
-            &self.forward
+        let (all, steps) = match then {
+            Then::Back(n) => (&self.back, n),
+            Then::Forward(n) => (&self.forward, n),
+            _ => return vec![],
         };
-        let Some(visit) = all.last().cloned() else {
+        let at = all.len().checked_sub(steps);
+        let Some(visit) = at.and_then(|at| all.get(at)).cloned() else {
             return vec![];
         };
         let view = view(&visit.path);
         self.set_out(visit, then, view, now)
+    }
+    /// One more folder back or forward. Whoever presses twice before the
+    /// first one is there goes on from that one.
+    pub(crate) fn one_more(&self, forward: bool) -> Option<Then> {
+        let on_the_way = match self.going.as_ref().map(|g| g.then) {
+            Some(Then::Back(n)) => -(n as isize),
+            Some(Then::Forward(n)) => n as isize,
+            _ => 0,
+        };
+        match on_the_way + if forward { 1 } else { -1 } {
+            0 => None,
+            n if n > 0 => Some(Then::Forward((n as usize).min(self.forward.len().max(1)))),
+            n => Some(Then::Back(n.unsigned_abs().min(self.back.len().max(1)))),
+        }
     }
     /// Look at the folder again. Nothing on screen changes until it is read.
     pub fn again(&mut self, now: f64) -> Vec<Want> {
@@ -476,13 +498,13 @@ impl Pane {
                 push(&mut self.back);
                 self.forward.clear()
             }
-            Then::Back => {
-                self.back.pop();
-                push(&mut self.forward)
+            Then::Back(steps) => {
+                push(&mut self.forward);
+                pass(&mut self.back, &mut self.forward, steps)
             }
-            Then::Forward => {
-                self.forward.pop();
-                push(&mut self.back)
+            Then::Forward(steps) => {
+                push(&mut self.back);
+                pass(&mut self.forward, &mut self.back, steps)
             }
             _ => {}
         }
@@ -666,17 +688,53 @@ mod tests {
         go(&mut p, r"C:\b", &["x"]);
         go(&mut p, r"C:\b", &["x"]);
         assert_eq!((p.back.len(), p.forward.len()), (1, 0));
-        p.turn(Then::Back, |_| View::default(), 0.);
+        p.turn(Then::Back(1), |_| View::default(), 0.);
         // Until it is there, the pane is where it was.
         assert_eq!((p.path.as_path(), p.back.len()), (Path::new(r"C:\b"), 1));
         p.arrive(Ok(files(&names)), false, 28., 280.);
         let f = p.folder.as_ref().unwrap();
         assert_eq!((f.top, f.chosen.count(), f.cursor), (1000., 1, Some(50)));
         assert_eq!((p.back.len(), p.forward.len()), (0, 1));
-        p.turn(Then::Forward, |_| View::default(), 0.);
+        p.turn(Then::Forward(1), |_| View::default(), 0.);
         p.arrive(Err(Trouble::Refused), false, 28., 280.);
         assert_eq!(p.trouble, Some(Trouble::Refused));
         assert_eq!((p.back.len(), p.forward.len()), (1, 0))
+    }
+    #[test]
+    fn some_steps_at_once_are_as_many_single_ones() {
+        let way = |p: &Pane| {
+            let names = |all: &[Visit]| -> String {
+                let last = |v: &Visit| v.path.to_string_lossy().chars().last().unwrap();
+                all.iter().map(last).collect()
+            };
+            let here = p.path.to_string_lossy().chars().last().unwrap();
+            format!("{}[{here}]{}", names(&p.back), names(&p.forward))
+        };
+        let mut p = Pane::new();
+        for c in ["a", "b", "c", "d", "e"] {
+            go(&mut p, &format!(r"C:\{c}"), &["1"])
+        }
+        let turn = |p: &mut Pane, then: Then| {
+            p.turn(then, |_| View::default(), 0.);
+            p.arrive(Ok(files(&["1"])), false, 28., 280.);
+        };
+        assert_eq!(way(&p), "abcd[e]");
+        turn(&mut p, Then::Back(3));
+        assert_eq!(way(&p), "a[b]edc");
+        turn(&mut p, Then::Forward(2));
+        assert_eq!(way(&p), "abc[d]e");
+        // There are not that many.
+        assert!(p.turn(Then::Back(4), |_| View::default(), 0.).is_empty());
+        // Pressed again before it is there, it goes on from where it leads.
+        assert_eq!(p.one_more(false), Some(Then::Back(1)));
+        p.turn(Then::Back(1), |_| View::default(), 0.);
+        assert_eq!(p.one_more(false), Some(Then::Back(2)));
+        assert_eq!(p.one_more(true), None);
+        p.turn(Then::Back(3), |_| View::default(), 0.);
+        assert_eq!(p.one_more(false), Some(Then::Back(3)));
+        p.arrive(Ok(files(&["1"])), false, 28., 280.);
+        assert_eq!(way(&p), "[a]edcb");
+        assert_eq!(p.one_more(true), Some(Then::Forward(1)))
     }
     #[test]
     fn a_folder_that_takes_long_says_so_once() {
