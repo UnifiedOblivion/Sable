@@ -24,6 +24,8 @@ mod layout;
 mod mouse;
 mod pane;
 mod path;
+#[cfg(test)]
+mod review;
 mod shared;
 mod tabs;
 #[cfg(test)]

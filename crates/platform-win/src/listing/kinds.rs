@@ -10,9 +10,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 use windows::{
-    core::{Interface, HSTRING},
+    core::{implement, Interface, HSTRING},
     Win32::{
         Storage::FileSystem::*,
+        System::Com::CreateBindCtx,
         UI::{Controls::*, Shell::*},
     },
 };
@@ -59,7 +60,9 @@ pub fn forget_kinds() {
 }
 fn ask(ending: &str, px: u32) -> Kind {
     waits::may();
-    let name = if ending.is_empty() {
+    // Without one the shell answers for some types and not for others.
+    let _apartment = Apartment::enter();
+    let name: String = if ending.is_empty() {
         "file".into()
     } else {
         format!("file.{ending}")
@@ -67,7 +70,7 @@ fn ask(ending: &str, px: u32) -> Kind {
     let mut info = SHFILEINFOW::default();
     let found = unsafe {
         SHGetFileInfoW(
-            &HSTRING::from(name),
+            &HSTRING::from(name.as_str()),
             FILE_ATTRIBUTE_NORMAL,
             Some(&mut info),
             size_of::<SHFILEINFOW>() as u32,
@@ -83,10 +86,70 @@ fn ask(ending: &str, px: u32) -> Kind {
             words.into()
         },
         icon: found
-            .then(|| from_sheet(info.iIcon, px))
+            .then(|| {
+                // An app from the Store is not asked by the call above, and
+                // its files come out as blank sheets.
+                let stored = (info.iIcon == blank()).then(|| of_an_app(&name, px));
+                stored.flatten().or_else(|| from_sheet(info.iIcon, px))
+            })
             .flatten()
             .map(Arc::new),
     }
+}
+/// The place of the blank sheet among Windows' icons.
+fn blank() -> i32 {
+    static BLANK: std::sync::OnceLock<i32> = std::sync::OnceLock::new();
+    *BLANK.get_or_init(|| {
+        let mut info = SHFILEINFOW::default();
+        unsafe {
+            SHGetFileInfoW(
+                windows::core::w!("file.no-such-type"),
+                FILE_ATTRIBUTE_NORMAL,
+                Some(&mut info),
+                size_of::<SHFILEINFOW>() as u32,
+                SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX,
+            );
+        }
+        info.iIcon
+    })
+}
+/// A file that is only spoken of. The shell takes it as it would a real one
+/// and looks for none.
+#[implement(IFileSystemBindData)]
+struct Spoken;
+impl IFileSystemBindData_Impl for Spoken_Impl {
+    fn SetFindData(&self, _: *const WIN32_FIND_DATAW) -> windows::core::Result<()> {
+        Ok(())
+    }
+    fn GetFindData(&self, out: *mut WIN32_FIND_DATAW) -> windows::core::Result<()> {
+        unsafe {
+            *out = WIN32_FIND_DATAW {
+                dwFileAttributes: FILE_ATTRIBUTE_NORMAL.0,
+                ..Default::default()
+            }
+        }
+        Ok(())
+    }
+}
+fn of_an_app(name: &str, px: u32) -> Option<Image> {
+    unsafe {
+        let with = CreateBindCtx(0).ok()?;
+        let file: IFileSystemBindData = Spoken.into();
+        with.RegisterObjectParam(windows::core::w!("File System Bind Data"), &file)
+            .ok()?;
+        let path = HSTRING::from(format!(r"C:\{name}"));
+        let item: IShellItem = SHCreateItemFromParsingName(&path, &with).ok()?;
+        icon_of(&item, px)
+    }
+}
+unsafe fn icon_of(item: &IShellItem, px: u32) -> Option<Image> {
+    let maker: IShellItemImageFactory = item.cast().ok()?;
+    let size = SIZE {
+        cx: px as i32,
+        cy: px as i32,
+    };
+    let bitmap = Bitmap(maker.GetImage(size, SIIGBF_ICONONLY).ok()?);
+    icons::image_of(&bitmap)
 }
 /// A picture from the sheet of icons Windows keeps for all programs. The
 /// small one is drawn for its size. Between the sizes there are, the next
@@ -115,16 +178,26 @@ pub fn own_icon(path: &Path, px: u32) -> Option<Image> {
     }
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;
-        let maker: IShellItemImageFactory = item.cast().ok()?;
-        let size = SIZE {
-            cx: px as i32,
-            cy: px as i32,
-        };
-        let bitmap = Bitmap(maker.GetImage(size, SIIGBF_ICONONLY).ok()?);
-        icons::image_of(&bitmap)
+        icon_of(&item, px)
     }
 }
 
+/// Every type looks as the same file does when Windows is asked about it.
+#[test]
+fn a_type_looks_like_a_file_of_it() {
+    let _apartment = Apartment::enter();
+    let dir = super::tests::Scratch::new("kinds");
+    let mut seen = vec![];
+    for ending in ["jpg", "png", "mp4", "mp3", "docx", "pdf", "txt", "zip", "nosuch"] {
+        let file = dir.file(&format!("file.{ending}"), 1);
+        let (own, of_type) = (own_icon(&file, 32).unwrap(), kind(ending, 32).icon.unwrap());
+        let same = own.pixels.iter().zip(&of_type.pixels);
+        let far = same.filter(|(a, b)| a.abs_diff(**b) > 40).count();
+        seen.push((ending, far * 100 / own.pixels.len()))
+    }
+    assert!(seen.iter().all(|s| s.1 < 8), "parts of a hundred: {seen:?}");
+    forget_kinds()
+}
 #[test]
 fn a_type_has_words_and_an_icon_at_every_size() {
     let _apartment = Apartment::enter();

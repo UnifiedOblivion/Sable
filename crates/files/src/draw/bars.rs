@@ -6,7 +6,7 @@ use crate::{
     mouse::FILTER_TEXT,
     words, Choice, Deed, Field, Files, Part, Rect, Spot,
 };
-use render::{mix, reading, Canvas, Glyph, InterfaceStyle, Line, WHITE};
+use render::{mix, Canvas, Glyph, InterfaceStyle, Line, WHITE};
 
 /// The red of a close button, as Windows has it.
 const RED: u32 = 0xc42b1c;
@@ -79,7 +79,7 @@ impl Files {
             InterfaceStyle::Sable => c.selection(at.x, at.y, at.w, at.h, r, s.hue, s.body),
             InterfaceStyle::Dither => {
                 c.fill(at.x, at.y, at.w, at.h, r, WHITE, 0.08);
-                c.dither_fade(at.x + 6., at.y, at.w - 12., at.h, s.hue, 0.5)
+                c.dither_fade(at.x + 6., at.y, at.w - 12., at.h, s.hue, 0.38)
             }
             InterfaceStyle::Focus => c.fill(at.x, at.y, at.w, at.h, r, WHITE, 0.07),
         }
@@ -179,10 +179,7 @@ impl Files {
             self.draw_filter(c, s, i)
         }
         let split = self.panes().len() > 1;
-        self.draw_glyph(c, s, Spot::Split, Glyph::ViewChange, true);
-        if let Some(at) = self.control(Spot::Split).filter(|_| split) {
-            marks::face(c, s, at.at, 0.07)
-        }
+        self.draw_window(c, s, Spot::Split, 0.5, split)
     }
     fn draw_path(&self, c: &Canvas, s: &Skin, i: usize) {
         let l = &self.layout.panes[i];
@@ -272,16 +269,15 @@ impl Files {
         let (Some(at), Some(a)) = (self.layout.choices, &self.address) else {
             return;
         };
-        let r = if s.is(InterfaceStyle::Dither) {
-            6.
-        } else {
-            10.
-        };
-        let mut p = reading(s.body.lifted());
-        // It lies over files, which nothing blurs.
-        p.alpha = p.alpha.max(0.97);
-        c.sheet(at.x, at.y, at.w, at.h, r, p, 14.);
-        c.ring(at.x, at.y, at.w, at.h, r, WHITE, 0.12, c.px);
+        // It lies over files, which nothing blurs, so nothing shows through.
+        let mut p = s.sheet.lifted().lifted();
+        if p.glass && !p.light {
+            p.raised = mix(p.raised, WHITE, 0.07);
+            p.base = mix(p.base, WHITE, 0.05)
+        }
+        p.alpha = 1.;
+        marks::paper(c, p, at, 12.);
+        let s = &s.there();
         let _ink = c.pale_scope(p.light);
         if let Some(trouble) = &a.trouble {
             let y = at.y + 4. + CHOICE / 2.;

@@ -253,9 +253,12 @@ impl Files {
             let short = end - from < 420.;
             let open = !pane.filter.text.is_empty()
                 || i == self.at_pane() && self.part == crate::Part::Filter;
+            // At rest it is as wide as its word, and opens to be written in.
             let wide = match (short, open) {
                 (true, false) => 30.,
-                _ => 148.,
+                (true, true) => 132.,
+                (_, true) => 180.,
+                _ => 28. + r.line_width(words::FILTER, TEXT, 0) + 10.,
             };
             let filter = Rect::new(tools - wide - 2., y, wide, 28.);
             let path = Rect::new(from, y, (filter.x - 4. - from).max(0.), 28.);
@@ -290,7 +293,10 @@ impl Files {
     }
     fn lay_crumbs(&self, l: &mut Layout, p: &mut PaneLayout, i: usize, r: &Renderer) {
         let path = self.panes()[i].shown_path(self.now);
-        let written = self.address.as_ref().is_some_and(|a| a.pane == i);
+        let written = self
+            .address
+            .as_ref()
+            .is_some_and(|a| a.pane == i && a.under.is_none());
         l.add(Spot::Path(i), p.path, words::PATH);
         if written {
             return;

@@ -19,6 +19,7 @@ impl Files {
         let l = &self.layout.panes[i];
         let mine = i == self.at_pane();
         self.draw_paper(c, s, l, mine);
+        let s = &s.there();
         let _ink = c.pale_scope(s.sheet.light);
         self.draw_header(c, s, i, l);
         if let Some(state) = self.state(i) {
@@ -57,9 +58,10 @@ impl Files {
         let at = l.sheet;
         match s.body.style {
             InterfaceStyle::Sable => {
-                c.sheet(at.x, at.y, at.w, at.h, 10., s.sheet, 5.);
+                marks::paper(c, s.sheet, at, 3.);
                 if self.panes().len() > 1 && mine {
-                    c.ring(at.x, at.y, at.w, at.h, 10., WHITE, 0.2, c.px)
+                    let hue = c.theme().map_or(s.hue, |t| t.highlight);
+                    c.ring(at.x, at.y, at.w, at.h, 10., hue, 0.7, c.px.max(1.))
                 }
             }
             _ if self.panes().len() > 1 && mine => {
@@ -258,7 +260,7 @@ impl Files {
         let _own = theme.map(|_| c.pale_scope(false));
         let (loud, quiet) = match theme {
             Some(t) => (t.chosen, t.chosen),
-            None if faded => (mix(s.quiet(), 0, 0.25), mix(s.quiet(), 0, 0.35)),
+            None if faded => (mix(s.quiet(), 0, 0.2), mix(s.quiet(), 0, 0.28)),
             None if chosen => (WHITE, mix(s.quiet(), WHITE, 0.4)),
             None if dim < 1. => (s.quiet(), mix(s.quiet(), 0, 0.2)),
             None => (WHITE, s.quiet()),
@@ -377,7 +379,7 @@ impl Files {
     fn draw_thumb(&self, c: &Canvas, i: usize, l: &PaneLayout) {
         let Some(t) = l.thumb else { return };
         let near = matches!(self.over, Some(Spot::Thumb(p) | Spot::Track(p, _)) if p == i);
-        let (w, a) = if near { (6., 0.5) } else { (3., 0.28) };
+        let (w, a) = if near { (6., 0.5) } else { (3., 0.2) };
         c.fill(t.right() - w, t.y, w, t.h, w / 2., WHITE, a)
     }
     fn draw_state(&self, c: &Canvas, s: &Skin, i: usize, state: &crate::words::State) {

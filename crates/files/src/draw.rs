@@ -8,7 +8,7 @@ use crate::{
 use platform_win::listing::{By, AWAY, FOLDER, LINK};
 use render::{
     mix, reading, Canvas, ContrastTheme, Cut, Glyph, InterfaceStyle, Line, Look, Palette,
-    Preferences, TABULAR, WHITE,
+    Preferences, DIM, INK, TABULAR, WHITE,
 };
 
 mod bars;
@@ -24,6 +24,27 @@ pub struct Skin {
     /// The raised sheet the files are read on.
     pub sheet: Palette,
     pub hue: u32,
+    /// The ink of quiet words on each. It is as quiet as can still be read,
+    /// whatever lies behind the window.
+    quiet: u32,
+    quiet_there: u32,
+}
+/// The least contrast of quiet words.
+const READ: f64 = 4.6;
+fn quietest(p: Palette, under: impl Fn(u32) -> u32) -> u32 {
+    use render::accent::contrast;
+    let loud = p.secondary_ink();
+    if p.contrast {
+        return loud;
+    }
+    let reads = |n: &u32| {
+        let shown = if p.light { render::flip(*n) } else { *n };
+        [0, 0xffffff]
+            .into_iter()
+            .all(|d| contrast(shown, under(d)) as f64 >= READ)
+    };
+    let steps = (0..10).map(|i| mix(DIM, loud, i as f32 / 10.));
+    steps.into_iter().find(reads).unwrap_or(loud)
 }
 impl Skin {
     /// `backed` says that the desktop is blurred behind the window.
@@ -37,17 +58,34 @@ impl Skin {
             // The words at the side are read as well, over any desktop.
             body = reading(body);
             let mut sheet = body;
-            sheet.alpha = 0.5;
+            sheet.alpha = 0.62;
+            if !sheet.light {
+                // Deeper than the glass around it, so that names stand out.
+                sheet.raised = mix(sheet.raised, INK, 0.66);
+                sheet.base = mix(sheet.base, INK, 0.8)
+            }
             sheet
         } else if body.style == InterfaceStyle::Sable && !body.contrast {
             body.lifted().lifted()
         } else {
             body
         };
+        use render::accent::over;
+        let low = |desktop| over(body.raised, body.seen(desktop), body.alpha as f64);
+        let high = |desktop| over(sheet.raised, low(desktop), sheet.alpha as f64);
         Self {
+            quiet: quietest(body, low),
+            quiet_there: quietest(sheet, high),
             body,
             sheet,
             hue: live,
+        }
+    }
+    /// The same for what is drawn on the sheet.
+    fn there(&self) -> Self {
+        Self {
+            quiet: self.quiet_there,
+            ..*self
         }
     }
     fn is(&self, style: InterfaceStyle) -> bool {
@@ -55,7 +93,7 @@ impl Skin {
     }
     /// Words that are there to be found, not to be read first.
     fn quiet(&self) -> u32 {
-        self.body.secondary_ink()
+        self.quiet
     }
     /// Words that only explain what lies beside them.
     fn faint(&self) -> u32 {
@@ -125,7 +163,7 @@ impl Files {
             marks::grid(
                 c,
                 s,
-                Rect::new(0., last + 16., l.side.w - 1., h - last - 16.),
+                Rect::new(0., last + 16., l.side.w - 1., l.side.foot() - last - 16.),
             )
         }
     }
@@ -173,9 +211,19 @@ impl Files {
             ink,
         )
     }
+    /// A small window with a line in it, for the side bar and the panes.
+    fn draw_window(&self, c: &Canvas, s: &Skin, spot: Spot, line: f32, on: bool) {
+        let Some(at) = self.control(spot).map(|c| c.at) else {
+            return;
+        };
+        self.draw_face(c, s, spot);
+        let hot = self.over == Some(spot);
+        let ink = if hot { WHITE } else { s.quiet() };
+        marks::window(c, at.x + (at.w - 16.) / 2., at.mid() - 8., line, on, ink)
+    }
     fn draw_foot(&self, c: &Canvas, s: &Skin) {
         let (l, foot) = (&self.layout, self.layout.foot);
-        self.draw_glyph(c, s, Spot::Fold, Glyph::More, true);
+        self.draw_window(c, s, Spot::Fold, 0.34, !self.is_folded());
         let y = foot.y + FOOT / 2. - 1.;
         let x = l.panes.first().map_or(0., |p| p.sheet.x) + INSET;
         let right = foot.right() - 8. - INSET;

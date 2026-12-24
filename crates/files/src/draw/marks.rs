@@ -3,7 +3,7 @@
 use super::{line, Skin};
 use crate::Rect;
 use render::{
-    mix, Canvas, Glyph, InterfaceStyle, Line, Path, RingGauge, Tone, INK, TABULAR, WHITE,
+    mix, Canvas, Glyph, InterfaceStyle, Line, Palette, Path, RingGauge, Tone, INK, TABULAR, WHITE,
 };
 
 fn key(kind: u64, a: u32, b: u32) -> u64 {
@@ -103,15 +103,15 @@ fn printed_edge(c: &Canvas, s: &Skin, x: f32, y: f32, row: f32, active: bool) {
         let pitch = row / (row / 4.).round();
         let cell = c.grid(pitch);
         let size = ((WIDE / cell) as usize, (row / cell).round() as usize);
+        // The edge is full. What follows is faint enough to read words on,
+        // and its dots drop out one by one on their way.
         let light = |i: usize, j: usize| {
             if i == 0 {
                 return 1.;
             }
             let far = i as f32 / size.0 as f32;
-            let tone = 0.62 * (1. - far).powi(3);
-            // One by one the dots drop out on their way.
-            let order = ((i * 5 + j * 3) % 8) as f32 / 8.;
-            if tone < 0.05 + order * 0.2 {
+            let tone = 0.34 * (1. - far).powf(1.6);
+            if tone < bayer(i, j) * 0.3 {
                 0.
             } else {
                 tone
@@ -132,10 +132,19 @@ pub fn grid(c: &Canvas, s: &Skin, at: Rect) {
     let k = key(2, s.body.light as u32, (size.0 << 8 | rows) as u32);
     let high = rows as f32 * cell;
     c.stamp(k, (at.x, at.foot() - high), (at.w, high), |c| {
-        let ink = s.quiet();
-        c.print(0., 0., size, pitch, 1., |_, j| {
+        // A print is not turned round on a pale sheet as other ink is.
+        let ink = if s.body.light {
+            render::flip(s.quiet())
+        } else {
+            s.quiet()
+        };
+        c.print(0., 0., size, pitch, 1., |i, j| {
+            // It thins out upward, dot by dot.
             let up = (j as f32 + 0.5) / rows as f32;
-            Tone::new(0.3 * up * up, ink)
+            if up * 1.1 < bayer(i, j) {
+                return Tone::NONE;
+            }
+            Tone::new(0.05 + 0.07 * up, ink)
         })
     })
 }
@@ -228,32 +237,82 @@ fn glass_folder(c: &Canvas, size: f32, hue: u32) {
         )
     })
 }
-/// The outline of a folder on a grid of cells, lit from its upper edge.
+/// The order in which the cells of a 4 × 4 tile light up, nought to one.
+fn bayer(i: usize, j: usize) -> f32 {
+    const ORDER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    (ORDER[j % 4][i % 4] as f32 + 0.5) / 16.
+}
+/// A folder in one hue and two inks. Its light falls off downward and is
+/// dithered, a pixel at a time, as pictures were once printed.
 fn dotted_folder(c: &Canvas, size: f32, hue: u32) {
-    let pixels = size / c.px;
-    // Small ones keep five or six cells across, or no outline is left.
-    let pitch = (pixels / 5.6).round().clamp(3., 5.) * c.px;
-    let cell = c.grid(pitch);
-    let cols = ((size + 0.01) / cell) as usize;
-    let rows = (cols as f32 * 0.86).round() as usize;
-    let tab = (cols as f32 * 0.45).round() as usize;
-    let (x, y) = (
-        (size - cols as f32 * cell) / 2.,
-        (size - rows as f32 * cell) / 2.,
-    );
+    // The larger it is drawn, the coarser its grain, so the grain is seen.
+    let cell = (size / c.px / 16.).round().max(1.) * c.px;
+    let n = (size / cell) as usize;
+    let at = |v: f32| (v * n as f32 / 16.).round() as usize;
+    let (left, right, top, foot) = (at(1.), at(15.), at(2.), at(14.));
+    let (lid, tab) = (at(5.), at(7.));
+    let face = lid + at(1.);
     c.inked(false, || {
-        c.print(x, y, (cols, rows), pitch, 1., |i, j| {
-            if j == 0 {
-                return if i < tab {
-                    Tone::new(0.72, hue)
+        for j in top..foot {
+            for i in left..right {
+                let corner = (i == left || i == right - 1) && (j == foot - 1 || j == top);
+                let above = j < lid - at(1.) && i >= tab;
+                if corner || above {
+                    continue;
+                }
+                let (n, a) = if j < face {
+                    // The back of it, with the tab.
+                    (hue, if j == top { 0.95 } else { 0.5 })
+                } else if j == face {
+                    (mix(hue, WHITE, 0.45), 1.)
                 } else {
-                    Tone::NONE
+                    let down = (j - face) as f32 / (foot - face) as f32;
+                    let lit = 0.92 - 0.8 * down > bayer(i, j);
+                    (hue, if lit { 0.95 } else { 0.34 })
                 };
+                c.fill(i as f32 * cell, j as f32 * cell, cell, cell, 0., n, a)
             }
-            let down = (j - 1) as f32 / (rows - 1).max(1) as f32;
-            let light = 1. - 0.5 * down;
-            Tone::new(light, mix(hue, WHITE, 0.3 * (1. - down)))
-        })
+        }
+    })
+}
+/// The raised sheet of Sable: near enough to solid to read on, with a thin
+/// edge of light and no more of a rim than that.
+pub fn paper(c: &Canvas, p: Palette, at: Rect, depth: f32) {
+    const R: f32 = 10.;
+    let (x, y, w, h) = (at.x, at.y, at.w, at.h);
+    if c.theme().is_none() {
+        c.shadow(x, y, w, h, R, depth)
+    }
+    c.inked(false, || {
+        let sheet = [(0., p.raised, p.alpha), (1., p.base, p.alpha)];
+        c.linear(x, y, w, h, R, false, &sheet);
+        if c.theme().is_some() || p.contrast {
+            return;
+        }
+        let edge = if p.light {
+            [(0., 0xffffff, 0.95), (0.2, 0xffffff, 0.7), (1., 0xffffff, 0.5)]
+        } else {
+            [(0., 0xffffff, 0.22), (0.12, 0xffffff, 0.09), (1., 0xffffff, 0.05)]
+        };
+        c.ring_linear(x, y, w, h, R, &edge, 1., c.px)
+    });
+    if c.theme().is_some() || p.contrast {
+        c.ring(x, y, w, h, R, WHITE, 0.5, c.px)
+    }
+}
+/// A window with a line in it, and one side of the line filled or not.
+pub fn window(c: &Canvas, x: f32, y: f32, part: f32, on: bool, ink: u32) {
+    let k = key(5, ink, (part * 100.) as u32 | u32::from(on) << 8);
+    c.stamp(k, (x, y), (16., 16.), |c| {
+        let px = c.px;
+        let line = (1.2 / px).round() * px;
+        let (l, t, w, h) = (px * (1. / px).round(), c.snap(2.5), c.snap(14.), c.snap(11.));
+        c.ring(l, t, w, h, 2.5, ink, 1., line);
+        let at = c.snap(l + (w - line) * part);
+        if on {
+            c.fill(l + line, t + line, at - l - line, h - 2. * line, 1., ink, 0.32)
+        }
+        c.fill(at, t + line, line, h - 2. * line, 0., ink, 1.)
     })
 }
 /// How full a drive is. It says so in the style's own way.
@@ -306,7 +365,9 @@ pub fn figure(c: &Canvas, s: &Skin, text: &str, x: f32, y: f32, right: bool) -> 
     };
     const HIGH: f32 = 12.;
     let n = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(0);
-    if n == 0 || !s.is(InterfaceStyle::Dither) || !c.points_fit(HIGH) || c.theme().is_some() {
+    // A figure with a part behind a point has no form in points.
+    let whole = n > 0 && !text[n..].starts_with(['.', ',']);
+    if !whole || !s.is(InterfaceStyle::Dither) || !c.points_fit(HIGH) || c.theme().is_some() {
         return plain(x, right, text, ink);
     }
     let (count, rest) = text.split_at(n);
@@ -314,9 +375,9 @@ pub fn figure(c: &Canvas, s: &Skin, text: &str, x: f32, y: f32, right: bool) -> 
     let wide = c.matrix_width(count, HIGH);
     let rest = rest.trim_start();
     let after = c.renderer().line_width(rest, 12., TABULAR);
-    let whole = wide + 6. + after;
-    let from = if right { x - whole } else { x };
+    let all = wide + 6. + after;
+    let from = if right { x - all } else { x };
     c.matrix_text(count, from, y - high / 2., HIGH, WHITE, None);
     plain(from + wide + 6., false, rest, ink);
-    whole
+    all
 }
