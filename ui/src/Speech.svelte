@@ -80,8 +80,10 @@
     {#if voice.notice && !verifying}<div role="status" class="row">{voice.notice.message}</div>{/if}
     <div class="row">Speech model
       <Select label="Speech model" value={prefs.eleven_model} onchange={v=>onchange({eleven_model:v})} options={[
-        {value:'eleven_flash_v2_5',label:'Flash v2.5',desc:'Starts speaking soonest'},
-        {value:'eleven_multilingual_v2',label:'Multilingual v2',desc:'Fuller delivery, starts later'}]}/>
+        {value:'eleven_v4_turbo',label:'v4 Turbo',desc:'The most natural'},
+        {value:'eleven_flash_v2_5',label:'Flash v2.5',desc:'Default'},
+        ...(prefs.eleven_model==='eleven_v4_turbo'||prefs.eleven_model==='eleven_flash_v2_5'?[]:[{value:prefs.eleven_model,
+          label:prefs.eleven_model==='eleven_multilingual_v2'?'Multilingual v2':prefs.eleven_model,desc:'Your earlier choice'}])]}/>
     </div>
     <div class="row"><div>Character<small>Choose a voice or enter its ID.</small></div>
       <Select label="Character" value={prefs.eleven_voice} onchange={v=>onchange({eleven_voice:v})} options={[
@@ -92,9 +94,8 @@
   {:else}
     <ModelPicker label="Speech model" value={prefs.router_speech_model} kind="speech" presets={[
         ['elevenlabs/eleven-v4-turbo','Eleven v4 Turbo','Default for OpenRouter · Sarah'],
-        ['qwen/qwen-audio-3.1-tts-plus','Qwen Audio 3.1 TTS Plus','Four voice choices'],
-        ['speechify/simba-3.5','Speechify Simba 3.5','Fast playback · Beth']
-      ]} {job} {off} {startJob}
+        ['speechify/simba-3.5','Speechify Simba 3.5','Starts soonest · Beth']
+      ]} names={{'qwen/qwen-audio-3.1-tts-plus':'Qwen Audio 3.1 TTS Plus'}} {job} {off} {startJob}
       onpick={(id,names)=>{routerVoices=names;onchange({router_speech_model:id,router_voice:suggestions[id]?.[0]??names[0]??prefs.router_voice})}}/>
     <label class="row"><div>Voice ID<small>{voice.has_key ? 'Refresh the speech models to load voice suggestions.' : 'Add an OpenRouter key above to enable speech.'}</small></div>
       <input list="router-voices" value={prefs.router_voice} maxlength="128" onchange={e=>setId('router_voice',e.currentTarget)}/>
