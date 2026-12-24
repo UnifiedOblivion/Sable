@@ -84,8 +84,10 @@ impl Window {
         let until = Instant::now() + SOON;
         loop {
             let hear = self.about(number, until).expect("an answer in time");
-            if !matches!(hear, Hear::Progress(_) | Hear::Queued | Hear::Hello(_)) {
-                return hear;
+            match hear {
+                // Tests in other processes want their turn with Windows too.
+                Hear::Progress(_) | Hear::Queued | Hear::Waits | Hear::Hello(_) => {}
+                hear => return hear,
             }
         }
     }

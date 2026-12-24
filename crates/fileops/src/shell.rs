@@ -8,6 +8,7 @@ use crate::{
     names::*,
     sys::{Arrived, Binned, Call, Fault, Folder, Order, Res, Told, NO_ANSWER, NO_BIN},
 };
+use platform_win::turn::Turn;
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -110,6 +111,7 @@ impl Shell {
         orders: &[Order],
         asking: bool,
         told: Told,
+        waits: &dyn Fn(),
         seen: &dyn Fn(&Folder, &Path) -> Option<Binned>,
     ) -> Vec<Res<Arrived>> {
         let fault = |code| Fault::new(Call::Shell, code);
@@ -175,6 +177,7 @@ impl Shell {
             // One kind at a time: the flags are for all of a queue.
             let kind = again[0].1.kind;
             let (now, later): (Vec<_>, Vec<_>) = again.into_iter().partition(|i| i.1.kind == kind);
+            let _turn = (kind != Kind::Copy).then(|| Turn::take(waits));
             let (said, stopped) =
                 self.once(now.iter().map(|i| i.1.clone()).collect(), asking, told);
             again = later;
@@ -478,6 +481,23 @@ impl TakeSaid for Rc<RefCell<Log>> {
     fn take_said(&self) -> Vec<Option<Said>> {
         std::mem::take(&mut self.borrow_mut().said)
     }
+}
+
+/// A rename by a program that is not Sable and knows nothing of turns.
+#[cfg(test)]
+pub fn by_another_program(from: &Path, name: &str) {
+    let _own = apartment();
+    let item = Item {
+        kind: Kind::Rename,
+        from: from.to_owned(),
+        to: None,
+        name: name.encode_utf16().collect(),
+    };
+    let said = perform(&[item], false, &Arc::default());
+    assert!(
+        matches!(&said[..], [Some((hr, _))] if hr.is_ok()),
+        "{said:?}"
+    );
 }
 
 #[cfg(test)]

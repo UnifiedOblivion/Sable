@@ -47,6 +47,9 @@ pub trait Watch: Sync {
     fn leave(&self) -> bool {
         false
     }
+    /// Windows' own engine is at work for another job, and this one comes
+    /// after it. Over with the next progress.
+    fn waits(&self) {}
 }
 /// For a job nobody watches.
 pub struct Unwatched;
@@ -650,6 +653,12 @@ impl<'a> Run<'a> {
                 Ok(None)
             }
         }
+    }
+    /// Through Windows' own engine. For all but a copy that is one at a time in
+    /// all of Sable, and the user hears when this job waits for another one.
+    fn windows(&self, orders: &[Order], asking: bool, told: Told) -> Vec<Res<Arrived>> {
+        let waits = || self.watch.waits();
+        self.sys.shell(orders, asking, told, &waits)
     }
     /// Again and again while somebody has it open, for two seconds.
     fn patiently<T>(&self, mut f: impl FnMut() -> Res<T>) -> Res<T> {
@@ -2188,7 +2197,7 @@ impl<'a> Run<'a> {
             let watch = self.watch;
             let forward = held.iter().any(|h| self.forward(h.0));
             let told = |_: u64| (!watch.stop() || forward) && !watch.leave();
-            let said = self.sys.shell(&orders, false, &told);
+            let said = self.windows(&orders, false, &told);
             drop(orders);
             for ((n, _, target, _, h, again), said) in held.into_iter().zip(said) {
                 let r = match said {
@@ -2723,7 +2732,7 @@ impl<'a> Run<'a> {
             },
             Err(f) => Err(f),
         };
-        let said = self.sys.shell(&orders, asking, &|_| true);
+        let said = self.windows(&orders, asking, &|_| true);
         all.iter().zip(said).map(took).collect()
     }
     /// Old files of items that did not come to an end go back to their names.
@@ -3190,8 +3199,7 @@ impl<'a> Run<'a> {
             Err(f) => return Ok(Some(f.into())),
         }
         match self
-            .sys
-            .shell(&[Order::Rename { from, to }], asking, &|_| true)
+            .windows(&[Order::Rename { from, to }], asking, &|_| true)
             .pop()
             .expect("one answer")
         {
@@ -3201,7 +3209,7 @@ impl<'a> Run<'a> {
                     from: (to.0, &name),
                     to: from,
                 };
-                let back = self.sys.shell(&[back], asking, &|_| true).pop();
+                let back = self.windows(&[back], asking, &|_| true).pop();
                 let back = matches!(back, Some(Ok(Arrived::Named(b))) if b == *from.1);
                 if !back && *to.1 == self.to(n).name {
                     // It stays under the name that Windows gave it.
@@ -3581,8 +3589,7 @@ impl<'a> Run<'a> {
             Err(f) => return Ok(Err(f.into())),
         }
         let said = self
-            .sys
-            .shell(
+            .windows(
                 &[Order::Restore {
                     bin: &found.place,
                     to: (&at, &to.name),
@@ -3695,7 +3702,7 @@ impl<'a> Run<'a> {
         let said = if orders.is_empty() {
             vec![]
         } else {
-            self.sys.shell(&orders, true, &|_| !watch.stop())
+            self.windows(&orders, true, &|_| !watch.stop())
         };
         drop(orders);
         let mut away = vec![];

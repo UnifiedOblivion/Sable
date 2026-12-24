@@ -148,7 +148,7 @@ impl Window {
                 .heard
                 .recv_timeout(left)
                 .expect("an answer from the worker");
-            if n == number && !matches!(hear, Hear::Progress(_) | Hear::Queued) {
+            if n == number && !matches!(hear, Hear::Progress(_) | Hear::Queued | Hear::Waits) {
                 return hear;
             }
         }

@@ -2,10 +2,11 @@
 //! Each test states the answer the engine is built on, so that a Windows
 //! that answers otherwise is seen.
 use crate::{guard::*, lab::*, names::*, real::Real, sys::*};
+use platform_win::turn::Turn;
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 fn real(room: &Room) -> Real {
@@ -15,6 +16,8 @@ fn name(s: &str) -> Name {
     Name::known(&s.encode_utf16().collect::<Vec<_>>()).unwrap()
 }
 const GO: Told = &|_| true;
+/// Nobody has to hear that it waits for its turn.
+const ALONE: &dyn Fn() = &|| ();
 
 /// The day a file was made. Explorer's copy is made today, and says when the
 /// first was written. Sable does the same.
@@ -39,7 +42,10 @@ fn a_copy_of_windows_is_made_today() {
             from: (&at("from"), &name(n)),
             to: (&at("to"), &name(n)),
         };
-        sys.shell(&[order], false, GO).pop().unwrap().unwrap();
+        sys.shell(&[order], false, GO, ALONE)
+            .pop()
+            .unwrap()
+            .unwrap();
         let look = sys.open(&at("to"), &name(n), How::Look).unwrap().look;
         println!("{n}: made {}, written {}", look.created, look.written);
         assert!(look.created > old, "{n}");
@@ -116,6 +122,7 @@ fn our_names_through_windows() {
             }],
             false,
             GO,
+            ALONE,
         );
         println!("{from} to {to}: {r:?}, {:?}", list(room.path()));
         assert_eq!(r, [Ok(Arrived::Named(name(to)))]);
@@ -147,6 +154,7 @@ fn windows_engine_again_and_again() {
                             }],
                             false,
                             GO,
+                            ALONE,
                         );
                         assert_eq!(r, [Ok(Arrived::Named(name(to)))]);
                         count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -156,6 +164,131 @@ fn windows_engine_again_and_again() {
         }
     });
     println!("{count:?} rounds");
+}
+
+/// Windows' engine and Explorer's list for Quick access (`platform_win::turn`).
+/// A rename through it waits for its turn and says so. A copy does not, and
+/// nor does what Sable does by itself.
+#[test]
+fn only_what_touches_the_list_takes_its_turn() {
+    let room = Room::new("turn");
+    let sys = real(&room);
+    for n in ["1", "2"] {
+        fs::write(room.at(n), n).unwrap();
+    }
+    let home = &sys.folder(room.path(), Will::Change).unwrap();
+    let (has, had) = std::sync::mpsc::channel();
+    let hold = Duration::from_millis(1500);
+    let other = std::thread::spawn(move || {
+        let _turn = Turn::take(|| ());
+        has.send(Instant::now()).unwrap();
+        std::thread::sleep(hold)
+    });
+    let begun: Instant = had.recv().unwrap();
+    let copy = Order::Copy {
+        from: (home, &name("1")),
+        to: (home, &name("copy")),
+    };
+    let told = || panic!("a copy waits for nobody");
+    assert!(sys.shell(&[copy], false, GO, &told)[0].is_ok());
+    let file = sys.open(home, &name("2"), How::Rename).unwrap();
+    sys.rename(&file, home, &name("two")).unwrap();
+    assert!(begun.elapsed() < hold, "{:?}", begun.elapsed());
+    let said = std::cell::Cell::new(0);
+    let rename = Order::Rename {
+        from: (home, &name("1")),
+        to: (home, &name("one")),
+    };
+    let told = || said.set(said.get() + 1);
+    assert!(sys.shell(&[rename], false, GO, &told)[0].is_ok());
+    assert!(begun.elapsed() >= hold && said.get() == 1);
+    other.join().unwrap()
+}
+/// Started by the measurement below, in another process: a program that is not
+/// Sable and renames a file, again and again, until its folder is gone.
+#[test]
+#[ignore = "started by the test below"]
+fn as_another_program() {
+    let Some(at) = std::env::var_os("SABLE_FILES_BESIDE").map(PathBuf::from) else {
+        return;
+    };
+    Guard::only(&at).unwrap();
+    let mut took = vec![];
+    // The test that started it may be gone, and its room left behind.
+    let until = Instant::now() + Duration::from_secs(300);
+    while at.join("go").exists() && Instant::now() < until {
+        for (from, to) in [("1", "2"), ("2", "1")] {
+            let begun = Instant::now();
+            crate::shell::by_another_program(&at.join(from), to);
+            took.push(begun.elapsed())
+        }
+    }
+    took.sort();
+    let middle = took[took.len() / 2].as_millis();
+    let longest = took.last().unwrap().as_millis();
+    println!(
+        "beside: {} renames, one in {middle} ms, the longest {longest} ms",
+        took.len()
+    );
+}
+/// What a rename in another program costs while Sable has this many jobs of
+/// 1,000 renames through Windows' engine, and what the jobs take themselves.
+fn beside(jobs: usize, each: usize) -> Duration {
+    let room = Room::new("beside-jobs");
+    let at = room.at("other");
+    fs::create_dir(&at).unwrap();
+    fs::write(at.join("1"), "x").unwrap();
+    fs::write(at.join("go"), "").unwrap();
+    let mut other = std::process::Command::new(std::env::current_exe().unwrap());
+    let other = other
+        .args(["--exact", "tests::measure::as_another_program"])
+        .args(["--ignored", "--nocapture"])
+        .env("SABLE_FILES_BESIDE", &at)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let sys = real(&room);
+    let begun = Instant::now();
+    std::thread::scope(|s| {
+        for j in 0..jobs {
+            let (sys, at) = (&sys, room.at(&format!("job{j}")));
+            s.spawn(move || {
+                fs::create_dir(&at).unwrap();
+                fs::write(at.join("1"), "x").unwrap();
+                let home = sys.folder(&at, Will::Change).unwrap();
+                for n in 0..each {
+                    let (from, to) = if n % 2 == 0 { ("1", "2") } else { ("2", "1") };
+                    let order = Order::Rename {
+                        from: (&home, &name(from)),
+                        to: (&home, &name(to)),
+                    };
+                    let r = sys.shell(&[order], false, GO, ALONE);
+                    assert_eq!(r, [Ok(Arrived::Named(name(to)))]);
+                }
+            });
+        }
+    });
+    let took = begun.elapsed();
+    if jobs == 0 {
+        std::thread::sleep(Duration::from_secs(5))
+    }
+    fs::remove_file(at.join("go")).unwrap();
+    let out = other.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    let said = out.lines().find_map(|l| l.split_once("beside: "));
+    println!("{jobs} jobs of {each} in {took:.1?}, {}", said.unwrap().1);
+    took
+}
+/// Three jobs beside each other end in about the time of one after the other,
+/// and another program does not wait longer for them than for one.
+#[test]
+#[ignore = "a measurement, for a PC with nothing else to do"]
+fn windows_engine_beside_another_program() {
+    beside(0, 0);
+    let one = beside(1, 1000);
+    let three = beside(3, 1000);
+    assert!(three < one * 4, "{one:?} {three:?}");
 }
 
 /// Does "take another name when it is taken" hold for more than a copy?
@@ -180,6 +313,7 @@ fn another_name_when_the_first_is_taken() {
         }],
         false,
         GO,
+        ALONE,
     );
     println!(
         "copy a file: {r:?}, the old one says {:?}",
@@ -194,6 +328,7 @@ fn another_name_when_the_first_is_taken() {
         }],
         false,
         GO,
+        ALONE,
     );
     println!(
         "rename a file: {r:?}, the taken one says {:?}, {:?}",
@@ -208,6 +343,7 @@ fn another_name_when_the_first_is_taken() {
         }],
         false,
         GO,
+        ALONE,
     );
     println!("move a file: {r:?}, {:?}", list(&room.at("to")));
     assert_eq!(read("to/x.txt"), "old");
@@ -225,6 +361,7 @@ fn another_name_when_the_first_is_taken() {
         }],
         false,
         GO,
+        ALONE,
     );
     println!(
         "copy a folder: {r:?}, {:?}, the old one inside says {:?}",
@@ -240,6 +377,7 @@ fn another_name_when_the_first_is_taken() {
         }],
         false,
         GO,
+        ALONE,
     );
     println!("rename a folder: {r:?}, {:?}", list(&room.at("from")));
     assert_eq!(read("from/d/in.txt"), "new");
@@ -278,7 +416,7 @@ fn into_the_bin_and_out_by_id() {
         .map(|n| Order::Recycle { at: &home, name: n })
         .collect();
     let t = Instant::now();
-    let r = sys.shell(&orders, false, GO);
+    let r = sys.shell(&orders, false, GO, ALONE);
     println!(
         "four to the bin in {:.0} ms",
         t.elapsed().as_secs_f64() * 1000.0
@@ -316,7 +454,7 @@ fn into_the_bin_and_out_by_id() {
             to: (&home, n),
         })
         .collect();
-    let r = sys.shell(&back, false, GO);
+    let r = sys.shell(&back, false, GO, ALONE);
     println!("out again: {r:?}");
     println!("{:?}", list(room.path()));
     let said = |s: &str| fs::read_to_string(room.at(s)).unwrap_or_default();
@@ -372,7 +510,7 @@ fn windows_answers_for_a_long_path() {
         ((&at, &long), (&home, &short)),
         ((&home, &short), (&at, &short)),
     ] {
-        let r = sys.shell(&[Order::Copy { from, to }], false, GO);
+        let r = sys.shell(&[Order::Copy { from, to }], false, GO, ALONE);
         assert_eq!(r, [Ok(Arrived::Named(short.clone()))]);
     }
 }
@@ -393,6 +531,7 @@ fn the_bin_does_not_take_it_and_it_stays() {
         }],
         false,
         GO,
+        ALONE,
     );
     println!("{r:?}");
     if let Ok(Arrived::Binned(b)) = &r[0] {
@@ -401,7 +540,7 @@ fn the_bin_does_not_take_it_and_it_stays() {
             bin: &b.place,
             to: (&at, &long),
         };
-        println!("out again: {:?}", sys.shell(&[back], false, GO));
+        println!("out again: {:?}", sys.shell(&[back], false, GO, ALONE));
     }
     assert_eq!(r, [Err(Fault::new(Call::Shell, NO_BIN))]);
     assert_eq!(sys.open(&at, &long, How::Look).unwrap().stamp(), before);

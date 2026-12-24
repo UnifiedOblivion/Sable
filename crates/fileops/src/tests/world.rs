@@ -297,7 +297,7 @@ fn to_a_server(room: &Room) -> Rules {
         ..Rules::default()
     }
 }
-fn from_a_server(room: &Room) -> Rules {
+pub fn from_a_server(room: &Room) -> Rules {
     Rules {
         volumes: vec![(room.at("a"), server(3))],
         windows: true,

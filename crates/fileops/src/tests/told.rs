@@ -7,6 +7,7 @@ use super::{
     world::*,
 };
 use crate::{job::*, journal, lab::*, plan::*, run::*, sys::*, talk::*};
+use platform_win::turn::Turn;
 use std::{
     io,
     time::{Duration, Instant},
@@ -226,6 +227,29 @@ fn the_program_waits_for_its_worker() {
     drop(window);
     w.join().unwrap().unwrap();
     clean(&room).unwrap()
+}
+
+/// Windows' own engine does something for somebody else of Sable. The job comes
+/// after that, and says that it waits.
+#[test]
+fn a_job_that_waits_for_windows_says_so() {
+    let room = Room::new("waits");
+    files(&room, &[("a/1", "one")]);
+    let (_, w) = worker(&room, from_a_server(&room), 200);
+    let window = Window::of(&room);
+    let turn = Turn::take(|| ());
+    let new = crate::names::Name::text("2").unwrap();
+    let n = window.client.ask(Ask::Rename(vec![(room.at("a/1"), new)]));
+    let until = Instant::now() + SOON;
+    while window.any(SOON) != Some((n, Hear::Waits)) {
+        assert!(Instant::now() < until, "it does not say so")
+    }
+    assert_eq!(read(&room, "a/1").as_deref(), Some("one"));
+    drop(turn);
+    assert_eq!(report(window.next_end(n)).done, 1);
+    assert_eq!(read(&room, "a/2").as_deref(), Some("one"));
+    drop(window);
+    w.join().unwrap().unwrap();
 }
 
 /// B34, below the worker: a file or a name that an open job needs is left as

@@ -94,6 +94,9 @@ pub enum Hear {
     /// its next safe place, and the next worker goes on with it. Until then
     /// this one still hears `Cancel`.
     Leaving = 17,
+    /// Windows' own engine does something for another job, and this one comes
+    /// after it. Over as soon as anything else is said about it.
+    Waits = 18,
 }
 }
 wire! {

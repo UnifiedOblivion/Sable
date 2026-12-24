@@ -321,6 +321,11 @@ impl Watch for Watcher<'_> {
     fn leave(&self) -> bool {
         self.worker.leaving.load(Relaxed)
     }
+    fn waits(&self) {
+        // The next progress takes it back, however soon it comes.
+        self.told.store(0, Relaxed);
+        self.worker.say(self.number, Hear::Waits)
+    }
 }
 
 impl Worker {

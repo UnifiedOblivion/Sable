@@ -773,7 +773,7 @@ impl Lab {
         unreachable!()
     }
     /// The orders by Windows' own engine, with what it did written down.
-    fn really(&self, orders: &[Order], told: Told) -> Vec<Res<Arrived>> {
+    fn really(&self, orders: &[Order], told: Told, waits: &dyn Fn()) -> Vec<Res<Arrived>> {
         let place = |f: &Folder, n: &Name| f.place.join(n.os());
         let was: Vec<_> = orders
             .iter()
@@ -787,7 +787,7 @@ impl Lab {
             })
             .collect();
         // Never with the question for an administrator.
-        let said = self.real.shell(orders, false, told);
+        let said = self.real.shell(orders, false, told, waits);
         for ((order, was), r) in orders.iter().zip(was).zip(&said) {
             let Ok(Arrived::Named(name)) = r else {
                 continue;
@@ -1132,7 +1132,13 @@ impl Sys for Lab {
     fn may_link(&self) -> bool {
         self.rules.links
     }
-    fn shell(&self, orders: &[Order], _asking: bool, told: Told) -> Vec<Res<Arrived>> {
+    fn shell(
+        &self,
+        orders: &[Order],
+        _asking: bool,
+        told: Told,
+        waits: &dyn Fn(),
+    ) -> Vec<Res<Arrived>> {
         let real = self.rules.bin == BinIs::Real;
         let (folder, name) = match &orders[0] {
             Order::Copy { to, .. } | Order::Restore { to, .. } => *to,
@@ -1151,7 +1157,7 @@ impl Sys for Lab {
             if orders.is_empty() {
                 vec![]
             } else if real || own {
-                self.really(orders, told)
+                self.really(orders, told, waits)
             } else if self.rules.bin == BinIs::Off
                 && matches!(orders.first(), Some(Order::Recycle { .. }))
             {

@@ -155,7 +155,8 @@ fn w1_windows_is_not_asked_about_another_path() {
             from: (&at, &name("f.txt")),
             to: (&at, &name("g.txt")),
         };
-        let said = sys.shell(&[order], false, &|_| true).pop().unwrap();
+        let said = sys.shell(&[order], false, &|_| true, &|| ());
+        let said = said.into_iter().next().unwrap();
         assert_eq!(said.is_ok(), fine, "{folder:?} {said:?}");
         assert!(fine || said.unwrap_err().code == 123);
         let now = there(folder, if fine { "g.txt" } else { "f.txt" });

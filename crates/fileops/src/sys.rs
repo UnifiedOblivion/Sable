@@ -560,8 +560,15 @@ pub trait Sys: Send + Sync {
     /// Find a file by its ID on this folder's volume.
     fn by_id(&self, near: &Folder, id: u128) -> Res<Option<Found>>;
     /// Windows' engine. One result for each order, in order. With `asking` it
-    /// may ask for an administrator, once for all of them.
-    fn shell(&self, orders: &[Order], asking: bool, told: Told) -> Vec<Res<Arrived>>;
+    /// may ask for an administrator, once for all of them. `waits` is called
+    /// when somebody else of Sable has the turn for more than a moment.
+    fn shell(
+        &self,
+        orders: &[Order],
+        asking: bool,
+        told: Told,
+        waits: &dyn Fn(),
+    ) -> Vec<Res<Arrived>>;
     /// Whether Windows lets this user make symbolic links.
     fn may_link(&self) -> bool;
     /// Free bytes for this user.
