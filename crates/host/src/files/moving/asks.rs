@@ -87,10 +87,15 @@ pub fn may_go_on(why: &Trouble) -> bool {
             | Trouble::InJob(_)
     )
 }
-/// The job that needs what this one could not have, while it is not over.
-pub fn in_the_way(job: &Job, board: &jobs::Board) -> Option<u128> {
+/// The job that needs what this one could not have, or that Windows is at work
+/// for before it, while that is not over.
+pub fn in_the_way<'a>(job: &Job, board: &'a jobs::Board) -> Option<&'a Job> {
+    let open = |n: u128| board.job(n).filter(|j| !j.is_over());
+    if let State::WaitsForWindows(behind) = job.state {
+        return behind.and_then(open);
+    }
     troubles(job).iter().find_map(|t| match t.why? {
-        Trouble::InJob(n) => board.job(*n).filter(|j| !j.is_over()).map(|j| j.number),
+        Trouble::InJob(n) => open(*n),
         _ => None,
     })
 }

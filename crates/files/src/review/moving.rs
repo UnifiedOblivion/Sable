@@ -151,7 +151,7 @@ pub fn moving(l: &Look, scale: f32) {
             "waits",
             doing(
                 "Moving “Letters” to Documents",
-                "Waiting for another job with the same files",
+                "Waiting for Windows to finish: Moving “Annual repor…eryone.docx” to the Recycle Bin",
                 None,
                 &[(Step::Other, "Show that job"), (Step::Cancel, "Cancel")],
             ),
@@ -182,6 +182,7 @@ pub fn moving(l: &Look, scale: f32) {
             },
         ),
     ];
+    let waits = lines[1].1.clone();
     for (name, line) in lines {
         s.f.set_doing(Some(line));
         picture(&mut s, l, &format!("moving-line-{name}"))
@@ -257,6 +258,8 @@ pub fn moving(l: &Look, scale: f32) {
     s.f.size = (520., 380.);
     s.f.set_doing(Some(works));
     picture(&mut s, l, "moving-line-small");
+    s.f.set_doing(Some(waits));
+    picture(&mut s, l, "moving-line-small-waits");
     sheet(&mut s, taken());
     picture(&mut s, l, "moving-asks-small")
 }

@@ -100,7 +100,9 @@ impl Files {
         if !d.far.is_empty() {
             let w = r.line_width(&d.far, WORDS, TABULAR);
             let w = (w / GRAIN).ceil() * GRAIN;
-            let w = w.min((end - from).max(0.));
+            // Why it waits may be long. What it is about has its part too.
+            let part = if d.share.is_some() { 1. } else { 0.6 };
+            let w = w.min(((end - from) * part).max(0.));
             x -= w;
             line.far = Rect::new(x, y, w, FOOT - 2.);
             x -= BETWEEN

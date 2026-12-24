@@ -696,7 +696,8 @@ impl Manager {
             Step::Close => self.put_away(number),
             Step::Other => {
                 let job = moving.jobs.board.job(number);
-                moving.first = job.and_then(|j| asks::in_the_way(j, &moving.jobs.board));
+                let other = job.and_then(|j| asks::in_the_way(j, &moving.jobs.board));
+                moving.first = other.map(|j| j.number);
                 for w in &mut self.windows {
                     w.files.unsay(Some(number));
                     w.dirty = true

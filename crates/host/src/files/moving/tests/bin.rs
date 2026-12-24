@@ -170,6 +170,58 @@ fn a_job_in_the_way_is_led_to() {
     })
 }
 
+/// Windows does one thing after another, and may have asked somebody something
+/// meanwhile. The line says so, leads to the job before this one, and hears
+/// Cancel all the time.
+#[test]
+fn a_job_behind_another_one_says_so_and_can_be_ended() {
+    on_stage(|| {
+        let room = Room::new("behind");
+        room.file("here/a.txt", "a");
+        let long = "a very long name that says nothing at all.txt";
+        room.file(&format!("here/{long}"), "b");
+        open_in(&room, "here");
+        room.rules.turn.store(true, SeqCst);
+        ask(Change::Recycle(vec![room.at("here").join(long)]));
+        let far = |m: &mut Manager| m.windows[0].files.doing().map(|d| d.far.clone());
+        let waits = |m: &mut Manager| far(m).is_some_and(|f| f.contains("another job"));
+        assert!(until(8000, waits), "{}", manager(how_it_is).unwrap());
+        // The second one: the worker of the room does not know whom Windows
+        // is at work for, so that is said here.
+        ask(Change::Recycle(vec![room.at("here/a.txt")]));
+        assert!(until(8000, |m| {
+            let jobs = &m.moving.as_ref().unwrap().jobs.board.jobs;
+            let waits = |j: &Job| matches!(j.state, State::WaitsForWindows(_));
+            jobs.len() == 2 && jobs.iter().all(waits)
+        }));
+        manager(|m| {
+            let board = &mut m.moving.as_mut().unwrap().jobs.board;
+            let (first, second) = (board.jobs[0].number, board.jobs[1].number);
+            let waits = fileops::talk::Hear::Waits(Some(first));
+            board.hear(second, waits, now());
+        });
+        let named = |m: &mut Manager| {
+            let other = "Moving “a very long … at all.txt” to the Recycle Bin";
+            far(m).is_some_and(|f| f.ends_with(other))
+        };
+        assert!(until(3000, named), "{:?}", manager(far));
+        press_named("Show that job");
+        assert!(until(3000, |m| line_of(m).is_some_and(|l| l.contains(long))));
+        press_named("Cancel");
+        assert!(until(8000, |m| {
+            let jobs = &m.moving.as_ref().unwrap().jobs.board.jobs;
+            let is_it = |j: &Job| said_as::doing(j).contains(long);
+            !jobs.iter().any(|j| !j.is_over() && is_it(j))
+        }));
+        assert!(room.in_bin().is_empty() && room.at("here").join(long).exists());
+        room.rules.turn.store(false, SeqCst);
+        assert!(until(8000, no_jobs));
+        assert_eq!(room.in_bin(), [room.at("here/a.txt")]);
+        leave();
+        room.end()
+    })
+}
+
 /// What a damaged record still named is listed, leads to its folder, and goes
 /// when it was read.
 #[test]

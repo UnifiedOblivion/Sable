@@ -109,10 +109,35 @@ fn what(about: &About) -> String {
 }
 /// What it does, in the middle of doing it.
 pub fn doing(job: &Job) -> String {
-    let what = what(&job.about);
-    let to = job.about.to.as_deref().map(name);
+    does(job.kind, &job.about)
+}
+/// What the job does that Windows is at work for before this one. Its names
+/// are cut in the middle, for this stands beside another line.
+pub fn behind(other: &Job) -> String {
+    const LONG: usize = 24;
+    let short = |path: &Path| {
+        let name: Vec<char> = name(path).chars().collect();
+        let cut = name.len() > LONG;
+        let (from, to) = name.split_at(if cut { LONG / 2 } else { name.len() });
+        let to = &to[to.len().saturating_sub(LONG / 2 - 1)..];
+        let mark = if cut { "…" } else { "" };
+        PathBuf::from(from.iter().collect::<String>() + mark + &to.iter().collect::<String>())
+    };
+    let about = About {
+        first: short(&other.about.first),
+        to: other.about.to.as_deref().map(short),
+        ..other.about.clone()
+    };
+    format!(
+        "Waiting for Windows to finish: {}",
+        does(other.kind, &about)
+    )
+}
+fn does(kind: Option<Kind>, about: &About) -> String {
+    let what = what(about);
+    let to = about.to.as_deref().map(name);
     let to = to.map_or_else(String::new, |to| format!(" to {to}"));
-    match job.kind {
+    match kind {
         Some(Kind::Copy) => format!("Copying {what}{to}"),
         Some(Kind::Move) => format!("Moving {what}{to}"),
         Some(Kind::Rename) => format!("Renaming {what}"),
@@ -143,7 +168,7 @@ pub fn how_far(job: &Job, now: f64) -> String {
         _ if job.stopping && !job.is_over() => return "Stopping".into(),
         State::Looks => return "Looking at the files".into(),
         State::Waits => return "Waiting for another job with the same files".into(),
-        State::WaitsForWindows => return "Waiting for Windows to finish another job".into(),
+        State::WaitsForWindows(_) => return "Waiting for Windows to finish another job".into(),
         State::Leaves => return "Stops here, and goes on when Sable is back".into(),
         State::Alone => return ALONE.into(),
         State::Asks(all) => return waits(all),

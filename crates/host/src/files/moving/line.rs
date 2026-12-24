@@ -98,10 +98,17 @@ fn line(moving: &Moving, job: &Job, at: f64) -> Doing {
             }
         }
         _ => {
+            let other = asks::in_the_way(job, &moving.jobs.board);
+            if other.is_some() {
+                step(Step::Other, said_as::OTHER)
+            }
             if !job.stopping {
                 step(Step::Cancel, said_as::CANCEL)
             }
-            d.far = said_as::how_far(job, at);
+            d.far = match other.filter(|_| !job.stopping) {
+                Some(other) => said_as::behind(other),
+                None => said_as::how_far(job, at),
+            };
             d.share = job.share()
         }
     }
