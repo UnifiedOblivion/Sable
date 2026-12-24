@@ -34,6 +34,7 @@ impl Manager {
             Event::Drives => return,
             Event::Types => return self.new_types(),
             Event::Copied => return self.clip_changed(),
+            Event::Tick => return self.tick(),
             Event::Asked => return self.answer_access(hwnd),
             Event::Loop(on) => {
                 self.looping = on;
@@ -280,8 +281,8 @@ impl Manager {
             Want::Errand(what) => self.errand(hwnd, what),
             Want::Keep => self.keep(hwnd, i),
             Want::Window(what) => self.whole(hwnd, i, what),
-            // Windows is not asked to drag them yet.
-            Want::Drag(..) | Want::Drop(_) => {}
+            Want::Drag(picked, right) => self.drag(hwnd, picked, right),
+            Want::Drop(verb) => self.drop_chosen(hwnd, verb),
         }
     }
     fn keep(&mut self, hwnd: HWND, i: usize) {

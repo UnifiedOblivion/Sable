@@ -22,6 +22,8 @@ use std::{
 
 mod asks;
 pub mod clip;
+pub mod drag;
+mod drops;
 mod front;
 mod line;
 mod spool;
@@ -57,6 +59,7 @@ pub struct Moving {
     pub clip: clip::Clip,
     /// What other programs are asked for, and is not here yet.
     takes: Vec<takes::Take>,
+    pub drags: drag::Drags,
     told: told::Told,
     /// Somebody wants to see this job before any other.
     first: Option<u128>,
@@ -92,6 +95,16 @@ struct Mine {
     spooled: bool,
     /// They come out of the bin: where each lies there, and where it was.
     binned: Vec<Binned>,
+    /// Another program has let them go here, and keeps them until this goes.
+    kept: Option<Arc<drops::Kept>>,
+}
+impl Mine {
+    /// The program that has its files need not keep them any longer.
+    fn let_go(&mut self, well: bool) {
+        if let Some(kept) = self.kept.take().filter(|_| !well) {
+            kept.failed()
+        }
+    }
 }
 /// Questions that were answered before they came.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -294,6 +307,7 @@ impl Moving {
             lined: 0.,
             clip: clip::Clip::new(post),
             takes: vec![],
+            drags: Default::default(),
             told: Default::default(),
             first: None,
         }
@@ -301,8 +315,10 @@ impl Moving {
     /// Nothing that only this process knows of is still to be done.
     pub fn may_go(&self) -> bool {
         let open = |j: &Job| j.own && !j.begun && !j.is_over();
-        let waits = self.takes.iter().any(|t| !t.is_lost());
-        !waits && !self.jobs.board.jobs.iter().any(open)
+        let waits = self.takes.iter().any(|t| !t.is_lost()) || self.drags.is_busy();
+        // Another program keeps files for as long as we do not say otherwise.
+        let kept = self.mine.values().any(|m| m.kept.is_some());
+        !waits && !kept && !self.jobs.board.jobs.iter().any(open)
     }
     fn begin(&mut self, ask: Ask, mine: Mine) -> u128 {
         let number = self.jobs.ask(ask.clone());
@@ -523,6 +539,12 @@ impl Manager {
             return;
         };
         let all = job.questions().to_vec();
+        if job.is_halted() {
+            // Its drive may never come back, and nobody waits for that.
+            if let Some(mine) = moving.mine.get_mut(&number) {
+                mine.let_go(false)
+            }
+        }
         if all.is_empty() {
             for w in &mut self.windows {
                 w.files.now = now();
@@ -555,6 +577,12 @@ impl Manager {
         let State::Over(over) = &job.state else {
             return;
         };
+        // Somebody may have called it off, or left files out.
+        let is_whole = |over: &Over| match over {
+            Over::Done(report) => report.rest.iter().all(|r| r.1.well()),
+            _ => false,
+        };
+        mine.let_go(is_whole(over));
         let (by, new, rename) = (mine.by, mine.new, mine.rename);
         let refused = matches!(over, Over::Refused(_) | Over::Nobody(_));
         let cut = mine.cut.take();

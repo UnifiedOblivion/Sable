@@ -60,6 +60,10 @@ pub const PICTURE: &str = "Picture";
 pub const TEXT: &str = "Text";
 /// Another program did not let go of the clipboard.
 pub const NOT_COPIED: &str = "Nothing was copied. Another program is using the clipboard";
+/// What follows the name of a file in that of a shortcut to it.
+pub const SHORTCUT: &str = " - Shortcut.lnk";
+/// While many of them are written.
+pub const LINKS: &str = "Making shortcuts";
 /// It was emptied since the menu was opened.
 pub const NOTHING: &str = "There is nothing to paste";
 /// While another program is asked for files, and while they come.

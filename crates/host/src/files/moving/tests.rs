@@ -7,6 +7,8 @@ use std::sync::atomic::Ordering::SeqCst;
 pub mod apart;
 mod bin;
 mod clip;
+mod drag;
+mod drops;
 
 const PLAIN: Mods = Mods {
     ctrl: false,

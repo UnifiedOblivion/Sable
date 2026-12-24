@@ -1,0 +1,296 @@
+//! What another program has let go over a window of ours.
+//!
+//! That program waits for our answer, and may remove what it had as soon as
+//! it has one: many write a file to a folder of their own for the drag alone.
+//! So nothing is answered before every file is copied, or held open so that
+//! nobody can take it away. A program that knows the way to be told later
+//! goes on at once. No answer ever says that files were moved by it: we move
+//! them ourselves, and it has nothing to remove.
+use super::{
+    clip::{Got, Pasted},
+    drag::{Brought, Landed},
+    spool::Fault,
+    *,
+};
+use ::files::Verb;
+use platform_win::exchange::{Offer, Ole, Sent, COPY, NONE};
+use std::{
+    fs::File,
+    os::windows::fs::OpenOptionsExt,
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        Mutex, Weak,
+    },
+};
+use windows::Win32::Storage::FileSystem::*;
+
+/// With more files than this none is held, and the program waits until they
+/// are copied.
+const HOLDS: usize = if cfg!(test) { 4 } else { 1000 };
+
+/// What another program keeps for us, for as long as a job of ours needs it.
+/// Goes with the last of these jobs.
+pub struct Kept {
+    /// It is told when all of it was read.
+    later: Option<Sent>,
+    /// What its answer says we have done.
+    effect: u32,
+    /// Something of it was not done.
+    failed: Arc<AtomicBool>,
+    /// Nobody can write to these or remove them.
+    held: Mutex<Vec<File>>,
+}
+impl Kept {
+    pub fn failed(&self) {
+        self.failed.store(true, Relaxed)
+    }
+}
+impl Drop for Kept {
+    fn drop(&mut self) {
+        let Some(sent) = self.later.take() else {
+            return;
+        };
+        let (well, effect) = (!self.failed.load(Relaxed), self.effect);
+        // It may take its time to hear that.
+        work::away("drop", move || {
+            if let Ok(offer) = sent.offer() {
+                offer.is_read(well, if well { effect } else { NONE })
+            }
+        })
+    }
+}
+
+/// Take it, and stay until the program may do with it what it likes. Returns
+/// what it is told.
+pub fn take(offer: &Offer, brought: Brought, landed: Landed) -> u32 {
+    /// Another one may be let go here again.
+    struct Taking;
+    impl Drop for Taking {
+        fn drop(&mut self) {
+            manager(|m| m.moving.as_mut().map(|m| m.drags.takes = false));
+        }
+    }
+    let _taking = Taking;
+    manager(|m| m.moving.as_mut().map(|m| m.drags.takes = true));
+    let verb = if brought.cargo.asks && landed.verb != Verb::Bin {
+        manager(|m| m.ask_drop(&landed, &brought.cargo, None));
+        meanwhile(|| manager(|m| m.is_asking_drop()) != Some(true));
+        match manager(|m| m.drop_answer()).flatten() {
+            Some(verb) => verb,
+            None => return NONE,
+        }
+    } else {
+        landed.verb
+    };
+    match brought.files {
+        Some(files) => take_files(offer, files.to_vec(), landed, verb),
+        None => take_promised(offer, landed),
+    }
+}
+/// Go on with everything until something is so. The other program waits all
+/// that time.
+fn meanwhile(mut is: impl FnMut() -> bool) {
+    while !is() {
+        if !turn() {
+            // Everything is to end, and whoever called this turns too.
+            return unsafe { PostQuitMessage(0) };
+        }
+    }
+}
+/// Files that lie on a drive.
+fn take_files(offer: &Offer, files: Vec<PathBuf>, landed: Landed, verb: Verb) -> u32 {
+    let effect = if verb == Verb::Copy { COPY } else { NONE };
+    // It has nothing to remove, whatever comes of this.
+    offer.is_dropped();
+    let later = offer.may_be_read_later();
+    let sent = later.then(|| offer.send().ok()).flatten();
+    if later && sent.is_none() {
+        offer.is_read(false, NONE);
+        return NONE;
+    }
+    // Until somebody has begun with it.
+    let failed = Arc::new(AtomicBool::new(true));
+    let kept = Arc::new(Kept {
+        later: sent,
+        effect,
+        failed: failed.clone(),
+        held: Mutex::default(),
+    });
+    let left = Arc::downgrade(&kept);
+    let hold = (!later && verb == Verb::Copy).then(|| files.clone());
+    let post = manager(|m| {
+        kept.failed.store(false, Relaxed);
+        let by = m.by(HWND(landed.window as _));
+        m.drop_files(by, files, landed.to, verb, Some(kept));
+        m.line_up(true);
+        m.post.clone()
+    });
+    if later {
+        return effect;
+    }
+    let is_held = Arc::new(AtomicBool::new(false));
+    if let (Some(files), Some(post)) = (hold, post) {
+        let (left, is_held) = (left.clone(), is_held.clone());
+        work::away("hold", move || {
+            if hold_all(&files, &left) {
+                is_held.store(true, Relaxed);
+                // Whoever waits for that sleeps.
+                post.send(News::Jobs)
+            }
+        })
+    }
+    meanwhile(|| left.strong_count() == 0 || is_held.load(Relaxed));
+    if failed.load(Relaxed) {
+        NONE
+    } else {
+        effect
+    }
+}
+/// Hold every one of these files, and what lies in the folders. False where
+/// that cannot be: then none is held.
+fn hold_all(files: &[PathBuf], kept: &Weak<Kept>) -> bool {
+    let mut held = vec![];
+    let mut all: Vec<PathBuf> = files.into();
+    while let Some(path) = all.pop() {
+        if held.len() == HOLDS || kept.strong_count() == 0 {
+            return false;
+        }
+        let flags =
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL;
+        let mut how = std::fs::OpenOptions::new();
+        let how = how.read(true).share_mode(FILE_SHARE_READ.0);
+        let Ok(file) = how.custom_flags(flags.0).open(&path) else {
+            return false;
+        };
+        let Ok(is) = file.metadata() else {
+            return false;
+        };
+        if is.is_dir() {
+            let Ok(inner) = std::fs::read_dir(&path) else {
+                return false;
+            };
+            for e in inner {
+                match e {
+                    Ok(e) => all.push(e.path()),
+                    Err(_) => return false,
+                }
+            }
+        }
+        held.push(file)
+    }
+    let Some(kept) = kept.upgrade() else {
+        return false;
+    };
+    *kept.held.lock().unwrap_or_else(|e| e.into_inner()) = held;
+    true
+}
+/// Files that are not written yet, a picture or a text. They are here, whole
+/// and on the disk, before the program hears anything.
+fn take_promised(offer: &Offer, landed: Landed) -> u32 {
+    let Ok(sent) = offer.send() else {
+        return NONE;
+    };
+    let begun = manager(|m| {
+        let by = m.by(HWND(landed.window as _));
+        let (number, far) = m.begin_take(by)?;
+        Some((number, far, m.spool()?, m.post.clone()))
+    });
+    let Some((number, far, spool, post)) = begun.flatten() else {
+        return NONE;
+    };
+    let later = offer.may_be_read_later();
+    let well = Arc::new(AtomicBool::new(false));
+    let (done, to) = (well.clone(), landed.to);
+    work::away("drop", move || {
+        let _ole = Ole::begin();
+        let got = match sent.offer() {
+            Ok(offer) => {
+                let got = clip::take(&offer, &spool, &to, &far, false);
+                let well = matches!(got, Got::Made(..));
+                done.store(well, Relaxed);
+                offer.is_dropped();
+                if later {
+                    offer.is_read(well, if well { COPY } else { NONE })
+                }
+                got
+            }
+            Err(_) => Got::Lost(Fault::Broke),
+        };
+        post.send(News::Pasted(Box::new(Pasted {
+            number,
+            to,
+            seq: None,
+            got,
+        })))
+    });
+    if later {
+        return COPY;
+    }
+    // Whoever does not want it any more says so in the line, and then the
+    // program is not waited for.
+    meanwhile(|| manager(|m| m.is_taking(number)) != Some(true));
+    if well.load(Relaxed) {
+        COPY
+    } else {
+        NONE
+    }
+}
+
+impl Manager {
+    /// Do with files what was wanted with a drop, or chosen after it.
+    pub(super) fn drop_files(
+        &mut self,
+        by: By,
+        mut files: Vec<PathBuf>,
+        to: PathBuf,
+        verb: Verb,
+        kept: Option<Arc<Kept>>,
+    ) {
+        match verb {
+            Verb::Bin => {
+                let mine = Mine {
+                    kept,
+                    ..Default::default()
+                };
+                self.begin(by, Ask::Recycle(files), mine)
+            }
+            Verb::Link => self.link(by, files, to, kept),
+            Verb::Copy => self.bring(by, files, to, false, None, kept),
+            Verb::Move => {
+                // Those are there already.
+                let here = Some(jobs::key(&to));
+                files.retain(|f| f.parent().map(jobs::key) != here);
+                if !files.is_empty() {
+                    self.bring(by, files, to, true, None, kept)
+                }
+            }
+        }
+    }
+    /// A shortcut to each of them. They are written into the spool, and the
+    /// engine brings them to their place.
+    fn link(&mut self, by: By, files: Vec<PathBuf>, to: PathBuf, kept: Option<Arc<Kept>>) {
+        let (Some(spool), Some((number, far))) = (self.spool(), self.begin_take(by)) else {
+            return;
+        };
+        self.is_our_own(number);
+        let post = self.post.clone();
+        work::away("shortcuts", move || {
+            let got = match spool::links(&spool, &files, &to, &far) {
+                Ok(files) => Got::Links(files),
+                Err(why) => {
+                    if let Some(kept) = &kept {
+                        kept.failed()
+                    }
+                    Got::Lost(why)
+                }
+            };
+            drop(kept);
+            post.send(News::Pasted(Box::new(Pasted {
+                number,
+                to,
+                seq: None,
+                got,
+            })))
+        })
+    }
+}

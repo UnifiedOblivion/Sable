@@ -6,7 +6,7 @@
 //! [`Offer`] is read where somebody can wait.
 use super::*;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     ffi::OsString,
     mem::ManuallyDrop,
     os::windows::ffi::{OsStrExt, OsStringExt},
@@ -25,6 +25,9 @@ use windows::{
         UI::Shell::*,
     },
 };
+
+mod drag;
+pub use drag::*;
 
 /// What a program may do with what it is given, or has done with it.
 pub const NONE: u32 = DROPEFFECT_NONE.0;
@@ -45,6 +48,9 @@ struct Formats {
     zone: u16,
     png: u16,
     address: u16,
+    /// The words beside the pointer of a drag, and whether some are shown.
+    description: u16,
+    showing_text: u16,
 }
 fn formats() -> &'static Formats {
     static ALL: OnceLock<Formats> = OnceLock::new();
@@ -61,6 +67,8 @@ fn formats() -> &'static Formats {
             zone: of(w!("ZoneIdentifier")),
             png: of(w!("PNG")),
             address: of(w!("UniformResourceLocatorW")),
+            description: of(w!("DropDescription")),
+            showing_text: of(w!("IsShowingText")),
         }
     })
 }
@@ -183,45 +191,85 @@ pub enum Said {
     Performed(u32),
     /// Files that were cut are pasted.
     Pasted(u32),
+    /// Whoever took a drop, and went on reading after that, is done. [`NONE`]
+    /// where it did not go well.
+    Read(u32),
 }
 enum Kept {
     Bytes(Vec<u8>),
     Stream(IStream),
 }
 /// Our own files as another program gets them. It lives on the thread that
-/// made it, and answers there.
-#[implement(IDataObject)]
+/// made it, and answers there: without the last word Windows would call it on
+/// any.
+#[implement(IDataObject, IDataObjectAsyncCapability, Agile = false)]
 struct Given {
     list: Vec<u8>,
-    wants: u32,
+    /// None for a drag: there the keys say it.
+    wants: Option<u32>,
     /// What others have added: the picture of a drag, and what they did.
     more: RefCell<Vec<(FORMATETC, Kept)>>,
+    /// Somebody has taken it and goes on reading.
+    reads: Cell<bool>,
     said: Box<dyn Fn(Said)>,
 }
 /// Files to give away. `list` is from [`list_of`], and `wants` says what is
-/// meant to be done with them: [`MOVE`] for files that were cut.
-pub fn give(list: Vec<u8>, wants: u32, said: impl Fn(Said) + 'static) -> IDataObject {
-    let more = RefCell::default();
-    let said = Box::new(said);
+/// meant to be done with them: [`MOVE`] for files that were cut. None for
+/// files that are dragged. Whoever takes those may go on reading after that.
+pub fn give(list: Vec<u8>, wants: Option<u32>, said: impl Fn(Said) + 'static) -> IDataObject {
     Given {
         list,
         wants,
-        more,
-        said,
+        more: RefCell::default(),
+        reads: Cell::new(false),
+        said: Box::new(said),
     }
     .into()
+}
+#[allow(non_snake_case)]
+impl IDataObjectAsyncCapability_Impl for Given_Impl {
+    fn SetAsyncMode(&self, _: BOOL) -> Result<()> {
+        Ok(())
+    }
+    fn GetAsyncMode(&self) -> Result<BOOL> {
+        Ok(self.wants.is_none().into())
+    }
+    fn StartOperation(&self, _: windows::core::Ref<IBindCtx>) -> Result<()> {
+        self.reads.set(true);
+        Ok(())
+    }
+    fn InOperation(&self) -> Result<BOOL> {
+        Ok(self.reads.get().into())
+    }
+    fn EndOperation(
+        &self,
+        how: HRESULT,
+        _: windows::core::Ref<IBindCtx>,
+        effect: u32,
+    ) -> Result<()> {
+        if self.reads.replace(false) {
+            (self.said)(Said::Read(if how.is_ok() { effect } else { NONE }))
+        }
+        Ok(())
+    }
+}
+/// Somebody has taken what was dragged, and still reads it.
+pub fn is_being_read(object: &IDataObject) -> bool {
+    let later = object.cast::<IDataObjectAsyncCapability>();
+    later.is_ok_and(|l| unsafe { l.InOperation() }.is_ok_and(|on| on.as_bool()))
 }
 impl Given_Impl {
     fn own(&self, kind: u16) -> Option<Vec<u8>> {
         match kind {
             k if k == CF_HDROP.0 => Some(self.list.clone()),
-            k if k == formats().preferred => Some(self.wants.to_le_bytes().into()),
+            k if k == formats().preferred => Some(self.wants?.to_le_bytes().into()),
             _ => None,
         }
     }
     fn has(&self, f: &FORMATETC) -> bool {
         let memory = f.tymed & TYMED_HGLOBAL.0 as u32 != 0;
-        let own = f.cfFormat == CF_HDROP.0 || f.cfFormat == formats().preferred;
+        let preferred = f.cfFormat == formats().preferred && self.wants.is_some();
+        let own = f.cfFormat == CF_HDROP.0 || preferred;
         let more = self.more.borrow();
         let is = |m: &&(FORMATETC, Kept)| m.0.cfFormat == f.cfFormat && m.0.tymed & f.tymed != 0;
         own && memory || more.iter().any(|m| is(&m))
@@ -307,8 +355,9 @@ impl IDataObject_Impl for Given_Impl {
         if way != DATADIR_GET.0 as u32 {
             return Err(E_NOTIMPL.into());
         }
-        let own = [CF_HDROP.0, formats().preferred];
-        let mut all: Vec<_> = own.map(|k| format(k, -1, TYMED_HGLOBAL.0)).into();
+        let own = [Some(CF_HDROP.0), self.wants.map(|_| formats().preferred)];
+        let own = own.into_iter().flatten();
+        let mut all: Vec<_> = own.map(|k| format(k, -1, TYMED_HGLOBAL.0)).collect();
         all.extend(self.more.borrow().iter().map(|m| m.0));
         unsafe { SHCreateStdEnumFmtEtc(&all) }
     }
@@ -577,8 +626,12 @@ impl Offer {
         self.say(formats().performed, NONE)
     }
     fn say(&self, kind: u16, effect: u32) {
+        self.put(kind, &effect.to_le_bytes())
+    }
+    /// Hand something back to whoever offers this.
+    fn put(&self, kind: u16, bytes: &[u8]) {
         unsafe {
-            let Ok(mut medium) = medium_of(&effect.to_le_bytes()) else {
+            let Ok(mut medium) = medium_of(bytes) else {
                 return;
             };
             let to = format(kind, -1, TYMED_HGLOBAL.0);
@@ -586,27 +639,6 @@ impl Offer {
             if self.0.SetData(&to, &medium, true).is_err() {
                 ReleaseStgMedium(&mut medium)
             }
-        }
-    }
-    /// The program wants its files read while it goes on with other things.
-    /// Until [`Away::end`] it keeps them.
-    pub fn away(&self) -> Option<Away> {
-        unsafe {
-            let away: IDataObjectAsyncCapability = self.0.cast().ok()?;
-            away.GetAsyncMode().ok()?.as_bool().then_some(())?;
-            away.StartOperation(None).ok()?;
-            Some(Away(away))
-        }
-    }
-}
-/// Files that are read while their program goes on.
-pub struct Away(IDataObjectAsyncCapability);
-impl Away {
-    /// They are all here, or not. The program may remove what it had.
-    pub fn end(self, well: bool, effect: u32) {
-        let how = if well { S_OK } else { E_FAIL };
-        unsafe {
-            let _ = self.0.EndOperation(how, None, effect);
         }
     }
 }
@@ -726,7 +758,7 @@ fn storage_bytes(from: &IStorage) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{cell::Cell, rc::Rc};
+    use std::rc::Rc;
 
     #[test]
     fn a_list_of_files_comes_back_unit_for_unit() {
@@ -793,13 +825,13 @@ mod tests {
         let heard = Rc::new(Cell::new(None));
         let hears = heard.clone();
         let paths = [PathBuf::from(r"C:\a.txt")];
-        let object = give(list_of(&paths), MOVE, move |s| hears.set(Some(s)));
+        let object = give(list_of(&paths), Some(MOVE), move |s| hears.set(Some(s)));
         let offer = Offer::of(&object);
         assert!(offer.has_files() && offer.has_any() && !offer.has_promised());
         assert_eq!(offer.files().unwrap(), paths);
         assert_eq!(offer.preferred(), Some(MOVE));
         assert!(offer.text().is_none() && offer.picture().is_none());
-        assert!(offer.away().is_none());
+        assert!(!offer.may_be_read_later() && !is_being_read(&object));
         offer.is_moved();
         // We have moved them, so the other one has nothing to remove.
         assert_eq!(heard.get(), Some(Said::Pasted(NONE)));
@@ -814,6 +846,46 @@ mod tests {
             let _ = all.Next(&mut found, Some(&mut n));
             assert_eq!(n, 5)
         }
+    }
+    /// Files that are dragged, with their picture, the words others say to
+    /// them, and somebody who goes on reading after the drop.
+    #[test]
+    fn what_is_dragged_has_its_picture_and_hears_when_it_was_read() {
+        let _ole = Ole::begin().unwrap();
+        let heard = Rc::new(Cell::new(None));
+        let hears = heard.clone();
+        let paths = [PathBuf::from(r"C:\a.txt")];
+        let object = give(list_of(&paths), None, move |s| hears.set(Some(s)));
+        let offer = Offer::of(&object);
+        assert_eq!(offer.preferred(), None, "the keys say that");
+        assert!(!offer.is_labelled());
+        picture(&object, (2, 1), &[0, 0, 0, 255, 9, 9, 9, 255], (0, 0));
+        // Whoever draws it finds it with the files.
+        assert!(offer.has(formats_of("DragImageBits"), TYMED_HGLOBAL.0));
+        let words = Words {
+            mark: Mark::Move,
+            text: "Move to %1".into(),
+            name: "x".repeat(400),
+        };
+        offer.describe(&words);
+        let bytes = offer.bytes(formats().description).unwrap();
+        assert_eq!(&bytes[..4], DROPIMAGE_MOVE.0.to_le_bytes());
+        assert_eq!(bytes.len(), 4 + 2 * 520);
+        assert_eq!(bytes[4 + 520 + 2 * 259..], [0, 0], "the last one ends it");
+        // Another thread reads it after the drop.
+        assert!(offer.may_be_read_later() && is_being_read(&object));
+        assert_eq!(heard.get(), None);
+        let sent = offer.send().unwrap();
+        sent.offer().unwrap().is_read(true, COPY);
+        assert_eq!(heard.get(), Some(Said::Read(COPY)));
+        assert!(!is_being_read(&object));
+        // A second last word is none.
+        heard.set(None);
+        offer.is_read(true, MOVE);
+        assert_eq!(heard.get(), None)
+    }
+    fn formats_of(name: &str) -> u16 {
+        unsafe { RegisterClipboardFormatW(&windows::core::HSTRING::from(name)) as u16 }
     }
     #[test]
     fn a_bitmap_gets_the_head_of_a_file() {

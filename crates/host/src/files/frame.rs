@@ -75,6 +75,8 @@ pub enum Event {
     Copied,
     /// Windows moves or sizes the window in a loop of its own, or no longer.
     Loop(bool),
+    /// Windows has the thread for a drag, and this comes again and again.
+    Tick,
     /// A screen reader asks what is in the window, or for something in it.
     Asked,
     News,
@@ -570,6 +572,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         NEWS => return tell(hwnd, Event::News),
         TYPES => return tell(hwnd, Event::Types),
         WM_CLIPBOARDUPDATE => return tell(hwnd, Event::Copied),
+        WM_TIMER => return tell(hwnd, Event::Tick),
         access::ASK => return tell(hwnd, Event::Asked),
         WM_GETOBJECT => {
             if let Some(answer) = access::object(hwnd, w, l) {
@@ -630,6 +633,21 @@ pub fn on_screen(hwnd: HWND, (x, y): (i32, i32)) -> (i32, i32) {
         let _ = ClientToScreen(hwnd, &mut p);
     }
     (p.x, p.y)
+}
+/// The other way round.
+pub fn in_window(hwnd: HWND, (x, y): (i32, i32)) -> (i32, i32) {
+    let mut p = POINT { x, y };
+    unsafe {
+        let _ = ScreenToClient(hwnd, &mut p);
+    }
+    (p.x, p.y)
+}
+/// The button that is held in a window goes on elsewhere, and is let go there.
+pub fn let_go(hwnd: HWND) {
+    frame(hwnd, |f| f.held = false);
+    unsafe {
+        let _ = ReleaseCapture();
+    }
 }
 /// A window for folders, not yet shown. `size` is in units. `beside` is the
 /// window it was opened from: the new one stands a step down and to the

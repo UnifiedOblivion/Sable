@@ -16,6 +16,8 @@ pub struct Take {
     pub by: By,
     pub since: f64,
     pub far: Arc<Far>,
+    /// Nobody is asked: these are shortcuts that are being written.
+    own: bool,
     /// Nothing came of it, and why.
     lost: Option<String>,
 }
@@ -40,7 +42,10 @@ impl Take {
             d.steps.push((Step::Close, said_as::CLOSE.into()));
             return d;
         }
-        d.what = said_as::takes(who.as_deref(), got > 0);
+        d.what = match self.own {
+            true => said_as::LINKS.into(),
+            false => said_as::takes(who.as_deref(), got > 0),
+        };
         d.steps.push((Step::Cancel, said_as::CANCEL.into()));
         if got > 0 {
             d.far = said_as::so_much(got, all);
@@ -103,9 +108,22 @@ impl Manager {
             by,
             since: now(),
             far: far.clone(),
+            own: false,
             lost: None,
         });
         Some((number, far))
+    }
+    /// It is no other program that takes its time.
+    pub(super) fn is_our_own(&mut self, number: u128) {
+        let takes = self.moving.iter_mut().flat_map(|m| &mut m.takes);
+        for take in takes.filter(|t| t.number == number) {
+            take.own = true
+        }
+    }
+    /// It is not here yet, and somebody still wants it.
+    pub(super) fn is_taking(&self, number: u128) -> bool {
+        let mut takes = self.moving.iter().flat_map(|m| &m.takes);
+        takes.any(|t| t.number == number && !t.is_lost())
     }
     pub(super) fn paste(&mut self, hwnd: HWND, to: PathBuf) {
         let by = self.by(hwnd);
@@ -124,7 +142,7 @@ impl Manager {
         let Some(i) = moving.takes.iter().position(|t| t.number == p.number) else {
             // Nobody waits for it any more.
             return spool::let_go(match p.got {
-                Got::Made(files, _) => files,
+                Got::Made(files, _) | Got::Links(files) => files,
                 _ => vec![],
             });
         };
@@ -138,7 +156,15 @@ impl Manager {
         }
         moving.takes.remove(i);
         match p.got {
-            Got::Files(files, moves) => self.bring(by, files, p.to, moves, p.seq),
+            Got::Files(files, moves) => self.bring(by, files, p.to, moves, p.seq, None),
+            Got::Links(files) => {
+                let mine = Mine {
+                    own: Own::Both,
+                    spooled: true,
+                    ..Default::default()
+                };
+                self.begin(by, Ask::Move(files, p.to), mine)
+            }
             Got::Made(files, new) => {
                 let mine = Mine {
                     new,
@@ -162,10 +188,12 @@ impl Manager {
         to: PathBuf,
         moves: bool,
         cut: Option<u32>,
+        kept: Option<Arc<drops::Kept>>,
     ) {
         if moves {
             let mine = Mine {
                 cut,
+                kept,
                 ..Default::default()
             };
             return self.begin(by, Ask::Move(files, to), mine);
@@ -175,7 +203,11 @@ impl Manager {
         let (beside, others): (Vec<_>, Vec<_>) = files.into_iter().partition(is_here);
         for (files, both) in [(others, false), (beside, true)] {
             if !files.is_empty() {
-                self.begin(by, Ask::Copy(files, to.clone(), both), Mine::default())
+                let mine = Mine {
+                    kept: kept.clone(),
+                    ..Default::default()
+                };
+                self.begin(by, Ask::Copy(files, to.clone(), both), mine)
             }
         }
     }

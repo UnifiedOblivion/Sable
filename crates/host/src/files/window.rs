@@ -139,6 +139,8 @@ struct Win {
     looked: Option<String>,
     /// And for what went wrong.
     noted: Option<String>,
+    /// It takes what is dragged over it.
+    door: Option<platform_win::exchange::Door>,
     /// When each picture was begun and done, for the lab.
     #[cfg(test)]
     log: Vec<(f64, f64)>,
@@ -202,6 +204,9 @@ struct Manager {
     menus: menu::Menus,
     /// Changes to files. None in a test that makes none.
     moving: Option<moving::Moving>,
+    /// What this thread needs to take what is dragged over a window. After
+    /// the windows, for they go first.
+    ole: Option<platform_win::exchange::Ole>,
     /// The window of the program that was gone to last.
     #[cfg(test)]
     went_to: Option<HWND>,
@@ -311,6 +316,7 @@ impl Manager {
                 )?
             }),
             moving: None,
+            ole: None,
             #[cfg(test)]
             went_to: None,
             // Until the first window it is as after the last.
@@ -529,6 +535,7 @@ impl Manager {
             said: None,
             looked: None,
             noted: None,
+            door: None,
             #[cfg(test)]
             log: vec![],
         });
@@ -578,6 +585,7 @@ impl Manager {
             self.let_go(i);
             return false;
         }
+        self.open_door(i);
         if let Some(moving) = &mut self.moving {
             moving.clip.listen(true)
         }
@@ -638,8 +646,10 @@ impl Manager {
         self.drew = Some(at);
         self.find_icons();
         self.drawn_for_access(i);
-        if self.windows[i].files.is_looked_into() {
-            // A page of it came into sight, or it has other room.
+        let f = &self.windows[i].files;
+        if f.is_looked_into() || f.is_dragged_over() {
+            // A page of it came into sight, or it has other room. Or a folder
+            // has opened under what is dragged.
             self.serve(self.windows[i].hwnd)
         }
         if drawn.is_err() && self.engine.lost() {
@@ -826,6 +836,10 @@ fn turn() -> bool {
         }) else {
             return false;
         };
+        if moving::drag::go_out() {
+            // Much may have happened meanwhile.
+            return true;
+        }
         let wait = until.map_or(INFINITE, |t| ((t - now()) * 1000.).ceil().max(0.) as u32);
         let handles: Vec<HANDLE> = due.iter().map(|d| d.0).collect();
         let woken =

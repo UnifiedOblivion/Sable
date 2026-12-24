@@ -46,6 +46,8 @@ pub enum Got {
     /// Files that lie in the spool now. With true somebody is to say what the
     /// one is called.
     Made(Vec<PathBuf>, bool),
+    /// Shortcuts of ours, which lie there too.
+    Links(Vec<PathBuf>),
     Nothing,
     Lost(Fault),
 }
@@ -250,20 +252,17 @@ fn keep(
                 // Only with both of them the files are left for us to remove.
                 let ours = cut && effect == MOVE && performed.get() == MOVE;
                 if ours {
-                    let (post, files) = (post.clone(), files.clone());
-                    work::away("taken", move || {
-                        // Whoever moves them well has done so already.
-                        let left = files.iter().filter(|f| listing::fact(f).is_some());
-                        post.send(News::Taken(left.cloned().collect()))
-                    })
+                    left_to_us(post.clone(), files.clone())
                 }
                 if cut {
                     gone.is_back()
                 }
             }
+            // Only of a drag.
+            exchange::Said::Read(_) => {}
         };
         let wants = if cut { MOVE } else { COPY | LINK };
-        let object = exchange::give(list, wants, said);
+        let object = exchange::give(list, Some(wants), said);
         let put = (0..TRIES).any(|_| {
             let put = exchange::put(&object).is_ok();
             if !put {
@@ -290,6 +289,15 @@ fn keep(
         }
     }
     true
+}
+/// Another program has copied files that were to be moved, and leaves it to us
+/// to remove them.
+pub fn left_to_us(post: Post, files: Arc<Vec<PathBuf>>) {
+    work::away("taken", move || {
+        // Whoever moves them well has done so already.
+        let left = files.iter().filter(|f| listing::fact(f).is_some());
+        post.send(News::Taken(left.cloned().collect()))
+    })
 }
 /// Take what a program offers: files that are there, files it only promises,
 /// or a picture or a text that becomes one. `moves` where files that are there

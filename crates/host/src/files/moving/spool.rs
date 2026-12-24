@@ -294,10 +294,90 @@ pub fn made(
     filling.whole(vec![name])
 }
 
+/// A shortcut to each of these files, wherever they are.
+pub fn links(
+    spool: &Spool,
+    files: &[PathBuf],
+    to: &Path,
+    far: &Far,
+) -> Result<Vec<PathBuf>, Fault> {
+    let filling = spool.begin()?;
+    // A shortcut takes a part of a drive that is some four thousand bytes.
+    if !has_room(&filling.at, to, files.len() as u64 * 4096) {
+        return Err(Fault::NoRoom);
+    }
+    let mut names: Vec<Name> = vec![];
+    let mut taken: HashSet<Vec<u16>> = HashSet::new();
+    for file in files {
+        if far.stop.load(Relaxed) {
+            return Err(Fault::Ended);
+        }
+        let first = link_name(file).ok_or_else(|| Fault::Name(said_as::name(file)))?;
+        // From several folders they may have one name.
+        let mut name = first.clone();
+        let mut n = 1;
+        while !taken.insert(name.fold()) {
+            n += 1;
+            name = first.again(n, false)
+        }
+        let path = long(&filling.at.join(name.os()));
+        write_link(file, &path).map_err(io::Error::from)?;
+        std::fs::File::options()
+            .write(true)
+            .open(&path)?
+            .sync_all()?;
+        names.push(name)
+    }
+    filling.whole(names)
+}
+/// `a.txt - Shortcut.lnk`, as Explorer calls it. The top of a drive goes by
+/// its letter.
+fn link_name(file: &Path) -> Option<Name> {
+    let own: Vec<u16> = match file.file_name() {
+        Some(name) => name.encode_wide().collect(),
+        None => file.as_os_str().encode_wide().take(1).collect(),
+    };
+    let more: Vec<u16> = said_as::SHORTCUT.encode_utf16().collect();
+    let mut keep = own.len().min(255 - more.len());
+    // Never the half of a letter.
+    if keep < own.len() && (0xd800..0xdc00).contains(&own[keep - 1]) {
+        keep -= 1
+    }
+    Name::new(&[&own[..keep], &more].concat()).ok()
+}
+fn write_link(file: &Path, to: &Path) -> windows::core::Result<()> {
+    use windows::{
+        core::{Interface, HSTRING},
+        Win32::{
+            System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER},
+            UI::Shell::{IShellLinkW, ShellLink},
+        },
+    };
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)?;
+        link.SetPath(&HSTRING::from(file))?;
+        if let Some(folder) = file.parent() {
+            // Where a program that is started by it looks for its files.
+            let _ = link.SetWorkingDirectory(&HSTRING::from(folder));
+        }
+        link.cast::<IPersistFile>()?.Save(&HSTRING::from(to), true)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::windows::ffi::OsStringExt;
+
+    #[test]
+    fn a_shortcut_is_called_by_its_file() {
+        let name = |file: &str| link_name(Path::new(file)).unwrap().to_string();
+        assert_eq!(name(r"C:\a\b.txt"), "b.txt - Shortcut.lnk");
+        assert_eq!(name(r"E:\"), "E - Shortcut.lnk");
+        let long = name(&format!(r"C:\{}😀.txt", "x".repeat(300)));
+        assert_eq!(long.encode_utf16().count(), 255);
+        assert!(long.ends_with("x - Shortcut.lnk"))
+    }
 
     #[test]
     fn no_name_leads_out_of_its_folder() {

@@ -192,6 +192,8 @@ fn again(test: &str, key: &str, value: &str) -> Command {
 pub struct Other {
     child: Child,
     lines: mpsc::Receiver<String>,
+    /// What it has said and nobody has asked for so far.
+    said: RefCell<Vec<String>>,
     says: ChildStdin,
 }
 impl Other {
@@ -219,7 +221,12 @@ impl Other {
                 }
             }
         });
-        let other = Self { child, lines, says };
+        let other = Self {
+            child,
+            lines,
+            said: RefCell::default(),
+            says,
+        };
         other.hears("ready");
         other
     }
@@ -235,6 +242,26 @@ impl Other {
                 return line[at + what.len()..].trim().into();
             }
         }
+    }
+    /// The same while the windows of this thread live on: the other one may
+    /// wait for them.
+    pub fn answers(&self, what: &str) -> String {
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while std::time::Instant::now() < end {
+            settle(5);
+            if let Some(rest) = self.heard(what) {
+                return rest;
+            }
+        }
+        panic!("the other program never said {what}")
+    }
+    /// The same without any wait. What else it has said is kept.
+    pub fn heard(&self, what: &str) -> Option<String> {
+        let mut said = self.said.borrow_mut();
+        said.extend(self.lines.try_iter());
+        let i = said.iter().position(|l| l.contains(what))?;
+        let line = said.remove(i);
+        Some(line[line.find(what)? + what.len()..].trim().into())
     }
     pub fn tell(&mut self, what: &str) {
         writeln!(self.says, "{what}").unwrap();
@@ -284,7 +311,8 @@ fn told() -> String {
         }
     }
 }
-fn pump(ms: u64) {
+/// Take the messages of this thread for a while.
+pub fn pump(ms: u64) {
     let end = std::time::Instant::now() + Duration::from_millis(ms);
     loop {
         let mut msg = MSG::default();
@@ -307,7 +335,7 @@ fn effect(object: &IDataObject, name: &str) -> Option<u32> {
         Some(at.read_unaligned())
     }
 }
-fn set(object: &IDataObject, name: &str, effect: u32) {
+pub fn set(object: &IDataObject, name: &str, effect: u32) {
     unsafe {
         let medium = memory(&effect.to_le_bytes());
         object
@@ -351,6 +379,7 @@ fn run(what: &str, files: Vec<PathBuf>) {
             let object: IDataObject = Files {
                 files: files.clone(),
                 wants,
+                later: None,
             }
             .into();
             unsafe { OleSetClipboard(&object).unwrap() };
@@ -393,7 +422,7 @@ fn run(what: &str, files: Vec<PathBuf>) {
         // Promises files that nobody has written yet.
         "promises" => {
             let all = files.iter().map(|f| f.display().to_string()).collect();
-            let object: IDataObject = Promises { all }.into();
+            let object: IDataObject = Promises { all, later: None }.into();
             unsafe { OleSetClipboard(&object).unwrap() };
             say("ready");
             told();
@@ -431,6 +460,7 @@ fn run(what: &str, files: Vec<PathBuf>) {
             say("let go");
             told();
         },
+        what if what.starts_with("drags") => drags::run(what, files),
         other => panic!("{other}"),
     }
 }
@@ -459,16 +489,20 @@ fn window() -> HWND {
 }
 
 /// Files of another program, which says what is done with them.
-#[implement(IDataObject)]
+#[implement(IDataObject, IDataObjectAsyncCapability, Agile = false)]
 struct Files {
     files: Vec<PathBuf>,
     wants: u32,
+    /// Whoever takes them may go on reading after the drop. It says whether
+    /// somebody does.
+    later: Option<Cell<bool>>,
 }
 /// Files it only promises. Each is `name>content`, and a content that ends in
 /// `…` breaks off there. `name/` is a folder.
-#[implement(IDataObject)]
+#[implement(IDataObject, IDataObjectAsyncCapability, Agile = false)]
 struct Promises {
     all: Vec<String>,
+    later: Option<Cell<bool>>,
 }
 impl Promises {
     fn parts(&self, i: usize) -> (&str, &str) {
@@ -610,3 +644,5 @@ object!(
         of("ZoneIdentifier", -1, TYMED_HGLOBAL)
     ]
 );
+// Below the macros it uses.
+pub mod drags;
