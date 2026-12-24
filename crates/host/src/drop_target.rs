@@ -121,7 +121,9 @@ fn format() -> FORMATETC {
         ..Default::default()
     }
 }
-#[implement(IDropTarget)]
+/// Its queues are those of the thread of the window. Windows calls it there
+/// for another program only if it says that it is not agile.
+#[implement(IDropTarget, Agile = false)]
 struct Target {
     win: HWND,
     valid: Cell<bool>,
@@ -249,7 +251,7 @@ impl IDropTarget_Impl for Target_Impl {
     }
 }
 /// Takes files dragged onto a Notch, for the Shelf.
-#[implement(IDropTarget)]
+#[implement(IDropTarget, Agile = false)]
 struct ShelfTarget {
     win: HWND,
     valid: Cell<bool>,
@@ -360,6 +362,148 @@ pub fn register_shelf(win: HWND) -> Registration {
         eprintln!("The Shelf takes no dropped files: {e}")
     }
     Registration(win, result.is_ok())
+}
+/// Another program is never on the thread of the window. What it lets go has
+/// to be found there all the same, by the Dock, its bin and the Shelf.
+#[test]
+fn what_another_program_lets_go_arrives() {
+    use windows::{
+        core::{w, AgileReference, BOOL, HRESULT},
+        Win32::{
+            Foundation::{HGLOBAL, S_OK},
+            System::{Com::*, Memory::*},
+        },
+    };
+    /// A program that drags one file, as far as a window can tell.
+    #[implement(IDataObject, Agile = false)]
+    struct Drags(PathBuf);
+    #[allow(non_snake_case)]
+    impl IDataObject_Impl for Drags_Impl {
+        fn GetData(&self, _: *const FORMATETC) -> Result<STGMEDIUM> {
+            use std::os::windows::ffi::OsStrExt;
+            let head = size_of::<DROPFILES>();
+            let name: Vec<u16> = self.0.as_os_str().encode_wide().chain([0, 0]).collect();
+            unsafe {
+                let h: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, head + name.len() * 2)?;
+                let to = GlobalLock(h).cast::<u8>();
+                to.cast::<DROPFILES>().write_unaligned(DROPFILES {
+                    pFiles: head as u32,
+                    fWide: true.into(),
+                    ..Default::default()
+                });
+                std::ptr::copy_nonoverlapping(name.as_ptr(), to.add(head).cast(), name.len());
+                let _ = GlobalUnlock(h);
+                Ok(STGMEDIUM {
+                    tymed: TYMED_HGLOBAL.0 as u32,
+                    u: STGMEDIUM_0 { hGlobal: h },
+                    ..Default::default()
+                })
+            }
+        }
+        fn GetDataHere(&self, _: *const FORMATETC, _: *mut STGMEDIUM) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn QueryGetData(&self, _: *const FORMATETC) -> HRESULT {
+            S_OK
+        }
+        fn GetCanonicalFormatEtc(&self, _: *const FORMATETC, _: *mut FORMATETC) -> HRESULT {
+            E_NOTIMPL
+        }
+        fn SetData(&self, _: *const FORMATETC, _: *const STGMEDIUM, _: BOOL) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn EnumFormatEtc(&self, _: u32) -> Result<IEnumFORMATETC> {
+            Err(E_NOTIMPL.into())
+        }
+        fn DAdvise(&self, _: *const FORMATETC, _: u32, _: Ref<IAdviseSink>) -> Result<u32> {
+            Err(E_NOTIMPL.into())
+        }
+        fn DUnadvise(&self, _: u32) -> Result<()> {
+            Err(E_NOTIMPL.into())
+        }
+        fn EnumDAdvise(&self) -> Result<IEnumSTATDATA> {
+            Err(E_NOTIMPL.into())
+        }
+    }
+    let file = std::env::temp_dir().join("sable dragged.txt");
+    let _com = events::Apartment::enter();
+    let class = w!("STATIC");
+    let win = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            class,
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            None,
+            None,
+        )
+    }
+    .unwrap();
+    set_bin(
+        win,
+        Some(RECT {
+            left: 500,
+            top: 0,
+            right: 600,
+            bottom: 100,
+        }),
+    );
+    let (valid, binnable) = (Cell::new(false), Cell::new(false));
+    let dock: IDropTarget = Target {
+        win,
+        valid,
+        binnable,
+    }
+    .into();
+    let valid = Cell::new(false);
+    let shelf: IDropTarget = ShelfTarget { win, valid }.into();
+    for (target, x) in [(&dock, 10), (&dock, 550), (&shelf, 10)] {
+        // As Windows hands it to the program that drags.
+        let (way, dragged) = (AgileReference::new(target).unwrap(), file.clone());
+        let other = std::thread::spawn(move || unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok().unwrap();
+            let target = way.resolve().unwrap();
+            let object: IDataObject = Drags(dragged).into();
+            let (at, keys) = (POINTL { x, y: 10 }, MODIFIERKEYS_FLAGS(0));
+            let all = (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK).0;
+            let mut effect = DROPEFFECT(all);
+            target.DragEnter(&object, keys, at, &mut effect).unwrap();
+            let over = effect;
+            effect = DROPEFFECT(all);
+            target.Drop(&object, keys, at, &mut effect).unwrap();
+            drop((object, target, way));
+            CoUninitialize();
+            over
+        });
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !other.is_finished() && std::time::Instant::now() < end {
+            let mut m = MSG::default();
+            unsafe {
+                while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&m);
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1))
+        }
+        let over = other.join().unwrap();
+        let bin = x == 550;
+        let came = (take().map(|d| d.1), take_bin(), take_shelf());
+        let one = Some(vec![file.clone()]);
+        let (wants, what) = match (target == &shelf, bin) {
+            (true, _) => (DROPEFFECT_COPY, (None, None, one)),
+            (_, true) => (DROPEFFECT_MOVE, (None, one, None)),
+            _ => (DROPEFFECT_LINK, (one, None, None)),
+        };
+        assert_eq!((over, came), (wants, what))
+    }
+    set_bin(win, None);
+    unsafe { DestroyWindow(win) }.unwrap()
 }
 /// The Shelf takes a file it may point at and nothing else: a path on the
 /// excluded drive is dropped from the list, and a drag of only such paths,
