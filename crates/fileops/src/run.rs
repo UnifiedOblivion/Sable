@@ -1587,10 +1587,11 @@ impl<'a> Run<'a> {
         self.stopping()?;
         for n in self.left(&[Act::Folder]).into_iter().rev() {
             let (to, from) = (self.to(n), self.item(n).from.clone());
-            if self.job.cancelled {
+            let restores = self.job.plan.kind == Kind::Restore;
+            if self.job.cancelled || restores {
                 // One that this job made and put nothing into goes again.
                 let back = match self.job.state[n].made {
-                    None => true,
+                    None => self.job.cancelled,
                     Some(made) => {
                         self.unpin();
                         let source = from.clone().zip(self.item(n).was);
@@ -1600,12 +1601,24 @@ impl<'a> Run<'a> {
                             // can say that, and it stays.
                             Ok(false) => made.id != 0,
                             // It went before a cut, or with the one above it.
-                            Err(why) => why == Trouble::Missing,
+                            Err(Trouble::Missing) => true,
+                            Err(Trouble::NotEmpty) => false,
+                            Err(why) => {
+                                if restores {
+                                    self.note(n, Note::Stays(why))
+                                }
+                                false
+                            }
                         }
                     }
                 };
                 if back {
-                    self.end(n, End::Cancelled);
+                    let end = if self.job.cancelled {
+                        End::Cancelled
+                    } else {
+                        End::Nothing
+                    };
+                    self.end(n, end);
                     continue;
                 }
             }
@@ -4255,6 +4268,18 @@ impl<'a> Run<'a> {
             let done = self.sofar.ends[n] == Some(End::Done) && !known;
             if let (Some(to), Some(asked), true) = (&item.to, &item.asked, done) {
                 notes.extend((to.name != *asked).then(|| Note::Named(to.name.clone())))
+            }
+            // What came out of the bin, and its folder leads elsewhere by now.
+            let done = self.sofar.ends[n] == Some(End::Done) && item.act == Act::Restore;
+            if let (Some(to), Some(was), true) = (&item.to, &item.known, done) {
+                let shown = &self.job.plan.folders[to.folder as usize].shown;
+                let name = notes.iter().find_map(|n| match n {
+                    Note::Named(name) => Some(name),
+                    _ => None,
+                });
+                let at = shown.join(name.unwrap_or(&to.name).os());
+                let same = was.parent().is_some_and(|p| same_path(p, shown));
+                notes.extend((!same).then_some(Note::Elsewhere(at)))
             }
         }
         let take = |(end, notes): (&Option<End>, &Vec<Note>)| Ended {

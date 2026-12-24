@@ -322,7 +322,11 @@ fn a_folder_that_is_a_link_now() {
         .unwrap();
     let report = w.engine.report(r.id).unwrap();
     let elsewhere = read(&room, "c/one.txt").is_some();
-    assert!(!elsewhere || !report.rest.is_empty(), "{report:?} {r:?}")
+    assert!(!elsewhere || !report.rest.is_empty(), "{report:?} {r:?}");
+    // In full, as its name alone says nothing. And that is no trouble.
+    let at = room.at(r"c\one.txt");
+    assert_eq!(r.ends[0].notes, [Note::Elsewhere(at)]);
+    assert!(r.ends[0].well())
 }
 
 struct Stops(Instant, u64, Mutex<bool>);

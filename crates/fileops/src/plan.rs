@@ -409,6 +409,16 @@ impl Draft {
             }
             more.into_iter().for_each(|n| self.dropped[n] = Drop::Quiet)
         }
+        // Out of the bin, a folder is only made for what comes back into it.
+        let mut used = HashSet::new();
+        for n in (0..self.dropped.len()).rev() {
+            let made = self.plan.kind == Kind::Restore && self.plan.items[n].act == Act::Folder;
+            if made && !used.contains(&n) {
+                self.dropped[n] = Drop::Quiet
+            } else if self.dropped[n] == Drop::No {
+                used.extend(self.needs[n])
+            }
+        }
         self.name_folders();
         for n in 0..self.plan.items.len() {
             if self.dropped[n] == Drop::Skipped {
@@ -1327,6 +1337,7 @@ impl Maker<'_> {
                 stamp: look.stamp,
                 place: src.folder.place.join(lies.os()),
             }),
+            known: Some(from.to_owned()),
             asked: Some(name.clone()),
             link: look.link(),
             folder: look.folder(),

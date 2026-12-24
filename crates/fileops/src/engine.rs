@@ -39,7 +39,10 @@ pub struct Past {
 
 fn report(job: &Job) -> Option<Report> {
     let ends = job.settled.as_ref()?;
-    let items = job.plan.items.iter().zip(ends).filter(|(_, e)| !e.plain());
+    // Nobody has asked for that folder, and it is not there.
+    let none = |i: &Item, e: &Ended| i.act == Act::Folder && e.end == End::Nothing;
+    let items = job.plan.items.iter().zip(ends);
+    let items = items.filter(|(i, e)| !e.plain() && !none(i, e));
     let rest = items.map(|(i, e)| (i.path(&job.plan.folders), e.clone()));
     Some(Report {
         id: job.id,
