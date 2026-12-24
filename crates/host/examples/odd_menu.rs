@@ -98,9 +98,34 @@ fn note(line: &str) {
 }
 
 /// Its manner, and how many files it was given.
-#[implement(IShellExtInit, IContextMenu2, IExplorerCommand)]
+#[implement(IShellExtInit, IContextMenu2, IExplorerCommand, IExecuteCommand)]
 struct Odd(Manner, AtomicU32);
 
+/// Opens a file, where Windows has a library for that and no program.
+impl IExecuteCommand_Impl for Odd_Impl {
+    fn SetKeyState(&self, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn SetParameters(&self, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn SetPosition(&self, _: &POINT) -> Result<()> {
+        Ok(())
+    }
+    fn SetShowWindow(&self, _: i32) -> Result<()> {
+        Ok(())
+    }
+    fn SetNoShowUI(&self, _: BOOL) -> Result<()> {
+        Ok(())
+    }
+    fn SetDirectory(&self, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn Execute(&self) -> Result<()> {
+        note("opened");
+        Ok(())
+    }
+}
 impl IShellExtInit_Impl for Odd_Impl {
     fn Initialize(&self, _: *const ITEMIDLIST, data: Ref<IDataObject>, _: HKEY) -> Result<()> {
         const FILES: u16 = 15;

@@ -125,6 +125,7 @@ pub fn fallback(path: &str) -> Option<Image> {
     shell_icon(path, false)
 }
 fn shell_icon(path: &str, by_type: bool) -> Option<Image> {
+    let _others = crate::listing::KeptOut::of_icon(Path::new(path));
     unsafe {
         let mut file = SHFILEINFOW::default();
         if SHGetFileInfoW(
@@ -246,6 +247,7 @@ fn framed(img: &Image) -> bool {
         .all(|y| (0..w).all(|x| alpha(x, y) < 96 || middle.contains(&x) && middle.contains(&y)))
 }
 pub fn extract(path: &str) -> Option<Image> {
+    let _others = crate::listing::KeptOut::of_icon(Path::new(path));
     unsafe {
         if let Ok(f) =
             SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(&HSTRING::from(path), None)

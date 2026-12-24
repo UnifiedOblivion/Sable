@@ -97,6 +97,7 @@ fn ask(ending: &str, px: u32) -> Kind {
     waits::may();
     // Without one the shell answers for some types and not for others.
     let _apartment = Apartment::enter();
+    let _others = KeptOut::of_icons(ending);
     let blank = blank();
     let name: String = if ending.is_empty() {
         "file".into()
@@ -216,6 +217,7 @@ pub fn own_icon(path: &Path, px: u32) -> Option<Image> {
     if kept_out(path) {
         return None;
     }
+    let _others = KeptOut::of_icon(path);
     blank();
     unsafe {
         let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None).ok()?;

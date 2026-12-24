@@ -148,6 +148,11 @@ impl Work {
         let (post, hwnd) = (self.post.clone(), hwnd.0 as isize);
         away("open", move || {
             for path in paths {
+                if opens_inside(&path) {
+                    // Another maker's library would come into this process.
+                    post.send(News::OpensInside(hwnd, path));
+                    continue;
+                }
                 let done = open_file(&path);
                 post.send(News::Opened(hwnd, path, done))
             }

@@ -21,6 +21,8 @@ pub enum News {
     Completed(u64, Vec<String>),
     /// By the window it was opened from.
     Opened(isize, PathBuf, Opened),
+    /// Only the guest may open this one.
+    OpensInside(isize, PathBuf),
     Paste(isize, String),
     Watching(PathBuf, Option<Watch>),
     /// Something changed in a folder.
@@ -132,6 +134,7 @@ impl Manager {
                 self.draw_all()
             }
             News::Opened(hwnd, path, done) => self.opened(HWND(hwnd as _), &path, done),
+            News::OpensInside(hwnd, path) => self.open_in_guest(HWND(hwnd as _), &path),
             News::Paste(hwnd, text) => {
                 let hwnd = HWND(hwnd as _);
                 if let Some(i) = self.at(hwnd) {

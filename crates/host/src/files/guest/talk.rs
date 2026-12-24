@@ -118,6 +118,8 @@ pub enum Task {
     Choose,
     Share,
     Properties,
+    /// Open a file with a library that would come into Files itself.
+    Open,
 }
 /// What became of something with a window of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -460,7 +462,13 @@ impl Say {
     }
 }
 impl Task {
-    const ALL: [Self; 4] = [Self::Admin, Self::Choose, Self::Share, Self::Properties];
+    const ALL: [Self; 5] = [
+        Self::Admin,
+        Self::Choose,
+        Self::Share,
+        Self::Properties,
+        Self::Open,
+    ];
 }
 impl Step {
     const ALL: [Self; 3] = [Self::Loads, Self::Answers, Self::Does];

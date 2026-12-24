@@ -9,54 +9,13 @@ use super::{
     rows,
     talk::Entry,
 };
-use std::{collections::HashSet, ffi::c_void, sync::Arc};
+use platform_win::listing::KeptOut;
+use std::sync::Arc;
 use windows::{
     core::*,
-    Win32::{Foundation::*, System::Com::*, UI::Shell::*},
+    Win32::{Foundation::*, UI::Shell::*},
 };
 
-/// Stands in for a class that is not to be loaded, and makes nothing.
-#[implement(IClassFactory)]
-struct Nobody;
-impl IClassFactory_Impl for Nobody_Impl {
-    fn CreateInstance(&self, _: Ref<IUnknown>, _: *const GUID, _: *mut *mut c_void) -> Result<()> {
-        Err(CLASS_E_CLASSNOTAVAILABLE.into())
-    }
-    fn LockServer(&self, _: BOOL) -> Result<()> {
-        Ok(())
-    }
-}
-/// Classes that no code on this thread gets, for as long as this lives.
-#[derive(Default)]
-pub struct KeptOut {
-    classes: HashSet<u128>,
-    tickets: Vec<u32>,
-}
-impl KeptOut {
-    pub fn add(&mut self, classes: impl IntoIterator<Item = u128>) {
-        for class in classes {
-            if !self.classes.insert(class) {
-                continue;
-            }
-            let nobody: IUnknown = Nobody.into();
-            let id = GUID::from_u128(class);
-            // Only this thread sees it: others go on to load what they need.
-            let made = unsafe {
-                CoRegisterClassObject(&id, &nobody, CLSCTX_INPROC_SERVER, REGCLS_MULTIPLEUSE)
-            };
-            self.tickets.extend(made)
-        }
-    }
-}
-impl Drop for KeptOut {
-    fn drop(&mut self) {
-        for ticket in &self.tickets {
-            unsafe {
-                let _ = CoRevokeClassObject(*ticket);
-            }
-        }
-    }
-}
 /// Windows' own menu for a question.
 pub fn windows_menu(q: &Question) -> Result<IContextMenu> {
     unsafe {

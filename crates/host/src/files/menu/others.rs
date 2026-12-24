@@ -279,16 +279,22 @@ impl Manager {
     /// Something only the guest does, for Windows has a window for it in which
     /// others have a part.
     pub fn errand(&mut self, owner: HWND, what: Errand) {
+        match what {
+            Errand::Admin(path) => self.have_done(owner, Task::Admin, &[path]),
+            Errand::Choose(path) => self.have_done(owner, Task::Choose, &[path]),
+            Errand::Share(paths) => self.have_done(owner, Task::Share, &paths),
+            Errand::Properties(paths) => self.have_done(owner, Task::Properties, &paths),
+        }
+    }
+    /// A file that is opened by a library of another maker.
+    pub fn open_in_guest(&mut self, owner: HWND, path: &Path) {
+        self.have_done(owner, Task::Open, &[path.into()])
+    }
+    fn have_done(&mut self, owner: HWND, task: Task, paths: &[PathBuf]) {
         let Some(guest) = &self.menus.others.guest else {
             return;
         };
-        let (task, paths) = match what {
-            Errand::Admin(path) => (Task::Admin, vec![path]),
-            Errand::Choose(path) => (Task::Choose, vec![path]),
-            Errand::Share(paths) => (Task::Share, paths),
-            Errand::Properties(paths) => (Task::Properties, paths),
-        };
-        if let Some(on) = Target::these(&paths) {
+        if let Some(on) = Target::these(paths) {
             self.menus.others.called = true;
             let k = frame::scale(owner);
             let inside = |u: f32| (u * k) as i32;

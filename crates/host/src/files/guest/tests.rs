@@ -149,6 +149,27 @@ impl Odd {
         set(TYPE, "", PROGID);
         Self
     }
+    /// In every other place, too, from which Windows loads one for a type:
+    /// icons, pictures, hints, drops, properties.
+    pub fn everywhere(self) -> Self {
+        let id = known::braces(class(GOOD));
+        for place in [
+            "IconHandler",
+            "DropHandler",
+            r"PropertySheetHandlers\odd",
+            "{e357fccd-a995-4576-b01f-234630154e96}",
+            "{BB2E617C-0920-11d1-9A0B-00C04FC2D6C1}",
+            "{00021500-0000-0000-C000-000000000046}",
+            "{8895b1c6-b41f-4c1c-a562-0d564250836f}",
+        ] {
+            set(&format!(r"{PROGID}\shellex\{place}"), "", &id)
+        }
+        set(&format!(r"{PROGID}\DefaultIcon"), "", "%1");
+        let open = format!(r"{PROGID}\shell\open\command");
+        set(&open, "", "cmd /c rem %1");
+        set(&open, "DelegateExecute", &id);
+        self
+    }
     fn clear() {
         for n in 1..=OVERFLOWS {
             remove(&format!(r"CLSID\{}", known::braces(class(n))))

@@ -6,9 +6,9 @@ use super::{
     others::{opening, Filled},
     rows::{FIRST, LAST},
     talk::{Hear, Look, Step, Target, Who, Whole, GIVEN},
-    verbs::{windows_menu, KeptOut},
+    verbs::windows_menu,
 };
-use platform_win::Apartment;
+use platform_win::{listing::KeptOut, Apartment};
 use std::{
     cell::RefCell,
     rc::Rc,

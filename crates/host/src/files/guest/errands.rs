@@ -6,7 +6,7 @@ use super::{
     cell::{has_windows, rest, stay_for_windows, Hall, Lists, Owner},
     talk::{Step, Target, Task, Who},
 };
-use platform_win::Apartment;
+use platform_win::{listing, Apartment};
 use std::{
     path::PathBuf,
     sync::{
@@ -44,6 +44,7 @@ pub fn run(hall: Arc<Hall>, at: (u128, u16), task: Task, on: Target, place: (i32
                 Task::Choose => choose(&on, owner.0),
                 Task::Admin => admin(&on, owner.0),
                 Task::Share => share(&on, owner.0),
+                Task::Open => open(&on),
             });
             match done {
                 Err(e) if e.code() != ERROR_CANCELLED.to_hresult() => {
@@ -58,6 +59,13 @@ pub fn run(hall: Arc<Hall>, at: (u128, u16), task: Task, on: Target, place: (i32
 fn first(on: &Target) -> Result<HSTRING> {
     let path = on.paths().into_iter().next();
     Ok(HSTRING::from(path.ok_or(E_INVALIDARG)?.as_path()))
+}
+fn open(on: &Target) -> Result<()> {
+    let path = on.paths().into_iter().next().ok_or(E_INVALIDARG)?;
+    match listing::open_file(&path) {
+        listing::Opened::Failed(code) => Err(WIN32_ERROR(code).into()),
+        _ => Ok(()),
+    }
 }
 /// Say where things are on the display, as a folder does for what is dragged
 /// out of it.

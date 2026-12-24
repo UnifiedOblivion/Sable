@@ -2,6 +2,7 @@
 use super::{super::stage::*, *};
 use model::{Act, Change, Do};
 use std::{cell::RefCell, rc::Rc};
+mod law;
 mod others;
 
 /// Writes down what it is asked for, and does nothing.
