@@ -358,6 +358,26 @@ fn rename(room: &Room, all: &[(&str, &str)]) -> Ask {
 }
 pub const CASES: &[Case] = &[
     Case {
+        name: "a folder with a stream",
+        files: &[
+            ("a/dir/one.txt", "one"),
+            ("a/dir:side", "side of dir"),
+            ("b/", ""),
+        ],
+        rules: two_drives,
+        ask: |r| Ask::Move(vec![r.at("a/dir")], r.at("b")),
+        answer: replace,
+        gone: &[],
+        after: &[
+            "a/",
+            "b/",
+            "b/dir/",
+            "b/dir/one.txt=one",
+            "b/dir:side=side of dir",
+        ],
+        undo: true,
+    },
+    Case {
         name: "copy",
         files: TWO,
         rules: plain_rules,

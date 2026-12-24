@@ -26,6 +26,15 @@ pub const KEPT: usize = 50;
 /// something can still be deleted to make room.
 const SPARE: u64 = 1024 * 1024;
 
+/// Whether this record is written: always. A test build can leave out one kind.
+#[cfg(not(test))]
+pub fn written(_: &dyn Sys, _: &Record) -> bool {
+    true
+}
+#[cfg(test)]
+pub fn written(sys: &dyn Sys, record: &Record) -> bool {
+    takes(sys, Step::Record(wire::bytes(record)[0]))
+}
 fn file() -> Name {
     Name::text("journal").unwrap()
 }

@@ -3,7 +3,7 @@
 use crate::{
     guard::Will,
     job::*,
-    journal::{both, Journal, KEPT},
+    journal::{both, written, Journal, KEPT},
     names::*,
     plan::*,
     run::*,
@@ -179,10 +179,14 @@ impl Engine {
             };
             changes.push((*n, change));
         }
+        let answered = Record::Answered(changes);
+        if !written(&*self.sys, &answered) {
+            return Ok(());
+        }
         self.journal
             .lock()
             .unwrap()
-            .put(id, &[Record::Answered(changes)])
+            .put(id, &[answered])
             .map_err(|f| Trouble::Journal(f.code))
     }
     /// Jobs that are not settled, oldest first.

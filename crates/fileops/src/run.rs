@@ -7,7 +7,7 @@
 use crate::{
     guard::Will,
     job::*,
-    journal::Journal,
+    journal::{written, Journal},
     names::*,
     plan::{fits_bin, Question},
     prove, recover,
@@ -39,6 +39,11 @@ pub trait Watch: Sync {
     fn progress(&self, _: Progress) {}
     /// The user wants it to end. Asked between steps and while copying.
     fn stop(&self) -> bool {
+        false
+    }
+    /// The program has to end. The job stops at its next safe place, stays
+    /// open, and the next worker goes on with it. Asked as often as `stop`.
+    fn leave(&self) -> bool {
         false
     }
 }
@@ -74,6 +79,8 @@ enum Halt {
     /// nothing that depends on it may follow.
     Flush(Fault),
     Away,
+    /// The program was asked to end.
+    Leave,
 }
 type Go<T = ()> = Result<T, Halt>;
 
@@ -279,6 +286,7 @@ impl<'a> Run<'a> {
                 Halt::Journal(f) => Trouble::Journal(f.code),
                 Halt::Flush(f) => f.into(),
                 Halt::Away => Trouble::Gone,
+                Halt::Leave => Trouble::Left,
             });
         };
         (outcome, self.sofar)
@@ -466,8 +474,7 @@ impl<'a> Run<'a> {
             Record::Answered(i) => !i.is_empty(),
             _ => true,
         };
-        #[cfg(test)]
-        let has = |r: &Record| has(r) && takes(self.sys, Step::Record(crate::wire::bytes(r)[0]));
+        let has = |r: &Record| has(r) && written(self.sys, r);
         let records: Vec<_> = records.into_iter().filter(has).collect();
         if records.is_empty() {
             return Ok(());
@@ -560,7 +567,21 @@ impl<'a> Run<'a> {
         if !self.job.cancelled && self.watch.stop() {
             self.put(vec![Record::Cancelled])?;
         }
+        self.leaving()?;
         Ok(self.job.cancelled)
+    }
+    /// Only where the program could be killed as well, and always before a
+    /// step that was broken off for this is taken for one that failed.
+    fn leaving(&self) -> Go {
+        if self.watch.leave() {
+            return Err(Halt::Leave);
+        }
+        Ok(())
+    }
+    /// A copy or a comparison goes on. Once an old file is on its way out it
+    /// does so whatever the user says.
+    fn goes_on(&self, n: usize) -> bool {
+        (!self.watch.stop() || self.forward(n)) && !self.watch.leave()
     }
     /// One of the plan's folders, held open until the end or until `unpin`.
     fn folder(&mut self, n: u32, will: Will) -> Go<Res<Arc<Folder>>> {
@@ -1005,7 +1026,9 @@ impl<'a> Run<'a> {
             let same = !takes(sys, Step::ProofAgain) || self.proven(n, &held, target, &to.name)?;
             same.then_some((held, new)).ok_or(Trouble::Differs)
         };
-        match proven() {
+        let proof = proven();
+        self.leaving()?;
+        match proof {
             Err(why) => self.note(n, Note::Stays(why)),
             Ok((held, _new)) => {
                 self.put(vec![
@@ -1733,6 +1756,7 @@ impl<'a> Run<'a> {
             let r = self.proven(w.n, held, &targets[&w.n], &temporary(self.job.id, w.n));
             (w, r)
         });
+        self.leaving()?;
         let mut ready = copy;
         // A copy that is safe needs its source no more. Another item of this
         // job may be about to replace it.
@@ -2025,7 +2049,7 @@ impl<'a> Run<'a> {
                     self.bytes.store(before + done, Relaxed);
                     self.tell(self.items.load(Relaxed), false);
                 }
-                !self.watch.stop() || self.forward(n)
+                self.goes_on(n)
             };
             let r = self.write_one(n, source.as_deref(), &target, many, &notes, |a, b| {
                 self.sys.copy(a, b, &told)
@@ -2071,9 +2095,8 @@ impl<'a> Run<'a> {
                 .collect();
             let watch = self.watch;
             let forward = held.iter().any(|h| self.forward(h.0));
-            let said = self
-                .sys
-                .shell(&orders, false, &|_| !watch.stop() || forward);
+            let told = |_: u64| (!watch.stop() || forward) && !watch.leave();
+            let said = self.sys.shell(&orders, false, &told);
             drop(orders);
             for ((n, _, target, _, h, again), said) in held.into_iter().zip(said) {
                 let r = match said {
@@ -2301,7 +2324,7 @@ impl<'a> Run<'a> {
         let note = |note| notes.lock().unwrap().push((n, note));
         if self.item(n).link {
             let (a, b) = (sys.link_data(&held.file)?, sys.link_data(&temp)?);
-            if !crate::links::same(&a, &b) {
+            if takes(sys, Step::ProofOfLinks) && !crate::links::same(&a, &b) {
                 return Err(Trouble::Differs);
             }
         } else {
@@ -2362,7 +2385,7 @@ impl<'a> Run<'a> {
             // A link is made anew, without anything that is written on it.
             return Ok((same && held.streams.is_empty()) || !takes(sys, Step::ProofOfLinks));
         }
-        let told = |_: u64| !self.watch.stop() || self.job.cancelled || self.forward(n);
+        let told = |_: u64| self.goes_on(n) || (self.job.cancelled && !self.watch.leave());
         let back = sys.open(target, name, How::Disk)?;
         if takes(sys, Step::Proof) && !prove::same(sys, &held.file, &back, &told)? {
             return Ok(false);

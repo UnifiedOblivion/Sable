@@ -13,14 +13,17 @@ use std::{
     },
 };
 
-fn world(what: &str, all: &[(&str, &str)], rules: impl Fn(&Room) -> Rules) -> (Room, World) {
+pub fn world(what: &str, all: &[(&str, &str)], rules: impl Fn(&Room) -> Rules) -> (Room, World) {
     let room = Room::new(what);
     files(&room, all);
     let world = World::new(&room, rules(&room)).unwrap();
     (room, world)
 }
 /// Somebody does this, once, before the first call of which that is true.
-fn before(when: impl Fn(Call, &Path) -> bool + Send + Sync + 'static, deed: Deed2) -> Option<Hook> {
+pub fn before(
+    when: impl Fn(Call, &Path) -> bool + Send + Sync + 'static,
+    deed: Deed2,
+) -> Option<Hook> {
     let done = AtomicBool::new(false);
     Some(Box::new(move |_, call, path| {
         if !done.load(SeqCst) && when(call, path) && !done.swap(true, SeqCst) {
@@ -29,36 +32,36 @@ fn before(when: impl Fn(Call, &Path) -> bool + Send + Sync + 'static, deed: Deed
     }))
 }
 type Deed2 = Box<dyn Fn() + Send + Sync>;
-fn ends_with(path: &Path, end: &str) -> bool {
+pub fn ends_with(path: &Path, end: &str) -> bool {
     let text = plain(path).to_string_lossy().to_lowercase();
     text.ends_with(end)
 }
 /// Every content below the room, streams and bins included.
-fn has(room: &Room, content: &str) -> bool {
+pub fn has(room: &Room, content: &str) -> bool {
     tree(room.path()).values().any(|v| v == content)
 }
-fn read(room: &Room, path: &str) -> Option<String> {
+pub fn read(room: &Room, path: &str) -> Option<String> {
     fs::read_to_string(room.at(path)).ok()
 }
-fn begin(w: &World, ask: &Ask, answer: fn(&Question) -> Answer) -> JobId {
+pub fn begin(w: &World, ask: &Ask, answer: fn(&Question) -> Answer) -> JobId {
     let mut draft = w.engine.plan(w.lab.random(), ask);
     let answers: Vec<_> = draft.questions.iter().map(|q| (q.id, answer(q))).collect();
     draft.answer(&*w.lab, &answers);
     w.engine.begin(draft).unwrap().0
 }
-fn copy(room: &Room, from: &[&str], to: &str) -> Ask {
+pub fn copy(room: &Room, from: &[&str], to: &str) -> Ask {
     Ask::Copy(
         from.iter().map(|f| room.at(f)).collect(),
         room.at(to),
         false,
     )
 }
-fn moved(room: &Room, from: &[&str], to: &str) -> Ask {
+pub fn moved(room: &Room, from: &[&str], to: &str) -> Ask {
     Ask::Move(from.iter().map(|f| room.at(f)).collect(), room.at(to))
 }
 /// The first call after the journal is open, for a job that is cut from there
 /// on.
-fn opened() -> u64 {
+pub fn opened() -> u64 {
     let (_room, w) = world("opened", &[], plain_rules);
     w.lab.count() + 1
 }
@@ -584,45 +587,54 @@ fn s6_notes_survive_a_stop() {
     ];
     for (all, rules, note) in cases {
         for n in opened().. {
-            let (room, w) = world("s6", all, |r| Rules {
-                stop: Some(Stop::After(n)),
-                ..rules(r)
-            });
-            // Somebody writes to it, or has just done so.
-            let held = (note == Note::InUse).then(|| {
-                fs::File::options()
-                    .append(true)
-                    .open(room.at("a/1"))
-                    .unwrap()
-            });
-            let ask = copy(&room, &["a/1"], "b");
-            let draft = w.engine.plan(7, &ask);
-            if note == Note::Newer {
-                fs::write(room.at("a/1"), "newer").unwrap()
-            }
-            if draft.refused.is_none() && draft.questions.is_empty() {
-                let _ = w.begin(draft, replace);
-            }
-            let stopped = w.lab.stopped();
-            drop((w, held));
-            let w = World::new(&room, rules(&room)).unwrap();
-            w.repair(replace).unwrap();
-            let job = w.engine.jobs().pop();
-            let copied = w.lab.log().iter().any(|l| l.call == Call::Copy);
-            let end = job.and_then(|j| j.settled).and_then(|mut e| e.pop());
-            if let (Some(end), false) = (end, copied) {
-                if end.end == End::Done {
-                    assert!(
-                        end.notes.contains(&note),
-                        "after {n}: {end:?} without {note:?}"
-                    )
-                }
+            let (stopped, end) = noted(all, rules, &note, n, None);
+            if let Some(end) = end {
+                assert!(
+                    end.notes.contains(&note),
+                    "after {n}: {end:?} without {note:?}"
+                )
             }
             if !stopped {
                 break;
             }
         }
     }
+}
+/// A copy of which this is to be said, stopped after a call and repaired.
+/// Whether it was stopped, and how it ended when the repair did not copy again.
+pub fn noted(
+    all: &[(&str, &str)],
+    rules: fn(&Room) -> Rules,
+    note: &Note,
+    n: u64,
+    without: Option<Step>,
+) -> (bool, Option<Ended>) {
+    let (room, w) = world("s6", all, |r| Rules {
+        stop: Some(Stop::After(n)),
+        without,
+        ..rules(r)
+    });
+    // Somebody writes to it, or has just done so.
+    let held = (*note == Note::InUse).then(|| {
+        let mut open = fs::File::options();
+        open.append(true).open(room.at("a/1")).unwrap()
+    });
+    let draft = w.engine.plan(7, &copy(&room, &["a/1"], "b"));
+    if *note == Note::Newer {
+        fs::write(room.at("a/1"), "newer").unwrap()
+    }
+    if draft.refused.is_none() && draft.questions.is_empty() {
+        let _ = w.begin(draft, replace);
+    }
+    let stopped = w.lab.stopped();
+    drop((w, held));
+    let w = World::new(&room, rules(&room)).unwrap();
+    w.repair(replace).unwrap();
+    let copied = w.lab.log().iter().any(|l| l.call == Call::Copy);
+    let settled = w.engine.jobs().pop().and_then(|j| j.settled);
+    let end = settled.and_then(|mut e| e.pop());
+    let end = end.filter(|e| !copied && e.end == End::Done);
+    (stopped, end)
 }
 /// S7: "in the bin" is on record, and the cut has brought the file back.
 #[test]

@@ -5,7 +5,7 @@
 use super::{power::*, stops::*, world::*};
 use crate::{job::*, journal, lab::*, sys::*};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::Path,
 };
 
@@ -87,6 +87,8 @@ struct Reader {
     names: HashMap<VolumeId, Vec<String>>,
     /// New files on a stick that were not flushed again under their name.
     on_stick: BTreeMap<String, String>,
+    /// The same from before a cut, when nobody knows whether they were.
+    unsure: BTreeSet<String>,
     changes: usize,
 }
 impl Reader {
@@ -158,6 +160,12 @@ impl Reader {
                 }
                 Record::InPlace(all) | Record::Made(all) => each(stamps(all))?,
                 Record::InBin(all) | Record::SourceBinned(all) => each(binned(all))?,
+                // The name that an old file has now.
+                Record::Noted(all) => {
+                    let named = |n: &Note| matches!(n, Note::OldNamed(_));
+                    let all = all.iter().filter(|i| i.1.iter().any(named));
+                    each(all.map(|i| i.0 as usize).collect())?
+                }
                 Record::Settled(_) | Record::Cleared => {
                     each((0..job.plan.items.len()).collect())?;
                     let all = job.plan.folders.iter().map(|f| f.volume);
@@ -188,6 +196,7 @@ impl Reader {
                     return bad("its content is not on the disk");
                 }
                 self.name(l.volume, l.to.as_ref().unwrap());
+                self.unsure.remove(&to);
                 // A new file, whose source may be about to go. For all other
                 // names the flush of the drive has to do.
                 if l.id == 0 && self.any(|_, _, _, p| p.temp.as_ref() == Some(&from)) {
@@ -300,7 +309,7 @@ impl Reader {
                     "its source goes, and nobody has proven it"
                 } else if self.names.contains_key(&p.volume.unwrap()) {
                     "its source goes, and its name is not on the disk"
-                } else if self.on_stick.values().any(|t| t == to) {
+                } else if self.on_stick.values().any(|t| t == to) || self.unsure.contains(to) {
                     "its source goes, and on a stick it was not flushed by its name"
                 } else {
                     return Ok(());
@@ -344,6 +353,7 @@ impl Reader {
                 self.contents
                     .retain(|k, _| *k != at && !k.starts_with(&format!("{at}:")));
                 self.on_stick.remove(&at);
+                self.unsure.remove(&at);
                 // On a stick the flush of one file says nothing of others. The
                 // log has a folder with its ID, and no file of a stick has one.
                 self.flushed(l.volume.unwrap(), l.id != 0 || l.folder);
@@ -362,6 +372,14 @@ pub fn check(log: &[Line], before: Vec<Job>, cut: bool) -> Result<usize, String>
         ..Reader::default()
     };
     if cut {
+        for job in reader.jobs.iter().filter(|j| !j.closed()) {
+            for (n, s) in job.state.iter().enumerate() {
+                let stick = s.safe.is_some_and(|s| s.id == 0);
+                if stick && job.plan.items[n].act == Act::Carry {
+                    reader.unsure.extend(places(job, n).to)
+                }
+            }
+        }
         let open = reader.jobs.iter().filter(|j| !j.closed());
         reader.names = open
             .flat_map(changed)

@@ -34,7 +34,8 @@ impl Dice {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
-        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) % n
+        // The low bits of this are hardly thrown at all.
+        (self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 24) % n
     }
     pub fn of<'a, T>(&mut self, all: &'a [T]) -> &'a T {
         &all[self.below(all.len() as u64) as usize]
@@ -153,6 +154,18 @@ fn stream_of(path: &Path, stream: &str) -> PathBuf {
         path.push(stream)
     }
     path.into()
+}
+/// Remove what is there, read-only or not. A folder that somebody else has put
+/// something into stays.
+#[allow(clippy::permissions_set_readonly_false)]
+fn gone(path: &Path) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return;
+    };
+    let mut p = meta.permissions();
+    p.set_readonly(false);
+    let _ = fs::set_permissions(path, p);
+    let _ = fs::remove_file(path).or_else(|_| fs::remove_dir(path));
 }
 /// Change what is in a file, and nothing that anybody could see of it from
 /// outside: a page that never came does not change the time.
@@ -431,13 +444,7 @@ impl Disk {
         let (What::Gone(_, grave) | What::Swapped(_, _, grave)) = &did.what else {
             return;
         };
-        let Ok(meta) = fs::symlink_metadata(grave) else {
-            return;
-        };
-        let mut p = meta.permissions();
-        p.set_readonly(false);
-        let _ = fs::set_permissions(grave, p);
-        let _ = fs::remove_file(grave).or_else(|_| fs::remove_dir(grave));
+        gone(grave)
     }
     /// A file was flushed. NTFS writes its names down in one row, so all of
     /// the drive's are there with it. A stick has only this file's. And nobody
@@ -529,14 +536,7 @@ impl Disk {
             file.write_all(&is).unwrap()
         };
         match &d.what {
-            What::Made(spot) => {
-                let path = self.path(spot);
-                let mut p = fs::symlink_metadata(&path).unwrap().permissions();
-                p.set_readonly(false);
-                let _ = fs::set_permissions(&path, p);
-                // Not empty: somebody else has put something into it.
-                let _ = fs::remove_file(&path).or_else(|_| fs::remove_dir(&path));
-            }
+            What::Made(spot) => gone(&self.path(spot)),
             What::Named(from, to) => fs::rename(self.path(to), self.path(from)).unwrap(),
             What::Gone(spot, grave) => fs::rename(grave, self.path(spot)).unwrap(),
             What::Swapped(from, to, grave) => {
