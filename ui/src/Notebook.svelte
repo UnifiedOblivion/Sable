@@ -35,7 +35,7 @@
     ['gear','Sable','“Set hover lift to 75%” · “Undo last setting”'],
     ['wave','Writing','“Set the writing style for Slack to concise”'],
     ['app','Apps','“Open VS Code” · “Minimize this window” · “Quit Discord”'],
-    ['sound','Volume','“Set Slack volume to 30%”'],
+    ['sound','Volume','“Turn the volume down” · “Set Slack to 30%” · “Mute Discord”'],
     ['search','Find','“Search Notepad for release notes”'],
     ['play','Local media','“Find photos of London” · “Create a playlist of jazz”'],
   ]
@@ -254,7 +254,7 @@
 {/if}
 <h2>Ask Sable<span>Say these with the Ask shortcut</span></h2>
 <section id="s-desktop_actions" class:found={found==='desktop_actions'}>
-  <div class="row"><div>Sable and Windows actions<small>Use a new Ask to change settings or control apps. Closing a window or quitting an app requires approval. Say “Undo last setting” to reverse your last voice change.</small></div><Switch label="Windows actions" checked={enabled} onchange={onchange}/></div>
+  <div class="row"><div>Sable and Windows actions<small>Use a new Ask to change settings or control apps. An app that asks whether to save stays open. Only “Force quit” needs your approval. Say “Undo last setting” to reverse your last voice change.</small></div><Switch label="Windows actions" checked={enabled} onchange={onchange}/></div>
   {#each samples as [icon,label,say]}
     <div class="row sample" class:off={!enabled}><Icon name={icon} size={16}/><span>{label}</span><small>{say}</small></div>
   {/each}
