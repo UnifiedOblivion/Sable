@@ -280,6 +280,8 @@ impl Manager {
             Want::Errand(what) => self.errand(hwnd, what),
             Want::Keep => self.keep(hwnd, i),
             Want::Window(what) => self.whole(hwnd, i, what),
+            // Windows is not asked to drag them yet.
+            Want::Drag(..) | Want::Drop(_) => {}
         }
     }
     fn keep(&mut self, hwnd: HWND, i: usize) {

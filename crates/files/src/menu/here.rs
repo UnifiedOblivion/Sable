@@ -78,7 +78,7 @@ impl Files {
         }
     }
     /// The chosen files, or what is chosen on a page, if there is any.
-    fn picked(&self) -> Option<On> {
+    pub(crate) fn picked(&self) -> Option<On> {
         if self.has_page() {
             let pane = self.at_pane();
             return self.at_spot(Spot::Cell(pane, self.cell_on(pane)?));
@@ -234,6 +234,7 @@ impl Files {
                 };
                 self.want(Want::Change(change))
             }
+            Do::Drop(verb) => self.want(Want::Drop(*verb)),
             Do::CopyPath => {
                 let quoted = |p: &PathBuf| format!("\"{}\"", p.display());
                 let all: Vec<String> = on.paths().iter().map(quoted).collect();
@@ -246,7 +247,7 @@ impl Files {
             Do::Share => self.want(Want::Errand(Errand::Share(on.paths()))),
             Do::Properties => self.want(Want::Errand(Errand::Properties(on.paths()))),
             Do::With(_) | Do::Whole | Do::Theirs(_) | Do::Again(_) => return false,
-            Do::Page(_) | Do::Back | Do::Nothing => {}
+            Do::Page(_) | Do::Back | Do::Leave | Do::Nothing => {}
         }
         true
     }

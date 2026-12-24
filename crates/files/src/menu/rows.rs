@@ -282,6 +282,20 @@ fn of_bin(can: Can) -> Vec<Row> {
         only_if(can.bin, empty_bin()).into_iter().collect(),
     ])
 }
+fn of_dropped(verbs: &[Verb]) -> Vec<Row> {
+    let row = |v: &Verb| {
+        let glyph = match v {
+            Verb::Copy => Glyph::Plus,
+            Verb::Link => Glyph::Reply,
+            Verb::Move | Verb::Bin => Glyph::Right,
+        };
+        Row::new(Do::Drop(*v), words::drop_here(*v), glyph, "")
+    };
+    groups([
+        verbs.iter().map(row).collect(),
+        vec![Row::new(Do::Leave, words::CANCEL, Glyph::Close, "Esc")],
+    ])
+}
 /// What a menu for this can hold of ours. A key does what its row does, and
 /// nothing where there is none.
 pub(super) fn own(files: &Files, on: &On) -> Vec<Row> {
@@ -297,6 +311,7 @@ pub(super) fn own(files: &Files, on: &On) -> Vec<Row> {
         On::Folder(_) => of_folder(files, can),
         On::Place(_) => of_place(on.place(), can),
         On::Tab(i, _) => of_tab(files, *i, on.place().is_none()),
+        On::Dropped(_, verbs) => of_dropped(verbs),
     }
 }
 fn of_folder(files: &Files, can: Can) -> Vec<Row> {

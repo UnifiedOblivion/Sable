@@ -14,6 +14,7 @@ use render::{
 
 mod bars;
 mod doing;
+mod drag;
 mod groups;
 mod icons;
 mod ledger;
@@ -211,7 +212,8 @@ impl Files {
         self.draw_batch(c, s);
         self.draw_ledger(c, s);
         self.draw_choices(c, s);
-        self.draw_focus(c, s)
+        self.draw_focus(c, s);
+        self.draw_drag(c, s)
     }
     /// A third of the window, for a device that draws it for the first time
     /// and would take too long for all of it at once.

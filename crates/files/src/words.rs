@@ -1,5 +1,5 @@
 //! Every word the window shows or a screen reader says, in one place.
-use crate::{menu::Refusal, names::Bad, Deed, Shape};
+use crate::{menu::Refusal, names::Bad, Deed, Shape, Verb};
 use platform_win::{
     insides::Summary,
     listing::{
@@ -492,6 +492,18 @@ pub fn ejected(drive: &str, how: &Ejected) -> String {
 pub fn drive_gone(drive: &str) -> String {
     format!("{drive} is not here any more")
 }
+/// Beside the pointer, while files are dragged: what letting go would do.
+/// `%1` is the folder, and Windows wants it written so.
+pub fn dropped(verb: Verb) -> &'static str {
+    match verb {
+        Verb::Move | Verb::Bin => "Move to %1",
+        Verb::Copy => "Copy to %1",
+        Verb::Link => "Create shortcut in %1",
+    }
+}
+pub const INTO_ITSELF: &str = "A folder can’t go into itself";
+/// Whoever drags them does not let them go here.
+pub const NOT_LET: &str = "This can’t be put here";
 pub fn reading(n: usize) -> String {
     if n == 0 {
         "Reading".into()

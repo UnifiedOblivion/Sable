@@ -105,7 +105,7 @@ impl Files {
             marks::cloud(c, s, &f.list, e, (x + 3., y + 3.), ink)
         }
     }
-    fn draw_icon(
+    pub(super) fn draw_icon(
         &self,
         c: &Canvas,
         s: &Skin,

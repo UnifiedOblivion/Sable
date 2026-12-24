@@ -18,6 +18,7 @@ use std::{
 pub mod batch;
 mod chosen;
 mod doing;
+mod drag;
 mod draw;
 mod expect;
 mod field;
@@ -52,6 +53,7 @@ pub mod words;
 pub use batch::Batch;
 pub use chosen::Chosen;
 pub use doing::{Doing, Step};
+pub use drag::{Cargo, May, Not, Verb};
 pub use draw::Skin;
 pub use expect::Cut;
 pub use field::Field;
@@ -216,6 +218,10 @@ pub enum Want {
     Menu(menu::Wish),
     /// Something that changes files. Nothing here ever does that itself.
     Change(menu::Change),
+    /// These files hang on the pointer now. With true it was the right button.
+    Drag(menu::Picked, bool),
+    /// This was chosen for files the right button has let go here.
+    Drop(Verb),
     /// One change back, or with true forward again.
     Turn(bool),
     /// Something about the job with this number.
@@ -337,6 +343,8 @@ pub struct Files {
     pub note: Option<String>,
     /// Files that wait for a yes before they are opened.
     asking: Option<Vec<PathBuf>>,
+    /// Files that are dragged over it.
+    drag: Option<drag::Over>,
     /// The job in the line at the foot.
     doing: Option<Doing>,
     /// What a step back would take back, and a step forward do again, as the
@@ -391,6 +399,7 @@ impl Files {
             active_since: 0.,
             note: None,
             asking: None,
+            drag: None,
             doing: None,
             turns: None,
             acts: 0,
