@@ -28,7 +28,7 @@ pub enum Will {
 pub enum No {
     /// Not a full path, or one with `..` in it.
     Path,
-    /// The drive that tests and debug builds leave alone, whatever is asked.
+    /// A drive that Sable leaves alone, whatever is asked.
     Drive,
     /// Outside the one folder a test may touch.
     Outside,
@@ -77,6 +77,12 @@ fn drive_d(path: &Path) -> bool {
         .unwrap_or(&text);
     let mut at = text.chars();
     matches!(at.next(), Some('d' | 'D')) && at.next() == Some(':')
+}
+/// Whether Sable leaves this drive alone, by the list in Settings. The engine
+/// is told those it knows by their numbers, and one can be listed by its letter
+/// alone, as `D:` is in the settings of a Sable before the list.
+fn left_alone(path: &Path) -> bool {
+    drive_d(path) || platform_win::apart::holds(path)
 }
 /// What of `path` lies below `base`, or nothing when it is not inside.
 fn below<'a>(path: &'a Path, base: &Path) -> Option<Vec<Component<'a>>> {
@@ -158,7 +164,7 @@ impl Guard {
         if path.as_os_str().is_empty() {
             return Err(No::Path);
         }
-        if drive_d(path) {
+        if left_alone(path) {
             return Err(No::Drive);
         }
         let path = verbatim(path).ok_or(No::Path)?;
@@ -172,7 +178,7 @@ impl Guard {
     }
     /// By the place it led to.
     pub fn after(&self, place: &Path, dos: &Path, volume: &VolumeId, will: Will) -> Result<(), No> {
-        if drive_d(dos) || drive_d(place) {
+        if left_alone(dos) || left_alone(place) {
             return Err(No::Drive);
         }
         match &self.0 {
@@ -192,7 +198,7 @@ impl Guard {
     /// came there out of its own folder, and Windows' own note beside it says
     /// where that was.
     pub fn bin(&self, place: &Path) -> Result<(), No> {
-        if drive_d(place) {
+        if left_alone(place) {
             return Err(No::Drive);
         }
         let Kind::Only { dos, guid } = &self.0 else {

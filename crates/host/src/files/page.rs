@@ -118,6 +118,8 @@ pub struct Page {
     /// been looked at again, and the keyboard its place.
     leaving: Vec<Entry>,
     own: apart::List,
+    /// Letters that are left alone whatever the list says: none in a release.
+    always: Vec<char>,
     engine: Client,
     list: List,
     making: Option<Making>,
@@ -153,12 +155,6 @@ fn is_same(a: &Entry, b: &Entry) -> bool {
         (Some(a), Some(b)) => a.either(&b),
         _ => a.letter.is_some() && a.letter == b.letter,
     }
-}
-/// Whether it goes by its letter, and that is left alone on every PC. It is
-/// not shown among those the user can choose.
-fn is_fixed(entry: &Entry) -> bool {
-    let always = |l| apart::always().contains(&l);
-    volume(entry).is_none() && entry.letter.is_some_and(always)
 }
 /// The drives nobody can do without: those of Windows, of the user's own
 /// folder and of Sable.
@@ -237,6 +233,7 @@ impl Page {
             letters: vec![],
             leaving: vec![],
             own,
+            always: apart::always(),
             engine,
             list: List::Asked,
             making: None,
@@ -335,11 +332,12 @@ impl Page {
     }
     fn heard(&mut self, number: u128, hear: Hear) {
         // An answer to an older list says nothing about the one that was made
-        // since.
+        // since. Nor does what a worker says of its own accord as it begins:
+        // that its list is damaged is why another one is being made.
         let making = self.making.as_ref();
         let mine = making.is_none_or(|m| m.asked == Some(number));
         match hear {
-            Hear::Never(drives, known) if mine || !known => {
+            Hear::Never(drives, known) if mine => {
                 self.making = None;
                 self.list = if known {
                     List::Known(drives)
@@ -430,6 +428,12 @@ impl Page {
         let known = known.find(|e| e.key() == id);
         known.or_else(|| apart::meant(id).map(|_| Entry::new(id.into(), None, String::new())))
     }
+    /// Whether it goes by its letter, and that is left alone in any case. It
+    /// is not shown among those the user can choose.
+    fn is_fixed(&self, entry: &Entry) -> bool {
+        let always = |l| self.always.contains(&l);
+        volume(entry).is_none() && entry.letter.is_some_and(always)
+    }
     fn is_needed(&self, entry: &Entry) -> bool {
         let mut there = self.drives.iter().flatten();
         there.any(|v| v.needed && is_same(&v.entry, entry))
@@ -454,7 +458,7 @@ impl Page {
     pub fn never_only(&mut self, ids: &[String]) {
         let mut entries: Vec<Entry> = ids.iter().filter_map(|id| self.meant(id)).collect();
         // What the page does not show was not left out by the user.
-        let hidden = self.own.drives.iter().filter(|e| is_fixed(e));
+        let hidden = self.own.drives.iter().filter(|e| self.is_fixed(e));
         let hidden = hidden.filter(|e| !entries.iter().any(|o| is_same(o, e)));
         let hidden: Vec<Entry> = hidden.cloned().collect();
         entries.extend(hidden);
@@ -506,7 +510,7 @@ impl Page {
         }
         let on = listed.iter().map(|e| (e, true));
         for (e, on) in on.chain(self.leaving.iter().map(|e| (e, false))) {
-            if is_fixed(e) || there.iter().any(|v| is_same(&v.entry, e)) {
+            if self.is_fixed(e) || there.iter().any(|v| is_same(&v.entry, e)) {
                 continue;
             }
             let at = at(e);
@@ -542,7 +546,7 @@ impl Page {
             },
             "kept":self.kept,
             "drives":drives,
-            "alone":apart::always(),
+            "alone":self.always,
             "list":list,
             // Nothing at all is changed before the list is made again.
             "stopped":matches!(self.list, List::Damaged) && self.making.is_none(),
@@ -723,8 +727,37 @@ mod tests {
         drop(page);
         room.is_quiet()
     }
-    /// It is left alone in any case, so there is no switch for it. The list
-    /// has it all the same, whatever is chosen here.
+    /// Whoever has Sable already finds `D:` in the list, and can take it off.
+    #[test]
+    fn d_of_an_older_profile_is_a_drive_like_any_other_in_the_list() {
+        let room = Room::new("older-user");
+        std::fs::write(room.dir.join("state.json"), "{}").unwrap();
+        apart::write_first(&room.dir).unwrap();
+        let keys = || {
+            let list = apart::list_in(&room.dir);
+            list.drives.iter().map(Entry::key).collect::<Vec<_>>()
+        };
+        let mut page = room.page();
+        // As in a release.
+        page.always.clear();
+        let state = until(&mut page, |s| known(s) && never(s).len() == 1);
+        assert_eq!(never(&state)[0]["id"], "D:");
+        assert_eq!(state["alone"], json!([]));
+        // Another one beside it changes nothing about it.
+        page.never(STICK, true);
+        finish(&mut page);
+        assert_eq!(keys(), ["D:", STICK]);
+        page.never("D:", false);
+        finish(&mut page);
+        assert_eq!(keys(), [STICK]);
+        // And it stays off, also once Sable starts again.
+        apart::write_first(&room.dir).unwrap();
+        assert_eq!(keys(), [STICK]);
+        drop(page);
+        room.is_quiet()
+    }
+    /// A test leaves it alone in any case, so there is no switch for it. The
+    /// list has it all the same, whatever is chosen here.
     #[test]
     fn d_stays_in_the_list_of_an_older_profile() {
         let room = Room::new("older");

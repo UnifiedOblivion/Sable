@@ -2386,6 +2386,14 @@ fn main() -> AnyResult<()> {
         return Ok(());
     }
     // Before anything here touches a path of the user's.
+    let proves = |f: &str| {
+        ["--phase", "--proof", "--export-"]
+            .iter()
+            .any(|p| f.starts_with(p))
+    };
+    if flag().is_some_and(|f| f.to_str().is_some_and(proves)) {
+        platform_win::apart::prove()
+    }
     artifacts::leave_alone(platform_win::apart::is);
     if let Some(data) = storage::data_dir() {
         platform_win::apart::begin(&data)

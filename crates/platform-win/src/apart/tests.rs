@@ -291,7 +291,7 @@ fn a_real_drive_is_known_by_its_number() {
     let drive = Entry::new(written(numbers), None, String::new());
     assert_eq!(drive.at(), Some(letter));
     let same = |l: char| given_to(l) == Some(numbers.0);
-    let mask = mask(&[drive], (ALWAYS, 0), there(), given_to);
-    assert_eq!(mask & !ALWAYS, bit(letter));
+    let mask = mask(&[drive], (fixed(), 0), there(), given_to);
+    assert_eq!(mask & !fixed(), bit(letter));
     assert!(same(letter) && stick().at().is_none())
 }

@@ -34,15 +34,22 @@ use windows::{
 
 /// `D:`, the drive that Sable up to 0.8 left alone.
 const OLD: char = 'D';
-/// Left alone on every PC, whatever the list says.
+/// Left alone whatever the list says. Nothing in a release that somebody uses.
 ///
-/// This is the old rule, and it waits for the owner's word. With a nought here
-/// in a release the list alone counts, for all of Sable. A test build keeps
-/// it: no test goes near `D:` on the PC where this is built. What else says
-/// `D:` has to change with it: `PRODUCT.md`, `docs/performance.md`, and the
-/// message in `main.rs` about a profile that does not open. The engine's guard
-/// knows drives by their numbers only, so it has to ask [`holds`] as well.
-const ALWAYS: u32 = bit(OLD);
+/// Tests, debug builds and proofs keep the old rule: none of them goes near
+/// `D:` on the PC where this is built.
+static ALWAYS: AtomicU32 = AtomicU32::new(if cfg!(any(test, debug_assertions)) {
+    bit(OLD)
+} else {
+    0
+});
+fn fixed() -> u32 {
+    ALWAYS.load(Acquire)
+}
+/// This process proves something or draws pictures. Said before [`begin`].
+pub fn prove() {
+    ALWAYS.store(bit(OLD), Release)
+}
 
 const FILE: &str = "left-alone.json";
 const COPY: &str = "left-alone.backup.json";
@@ -120,7 +127,7 @@ impl Entry {
         let Some(number) = self.given() else {
             return letters(self.bit() & there()).next();
         };
-        let unasked = by_letter(&rule().list.drives, ALWAYS);
+        let unasked = by_letter(&rule().list.drives, fixed());
         letters(there() & !unasked).find(|l| given_to(*l) == Some(number))
     }
 }
@@ -270,7 +277,7 @@ static RULE: Mutex<Rule> = Mutex::new(Rule {
 });
 /// A bit for each letter that is left alone. Before the list was read it
 /// counts as one that cannot be.
-static MASK: AtomicU32 = AtomicU32::new(ALWAYS | bit(OLD));
+static MASK: AtomicU32 = AtomicU32::new(bit(OLD));
 /// The letters there were when that was made, or [`ANY`].
 static THERE: AtomicU32 = AtomicU32::new(ANY);
 /// When the file was last looked at. Nought before [`begin`].
@@ -297,7 +304,7 @@ impl Rule {
     fn find(&self) {
         let own = self.data.as_deref().and_then(letter_of).map_or(0, bit);
         let (drives, there) = (&self.list.drives, there());
-        MASK.store(mask(drives, (ALWAYS, own), there, given_to), Release);
+        MASK.store(mask(drives, (fixed(), own), there, given_to), Release);
         let by_number = drives.iter().any(|d| d.given().is_some());
         THERE.store(if by_number { there } else { ANY }, Release)
     }
@@ -411,9 +418,9 @@ pub fn is(letter: char) -> bool {
 pub fn now() -> Vec<char> {
     letters(current()).collect()
 }
-/// The letters that are left alone on every PC.
+/// The letters that are left alone whatever the list says.
 pub fn always() -> Vec<char> {
-    letters(ALWAYS).collect()
+    letters(fixed()).collect()
 }
 /// The letter of the drive that a path names, whatever its form.
 pub fn letter_of(path: &Path) -> Option<char> {
@@ -447,10 +454,10 @@ pub fn holds(path: &Path) -> bool {
     let number = number.and_then(number_in);
     number.is_some() && rule().list.drives.iter().any(|d| d.given() == number)
 }
-/// Whether a path is on a drive that is left alone on every PC. Sable's own
+/// Whether a path is on a drive that is left alone whatever the list says. Sable's own
 /// folder is only asked this: the list is in it.
 pub fn holds_always(path: &Path) -> bool {
-    letter_of(path).is_some_and(|l| ALWAYS & bit(l) != 0)
+    letter_of(path).is_some_and(|l| fixed() & bit(l) != 0)
 }
 
 /// Whether a text of any kind, such as a word of a command, names a drive that
@@ -458,9 +465,9 @@ pub fn holds_always(path: &Path) -> bool {
 pub fn is_named_in(text: &str) -> bool {
     names(text, is)
 }
-/// The same for the drives that are left alone on every PC.
+/// The same for the drives that are left alone whatever the list says.
 pub fn is_always_named_in(text: &str) -> bool {
-    names(text, |l| ALWAYS & bit(l.to_ascii_uppercase()) != 0)
+    names(text, |l| fixed() & bit(l.to_ascii_uppercase()) != 0)
 }
 fn names(text: &str, is: impl Fn(char) -> bool) -> bool {
     let units: Vec<u16> = text.encode_utf16().collect();
