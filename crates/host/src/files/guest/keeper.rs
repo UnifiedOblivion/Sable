@@ -7,7 +7,7 @@
 //! its queue and go on.
 use super::{
     left::Left,
-    talk::{Entry, Hear, Say, Step, Target, Who},
+    talk::{Entry, Hear, Look, Say, Step, Target, Task, Who, Whole},
 };
 use files::menu::{words, Their, With};
 use platform_win::pipe::{self, End, Pipe, Server};
@@ -35,6 +35,9 @@ use windows::{
 pub const LIMIT: Duration = Duration::from_secs(5);
 /// Answers that come within this time are shown together.
 const TOGETHER: Duration = Duration::from_millis(120);
+/// Windows' whole menu does not wait longer than this for those who have not
+/// answered by themselves yet. It opens without them.
+const PATIENCE: Duration = Duration::from_secs(1);
 /// How long the guest may take to come up.
 const COMES: Duration = Duration::from_secs(10);
 /// How long it may take to read what is said.
@@ -57,6 +60,9 @@ pub enum Told {
         all: bool,
     },
     With(u128, Vec<With>),
+    /// What became of Windows' whole menu. It comes again when a window that
+    /// was opened from there is closed.
+    Whole(u128, Whole),
     /// The answers so far are worth nothing: everybody is asked once more.
     Again(u128),
     /// Something that was chosen ended with a crash of this program.
@@ -147,10 +153,23 @@ impl Guest {
     /// What do others add to a menu for this? Comes back as `Found`, once or
     /// several times, with the number that is given here.
     pub fn ask(&self, on: Target, px: u16) -> u128 {
-        let number = self.next.fetch_add(1, Ordering::Relaxed);
-        let number = u128::from(std::process::id()) << 64 | u128::from(number);
+        let number = self.number();
         self.put(In::Say(number, Say::Ask(on, px)));
         number
+    }
+    fn number(&self) -> u128 {
+        let number = self.next.fetch_add(1, Ordering::Relaxed);
+        u128::from(std::process::id()) << 64 | u128::from(number)
+    }
+    /// Show Windows' whole menu. `number` is that of our menu for the same
+    /// things, where one was open.
+    pub fn whole(&self, number: Option<u128>, on: Target, look: Look) -> u128 {
+        let number = number.unwrap_or_else(|| self.number());
+        self.put(In::Say(number, Say::Whole(on, look, vec![])));
+        number
+    }
+    pub fn errand(&self, task: Task, on: Target, at: (i32, i32)) {
+        self.put(In::Say(self.number(), Say::Errand(task, on, at)))
     }
     /// The programs a file can be opened with, for the menu with this number.
     pub fn with(&self, number: u128, path: PathBuf, px: u16) {
@@ -197,6 +216,12 @@ impl Life {
         let bytes = say.frame(number);
         bytes.is_some_and(|b| self.pipe.write(&b, Instant::now() + HEARS).is_ok())
     }
+    /// What it opens may come to the front.
+    fn may_come(&self) {
+        unsafe {
+            let _ = AllowSetForegroundWindow(self.id);
+        }
+    }
     fn does(&self) -> impl Iterator<Item = &(Who, Instant)> {
         let does = self.begun.iter().filter(|b| b.0 .1 == Step::Does);
         does.map(|b| b.1)
@@ -220,6 +245,17 @@ struct Question {
     /// The first rows were shown.
     shown: bool,
     over: bool,
+    whole: Wanted,
+}
+/// Windows' whole menu for the things of a question.
+#[derive(Clone, Copy, Default)]
+enum Wanted {
+    #[default]
+    No,
+    /// Once those in it have answered by themselves, or have been given up.
+    Since(Instant, Look),
+    /// The guest is at it.
+    Shows,
 }
 impl Question {
     fn new(number: u128, ask: Say) -> Self {
@@ -235,15 +271,16 @@ impl Question {
             ids: vec![],
             shown: false,
             over: false,
+            whole: Wanted::No,
         }
     }
     /// Ask it once more, of another guest.
     fn renew(&mut self) {
-        let with = self.with.take();
+        let (with, whole) = (self.with.take(), self.whole);
         let ids = std::mem::take(&mut self.ids);
         *self = Self::new(self.number, self.ask.clone());
         // Numbers are not given twice within one menu.
-        (self.with, self.ids) = (with, ids)
+        (self.with, self.whole, self.ids) = (with, whole, ids)
     }
 }
 struct Keeper {
@@ -290,9 +327,15 @@ impl Keeper {
         let begun = begun.filter(|b| !sick && b.0 .1 != Step::Does);
         let shows = self.question.as_ref();
         let shows = shows.filter(|q| !q.shown && !q.over && !q.found.is_empty());
+        let whole = self.question.as_ref().and_then(|q| match q.whole {
+            // Once it is known who is asked.
+            Wanted::Since(since, _) if q.order.is_some() => Some(since + PATIENCE),
+            _ => None,
+        });
         begun
             .map(|b| b.1 .1 + LIMIT)
             .chain(shows.map(|q| q.since + TOGETHER))
+            .chain(whole)
             .min()
     }
     fn take(&mut self, what: In) {
@@ -370,10 +413,7 @@ impl Keeper {
                 let of = (id as usize).checked_sub(1).and_then(|i| q.ids.get(i));
                 if let (Some((n, id)), Some(life)) = (of, &self.life) {
                     if *n == life.n {
-                        unsafe {
-                            // What it opens may come to the front.
-                            let _ = AllowSetForegroundWindow(life.id);
-                        }
+                        life.may_come();
                         life.say(number, &Say::Do(*id, at));
                     }
                 }
@@ -383,7 +423,71 @@ impl Keeper {
                     self.live()
                 }
             }
+            Say::Whole(on, look, _) => {
+                let whole = Wanted::Since(Instant::now(), look);
+                match self.question.as_mut().filter(|q| q.number == number) {
+                    Some(q) => q.whole = whole,
+                    None => {
+                        self.say(number, Say::Ask(on, 16));
+                        // Without a guest there is none.
+                        if let Some(q) = &mut self.question {
+                            q.whole = whole
+                        }
+                    }
+                }
+                self.show_whole()
+            }
+            Say::Errand(..) => {
+                self.live();
+                if let Some(life) = &self.life {
+                    life.may_come();
+                    life.say(number, &say);
+                }
+            }
             Say::Rules { .. } | Say::Leave => {}
+        }
+    }
+    /// Have the guest show Windows' menu, if it is time.
+    fn show_whole(&mut self) {
+        let Some(q) = &self.question else { return };
+        let Wanted::Since(since, look) = q.whole else {
+            return;
+        };
+        let mut out = vec![];
+        if q.over {
+            if self.life.as_ref().is_some_and(|l| l.sick) {
+                self.replace()
+            }
+            self.live()
+        } else if q.order.is_some() && since.elapsed() >= PATIENCE {
+            let begun = self.life.iter().flat_map(|l| &l.begun);
+            let slow = begun.filter(|b| q.waits.contains(&b.0 .0) && b.0 .1 != Step::Does);
+            out.extend(slow.map(|b| b.1 .0.class).filter(|c| *c != 0))
+        } else {
+            return;
+        }
+        let (Some(q), Some(life)) = (&mut self.question, &self.life) else {
+            return self.whole_is_over();
+        };
+        let Say::Ask(on, _) = &q.ask else { return };
+        q.whole = Wanted::Shows;
+        life.may_come();
+        if !life.say(q.number, &Say::Whole(on.clone(), look, out)) {
+            self.whole_is_over()
+        }
+    }
+    /// It is not shown, or not any more.
+    fn whole_is_over(&mut self) {
+        if let Some(q) = self.question.take() {
+            (self.told)(Told::Whole(q.number, Whole::Back))
+        }
+        self.recover()
+    }
+    /// See that a guest in which somebody hangs is not asked again.
+    fn recover(&mut self) {
+        if self.life.as_ref().is_some_and(|l| l.sick) {
+            self.replace();
+            self.live()
         }
     }
     /// See that there is a guest.
@@ -563,6 +667,12 @@ impl Keeper {
                     (self.told)(Told::With(number, all))
                 }
             }
+            Hear::Whole(what) => {
+                (self.told)(Told::Whole(number, what));
+                if self.question.take_if(|q| q.number == number).is_some() {
+                    self.recover()
+                }
+            }
         }
     }
     /// Show what is known. Those that answer quickly are shown together.
@@ -602,6 +712,9 @@ impl Keeper {
             self.alone = false;
             self.rules()
         }
+        if all {
+            self.show_whole()
+        }
     }
 
     /// Look for those who take too long.
@@ -610,6 +723,7 @@ impl Keeper {
         if shows.is_some_and(|q| !q.shown && !q.found.is_empty() && q.since.elapsed() >= TOGETHER) {
             self.tell()
         }
+        self.show_whole();
         let Some(life) = self.life.as_ref().filter(|l| !l.sick) else {
             return;
         };
@@ -623,6 +737,14 @@ impl Keeper {
             .collect();
         if late.is_empty() {
             return;
+        }
+        if late.iter().any(|l| l.1.is_menu()) {
+            // Everybody in it has answered alone, so nobody can be named.
+            if let Some(life) = &mut self.life {
+                life.sick = true
+            }
+            (self.told)(Told::Fell(words::REST.into()));
+            return self.whole_is_over();
         }
         let named: Vec<Who> = late.iter().map(|l| l.1.clone()).collect();
         let named: Vec<Who> = named.into_iter().filter(|w| w.class != 0).collect();
@@ -660,7 +782,9 @@ impl Keeper {
         kill(&life);
         let running = life.begun.iter().filter(|b| b.0 .1 != Step::Does);
         let running: Vec<&Who> = running.map(|b| &b.1 .0).filter(|w| w.class != 0).collect();
-        let last = life.does().max_by_key(|d| d.1).map(|d| d.0.clone());
+        let menu = life.begun.values().map(|b| &b.0).find(|w| w.is_menu());
+        let last = life.does().max_by_key(|d| d.1).map(|d| &d.0);
+        let last = last.or(menu).cloned();
         match (&running[..], last) {
             ([one], _) => self.left.add(one),
             ([], Some(who)) => {
@@ -692,6 +816,12 @@ impl Keeper {
     }
     /// Go on with a new guest.
     fn once_more(&mut self) {
+        let shows = |q: &Question| matches!(q.whole, Wanted::Shows);
+        if self.question.as_ref().is_some_and(shows) {
+            // It is not opened a second time by itself.
+            self.whole_is_over();
+            return self.live();
+        }
         if let Some(q) = self.question.as_ref() {
             (self.told)(Told::Again(q.number));
         }

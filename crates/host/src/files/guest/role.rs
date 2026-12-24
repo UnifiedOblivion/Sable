@@ -3,11 +3,13 @@
 //! the last window of Files, and whenever Files does.
 use super::{
     cell::{has_windows, Adds, Bell, Cell, Hall, Job, Lists, Question},
+    errands,
     known::{self, Extension, Kind},
     others,
     programs::Programs,
     talk::{Hear, Say, Step, Target, Who},
     verbs::Verbs,
+    whole::{self, Show},
 };
 use platform_win::{pipe, Apartment};
 use std::{
@@ -69,12 +71,16 @@ enum Find {
 }
 
 impl Guest {
+    /// The number of a thread that is about to start.
+    fn slot(&self) -> u16 {
+        self.slots.fetch_add(1, Ordering::Relaxed)
+    }
     fn start(
         &self,
         who: Who,
         made: impl FnOnce() -> Box<dyn Adds> + Send + 'static,
     ) -> Option<(u16, Cell)> {
-        let slot = self.slots.fetch_add(1, Ordering::Relaxed);
+        let slot = self.slot();
         let cell = Cell::start(self.hall.clone(), slot, who, made);
         cell.inspect_err(|e| eprintln!("Files: a guest's thread: {e}"))
             .ok()
@@ -230,6 +236,23 @@ impl Guest {
                     }
                     cells.all().for_each(|c| c.1.put(Job::Forget))
                 }
+                Say::Whole(on, look, mut out) => {
+                    let cells = self.cells.lock().unwrap();
+                    cells.all().for_each(|c| c.1.put(Job::Forget));
+                    out.extend(self.left.lock().unwrap().iter());
+                    let show = Show {
+                        number,
+                        on,
+                        look,
+                        out,
+                    };
+                    self.hall.busy.fetch_add(1, Ordering::Relaxed);
+                    show.run(self.hall.clone(), self.slot())
+                }
+                Say::Errand(task, on, at) => {
+                    self.hall.busy.fetch_add(1, Ordering::Relaxed);
+                    errands::run(self.hall.clone(), (number, self.slot()), task, on, at)
+                }
                 Say::Leave => return,
             }
         }
@@ -289,6 +312,7 @@ pub fn run(name: &str) -> crate::AnyResult<()> {
     hall.say(0, &Hear::Ready);
     std::thread::spawn(move || {
         guest.listen(&finder);
+        whole::close();
         stay(&guest.hall);
         end()
     });

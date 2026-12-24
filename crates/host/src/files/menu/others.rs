@@ -3,9 +3,9 @@
 use super::*;
 use crate::files::guest::{
     keeper::{Guest, Start, Told},
-    talk::Target,
+    talk::{Look, Target, Task, Whole, GIVEN},
 };
-use model::{words, Asked, Do, Their};
+use model::{words, Act, Asked, Do, Their};
 use std::collections::HashMap;
 
 /// So many kinds of things are remembered with what was added to them.
@@ -19,7 +19,24 @@ pub struct Others {
     /// It was told that a window is open.
     called: bool,
     last: HashMap<String, Vec<Their>>,
+    pub whole: Option<Shown>,
 }
+/// Windows' whole menu, which the guest shows.
+pub struct Shown {
+    number: u128,
+    owner: HWND,
+    /// Until it is known what was chosen in it.
+    on: Option<On>,
+}
+/// What Files does for each of [`GIVEN`].
+const DOES: [Do; GIVEN.len()] = [
+    Do::Open,
+    Do::Act(Act::Cut),
+    Do::Act(Act::Copy),
+    Do::Act(Act::Paste),
+    Do::Act(Act::Rename),
+    Do::Act(Act::Recycle),
+];
 /// The question an open menu has put to the guest.
 #[derive(Default)]
 pub struct Asking {
@@ -64,6 +81,10 @@ impl Others {
             self.last.clear()
         }
         self.last.insert(kind.into(), theirs.to_vec());
+    }
+    /// Whether Windows has a menu for this, and somebody to show it.
+    pub fn shows(&self, on: &On) -> bool {
+        self.guest.is_some() && !matches!(on, On::Tab(..))
     }
     /// It is started in the first quiet moment after a window has opened.
     pub fn is_due(&self) -> bool {
@@ -131,6 +152,7 @@ impl Manager {
                 }
                 return;
             }
+            Told::Whole(number, what) => return self.whole_told(*number, *what),
             Told::Found { number: n, .. } | Told::With(n, _) | Told::Again(n) => {
                 self.menus.open.as_mut().filter(|o| of(o, *n))
             }
@@ -189,9 +211,97 @@ impl Manager {
                     guest.forgive(*class)
                 }
             }
+            Do::Whole => {
+                let k = open.scale;
+                let (owner, wish) = (open.owner, open.menu.wish.clone());
+                open.asking.number = None;
+                self.close_menu(true);
+                self.show_whole(owner, wish, k, Some(number))
+            }
             _ => return false,
         }
         true
+    }
+    /// Have the guest show Windows' whole menu where ours would stand.
+    /// `number` is that of ours, if one was open.
+    pub fn show_whole(&mut self, owner: HWND, wish: Wish, scale: f32, number: Option<u128>) {
+        let can = self.menus.can();
+        let bit = |(i, what): (usize, &Do)| u8::from(model::is_able(can, what)) << i;
+        let others = &mut self.menus.others;
+        let (Some(guest), Some(on)) = (&others.guest, target(&wish.on)) else {
+            return;
+        };
+        let px = |u: f32| (u * scale).round() as i32;
+        let (x, y) = frame::on_screen(owner, (px(wish.at.x), px(wish.at.y)));
+        let look = Look {
+            at: [x, y, x + px(wish.at.w), y + px(wish.at.h)],
+            keys: wish.keys,
+            shift: wish.whole,
+            dark: !self.menus.skin.skin.light,
+            can: DOES.iter().enumerate().map(bit).sum(),
+        };
+        others.called = true;
+        others.whole = Some(Shown {
+            number: guest.whole(number, on, look),
+            owner,
+            on: Some(wish.on),
+        });
+        // As with a menu of ours.
+        frame::keep_active(Some(owner))
+    }
+    /// The whole menu is closed, or something else has come in front of it.
+    fn whole_told(&mut self, number: u128, what: Whole) {
+        let whole = &mut self.menus.others.whole;
+        let Some(shown) = whole.as_mut().filter(|w| w.number == number) else {
+            return;
+        };
+        let (owner, on) = (shown.owner, shown.on.take());
+        if what != Whole::Gone {
+            *whole = None
+        }
+        frame::keep_active(None);
+        let quiet = self.show == SW_SHOWNA;
+        unsafe {
+            if what == Whole::Gone {
+                if GetForegroundWindow() != owner {
+                    frame::is_left(owner)
+                }
+            } else if !quiet {
+                let _ = SetForegroundWindow(owner);
+            }
+        }
+        if let (Whole::Given(n), Some(on)) = (what, on) {
+            if let Some(what) = DOES.get(usize::from(n)) {
+                self.carry_out(owner, &on, what)
+            }
+        }
+    }
+    /// Something only the guest does, for Windows has a window for it in which
+    /// others have a part.
+    pub fn errand(&mut self, owner: HWND, what: Errand) {
+        let Some(guest) = &self.menus.others.guest else {
+            return;
+        };
+        let (task, paths) = match what {
+            Errand::Admin(path) => (Task::Admin, vec![path]),
+            Errand::Choose(path) => (Task::Choose, vec![path]),
+            Errand::Share(paths) => (Task::Share, paths),
+            Errand::Properties(paths) => (Task::Properties, paths),
+        };
+        if let Some(on) = Target::these(&paths) {
+            self.menus.others.called = true;
+            let k = frame::scale(owner);
+            let inside = |u: f32| (u * k) as i32;
+            let at = frame::on_screen(owner, (inside(120.), inside(120.)));
+            guest.errand(task, on, at)
+        }
+    }
+    /// Another menu opens, or the window goes.
+    pub fn forget_whole(&mut self, of: Option<HWND>) {
+        let whole = &mut self.menus.others.whole;
+        if whole.take_if(|w| of.is_none_or(|o| w.owner == o)).is_some() {
+            frame::keep_active(None)
+        }
     }
 }
 impl Asking {

@@ -129,7 +129,7 @@ impl Files {
             Do::Act(_) => self.picked().map(On::Files),
             _ => self.here(),
         };
-        if let Some(on) = on.filter(|_| self.is_able(&what)) {
+        if let Some(on) = on.filter(|_| is_able(self.can, &what)) {
             if what == Do::Act(Act::Delete) {
                 // For good only after a question, and that is in the menu.
                 self.ask_menu_by_keys(Some(Act::Delete))
@@ -138,18 +138,6 @@ impl Files {
             }
         }
         true
-    }
-    /// Whether there is somebody who does it.
-    fn is_able(&self, what: &Do) -> bool {
-        let can = self.can;
-        match what {
-            Do::Act(Act::Copy) => can.copy,
-            Do::Act(Act::Rename) => can.rename,
-            Do::Act(Act::Paste) => can.change && can.paste,
-            Do::Act(_) => can.change,
-            Do::Admin | Do::Choose | Do::Share | Do::Properties => can.guest,
-            _ => true,
-        }
     }
     pub(super) fn can_reopen(&self) -> bool {
         !self.shut.is_empty()
@@ -215,6 +203,17 @@ impl Files {
             Do::Page(_) | Do::Back | Do::Nothing => {}
         }
         true
+    }
+}
+/// Whether there is somebody who does it.
+pub fn is_able(can: Can, what: &Do) -> bool {
+    match what {
+        Do::Act(Act::Copy) => can.copy,
+        Do::Act(Act::Rename) => can.rename,
+        Do::Act(Act::Paste) => can.change && can.paste,
+        Do::Act(_) => can.change,
+        Do::Admin | Do::Choose | Do::Share | Do::Properties => can.guest,
+        _ => true,
     }
 }
 /// The one file or folder a row is about.

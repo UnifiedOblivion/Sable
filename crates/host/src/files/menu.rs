@@ -228,6 +228,7 @@ impl Manager {
     }
     /// A window of Files goes, and what belongs to it with it.
     pub fn menu_owner_goes(&mut self, owner: HWND) {
+        self.forget_whole(Some(owner));
         if self.menus.sheet.as_ref().is_some_and(|s| s.owner == owner) {
             self.drop_menu()
         }
@@ -255,7 +256,12 @@ impl Manager {
         #[cfg(test)]
         let from = now();
         self.close_menu(false);
+        self.forget_whole(None);
         let Some(i) = self.at(owner) else { return };
+        if wish.whole && self.menus.others.shows(&wish.on) {
+            let scale = self.windows[i].files.scale;
+            return self.show_whole(owner, wish, scale, None);
+        }
         if self.menus.sheet.is_none() && said(self.make_sheet(owner)).is_none() {
             return;
         }
@@ -428,9 +434,7 @@ impl Manager {
                 open.asking.is_over(&self.menus.others)
             }
             if lost {
-                // It was kept looking active for the menu.
-                let _ = PostMessageW(Some(owner), WM_NCACTIVATE, WPARAM(0), LPARAM(0));
-                let _ = PostMessageW(Some(owner), WM_ACTIVATE, WPARAM(0), LPARAM(0));
+                frame::is_left(owner)
             }
         }
     }
@@ -505,13 +509,14 @@ impl Manager {
         let Some(open) = &self.menus.open else { return };
         let (owner, on) = (open.owner, open.menu.wish.on.clone());
         self.close_menu(true);
+        self.carry_out(owner, &on, &what)
+    }
+    fn carry_out(&mut self, owner: HWND, on: &On, what: &model::Do) {
         let Some(i) = self.at(owner) else { return };
         let w = &mut self.windows[i];
         w.files.now = now();
-        w.files.carry_out(&on, &what);
+        w.files.carry_out(on, what);
         w.dirty = true;
         self.serve(owner)
     }
-    /// Something only a process with other makers' code does.
-    pub fn errand(&mut self, _window: HWND, _errand: Errand) {}
 }

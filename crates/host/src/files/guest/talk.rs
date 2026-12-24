@@ -49,7 +49,15 @@ impl Target {
             folders: is_folder.into(),
         }
     }
-    #[cfg(test)]
+    /// These, which are in one folder.
+    pub fn these(paths: &[PathBuf]) -> Option<Self> {
+        let (first, more) = paths.split_first()?;
+        let mut on = Self::one(first, false);
+        if let Self::Items { names, .. } = &mut on {
+            names.extend(more.iter().filter_map(|p| p.file_name()).map(Into::into))
+        }
+        Some(on)
+    }
     pub fn paths(&self) -> Vec<PathBuf> {
         match self {
             Self::Items { folder, names, .. } => names.iter().map(|n| folder.join(n)).collect(),
@@ -80,6 +88,46 @@ pub enum Say {
     Do(u32, (i32, i32)),
     /// No window is left. Go, once nothing that was begun is still open.
     Leave,
+    /// Windows' whole menu, shown and carried out by the guest. These stay
+    /// out of it besides those that are left out for good.
+    Whole(Target, Look, Vec<u128>),
+    /// Something Windows has a window of its own for, at this place.
+    Errand(Task, Target, (i32, i32)),
+}
+/// How Windows' menu is shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Look {
+    /// What it stands beside, on the displays: left, top, right, bottom.
+    pub at: [i32; 4],
+    /// It was asked for with the keyboard.
+    pub keys: bool,
+    /// With what Windows shows only while Shift is held.
+    pub shift: bool,
+    pub dark: bool,
+    /// What Files can carry out, a bit for each of [`GIVEN`].
+    pub can: u8,
+}
+/// Entries that Files carries out itself, by the names Windows has for them.
+/// Their place here is their number between the two processes.
+pub const GIVEN: [&str; 6] = ["open", "cut", "copy", "paste", "rename", "delete"];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Task {
+    /// Start a program as an administrator. Windows asks for that.
+    Admin,
+    /// Windows' own choice of programs for a file.
+    Choose,
+    Share,
+    Properties,
+}
+/// What became of something with a window of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Whole {
+    /// It is over, and whoever was in it goes on in Files.
+    Back,
+    /// It is over, or there is something else in front now.
+    Gone,
+    /// One of [`GIVEN`] was chosen.
+    Given(u8),
 }
 /// Somebody whose code runs in the guest.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -91,6 +139,18 @@ pub struct Who {
     /// given a new chance.
     pub file: PathBuf,
     pub stamp: (u64, u64),
+}
+impl Who {
+    /// Windows' whole menu, with everybody in it.
+    pub fn menu() -> Self {
+        Self {
+            name: "menu".into(),
+            ..Default::default()
+        }
+    }
+    pub fn is_menu(&self) -> bool {
+        self.class == 0 && self.name == "menu"
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Step {
@@ -130,6 +190,7 @@ pub enum Hear {
     /// One of them has answered.
     Found(u16, Vec<Entry>),
     With(Vec<Program>),
+    Whole(Whole),
 }
 
 /// Writes a message.
@@ -217,6 +278,10 @@ impl<'a> Take<'a> {
     }
     fn class(&mut self) -> Option<u128> {
         Some(u128::from_le_bytes(self.bytes(16)?.try_into().ok()?))
+    }
+    /// All that are left. They are the last of a message.
+    fn classes(&mut self) -> Option<Vec<u128>> {
+        (0..self.0.len() / 16).map(|_| self.class()).collect()
     }
     /// How many follow, each of so many bytes at least. No room is made for
     /// more than can be there.
@@ -328,6 +393,20 @@ impl Say {
                 to.n(*y as u32)
             }
             Self::Leave => to.0.push(6),
+            Self::Whole(on, l, out) => {
+                to.0.push(7);
+                l.at.iter().for_each(|n| to.n(*n as u32));
+                let how = u8::from(l.keys) | u8::from(l.shift) << 1 | u8::from(l.dark) << 2;
+                to.0.extend([how, l.can]);
+                to.target(on);
+                to.0.extend(out.iter().flat_map(|c| c.to_le_bytes()))
+            }
+            Self::Errand(task, on, (x, y)) => {
+                to.0.extend([8, *task as u8]);
+                to.n(*x as u32);
+                to.n(*y as u32);
+                to.target(on)
+            }
         }
         whole(number, to)
     }
@@ -336,8 +415,7 @@ impl Say {
         let say = match from.byte()? {
             1 => {
                 let alone = from.byte()? != 0;
-                let n = from.0.len() / 16;
-                let left = (0..n).map(|_| from.class()).collect::<Option<_>>()?;
+                let left = from.classes()?;
                 Self::Rules { left, alone }
             }
             2 => {
@@ -354,6 +432,25 @@ impl Say {
                 Self::Do(id, (from.n()? as i32, from.n()? as i32))
             }
             6 => Self::Leave,
+            7 => {
+                let mut side = || Some(from.n()? as i32);
+                let at = [side()?, side()?, side()?, side()?];
+                let (how, can) = (from.byte()?, from.byte()?);
+                let look = Look {
+                    at,
+                    keys: how & 1 != 0,
+                    shift: how & 2 != 0,
+                    dark: how & 4 != 0,
+                    can,
+                };
+                let on = from.target()?;
+                Self::Whole(on, look, from.classes()?)
+            }
+            8 => {
+                let task = *Task::ALL.get(usize::from(from.byte()?))?;
+                let at = (from.n()? as i32, from.n()? as i32);
+                Self::Errand(task, from.target()?, at)
+            }
             _ => return None,
         };
         from.0.is_empty().then_some(say)
@@ -361,6 +458,9 @@ impl Say {
     pub fn next(read: Read) -> io::Result<(u128, Option<Self>)> {
         ask::unframe(read, Self::parse)
     }
+}
+impl Task {
+    const ALL: [Self; 4] = [Self::Admin, Self::Choose, Self::Share, Self::Properties];
 }
 impl Step {
     const ALL: [Self; 3] = [Self::Loads, Self::Answers, Self::Does];
@@ -409,6 +509,11 @@ impl Hear {
                     to.0.push(u8::from(p.usual))
                 }
             }
+            Self::Whole(what) => to.0.extend(match what {
+                Whole::Back => [7, 0],
+                Whole::Gone => [7, 1],
+                Whole::Given(n) => [7, n.saturating_add(2)],
+            }),
         }
         whole(number, to)
     }
@@ -419,9 +524,7 @@ impl Hear {
             2 => {
                 let n = from.count(2)?;
                 let who = (0..n).map(|_| from.short()).collect::<Option<_>>()?;
-                let n = from.0.len() / 16;
-                let left = (0..n).map(|_| from.class()).collect::<Option<_>>()?;
-                Self::Asks(who, left)
+                Self::Asks(who, from.classes()?)
             }
             3 => {
                 let (slot, step) = (from.short()?, Step::of(from.byte()?)?);
@@ -451,6 +554,12 @@ impl Hear {
                 };
                 Self::With((0..n.min(MOST)).map(one).collect::<Option<_>>()?)
             }
+            7 => Self::Whole(match from.byte()? {
+                0 => Whole::Back,
+                1 => Whole::Gone,
+                n if usize::from(n) < GIVEN.len() + 2 => Whole::Given(n - 2),
+                _ => return None,
+            }),
             _ => return None,
         };
         from.0.is_empty().then_some(hear)
@@ -510,6 +619,21 @@ mod tests {
             Say::Forget,
             Say::Do(0x10002, (-7, 40)),
             Say::Leave,
+            Say::Whole(
+                Target::Space(r"C:\one".into()),
+                Look {
+                    at: [-5, 6, 7, 8],
+                    shift: true,
+                    can: 0b10_0001,
+                    ..Default::default()
+                },
+                vec![9, 1 << 100],
+            ),
+            Say::Errand(
+                Task::Properties,
+                Target::one(Path::new(r"C:\a"), false),
+                (1, -2),
+            ),
         ]
     }
     fn heard() -> Vec<Hear> {
@@ -530,6 +654,8 @@ mod tests {
             Hear::Asks(vec![1, 2, 700], vec![9, u128::MAX]),
             Hear::Begins(2, Step::Does, who),
             Hear::Ends(2, Step::Loads),
+            Hear::Whole(Whole::Back),
+            Hear::Whole(Whole::Given(5)),
             Hear::Found(
                 2,
                 vec![Entry {

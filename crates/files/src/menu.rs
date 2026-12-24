@@ -19,6 +19,7 @@ mod rows;
 #[cfg(test)]
 mod tests;
 pub mod words;
+pub use here::is_able;
 pub use look::MenuSkin;
 
 /// Files and folders that are chosen in a folder. Their names are written out

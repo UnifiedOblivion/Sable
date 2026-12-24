@@ -1,7 +1,11 @@
 //! The window's menu and the guest together: what comes from there, where it
 //! stands, and what a press on it does.
 use super::*;
-use crate::files::guest::tests::{start_on, Odd, GOOD, HANGS_WHEN_ASKED, TYPE};
+use crate::files::guest::tests::{
+    start_on,
+    whole::{gone, Popup},
+    Odd, GOOD, HANGS_WHEN_ASKED, TYPE,
+};
 use model::{words, Stand};
 
 /// The desktop of [`on_stage`].
@@ -125,6 +129,167 @@ fn one_that_hangs_is_named_in_the_menu() {
         key(sheet(), VK_ESCAPE);
         assert!(until(2000, is_shut));
         leave()
+    })
+}
+fn shown(m: &mut Manager) -> bool {
+    m.menus.others.whole.is_some()
+}
+fn edges(hwnd: HWND) -> RECT {
+    let mut at = RECT::default();
+    unsafe { GetWindowRect(hwnd, &mut at) }.unwrap();
+    at
+}
+/// "More options" puts Windows' own menu in the place of ours, and what
+/// Files can do itself is done by Files.
+#[test]
+fn more_options_is_windows_menu_in_the_same_place() {
+    let _odd = Odd::new(&[GOOD]);
+    on_stage(|| {
+        let dir = few("menu-more");
+        let notes = std::env::temp_dir().join(format!("sable-more-{}", std::process::id()));
+        std::env::set_var("SABLE_ODD_MENU", &notes);
+        dir.file(&format!("z{TYPE}"));
+        let hwnd = open(&dir.0, Preferences::default());
+        join();
+        let done = record();
+        assert!(until(5000, is_there));
+        right_click(hwnd, manager(|m| row(m, 4)).unwrap());
+        assert!(until(2000, is_open) && until(9000, all_answered));
+        settle(400);
+        let ours = manager(|m| m.menus.open.as_ref().unwrap().corner).unwrap();
+        press(words::MORE);
+        assert!(until(2000, is_shut));
+        let menu = Popup::wait();
+        let at = edges(menu.hwnd);
+        let far = (at.left - ours.0).abs().max((at.top - ours.1).abs());
+        assert!(far <= 12, "{at:?} is not at {ours:?}");
+        menu.choose("Odd: second");
+        assert_eq!(noted(&notes), "chosen 1 of 1");
+        assert!(until(3000, |m| !shown(m)));
+        // Shift and a right click lead there at once, and "Open" is Files'.
+        // Whether Shift is held is not in a message, so the wish is made here.
+        right_click(hwnd, manager(|m| row(m, 0)).unwrap());
+        assert!(until(2000, is_open));
+        manager(|m| {
+            let mut wish = m.menus.open.as_ref().unwrap().menu.wish.clone();
+            wish.whole = true;
+            m.open_menu(hwnd, wish)
+        });
+        assert!(manager(is_shut).unwrap());
+        let menu = Popup::wait();
+        for ours in ["Cut", "Copy", "Rename", "Delete"] {
+            assert!(
+                menu.names().iter().any(|n| n == ours),
+                "{ours} is not there"
+            )
+        }
+        menu.choose("Open");
+        let inside = dir.0.join("Folder");
+        assert!(until(5000, |m| {
+            let folder = m.windows[0].files.pane().folder.as_ref();
+            folder.is_some_and(|f| f.path == inside)
+        }));
+        assert!(manager(|m| !shown(m)).unwrap());
+        assert!(done.borrow().is_empty());
+        leave()
+    })
+}
+/// UI Automation itself, as Narrator uses it, on Windows' own menu.
+#[test]
+#[ignore = "needs a desktop session"]
+fn a_screen_reader_reads_windows_menu() {
+    use windows::{Win32::System::Variant::VARIANT, Win32::UI::Accessibility::*};
+    let _odd = Odd::new(&[GOOD]);
+    on_stage(|| {
+        let dir = few("menu-more-reader");
+        dir.file(&format!("z{TYPE}"));
+        let hwnd = open(&dir.0, Preferences::default());
+        join();
+        assert!(until(5000, is_there));
+        right_click(hwnd, manager(|m| row(m, 4)).unwrap());
+        assert!(until(2000, is_open));
+        settle(400);
+        press(words::MORE);
+        assert!(until(2000, is_shut));
+        let menu = Popup::wait();
+        let at = menu.hwnd.0 as isize;
+        let names = beside(|| unsafe {
+            let uia: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+            let menu = uia.ElementFromHandle(HWND(at as _)).unwrap();
+            assert_eq!(menu.CurrentControlType().unwrap(), UIA_MenuControlTypeId);
+            let items = VARIANT::from(UIA_MenuItemControlTypeId.0);
+            let items = uia
+                .CreatePropertyCondition(UIA_ControlTypePropertyId, &items)
+                .unwrap();
+            let rows = menu.FindAll(TreeScope_Children, &items).unwrap();
+            let all = 0..rows.Length().unwrap();
+            let name = |i| {
+                rows.GetElement(i)
+                    .unwrap()
+                    .CurrentName()
+                    .unwrap()
+                    .to_string()
+            };
+            all.map(name).collect::<Vec<_>>()
+        });
+        println!("{names:?}");
+        assert!(names.iter().any(|n| n.starts_with("Odd: second")));
+        menu.press(VK_ESCAPE);
+        gone();
+        leave()
+    })
+}
+/// Windows' whole menu with what is installed on this PC, on files of the
+/// test's own. Nothing in it is chosen.
+#[test]
+#[ignore = "Writes pictures to the folder in SABLE_REVIEW"]
+fn look_at_windows_menu() {
+    let Ok(dir) = std::env::var("SABLE_REVIEW") else {
+        return;
+    };
+    let _odd = Odd::new(&[GOOD]);
+    on_stage(|| {
+        let files = few("menu-whole");
+        files.file(&format!("z{TYPE}"));
+        for (name, light) in [("dark", false), ("light", true)] {
+            let prefs = Preferences {
+                material: if light {
+                    Material::LightLiquidGlass
+                } else {
+                    Material::LiquidGlass
+                },
+                ..Default::default()
+            };
+            let hwnd = open(&files.0, prefs);
+            join();
+            assert!(until(5000, is_there));
+            settle(2500);
+            for (what, at) in [("folder", 0), ("text", 1), ("picture", 3), ("odd", 4)] {
+                for (again, late) in [(false, 400), (true, 400)] {
+                    right_click(hwnd, manager(|m| row(m, at)).unwrap());
+                    assert!(until(2000, is_open));
+                    settle(late);
+                    let from = std::time::Instant::now();
+                    press(words::MORE);
+                    assert!(until(2000, is_shut));
+                    let menu = Popup::wait();
+                    // The wait itself has 60 ms for the first picture.
+                    let took = from.elapsed().as_millis() - 60;
+                    println!("{name} {what}: {took} ms");
+                    if again {
+                        println!("  {:?}", menu.names());
+                        let image = photograph(menu.hwnd);
+                        let path = Path::new(&dir).join(format!("windows-{name}-{what}.png"));
+                        std::fs::write(path, encode_png(&image).unwrap()).unwrap()
+                    }
+                    menu.press(VK_ESCAPE);
+                    gone();
+                    assert!(until(2000, |m| !shown(m)))
+                }
+            }
+            leave()
+        }
     })
 }
 /// The menu with what is installed on this PC, on files of the test's own.

@@ -193,20 +193,28 @@ impl Bell {
     /// Wait for it, and let the windows of this thread live meanwhile. COM
     /// calls into a thread by way of them.
     pub fn wait(&self, milliseconds: u32) {
-        unsafe {
-            let bell = [self.raw()];
-            MsgWaitForMultipleObjectsEx(
-                Some(&bell),
-                milliseconds,
-                QS_ALLINPUT,
-                MWMO_INPUTAVAILABLE,
-            );
-            let mut msg = MSG::default();
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
+        unsafe { rest_for(&[self.raw()], milliseconds) }
+    }
+}
+unsafe fn rest_for(handles: &[HANDLE], milliseconds: u32) {
+    let handles = Some(handles).filter(|h| !h.is_empty());
+    MsgWaitForMultipleObjectsEx(handles, milliseconds, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+    let mut msg = MSG::default();
+    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+        let _ = TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+}
+/// Let the windows of this thread live for a moment.
+pub fn rest(milliseconds: u32) {
+    unsafe { rest_for(&[], milliseconds) }
+}
+/// Something was carried out. It may open a window a little later, and that
+/// lives on this thread until somebody closes it.
+pub fn stay_for_windows() {
+    let begun = Instant::now();
+    while begun.elapsed() < AFTER || has_windows(true) {
+        rest(200)
     }
 }
 
@@ -237,6 +245,20 @@ impl Hall {
         let _gate = self.gate.lock().unwrap();
         // When nobody hears, the thread that reads finds that out.
         let _ = self.pipe.write(&bytes, Instant::now() + HEARS);
+    }
+    /// Whether a window of Files is in front, or none is.
+    pub fn is_in_front(&self) -> bool {
+        let mut of = 0;
+        let front = unsafe { GetForegroundWindow() };
+        unsafe { GetWindowThreadProcessId(front, Some(&mut of)) };
+        front.is_invalid() || of == self.pipe.other
+    }
+    /// Files may come to the front again, though it is this process that is
+    /// there now.
+    pub fn give_way(&self) {
+        unsafe {
+            let _ = AllowSetForegroundWindow(self.pipe.other);
+        }
     }
     /// Blocks until Files has a wish. None once it is gone.
     pub fn next(&self) -> Option<(u128, Say)> {
@@ -355,10 +377,7 @@ fn live(hall: &Hall, slot: u16, who: &Who, mut one: Box<dyn Adds>, queue: &Queue
                 if let Err(e) = done {
                     eprintln!("Files: {}: {e}", who.name)
                 }
-                let begun = Instant::now();
-                while begun.elapsed() < AFTER || has_windows(true) {
-                    queue.bell.wait(200)
-                }
+                stay_for_windows();
                 hall.busy.fetch_sub(1, Ordering::Relaxed);
                 return;
             }
@@ -378,7 +397,16 @@ pub fn has_windows(of_thread: bool) -> bool {
         let mut process = 0;
         GetWindowThreadProcessId(hwnd, Some(&mut process));
         let own = process == GetCurrentProcessId();
-        if own && IsWindowVisible(hwnd).as_bool() {
+        // Windows puts some of its own into a process that nobody can see or
+        // be in: they are empty, or never have the keyboard.
+        let shown = || {
+            let how = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let mut at = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut at);
+            let empty = at.right <= at.left || at.bottom <= at.top;
+            how & WS_EX_NOACTIVATE.0 == 0 && !empty
+        };
+        if own && IsWindowVisible(hwnd).as_bool() && shown() {
             *(found.0 as *mut bool) = true;
             return false.into();
         }

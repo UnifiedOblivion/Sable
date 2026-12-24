@@ -35,8 +35,8 @@ pub fn made(of: &Extension) -> Box<dyn Adds> {
 
 /// A menu that was filled, and whoever filled it.
 pub struct Filled {
-    menu: HMENU,
-    by: IContextMenu,
+    pub menu: HMENU,
+    pub by: IContextMenu,
     question: Arc<Question>,
 }
 impl Drop for Filled {
@@ -77,6 +77,10 @@ impl Filled {
     }
     pub fn act(&self, id: u16, at: (i32, i32)) -> Result<()> {
         let owner = Owner::at(at)?;
+        self.act_for(owner.0, id, at)
+    }
+    /// What it opens belongs to this window.
+    pub fn act_for(&self, owner: HWND, id: u16, at: (i32, i32)) -> Result<()> {
         let folder = HSTRING::from(self.question.on.folder());
         // For the few that read only the older half.
         let narrow = narrow(&folder);
@@ -90,7 +94,7 @@ impl Filled {
         let info = CMINVOKECOMMANDINFOEX {
             cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
             fMask: SEE_MASK_UNICODE | CMIC_MASK_PTINVOKE,
-            hwnd: owner.0,
+            hwnd: owner,
             lpVerb: PCSTR(usize::from(id) as _),
             lpVerbW: PCWSTR(usize::from(id) as _),
             lpDirectory: if folder.is_empty() {
@@ -114,7 +118,7 @@ fn narrow(text: &HSTRING) -> Vec<u8> {
     out
 }
 /// Many fill what is behind an entry only when it opens.
-fn opening(by: &IContextMenu, menu: HMENU, at: u32) {
+pub fn opening(by: &IContextMenu, menu: HMENU, at: u32) {
     let (w, l) = (WPARAM(menu.0 as usize), LPARAM(at as isize));
     unsafe {
         if let Ok(by) = by.cast::<IContextMenu3>() {

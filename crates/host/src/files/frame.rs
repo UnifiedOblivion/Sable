@@ -129,6 +129,14 @@ pub fn next() -> Option<(HWND, Event)> {
 pub fn keep_active(hwnd: Option<HWND>) {
     KEPT.set(hwnd.map_or(0, |h| h.0 as isize))
 }
+/// It is kept no longer, and another window is active: let it look so.
+pub fn is_left(hwnd: HWND) {
+    for msg in [WM_NCACTIVATE, WM_ACTIVATE] {
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0));
+        }
+    }
+}
 fn is_kept(hwnd: HWND) -> bool {
     KEPT.get() == hwnd.0 as isize
 }

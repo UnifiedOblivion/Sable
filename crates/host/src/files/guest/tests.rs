@@ -24,6 +24,8 @@ use windows::{
     },
 };
 
+pub mod whole;
+
 /// The guest itself. Its last word on the command line is the pipe.
 #[test]
 #[ignore = "Started by the other tests here"]
