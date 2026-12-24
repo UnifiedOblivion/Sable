@@ -290,7 +290,8 @@ pub struct Journal {
     pub jobs: Vec<Job>,
     foreign: Vec<JobId>,
     bytes: Vec<(JobId, Vec<u8>)>,
-    /// What a damaged journal still named. Kept until the user has seen it.
+    /// What a damaged journal still named, or the journal itself when it was
+    /// gone. Kept until the user has seen it.
     pub lost: Vec<PathBuf>,
     /// "Never change this drive." Here because whoever changes files reads
     /// this file first, and because it is flushed and swapped in whole.
@@ -318,7 +319,9 @@ impl Journal {
             number: 0,
         };
         // What cannot be read is no list. What is not there may never have been.
-        let other = match journal.all_of(&second()) {
+        let beside = journal.all_of(&second());
+        let was_there = matches!(beside, Ok(Some(_)));
+        let other = match beside {
             Ok(None) => None,
             Ok(Some((_, all))) => Some(read(&all).never),
             Err(_) => Some(None),
@@ -341,6 +344,12 @@ impl Journal {
             (journal.number, journal.never) = (number, Some(drives))
         }
         journal.lost = read.lost.clone();
+        if first && was_there {
+            // There was one. What it said about open jobs, nobody knows now.
+            journal
+                .lost
+                .push(plain(&journal.home.dos.join(file().os())))
+        }
         if read.damage == Damage::Middle {
             // Kept beside the new one, whole, before anything replaces it.
             journal.lost = read.waiting();
@@ -412,7 +421,10 @@ impl Journal {
             .collect()
     }
     /// Write a plan down and keep room for all that its job may have to say.
-    pub fn begin(&mut self, id: JobId, plan: &Plan) -> Res<()> {
+    /// After an error nothing of it is on the disk. False when nobody can say
+    /// whether it is: then the job is known here, and goes no further before
+    /// the journal can be written again.
+    pub fn begin(&mut self, id: JobId, plan: &Plan) -> Res<bool> {
         let all = together(id, &[Record::Plan(Box::new(plan.clone()))]);
         self.whole_again()?;
         let need = self.end + all.len() as u64 + self.rooms() + room(plan);
@@ -425,9 +437,19 @@ impl Journal {
                 Err(_) => {}
             }
         }
-        self.write(id, all)?;
+        let written = self.write(id, all.clone());
+        if let Err(fault) = written {
+            // It may be on the disk all the same, and whoever comes next would
+            // carry it out. "Refused" is only true once it is cut off there.
+            if self.whole_again().is_ok() {
+                return Err(fault);
+            }
+            // A new journal has to have it before the job does anything.
+            self.file = None;
+            self.bytes.push((id, all))
+        }
         self.jobs.push(Job::new(id, plan.clone()));
-        Ok(())
+        Ok(written.is_ok())
     }
     /// What the open jobs may still have to say.
     fn rooms(&self) -> u64 {
@@ -470,8 +492,9 @@ impl Journal {
         }
     }
     /// Cut off what a write that failed left behind the end, or the next
-    /// record would be followed by the rest of it.
-    fn whole_again(&mut self) -> Res<()> {
+    /// record would be followed by the rest of it. After this the disk has
+    /// every plan and every record that is known here.
+    pub fn whole_again(&mut self) -> Res<()> {
         if self.file.is_none() {
             return self.rewrite();
         }
@@ -479,6 +502,7 @@ impl Journal {
             let file = self.file.as_ref().expect("checked above");
             self.sys.reserve(file, self.end)?;
             self.sys.reserve(file, self.reserved.max(self.end))?;
+            self.flush(Step::FlushCut, file)?;
             self.torn = false;
         }
         Ok(())
@@ -683,8 +707,7 @@ mod tests {
                 );
                 if let Ok(mut j) = j {
                     let mut go = || -> Res<()> {
-                        j.begin(7, &plan(2))?;
-                        put = 1;
+                        put = j.begin(7, &plan(2))?.into();
                         j.put(7, &[Record::Safe(vec![(0, stamp(5))])])?;
                         put = 2;
                         j.put(7, &[end()])?;
@@ -802,8 +825,8 @@ mod tests {
         j.begin(7, &plan(2)).unwrap();
         j.put(7, &[Record::Safe(vec![(0, stamp(5))])]).unwrap();
         let place = j.end as usize + 40;
-        j.put(7, &[Record::Aside(vec![0])]).unwrap();
-        j.put(7, &[Record::Aside(vec![1])]).unwrap();
+        j.put(7, &[Record::Aside(vec![(0, [0; 32])])]).unwrap();
+        j.put(7, &[Record::Aside(vec![(1, [0; 32])])]).unwrap();
         drop(j);
         let mut all = std::fs::read(room.at("journal")).unwrap();
         all[place - 12] ^= 0xff;

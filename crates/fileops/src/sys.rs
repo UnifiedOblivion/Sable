@@ -366,12 +366,14 @@ impl Stream {
 pub fn same_streams(a: &[Stream], b: &[Stream]) -> bool {
     a.len() == b.len() && a.iter().all(|s| b.contains(s))
 }
+wire! {
 /// What to put on a copy: attributes and times, as the first has them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dress {
     pub attrs: Option<u32>,
     pub written: Option<u64>,
     pub created: Option<u64>,
+}
 }
 
 /// One thing asked of Windows' own engine. `to` is a name in a folder.
@@ -468,6 +470,8 @@ pub enum Step {
     /// The final file, before it is proven again.
     FlushAgain,
     FlushRecord,
+    /// What was cut off the journal because it could not be flushed.
+    FlushCut,
     /// The journal that a new worker finds, before anything relies on it.
     FlushFound,
     /// A new journal, before it takes the place of the last one.
@@ -480,6 +484,8 @@ pub enum Step {
     /// Of the streams of a folder.
     ProofOfFolder,
     ProofAgain,
+    /// An old file that was set aside still is what the user gave up.
+    ProofOfAside,
     /// The number is that of the `Record`.
     Record(u8),
 }

@@ -117,8 +117,9 @@ pub struct Item {
     pub link: bool,
     /// `from` is a folder, taken as a whole.
     pub folder: bool,
-    /// Attributes and time of a folder, for the one made after it.
-    pub dress: Option<(u32, u64)>,
+    /// Attributes and times of a folder, for the one made after it. The day it
+    /// was made only goes along when it moves, as with files.
+    pub dress: Option<Dress>,
     /// Streams of `from` that the user has given up: the target cannot keep
     /// them.
     pub without: Vec<String>,
@@ -367,6 +368,8 @@ pub enum Note {
     /// The user has ended the job without this drive. What was written of it
     /// is still there, under this name.
     Left = 13 (name: Name),
+    /// It has moved, and the drive would not take the day it was made.
+    Day = 14,
 }
 }
 wire! {
@@ -401,8 +404,8 @@ pub enum Record {
     InBin = 5 (items: Vec<(u32, Binned)>),
     /// Gets a parked name, because its own is not free yet.
     Parking = 6 (items: Vec<u32>),
-    /// The old file is set aside.
-    Aside = 7 (items: Vec<u32>),
+    /// The old file is set aside, and this is the hash of everything in it.
+    Aside = 7 (items: Vec<(u32, [u8; 32])>),
     InPlace = 8 (items: Vec<(u32, Stamp)>),
     /// The source is about to be removed.
     Removing = 9 (items: Vec<u32>),
@@ -431,6 +434,9 @@ pub enum Record {
     Noted = 22 (items: Vec<(u32, Vec<Note>)>),
     /// Nobody has the names of these folders, and they are about to be made.
     Making = 23 (items: Vec<u32>),
+    /// The old file stands at its name. The drive has not kept its way to the
+    /// bin, or somebody has put it back.
+    NotGone = 24 (items: Vec<u32>),
 }
 }
 
@@ -445,6 +451,8 @@ pub struct State {
     pub source: Option<Binned>,
     pub parking: bool,
     pub aside: bool,
+    /// What the old file held when it was set aside. Only that may go for good.
+    pub content: Option<[u8; 32]>,
     pub placed: Option<Stamp>,
     pub removing: bool,
     pub made: Option<Stamp>,
@@ -505,7 +513,7 @@ impl Job {
             Record::InBin(i) => each!(i, |s, at| s.bin = Some(at)),
             Record::SourceBinned(i) => each!(i, |s, at| s.source = Some(at)),
             Record::Parking(i) => each!(alone(i), |s, ()| s.parking = true),
-            Record::Aside(i) => each!(alone(i), |s, ()| s.aside = true),
+            Record::Aside(i) => each!(i, |s, hash| { (s.aside, s.content) = (true, Some(hash)) }),
             Record::InPlace(i) => each!(i, |s, stamp| s.placed = Some(stamp)),
             Record::Removing(i) => each!(alone(i), |s, ()| s.removing = true),
             Record::Made(i) => each!(i, |s, stamp| s.made = Some(stamp)),
@@ -513,6 +521,7 @@ impl Job {
             Record::Stray(i) => each!(alone(i), |s, ()| s.stray = true),
             Record::Noted(i) => each!(i, |s, notes| s.notes = notes),
             Record::Making(i) => each!(alone(i), |s, ()| s.making = true),
+            Record::NotGone(i) => each!(alone(i), |s, ()| (s.to_bin, s.bin) = (false, None)),
             Record::Waiting(i) => each!(i, |s, clash| s.waiting = Some(clash)),
             Record::Again(i) => each!(i, |s, stamp| {
                 s.again = Some(stamp);

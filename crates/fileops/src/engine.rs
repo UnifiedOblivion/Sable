@@ -101,6 +101,10 @@ impl Engine {
         if self.never().is_none() {
             return Outcome::Halted(Trouble::Unconfirmed);
         }
+        // "No flushed record, no step": its plan may not be on the disk yet.
+        if let Err(f) = self.journal.lock().unwrap().whole_again() {
+            return Outcome::Halted(Trouble::Journal(f.code));
+        }
         let sofar = self.waiting.lock().unwrap().remove(&id).map(|w| w.0);
         // After a stop in the middle the disk has to be asked again.
         let Some(run) = Run::new(&*self.sys, &self.journal, watch, id, sofar, resumed) else {

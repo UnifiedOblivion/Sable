@@ -11,13 +11,9 @@ use std::{
     },
     time::Instant,
 };
-use windows::{
-    core::HSTRING,
-    Win32::{
-        Foundation::{CloseHandle, HANDLE},
-        Storage::FileSystem::GetShortPathNameW,
-        System::Memory::*,
-    },
+use windows::Win32::{
+    Foundation::{CloseHandle, HANDLE},
+    System::Memory::*,
 };
 
 /// A program that has a file mapped and has closed its handle, as `mmap` in
@@ -161,8 +157,6 @@ fn rw4_a_move_keeps_the_day_a_file_was_made() {
 #[test]
 fn rw5_both_keeps_the_whole_name() {
     let long = "Minutes of the meeting. What was said about the roof, who pays for it, and when they start";
-    let again = Name::text(long).unwrap().again(2, false).to_string();
-    println!("{again}");
     let (room, w) = world("rw5", &[("a/", ""), ("b/", "")], plain_rules);
     fs::write(room.at("a").join(long), "mine").unwrap();
     fs::write(room.at("b").join(long), "other").unwrap();
@@ -171,39 +165,38 @@ fn rw5_both_keeps_the_whole_name() {
         both,
     )
     .unwrap();
-    println!("{:?}", shown(&seen(&room)));
-    assert!(again.contains("when they start"), "{again}");
+    let new = fs::read_to_string(room.at("b").join(format!("{long} (2)")));
+    assert_eq!(new.ok().as_deref(), Some("mine"));
 }
 
 /// A name that is only the short form of another file's name.
 #[test]
 fn rw6_the_question_names_the_file_that_would_go() {
-    let (room, w) = world(
-        "rw6",
-        &[("b/Letters to grandmother.txt", "letters"), ("a/", "")],
-        no_bin,
-    );
-    let long = HSTRING::from(room.at("b/Letters to grandmother.txt").as_os_str());
-    let mut short = [0; 400];
-    let n = unsafe { GetShortPathNameW(&long, Some(&mut short)) } as usize;
-    let short = PathBuf::from(String::from_utf16_lossy(&short[..n]));
-    let short = short.file_name().unwrap().to_string_lossy().into_owned();
-    println!("short: {short}");
-    if short == "Letters to grandmother.txt" {
-        println!("no short names here");
-        return;
+    const LONG: &str = "Letters to grandmother.txt";
+    let from = [("a/LETTER~1.TXT", "other"), ("b/", "")];
+    // There from the beginning, and only when the new file is to be named.
+    for late in [false, true] {
+        let (room, w) = world("rw6", &from, |r| {
+            let at = r.at("b").join(LONG);
+            let write = move || fs::write(&at, "letters").unwrap();
+            if !late {
+                write()
+            }
+            let naming = |c, p: &Path| c == Call::Rename && ends_with(p, ".tmp");
+            Rules {
+                short: Some(("LETTER~1.TXT", LONG)),
+                hook: late.then(|| before(naming, Box::new(write))).flatten(),
+                ..no_bin(r)
+            }
+        });
+        let ask = copy(&room, &["a/LETTER~1.TXT"], "b");
+        let early = w.engine.plan(1, &ask).questions;
+        let r = w.job(&ask, replace).unwrap();
+        let asked = if late { &r.asked } else { &early };
+        assert_eq!(asked[0].to, Some(room.at("b").join(LONG)), "late {late}");
+        assert_eq!(read(&room, "b/LETTER~1.TXT").as_deref(), Some("other"));
+        assert!(!has(&room, "letters") && r.all_done(), "{r:?}");
     }
-    fs::write(room.at("a").join(&short), "other").unwrap();
-    let ask = Ask::Copy(vec![room.at("a").join(&short)], room.at("b"), false);
-    let draft = w.engine.plan(1, &ask);
-    println!("{:?}", draft.questions);
-    let text = format!("{:?}", draft.questions);
-    let r = w.job(&ask, replace);
-    println!("{r:?} {:?}", shown(&seen(&room)));
-    assert!(
-        has(&room, "letters") || text.contains("grandmother"),
-        "{text}"
-    );
 }
 
 /// Something the user wrote beside the content of a copy, and then Undo.
@@ -539,7 +532,8 @@ fn rw13_a_name_on_a_share_that_is_not_text() {
     assert_eq!(plain(&units(r"\\?\C:\a", 0xd800)), units(r"C:\a", 0xd800));
     assert_ne!(at, neighbour, "it is given to Windows as another file");
 }
-/// Names that are devices to some of Windows, through its own engine.
+/// Files with just the name of a device: Windows' own engine does not find
+/// them, so its bin does not take them, and "for good" is asked about.
 #[test]
 fn rw14_device_names_through_windows() {
     let room = Room::new("rw14");
@@ -548,27 +542,36 @@ fn rw14_device_names_through_windows() {
     for n in ["NUL", "nul.txt", "CON", "aux.c", "COM1", "x\u{202e}y"] {
         let at = home.place.join(n);
         fs::write(&at, "mine").unwrap();
-        let go = |copy: bool, new: &str| {
-            let (from, new) = ((&home, &name(n)), name(new));
-            let to = (&home, &new);
-            let order = if copy {
-                Order::Copy { from, to }
-            } else {
-                Order::Rename { from, to }
-            };
+        let from = (&home, &name(n));
+        let (a, b) = (name("copied"), name("renamed"));
+        for order in [
+            Order::Copy {
+                from,
+                to: (&home, &a),
+            },
+            Order::Rename {
+                from,
+                to: (&home, &b),
+            },
+        ] {
             let r = sys.shell(&[order], false, &|_| true);
-            (r, fs::read_to_string(home.place.join(new.os())).ok())
-        };
-        println!("{n}: copy {:?}", go(true, "copied"));
-        println!(
-            "{n}: rename {:?}, old one {:?}",
-            go(false, "renamed"),
-            fs::read_to_string(&at).ok()
-        );
+            assert_eq!(r[0].is_err(), name(n).is_a_device(), "{n}: {r:?}");
+        }
+        assert_eq!(at.exists(), name(n).is_a_device(), "{n}");
         for left in ["copied", "renamed"] {
             let _ = fs::remove_file(home.place.join(left));
         }
     }
+    drop(home);
+    let w = World::new(&room, plain_rules(&room)).unwrap();
+    let ask = Ask::Recycle(vec![room.at("NUL")]);
+    let asked = w.engine.plan(1, &ask).questions;
+    assert!(
+        asked.len() == 1 && asked[0].clash == Clash::NoBin,
+        "{asked:?}"
+    );
+    assert!(w.job(&ask, replace).unwrap().all_done());
+    assert!(!verbatim(&room.at("NUL")).unwrap().exists());
 }
 /// A path longer than 260 to another PC, which only Windows' engine writes to.
 #[test]
@@ -676,7 +679,8 @@ fn rs12_a_rename_of_another_file() {
     let r = w.begin(draft, replace);
     assert!(room.at("a/1").exists() && !room.at("a/2").exists(), "{r:?}");
 }
-/// The old file is written to just as it is set aside, and after that.
+/// The old file is written to just as it is set aside, where it is held, and
+/// after that.
 #[test]
 fn rs2_rs13_an_old_file_that_is_written_to_while_it_goes() {
     for late in [false, true] {
@@ -686,7 +690,7 @@ fn rs2_rs13_an_old_file_that_is_written_to_while_it_goes() {
                 let list = fs::read_dir(&b).unwrap().flatten();
                 let aside = list.map(|e| e.path()).find(|p| p.is_dir());
                 let at = if late { aside.unwrap() } else { b.clone() }.join("1");
-                fs::write(at, "written since").unwrap()
+                assert_eq!(fs::write(at, "written since").is_ok(), late)
             };
             let end = if late { ".tmp" } else { r"\b\1" };
             Rules {
@@ -703,7 +707,7 @@ fn rs2_rs13_an_old_file_that_is_written_to_while_it_goes() {
             _ => both(q),
         };
         let r = w.job(&copy(&room, &["a/1"], "b"), first);
-        assert!(has(&room, "written since"), "late {late}: {r:?}");
+        assert_eq!(has(&room, "written since"), late, "{r:?}");
     }
 }
 /// Written to when the job is settled, just before it goes for good.

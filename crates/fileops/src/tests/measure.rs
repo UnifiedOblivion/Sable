@@ -12,6 +12,37 @@ fn name(s: &str) -> Name {
 }
 const GO: Told = &|_| true;
 
+/// The day a file was made. Explorer's copy is made today, and says when the
+/// first was written. Sable does the same.
+#[test]
+fn a_copy_of_windows_is_made_today() {
+    let room = Room::new("today");
+    let sys = real(&room);
+    fs::create_dir_all(room.at("from/d")).unwrap();
+    fs::create_dir(room.at("to")).unwrap();
+    fs::write(room.at("from/x.txt"), b"old").unwrap();
+    let at = |s: &str| sys.folder(&room.at(s), Will::Change).unwrap();
+    let old = 120_000_000_000_000_000;
+    let long_ago = Dress {
+        attrs: None,
+        written: Some(old),
+        created: Some(old),
+    };
+    for n in ["x.txt", "d"] {
+        let file = sys.open(&at("from"), &name(n), How::Dress).unwrap();
+        sys.dress(&file, long_ago).unwrap();
+        let order = Order::Copy {
+            from: (&at("from"), &name(n)),
+            to: (&at("to"), &name(n)),
+        };
+        sys.shell(&[order], false, GO).pop().unwrap().unwrap();
+        let look = sys.open(&at("to"), &name(n), How::Look).unwrap().look;
+        println!("{n}: made {}, written {}", look.created, look.written);
+        assert!(look.created > old, "{n}");
+        assert_eq!(look.written, old, "{n}");
+    }
+}
+
 /// Can `CopyFile2` read beside our own handle, which shares reading only and
 /// may delete? And can the streams be opened beside it, and anyone else write?
 #[test]

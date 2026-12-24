@@ -4,7 +4,7 @@ use super::{
     found::*,
     order::{self, repair_in_order},
     power::spoiled,
-    steps::writes,
+    steps::{steps, writes},
     stops::calls,
     world::*,
 };
@@ -31,6 +31,8 @@ pub fn alone(step: Step) -> Option<Scenario> {
         Step::ProofOfFolder => a_wrong_byte_on_a_folder,
         Step::ProofOfLinks => another_link,
         Step::ProofAgain => a_byte_that_turned,
+        Step::ProofOfAside => an_old_file_that_only_looks_the_same,
+        Step::FlushCut => refused_and_a_power_cut,
         _ => return None,
     })
 }
@@ -244,6 +246,68 @@ fn an_old_file_under_another_name(without: Option<Step>) -> Result<(), String> {
     })?;
     order::check(&w.lab.log(), vec![], false).map(|_| ())
 }
+/// Somebody writes to an old file that is set aside, and it keeps its size and
+/// its time. Yes was not said to that.
+fn an_old_file_that_only_looks_the_same(without: Option<Step>) -> Result<(), String> {
+    let (room, w) = world("looks", &[("a/1", "new"), ("b/1", "older")], |r| {
+        let b = r.at("b");
+        let write = move || {
+            let list = fs::read_dir(&b).unwrap().flatten();
+            let home = list.map(|e| e.path()).find(|p| p.is_dir()).unwrap();
+            let when = fs::metadata(home.join("1")).unwrap().modified().unwrap();
+            fs::write(home.join("1"), "OLDER").unwrap();
+            let file = fs::File::options().write(true).open(home.join("1"));
+            file.unwrap().set_modified(when).unwrap()
+        };
+        Rules {
+            hook: before(naming, Box::new(write)),
+            without,
+            ..no_bin(r)
+        }
+    });
+    let r = w.job(&copy(&room, &["a/1"], "b"), replace);
+    let r = r.map_err(|t| format!("{t:?}"))?;
+    let told = r.ends[0].notes == [Note::OldNamed(name("1 (2)"))];
+    is(
+        told && read(&room, "b/1 (2)").as_deref() == Some("OLDER"),
+        || format!("{:?}, there is {:?}", r.ends, shown(&seen(&room))),
+    )
+}
+/// The plan could not be flushed, so the job was refused. Then the power goes,
+/// and whatever the disk had of it by then, nobody carries it out later.
+fn refused_and_a_power_cut(without: Option<Step>) -> Result<(), String> {
+    let all = [("a/1", "one"), ("b/", "")];
+    let go = |fail, power| {
+        let (room, w) = world("refused", &all, |r| Rules {
+            fail,
+            power,
+            without,
+            ..two_drives(r)
+        });
+        let draft = w.engine.plan(5, &moved(&room, &["a/1"], "b"));
+        let said = w.engine.begin(draft).map(|b| b.0);
+        (room, w, said)
+    };
+    let log = go(None, None).1.lab.log();
+    let n = log.iter().rfind(|l| l.call == Call::Flush).unwrap().n;
+    for seed in 0..12 {
+        let (room, w, said) = go(Some((n, 1117)), Some(seed));
+        is(said == Err(Trouble::Journal(1117)), || format!("{said:?}"))?;
+        // Whatever the dice say: the last thing done to the journal is that.
+        let log = w.lab.log();
+        let last = log.last().unwrap();
+        is(last.ok && last.call == Call::Flush, || format!("{last:?}"))?;
+        let lab = w.lab.clone();
+        drop(w);
+        lab.lose();
+        let w = World::new(&room, two_drives(&room)).unwrap();
+        w.repair(replace).map_err(|t| format!("{seed}: {t:?}"))?;
+        is(room.at("a/1").exists(), || {
+            format!("{seed}: refused, and then done")
+        })?
+    }
+    Ok(())
+}
 /// The user protects a drive, and the power goes at any call of that, with
 /// any part of what was not flushed. The jobs are there, a list is there, and
 /// once the user has heard that it is set it is the new one.
@@ -356,16 +420,7 @@ fn a_byte_that_turned(without: Option<Step>) -> Result<(), String> {
 /// As they are, all of them are good.
 #[test]
 fn each_step_alone() {
-    let all = (2..=23).map(Step::Record).chain([
-        Step::FlushBack,
-        Step::FlushJournal,
-        Step::FlushAgain,
-        Step::ProofOfStreams,
-        Step::ProofOfLinks,
-        Step::ProofOfFolder,
-        Step::ProofAgain,
-    ]);
-    for step in all {
+    for step in steps() {
         if let Some(scenario) = alone(step) {
             scenario(None).unwrap_or_else(|why| panic!("{step:?}: {why}"))
         }

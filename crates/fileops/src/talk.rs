@@ -54,7 +54,9 @@ pub enum Hear {
     /// Nothing goes on with these before they are answered. `begun` is false
     /// while nothing at all has been changed.
     Asked = 3 (round: u64, questions: Vec<Question>, begun: bool),
-    /// It is on record now, and will come to its end whatever happens.
+    /// It is on record now, and will come to its end whatever happens. Only
+    /// when `Halted` with `Journal` comes next, nobody can say yet whether it
+    /// is, and nothing was changed.
     Begun = 4 (id: JobId, kind: Kind, told: Vec<(PathBuf, Note)>),
     Progress = 5 (progress: Progress),
     /// Settled: on the disk, and nothing more will happen.
@@ -68,7 +70,9 @@ pub enum Hear {
     Past = 10 (jobs: Vec<Past>),
     Holders = 11 (who: Vec<Holder>),
     OnDrive = 12 (numbers: Vec<u128>),
-    /// Files that a damaged journal still named, for the user to look at.
+    /// Files that a damaged journal still named, for the user to look at. The
+    /// journal itself is among them when it was gone: then nobody knows which
+    /// jobs were open.
     Lost = 13 (files: Vec<PathBuf>),
     /// The drives that are never changed. `known` is false when that list was
     /// damaged, and then it also comes without being asked for. Nothing at all

@@ -662,6 +662,90 @@ fn e15_stop_does_not_stop_a_delete() {
     assert!(left >= 30, "{done} went for good, {left} are left");
 }
 
+/// The same for an Undo that has no bin: every copy that is taken back goes for
+/// good. And for the old files of a Replace that are only set aside: once the
+/// user has said stop, those that are left come back beside the new ones.
+#[test]
+fn s1_stop_stops_whatever_goes_for_good() {
+    let names: Vec<_> = (10..50).map(|n| format!("a/{n}")).collect();
+    let old: Vec<_> = (10..50)
+        .map(|n| (format!("b/{n}"), format!("old {n}")))
+        .collect();
+    let all: Vec<_> = names.iter().map(|n| (n.as_str(), n.as_str())).collect();
+    let both: Vec<_> = old.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+    let from: Vec<_> = names.iter().map(String::as_str).collect();
+    // The third time that something goes that is no temporary file.
+    let third = |w: &World, inside: &str| {
+        let log = w.lab.log();
+        let goes = |l: &&Line| l.call == Call::Remove && l.at.to_string_lossy().contains(inside);
+        log.iter().filter(goes).nth(2).unwrap().n
+    };
+    let copied = |all: &[(&str, &str)], what| {
+        let (room, w) = world(what, &[all, &[("b/", "")]].concat(), no_bin);
+        (room, w)
+    };
+    // Undo.
+    let (room, w) = copied(&all, "s1u");
+    let id = w.job(&copy(&room, &from, "b"), replace).unwrap().id;
+    w.turn(id, Kind::Undo).unwrap();
+    let n = third(&w, r"\b\");
+    drop((w, room));
+    let (room, mut w) = copied(&all, "s1u");
+    let id = w.job(&copy(&room, &from, "b"), replace).unwrap().id;
+    w.cancel = Some(n);
+    let r = w.turn(id, Kind::Undo).unwrap();
+    // It is asked before that call, and heard after it.
+    let left = 37;
+    assert_eq!(fs::read_dir(room.at("b")).unwrap().count(), left, "{r:?}");
+    let cancelled = r.ends.iter().filter(|e| e.end == End::Cancelled);
+    assert_eq!(cancelled.count(), left);
+    // Replace.
+    let (room, w) = copied(&[&all[..], &both].concat(), "s1r");
+    w.job(&copy(&room, &from, "b"), replace).unwrap();
+    let n = third(&w, ".sable-");
+    drop((w, room));
+    let (room, mut w) = copied(&[&all[..], &both].concat(), "s1r");
+    w.cancel = Some(n);
+    let r = w.job(&copy(&room, &from, "b"), replace).unwrap();
+    let there = seen(&room);
+    let back = |n: &u32| there.get(&format!("b/{n} (2)")) == Some(&format!("old {n}"));
+    assert_eq!((10..50).filter(back).count(), left, "{:?}", shown(&there));
+    let told = |e: &&Ended| matches!(e.notes[..], [Note::OldNamed(_)]);
+    assert_eq!(r.ends.iter().filter(told).count(), left);
+    clean(&room).unwrap();
+}
+/// The plan cannot be flushed, and it cannot be cut off either. Nobody knows
+/// whether the next start finds it, so it is not said that it was refused.
+#[test]
+fn s2_not_refused_when_nobody_knows() {
+    let all = [("a/1", "one"), ("b/", "")];
+    let (room, w) = world("s2", &all, two_drives);
+    begin(&w, &moved(&room, &["a/1"], "b"), replace);
+    let n = w
+        .lab
+        .log()
+        .iter()
+        .rfind(|l| l.call == Call::Flush)
+        .unwrap()
+        .n;
+    drop((w, room));
+    let (room, w) = world("s2", &all, |r| Rules {
+        always: [Call::Flush, Call::Reserve]
+            .map(|c| (c, r"\home".to_owned(), 1117))
+            .to_vec(),
+        from: n,
+        ..two_drives(r)
+    });
+    let id = begin(&w, &moved(&room, &["a/1"], "b"), replace);
+    let r = w.engine.run(id, &Unwatched, false);
+    assert_eq!(r, Outcome::Halted(Trouble::Journal(1117)));
+    assert!(read(&room, "a/1").is_some() && w.engine.open_jobs() == [id]);
+    drop(w);
+    let w = World::new(&room, two_drives(&room)).unwrap();
+    w.repair(replace).unwrap();
+    assert!(super::found::has(&room, "one") && w.engine.open_jobs().is_empty());
+}
+
 // --- Steps that no test misses -------------------------------------------
 // These are green at 100a95d. Each turns red when one check is taken out that
 // the ordinary tests did not notice.
@@ -690,6 +774,48 @@ fn g3_another_file_has_the_name_by_then() {
     files(&room, &[("a/1", "another file")]);
     w.engine.run(id, &Unwatched, false);
     assert_eq!(read(&room, "a/1").as_deref(), Some("another file"));
+}
+/// S16. The user ends a move to a stick. Its temporary file is taken away, and
+/// then the worker goes. The old file over there has the size and the time of
+/// the new one, and is still the old one.
+#[test]
+fn s16_an_old_file_that_looks_like_the_new_one() {
+    let go = |cancel, stop| {
+        let room = Room::new("s16");
+        files(&room, &[("a/1", "new"), ("b/1", "old")]);
+        for at in ["a/1", "b/1"] {
+            let file = fs::File::options().write(true).open(room.at(at)).unwrap();
+            let when = std::time::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+            file.set_modified(when).unwrap()
+        }
+        let rules = Rules {
+            stop,
+            ..a_stick(&room)
+        };
+        let mut w = World::new(&room, rules).unwrap();
+        w.cancel = cancel;
+        let _ = w.job(&moved(&room, &["a/1"], "b"), replace);
+        let log = w.lab.log();
+        (room, log)
+    };
+    let log = go(None, None).1;
+    let copied = log.iter().find(|l| l.call == Call::Copy).unwrap().n;
+    let mut seen = 0;
+    for cancel in copied..log.last().unwrap().n {
+        let log = go(Some(cancel), None).1;
+        let taken = |l: &&Line| l.call == Call::Remove && l.at.to_string_lossy().ends_with(".tmp");
+        let Some(taken) = log.iter().find(taken) else {
+            continue;
+        };
+        let room = go(Some(cancel), Some(crate::lab::Stop::After(taken.n))).0;
+        let w = World::new(&room, a_stick(&room)).unwrap();
+        let r = w.repair(replace).unwrap();
+        assert_eq!(r[0].ends[0].end, End::Cancelled, "at {cancel}: {r:?}");
+        assert_eq!(read(&room, "a/1").as_deref(), Some("new"));
+        assert_eq!(read(&room, "b/1").as_deref(), Some("old"));
+        seen += 1
+    }
+    assert!(seen > 0)
 }
 /// `give_up`: an old file that is set aside over there is looked after.
 #[test]

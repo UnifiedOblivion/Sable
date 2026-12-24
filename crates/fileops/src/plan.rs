@@ -426,6 +426,17 @@ impl Maker<'_> {
             .questions
             .retain(|q| draft.about[q.id as usize] < first)
     }
+    /// Whether this name means the same as one of these, which differ from it
+    /// in letters at most. Some servers tell those apart and do not say so.
+    /// There one name in the list says that it is one file.
+    fn is_one_of(&self, at: &Folder, name: &Name, all: &[Name]) -> bool {
+        let one = || {
+            let list = self.sys.list(at).unwrap_or_default();
+            let like = |e: &&crate::sys::Entry| e.name.fold() == name.fold();
+            list.iter().filter(like).count() == 1
+        };
+        all.contains(name) || (!at.cased && !all.is_empty() && one())
+    }
     /// Every source there is, once. With `one`, those that lie inside of
     /// another source are left out: they go with it. Told by the folder they
     /// really are in, so that two ways to one file are one.
@@ -437,19 +448,18 @@ impl Maker<'_> {
                 Err(why) => self.fail(path.clone(), why),
             }
         }
-        // By folded name, and then as the folder tells names apart.
-        type Same = (bool, Vec<Vec<u16>>);
+        // By folded name, and then letter by letter.
+        type Same = (Arc<Folder>, Vec<Name>);
         let mut known: HashMap<(PathBuf, Vec<u16>), Same> = HashMap::new();
         let (mut out, mut nothing) = (vec![], vec![]);
         for it in all {
-            let key = it.1.folder.key(&it.2);
-            let same = known
+            let (_, same) = known
                 .entry((it.1.folder.place.clone(), it.2.fold()))
-                .or_insert((it.1.folder.cased, vec![]));
-            if same.1.contains(&key) {
+                .or_insert((it.1.folder.clone(), vec![]));
+            if self.is_one_of(&it.1.folder, &it.2, same) {
                 nothing.push(it.0)
             } else {
-                same.1.push(key);
+                same.push(it.2.clone());
                 out.push(it)
             }
         }
@@ -459,11 +469,9 @@ impl Maker<'_> {
                     let (Some(above), Some(name)) = (p.parent(), Name::of(p)) else {
                         return false;
                     };
-                    // The place has the letters of the disk, whatever the
-                    // source was called by.
                     known
                         .get(&(above.to_owned(), name.fold()))
-                        .is_some_and(|(cased, all)| !cased || all.iter().any(|k| k == name.units()))
+                        .is_some_and(|(above, all)| self.is_one_of(above, &name, all))
                 })
             };
             let (inside, rest): (Vec<_>, Vec<_>) = out.into_iter().partition(|it| within(&it.1));
@@ -671,7 +679,11 @@ impl Maker<'_> {
         };
         if look.folder() {
             let first = self.draft.plan.items.len();
-            let dress = Some((look.attrs, look.written));
+            let dress = Some(Dress {
+                attrs: Some(look.attrs),
+                written: Some(look.written),
+                created: self.moving.then_some(look.created),
+            });
             // Two folders of one name become one, on the disk or in this job.
             let made = twin.filter(|t| self.draft.plan.items[*t].act == Act::Folder);
             let below = match (there, made) {
@@ -844,14 +856,18 @@ impl Maker<'_> {
             let known = dst
                 .folder
                 .as_ref()
-                .and_then(|f| self.sys.name(&self.sys.open(f, name, How::Look).ok()?).ok());
-            self.draft
-                .there
-                .insert(n, (t.stamp, known.filter(|k| k != name)));
+                .and_then(|f| self.sys.name(&self.sys.open(f, name, How::Look).ok()?).ok())
+                .filter(|k| k != name);
+            self.draft.there.insert(n, (t.stamp, known.clone()));
             // A folder and a file never replace each other.
             let folder = t.directory() || self.draft.plan.items[n].folder;
             self.draft
-                .ask(n, Clash::Taken(t.stamp.size, t.written, folder, true))
+                .ask(n, Clash::Taken(t.stamp.size, t.written, folder, true));
+            // The user hears which file would go: `LETTER~1.TXT` may be the
+            // short name of another one.
+            if let (Some(known), Some(q)) = (known, self.draft.questions.last_mut()) {
+                q.to = Some(dst.shown.join(known.os()))
+            }
         }
         self.draft.names.entry((dst.n, dst.key(name))).or_insert(n);
     }
@@ -1150,5 +1166,6 @@ struct Sum {
 /// Windows' engine takes neither such a name nor such a path to the bin.
 pub(crate) fn fits_bin(path: &Path) -> bool {
     let path = plain(path);
-    !shell_reads_another(&path) && wide(path.as_os_str()).len() < 259
+    let device = Name::of(&path).is_some_and(|n| n.is_a_device());
+    !shell_reads_another(&path) && !device && wide(path.as_os_str()).len() < 259
 }

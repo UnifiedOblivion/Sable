@@ -122,6 +122,8 @@ pub struct Rules {
     /// Attributes and a reparse tag that files below these seem to have: an
     /// encrypted one, or one that a cloud keeps.
     pub marks: Vec<(PathBuf, u32, u32)>,
+    /// A short name, as sticks and older drives give them, and whose it is.
+    pub short: Option<(&'static str, &'static str)>,
     /// The step the engine leaves out.
     pub without: Option<Step>,
     /// The call with this number fails with this code.
@@ -160,6 +162,7 @@ impl Default for Rules {
             full: false,
             mute: false,
             marks: vec![],
+            short: None,
             without: None,
             fail: None,
             always: vec![],
@@ -585,6 +588,12 @@ impl Lab {
             None => self.real.rename(file, to, name),
         }
     }
+    /// The file that is really meant by this short name.
+    fn long(&self, at: &Folder, name: &Name) -> Option<Name> {
+        let (short, long) = self.rules.short?;
+        let meant = name.to_string() == short && at.place.join(long).exists();
+        Name::text(long).ok().filter(|_| meant)
+    }
     /// Something new is there now.
     fn made(&self, volume: VolumeId, path: &Path) {
         if let Some(disk) = &self.disk {
@@ -804,7 +813,8 @@ impl Sys for Lab {
             Self::below(Call::Open, at, name),
             || (),
             || {
-                let mut file = self.real.open(at, name, how)?;
+                let long = self.long(at, name).filter(|_| how != How::New);
+                let mut file = self.real.open(at, long.as_ref().unwrap_or(name), how)?;
                 self.marked(&at.dos.join(name.os()), &mut file.look);
                 match (how, &self.disk) {
                     (How::New, _) => self.made(at.volume.id, &at.dos.join(name.os())),
@@ -1030,6 +1040,9 @@ impl Sys for Lab {
             || {
                 if file.look.stamp.volume != to.volume.id {
                     return Err(Fault::new(Call::Rename, 17));
+                }
+                if self.long(to, name).is_some() {
+                    return Err(Fault::new(Call::Rename, 183));
                 }
                 self.does_rename(to.volume.id, file, to, name)
             },
