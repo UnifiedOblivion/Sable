@@ -565,9 +565,12 @@ impl Journal {
     pub fn put(&mut self, id: JobId, records: &[Record]) -> Res<()> {
         self.whole_again()?;
         self.write(id, together(id, records))?;
+        let again = takes(&*self.sys, Step::UnseenAgain);
         if let Some(job) = self.jobs.iter_mut().find(|j| j.id == id) {
             for r in records {
+                let seen = job.seen;
                 let fits = job.take(r.clone());
+                job.seen |= seen && !again;
                 debug_assert!(fits, "{r:?}");
             }
         }
@@ -647,7 +650,9 @@ impl Journal {
     /// Between jobs only.
     pub fn tidy(&mut self) -> Res<()> {
         let foreign = self.foreign.clone();
-        let done = |j: &&Job| j.closed() && !j.untold() && !foreign.contains(&j.id);
+        let keeps = takes(&*self.sys, Step::KeepsUnseen);
+        let untold = |j: &Job| keeps && j.untold();
+        let done = |j: &&Job| j.closed() && !untold(j) && !foreign.contains(&j.id);
         let settled = self.jobs.iter().filter(done).count();
         let too_many = settled.saturating_sub(KEPT);
         // Room that was kept for jobs that are over.

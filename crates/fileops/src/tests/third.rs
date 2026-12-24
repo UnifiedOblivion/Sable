@@ -799,9 +799,9 @@ fn a_cut_job_asks_once_before_windows_does() {
     }
     assert!(asked > 20 && only_yes > 2, "{asked} {only_yes}")
 }
-/// Taken out: a folder in the bin that cannot be read whole is left whole.
-#[test]
-fn a_folder_that_cannot_be_read_is_left_whole() {
+/// Taken out: a folder in the bin that cannot be read whole is left whole. A
+/// scenario of `alone`, as the next one, and the tests are there.
+pub fn a_folder_that_cannot_be_read(without: Option<Step>) -> Result<(), String> {
     let room = Room::new("t3-whole");
     let all = [("2/a.txt", "a/d", "a"), ("2/z/in.txt", "a/d", "in")];
     thrown(&room, "", &all);
@@ -810,29 +810,37 @@ fn a_folder_that_cannot_be_read_is_left_whole() {
         &room,
         Rules {
             always: vec![(Call::List, r"$R2\z".into(), 5)],
+            without,
             ..Rules::default()
         },
     )
     .unwrap();
     let r = w.job(&Ask::EmptyBin(None), replace).unwrap();
-    assert_eq!(r.not.len(), 1, "{r:?}");
     let has = |id: &str| read(&room, &format!("{BIN}/$R{id}")).is_some();
-    assert!(has("2/a.txt") && has("2/z/in.txt") && !has("3.txt"))
+    let whole = has("2/a.txt") && has("2/z/in.txt") && !has("3.txt");
+    (r.not.len() == 1 && whole)
+        .then_some(())
+        .ok_or(format!("{r:?}, there is {:?}", w.lab.in_bin()))
 }
 /// Taken out: what was in a folder that leads to another drive by now stays in
 /// the bin. (The lab says so by the drive, as Windows' engine would copy.)
-#[test]
-fn a_folder_that_leads_to_another_drive_now() {
+pub fn a_folder_that_leads_to_another_drive(without: Option<Step>) -> Result<(), String> {
     let room = Room::new("t3-away");
     files(&room, &[("b/", "")]);
     junction(&room.at("a"), &room.at("b"));
     thrown(&room, "", &[("1.txt", "a/one.txt", "one")]);
-    let w = World::new(&room, two_drives(&room)).unwrap();
+    let rules = Rules {
+        without,
+        ..two_drives(&room)
+    };
+    let w = World::new(&room, rules).unwrap();
     let r = w
         .job(&Ask::Restore(vec![lies(&room, "", "1.txt")]), replace)
         .unwrap();
-    assert_eq!(r.not.len(), 1, "{r:?}");
-    assert!(read(&room, "b/one.txt").is_none() && w.lab.in_bin().len() == 1)
+    let stays = read(&room, "b/one.txt").is_none() && w.lab.in_bin().len() == 1;
+    (r.not.len() == 1 && stays)
+        .then_some(())
+        .ok_or(format!("{r:?}, there is {:?}", shown(&seen(&room))))
 }
 /// The same cut as in `the_source_of_an_unproven_move_stays_in_the_bin`, and
 /// nobody empties the bin: the repair sees that the target is not whole, and

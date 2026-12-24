@@ -1363,7 +1363,7 @@ impl Maker<'_> {
         let home = match found {
             Ok(folder) => {
                 // By a link on the way it may be another drive by now.
-                if folder.volume.id != drive {
+                if folder.volume.id != drive && takes(self.sys, Step::SameDrive) {
                     return Err(Trouble::Folder);
                 }
                 let dst = Dst {
@@ -1486,7 +1486,9 @@ impl Maker<'_> {
         let look = self.sys.open(&src.folder, &e.name, How::Look)?.look;
         let top = self.forever(src, &e.name, look, None).inspect_err(|_| {
             // All of it or nothing: a folder that is left holds what it held.
-            self.forget(items)
+            if takes(self.sys, Step::WholeFolder) {
+                self.forget(items)
+            }
         })?;
         self.draft.needs[items..top].fill(Some(top));
         self.draft.plan.items[top].known = Some(from.to_owned());

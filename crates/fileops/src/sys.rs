@@ -498,6 +498,14 @@ pub enum Step {
     SameOld,
     /// A lost drive is not given up while an old file is away from its place.
     StaysWithOld,
+    /// What comes out of the bin comes back to the drive it was on.
+    SameDrive,
+    /// A folder in the bin goes for good as a whole or not at all.
+    WholeFolder,
+    /// A report with something new to say is one that nobody has seen.
+    UnseenAgain,
+    /// And one that nobody has seen stays when the journal is made smaller.
+    KeepsUnseen,
     /// The number is that of the `Record`.
     Record(u8),
 }

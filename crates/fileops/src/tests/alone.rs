@@ -7,9 +7,17 @@ use super::{
     second_s::Stop as Ends,
     steps::{steps, writes},
     stops::calls,
+    third,
     world::*,
 };
-use crate::{job::*, lab::*, plan::*, run::*, sys::*};
+use crate::{
+    job::*,
+    journal::{Journal, KEPT},
+    lab::*,
+    plan::*,
+    run::*,
+    sys::*,
+};
 use std::{
     fs,
     path::Path,
@@ -40,6 +48,9 @@ pub fn alone(step: Step) -> Option<Scenario> {
         Step::SameTemp => somebody_writes_into_ours,
         Step::SameOld => another_file_than_was_shown,
         Step::StaysWithOld => a_drive_that_goes_in_between,
+        Step::SameDrive => third::a_folder_that_leads_to_another_drive,
+        Step::WholeFolder => third::a_folder_that_cannot_be_read,
+        Step::UnseenAgain | Step::KeepsUnseen => a_report_that_nobody_has_seen,
         _ => return None,
     })
 }
@@ -571,6 +582,35 @@ fn a_drive_that_goes_in_between(without: Option<Step>) -> Result<(), String> {
         })?
     }
     Ok(())
+}
+/// Sixty jobs come after one whose report nobody has seen, and it is still
+/// told. When it was seen and has something new to say, it is told again.
+fn a_report_that_nobody_has_seen(without: Option<Step>) -> Result<(), String> {
+    let (room, w) = world("unseen", &[("a/1", "one"), ("b/", "")], plain_rules);
+    let plan = w.engine.plan(1, &copy(&room, &["a/1"], "b")).ready().1;
+    drop(w);
+    let rules = Rules {
+        without,
+        ..Rules::default()
+    };
+    let lab = Lab::new(room.path(), rules);
+    let mut j = Journal::open(lab, &room.at("home")).unwrap();
+    let end = |j: &mut Journal, id, notes| {
+        let end = End::Done;
+        j.put(id, &[Record::Settled(vec![Ended { end, notes }])])
+    };
+    for id in 1..=KEPT as u128 + 12 {
+        j.begin(id, &plan).unwrap();
+        let notes = if id == 1 { vec![Note::InUse] } else { vec![] };
+        end(&mut j, id, notes).unwrap()
+    }
+    j.tidy().unwrap();
+    let untold = |j: &Journal| j.job(1).is_some_and(Job::untold);
+    is(untold(&j), || "it was thrown away".into())?;
+    j.put(1, &[Record::Seen]).unwrap();
+    let seen = !untold(&j);
+    end(&mut j, 1, vec![Note::Newer]).unwrap();
+    is(seen && untold(&j), || "what is new is not told".into())
 }
 /// As they are, all of them are good.
 #[test]
