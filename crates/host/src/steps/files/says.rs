@@ -9,11 +9,7 @@ pub const LATER: &str = "Later";
 /// Whose line it is, in the Side Notch.
 pub const FILES: &str = "Files";
 
-/// A line with nothing in it that turns its letters round: a name comes from
-/// whoever made the file.
-pub fn plain(text: String) -> String {
-    ::files::told(text.into()).0.into_owned()
-}
+pub use words::plain;
 /// What is asked about one file, or about several that ask the same.
 pub fn asks(q: &Question, many: usize) -> String {
     let file = words::name(q.to.as_deref().unwrap_or(&q.from));

@@ -285,6 +285,43 @@ fn what_could_not_be_done_is_told() {
     s.room.end()
 }
 
+/// A name may hold signs that turn the letters after them round, and then it
+/// ends otherwise than it seems. No word about a job has them.
+#[test]
+fn no_name_turns_the_words_round() {
+    let bad = Path::new("C:\\a\\bill\u{202e}fdp.exe");
+    let name = || Name::of(bad).unwrap();
+    let holder = Holder {
+        process: 1,
+        name: "\u{202e}moc.elgoog".into(),
+    };
+    let mut job = Job::new(1);
+    job.kind = Some(Kind::Move);
+    job.about.first = bad.into();
+    job.about.count = 1;
+    let turned = Turn {
+        redo: false,
+        id: 1,
+        kind: Kind::Move,
+        first: bad.into(),
+        count: 1,
+    };
+    for text in [
+        doing(&job),
+        words::behind(&job),
+        turn(&turned),
+        words::failed(bad, &Trouble::Half(name())),
+        words::trouble(&Trouble::Busy(vec![holder])),
+        words::note(&Note::OldNamed(name())),
+        words::note(&Note::Elsewhere(bad.join("x"))),
+        words::go_to("\u{202e}x"),
+        words::bad_name(None, &name().to_string()),
+    ] {
+        assert!(!text.contains('\u{202e}'), "{text:?}")
+    }
+    assert_eq!(doing(&job), "Moving “billfdp.exe”")
+}
+
 /// A job goes on when the one who asked for it has gone, and somebody who
 /// comes later hears of it.
 #[test]

@@ -319,7 +319,8 @@ impl Manager {
         }
         self.serve_all();
         self.draw_all();
-        self.reveal_pages()
+        self.reveal_pages();
+        self.try_for_drives()
     }
     fn leave_drive(&mut self, root: &Path) {
         for w in &mut self.windows {

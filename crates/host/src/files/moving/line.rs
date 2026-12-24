@@ -159,6 +159,9 @@ impl Manager {
             if !job.own && rank < Rank::Calls && self.keeper.is_some() {
                 continue;
             }
+            if asks::is_asked_elsewhere(job) {
+                continue;
+            }
             let Some(i) = self.window_of(job.number) else {
                 continue;
             };

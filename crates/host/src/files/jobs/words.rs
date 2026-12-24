@@ -60,10 +60,10 @@ pub fn strange(n: usize) -> String {
 pub const WHERE: &str = "Show in its folder";
 /// Brings the program to the front that has a file open.
 pub fn go_to(program: &str) -> String {
-    format!("Go to {program}")
+    plain(format!("Go to {program}"))
 }
 pub fn no_window(program: &str) -> String {
-    format!("{program} has no window to go to")
+    plain(format!("{program} has no window to go to"))
 }
 
 /// What a file is called that is made of a picture or a text, until somebody
@@ -102,14 +102,21 @@ pub fn broke(who: Option<&str>) -> String {
 }
 pub fn bad_name(who: Option<&str>, name: &str) -> String {
     let who = who.unwrap_or("The other program");
-    format!("Nothing was copied. {who} calls a file “{name}”, which no folder can take")
+    plain(format!(
+        "Nothing was copied. {who} calls a file “{name}”, which no folder can take"
+    ))
 }
 
+/// A line with nothing in it that turns its letters round: a name comes from
+/// whoever made the file.
+pub fn plain(text: String) -> String {
+    ::files::told(text.into()).0.into_owned()
+}
 /// The name of a file as a person knows it. Not every name is text, and the
 /// top of a drive has none.
 pub fn name(path: &Path) -> String {
     let name = path.file_name().unwrap_or(path.as_os_str());
-    name.to_string_lossy().into_owned()
+    plain(name.to_string_lossy().into_owned())
 }
 /// One file by its name, and several by their number.
 fn what(about: &About) -> String {
@@ -301,7 +308,7 @@ pub fn turn(turn: &Turn) -> String {
 }
 /// Why something was not done, and the next step where there is one.
 pub fn trouble(why: &Trouble) -> String {
-    match why {
+    plain(match why {
         Trouble::Busy(who) => match &who[..] {
             [] => "Another program is using it. Close it there and try again".into(),
             [one] => format!("{} is using it. Close it there and try again", one.name),
@@ -349,11 +356,11 @@ pub fn trouble(why: &Trouble) -> String {
             "Another job that is not done needs this file. Let it finish, or cancel it".into()
         }
         Trouble::NoNote => "Windows kept no note of where it was. You can move it out".into(),
-    }
+    })
 }
 /// Said about a file that was done.
 pub fn note(note: &Note) -> String {
-    match note {
+    plain(match note {
         Note::InUse => "A program was writing to it, so the copy may be incomplete".into(),
         Note::Newer => "It was changed meanwhile, and the newer one was taken".into(),
         Note::Mark => "The mark that it came from the internet was left out".into(),
@@ -374,7 +381,7 @@ pub fn note(note: &Note) -> String {
             let folder = at.parent().unwrap_or(at).to_string_lossy();
             format!("Its old folder leads somewhere else now. It is in {folder}")
         }
-    }
+    })
 }
 /// Over a list of questions.
 pub fn title(all: &[Question]) -> String {
@@ -429,7 +436,7 @@ pub fn asks(q: &Question, there: Option<&str>) -> String {
         (Clash::NoBin, _) => "It can only be deleted for good".into(),
         (Clash::Forever, _) => "This can’t be undone".into(),
         (Clash::Streams(names), _) => {
-            format!("“{into}” can’t keep {} of it", names.join(", "))
+            plain(format!("“{into}” can’t keep {} of it", names.join(", ")))
         }
         (Clash::Stuck(32 | 33), _) => "Another program is using it".into(),
         (Clash::Stuck(code), _) => format!("Windows gives error {code}"),

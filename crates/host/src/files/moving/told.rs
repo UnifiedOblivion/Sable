@@ -69,6 +69,16 @@ impl Manager {
             moving.told.unknown = !known
         }
     }
+    /// Windows has told of its drives. A job that waits for one is tried at
+    /// once, without anybody having to say so.
+    pub fn try_for_drives(&mut self) {
+        let waits = |j: &Job| matches!(j.state, State::Halted(Trouble::Gone)) && !j.stopping;
+        if let Some(moving) = &self.moving {
+            if moving.jobs.board.jobs.iter().any(waits) {
+                moving.jobs.again()
+            }
+        }
+    }
     /// Something was pressed in one of these lines, or below its sheet. False
     /// where the number is that of a job.
     pub(super) fn step_of_told(&mut self, hwnd: HWND, number: u128, step: Step) -> bool {

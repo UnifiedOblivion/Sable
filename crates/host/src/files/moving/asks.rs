@@ -99,6 +99,12 @@ pub fn in_the_way<'a>(job: &Job, board: &'a jobs::Board) -> Option<&'a Job> {
         _ => None,
     })
 }
+/// The page of the Dock that empties the bin asks this itself, and Sable says
+/// what becomes of it as soon as somebody has said yes there.
+pub fn is_asked_elsewhere(job: &Job) -> bool {
+    let bin = |q: &Question| matches!(q.clash, Clash::EmptyBin(..));
+    !job.own && !job.begun && job.questions().iter().any(bin)
+}
 /// The programs that have a file open, with a name to go by.
 pub fn holders(why: Option<&Trouble>) -> Vec<(u32, String)> {
     match why {
@@ -163,7 +169,7 @@ fn find(window: isize, number: u128, asked: Vec<(u32, PathBuf, PathBuf)>) -> Fou
         };
         let at = lines.len() as u32;
         two.insert(id, [at, at + 1]);
-        there.insert(id, is.name.to_string_lossy().into_owned());
+        there.insert(id, said_as::plain(is.name.to_string_lossy().into_owned()));
         for (path, fact) in [(from, comes), (to, is)] {
             let name = fact.name.to_string_lossy().into_owned();
             lines.push((name, fact.size, fact.time, fact.attributes));
@@ -199,7 +205,7 @@ impl Manager {
             .jobs
             .board
             .asking()
-            .filter(new)
+            .filter(|j| new(j) && !is_asked_elsewhere(j))
             .map(|j| j.number)
             .collect();
         for number in new {

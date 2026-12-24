@@ -244,8 +244,161 @@ fn files_of_a_damaged_record_are_told() {
         press_named("Show in its folder");
         assert!(until(5000, |m| chosen(m) == ["a.txt"]));
         assert!(manager(says("Close")).unwrap(), "it was not put away yet");
+        // Jobs of another version have their line after that one.
+        manager(|m| m.hear_job(Said::Strange(2)));
+        press_named("Close");
+        assert_eq!(manager(line_of).unwrap().unwrap(), said_as::strange(2));
         press_named("Close");
         assert!(manager(line_of).unwrap().is_none());
+        leave();
+        room.end()
+    })
+}
+
+/// The drive of a job is there again. Nobody has to say so.
+#[test]
+fn a_drive_that_comes_back_is_enough() {
+    on_stage(|| {
+        let room = Room::new("back");
+        let large = "x".repeat((1 << 20) + 1);
+        let from: Vec<_> = (0..4)
+            .map(|i| room.file(&format!("from/{i}.txt"), &large))
+            .collect();
+        room.folder("to");
+        open_in(&room, "from");
+        room.rules.slow.store(150, SeqCst);
+        bring(Ask::Copy(from, room.at("to"), false));
+        let begun = |m: &mut Manager| {
+            let jobs = &m.moving.as_ref().unwrap().jobs.board.jobs;
+            jobs[0].share().is_some_and(|s| s > 0.1)
+        };
+        assert!(until(8000, begun));
+        *room.rules.gone.lock().unwrap() = Some(room.at("to"));
+        assert!(until(20000, says("Try again")));
+        room.rules.gone.lock().unwrap().take();
+        // As when Windows tells of a drive.
+        manager(|m| m.post.send(News::Drives(vec![])));
+        let there = until(8000, |m| no_jobs(m) && room.names("to").len() == 4);
+        assert!(there, "{}", manager(how_it_is).unwrap());
+        leave();
+        room.end()
+    })
+}
+
+/// The folder it was in leads to another one by now. The file is chosen there
+/// if that is the one in the window, and otherwise it is said where it is.
+#[test]
+fn what_comes_back_to_another_folder_is_told_with_its_place() {
+    on_stage(|| {
+        let room = Room::new("elsewhere");
+        room.file("here/deep/c.txt", "c");
+        let there = room.folder("there");
+        open_in(&room, "there");
+        throw_away(&room, &["here/deep/c.txt"]);
+        let deep = room.at("here").join("deep");
+        std::fs::remove_dir(&deep).unwrap();
+        let link = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&deep, &there])
+            .output();
+        assert!(link.unwrap().status.success());
+        ask(Change::Restore(room.binned()));
+        let told = |m: &mut Manager| {
+            let line = line_of(m).unwrap_or_default();
+            line.starts_with("“c.txt”: ") && line.ends_with(&*there.to_string_lossy())
+        };
+        assert!(until(8000, told), "{}", manager(how_it_is).unwrap());
+        assert_eq!(room.read("there/c.txt"), "c");
+        assert!(until(5000, |m| chosen(m) == ["c.txt"]));
+        std::fs::remove_dir(&deep).unwrap();
+        leave();
+        room.end()
+    })
+}
+
+/// The page of the Dock that empties the bin asks by itself, and no window
+/// asks beside it. What becomes of it is told as ever.
+#[test]
+fn what_the_dock_asks_about_the_bin_is_not_asked_here() {
+    on_stage(|| {
+        let room = Room::new("dock");
+        room.file("here/a.txt", "a");
+        open_in(&room, "here");
+        let mut dock = Jobs::new(&room.home(), room.start(), || {});
+        dock.ask(Ask::Recycle(vec![room.at("here/a.txt")]));
+        assert!(until(8000, |_| room.in_bin().len() == 1));
+        // As when a worker rings that has started for somebody else.
+        manager(|m| m.moving.as_ref().unwrap().jobs.join());
+        let number = dock.ask(Ask::EmptyBin(None));
+        let mut asked_there = || {
+            dock.take_up(now());
+            let job = dock.board.job(number).unwrap();
+            job.questions().first().map(|q| q.id)
+        };
+        assert!(until(8000, |_| asked_there().is_some()));
+        let knows = |m: &mut Manager| {
+            let board = &m.moving.as_ref().unwrap().jobs.board;
+            board.job(number).is_some_and(|j| !j.questions().is_empty())
+        };
+        assert!(until(8000, knows));
+        settle(300);
+        let line = manager(line_of).unwrap();
+        assert!(!line.is_some_and(|l| l.contains("for good")));
+        assert!(!manager(asked).unwrap());
+        let id = asked_there().unwrap();
+        dock.answer(number, vec![(id, Answer::Yes)]);
+        let told = |m: &mut Manager| line_of(m).is_some_and(|l| l == "1 item deleted for good");
+        assert!(until(8000, told), "{}", manager(how_it_is).unwrap());
+        assert!(room.in_bin().is_empty());
+        drop(dock);
+        leave();
+        room.end()
+    })
+}
+
+/// A job was cut short, and Windows would ask for an administrator before it
+/// goes on. The window says so first, once for all of the files.
+#[test]
+fn windows_asks_for_an_administrator_only_after_a_yes() {
+    on_stage(|| {
+        let room = Room::new("admin");
+        room.folder("here");
+        open_in(&room, "here");
+        let question = Question {
+            id: 0,
+            from: room.at("here/a.txt"),
+            to: None,
+            clash: Clash::Asks(3),
+            answers: vec![Answer::Yes, Answer::Skip],
+        };
+        manager(|m| {
+            m.windows[0].files.key(Key::Down, PLAIN, false);
+            let board = &mut m.moving.as_mut().unwrap().jobs.board;
+            let asks = fileops::talk::Hear::Asked(1, vec![question], true);
+            let said = board.hear(77, asks, now()).unwrap();
+            m.hear_job(said);
+            m.show_asks();
+            m.line_up(true)
+        });
+        // Somebody is at something here, so it is only said.
+        assert!(!until(500, asked));
+        let title = "Windows will ask for an administrator";
+        assert_eq!(manager(line_of).unwrap().unwrap(), title);
+        press_named("Decide");
+        assert!(until(3000, asked));
+        let (say, foot) = manager(|m| {
+            let l = m.windows[0].files.ledger().unwrap();
+            let foot: Vec<_> = l.foot().into_iter().map(|f| f.1).collect();
+            (
+                (l.say.title.clone(), l.say.rows[0].name.clone(), l.say.begun),
+                foot,
+            )
+        })
+        .unwrap();
+        assert_eq!(say, (title.into(), "3 items".into(), true));
+        assert_eq!(foot, ["Skip", "Go on", "Later"]);
+        key(Key::Escape, PLAIN);
+        assert!(until(3000, |m| !asked(m)));
         leave();
         room.end()
     })
