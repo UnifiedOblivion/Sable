@@ -241,6 +241,22 @@ fn a_setting_is_not_taken_for_something_else() {
     assert!(wrong.is_empty(), "{wrong:#?}");
     assert!(there >= 300, "{there}");
 }
+/// One row of the table is for both ways, and the opposite of what was asked
+/// would be the worst answer.
+#[test]
+fn headphones_are_let_go_when_that_was_asked() {
+    for (said, to) in [
+        ("Connect my headphones", "headphones"),
+        ("Disconnect my headphones", "disconnect headphones"),
+    ] {
+        assert_eq!(
+            hear(said),
+            Some(vec![set("bluetooth_connect", to)]),
+            "{said}"
+        );
+    }
+    assert_eq!(hear("Unpair my headphones"), None);
+}
 #[test]
 fn several_things_in_one_sentence_are_known_all_or_none() {
     for (said, want) in [
@@ -340,6 +356,7 @@ fn a_follow_up_goes_on_with_the_last_act() {
         (&bright, "Turn it down", set("brightness_panel", "-10")),
         (&night, "turn it back off", set("night_light", "off")),
         (&open("Steam"), "and Discord too", open("Discord")),
+        (&quit("Discord"), "open it again", open("Discord")),
         (
             &open("Steam"),
             "Close it again",
@@ -387,6 +404,70 @@ fn a_follow_up_goes_on_with_the_last_act() {
         }
     }
 }
+/// "It" is the app that was just spoken of. Whatever else is said around it,
+/// this is never taken for the PC or for one of its settings.
+#[test]
+fn it_is_never_the_whole_pc() {
+    let last = Last::of(&quit("Discord"));
+    let mut known = 0;
+    for verb in [
+        "open",
+        "start",
+        "launch",
+        "run",
+        "close",
+        "quit",
+        "exit",
+        "kill",
+        "restart",
+        "reopen",
+        "minimize",
+        "maximize",
+        "restore",
+        "shut down",
+        "turn off",
+        "switch to",
+        "bring up",
+        "show me",
+        "hide",
+        "go back to",
+        "log out of",
+        "wake",
+        "stop",
+    ] {
+        for it in ["it", "that", "that one", "that app"] {
+            for end in [
+                "",
+                " again",
+                " now",
+                " please",
+                " up",
+                " back up",
+                " one more time",
+            ] {
+                // "Shut it down" as well as "shut down it".
+                let apart = verb
+                    .split_once(' ')
+                    .map(|(a, b)| format!("{a} {it} {b}{end}"));
+                for said in [Some(format!("{verb} {it}{end}")), apart]
+                    .into_iter()
+                    .flatten()
+                {
+                    let Some(acts) = after(&said, Some(&last)) else {
+                        continue;
+                    };
+                    known += 1;
+                    for act in acts {
+                        let of = crate::task::app_of(&act);
+                        assert_eq!(of, Some("Discord"), "{said}: {act:?}");
+                    }
+                }
+            }
+        }
+    }
+    println!("{known} known");
+    assert!(known > 100, "{known}");
+}
 /// Force costs work, so it takes that word and no other.
 #[test]
 fn only_the_word_force_ends_without_asking_to_save() {
@@ -425,8 +506,10 @@ fn a_name_is_never_a_path_or_a_switch() {
     ] {
         assert_eq!(hear(said), None, "{said}");
     }
-    let mut prefs = Preferences::default();
-    prefs.desktop_actions = false;
+    let prefs = Preferences {
+        desktop_actions: false,
+        ..Default::default()
+    };
     let cx = Context {
         apps: &pc(),
         prefs: &prefs,

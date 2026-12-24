@@ -1,0 +1,776 @@
+//! One act on a worker: from its class to the outcome that was read back.
+//! Nothing here touches the window thread or Sable's own state.
+use super::{already, done, later, not, pc::*, sounds, unseen, OFF};
+use crate::{
+    desktop::{Ended, Forced, Leaving},
+    media::asks::Back,
+};
+use platform_win::{
+    discovery::Application,
+    sound::{Change, Headset, Moved, Source},
+    tune::{self, Kind, Part, Risk, Setting, Value, Want},
+};
+use std::{cell::OnceCell, path::Path, sync::Arc, time::Duration};
+use voice::{
+    acts::{Act, Class, Offer, Outcome, Place, Power, Stop},
+    apps::{self, Among, Apps, Found},
+    links::{self, Folder, Link},
+};
+
+/// How often a state is looked at while an act waits for it.
+const LOOK: Duration = Duration::from_millis(25);
+/// How long a window may take to come forward or to change its size.
+const FOLLOWS: Duration = Duration::from_millis(600);
+/// How long an app may take to show its first window. Some start for longer.
+/// Then the outcome says that it was started and not that it is there.
+const STARTS: Duration = match cfg!(test) {
+    true => Duration::from_millis(300),
+    false => Duration::from_secs(8),
+};
+/// The same for a page, a folder or the browser.
+const OPENS: Duration = match cfg!(test) {
+    true => Duration::from_millis(200),
+    false => Duration::from_secs(2),
+};
+
+/// All that one act may know: the PC, and what was so when it was asked.
+pub struct Here {
+    pub pc: Arc<dyn Pc>,
+    /// What is installed, from the last scan.
+    pub apps: Vec<Application>,
+    /// The window in front as Ask began.
+    pub front: Option<Seen>,
+    pub stop: Stop,
+    /// Sable itself keeps the Windows taskbar away.
+    pub hides_taskbar: bool,
+    pub known: OnceCell<Apps>,
+}
+
+/// What a worker brings back to the window thread.
+pub struct Worked {
+    pub outcome: Outcome,
+    /// How to take it back, where that can be done.
+    pub back: Option<Way>,
+    /// What the question of a `Confirm` is about.
+    pub held: Option<Held>,
+    /// The answers of a `Which` are values of this setting, and no settings.
+    pub values: Option<(&'static Setting, Value)>,
+    /// The app it was about, by the name this PC has for it.
+    pub app: Option<String>,
+    /// An app that has gone. It is looked for once more, a little later.
+    pub ended: Option<Ended>,
+    /// A setting of Sable's own does what was asked: the change, and what
+    /// to say of it.
+    pub own: Option<(serde_json::Value, String)>,
+}
+impl From<Outcome> for Worked {
+    fn from(outcome: Outcome) -> Self {
+        Self {
+            outcome,
+            back: None,
+            held: None,
+            values: None,
+            app: None,
+            ended: None,
+            own: None,
+        }
+    }
+}
+impl Worked {
+    fn of(mut self, app: &str) -> Self {
+        self.app = Some(app.to_owned());
+        self
+    }
+    pub fn with(mut self, back: Option<Way>) -> Self {
+        self.back = back;
+        self
+    }
+}
+/// The outcome of an act that got no further, handed up at once.
+pub type Not = Box<Worked>;
+impl From<Outcome> for Not {
+    fn from(outcome: Outcome) -> Self {
+        Box::new(outcome.into())
+    }
+}
+
+/// What waits for the person's yes. It is the exact target they were shown.
+pub enum Held {
+    Force(Forced),
+    Setting(&'static Setting, Value),
+    /// A change of the screen that goes back by itself.
+    Keep(u64, String),
+}
+/// How to take one change back.
+pub enum Way {
+    Sound(Source, Change),
+    Device(Moved),
+    Headset(Headset),
+    Player(Back),
+    Tune(u64),
+    /// Start an app again that was closed.
+    Open(Application),
+    /// Each window with how it was and how it is now.
+    Shown(Vec<(Window, Shown, Shown)>, String),
+    /// A setting of Sable's own: before, and after.
+    Own(serde_json::Value, serde_json::Value),
+    /// A note, a reminder, an alarm or a timer that was made.
+    Entry(u64),
+    /// A timer that was stopped: its name, its length and what was left.
+    Timer(String, u64, u64),
+    /// Several, the last change first.
+    All(Vec<Way>),
+}
+
+impl Here {
+    /// The apps as they are now. Looked at once in an act, and only where it
+    /// names one.
+    pub fn known(&self) -> &Apps {
+        self.known.get_or_init(|| {
+            let mut apps = self.apps.clone();
+            self.pc.windows(&mut apps);
+            Apps::new(apps, &self.pc.programs())
+        })
+    }
+    /// The one app of a name, or who is meant is asked.
+    pub fn app(&self, said: &str, among: Among) -> Result<(String, &Application), Not> {
+        let known = self.known();
+        match known.find(said, among) {
+            Found::One(name) => match apps::one(known.entries(), &name) {
+                Ok(Some(app)) => Ok((name, app[0])),
+                _ => Err(not(&format!("I found no app named {said} on this PC")).into()),
+            },
+            Found::Several(answers) => Err(Outcome::Which {
+                asks: format!("Which {said}?"),
+                answers,
+            }
+            .into()),
+            Found::None => Err(not(&format!("I found no app named {said} on this PC")).into()),
+        }
+    }
+    /// Waits until something is so. `Err` where the person stopped it.
+    pub fn until(
+        &self,
+        limit: Duration,
+        every: Duration,
+        so: impl Fn() -> bool,
+    ) -> Result<bool, Not> {
+        let end = std::time::Instant::now() + limit;
+        loop {
+            if so() {
+                return Ok(true);
+            }
+            if std::time::Instant::now() >= end {
+                return Ok(false);
+            }
+            if self.stop.wait(every) {
+                return Err(Outcome::Stopped.into());
+            }
+        }
+    }
+    fn leaving<'a>(&'a self, name: &'a str) -> Leaving<'a> {
+        Leaving {
+            apps: self.known().entries(),
+            name,
+            front: self.front.as_ref().map(Seen::identity),
+            stop: &self.stop,
+        }
+    }
+    /// The name an app is ended by, with the entry that starts it again.
+    fn to_end(&self, app: &Option<String>) -> Result<(String, Option<Application>), Not> {
+        let Some(said) = app else {
+            let entry = self.front.as_ref().and_then(|w| {
+                let mut all = self.known().entries().iter();
+                all.find(|a| a.windows.contains(&w.window)).cloned()
+            });
+            return Ok(("this app".into(), entry));
+        };
+        match self.app(said, Among::Running) {
+            Ok((name, entry)) => Ok((name, Some(entry.clone()))),
+            Err(no) if matches!(no.outcome, Outcome::Which { .. }) => Err(no),
+            // A program that no list has can still be running.
+            Err(_) => Ok((said.clone(), None)),
+        }
+    }
+}
+
+/// Does one act, by its class. What has to be asked first gets no further
+/// than to its question.
+pub fn work(here: &Here, act: &Act) -> Worked {
+    if here.stop.stopped() {
+        return Outcome::Stopped.into();
+    }
+    let worked = match act.class() {
+        Class::Never => Ok(not("That part is yours. Sable leaves it alone").into()),
+        Class::Ask => ask(here, act),
+        Class::AtOnce | Class::Undoable => carry_out(here, act),
+    };
+    worked.unwrap_or_else(|no| *no)
+}
+
+/// The question before an act that cannot be taken back. Changes nothing.
+fn ask(here: &Here, act: &Act) -> Result<Worked, Not> {
+    match act {
+        Act::Quit { app, .. } => {
+            let (name, _) = here.to_end(app)?;
+            let (asks, forced) = here.pc.force(&here.leaving(&name))?;
+            Ok(question(asks, "Force quit".into(), Held::Force(forced)))
+        }
+        Act::Power { kind } => {
+            // A row that would do it without a question is no row for this.
+            let Some(s) = power(*kind).filter(|s| s.risk == Risk::Ask) else {
+                return Ok(later::yet("do that"));
+            };
+            setting(here, s, &Value::Do)
+        }
+        _ => Ok(later::yet("do that")),
+    }
+}
+fn question(asks: String, yes: String, held: Held) -> Worked {
+    let no = match held {
+        Held::Keep(..) => "Put it back",
+        _ => "Don’t",
+    };
+    Worked {
+        held: Some(held),
+        ..Outcome::Confirm {
+            asks,
+            yes,
+            no: no.into(),
+            held: 0,
+        }
+        .into()
+    }
+}
+/// The person said yes to exactly this.
+pub fn agreed(here: &Here, held: Held) -> Worked {
+    if here.stop.stopped() {
+        return Outcome::Stopped.into();
+    }
+    match held {
+        Held::Force(forced) => {
+            let (outcome, ended) = here.pc.end(forced);
+            Worked {
+                ended,
+                ..outcome.into()
+            }
+        }
+        Held::Setting(s, to) => told(s, &to, here.pc.change(s, &to, true, &here.stop)),
+        Held::Keep(change, says) => match here.pc.keep(change) {
+            true => Worked::from(done(says)).with(Some(Way::Tune(change))),
+            false => not("It had gone back already").into(),
+        },
+    }
+}
+/// The person said no, or nothing.
+pub fn declined(here: &Here, held: Held) -> Worked {
+    match held {
+        Held::Keep(change, _) => undone(here.pc.undo(change, &Stop::default())).into(),
+        _ => Outcome::Stopped.into(),
+    }
+}
+
+fn carry_out(here: &Here, act: &Act) -> Result<Worked, Not> {
+    Ok(match act {
+        Act::Open { app } => open(here, app)?,
+        Act::Close { app } => leave(here, app, |leaving| here.pc.close(leaving))?,
+        Act::Quit { app, .. } => leave(here, app, |leaving| here.pc.quit(leaving))?,
+        Act::Place { app, to } => place(here, app.as_deref(), *to)?,
+        Act::Find { app, text } => find(here, app.as_deref(), text)?,
+        Act::Level { of, to } => sounds::level(here, of, *to)?,
+        Act::Mute { of, on } => sounds::mute(here, of, *on)?,
+        Act::Media { player, key } => sounds::media(here, player.as_deref(), *key)?,
+        Act::Music { .. } => later::music(here, act)?,
+        Act::Setting { name, to } => by_words(here, name, to)?,
+        Act::Page { name } => page(here, name)?,
+        Act::Power { kind } => match power(*kind) {
+            Some(s) => setting(here, s, &Value::Do)?,
+            None => later::yet("do that"),
+        },
+        Act::Link { to } => link(here, to)?,
+        Act::Photos { of } => here.pc.files(true, of, &here.stop).into(),
+        Act::Songs { of } => here.pc.files(false, of, &here.stop).into(),
+        Act::Look { .. } | Act::Work { .. } => later::hands(here, act),
+        Act::Cannot { page, .. } => {
+            let mut no = later::yet("do that");
+            let found = page.as_deref().map(tune::pages).unwrap_or_default();
+            if let (Outcome::Not { offer, .. }, Some(page)) = (&mut no.outcome, found.first()) {
+                *offer = Some(to_page(&page.name))
+            }
+            no
+        }
+        // These are Sable's own and never come to a worker.
+        Act::Sable { .. }
+        | Act::Note { .. }
+        | Act::Remind { .. }
+        | Act::Alarm { .. }
+        | Act::Timer { .. }
+        | Act::StopTimer
+        | Act::Notebook
+        | Act::Undo => later::yet("do that"),
+    })
+}
+
+// ---- Apps and their windows ----
+
+fn open(here: &Here, said: &str) -> Result<Worked, Not> {
+    let (name, app) = here.app(said, Among::Installed)?;
+    Ok(bring(here, app)?.of(&name))
+}
+/// Forward where it runs, and started where it does not.
+fn bring(here: &Here, app: &Application) -> Result<Worked, Not> {
+    let name = &app.name;
+    if let Some(window) = app.windows.first() {
+        here.pc.forward(*window);
+        let there = here.until(FOLLOWS, LOOK, || {
+            app.windows.contains(&here.pc.front().window)
+        })?;
+        // Windows decides who may come to the front.
+        return Ok(match there {
+            true => done(format!("{name} is in front")),
+            false => unseen(format!("{name} is open. Look for it on the taskbar")),
+        }
+        .into());
+    }
+    let before = here.pc.front();
+    if !here.pc.start(app) {
+        return Ok(not(&format!("Windows couldn’t open {name}")).into());
+    }
+    // A folder, a page of the Control Panel or a game of a launcher shows a
+    // window that belongs to somebody else.
+    if app.executable.is_empty() && app.aumid.is_empty() || app.source == "Folder" {
+        let there = here.until(OPENS, LOOK, || here.pc.front() != before)?;
+        return Ok(match there {
+            true if app.source != "Steam" && app.source != "Epic" => {
+                done(format!("{name} is open"))
+            }
+            _ => unseen(format!("Windows is opening {name}")),
+        }
+        .into());
+    }
+    let all = std::cell::RefCell::new(here.known().entries().to_vec());
+    let there = here.until(STARTS, LOOK * 4, || {
+        let mut all = all.borrow_mut();
+        here.pc.windows(&mut all);
+        all.iter().any(|a| a.id == app.id && !a.windows.is_empty())
+    })?;
+    Ok(match there {
+        true => done(format!("{name} is open")),
+        false => unseen(format!("{name} was started, and has no window yet")),
+    }
+    .into())
+}
+fn leave(
+    here: &Here,
+    app: &Option<String>,
+    how: impl FnOnce(&Leaving) -> (Outcome, Option<Ended>),
+) -> Result<Worked, Not> {
+    let (name, entry) = here.to_end(app)?;
+    let (outcome, ended) = how(&here.leaving(&name));
+    Ok(Worked {
+        // One that no list has could not be found again to start it.
+        back: ended.as_ref().and(entry.clone()).map(Way::Open),
+        app: entry.map(|a| a.name).or(app.clone()),
+        ended,
+        ..outcome.into()
+    })
+}
+/// The windows of an app, or the one in front as Ask began, and what to call
+/// it.
+fn windows_of(here: &Here, app: Option<&str>) -> Result<(Vec<Window>, String), Not> {
+    let Some(said) = app else {
+        let front = here.front.as_ref().filter(|w| here.pc.same(w));
+        let Some(w) = front else {
+            return Err(not("I can’t tell which window you mean. Click it and ask again").into());
+        };
+        return Ok((vec![w.window], "The window".into()));
+    };
+    let (name, _) = here.app(said, Among::Running)?;
+    // In the order they lie on each other, the one on top first.
+    let mut windows: Vec<Window> = vec![];
+    for app in apps::one(here.known().entries(), &name)
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    {
+        for window in &app.windows {
+            if !windows.contains(window) {
+                windows.push(*window)
+            }
+        }
+    }
+    if windows.is_empty() {
+        return Err(not(&format!("{name} has no window open")).into());
+    }
+    Ok((windows, name))
+}
+fn place(here: &Here, app: Option<&str>, to: Place) -> Result<Worked, Not> {
+    let (how, word) = match to {
+        Place::Minimized => (Shown::Small, "minimized"),
+        Place::Maximized => (Shown::Full, "maximized"),
+        Place::Restored => (Shown::Normal, "back in its size"),
+        _ => return later::place(here, app, to),
+    };
+    let (mut windows, name) = windows_of(here, app)?;
+    let state = |w: &Window| here.pc.shown(*w);
+    if how != Shown::Small {
+        // Of several the one that is small is wanted back, and the one on top
+        // is meant for the rest.
+        let small = windows.iter().position(|w| state(w) == Some(Shown::Small));
+        let at = small.filter(|_| how == Shown::Normal).unwrap_or(0);
+        windows = vec![windows[at]];
+    }
+    let states: Vec<_> = windows
+        .iter()
+        .filter_map(|w| Some((*w, state(w)?)))
+        .collect();
+    if states.is_empty() {
+        let says = format!("Windows won’t let Sable change {name}. It may run as administrator");
+        return Ok(not(&says).into());
+    }
+    let turned: Vec<_> = states
+        .into_iter()
+        .filter(|(w, was)| *was != how && here.pc.show(*w, how))
+        .collect();
+    if turned.is_empty() {
+        let all = windows.iter().all(|w| state(w) == Some(how));
+        return Ok(match all {
+            true => already(&format!("{name} is {word} already")),
+            false => not(&format!("Windows didn’t let Sable change {name}")),
+        }
+        .into());
+    }
+    // One that was small comes back as large as it was before that.
+    let is = |now: Option<Shown>| match how {
+        Shown::Normal => now.is_some_and(|now| now != Shown::Small),
+        how => now == Some(how),
+    };
+    let there = here.until(FOLLOWS, LOOK, || turned.iter().all(|(w, _)| is(state(w))))?;
+    let back = turned
+        .iter()
+        .map(|(w, was)| (*w, *was, state(w).unwrap_or(how)))
+        .collect();
+    let says = format!("{name} is {word}");
+    Ok(match there {
+        true => Worked::from(done(says)).with(Some(Way::Shown(back, name.clone()))),
+        false => unseen(format!("{name} was asked, and doesn’t follow yet")).into(),
+    }
+    .of(&name))
+}
+fn find(here: &Here, app: Option<&str>, text: &str) -> Result<Worked, Not> {
+    let (windows, name) = windows_of(here, app)?;
+    let front = here.front.as_ref().map(|w| w.window);
+    let window = match windows.as_slice() {
+        [one] => *one,
+        many => match front.filter(|w| many.contains(w)) {
+            Some(window) => window,
+            None => {
+                let says = format!("{name} has several windows open. Click one and ask again");
+                return Ok(not(&says).into());
+            }
+        },
+    };
+    let worked: Worked = here.pc.find_in(window, text).into();
+    Ok(match app {
+        Some(_) => worked.of(&name),
+        None => worked,
+    })
+}
+
+// ---- Links, pages and folders ----
+
+fn link(here: &Here, to: &str) -> Result<Worked, Not> {
+    let (what, name) = match links::find(to) {
+        Some(Link::Web(address)) => {
+            // What stands behind the site can be what somebody searches for.
+            let host = address.trim_start_matches("https://");
+            let host = host.split(['/', '?', '#']).next().unwrap_or_default();
+            let name = host.trim_start_matches("www.").to_owned();
+            (address, name)
+        }
+        Some(Link::Folder(folder)) => {
+            let (list, sub) = match folder {
+                Folder::Downloads => ("Downloads", None),
+                Folder::Documents => ("Documents", None),
+                Folder::Pictures => ("Pictures", None),
+                Folder::Music => ("Music", None),
+                Folder::Videos => ("Videos", None),
+                Folder::Desktop => ("Desktop", None),
+                Folder::Screenshots => ("Pictures", Some("Screenshots")),
+            };
+            // Where the person has moved it to.
+            let mut listed = here.apps.iter().filter(|a| a.source == "Folder");
+            let at = listed
+                .find(|a| a.name.eq_ignore_ascii_case(list))
+                .map(|a| Path::new(&a.target).to_owned())
+                .map(|at| sub.map_or(at.clone(), |sub| at.join(sub)));
+            let name = sub.unwrap_or(list);
+            match at {
+                Some(at) => (at.to_string_lossy().into_owned(), name.to_owned()),
+                None => return Ok(not(&format!("I found no {name} folder")).into()),
+            }
+        }
+        None => return Ok(not(&format!("I found no site or folder named {to}")).into()),
+    };
+    let before = here.pc.front();
+    if !here.pc.open(&what) {
+        return Ok(not(&format!("Windows couldn’t open {name}")).into());
+    }
+    Ok(
+        match here.until(OPENS, LOOK, || here.pc.front() != before)? {
+            true => done(format!("{name} is open")),
+            false => unseen(format!("Windows is opening {name}")),
+        }
+        .into(),
+    )
+}
+/// A page of Windows' settings, to open it with one click.
+pub fn to_page(name: &str) -> Offer {
+    Offer {
+        label: "Open the page".into(),
+        act: Box::new(Act::Page { name: name.into() }),
+    }
+}
+fn page(here: &Here, said: &str) -> Result<Worked, Not> {
+    let of_setting = |s: &&Setting| s.title.eq_ignore_ascii_case(said);
+    let (name, address) = if said == "home" {
+        ("Windows Settings".to_owned(), "ms-settings:".to_owned())
+    } else if let Some(s) = tune::rows().iter().find(of_setting) {
+        (s.title.to_owned(), s.page())
+    } else {
+        let mut found = tune::pages(said);
+        match found.len() {
+            0 => return Ok(not(&format!("Windows has no page named {said}")).into()),
+            1 => {
+                let page = found.remove(0);
+                (page.name, page.uri)
+            }
+            _ => {
+                return Ok(Outcome::Which {
+                    asks: "Which page?".into(),
+                    answers: found.into_iter().map(|p| p.name).collect(),
+                }
+                .into())
+            }
+        }
+    };
+    let before = here.pc.front();
+    if !here.pc.page(&address) {
+        return Ok(not("Windows couldn’t open its Settings").into());
+    }
+    Ok(
+        match here.until(OPENS, LOOK, || here.pc.front() != before)? {
+            true => done(format!("{name} is open")),
+            false => unseen(format!("Windows is opening {name}")),
+        }
+        .into(),
+    )
+}
+
+// ---- Settings ----
+
+fn power(kind: Power) -> Option<&'static Setting> {
+    tune::setting(match kind {
+        Power::Lock => "lock",
+        Power::ScreenOff => "screen_off",
+        Power::Sleep => "sleep",
+        Power::Restart => "restart",
+        Power::ShutDown => "shut_down",
+        Power::SignOut => "sign_out",
+        Power::EmptyBin => "recycle_bin",
+    })
+}
+fn by_words(here: &Here, name: &str, to: &str) -> Result<Worked, Not> {
+    let Some(wish) = tune::resolve(name, to) else {
+        let found = tune::find(name);
+        if found.len() > 1 {
+            return Ok(Outcome::Which {
+                asks: "Which one do you mean?".into(),
+                answers: found.iter().map(|w| w.setting.title.into()).collect(),
+            }
+            .into());
+        }
+        let page = tune::pages(name);
+        return Ok(Outcome::Not {
+            says: format!("I found no setting named {name}"),
+            offer: page.first().map(|p| to_page(&p.name)),
+        }
+        .into());
+    };
+    let s = wish.setting;
+    match wish.want {
+        Want::Be(to) => setting(here, s, &to),
+        Want::Read => Ok(match s.part() {
+            Some(Part::Sound) => sounds::is(here, s)?,
+            _ => told(s, &Value::Do, here.pc.setting(s)),
+        }),
+        Want::Unsaid if s.kind == Kind::Action => setting(here, s, &Value::Do),
+        Want::Unsaid if s.part() == Some(Part::Sound) => sounds::choose(here, s),
+        Want::Unsaid => Ok(Outcome::Not {
+            says: format!("Say what {} should be", s.title),
+            offer: Some(to_page(s.title)),
+        }
+        .into()),
+    }
+}
+/// Makes a setting what was asked, or brings its question.
+pub fn setting(here: &Here, s: &'static Setting, to: &Value) -> Result<Worked, Not> {
+    match (s.id, to) {
+        // Sable's own switch keeps the taskbar away. Windows' would do
+        // nothing that anyone could see.
+        ("taskbar_hide", Value::On(true)) if here.hides_taskbar => {
+            return Ok(already("Sable keeps the Windows taskbar hidden").into())
+        }
+        ("taskbar_hide", Value::On(false) | Value::Flip) if here.hides_taskbar => {
+            return Ok(Worked {
+                own: Some((
+                    serde_json::json!({ "hide_windows_taskbar": false }),
+                    "The Windows taskbar is back".into(),
+                )),
+                ..done(String::new()).into()
+            })
+        }
+        ("bluetooth_connect", Value::Name(name)) => return sounds::connect(here, s, name),
+        _ => {}
+    }
+    match s.part() {
+        Some(Part::Sound) => sounds::row(here, s, to),
+        Some(Part::Dictation) => Ok(later::yet("start dictation for you")),
+        None => Ok(told(s, to, here.pc.change(s, to, false, &here.stop))),
+    }
+}
+/// What the table of settings read back, as an outcome.
+pub fn told(s: &'static Setting, to: &Value, came: tune::Outcome) -> Worked {
+    use tune::Outcome as Came;
+    match came {
+        Came::Already { says } => Outcome::Already { says }.into(),
+        // It goes back by itself unless the person can still see and say so.
+        Came::Changed {
+            says,
+            change: Some(change),
+            returns: Some(_),
+        } => question(
+            format!("{says} Keep it?"),
+            "Keep".into(),
+            Held::Keep(change, says),
+        ),
+        Came::Changed { says, change, .. } => Worked::from(done(says)).with(change.map(Way::Tune)),
+        Came::Opened { says } => done(says).into(),
+        Came::Ask { asks, yes } => question(asks, yes, Held::Setting(s, to.clone())),
+        Came::Page { says, page, opened } => Outcome::Not {
+            says,
+            offer: page.filter(|_| !opened).map(|_| to_page(s.title)),
+        }
+        .into(),
+        Came::Not { says } => not(&says).into(),
+        Came::Which { asks, answers } => Worked {
+            values: Some((s, to.clone())),
+            ..Outcome::Which { asks, answers }.into()
+        },
+        Came::Unseen { says } => unseen(says).into(),
+        Came::Read { says } => Outcome::Read { text: says }.into(),
+        Came::Elsewhere(_) => later::yet("do that"),
+        Came::Stopped => Outcome::Stopped.into(),
+    }
+}
+fn undone(came: tune::Outcome) -> Outcome {
+    use tune::Outcome as Came;
+    match came {
+        Came::Already { says } | Came::Changed { says, .. } | Came::Opened { says } => done(says),
+        Came::Not { says } | Came::Page { says, .. } => not(&says),
+        Came::Unseen { says } => unseen(says),
+        Came::Stopped => Outcome::Stopped,
+        Came::Ask { .. } | Came::Which { .. } | Came::Read { .. } | Came::Elsewhere(_) => {
+            not("That can’t be taken back")
+        }
+    }
+}
+
+// ---- The way back ----
+
+/// Takes a change back, and only while it is still what Sable made it.
+pub fn take_back(here: &Here, way: Way) -> Worked {
+    if here.stop.stopped() {
+        return Outcome::Stopped.into();
+    }
+    match way {
+        Way::Sound(source, change) => sounds::sound_back(here, &source, &change),
+        Way::Device(moved) => sounds::device_back(here, &moved),
+        Way::Headset(set) => sounds::let_go(here, &set),
+        Way::Player(back) => sounds::player_back(here, &back),
+        Way::Tune(change) => undone(here.pc.undo(change, &here.stop)).into(),
+        Way::Open(app) => {
+            // Its windows were those of before.
+            let app = Application {
+                windows: vec![],
+                ..app
+            };
+            bring(here, &app).unwrap_or_else(|no| *no)
+        }
+        Way::Shown(windows, name) => shown_back(here, &windows, &name)
+            .unwrap_or_else(|no| *no)
+            .outcome
+            .into(),
+        Way::All(ways) => {
+            let all = ways.into_iter().map(|way| take_back(here, way).outcome);
+            together(all.collect()).into()
+        }
+        // Sable's own, taken back on the thread that holds them.
+        Way::Own(..) | Way::Entry(_) | Way::Timer(..) => not(OFF).into(),
+    }
+}
+fn shown_back(here: &Here, windows: &[(Window, Shown, Shown)], name: &str) -> Result<Worked, Not> {
+    let mut all = windows.iter();
+    if !all.all(|(w, _, now)| here.pc.shown(*w) == Some(*now)) {
+        return Ok(theirs(name).into());
+    }
+    for (w, was, _) in windows {
+        here.pc.show(*w, *was);
+    }
+    let there = here.until(FOLLOWS, LOOK, || {
+        let mut all = windows.iter();
+        all.all(|(w, was, _)| here.pc.shown(*w) == Some(*was))
+    })?;
+    Ok(match there {
+        true => done(format!("{name} is as it was")),
+        false => unseen(format!("{name} was asked, and doesn’t follow yet")),
+    }
+    .into())
+}
+/// Somebody changed it since, and what they made of it stays.
+pub fn theirs(what: &str) -> Outcome {
+    not(&format!("{what} was changed since, so I left it alone"))
+}
+/// Several outcomes as one: the worst of them, with all that was said.
+pub fn together(mut all: Vec<Outcome>) -> Outcome {
+    if all.len() < 2 {
+        return all
+            .pop()
+            .unwrap_or_else(|| not("There is nothing to take back"));
+    }
+    let mut says = vec![];
+    let (mut worst, mut stopped) = (0, false);
+    for outcome in all {
+        let (weight, said) = match outcome {
+            Outcome::Done { says, .. } | Outcome::Already { says } => (0, says),
+            Outcome::Unseen { says } => (1, says),
+            Outcome::Not { says, .. } => (2, says),
+            Outcome::Stopped => {
+                stopped = true;
+                continue;
+            }
+            _ => continue,
+        };
+        worst = worst.max(weight);
+        says.push(said.trim_end_matches('.').to_owned())
+    }
+    if says.is_empty() && stopped {
+        return Outcome::Stopped;
+    }
+    let says = says.join(". ");
+    match worst {
+        0 => done(says),
+        1 => unseen(says),
+        _ => not(&says),
+    }
+}

@@ -1095,7 +1095,7 @@ impl App {
                 } else if self.recorder.is_active() {
                     self.stop_recording(false);
                 } else if self.voice_engine.is_active() {
-                    self.cancel_voice();
+                    self.stop_voice();
                 } else {
                     self.island_state(State::Rest);
                 }
@@ -1116,7 +1116,7 @@ impl App {
                 } else if self.voice_engine.is_recording() {
                     self.finish_voice();
                 } else if self.voice_engine.is_active() {
-                    self.cancel_voice();
+                    self.stop_voice();
                 } else {
                     self.island_state(State::Glance);
                 }

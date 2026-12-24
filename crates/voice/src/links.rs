@@ -140,7 +140,7 @@ fn address(said: &str) -> Option<String> {
     // An address is handed to Windows as it stands.
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"/?#&=%._~+-,:@!".contains(&b);
     (labels.len() > 1
-        && labels.iter().all(|l| good(&l))
+        && labels.iter().all(good)
         && ENDINGS.contains(labels.last()?)
         && path.bytes().all(plain))
     .then(|| format!("https://{host}{path}"))

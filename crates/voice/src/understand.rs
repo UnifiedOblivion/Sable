@@ -81,16 +81,18 @@ pub fn understand(said: &str, cx: &Context) -> Option<Vec<Act>> {
     if let Some(act) = one(whole, cx).or_else(|| as_well(called, whole, cx)) {
         return Some(vec![act]);
     }
-    if let Some(app) = whole
-        .after(&["restart", "relaunch", "reopen"])
-        .and_then(|name| app(name, Among::Running, cx))
-        .filter(|name| cx.apps.runs(name))
-    {
-        let quit = Act::Quit {
-            app: Some(app.clone()),
-            force: false,
-        };
-        return Some(vec![quit, Act::Open { app }]);
+    if let Some(name) = whole.after(&["restart", "relaunch", "reopen"]) {
+        let name = name.before(&["again"]).unwrap_or(name);
+        if let Some(app) = app(name, Among::Running, cx) {
+            let quit = cx.apps.runs(&app).then(|| Act::Quit {
+                app: Some(app.clone()),
+                force: false,
+            });
+            // "It" may have been quit a moment ago.
+            if quit.is_some() || name.is(PRONOUNS) {
+                return Some(quit.into_iter().chain([Act::Open { app }]).collect());
+            }
+        }
     }
     several(whole, cx).or_else(|| unknown(called, whole).map(|act| vec![act]))
 }
@@ -583,13 +585,8 @@ const LESS: &[&str] = &["less", "a bit less", "a little less", "not that much"];
 // ---- Sable's own settings ----
 
 fn sable(p: Part, cx: &Context) -> Option<Act> {
-    use spoken_settings::Change::*;
     let words = p.said();
-    match spoken_settings::parse(&words, cx.prefs)? {
-        // Those of Windows are in the table of its settings.
-        WindowsDark(_) | UndoThat => None,
-        _ => Some(Act::Sable { words }),
-    }
+    spoken_settings::parse(&words, cx.prefs).map(|_| Act::Sable { words })
 }
 
 // ---- Names ----
@@ -817,7 +814,7 @@ fn place(p: Part, cx: &Context) -> Option<Act> {
             format!("on the {side}"),
             format!("to the {side}"),
             format!("on my {side}"),
-            format!("{side}"),
+            side.to_owned(),
         ];
         let ways: Vec<&str> = ways.iter().map(String::as_str).collect();
         if let Some(what) = what.before(&ways) {
@@ -1204,6 +1201,25 @@ fn setting(p: Part, cx: &Context) -> Option<Act> {
             if !p.has(&["volume", "mute", "unmute", "louder", "quieter", "silence"]) =>
         {
             return None
+        }
+        // The table knows many words for one thing, and "open it again" is
+        // near "start again" there. What ends work takes its own word, and
+        // "it" was never the whole PC.
+        "restart" | "shut_down" | "sign_out" | "sleep" if p.has(&["it", "that"]) => return None,
+        "restart" if !p.has(&["restart", "reboot"]) => return None,
+        "shut_down" if !p.has(&["shut", "shutdown", "power", "off", "down"]) => return None,
+        "sign_out" if !p.has(&["sign", "log", "signout", "logout"]) => return None,
+        "sleep" if !p.has(&["sleep", "asleep"]) => return None,
+        "recycle_bin" if !p.has(&["bin", "trash"]) => return None,
+        // The table has one row for both ways.
+        "bluetooth_connect" if p.has(&["disconnect", "unpair"]) => {
+            if p.has(&["unpair"]) {
+                return None;
+            }
+            return Some(Act::Setting {
+                name,
+                to: format!("disconnect {to}"),
+            });
         }
         // "Set my screen to never sleep" is about the screen.
         "sleep_time" if p.has(&["screen", "display", "monitor"]) => name = "screen_off_time".into(),

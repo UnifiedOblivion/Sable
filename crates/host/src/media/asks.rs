@@ -517,6 +517,8 @@ impl Players {
         pick(&rows, which, &last).map(|i| all[i].clone())
     }
     /// Every player that shows itself to Windows, stopped ones too.
+    // No act needs them all yet.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn all(&self, stop: &Stop) -> Vec<Playing> {
         let _com = Apartment::enter();
         let all = self.manager(stop).and_then(|m| m.GetSessions().ok());

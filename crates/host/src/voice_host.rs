@@ -129,24 +129,10 @@ impl App {
         }
         self.mark_notches();
     }
-    /// The names an app can be asked for by, where Ask may act on apps.
-    pub fn known_apps(&self) -> std::collections::HashSet<String> {
-        if !self.bar.prefs.desktop_actions {
-            return Default::default();
-        }
-        let mut keys = desktop::known_app_keys(&self.bar.inventory.apps);
-        for stem in discovery::user_process_stems() {
-            let exe_key = voice::desktop::app_key(&stem);
-            if !exe_key.is_empty() {
-                keys.insert(exe_key);
-            }
-        }
-        keys
-    }
     pub fn voice_config(&self) -> PipelineConfig {
         PipelineConfig {
-            known_apps: if matches!(self.voice_engine.mode(), Some(Mode::Ask { .. })) {
-                self.known_apps()
+            apps: if matches!(self.voice_engine.mode(), Some(Mode::Ask { .. })) {
+                self.apps_now()
             } else {
                 Default::default()
             },
@@ -173,9 +159,9 @@ impl App {
             cleanup_style: self.effective_style(),
             live_preview: self.bar.prefs.voice_live_preview,
             typed: None,
-            // True once `VoiceEvent::Act` is answered below.
-            acts: false,
-            last_app: None,
+            acts: true,
+            last: self.acts.last(),
+            front: self.front_app(),
             stop: Default::default(),
         }
     }
@@ -268,11 +254,28 @@ impl App {
     /// as it does to a spoken question. False where it cannot be asked, and
     /// the Notch has said why.
     pub fn ask_typed(&mut self, words: String) -> bool {
-        let p = &self.bar.prefs;
+        self.ask_with(words, None)
+    }
+    /// The same, with another model for this once.
+    pub(super) fn ask_with(&mut self, words: String, model: Option<String>) -> bool {
         if !self.bar.writable {
             return false;
         }
-        if p.voice_mode == VoiceMode::Cloud && !voice::secrets::has_key() {
+        self.ask_opens();
+        let apps = self.apps_now();
+        let p = &self.bar.prefs;
+        // What Sable knows by itself needs no key and no model.
+        let last = self.acts.last();
+        let known = || {
+            let cx = voice::understand::Context {
+                apps: &apps,
+                prefs: p,
+                front: None,
+                last: last.as_ref(),
+            };
+            voice::understand::understand(&words, &cx).is_some()
+        };
+        if p.voice_mode == VoiceMode::Cloud && !voice::secrets::has_key() && !known() {
             self.notice("No OpenRouter key yet. Add one in Voice & Assistant.");
             return false;
         }
@@ -298,7 +301,10 @@ impl App {
         self.aim_notch();
         self.voice_start = now();
         let mut cfg = self.voice_config();
-        cfg.known_apps = self.known_apps();
+        cfg.apps = apps;
+        if let Some(model) = model {
+            cfg.ask_model = model
+        }
         cfg.memory = self.memory.context();
         let writer = self.bar.shelf.writer();
         let island = self.island_mut();
@@ -475,6 +481,10 @@ impl App {
         self.aim_notch();
         match self.voice_engine.start_recording(mode) {
             Ok(_) => {
+                self.acts.dropped();
+                if matches!(mode, Mode::Ask { .. }) {
+                    self.ask_opens()
+                }
                 self.previous_turn = previous;
                 self.session_style = None;
                 if let Some(image) = reference {
@@ -575,7 +585,7 @@ impl App {
         if self.voice_engine.is_recording() {
             self.finish_voice();
         } else if self.voice_engine.is_active() {
-            self.cancel_voice();
+            self.stop_voice();
         } else {
             self.start_voice(mode, Some(hold_vk));
         }
@@ -621,7 +631,7 @@ impl App {
             }
             VoiceChord::Canceling(active) if active == action => {
                 self.voice_chord = VoiceChord::None;
-                self.cancel_voice();
+                self.stop_voice();
             }
             _ => {}
         }
@@ -648,7 +658,7 @@ impl App {
         if self.voice_engine.is_recording() {
             self.finish_voice();
         } else if self.voice_engine.is_active() {
-            self.cancel_voice();
+            self.stop_voice();
         } else {
             self.start_voice(mode, None);
         }
@@ -739,6 +749,13 @@ impl App {
     pub fn cancel_voice(&mut self) {
         self.cancel_voice_inner(true)
     }
+    /// The person says stop. A run of acts ends where it is and tells how far
+    /// it came. Anything else just goes.
+    pub fn stop_voice(&mut self) {
+        if !self.stop_run() {
+            self.cancel_voice()
+        }
+    }
     pub(super) fn cancel_voice_inner(&mut self, notify: bool) {
         self.dictation_tap = None;
         if let Some(s) = self.listener() {
@@ -753,6 +770,7 @@ impl App {
         self.voice_chord = VoiceChord::None;
         self.voice_target = None;
         self.voice_engine.cancel();
+        self.acts.dropped();
         self.clear_active_voice_notch();
         if pending {
             self.notice("Write cancelled. Nothing was sent.")
@@ -827,10 +845,7 @@ impl App {
             unsafe {
                 let _ = UnregisterHotKey(None, WRITE_ESCAPE);
             }
-            let desktop = self.pending_desktop.is_some();
-            if !approve {
-                self.pending_desktop = None;
-            }
+            let desktop = self.acts.notch.asks();
             let island = self.island_mut();
             island.connector = None;
             island.pressed = None;
@@ -853,7 +868,42 @@ impl App {
             });
             self.mark_notches();
             let _ = reply.send(approve);
+            self.card_answered()
         }
+    }
+    /// The card that asks before something is done. Escape is a no.
+    pub(super) fn confirm_write(
+        &mut self,
+        preset: Option<platform_win::preferences::ConnectorPreset>,
+        name: String,
+        summary: String,
+        preview: String,
+        reply: std::sync::mpsc::Sender<bool>,
+    ) {
+        self.decide_write(false);
+        self.write_reply = Some(reply);
+        // A test or a proof takes no key from whoever is at this PC.
+        if self.items.live {
+            unsafe {
+                let _ = RegisterHotKey(None, WRITE_ESCAPE, MOD_NOREPEAT, VK_ESCAPE.0 as u32);
+            }
+        }
+        let style = self.bar.prefs.agent_attention_style;
+        let island = self.island_mut();
+        island.agents.style = style;
+        island.pressed = None;
+        island.connector = Some(island::ConnectorCard::Write {
+            brand: preset.into(),
+            name,
+            summary,
+        });
+        island.live_preview = Some(island::LivePreview {
+            label: "Confirm Write".into(),
+            text: preview,
+            ..Default::default()
+        });
+        self.island_state(State::Active);
+        self.mark_notches();
     }
 
     pub(super) fn clear_active_voice_notch(&mut self) {
@@ -863,7 +913,6 @@ impl App {
         self.reply_id = None;
         self.decide_edit(EditChoice::Cancel);
         self.decide_write(false);
-        self.pending_desktop = None;
         self.reply_until = None;
         for screen in &mut self.screens {
             if let Some((surface, island)) = &mut screen.notch {
@@ -921,7 +970,10 @@ impl App {
         }
         if self.reply_until.is_some_and(|until| t >= until) {
             self.reply_until = None;
-            if self.listener().is_some_and(|s| {
+            if self.acts.notch.asks() {
+                // Nobody answered what was offered.
+                self.decide_write(false)
+            } else if self.listener().is_some_and(|s| {
                 self.screens[s]
                     .island()
                     .live_preview
@@ -947,20 +999,27 @@ impl App {
         let events = self.voice_engine.drain();
         for ev in events {
             match ev {
-                // Only sent where `PipelineConfig::acts` is on. A reply that
-                // is dropped says that nothing was done.
-                VoiceEvent::Act { .. }
-                | VoiceEvent::Held { .. }
-                | VoiceEvent::Run(_)
-                | VoiceEvent::Question { .. }
-                | VoiceEvent::Consented { .. }
-                | VoiceEvent::Instead(_) => {}
+                VoiceEvent::Act { act, stop, reply } => self.act(act, stop, acts::To::Run(reply)),
+                VoiceEvent::Held {
+                    held,
+                    yes,
+                    stop,
+                    reply,
+                } => self.held(held, yes, stop, acts::To::Run(reply)),
+                VoiceEvent::Run(lines) => self.run_lines(lines),
+                VoiceEvent::Question {
+                    asks,
+                    answers,
+                    may,
+                    reply,
+                } => self.run_asks(asks, answers, may, reply),
+                VoiceEvent::Consented { what, yes } => self.consented(what, yes),
+                VoiceEvent::Ran { says, how } => self.ran(says, how),
+                VoiceEvent::Instead(instead) => self.offers(instead),
                 VoiceEvent::MemoryDraft(text) => {
                     self.clear_active_voice_notch();
                     self.remember_draft(text)
                 }
-                VoiceEvent::PrepareDesktop(cmd, reply) => self.prepare_desktop_command(cmd, reply),
-                VoiceEvent::Desktop(cmd, reply) => self.desktop_command(cmd, reply),
                 VoiceEvent::Lookup { preset, name } => {
                     let island = self.island_mut();
                     let mut sources = match island.connector.take() {
@@ -988,36 +1047,12 @@ impl App {
                     summary,
                     preview,
                     reply,
-                } => {
-                    self.decide_write(false);
-                    self.write_reply = Some(reply);
-                    unsafe {
-                        let _ =
-                            RegisterHotKey(None, WRITE_ESCAPE, MOD_NOREPEAT, VK_ESCAPE.0 as u32);
-                    }
-                    let style = self.bar.prefs.agent_attention_style;
-                    let island = self.island_mut();
-                    island.agents.style = style;
-                    island.pressed = None;
-                    island.connector = Some(island::ConnectorCard::Write {
-                        brand: preset.into(),
-                        name,
-                        summary,
-                    });
-                    island.live_preview = Some(island::LivePreview {
-                        label: "Confirm Write".into(),
-                        text: preview,
-                        ..Default::default()
-                    });
-                    self.island_state(State::Active);
-                    self.mark_notches();
-                }
+                } => self.confirm_write(preset, name, summary, preview, reply),
                 VoiceEvent::ConnectorDone => {
                     if self.write_reply.take().is_some() {
                         unsafe {
                             let _ = UnregisterHotKey(None, WRITE_ESCAPE);
                         }
-                        self.pending_desktop = None;
                     }
                     self.island_mut().connector = None;
                     self.mark_notches();
@@ -1269,6 +1304,8 @@ impl App {
                     artifact,
                     sources,
                 } => {
+                    // "It" is not what an answer spoke of.
+                    self.acts.moved_on();
                     self.reply_id = artifact.as_ref().map(|a| a.id);
                     self.cue(Cue::AnswerReady);
                     if let (Some(a), Some(store)) = (artifact, &mut self.bar.shelf.store) {
@@ -1318,6 +1355,7 @@ impl App {
                     }
                 }
                 VoiceEvent::Done => {
+                    self.acts.notch.runs = false;
                     self.voice_hold = None;
                     self.voice_target = None;
                     self.trim_at = Some(now() + 2.);

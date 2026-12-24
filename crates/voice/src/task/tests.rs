@@ -454,7 +454,7 @@ fn a_choice_and_a_confirmation_are_the_person_s_and_not_the_model_s() {
     );
     assert_eq!((seen.held, seen.asked.len()), (vec![(8, false)], 1));
     let record = record(ran);
-    assert_eq!(record.says, "Left as it is.");
+    assert_eq!(record.says, "Left as it was.");
     assert_eq!(record.how, Some(Ended::Declined));
     assert!(record.instead.is_none());
 }

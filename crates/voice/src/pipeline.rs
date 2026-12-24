@@ -13,7 +13,13 @@ use crate::http::{
 };
 use crate::mic::{self, CaptureResult, MicSession};
 use crate::tts;
-use crate::{context::ScreenContext, live_stream::Stabilizer, local::Local, sapi};
+use crate::{
+    context::ScreenContext,
+    live_stream::Stabilizer,
+    local::Local,
+    sapi,
+    trace::{self, Stage},
+};
 use artifacts::{Artifact, Writer};
 use platform_win::preferences::CleanupStyle;
 use platform_win::{
@@ -28,6 +34,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     mpsc, Arc,
 };
+use std::time::Instant;
 
 static ACTIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
 
@@ -592,9 +599,10 @@ impl Engine {
         let Some(session) = self.mic.take() else {
             return;
         };
+        let words_end = Instant::now();
         let capture = session.stop();
         let transport = self.transport(p, &config);
-        self.launch(capture, mode, config, writer, transport);
+        self.launch(capture, words_end, mode, config, writer, transport);
     }
     fn transport(&self, p: &Preferences, config: &PipelineConfig) -> Arc<dyn Transport> {
         if p.voice_mode == VoiceMode::Local {
@@ -616,6 +624,7 @@ impl Engine {
         writer: Option<Writer>,
         p: &Preferences,
     ) {
+        let words_end = Instant::now();
         self.cancel();
         self.cancel = Arc::new(AtomicBool::new(false));
         config.typed = Some(words);
@@ -628,7 +637,7 @@ impl Engine {
             open_ms: 0.,
         };
         let mode = Mode::Ask { web_search: false };
-        self.launch(silence, mode, config, writer, transport)
+        self.launch(silence, words_end, mode, config, writer, transport)
     }
 
     /// Stop recording and process it with an injected `Transport`.
@@ -659,11 +668,12 @@ impl Engine {
     ) {
         self.cancel();
         self.cancel = Arc::new(AtomicBool::new(false));
-        self.launch(capture, mode, config, writer, transport);
+        self.launch(capture, Instant::now(), mode, config, writer, transport);
     }
     fn launch(
         &mut self,
         capture: CaptureResult,
+        words_end: Instant,
         mode: Mode,
         mut config: PipelineConfig,
         writer: Option<Writer>,
@@ -684,6 +694,9 @@ impl Engine {
             .take()
             .map(|(origin, ready)| (origin, ready, self.screen.clone()));
         spawn_worker("sable-voice-pipeline", move || {
+            let _turn = matches!(mode, Mode::Ask { .. })
+                .then(|| trace::turn(words_end))
+                .flatten();
             let mut config = config;
             // Short commands can finish before UI Automation returns or
             // while another context read owns the worker.
@@ -1415,6 +1428,7 @@ fn run_pipeline(
             emit(tx, wake, VoiceEvent::Done);
         }
         Mode::Ask { web_search } => {
+            trace::mark(Stage::Heard);
             let image = config.screen.crop.is_some();
             let fresh = !image && config.previous.is_none() && !web_search;
             if fresh {
@@ -1439,6 +1453,7 @@ fn run_pipeline(
                     crate::understand::understand(&text, &context)
                 })
                 .flatten();
+            trace::mark(Stage::Understood);
             // The web is for a spoken question on a cloud route: never an image,
             // a memory question or a command for this PC.
             let cloud = config.preferences.voice_mode == VoiceMode::Cloud;
@@ -1724,6 +1739,7 @@ fn run_pipeline(
                 0
             };
             let answer_text = reply.text.clone();
+            trace::mark(Stage::Told);
             if let Some(how) = ended {
                 let says = reply.text;
                 emit(tx, wake, VoiceEvent::Ran { says, how });

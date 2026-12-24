@@ -2,8 +2,6 @@
 //! the shell thread, and release the old subscriptions on a session change.
 //! What is drawn is the current player while it plays or rests in a song.
 //! `asks` works every player there is.
-// The acts of Ask call it, which join this from another branch.
-#[allow(dead_code)]
 pub mod asks;
 
 use super::*;

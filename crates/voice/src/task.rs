@@ -8,6 +8,7 @@ use crate::{
     desktop::app_key,
     http::{self, AskRequest, Piece, Routed, Think, Transport, VoiceError, WebNeed},
     pipeline::{Consenting, PipelineConfig, VoiceEvent},
+    trace::{self, Stage},
     turns::{self, Clock, End, Limit, Next, TICK},
 };
 use frame::{Frame, Verdict, View, NOT_ASKED_FOR};
@@ -865,7 +866,8 @@ impl Run<'_> {
     /// Where a no leaves a request with one part there is nothing to go on
     /// with. The others may still be done.
     fn refused_by_person(&mut self) -> Next<Over> {
-        let over = self.declined("Left as it is.");
+        // Also after "keep it?", where the no puts it back.
+        let over = self.declined("Left as it was.");
         if self.parts > 1 {
             Next::Back("The person said no to this one. Go on with the rest.".into())
         } else {
@@ -949,12 +951,15 @@ impl Run<'_> {
     fn host(&mut self, act: Act) -> Outcome {
         let (reply, rx) = mpsc::channel();
         let stop = self.config.stop.clone();
+        trace::mark(Stage::Act);
         (self.emit)(VoiceEvent::Act {
             act,
             stop: stop.clone(),
             reply,
         });
-        outcome(&rx, &stop)
+        let came = outcome(&rx, &stop);
+        trace::mark(Stage::Acted);
+        came
     }
 
     fn carry_out(&mut self, act: Act, last: bool, clock: &Clock) -> Next<Over> {

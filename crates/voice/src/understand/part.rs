@@ -32,9 +32,7 @@ const NOISE: &[&str] = &["um", "uh", "uhm", "erm", "er", "hmm", "mm"];
 
 pub fn tokens(text: &str) -> Vec<Word> {
     let mut words: Vec<Word> = vec![];
-    let mut at = 0;
-    for part in text.split_whitespace() {
-        at += 1;
+    for (at, part) in text.split_whitespace().enumerate() {
         let from = part.as_ptr() as usize - text.as_ptr() as usize;
         let shown = part.trim_end_matches(['.', ',', '!', '?', ':', '…']);
         let key = shown

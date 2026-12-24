@@ -7,6 +7,10 @@ use std::{fs, os::windows::fs::OpenOptionsExt, path::Path, path::PathBuf};
 /// The data folder, in the process of its own. Nothing in the first one,
 /// which has then run the test there.
 fn alone(name: &str) -> Option<PathBuf> {
+    apart(&format!("settings_held::{name}"))
+}
+/// The same for a test of any other file, by its whole name.
+pub fn apart(test: &str) -> Option<PathBuf> {
     const MARK: &str = "SABLE_TEST_DATA";
     if let Some(root) = std::env::var_os(MARK).map(PathBuf::from) {
         assert_eq!(storage::data_dir().unwrap(), root.join("Sable"));
@@ -15,7 +19,7 @@ fn alone(name: &str) -> Option<PathBuf> {
     let root = std::env::temp_dir().join(platform_win::agents::unique().unwrap());
     fs::create_dir_all(root.join("Sable")).unwrap();
     let run = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &format!("settings_held::{name}"), "--nocapture"])
+        .args(["--exact", test, "--nocapture"])
         .env(MARK, &root)
         .env("LOCALAPPDATA", &root)
         .env("USERPROFILE", &root)
