@@ -637,15 +637,9 @@ impl turns::Tools for Run<'_> {
     fn call(&mut self, name: &str, arguments: &str, clock: &Clock) -> Next<Over> {
         if self.kit.owns(name) {
             self.doing = None;
-            let reply = self.kit.call(
-                name,
-                arguments,
-                self.config.write_safety,
-                &self.config.stop,
-                clock,
-                &mut self.frame,
-                self.emit,
-            );
+            let reply = self
+                .kit
+                .call(name, arguments, clock, &mut self.frame, self.emit);
             return match reply {
                 Reply::Result(text) => Next::Back(text),
                 Reply::Error(text) => Next::Failed(text),

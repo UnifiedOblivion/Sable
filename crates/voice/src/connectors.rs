@@ -678,6 +678,8 @@ pub(crate) struct Kit<'a> {
     missing: Vec<&'a str>,
     /// Writes that were allowed and then broke off. They may have arrived.
     unsure: Vec<(String, Value)>,
+    safety: ConnectorWriteSafety,
+    stop: Stop,
 }
 
 pub(crate) enum Reply {
@@ -711,7 +713,11 @@ impl<'a> Kit<'a> {
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
-        let mut kit = Self::default();
+        let mut kit = Self {
+            safety: config.write_safety,
+            stop: config.stop.clone(),
+            ..Default::default()
+        };
         for (i, c) in asked {
             match lists.iter().find(|(n, _)| *n == i) {
                 Some((_, Ok(list))) => kit.add(i, c, list, config.write_safety),
@@ -770,8 +776,6 @@ impl<'a> Kit<'a> {
         &mut self,
         name: &str,
         arguments: &str,
-        safety: ConnectorWriteSafety,
-        stop: &Stop,
         clock: &Clock,
         frame: &mut Frame,
         emit: &mut dyn FnMut(VoiceEvent),
@@ -796,9 +800,9 @@ impl<'a> Kit<'a> {
                 "This broke off before, and may have arrived. Do not send it again.".into(),
             );
         }
-        match invoke(binding, &call.1, safety, stop, clock, emit) {
+        match invoke(binding, &call.1, self.safety, &self.stop, clock, emit) {
             Ok(result) => Reply::Result(result.to_string().chars().take(24_000).collect()),
-            Err(why) if why == DECLINED || stop.stopped() => Reply::Declined,
+            Err(why) if why == DECLINED || self.stop.stopped() => Reply::Declined,
             Err(why) => {
                 if !binding.tool.read_only && why != REPORTED && why != BLOCKED {
                     self.unsure.push(call)
@@ -851,15 +855,10 @@ impl turns::Tools for Talk<'_, '_> {
             .map(Over::Web)
     }
     fn call(&mut self, name: &str, arguments: &str, clock: &Clock) -> Next<Over> {
-        match self.kit.call(
-            name,
-            arguments,
-            self.config.write_safety,
-            &self.config.stop,
-            clock,
-            &mut self.frame,
-            self.emit,
-        ) {
+        match self
+            .kit
+            .call(name, arguments, clock, &mut self.frame, self.emit)
+        {
             Reply::Result(text) => Next::Back(text),
             Reply::Error(why) => Next::Failed(why),
             Reply::Declined => Next::End(Over::Declined),
@@ -1475,11 +1474,10 @@ mod tests {
         assert_eq!(kit.left_out().as_deref(), Some("Broken did not answer."));
         assert_eq!(kit.schemas().len(), 1);
         assert!(kit.owns("c1_0_fixture_get_info") && !kit.owns("get_info"));
-        let (stop, clock) = (Stop::default(), Clock::new(LIMIT.time));
-        let safety = ConnectorWriteSafety::ConfirmInNotch;
+        let clock = Clock::new(LIMIT.time);
         let call = |kit: &mut Kit<'_>, name: &str, args: &str| {
             let mut frame = Frame::of("what does it say", None, &[]);
-            kit.call(name, args, safety, &stop, &clock, &mut frame, &mut |_| {})
+            kit.call(name, args, &clock, &mut frame, &mut |_| {})
         };
         // What it says is a result, and so is what goes wrong.
         assert!(
@@ -1492,7 +1490,7 @@ mod tests {
         ] {
             assert!(matches!(call(&mut kit, name, args), Reply::Error(_)));
         }
-        stop.stop();
+        config.stop.stop();
         assert!(matches!(
             call(&mut kit, "c1_0_fixture_get_info", "{}"),
             Reply::Declined
@@ -1510,6 +1508,7 @@ mod tests {
                 alias: "post".into(),
                 schema: Value::Null,
             }],
+            safety: ConnectorWriteSafety::ConfirmInNotch,
             ..Default::default()
         };
         let asked = std::cell::Cell::new(0);
@@ -1518,8 +1517,6 @@ mod tests {
             kit.call(
                 "post",
                 args,
-                ConnectorWriteSafety::ConfirmInNotch,
-                &Stop::default(),
                 &Clock::new(LIMIT.time),
                 &mut frame,
                 &mut |event| {
