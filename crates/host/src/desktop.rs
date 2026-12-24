@@ -176,7 +176,7 @@ fn resolve_quit_app(
             .collect();
         if targets.is_empty() {
             return no(&format!(
-                "Windows won’t let Sable quit {label} because it is running as administrator"
+                "Windows won’t let Sable quit {label} because it’s running as administrator"
             ));
         }
         return QuitResolution::Ready {
@@ -278,7 +278,7 @@ fn resolve_quit_app(
             })
         } else {
             no(&format!(
-                "Several apps matched “{name}”. Say the full app name"
+                "More than one app matched “{name}”. Say the full name"
             ))
         };
     }
@@ -301,7 +301,7 @@ fn resolve_quit_app(
         .collect();
     if targets.is_empty() {
         return no(&format!(
-            "Windows won’t let Sable quit {label} because it is running as administrator"
+            "Windows won’t let Sable quit {label} because it’s running as administrator"
         ));
     }
     QuitResolution::Ready {
@@ -330,7 +330,7 @@ fn say_forced(label: &str, report: discovery::QuitReport, had_elevated: bool) ->
         not(&format!("Windows refused to quit {label}"))
     } else if still_running == 0 {
         done(format!(
-            "{label} is closed, except for what runs as administrator"
+            "{label} is closed, except administrator processes protected by Windows"
         ))
     } else {
         Outcome::Unseen {
@@ -353,20 +353,27 @@ fn say_ending(label: &str, ending: Ending, had_elevated: bool) -> Outcome {
     };
     match ending {
         Ending::Gone if had_elevated => done(format!(
-            "{label} is closed, except for what runs as administrator"
+            "{label} is closed, except administrator processes protected by Windows"
         )),
         Ending::Gone => done(format!("{label} is closed")),
-        Ending::Asks(_) => not(&format!("{label} asks whether to save, so I left it open")),
-        Ending::Stays(_) => not(&format!(
-            "{label} is still open. It may be waiting for your answer"
+        // What it asks nobody can tell from outside. It need not be to save.
+        Ending::Asks(Some(_)) => not(&format!(
+            "{label} is asking you something, so I left it open"
         )),
-        Ending::Silent => force(format!("{label} isn’t answering")),
-        Ending::Unasked => force(format!("{label} has no window I can ask to close")),
-        Ending::Runs => unseen(format!("Asked {label} to quit. It is still running")),
-        Ending::Hid => unseen(format!("{label} went out of sight and is still running")),
+        Ending::Asks(None) => not(&format!(
+            "{label} says it can’t quit right now, so I left it running"
+        )),
+        Ending::Stays(_) => not(&format!("{label} is still open. It may be waiting for you")),
+        Ending::Silent => force(format!("{label} isn’t responding")),
+        Ending::Unasked => force(format!("{label} has no window to close")),
+        Ending::Runs => unseen(format!("Asked {label} to quit. It’s still running")),
+        Ending::Behind => unseen(format!(
+            "Closed {label}’s windows, but part of it still runs. It may be finishing work"
+        )),
+        Ending::Hid => unseen(format!("{label} is hidden, not closed. It’s still running")),
         Ending::Denied => not(&format!("Windows refused to quit {label}")),
         Ending::Stopped => Outcome::Stopped,
-        Ending::Unarmed => not("Windows actions are disabled"),
+        Ending::Unarmed => not(crate::acts::OFF),
     }
 }
 /// The window that waits for the person comes to the front.
@@ -380,18 +387,19 @@ fn bring_forward(ending: Ending) {
 pub fn came_back((label, ended): &Ended) -> Option<String> {
     std::thread::sleep(Duration::from_secs(3));
     runs_again(ended, &discovery::user_processes())
-        .then(|| format!("{label} started again and is running"))
+        .then(|| format!("{label} started again on its own"))
 }
 fn runs_again(ended: &[ProcessKey], now: &[discovery::RunningProcess]) -> bool {
-    now.iter().any(|p| {
+    // While something of it still runs, a new process may be its own doing.
+    let ran = |p: &discovery::RunningProcess| ended.iter().any(|t| (t.0, t.1) == (p.pid, p.birth));
+    let same = |p: &discovery::RunningProcess| {
         let squirrel = squirrel_identity("", "", &p.executable);
-        p.birth != 0
-            && !ended.iter().any(|t| (t.0, t.1) == (p.pid, p.birth))
-            && ended.iter().any(|t| {
-                norm_path(&t.2) == norm_path(&p.executable)
-                    || squirrel.is_some() && squirrel_identity("", "", &t.2) == squirrel
-            })
-    })
+        ended.iter().any(|t| {
+            norm_path(&t.2) == norm_path(&p.executable)
+                || squirrel.is_some() && squirrel_identity("", "", &t.2) == squirrel
+        })
+    };
+    !now.iter().any(ran) && now.iter().any(|p| p.birth != 0 && same(p))
 }
 /// Closing and quitting happen on a thread of their own: they read every
 /// process and wait for the app. This is what they need to know.
@@ -495,7 +503,7 @@ impl Leaving<'_> {
                 let said = done(format!("{label} is closed"));
                 (said, Some((label, ended)))
             }
-            discovery::Closing::Window => (done(format!("Closed one window of {label}")), None),
+            discovery::Closing::Window => (done(format!("Closed one {label} window")), None),
             discovery::Closing::Left(ending) => {
                 bring_forward(ending);
                 (say_ending(&label, ending, false), None)
@@ -1244,6 +1252,10 @@ fn an_app_that_starts_again_is_noticed() {
     assert!(again(running(10, 200, r"C:\Apps\Chat\app-1.0\Chat.exe")));
     assert!(!again(running(10, 100, r"C:\Apps\Chat\app-1.0\Chat.exe")));
     assert!(!again(running(11, 200, r"C:\Apps\Other\Chat.exe")));
+    // One of its processes stays: what is new may come from that.
+    let chat = r"C:\Apps\Chat\app-1.0\Chat.exe";
+    let both = [running(10, 100, chat), running(11, 200, chat)];
+    assert!(!runs_again(&ended, &both));
     // Only an app that is gone is said to have quit.
     for ending in [
         Ending::Asks(None),
@@ -1251,6 +1263,7 @@ fn an_app_that_starts_again_is_noticed() {
         Ending::Silent,
         Ending::Unasked,
         Ending::Runs,
+        Ending::Behind,
         Ending::Denied,
         Ending::Stopped,
         Ending::Unarmed,
@@ -1397,7 +1410,7 @@ fn quit_resolution_handles_multiprocess_tray_protected_elevated_and_ambiguous() 
     }
     // Ambiguous apps sharing a display name refuse to guess.
     match resolve_quit_app(&[], &procs, "Launcher", None) {
-        QuitResolution::Immediate(said) => assert!(words(&said).contains("Several apps")),
+        QuitResolution::Immediate(said) => assert!(words(&said).contains("More than one app")),
         other => panic!("unexpected {other:?}"),
     }
     // Installed but not running app says it isn't running.
@@ -1437,7 +1450,7 @@ fn quit_resolution_handles_multiprocess_tray_protected_elevated_and_ambiguous() 
         proc(61, "Launcher", r"C:\AppB\launcher.exe", false),
     ];
     match resolve_quit_app(&[], &dup_stem_procs, "launcher", None) {
-        QuitResolution::Immediate(said) => assert!(words(&said).contains("Several apps")),
+        QuitResolution::Immediate(said) => assert!(words(&said).contains("More than one app")),
         other => panic!("unexpected {other:?}"),
     }
     // A shortcut with arguments (e.g. `python.exe tool.py`) must not match unrelated `python.exe` processes.

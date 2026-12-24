@@ -97,7 +97,7 @@ fn why(heard: &Heard, why: Why) -> Worked {
 /// Windows or a driver said no, and its own page is the way left.
 fn refused(page: &str) -> Outcome {
     Outcome::Not {
-        says: "Windows didn’t take the change".into(),
+        says: "Windows didn’t apply the change".into(),
         offer: Some(to_page(page)),
     }
 }
@@ -119,8 +119,8 @@ fn set(here: &Here, heard: Heard, want: Want) -> Worked {
         Want::Mute(true) if same => format!("{} was muted already", heard.noun),
         Want::Mute(true) => format!("{} is muted", heard.noun),
         Want::Mute(false) if same => format!("{level} is on already, at {n}%"),
-        Want::Mute(false) => format!("{level} is on again, at {n}%"),
-        _ if change.muted() => format!("{level} is now {n}%, and still muted"),
+        Want::Mute(false) => format!("{level} is back on at {n}%"),
+        _ if change.muted() => format!("{level} is now {n}%, still muted"),
         _ if same => format!("{level} is already at {n}%"),
         _ => format!("{level} is now {n}%"),
     };
@@ -479,6 +479,13 @@ pub fn media(here: &Here, player: Option<&str>, key: Key) -> Result<Worked, Not>
     if answer == Answer::NoPlayer && named.is_none() {
         return by_key(here, key);
     }
+    // The key would start the player that rests, so what sounds is left to
+    // whoever plays it.
+    let rests = matches!(&answer, Answer::Already(now) if now.state != State::Playing);
+    if named.is_none() && matches!(key, Key::Pause | Key::Stop) && rests && here.pc.sounds() {
+        let says = "The media player is already paused. Another app is playing sound";
+        return Ok(already(says).into());
+    }
     let app = named.or_else(|| app_behind(here, &answer));
     let mut worked = told_by(key, answer, app.as_deref());
     worked.app = app;
@@ -569,9 +576,12 @@ fn by_key(here: &Here, key: Key) -> Result<Worked, Not> {
         _ => return Ok(not("Nothing is playing").into()),
     };
     if !here.pc.media_key(press) {
-        return Ok(not("Windows didn’t take the media key").into());
+        return Ok(not("Windows didn’t accept the media key").into());
     }
-    let asked = || unseen("The player was asked, and doesn’t tell what came of it".into());
+    let asked = || {
+        let says = "Pressed the media key. This player doesn’t report what’s playing";
+        unseen(says.into())
+    };
     let Some(silent) = until else {
         return Ok(asked().into());
     };

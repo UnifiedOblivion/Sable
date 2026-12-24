@@ -341,6 +341,12 @@ fn a_follow_up_goes_on_with_the_last_act() {
     let spotify = level(app_of("Spotify"), -10);
     let bright = set("brightness_panel", "40");
     let night = set("night_light", "on");
+    let screen = level(Of::Screen, 10);
+    // "It" was something else a moment ago, and 100 may be loud.
+    for said in ["Set it to 50", "Change it to full"] {
+        assert_eq!(hear(said), None, "{said}");
+        assert_eq!(after(said, Some(&Last::of(&night))), None, "{said}");
+    }
     for (last, said, want) in [
         (&spotify, "And now louder", level(app_of("Spotify"), 10)),
         (&spotify, "a bit more", level(app_of("Spotify"), -5)),
@@ -354,6 +360,24 @@ fn a_follow_up_goes_on_with_the_last_act() {
         (&spotify, "quit it", quit("Spotify")),
         (&bright, "turn it up a bit", set("brightness_panel", "+5")),
         (&bright, "Turn it down", set("brightness_panel", "-10")),
+        (&bright, "Set it to 50", set("brightness_panel", "50")),
+        (&screen, "Turn it down", level(Of::Screen, -10)),
+        (
+            &screen,
+            "make it 80 percent",
+            Act::Level {
+                of: Of::Screen,
+                to: Level::To(80),
+            },
+        ),
+        (
+            &spotify,
+            "set it to 50",
+            Act::Level {
+                of: app_of("Spotify"),
+                to: Level::To(50),
+            },
+        ),
         (&night, "turn it back off", set("night_light", "off")),
         (&open("Steam"), "and Discord too", open("Discord")),
         (&quit("Discord"), "open it again", open("Discord")),

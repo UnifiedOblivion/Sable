@@ -275,6 +275,7 @@ const MOST_SPEECH: usize = 24 * 1024 * 1024;
 /// ignore it, so for every other one the speed is made here.
 const TAKES_SPEED: &[&str] = &[
     "speechify/simba-3.5",
+    "inworld/inworld-tts-2-flash",
     "qwen/qwen-audio-3.1-tts-next",
     "qwen/qwen-audio-3.1-tts-plus",
     "qwen/qwen-audio-3.1-tts-flash",

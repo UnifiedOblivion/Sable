@@ -544,21 +544,43 @@ fn follows(p: Part, cx: &Context) -> Option<Act> {
                 to: if on { "on" } else { "off" }.into(),
             });
         }
-        // "Turn it up" after a change of the brightness.
-        if name.starts_with("brightness") && !to.is_empty() {
-            let (p, step) = match p.before(&["a bit", "a little", "a little bit", "slightly"]) {
-                Some(p) => (p, 5),
-                None => (p, 10),
-            };
-            let up = p.is(&["turn it up", "turn that up", "brighter", "up"]);
-            let down = p.is(&["turn it down", "turn that down", "darker", "dimmer", "down"]);
-            if up || down {
-                return Some(Act::Setting {
-                    name: name.clone(),
-                    to: format!("{}{step}", if up { '+' } else { '-' }),
-                });
-            }
+    }
+    // "Turn it up" after a change of the brightness, which goes by two names.
+    let bright = |to: Level| match act? {
+        Act::Level { of, .. } if *of == Of::Screen => Some(Act::Level { of: of.clone(), to }),
+        Act::Setting { name, to: was } if name.starts_with("brightness") && !was.is_empty() => {
+            Some(Act::Setting {
+                name: name.clone(),
+                to: match to {
+                    Level::By(n) => format!("{n:+}"),
+                    Level::To(n) | Level::Of(n) => n.to_string(),
+                },
+            })
         }
+        _ => None,
+    };
+    let to = p.after(&[
+        "set it to",
+        "set that to",
+        "make it",
+        "put it at",
+        "put it to",
+        "change it to",
+        "turn it up to",
+        "turn it down to",
+    ]);
+    if let Some(n) = to.and_then(percent) {
+        return bright(Level::To(n));
+    }
+    let (p, step) = match p.before(&["a bit", "a little", "a little bit", "slightly"]) {
+        Some(p) => (p, 5),
+        None => (p, 10),
+    };
+    if p.is(&["turn it up", "turn that up", "brighter", "up"]) {
+        return bright(Level::By(step));
+    }
+    if p.is(&["turn it down", "turn that down", "darker", "dimmer", "down"]) {
+        return bright(Level::By(-step));
     }
     None
 }

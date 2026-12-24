@@ -1163,8 +1163,21 @@ fn the_music_is_the_app_that_plays() {
     assert_eq!(came, not("Nothing is playing"));
     assert!(stand.log().is_empty());
     stand.room().silent = false;
-    assert!(is_done(&ask(&mut app, &[pause]).remove(0)));
+    assert!(is_done(
+        &ask(&mut app, std::slice::from_ref(&pause)).remove(0)
+    ));
     assert_eq!(stand.log(), ["key PlayPause"]);
+    // One player rests and something else sounds. The key would start the
+    // player, and "nothing is playing" would be wrong.
+    stand.room().silent = false;
+    stand.room().playing = Some(Playing {
+        player: "Spotify.exe".into(),
+        state: Plays::Paused,
+        ..Default::default()
+    });
+    let came = ask(&mut app, &[pause]).remove(0);
+    assert!(says(&came).contains("Another app"), "{came:?}");
+    assert!(stand.log().is_empty());
     app.bar.writable = false;
 }
 #[test]

@@ -35,7 +35,7 @@ mod work;
 mod tests;
 
 /// In a proof, in a test, and where the person has switched it off.
-pub const OFF: &str = "Windows actions are disabled";
+pub const OFF: &str = "Windows actions are off";
 /// To a run that would go on where the person has taken the keyboard.
 const YOURS: &str = "The keyboard is yours. Say “go on” for the rest";
 /// "It" is the last thing done for so long. Later nobody means that.

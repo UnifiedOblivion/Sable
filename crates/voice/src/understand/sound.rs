@@ -202,8 +202,13 @@ pub fn sound(p: Part, cx: &Context) -> Option<Act> {
     ]);
     if let Some((what, n)) = said.and_then(|said| said.parted(&["to", "at"])) {
         if let Some(n) = percent(n) {
-            let what = what.before(&["up", "down"]).unwrap_or(what);
-            return level(of(what, cx)?.0, Level::To(n));
+            let turned = what.before(&["up", "down"]);
+            // "Set it to 50" may mean anything that was talked about, and 100
+            // may be loud.
+            if turned.is_none() && what.is(&["it", "that"]) {
+                return level(it(cx)?, Level::To(n));
+            }
+            return level(of(turned.unwrap_or(what), cx)?.0, Level::To(n));
         }
     }
     // "Volume 20" and "Spotify volume to 20" need no verb.

@@ -76,9 +76,10 @@ The Notch says what happened after Sable has looked. **Undo** stands beside it f
 | Tune voice, Notch and Side Notch | “Set speech volume to 60 percent”, “Set Notch scale to large”, “Set Side Notch size to large”, “Set the visualizer to Horizon”, or “Turn on notch temperature” |
 | Pick a writing style | “Set my writing style to coding” or “Set the writing style for Slack to concise” |
 | Switch Windows to dark or light | “Turn on dark mode” or “Light mode”. Say “Make Sable dark” to change only Sable. |
-| Reverse a voice change | “Undo last setting” works during the same session if the setting hasn’t changed again. “Undo” right after a change does the same. |
-| Open or manage an app | “Open VS Code”, “Minimize this window”, “Close this window” or “Quit Discord”. An app that asks whether to save stays open and comes to the front. |
-| End an app that doesn’t answer | “Force quit Discord”. Sable asks first, because unsaved work is lost. |
+| Reverse a voice change | “Undo last setting” works during the same session if the setting hasn’t changed since. “Undo” right after a change does the same. |
+| Open or manage an app | “Open VS Code”, “Minimize this window”, “Close this window” or “Quit Discord”. An app that asks you something stays open and comes to the front. An app that keeps working after its windows close is left running, and Sable tells you. |
+| Close an app that hides in the tray | “Close Discord” ends it too. “Close this window” closes only the window. |
+| End an app that doesn’t respond | “Force quit Discord”. Sable asks first, because unsaved work may be lost. |
 | Place a window | “Put Discord on the left”, “Move Slack to the other screen” or “Keep this window on top” |
 | Change a setting of Windows | “Turn on night light”, “Switch the sound to my headphones” or “Set the brightness to 40 percent” |
 | Lock, sleep or restart | “Lock my PC” or “Restart the PC”. Sable asks first, except for locking and turning off the screen. |
@@ -89,6 +90,8 @@ The Notch says what happened after Sable has looked. **Undo** stands beside it f
 | Adjust one app | “Set Slack to 30 percent”, “Turn Slack down” or “Mute Slack”. The app needs an active audio session. |
 | Control what plays | “Pause”, “Next song”, “Skip to 2:10”, “Shuffle” or “Play this song on repeat” |
 | Find media | “Find photos of London” or “Make a playlist of jazz” |
+
+A terminal closes the same way its close button does, without asking, even while a command is running.
 
 Media search checks the Windows Pictures or Music folder, including subfolders, with a limit of 25,000 entries and 500 matches. It checks file and folder names and samples descriptive tags from up to 600 local files for up to four seconds. It doesn’t analyze image contents. Explorer selects the first matching photo. Each playlist is a new M3U8 file in Music.
 
