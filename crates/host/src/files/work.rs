@@ -2,6 +2,7 @@
 //! Each question has a thread of its own, so a drive that does not answer
 //! holds up nobody but itself, and the answer goes into the inbox.
 use super::{
+    super::files::show,
     frame,
     icons::{Found, Icons},
     kept,
@@ -37,6 +38,8 @@ const TYPED: usize = 6;
 /// The shell has this long to say what is pinned. Then the folders everybody
 /// has stand there until it does.
 const SHELL: Duration = Duration::from_millis(200);
+/// Before the process ends it is waited for no longer than this.
+const READS: Duration = Duration::from_secs(3);
 
 /// What will be seen of a folder first, and whether hidden files are.
 #[derive(Clone, Debug)]
@@ -62,6 +65,8 @@ pub struct Work {
     pub pictures: Arc<Pictures>,
     pub looks: Arc<Looks>,
     typed: Arc<AtomicUsize>,
+    /// How many threads read what is pinned.
+    reading: Arc<AtomicUsize>,
     keeping: Arc<Mutex<Option<Vec<u8>>>>,
     /// Sable's settings are watched already.
     settled: bool,
@@ -92,6 +97,7 @@ impl Work {
             post,
             stops: HashMap::new(),
             typed: Default::default(),
+            reading: Default::default(),
             keeping: Default::default(),
             settled: false,
             data,
@@ -237,13 +243,17 @@ impl Work {
     /// What stands at the side and on the pages. A drive that does not answer
     /// keeps none of the others waiting, and neither does the shell.
     pub fn places(&self) {
-        let post = self.post.clone();
+        let (post, reading) = (self.post.clone(), self.reading.clone());
         away("places", move || {
             let known = |home: Home| Some((Some(home), home.path()?));
             let homes: Vec<_> = Home::PINNED.into_iter().filter_map(known).collect();
             let (send, answer) = mpsc::channel();
+            reading.fetch_add(1, Ordering::Relaxed);
             away("quick", move || {
-                let _ = send.send(quick());
+                // A test may end this process at any moment.
+                let all = (!show::is_watched()).then(quick).flatten();
+                reading.fetch_sub(1, Ordering::Relaxed);
+                let _ = send.send(all);
             });
             let mut quick = answer.recv_timeout(SHELL).ok();
             if quick.is_none() {
@@ -333,11 +343,17 @@ impl Work {
             write_kept(&keeping, &data)
         })
     }
-    /// Write what is still to be written, before the process ends.
+    /// Write what is still to be written, before the process ends, and see
+    /// that it does not end inside Windows' list for Quick access: every
+    /// rename on this PC would wait for it (`guest/tests/places.rs`).
     pub fn finish(&self) {
         if let Some(data) = self.data.clone() {
             let keeping = self.keeping.clone();
             let _ = std::thread::spawn(move || write_kept(&keeping, &data)).join();
+        }
+        let until = Instant::now() + READS;
+        while self.reading.load(Ordering::Relaxed) > 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5))
         }
     }
 }

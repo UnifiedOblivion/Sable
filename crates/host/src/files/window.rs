@@ -894,5 +894,68 @@ pub fn role() -> AnyResult<()> {
         m.serving = None;
         m.work.finish()
     }
-    Ok(())
+    end()
+}
+/// End this process. Windows would let every library put itself away first,
+/// and wait for a thread that is still inside its loader, however long a
+/// driver or a drive that is gone keeps it there.
+fn end() -> ! {
+    unsafe {
+        let _ = TerminateProcess(GetCurrentProcess(), 0);
+    }
+    std::process::abort()
+}
+
+#[cfg(test)]
+mod ends {
+    use super::*;
+
+    /// This process as one of Files with a thread that hangs in there.
+    #[test]
+    #[ignore = "Started by the other test here"]
+    fn one_that_ends() {
+        let Some(library) = std::env::var_os("SABLE_FILES_LOADS").map(PathBuf::from) else {
+            return;
+        };
+        let noted = library.with_extension("noted");
+        std::env::set_var("SABLE_ODD_MENU", &noted);
+        std::env::set_var("SABLE_ODD_MENU_HANGS", "1");
+        std::thread::spawn(move || unsafe {
+            use windows::Win32::System::LibraryLoader::LoadLibraryW;
+            let _ = LoadLibraryW(&windows::core::HSTRING::from(library.as_path()));
+        });
+        while !noted.exists() {
+            std::thread::sleep(Duration::from_millis(5))
+        }
+        end()
+    }
+    #[test]
+    fn nothing_that_hangs_keeps_the_process_of_the_windows() {
+        let dir = stage::Scratch::new("ends");
+        let me = std::env::current_exe().unwrap();
+        let there = |d: &Path| Some(d.join(r"examples\odd_menu.dll")).filter(|f| f.exists());
+        let library = me.ancestors().find_map(there);
+        let library = library.expect("run `cargo build -p sable --example odd_menu` first");
+        let own = dir.0.join("odd.dll");
+        std::fs::copy(library, &own).unwrap();
+        let mut child = std::process::Command::new(me)
+            .args(["--exact", "files_window::ends::one_that_ends", "--ignored"])
+            .env("SABLE_FILES_LOADS", &own)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        let ended = loop {
+            if let Some(how) = child.try_wait().unwrap() {
+                break how.success();
+            }
+            if Instant::now() > until {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(5))
+        };
+        assert!(ended && own.with_extension("noted").exists())
+    }
 }
