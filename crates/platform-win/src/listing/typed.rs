@@ -31,8 +31,10 @@ pub fn path_of(text: &str, here: &Path) -> Option<PathBuf> {
     if text.is_empty() {
         return None;
     }
-    let text = expanded(text);
-    let text = text.strip_prefix("file:///").unwrap_or(&text);
+    let text = match of_link(text) {
+        Some(path) => path.to_string_lossy().into_owned(),
+        None => expanded(text),
+    };
     if let Some(rest) = text.strip_prefix('~') {
         if rest.is_empty() || rest.starts_with(['\\', '/']) {
             return Some(
@@ -71,6 +73,37 @@ pub fn path_of(text: &str, here: &Path) -> Option<PathBuf> {
         }
     }
     Some(out)
+}
+/// The path that a `file:` link names, by the text alone. Windows' own reader
+/// of these takes the bytes of a longer letter one by one.
+pub fn of_link(text: &str) -> Option<PathBuf> {
+    let (kind, rest) = text.split_at_checked(5)?;
+    if !kind.eq_ignore_ascii_case("file:") {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(rest.len());
+    let mut left = rest.as_bytes();
+    while let Some((first, after)) = left.split_first() {
+        let pair = after.get(..2).and_then(|two| std::str::from_utf8(two).ok());
+        let byte = pair
+            .filter(|two| *first == b'%' && two.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|two| u8::from_str_radix(two, 16).ok());
+        bytes.push(byte.unwrap_or(*first));
+        left = if byte.is_some() { &after[2..] } else { after };
+    }
+    let path = String::from_utf8(bytes).ok()?.replace('/', r"\");
+    let bare = path.trim_start_matches('\\');
+    let here = path
+        .strip_prefix(r"\\")
+        .and_then(|p| p.split_once('\\'))
+        .filter(|(server, _)| server.eq_ignore_ascii_case("localhost"));
+    let is_drive = |p: &str| p.as_bytes().get(1) == Some(&b':');
+    Some(match here {
+        Some((_, rest)) => rest.into(),
+        None if is_drive(bare) => bare.into(),
+        None if bare.is_empty() => return None,
+        None => format!(r"\\{bare}").into(),
+    })
 }
 fn expanded(text: &str) -> String {
     if !text.contains('%') {
@@ -191,6 +224,12 @@ mod tests {
             (r"\Windows", r"C:\Windows"),
             (r"\\server\share\a", r"\\server\share\a"),
             ("file:///C:/Windows", r"C:\Windows"),
+            ("file:///C:/My%20plans/%C3%84rger", r"C:\My plans\Ärger"),
+            (r"FILE://C:\100%25 & 5%", r"C:\100% & 5%"),
+            ("file:C:/a", r"C:\a"),
+            ("file://localhost/C:/a", r"C:\a"),
+            ("file://nas/films/a", r"\\nas\films\a"),
+            ("file://///nas/films/a", r"\\nas\films\a"),
             (r".\a\.\b", r"C:\Users\someone\Projects\a\b"),
         ] {
             assert_eq!(of(typed), PathBuf::from(path), "{typed}")
@@ -200,7 +239,17 @@ mod tests {
             PathBuf::from(std::env::var("WINDIR").unwrap())
         );
         assert_eq!(of("~"), Home::Profile.path().unwrap());
-        assert_eq!(path_of("  \"\" ", here), None)
+        assert_eq!(path_of("  \"\" ", here), None);
+        // No link to a file, or none that names one.
+        for text in [
+            "file",
+            "https://example.com",
+            "file://",
+            "file:%FF",
+            "filé:",
+        ] {
+            assert_eq!(of_link(text), None, "{text}")
+        }
     }
     #[test]
     fn typed_text_is_followed_to_what_is_there() {

@@ -317,6 +317,20 @@ fn after_a_full_tour_no_code_of_others_is_in_files() {
     println!("Windows' own under other names: {windows:?}");
     assert!(others.is_empty(), "in Files itself: {others:#?}")
 }
+/// Search, the Dock and the Shelf have no guest: Explorer opens it for them.
+#[test]
+fn what_opens_with_the_code_of_others_is_opened_outside() {
+    use platform_win::listing::opens_outside;
+    let _odd = Odd::new(&[GOOD]).everywhere();
+    let odd = format!(r"C:\a b\c{TYPE}");
+    let (program, words) = opens_outside(odd.as_ref()).unwrap();
+    assert!(program.to_lowercase().ends_with(r"\explorer.exe"));
+    assert_eq!(words, format!("\"{odd}\""));
+    let relative = format!("c{TYPE}");
+    for own in [r"C:\a.txt", r"C:\a.exe", "ms-settings:sound", &relative] {
+        assert_eq!(opens_outside(own.as_ref()), None, "{own}")
+    }
+}
 /// What is loaded into every Sable that runs on this PC now. For a look
 /// after a tour by hand. It changes nothing.
 #[test]

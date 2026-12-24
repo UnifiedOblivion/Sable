@@ -102,6 +102,19 @@ pub fn opens_inside(path: &Path) -> bool {
         .into_iter()
         .any(|what| class(&ending, what, PCWSTR::null()).is_some())
 }
+/// What to start in place of such a file, with its words: Explorer, which
+/// opens it as a double click does, in a process of its own.
+pub fn opens_outside(path: &Path) -> Option<(String, String)> {
+    let text = path.to_string_lossy();
+    let is_program = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
+    if is_program || !path.is_absolute() || text.contains('"') || !opens_inside(path) {
+        return None;
+    }
+    let explorer = crate::folders::windows_folder().join("explorer.exe");
+    Some((explorer.display().to_string(), format!("\"{text}\"")))
+}
 /// The ending of a file, or of what a shortcut leads to.
 fn looks_like(path: &Path) -> String {
     let ending = |path: &Path| path.extension().map(|e| e.to_string_lossy().to_lowercase());

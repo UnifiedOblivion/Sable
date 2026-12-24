@@ -246,7 +246,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
     a.as_os_str().eq_ignore_ascii_case(b.as_os_str())
 }
 /// The folder Windows is in.
-fn windows_folder() -> PathBuf {
+pub(crate) fn windows_folder() -> PathBuf {
     let mut path = [0u16; 260];
     let len = unsafe { GetSystemWindowsDirectoryW(Some(&mut path)) } as usize;
     String::from_utf16_lossy(&path[..len.min(path.len())]).into()

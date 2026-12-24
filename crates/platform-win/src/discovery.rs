@@ -126,11 +126,18 @@ impl Application {
             } else {
                 PCWSTR(cwd.as_ptr())
             };
+            let words = args.trim();
+            let alone = words.is_empty() && !elevate;
+            let outside = alone.then(|| crate::listing::opens_outside(self.target.as_ref()));
+            let (target, words) = match &outside.flatten() {
+                Some((program, words)) => (HSTRING::from(program), HSTRING::from(words)),
+                None => (HSTRING::from(&self.target), HSTRING::from(words)),
+            };
             ShellExecuteW(
                 None,
                 if elevate { w!("runas") } else { w!("open") },
-                &HSTRING::from(&self.target),
-                &HSTRING::from(args.trim()),
+                &target,
+                &words,
                 dir,
                 SW_SHOWNORMAL,
             )

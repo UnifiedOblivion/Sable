@@ -451,6 +451,12 @@ pub fn gpu_probe() -> Result<Window> {
     Ok(win)
 }
 pub fn launch(path: &str, args: &str) -> bool {
+    let alone = args.is_empty();
+    let outside = alone.then(|| platform_win::listing::opens_outside(path.as_ref()));
+    let (path, args) = match outside.flatten() {
+        Some((program, words)) => (program, words),
+        None => (path.into(), args.into()),
+    };
     unsafe {
         let result = ShellExecuteW(
             None,

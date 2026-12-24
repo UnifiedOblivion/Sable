@@ -84,6 +84,21 @@ fn read(text: &OsStr) -> Option<Ask> {
         return Some(Ask::Home);
     }
     let shown = text.to_string_lossy();
+    if let Some((rest, chosen)) = switched(&shown) {
+        return Some(match read(rest.as_ref())? {
+            Ask::Folder(path) if chosen => match (path.parent(), path.file_name()) {
+                (Some(folder), Some(name)) => Ask::Select {
+                    folder: folder.into(),
+                    names: vec![name.into()],
+                },
+                _ => Ask::Folder(path),
+            },
+            ask => ask,
+        });
+    }
+    if let Some(link) = platform_win::listing::of_link(&shown) {
+        return path(&link.as_os_str().encode_wide().collect::<Vec<_>>()).map(Ask::Folder);
+    }
     let shell = shown
         .get(..6)
         .filter(|start| start.eq_ignore_ascii_case("shell:"))
@@ -107,6 +122,22 @@ fn read(text: &OsStr) -> Option<Ask> {
         };
     }
     path(&wide).map(Ask::Folder)
+}
+/// What stands behind Explorer's own switches, and whether it is to be shown
+/// where it lies. Some programs write `/select,"C:\a.txt"` to whoever opens
+/// folders, as they would to Explorer. Nothing where there are none.
+fn switched(text: &str) -> Option<(&str, bool)> {
+    let (mut rest, mut chosen) = (text, false);
+    while let Some(after) = rest.strip_prefix('/') {
+        let (switch, after) = after.split_once(',').unwrap_or((after, ""));
+        match switch.trim().to_ascii_lowercase().as_str() {
+            "select" => chosen = true,
+            "e" | "n" | "root" | "separate" => {}
+            _ => return None,
+        }
+        rest = after.trim_start()
+    }
+    (rest.len() < text.len()).then(|| (rest.trim().trim_matches('"'), chosen))
 }
 /// A path from its root, in the one way of writing it that is used here.
 fn path(wide: &[u16]) -> Option<PathBuf> {
@@ -238,8 +269,16 @@ fn meant(path: PathBuf) -> PathBuf {
 }
 /// The folder that was meant, where the disk can tell.
 fn found(ask: Ask, disk: &dyn Look) -> Option<Ask> {
-    let Ask::Folder(path) = ask else {
-        return Some(ask);
+    let path = match ask {
+        Ask::Folder(path) => path,
+        // The same is asked about the folder around it.
+        Ask::Select { folder, names } => {
+            return Some(match found(Ask::Folder(folder), disk)? {
+                Ask::Folder(folder) => Ask::Select { folder, names },
+                ask => ask,
+            })
+        }
+        ask => return Some(ask),
     };
     if !disk.is_near(&path) {
         return Some(Ask::Folder(meant(path)));
@@ -506,6 +545,39 @@ mod tests {
             assert_eq!(read_line(&format!("\"{text}\"")), Some(is), "{text}");
         }
     }
+    /// Some programs give a manager what they would give to Explorer.
+    #[test]
+    fn what_was_written_for_explorer_is_read() {
+        let shown = |folder: &str, name: &str| {
+            Some(Ask::Select {
+                folder: folder.into(),
+                names: vec![name.into()],
+            })
+        };
+        for (text, is) in [
+            (r#"/select,"C:\a b\c.txt""#, shown(r"C:\a b", "c.txt")),
+            (r"/select,C:\a, b\c.txt", shown(r"C:\a, b", "c.txt")),
+            (r"/e, /Select, C:\a", shown(r"C:\", "a")),
+            (r"/select,file:///C:/a/b%2Cc", shown(r"C:\a", "b,c")),
+            (r"/select,C:\", folder(r"C:\")),
+            (r"/root,C:\a", folder(r"C:\a")),
+            (r#"/n,/e,"C:\a b""#, folder(r"C:\a b")),
+            (&format!("/e,{THIS_PC}"), Some(Ask::Place(Place::ThisPc))),
+            ("/e", Some(Ask::Home)),
+            ("/select,", Some(Ask::Home)),
+            ("file:///C:/Work/My%20plans", folder(r"C:\Work\My plans")),
+            ("file://nas/films", folder(r"\\nas\films")),
+            // Explorer has to say what these are.
+            ("/select,shell:Fonts", None),
+            (r"/idlist,:1234:5678,C:\a", None),
+            (r"/select,..\a", None),
+            ("file:///Work", None),
+            ("file:///C:/a%0Ab", None),
+        ] {
+            assert_eq!(read_line(text), is, "{text}");
+            assert_eq!(read_line(&format!("\"{text}\"")), is, "{text} in quotes");
+        }
+    }
     /// What only File Explorer can show, and what is no path at all.
     #[test]
     fn the_rest_is_left_to_explorer() {
@@ -597,6 +669,13 @@ mod tests {
             names: vec!["a.txt".into()],
         };
         assert_eq!(ask(r"C:\x\a.txt", &disk), Some(shown));
+        // So is one that was named with its folder, which is looked for too.
+        let named = |folder: &str| Ask::Select {
+            folder: folder.into(),
+            names: vec!["a.txt".into()],
+        };
+        let dotted = Some(named(r"\\?\C:\x\dot."));
+        assert_eq!(found(named(r"C:\x\dot"), &disk), dotted);
         // One that has gone is asked for all the same.
         assert_eq!(ask(r"C:\x\gone", &disk), folder(r"C:\x\gone"));
         // A share is not asked, for it may take a minute to answer.
@@ -608,6 +687,7 @@ mod tests {
         let mut locked = Fake::new(&[r"E:\"], &[]);
         locked.locked = true;
         assert_eq!(ask(r"E:\", &locked), None);
+        assert_eq!(found(named(r"E:\"), &locked), None);
         assert_eq!(found(Ask::Home, &locked), Some(Ask::Home));
     }
     /// Windows leaves out a dot at the end of any name on the way, and that is
