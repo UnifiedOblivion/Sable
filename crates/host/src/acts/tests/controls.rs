@@ -158,10 +158,35 @@ fn no_common_app_is_worked_unasked_where_it_matters() {
     assert!(apps.len() > 15);
     assert_eq!(unasked, []);
     // One thing with a price on it: its page is asked about, and not refused.
-    // And "Forward" is a page in a browser and a mail to somebody else.
-    let known = |name: &str| name.contains('$') || name == "Forward";
-    needless.retain(|(_, name, care)| !(known(name) && matches!(care, Care::Ask(_))));
+    needless.retain(|(_, name, care)| !(name.contains('$') && matches!(care, Care::Ask(_))));
     assert_eq!(needless, []);
+}
+/// A list that calls every name it does not know risky may not make a question
+/// of every tab, and one that knows none may not free anything.
+#[test]
+fn the_list_of_ask_only_refuses() {
+    use std::sync::Arc;
+    let all = |weight: Weight| Terms {
+        weigh: Arc::new(move |_| weight),
+        ..terms()
+    };
+    for terms in [all(Weight::Asks), all(Weight::Free)] {
+        for (name, make, free) in [
+            ("Voice & Video", "page tab", true),
+            ("Noise suppression", "page switch", true),
+            ("Vollbildmodus beenden", "page button", true),
+            ("Play", "page button", true),
+            ("Repost", "page button", false),
+            ("Siųsti", "own button", false),
+            ("Follow", "page pressed", false),
+        ] {
+            let care = would(name, &made(make), &Work::Press, false, &terms);
+            assert_eq!(care == Care::Free, free, "{name}");
+        }
+    }
+    let yours = all(Weight::Yours);
+    let care = would("Play", &made("page button"), &Work::Press, false, &yours);
+    assert!(matches!(care, Care::Never(_)));
 }
 /// What the person asks for all day, by the words of the task.
 #[test]

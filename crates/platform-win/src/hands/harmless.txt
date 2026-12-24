@@ -2319,8 +2319,6 @@ redueix
 reduzir
 redă
 redă în buclă
-reenvia
-reenviar
 refazer
 refresh
 refresh list
@@ -2965,7 +2963,6 @@ trang chủ
 trang dưới
 trang sau
 trang trước
-transferências
 traži
 treknraksts
 trier
@@ -3330,7 +3327,6 @@ yeeso>
 yeni pencere
 yeni sekme
 yeniden yap
-yeniden yükle
 yenile
 yenilikler
 yer işaretleri
@@ -3477,7 +3473,6 @@ záložky
 üksikasjad
 üstü çizili
 čitateľský zoznam
-ďalej>
 ďalšia skladba
 ďalšia stopa
 ďalšie akcie
@@ -3663,9 +3658,6 @@ záložky
 громкость
 гучність
 да се побере в страницата
-далее>
-далі>
-даље>
 действителен размер
 деталі
 детаљи
@@ -3834,8 +3826,6 @@ záložky
 перайсці на апошнюю старонку
 перайсці на першую старонку
 перегляд
-перезавантажити
-перезагрузить
 перейти на первую страницу
 перейти на последнюю страницу
 перемешать

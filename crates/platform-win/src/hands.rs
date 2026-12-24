@@ -77,7 +77,8 @@ pub struct Terms {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Weight {
     Free,
-    /// Others notice it, or it cannot be taken back.
+    /// Others notice it, it cannot be taken back, or nobody knows. The hands
+    /// ask by a rule of their own, and this is for whoever plans the steps.
     Asks,
     /// The person does this themselves, whoever asks for it.
     Yours,

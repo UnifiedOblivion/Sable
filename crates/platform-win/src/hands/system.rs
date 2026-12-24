@@ -221,9 +221,7 @@ mod tests {
         let shows = asks(Kind::Item, "Default apps", page, press.clone());
         let does = asks(Kind::Button, "Save", page, press);
         assert_eq!((shows, does), (Care::Free, ask));
-        // What asks anywhere says here what it says there.
-        let acts = asks(Kind::Button, "Delete", "", Work::Press);
-        assert_eq!(acts, Care::Ask(Risk::Acts));
+        assert_eq!(asks(Kind::Button, "Delete", "", Work::Press), ask);
     }
     #[test]
     fn what_the_list_leaves_to_the_person_is_left_to_them_here_too() {

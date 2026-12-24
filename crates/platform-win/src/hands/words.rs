@@ -642,7 +642,10 @@ fn spelled(id: &str) -> String {
 }
 /// What working a control asks of the person. The strictest that holds, and a
 /// question where nothing is known: only what shows its state and can be put
-/// back is free, and what has a name that hurts nobody in any language.
+/// back is free, and what has a name that hurts nobody in any language. Whether
+/// the list of Ask has something against a name changes nothing here: what it
+/// does not know is asked about in any case, and "Vollbildmodus beenden" and a
+/// tab of whatever name are free though it has a word of them.
 pub fn care(about: About, work: &Work, weigh: &dyn Fn(&str) -> Weight) -> Care {
     if about.shows == Shows::Only {
         return Care::Free;
@@ -662,8 +665,8 @@ pub fn care(about: About, work: &Work, weigh: &dyn Fn(&str) -> Weight) -> Care {
 /// What the name of a control and its id say of it. `None` where they have
 /// nothing against it, which is not yet a yes.
 pub fn weighs(about: About, work: &Work, weigh: &dyn Fn(&str) -> Weight) -> Option<Care> {
-    let weight = weigh(about.name);
-    if weight == Weight::Yours || weigh(&spelled(about.id)) == Weight::Yours {
+    let yours = |name: &str| weigh(name) == Weight::Yours;
+    if yours(about.name) || yours(&spelled(about.id)) {
         return Some(Care::Never(Why::Yours));
     }
     if matches!(work, Work::Write(_)) {
@@ -683,7 +686,7 @@ pub fn weighs(about: About, work: &Work, weigh: &dyn Fn(&str) -> Weight) -> Opti
             _ => Care::Never(Why::Yours),
         });
     }
-    (weight == Weight::Asks).then_some(Care::Ask(Risk::Acts))
+    None
 }
 /// The command line inside an editor: xterm.js, and the control of Windows
 /// Terminal in another program.
@@ -809,10 +812,10 @@ mod tests {
             about.filled = true;
             assert_eq!(care(about, &Work::Press, &weigh), Care::Ask(Risk::Acts));
         }
-        // What the list of Ask knows is asked about even so.
+        // A switch is put back by the same press, whatever word is in it.
         let mut about = About::plain(Kind::Switch, "Send read receipts", "");
         about.shows = Shows::State;
-        assert_eq!(care(about, &Work::Press, &weigh), Care::Ask(Risk::Acts));
+        assert_eq!(care(about, &Work::Press, &weigh), Care::Free);
         // Names that hurt nobody stay as they are, but for what goes on.
         for (name, says) in [
             ("Mute", Care::Free),
