@@ -68,7 +68,8 @@ pub fn deed(at: &Path, deed: Deed, new: &str) -> (Option<String>, Option<String>
         (None, None)
     }
 }
-/// Files a deed may be about: those of the case, before and after it.
+/// Files a deed may be about: those of the case, before and after it. Notes
+/// about what is in the bin are Windows' own.
 pub fn victims(case: &Case) -> Vec<String> {
     let before = case
         .files
@@ -80,7 +81,8 @@ pub fn victims(case: &Case) -> Vec<String> {
         .iter()
         .filter_map(|a| a.split_once('='))
         .map(|a| a.0.to_owned());
-    let all: BTreeSet<_> = before.chain(after).filter(|p| !p.contains(':')).collect();
+    let users = |p: &String| !p.contains(':') && !p.contains("/$I");
+    let all: BTreeSet<_> = before.chain(after).filter(users).collect();
     all.into_iter().collect()
 }
 /// Somebody does something before a call of the job. Whatever they wrote is

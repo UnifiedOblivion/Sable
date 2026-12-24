@@ -129,6 +129,11 @@ pub struct Disk {
     real: Real,
     room: PathBuf,
     page: u64,
+    /// It does nothing that it was not asked for, whatever NTFS does with it:
+    /// the flush of a file says nothing about other names, that of a folder
+    /// nothing about what is in files, and to read from the disk itself writes
+    /// nothing out. Then nothing stands on a favour.
+    harsh: bool,
     count: AtomicU64,
     did: Mutex<Vec<Did>>,
     dice: Mutex<Dice>,
@@ -206,8 +211,9 @@ fn quietly(real: &Real, path: &Path, stream: &str, f: impl FnOnce(&mut fs::File)
 }
 
 impl Disk {
-    pub fn new(room: &Path, seed: u64) -> Self {
+    pub fn new(room: &Path, seed: u64, harsh: bool) -> Self {
         Self {
+            harsh,
             real: Real::new(Guard::only(room).unwrap()),
             room: room.to_owned(),
             // Smaller than any real one, so that a few letters have several.
@@ -455,9 +461,10 @@ impl Disk {
         if how == Flush::Later {
             return self.sent(id, &stream);
         }
+        let names = lasting && !self.harsh;
         self.keep(|d| {
             let mine = d.file == id && d.stream().is_none_or(|s| s == stream);
-            d.volume == volume && (mine || d.sent || (lasting && d.is_name()))
+            d.volume == volume && (mine || d.sent || (names && d.is_name()))
         })
     }
     fn sent(&self, id: u128, stream: &str) {
@@ -469,13 +476,17 @@ impl Disk {
     }
     /// Reading from the disk itself writes out what is in memory of it first.
     pub fn read_past(&self, file: &File) {
+        if self.harsh {
+            return;
+        }
         let (path, stream) = place(file);
         self.sent(self.spot(&path).1.stamp.id, &stream)
     }
     /// Names, and what was sent before. Nobody has asked for what is in files.
     pub fn flushed_names(&self, volume: VolumeId) {
         self.keep(|d| {
-            d.volume == volume && (d.sent || d.is_name() || matches!(d.what, What::Dress(_)))
+            let sent = d.sent && !self.harsh;
+            d.volume == volume && (sent || d.is_name() || matches!(d.what, What::Dress(_)))
         })
     }
     /// The power goes, for all drives or for one that was pulled out. Nobody

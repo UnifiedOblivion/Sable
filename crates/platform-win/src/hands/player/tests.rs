@@ -29,7 +29,13 @@ fn lists(app: &stage::App) -> Vec<String> {
         other => panic!("{other:?}"),
     }
 }
+/// All of them, in the time a request has for it, or the end.
 fn songs(all: bool) -> Order {
+    let all = all.then_some(Duration::from_secs(10));
+    Order::Songs { all, until: None }
+}
+fn songs_for(seconds: u64) -> Order {
+    let all = Some(Duration::from_secs(seconds));
     Order::Songs { all, until: None }
 }
 fn rows(said: Result<Said, Why>) -> Vec<Row> {
@@ -364,7 +370,7 @@ fn a_song_goes_into_a_playlist_and_is_seen_there() {
                 assert!(end.len() < 60, "only the end: {}", end.len());
                 // From its top, and no further than to the song.
                 let to = Order::Songs {
-                    all: true,
+                    all: Some(Duration::from_secs(10)),
                     until: Some("song 004".into()),
                 };
                 let Ok(Said::Rows { rows, whole, .. }) = does(&app, to) else {
@@ -403,6 +409,29 @@ fn a_long_playlist_is_read_whole() {
             assert!(!whole && rows.len() > 40, "{}", rows.len());
         },
     )
+}
+/// Measures, and asserts only that nothing is missing. On a quiet PC, and
+/// beside something that builds.
+#[test]
+#[ignore = "measures"]
+fn how_long_a_playlist_takes() {
+    stage::run("hands::player::tests::how_long_a_playlist_takes", || {
+        for songs in [80, 200, 400] {
+            let app = stage::App::player(&[&format!("songs={songs}")]);
+            lists(&app);
+            for _ in 0..3 {
+                assert_eq!(does(&app, Order::Open(0)), Ok(Said::Done));
+                let start = Instant::now();
+                let said = does(&app, songs_for(20));
+                let Ok(Said::Rows { rows, whole, .. }) = said else {
+                    panic!("{said:?}")
+                };
+                let took = start.elapsed().as_millis();
+                println!("READ {songs} songs in {took} ms, whole {whole}");
+                assert!(!whole || rows.len() == songs + 1, "{}", rows.len());
+            }
+        }
+    })
 }
 /// Where the word "playlist" says which entry it is, and where none does.
 #[test]

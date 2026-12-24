@@ -16,7 +16,18 @@ pub enum Kind {
     Delete = 6,
     Undo = 7,
     Redo = 8,
+    /// Out of the bin, to where it was.
+    Restore = 9,
+    /// What was in the bin when the user said yes goes for good.
+    EmptyBin = 10,
 }
+}
+impl Kind {
+    /// What is in a folder goes by name as well, and not because it has moved
+    /// away. No such job goes on by itself after a cut.
+    pub fn removes(self) -> bool {
+        matches!(self, Self::Delete | Self::Recycle | Self::EmptyBin)
+    }
 }
 wire! {
 /// A folder a job works in.
@@ -57,8 +68,9 @@ pub enum Act {
     /// The folder `from` goes, if there is nothing in it, and nothing on it
     /// that would be lost.
     Empty = 7,
-    /// `from` is a copy of ours: it goes for good while `first` is there
-    /// unchanged, and to the bin otherwise.
+    /// `from` is a copy of ours, and goes to the bin, whatever is in it by
+    /// now. Without a bin it goes for good if `first` still has all of it, to
+    /// the last byte of every stream. Otherwise the user is asked.
     Unmake = 8,
     /// `back` comes out of the bin to `to`.
     Restore = 9,
@@ -116,8 +128,9 @@ pub struct Item {
     pub link: bool,
     /// `from` is a folder, taken as a whole.
     pub folder: bool,
-    /// Attributes and time of a folder, for the one made after it.
-    pub dress: Option<(u32, u64)>,
+    /// Attributes and times of a folder, for the one made after it. The day it
+    /// was made only goes along when it moves, as with files.
+    pub dress: Option<Dress>,
     /// Streams of `from` that the user has given up: the target cannot keep
     /// them.
     pub without: Vec<String>,
@@ -125,6 +138,12 @@ pub struct Item {
     pub open: bool,
     /// For `Undo` and `Redo`: the item of the first job that this turns round.
     pub origin: Option<u32>,
+    /// What the user knows `from` as, when that is a name in the bin: where it
+    /// was.
+    pub known: Option<PathBuf>,
+    /// The name that `to` was to have when it was asked for. Only of what the
+    /// request names, and not of what lies in a folder.
+    pub asked: Option<Name>,
     /// Bytes, for the progress.
     pub size: u64,
 }
@@ -147,8 +166,17 @@ impl Item {
             without: vec![],
             open: false,
             origin: None,
+            known: None,
+            asked: None,
             size: 0,
         }
+    }
+    /// What it is about, for the user.
+    pub fn path(&self, folders: &[Place]) -> PathBuf {
+        let at = self.from.as_ref().or(self.to.as_ref());
+        let shown = |a: &At| folders[a.folder as usize].shown.join(a.name.os());
+        let known = self.known.clone();
+        known.or_else(|| at.map(shown)).unwrap_or_default()
     }
     /// What would go with the source of a move for good, and nobody has said
     /// yes to that. The mark of the internet is only told about.
@@ -163,16 +191,33 @@ impl Item {
     }
 }
 wire! {
+/// What a job is about, for somebody who did not ask for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct About {
+    /// The first thing that was named, as the user knows it.
+    pub first: PathBuf,
+    /// How many were named. What lies in a folder is not counted.
+    pub count: u32,
+    /// The folder they go to, where they go to one.
+    pub to: Option<PathBuf>,
+}
+}
+wire! {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     /// The number the request came with. The same number is the same job.
     pub number: u128,
     pub kind: Kind,
+    /// For `Undo` and `Redo` that of the first job.
+    pub about: About,
     pub time: u64,
     pub folders: Vec<Place>,
     pub items: Vec<Item>,
     /// The job this one takes back, or does again.
     pub of: Option<JobId>,
+    /// Asked for as well, and no item: nothing to do, not possible, or left
+    /// out by the user. For the report, whoever writes it.
+    pub not: Vec<(PathBuf, Ended)>,
 }
 }
 wire! {
@@ -195,6 +240,9 @@ pub enum Clash {
     /// The target cannot keep it encrypted: whoever has that drive can read
     /// the copy.
     Encryption = 7,
+    /// So many things in the bin, of this size together, go for good. One
+    /// question for all of them, and a yes to just these.
+    EmptyBin = 8 (count: u32, size: u64),
 }
 }
 wire! {
@@ -217,9 +265,11 @@ impl Clash {
             Self::Taken(..) if gone => &[Answer::Both],
             Self::Taken(_, _, true, _) | Self::Twin => &[Answer::Both, Answer::Skip],
             Self::Taken(..) => &[Answer::Both, Answer::Replace, Answer::Skip],
-            Self::NoBin | Self::Streams(_) | Self::Forever | Self::Encryption => {
-                &[Answer::Yes, Answer::Skip]
-            }
+            Self::NoBin
+            | Self::Streams(_)
+            | Self::Forever
+            | Self::Encryption
+            | Self::EmptyBin(..) => &[Answer::Yes, Answer::Skip],
             Self::Stuck(_) if gone => &[Answer::Again, Answer::Both],
             Self::Stuck(_) => &[Answer::Again, Answer::Both, Answer::Skip],
         }
@@ -238,6 +288,8 @@ pub enum Change {
     Without = 5 (names: Vec<String>),
     /// The copy may be one that everybody can read.
     Open = 6,
+    /// What was to go to the bin goes for good.
+    ForGood = 7,
 }
 }
 wire! {
@@ -302,6 +354,12 @@ pub enum Trouble {
     Unconfirmed = 28,
     /// It is encrypted, and the copy would not be.
     Encryption = 29,
+    /// Another job that is not over needs this file or this name: the one with
+    /// this number. That one has to go on or be ended first.
+    InJob = 30 (number: u128),
+    /// Windows' note about it is not in the bin or says nothing, so nobody
+    /// knows where it was.
+    NoNote = 31,
 }
 }
 impl Trouble {
@@ -353,7 +411,8 @@ pub enum Note {
     OldNamed = 7 (name: Name),
     /// The old file is still set aside, in the folder of this name.
     OldAside = 8 (name: Name),
-    /// It took this name, because its own was taken.
+    /// It has this name now, because the one it was to have was taken: the user
+    /// kept both, or it was taken at the last moment. No trouble.
     Named = 9 (name: Name),
     /// Written by Windows' engine and not proven.
     Unproven = 10,
@@ -364,6 +423,8 @@ pub enum Note {
     /// The user has ended the job without this drive. What was written of it
     /// is still there, under this name.
     Left = 13 (name: Name),
+    /// It has moved, and the drive would not take the day it was made.
+    Day = 14,
 }
 }
 wire! {
@@ -384,6 +445,18 @@ pub struct Ended {
     pub notes: Vec<Note>,
 }
 }
+impl Ended {
+    /// It simply went well.
+    pub fn plain(&self) -> bool {
+        self.end == End::Done && self.notes.is_empty()
+    }
+    /// The same, and that it has another name now is worth a word and no
+    /// trouble.
+    pub fn well(&self) -> bool {
+        let named = |n: &Note| matches!(n, Note::Named(_));
+        self.end == End::Done && self.notes.iter().all(named)
+    }
+}
 wire! {
 /// Written down and flushed before the next step. The numbers are the items'.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -398,8 +471,8 @@ pub enum Record {
     InBin = 5 (items: Vec<(u32, Binned)>),
     /// Gets a parked name, because its own is not free yet.
     Parking = 6 (items: Vec<u32>),
-    /// The old file is set aside.
-    Aside = 7 (items: Vec<u32>),
+    /// The old file is set aside, and this is the hash of everything in it.
+    Aside = 7 (items: Vec<(u32, [u8; 32])>),
     InPlace = 8 (items: Vec<(u32, Stamp)>),
     /// The source is about to be removed.
     Removing = 9 (items: Vec<u32>),
@@ -428,6 +501,11 @@ pub enum Record {
     Noted = 22 (items: Vec<(u32, Vec<Note>)>),
     /// Nobody has the names of these folders, and they are about to be made.
     Making = 23 (items: Vec<u32>),
+    /// The old file stands at its name. The drive has not kept its way to the
+    /// bin, or somebody has put it back.
+    NotGone = 24 (items: Vec<u32>),
+    /// A window has shown its report to the user.
+    Seen = 25,
 }
 }
 
@@ -442,6 +520,8 @@ pub struct State {
     pub source: Option<Binned>,
     pub parking: bool,
     pub aside: bool,
+    /// What the old file held when it was set aside. Only that may go for good.
+    pub content: Option<[u8; 32]>,
     pub placed: Option<Stamp>,
     pub removing: bool,
     pub made: Option<Stamp>,
@@ -467,6 +547,8 @@ pub struct Job {
     pub cancelled: bool,
     pub settled: Option<Vec<Ended>>,
     pub cleared: bool,
+    /// The user has seen how it ended.
+    pub seen: bool,
 }
 impl Job {
     pub fn new(id: JobId, plan: Plan) -> Self {
@@ -477,6 +559,7 @@ impl Job {
             cancelled: false,
             settled: None,
             cleared: false,
+            seen: false,
         }
     }
     /// Take in one record. False when it cannot be about this job.
@@ -502,7 +585,7 @@ impl Job {
             Record::InBin(i) => each!(i, |s, at| s.bin = Some(at)),
             Record::SourceBinned(i) => each!(i, |s, at| s.source = Some(at)),
             Record::Parking(i) => each!(alone(i), |s, ()| s.parking = true),
-            Record::Aside(i) => each!(alone(i), |s, ()| s.aside = true),
+            Record::Aside(i) => each!(i, |s, hash| { (s.aside, s.content) = (true, Some(hash)) }),
             Record::InPlace(i) => each!(i, |s, stamp| s.placed = Some(stamp)),
             Record::Removing(i) => each!(alone(i), |s, ()| s.removing = true),
             Record::Made(i) => each!(i, |s, stamp| s.made = Some(stamp)),
@@ -510,6 +593,7 @@ impl Job {
             Record::Stray(i) => each!(alone(i), |s, ()| s.stray = true),
             Record::Noted(i) => each!(i, |s, notes| s.notes = notes),
             Record::Making(i) => each!(alone(i), |s, ()| s.making = true),
+            Record::NotGone(i) => each!(alone(i), |s, ()| (s.to_bin, s.bin) = (false, None)),
             Record::Waiting(i) => each!(i, |s, clash| s.waiting = Some(clash)),
             Record::Again(i) => each!(i, |s, stamp| {
                 s.again = Some(stamp);
@@ -552,6 +636,7 @@ impl Job {
                         Change::Skip => s.skip = true,
                         Change::Without(names) => item.without.extend(names),
                         Change::Open => item.open = true,
+                        Change::ForGood => item.act = Act::Delete,
                         Change::Again => {}
                     }
                 }
@@ -559,11 +644,20 @@ impl Job {
             Record::Cancelled => self.cancelled = true,
             Record::Settled(ends) => {
                 fits = ends.len() == self.plan.items.len();
-                self.settled = Some(ends)
+                // Settled once more, it has something new to say.
+                (self.settled, self.seen) = (Some(ends), false)
             }
             Record::Cleared => self.cleared = true,
+            Record::Seen => self.seen = true,
         }
         fits
+    }
+    /// Whether the user has to hear how it ended and has not. When all went
+    /// well, nobody has to show it.
+    pub fn untold(&self) -> bool {
+        let ends = self.settled.iter().flatten();
+        let news = !self.plan.not.is_empty() || !ends.into_iter().all(Ended::well);
+        self.settled.is_some() && !self.seen && news
     }
     /// Nothing of it has to be looked after any more.
     pub fn closed(&self) -> bool {

@@ -5,6 +5,7 @@ use super::world::{
 };
 use crate::{client::*, job::*, lab::*, plan::*, sys::*, talk::*, work};
 use std::{
+    cell::RefCell,
     fs, io,
     path::PathBuf,
     sync::{
@@ -41,6 +42,9 @@ pub fn worker(
 pub struct Window {
     pub client: Client,
     heard: Receiver<(u128, Hear)>,
+    /// What came about another number while one was waited for. Two jobs are
+    /// told of in any order, so it is not lost.
+    kept: RefCell<Vec<(u128, Hear)>>,
 }
 impl Window {
     pub fn new(room: &Room, start: impl Fn() -> io::Result<()> + Send + Sync + 'static) -> Self {
@@ -50,7 +54,27 @@ impl Window {
         let client = Client::new(&room.at("home"), start, move |n, h| {
             let _ = to.lock().unwrap().send((n, h));
         });
-        Self { client, heard }
+        let kept = RefCell::default();
+        Self {
+            client,
+            heard,
+            kept,
+        }
+    }
+    /// The next word about this number, also one that was kept.
+    fn about(&self, number: u128, until: Instant) -> Option<Hear> {
+        let kept = self.kept.borrow().iter().position(|k| k.0 == number);
+        if let Some(at) = kept {
+            return Some(self.kept.borrow_mut().remove(at).1);
+        }
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let (n, hear) = self.heard.recv_timeout(left).ok()?;
+            if n == number {
+                return Some(hear);
+            }
+            self.kept.borrow_mut().push((n, hear))
+        }
     }
     pub fn of(room: &Room) -> Self {
         Self::new(room, || Ok(()))
@@ -59,23 +83,31 @@ impl Window {
     pub fn next(&self, number: u128) -> Hear {
         let until = Instant::now() + SOON;
         loop {
-            let left = until.saturating_duration_since(Instant::now());
-            let (n, hear) = self.heard.recv_timeout(left).expect("an answer in time");
-            if n == number && !matches!(hear, Hear::Progress(_) | Hear::Queued | Hear::Hello(_)) {
-                return hear;
+            let hear = self.about(number, until).expect("an answer in time");
+            match hear {
+                // Tests in other processes want their turn with Windows too.
+                Hear::Progress(..) | Hear::Queued | Hear::Waits | Hear::Hello(_) => {}
+                hear => return hear,
             }
         }
+    }
+    /// Whatever comes next, about any number.
+    pub fn any(&self, time: Duration) -> Option<(u128, Hear)> {
+        self.heard.recv_timeout(time).ok()
     }
     /// The last word, if it comes within this time.
     pub fn within(&self, time: Duration, number: u128) -> Option<Hear> {
         let until = Instant::now() + time;
         loop {
-            let left = until.saturating_duration_since(Instant::now());
-            let (n, hear) = self.heard.recv_timeout(left).ok()?;
-            if n == number && matches!(hear, Hear::Ended(_) | Hear::Refused(_) | Hear::Dropped) {
+            let hear = self.about(number, until)?;
+            if matches!(hear, Hear::Ended(_) | Hear::Refused(_) | Hear::Dropped) {
                 return Some(hear);
             }
         }
+    }
+    /// The last word, whatever is said before it.
+    pub fn next_end(&self, number: u128) -> Hear {
+        self.within(SOON, number).expect("a last word in time")
     }
     /// Until the last word, with these answers to every question.
     pub fn end(&self, number: u128, answer: fn(&Question) -> Answer) -> Hear {
@@ -126,7 +158,7 @@ fn a_job_a_question_and_undo_over_the_pipe() {
     window
         .client
         .answer(n, round, vec![(q[0].id, Answer::Replace)]);
-    let Hear::Begun(id, Kind::Copy, _) = window.next(n) else {
+    let Hear::Begun(id, Kind::Copy, _, _) = window.next(n) else {
         panic!()
     };
     let r = report(window.next(n));
@@ -423,16 +455,18 @@ fn a_worker_that_is_asked_to_leave() {
         assert!(Instant::now() < until, "it does not go");
         std::thread::sleep(Duration::from_millis(5))
     }
-    let first_one = first.recv().unwrap();
-    assert_eq!(first_one.join().unwrap().unwrap(), work::Left::Asked);
+    // On a busy PC the window may have started another one beside it.
+    let ended = || {
+        let all = std::iter::from_fn(|| first.recv_timeout(SOON).ok());
+        let mut how = all.map(|w| w.join().unwrap().unwrap());
+        how.find(|h| *h != work::Left::Another)
+    };
+    assert_eq!(ended(), Some(work::Left::Asked));
     // The window starts the next one by itself.
     assert_eq!(report(window.end(n, replace)).done, 40);
     assert_eq!(report(window.end(asks, both)).done, 1);
     drop(window);
-    assert_eq!(
-        first.recv().unwrap().join().unwrap().unwrap(),
-        work::Left::Idle
-    );
+    assert_eq!(ended(), Some(work::Left::Idle));
     clean(&room).unwrap();
     assert_eq!(fs::read_dir(room.at("d")).unwrap().count(), 40);
     assert_eq!(fs::read_dir(room.at("a")).unwrap().count(), 0);

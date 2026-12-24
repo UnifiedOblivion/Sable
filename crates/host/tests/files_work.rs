@@ -14,7 +14,11 @@ use std::{
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command},
-    sync::{mpsc::*, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering::*},
+        mpsc::*,
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -94,6 +98,8 @@ struct Window {
     client: Client,
     heard: Receiver<(u128, Hear)>,
     workers: Workers,
+    /// The program is being replaced, and nobody starts another worker.
+    replaced: Arc<AtomicBool>,
 }
 impl Drop for Window {
     fn drop(&mut self) {
@@ -112,7 +118,12 @@ fn window(room: &Path) -> Window {
         room.join("app").join("sable.previous-0.0.1-1.exe"),
         workers.clone(),
     );
+    let replaced = Arc::new(AtomicBool::new(false));
+    let not_now = replaced.clone();
     let start = move || -> io::Result<()> {
+        if not_now.load(SeqCst) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let mut worker = Command::new(&exe);
         worker.arg("--files-work").creation_flags(NO_WINDOW);
         all.lock().unwrap().push(worker.spawn()?);
@@ -125,6 +136,7 @@ fn window(room: &Path) -> Window {
         client,
         heard,
         workers,
+        replaced,
     }
 }
 impl Window {
@@ -136,7 +148,7 @@ impl Window {
                 .heard
                 .recv_timeout(left)
                 .expect("an answer from the worker");
-            if n == number && !matches!(hear, Hear::Progress(_) | Hear::Queued) {
+            if n == number && !matches!(hear, Hear::Progress(..) | Hear::Queued | Hear::Waits) {
                 return hear;
             }
         }
@@ -187,6 +199,43 @@ fn files(at: &Path) -> Vec<(String, usize)> {
     all
 }
 
+/// The program is to be replaced while a job is at work. The worker goes at its
+/// next safe place, its process ends, and the next one brings the job to its
+/// end.
+fn makes_way(window: &Window, room: &Path, first: &[(String, usize)]) {
+    let home = work::home(&room.join("local").join("Sable"));
+    let to = room.join("c");
+    fs::create_dir(&to).unwrap();
+    let from = first.iter().map(|f| room.join("a").join(&f.0)).collect();
+    let n = window.client.ask(Ask::Copy(from, to.clone(), false));
+    assert!(matches!(window.next(n), Hear::Begun(..)));
+    window.replaced.store(true, SeqCst);
+    let asked = Instant::now();
+    assert!(work::make_way(&home, Duration::from_secs(20)));
+    let took = asked.elapsed();
+    let ended = |w: &mut Child| w.try_wait().unwrap().is_some();
+    while !window.workers.lock().unwrap().iter_mut().all(ended) {
+        assert!(
+            asked.elapsed() < Duration::from_secs(20),
+            "it is still here"
+        );
+        std::thread::sleep(Duration::from_millis(10))
+    }
+    let open = fileops::journal::has_open_jobs(&home);
+    println!("made way in {took:?}, in the middle: {open}");
+    window.replaced.store(false, SeqCst);
+    window.client.resume();
+    let report = loop {
+        match window.next(n) {
+            Hear::Ended(report) => break report,
+            Hear::Begun(..) | Hear::NoWorker(_) => {}
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(report.done, 400, "{:?}", report.rest);
+    assert_eq!(files(&to), first);
+}
+
 #[test]
 #[ignore = "started by the test above, under another name"]
 fn as_a_window() {
@@ -210,7 +259,7 @@ fn as_a_window() {
     window
         .client
         .answer(n, round, vec![(q[0].id, Answer::Both)]);
-    let Hear::Begun(id, Kind::Copy, _) = window.next(n) else {
+    let Hear::Begun(id, Kind::Copy, _, _) = window.next(n) else {
         panic!()
     };
     // Setup offers to end a Sable that hangs, and knows it by such a window.
@@ -231,6 +280,7 @@ fn as_a_window() {
     want.push(("0 (2).txt".into(), 5000));
     want.sort();
     assert_eq!(files(&b), want);
+    makes_way(&window, &room, &first);
     // What is outside of the room is refused, whatever is asked.
     let n = window.client.ask(Ask::NewFolder(
         temp(),

@@ -221,6 +221,11 @@ impl Read {
             (record, Some(job)) => job.take(record),
         }
     }
+    /// Somebody has to look after it.
+    fn open(&self) -> bool {
+        let open = |j: &Job| !j.closed() && !self.foreign.contains(&j.id);
+        self.damage == Damage::Middle || self.jobs.iter().any(open)
+    }
     /// Files that wait under a name of ours, for a user who has to be told.
     fn waiting(&self) -> Vec<PathBuf> {
         let mut out = self.lost.clone();
@@ -253,12 +258,50 @@ impl Read {
 /// `sable.exe`, which starts a worker then and never repairs anything itself.
 /// Reads one file.
 pub fn has_open_jobs(home: &Path) -> bool {
+    std::fs::read(home.join("journal")).is_ok_and(|all| read(&all).open())
+}
+/// Whether there is something the user has not heard yet: a job that is not
+/// over, a report nobody has shown, or files that were lost. For a window that
+/// comes, which then asks a worker for it with `Client::resume`. Reads one
+/// file.
+pub fn has_news(home: &Path) -> bool {
     let Ok(all) = std::fs::read(home.join("journal")) else {
         return false;
     };
     let read = read(&all);
-    let open = |j: &Job| !j.closed() && !read.foreign.contains(&j.id);
-    read.damage == Damage::Middle || read.jobs.iter().any(open)
+    read.open() || !read.lost.is_empty() || read.jobs.iter().any(Job::untold)
+}
+
+/// The file that says that the user has ended the job with this number.
+fn ended(number: u128) -> Name {
+    Name::text(&format!("cancel-{number:032x}")).unwrap()
+}
+fn is_ended(name: &Name) -> Option<u128> {
+    let name = name.to_string();
+    let number = name.strip_prefix("cancel-").filter(|n| n.len() == 32)?;
+    u128::from_str_radix(number, 16).ok()
+}
+/// The user has ended a job, and there is no worker that could write it down.
+/// Only whoever holds the lock writes the journal, so it is a file beside it,
+/// which the next worker takes in before anything else. On the disk when this
+/// returns.
+pub fn leave_cancel(home: &Path, number: u128) -> std::io::Result<()> {
+    use std::{fs::File, os::windows::fs::OpenOptionsExt};
+    use windows::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    File::create(home.join(ended(number).os()))?.sync_all()?;
+    // The flush of a file promises nothing about its name.
+    let mut folder = File::options();
+    let folder = folder
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0);
+    folder.open(home)?.sync_all()
+}
+/// Whether somebody has left such a file. Asked again and again by a worker
+/// that is there after all.
+pub fn has_cancels(home: &Path) -> bool {
+    let all = std::fs::read_dir(home).into_iter().flatten().flatten();
+    let names = all.filter_map(|e| Name::of(Path::new(&e.file_name())));
+    names.into_iter().any(|n| is_ended(&n).is_some())
 }
 
 /// For tests that read along: the records of one write, and nothing for a new
@@ -290,7 +333,8 @@ pub struct Journal {
     pub jobs: Vec<Job>,
     foreign: Vec<JobId>,
     bytes: Vec<(JobId, Vec<u8>)>,
-    /// What a damaged journal still named. Kept until the user has seen it.
+    /// What a damaged journal still named, or the journal itself when it was
+    /// gone. Kept until the user has seen it.
     pub lost: Vec<PathBuf>,
     /// "Never change this drive." Here because whoever changes files reads
     /// this file first, and because it is flushed and swapped in whole.
@@ -318,7 +362,9 @@ impl Journal {
             number: 0,
         };
         // What cannot be read is no list. What is not there may never have been.
-        let other = match journal.all_of(&second()) {
+        let beside = journal.all_of(&second());
+        let was_there = matches!(beside, Ok(Some(_)));
+        let other = match beside {
             Ok(None) => None,
             Ok(Some((_, all))) => Some(read(&all).never),
             Err(_) => Some(None),
@@ -341,6 +387,12 @@ impl Journal {
             (journal.number, journal.never) = (number, Some(drives))
         }
         journal.lost = read.lost.clone();
+        if first && was_there {
+            // There was one. What it said about open jobs, nobody knows now.
+            journal
+                .lost
+                .push(plain(&journal.home.dos.join(file().os())))
+        }
         if read.damage == Damage::Middle {
             // Kept beside the new one, whole, before anything replaces it.
             journal.lost = read.waiting();
@@ -376,7 +428,36 @@ impl Journal {
             // again.
             let _ = journal.write_second();
         }
+        journal.take_cancels()?;
         Ok(journal)
+    }
+    /// The numbers of jobs that the user has ended while no worker heard it. On
+    /// record here before the file that says so goes.
+    pub fn take_cancels(&mut self) -> Res<Vec<u128>> {
+        let mut numbers = vec![];
+        for entry in self.sys.list(&self.home)? {
+            let Some(number) = is_ended(&entry.name) else {
+                continue;
+            };
+            let job = self.jobs.iter().find(|j| j.plan.number == number);
+            if let Some(id) = job.map(|j| j.id) {
+                self.cancel(id)?
+            }
+            // Should it stay, the next worker reads it once more.
+            if let Ok(file) = self.sys.open(&self.home, &entry.name, How::Remove) {
+                let _ = self.sys.remove(file, None);
+            }
+            numbers.push(number)
+        }
+        Ok(numbers)
+    }
+    /// The user has ended a job. One that is settled has nothing left to end.
+    pub fn cancel(&mut self, id: JobId) -> Res<()> {
+        let job = self.job(id);
+        if job.is_some_and(|j| j.settled.is_none() && !j.cancelled) {
+            self.put(id, &[Record::Cancelled])?
+        }
+        Ok(())
     }
     /// A file of ours, and all that is in it. Half a new one beside it is
     /// nothing: the old one is still in its place.
@@ -412,7 +493,10 @@ impl Journal {
             .collect()
     }
     /// Write a plan down and keep room for all that its job may have to say.
-    pub fn begin(&mut self, id: JobId, plan: &Plan) -> Res<()> {
+    /// After an error nothing of it is on the disk. False when nobody can say
+    /// whether it is: then the job is known here, and goes no further before
+    /// the journal can be written again.
+    pub fn begin(&mut self, id: JobId, plan: &Plan) -> Res<bool> {
         let all = together(id, &[Record::Plan(Box::new(plan.clone()))]);
         self.whole_again()?;
         let need = self.end + all.len() as u64 + self.rooms() + room(plan);
@@ -425,9 +509,19 @@ impl Journal {
                 Err(_) => {}
             }
         }
-        self.write(id, all)?;
+        let written = self.write(id, all.clone());
+        if let Err(fault) = written {
+            // It may be on the disk all the same, and whoever comes next would
+            // carry it out. "Refused" is only true once it is cut off there.
+            if self.whole_again().is_ok() {
+                return Err(fault);
+            }
+            // A new journal has to have it before the job does anything.
+            self.file = None;
+            self.bytes.push((id, all))
+        }
         self.jobs.push(Job::new(id, plan.clone()));
-        Ok(())
+        Ok(written.is_ok())
     }
     /// What the open jobs may still have to say.
     fn rooms(&self) -> u64 {
@@ -470,8 +564,9 @@ impl Journal {
         }
     }
     /// Cut off what a write that failed left behind the end, or the next
-    /// record would be followed by the rest of it.
-    fn whole_again(&mut self) -> Res<()> {
+    /// record would be followed by the rest of it. After this the disk has
+    /// every plan and every record that is known here.
+    pub fn whole_again(&mut self) -> Res<()> {
         if self.file.is_none() {
             return self.rewrite();
         }
@@ -479,6 +574,7 @@ impl Journal {
             let file = self.file.as_ref().expect("checked above");
             self.sys.reserve(file, self.end)?;
             self.sys.reserve(file, self.reserved.max(self.end))?;
+            self.flush(Step::FlushCut, file)?;
             self.torn = false;
         }
         Ok(())
@@ -509,11 +605,12 @@ impl Journal {
         let new = self.new_file(&second(), &all, 0)?;
         self.in_place(&new, &second())
     }
-    /// Smaller, when it has grown: open jobs, jobs of a newer Sable, and the
-    /// last settled ones stay. Between jobs only.
+    /// Smaller, when it has grown: open jobs, jobs of a newer Sable, those with
+    /// something to say that nobody has seen, and the last settled ones stay.
+    /// Between jobs only.
     pub fn tidy(&mut self) -> Res<()> {
         let foreign = self.foreign.clone();
-        let done = |j: &&Job| j.closed() && !foreign.contains(&j.id);
+        let done = |j: &&Job| j.closed() && !j.untold() && !foreign.contains(&j.id);
         let settled = self.jobs.iter().filter(done).count();
         let too_many = settled.saturating_sub(KEPT);
         // Room that was kept for jobs that are over.
@@ -597,6 +694,7 @@ mod tests {
         Plan {
             number: 1,
             kind: Kind::Copy,
+            about: About::default(),
             time: 2,
             folders: vec![Place {
                 place: r"\\?\C:\x".into(),
@@ -605,6 +703,7 @@ mod tests {
             }],
             items: (0..n).map(item).collect(),
             of: None,
+            not: vec![],
         }
     }
     fn stamp(id: u128) -> Stamp {
@@ -683,8 +782,7 @@ mod tests {
                 );
                 if let Ok(mut j) = j {
                     let mut go = || -> Res<()> {
-                        j.begin(7, &plan(2))?;
-                        put = 1;
+                        put = j.begin(7, &plan(2))?.into();
                         j.put(7, &[Record::Safe(vec![(0, stamp(5))])])?;
                         put = 2;
                         j.put(7, &[end()])?;
@@ -802,8 +900,8 @@ mod tests {
         j.begin(7, &plan(2)).unwrap();
         j.put(7, &[Record::Safe(vec![(0, stamp(5))])]).unwrap();
         let place = j.end as usize + 40;
-        j.put(7, &[Record::Aside(vec![0])]).unwrap();
-        j.put(7, &[Record::Aside(vec![1])]).unwrap();
+        j.put(7, &[Record::Aside(vec![(0, [0; 32])])]).unwrap();
+        j.put(7, &[Record::Aside(vec![(1, [0; 32])])]).unwrap();
         drop(j);
         let mut all = std::fs::read(room.at("journal")).unwrap();
         all[place - 12] ^= 0xff;
