@@ -1,7 +1,7 @@
 //! What came last into a folder. It is read to its end, but only so many names
 //! of it are ever kept, so a folder with a hundred thousand files costs a
 //! moment and no memory.
-use super::{entries::*, read::*, *};
+use super::{entries::*, read::*};
 use std::{
     cmp::Reverse,
     collections::BinaryHeap,
@@ -39,11 +39,7 @@ pub struct Latest {
 
 /// Look for the `most` that came last. `stop` ends it early, with what was
 /// seen until then.
-pub fn newest(
-    path: &Path,
-    most: usize,
-    stop: &AtomicBool,
-) -> std::result::Result<Latest, Trouble> {
+pub fn newest(path: &Path, most: usize, stop: &AtomicBool) -> std::result::Result<Latest, Trouble> {
     let folder = open(path)?;
     let mut all = Latest {
         at: whereabouts(&folder),
@@ -101,7 +97,10 @@ pub fn newest(
 
 #[cfg(test)]
 mod tests {
-    use super::{super::tests::Scratch, *};
+    use super::{
+        super::{tests::Scratch, *},
+        *,
+    };
     use std::time::{Duration, SystemTime};
 
     fn all(path: &Path, most: usize) -> std::result::Result<Latest, Trouble> {

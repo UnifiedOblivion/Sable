@@ -20,6 +20,7 @@ mod chosen;
 mod draw;
 mod field;
 mod folder;
+pub mod glance;
 mod grid;
 mod groups;
 mod keys;

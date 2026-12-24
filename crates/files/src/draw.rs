@@ -86,6 +86,20 @@ impl Skin {
             hue: live,
         }
     }
+    /// For a card outside of any window: one sheet, and what is read lies
+    /// right on it. `live` is the accent.
+    pub fn on(card: Palette, live: u32) -> Self {
+        use render::accent::over;
+        let shown = |desktop| over(card.raised, card.seen(desktop), card.alpha as f64);
+        let quiet = quietest(card, shown);
+        Self {
+            quiet,
+            quiet_there: quiet,
+            body: card,
+            sheet: card,
+            hue: live,
+        }
+    }
     /// The same for what is drawn on the sheet.
     pub(crate) fn there(&self) -> Self {
         Self {

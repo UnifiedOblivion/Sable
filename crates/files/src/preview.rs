@@ -600,7 +600,7 @@ impl View {
     }
 }
 /// What stands between two pieces of a line.
-const DOT: &str = "  ·  ";
+pub(crate) const DOT: &str = "  ·  ";
 /// Put pieces into lines, so many at most. One is never broken.
 fn lines(pieces: Vec<String>, room: f32, most: usize, wide: impl Fn(&str) -> f32) -> Vec<String> {
     let mut all: Vec<String> = vec![];
