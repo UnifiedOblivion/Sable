@@ -18,7 +18,9 @@ use windows::{
 };
 
 mod arrival;
+pub mod claim;
 mod explorer;
+pub mod registry;
 mod rules;
 mod source;
 mod stand;
@@ -56,8 +58,15 @@ pub struct FileManager {
 /// A question to Windows: a class, a verb and what is asked about them.
 type Ask<'a> = &'a dyn Fn(&str, &str, ASSOCSTR) -> Option<String>;
 
-fn ask_windows(class: &str, verb: &str, what: ASSOCSTR) -> Option<String> {
+/// Without a verb, about the one that a double click means.
+pub fn ask_windows(class: &str, verb: &str, what: ASSOCSTR) -> Option<String> {
+    let chosen = verb.is_empty();
     let (class, verb) = (HSTRING::from(class), HSTRING::from(verb));
+    let verb = if chosen {
+        PCWSTR::null()
+    } else {
+        PCWSTR(verb.as_ptr())
+    };
     let mut text = [0u16; 2048];
     let mut len = text.len() as u32;
     let told = unsafe {
@@ -66,7 +75,7 @@ fn ask_windows(class: &str, verb: &str, what: ASSOCSTR) -> Option<String> {
             ASSOCF_INIT_DEFAULTTOFOLDER,
             what,
             PCWSTR(class.as_ptr()),
-            PCWSTR(verb.as_ptr()),
+            verb,
             Some(PWSTR(text.as_mut_ptr())),
             &mut len,
         )
