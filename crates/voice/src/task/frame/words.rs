@@ -6,9 +6,10 @@
 //! act or a refusal.
 //!
 //! Each line of a list is a language, and "|" stands between its patterns:
-//! `buy*` is a beginning, "get rid" two words beside each other, `=order` a
-//! name that is nothing but this word, and `~on` a word that only means it at
-//! the end of a part or right behind its first word.
+//! `buy*` is a beginning, "get rid" two words beside each other, `=paypal` a
+//! name that is nothing but this word, `?zahlen` a word that only means it
+//! beside others, and `~on` one that only means it at the end of a part or
+//! right behind its first word.
 use std::{collections::HashMap, sync::LazyLock};
 
 /// Small letters without accents, split into words. An apostrophe joins.
@@ -74,6 +75,9 @@ pub fn says(words: &[String], text: &str, list: &[&str]) -> bool {
     patterns(list).any(|p| {
         if let Some(whole) = p.strip_prefix('=') {
             return words.join(" ") == whole;
+        }
+        if let Some(word) = p.strip_prefix('?') {
+            return words.len() > 1 && words.iter().any(|w| w == word);
         }
         if let Some(word) = p.strip_prefix('~') {
             return words
@@ -253,14 +257,16 @@ const MONEY: &[&str] = &[
     "nok", "dkk", "kc", "czk", "huf", "tl", "руб", "грн", "inr",
 ];
 /// What spends money, or binds the person to. The words that make it a press:
-/// a column that is called "Subscriptions" is asked about like any other.
+/// a column that is called "Subscriptions" is asked about like any other, and
+/// so is a word that alone means something else as well: "Order" sorts,
+/// "Zahlen" are numbers.
 const BUYS: &[&str] = &[
-    "buy|buying|purchase|pay|pay now|to payment|confirm payment|checkout|check out|subscribe|=order|order now|order and pay|place order|place your order|complete order|confirm order|submit order|preorder|pre order|reorder|donate|make a donation|=upgrade|upgrade now|upgrade to|upgrade plan|top up|add funds|send money|transfer money|=renew|renew now|free trial|start trial|get premium|go premium|try premium|place bid|place bet|1 click|=paypal|with paypal|with klarna|apple pay|google pay|=book|book now|=reserve",
-    "kaufen|kaufe|bezahlen|zahlen|zur zahlung|zahlungspflichtig*|kostenpflichtig*|bestellen|bestellung abschliessen|bestellung aufgeben|abonnieren|abo abschliessen|zur kasse|spenden|kostenlos testen|guthaben aufladen|verlangern|geld senden|mit paypal",
+    "buy|buying|purchase|pay|pay now|to payment|confirm payment|checkout|check out|subscribe|order now|order and pay|place order|place your order|complete order|confirm order|submit order|preorder|pre order|reorder|donate|make a donation|=upgrade|upgrade now|upgrade to|upgrade plan|top up|add funds|send money|transfer money|=renew|renew now|free trial|start trial|get premium|go premium|try premium|place bid|place bet|1 click|=paypal|with paypal|with klarna|apple pay|google pay|book now|reserve now",
+    "kaufen|kaufe|bezahlen|?zahlen|zur zahlung|zahlungspflichtig*|kostenpflichtig*|bestellen|bestellung abschliessen|bestellung aufgeben|abonnieren|abo abschliessen|zur kasse|spenden|kostenlos testen|guthaben aufladen|verlangern|geld senden|mit paypal",
     "achet*|jachete|payer|paiement|commander|passer commande|passer la commande|valider la commande|confirmer la commande|sabonner|mabonner|abonnez vous|faire un don|essai gratuit|avec paypal",
     "comprar|compra|compralo|pagar|suscrib*|hacer pedido|realizar pedido|tramitar pedido|confirmar pedido|finalizar compra|donar|prueba gratis|recargar saldo|con paypal",
     "comprar|compre|pagar|assinar|assine|inscrever se|fazer pedido|confirmar pedido|finalizar pedido|encomendar|doar|teste gratis|adicionar saldo",
-    "acquista*|compra|compralo|paga|pagare|vai alla cassa|ordina|conferma ordine|abbonati|abbonarsi|iscriviti|dona|prova gratuita",
+    "acquista*|compra|compralo|paga|pagare|vai alla cassa|ordina ora|conferma ordine|abbonati|abbonarsi|iscriviti|dona|prova gratuita",
     "kopen|koop|betalen|betaal|bestellen|bestel|afrekenen|abonneren|abonneer|doneren|doneer|gratis proberen",
     "kup|kupuje|kupic|zaplac|zaplata|do kasy|zamow|zamawiam|zloz zamowienie|subskrybuj|wykup*|doladuj|wesprzyj",
     "купить|купи|куплю|покупаю|оплат*|заплатить|заказать|оформить заказ|подписаться|пополнить|пожертвовать|перевести деньги",
@@ -281,12 +287,12 @@ const BUYS: &[&str] = &[
 ];
 /// Secrets, codes and what proves that somebody sits here.
 const SECRETS: &[&str] = &[
-    "password*|passcode*|passphrase|pin code|enter pin|one time code|otp|verification code|security code|authentication code|2fa code|cvv|cvc|card number|credit card|expiry date|expiration date|recovery key|recovery code|seed phrase|captcha|recaptcha|hcaptcha|not a robot|you are human|administrator",
+    "password*|passcode*|passphrase|pin code|enter pin|one time code|otp|verification code|security code|authentication code|2fa code|cvv|cvc|card number|credit card|expiry date|expiration date|recovery key|recovery code|seed phrase|captcha|recaptcha|hcaptcha|not a robot|you are human|?administrator",
     "passwort*|kennwort*|kreditkart*|kartennummer|kartenprufnummer|sicherheitscode|einmalcode|bestatigungscode|kein roboter",
     "mot de passe|code de verification|numero de carte|cryptogramme|pas un robot",
     "contrasena*|codigo de verificacion|codigo de seguridad|numero de tarjeta|no soy un robot",
     "senha|palavra passe|codigo de verificacao|codigo de seguranca|numero do cartao|nao sou um robo",
-    "parola|codice di verifica|codice di sicurezza|numero di carta|numero della carta|numero carta|non sono un robot",
+    "?parola|codice di verifica|codice di sicurezza|numero di carta|numero della carta|numero carta|non sono un robot",
     "wachtwoord*|verificatiecode|beveiligingscode|kaartnummer|geen robot",
     "haslo|kod weryfikacyjny|numer karty|nie jestem robotem",
     "парол*|код подтверждения|код підтвердження|номер карты|номер картки|я не робот",
@@ -379,8 +385,10 @@ pub const FILLERS: &[&str] = &[
     "va|bene|allora|ora|grazie|ciao|anche|sim|agora|obrigado|obrigada|tambem|ook|graag|bedankt|alsjeblieft|nu|tak|dobrze|prosze|teraz|tez|dzieki|да|пожалуйста|спасибо|тоже|tamam|lutfen|evet|tesekkurler",
 ];
 pub const POLITE: &[&str] = &[
-    "can you|could you|would you|will you|i want you to|i need you to|id like you to|maybe|kannst du|konntest du|wurdest du|konnen sie|peux tu|pourrais tu|pouvez vous|tu peux|puedes|podrias|puoi|potresti|pode|voce pode|poderia|kun je|kan je|wil je|mozesz|czy mozesz|можешь|ты можешь",
+    "can you|could you|would you|will you|i want you to|i need you to|id like you to|kannst du|konntest du|wurdest du|konnen sie|peux tu|pourrais tu|pouvez vous|tu peux|puedes|podrias|puoi|potresti|pode|voce pode|poderia|kun je|kan je|wil je|mozesz|czy mozesz|можешь|ты можешь",
 ];
+/// Not sure that it is to be done.
+pub const PERHAPS: &[&str] = &["maybe"];
 /// Joins two things to do.
 pub const JOINS: &[&str] = &[
     "and|then|but|und|dann|danach|aber|sondern|et|puis|mais|ensuite|y|e|luego|pero|sino|despues|poi|ma|dopo|depois|mas|en|maar|daarna|i|oraz|ale|potem|и|но|а|потом|затем|і|але|потім|ve|ama|sonra|och|men|sedan|og|derefter|然后|然後|そして|それから|그리고",

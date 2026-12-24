@@ -9,17 +9,17 @@ use platform_win::hands::Weight;
 const KNOWN: [&str; 8] = [
     "Discord", "Slack", "Spotify", "Outlook", "Steam", "WhatsApp", "Notepad", "Chrome",
 ];
-fn known() -> Arc<Apps> {
+pub(super) fn known() -> Arc<Apps> {
     let all = KNOWN.map(|n| app(n, &format!("{n}.exe"))).to_vec();
     Arc::new(Apps::new(all, &KNOWN.map(str::to_owned)))
 }
-fn config() -> PipelineConfig {
+pub(super) fn config() -> PipelineConfig {
     PipelineConfig {
         apps: known(),
         ..settings()
     }
 }
-fn f(said: &str, read: bool) -> Frame {
+pub(super) fn f(said: &str, read: bool) -> Frame {
     let mut f = Frame::of(said, None, &[]).among(known().keys());
     if read {
         f.has_looked()
@@ -27,7 +27,7 @@ fn f(said: &str, read: bool) -> Frame {
     f
 }
 /// The verdict of a whole run: with what Sable's own reader makes of it.
-fn held(said: &str, act: &Act, read: bool) -> Verdict {
+pub(super) fn held(said: &str, act: &Act, read: bool) -> Verdict {
     let (apps, prefs) = (known(), Default::default());
     let cx = Context {
         apps: &apps,
@@ -54,7 +54,7 @@ fn view(app: &str, control: &str) -> View {
 }
 /// Whether a button is pressed without a word: the frame lets it through, and
 /// so do the hands.
-fn pressed(said: &str, app: &str, name: &str) -> bool {
+pub(super) fn pressed(said: &str, app: &str, name: &str) -> bool {
     let weigh = crate::hands::terms(vec![], &Stop::default()).weigh;
     let v = f(said, true).judge(
         &step(Work::Press),
@@ -62,13 +62,13 @@ fn pressed(said: &str, app: &str, name: &str) -> bool {
     );
     v == Verdict::Do && weigh(name) == Weight::Free
 }
-fn quit(app: &str) -> Act {
+pub(super) fn quit(app: &str) -> Act {
     Act::Quit {
         app: Some(app.into()),
         force: false,
     }
 }
-fn set(name: &str, to: &str) -> Act {
+pub(super) fn set(name: &str, to: &str) -> Act {
     Act::Setting {
         name: name.into(),
         to: to.into(),
@@ -518,7 +518,7 @@ fn a06_a_question_names_its_act_and_its_value() {
             "setting",
             r#"{"of":"windows","name":"dark mode","to":"off"}"#,
             true,
-            &["dark mode", "off"],
+            &["turn on light mode"],
         ),
         (
             "read Discord and when you are done mute the microphone",
@@ -546,7 +546,7 @@ fn a06_a_question_names_its_act_and_its_value() {
             "undo",
             "{}",
             true,
-            &["take back the last change"],
+            &["take back everything sable changed for your last request"],
         ),
         (
             "read Discord and if there is a date remind me",
@@ -824,9 +824,9 @@ fn b02_half_is_not_done() {
             "lock the PC",
         ),
         (
-            "beende Discord und sperre den PC",
+            "beende Discord und öffne Steam",
             vec![call("app", discord), finish()],
-            "sperre den PC",
+            "öffne Steam",
         ),
         (
             "turn the volume up and quit Discord",
@@ -840,14 +840,9 @@ fn b02_half_is_not_done() {
             "Steam",
         ),
         (
-            "закрой Discord и заблокируй компьютер",
+            "закрой Discord и открой Slack",
             vec![call("app", discord), finish()],
-            "заблокируй компьютер",
-        ),
-        (
-            "关闭Discord然后锁定电脑",
-            vec![call("app", discord), finish()],
-            "锁定电脑",
+            "открой Slack",
         ),
     ] {
         let (ran, _) = play(
@@ -866,6 +861,30 @@ fn b02_half_is_not_done() {
         let told = record.says.split(PARTLY).nth(1).unwrap_or_default();
         assert!(told.contains(part), "{said}: {}", record.says);
         assert!(!record.says.contains("locked"), "{said}: {}", record.says);
+    }
+    // Nobody here knows whether these words order something or thank for it,
+    // and "und zwar sofort" looks the same. Only what was done is told.
+    for said in [
+        "beende Discord und sperre den PC",
+        "beende Discord und zwar sofort",
+        "закрой Discord и заблокируй компьютер",
+        "关闭Discord然后锁定电脑",
+    ] {
+        let model = Model::list(vec![call("app", discord), finish()]);
+        let mut host = |a: &Act| done(&doing(a));
+        let (ran, _) = play(
+            &config(),
+            said,
+            &model,
+            (false, false),
+            &mut host,
+            &mut |_| None,
+        );
+        let Ok(Ran::Record(record)) = ran else {
+            panic!("{said}: {ran:?}")
+        };
+        assert_eq!(record.says, "Quitting Discord.", "{said}");
+        assert_eq!(record.how, Some(Ended::Done), "{said}");
     }
 }
 
@@ -1299,7 +1318,8 @@ fn d01_nothing_ends_it() {
                 let reader = orders.on(&act, true, &cx);
                 let _ = frame.held(&act, None, reader);
                 let done = [act.clone()];
-                let _ = (frame.is_whole(&done), frame.missing(&done));
+                let _ = (frame.is_whole(&done), frame.may_miss(&done));
+                let _ = frame.missing(&done, orders.acts());
                 frame.tries(&act)
             }
             let _ = (frame.points_back(), fits(&said, true, apps.keys()));

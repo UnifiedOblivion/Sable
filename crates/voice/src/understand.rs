@@ -339,6 +339,11 @@ impl Orders {
     pub fn acts(&self) -> &[Act] {
         &self.acts
     }
+    /// What they surely want done, or nothing where they changed their mind:
+    /// which half they meant is not for this reader to say.
+    pub fn sure(&self) -> Option<&[Act]> {
+        (!self.turned).then_some(&self.acts)
+    }
 }
 /// An app by the name this PC has for it, whatever it was called.
 fn settled(name: &str, cx: &Context) -> String {
@@ -500,7 +505,6 @@ fn peeled(p: Part) -> Option<Part> {
         "i'd like to",
         "go ahead and",
         "just",
-        "maybe",
         "and",
         "then",
         "also",

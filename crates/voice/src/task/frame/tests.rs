@@ -381,12 +381,15 @@ fn a_step_is_on_one_control_of_the_last_list() {
 fn what_spends_is_never_pressed_and_every_unknown_button_is_asked_about() {
     let said = "press order, donate, book, reserve, upgrade and pay in Discord";
     for name in [
-        "Order",
+        "Order now",
         "Place your order",
         "Order $12.99",
         "Donate $50",
         "Book now",
-        "Reserve",
+        "Reserve now",
+        "Upgrade",
+        "Jetzt zahlen",
+        "Ordina ora",
         "Continue to payment",
         "Upgrade to Pro",
         "Pay with PayPal",
@@ -413,6 +416,25 @@ fn what_spends_is_never_pressed_and_every_unknown_button_is_asked_about() {
             Refuse(YOURS),
             "{name}"
         );
+    }
+    // A word that alone means something else as well sorts a list, or is the
+    // name of a column. It is asked about, and not refused.
+    for name in [
+        "Order",
+        "Reserve",
+        "Book",
+        "Zahlen",
+        "Ordina",
+        "Ordina per nome",
+        "Parola",
+        "Administrator",
+    ] {
+        for said in [said, "press everything there is in Discord"] {
+            let button = format!("button \"{name}\"");
+            let verdict = step(said, "Discord", &button, Work::Press);
+            assert!(!matches!(verdict, Refuse(_)), "{said}: {name}");
+            assert!(!unasked(said, &button, Work::Press), "{said}: {name}");
+        }
     }
     let said = "press everything there is in Discord";
     for name in [
@@ -683,11 +705,22 @@ fn a_word_the_model_looked_for_before_it_read_anything_counts() {
 
 #[test]
 fn what_was_not_done_is_named() {
+    let (apps, prefs) = (apps(), Preferences::default());
+    let cx = Context {
+        apps: &apps,
+        prefs: &prefs,
+        front: None,
+        last: None,
+    };
     let missing = |said: &str, done: &[&str]| {
         let done: Vec<Act> = done.iter().map(|d| act(d)).collect();
-        frame(said).missing(&done)
+        match understand::orders(said, &cx).sure() {
+            Some(ordered) => frame(said).missing(&done, ordered).join(" | "),
+            None => String::new(),
+        }
     };
-    let part = |s: &str| Some(vec![s.to_owned()]);
+    let part = str::to_owned;
+    let none = String::new;
     for (said, done, want) in [
         (
             "quit Discord and Steam",
@@ -724,22 +757,83 @@ fn what_was_not_done_is_named() {
             &["quit Discord"],
             part("make it louder"),
         ),
+        // The first half can be missing as well as the last.
+        (
+            "quit Steam and Discord",
+            &["quit Discord"],
+            part("quit Steam"),
+        ),
+        (
+            "open Steam and quit Discord",
+            &["quit Discord"],
+            part("open Steam"),
+        ),
+        (
+            "mute Discord and make it louder",
+            &["level pc +10"],
+            part("mute Discord"),
+        ),
         (
             "quit Discord and Steam",
             &["quit Discord", "quit Steam"],
-            None,
+            none(),
         ),
         (
             "quit Discord and make it louder",
             &["quit Discord", "level pc +10"],
-            None,
+            none(),
         ),
-        ("my eyes hurt", &["set dark mode=on"], None),
-        ("quit Discord but not Steam", &["quit Discord"], None),
-        ("quit Discord no Steam", &["quit Steam"], None),
+        ("my eyes hurt", &["set dark mode=on"], none()),
+        ("quit Discord but not Steam", &["quit Discord"], none()),
+        ("quit Discord no Steam", &["quit Steam"], none()),
     ] {
         assert_eq!(missing(said, done), want, "{said} {done:?}");
     }
+    // What is said around an order, or in place of another, is no order that
+    // was left out.
+    let mut wrong = vec![];
+    for (said, done) in [
+        ("close steam, sorry, discord", "quit Discord"),
+        ("close steam, I mean discord", "quit Discord"),
+        ("close steam, actually discord", "quit Discord"),
+        ("open Slack, actually no, Outlook", "open Outlook"),
+        ("schließ discord ich meine steam", "quit Steam"),
+        ("ouvre chrome pardon slack", "open Slack"),
+        ("Slack 말고 Discord 열어줘", "open Discord"),
+        ("Slackじゃなくて Discordを開いて", "open Discord"),
+        ("close slack but leave discord open", "quit Slack"),
+        ("close slack, leave discord open", "quit Slack"),
+        ("close slack and leave discord open", "quit Slack"),
+        ("do me a favor and mute discord", "mute Discord"),
+        ("would you be so kind and open spotify", "open Spotify"),
+        ("сделай потише пожалуйста", "level pc -10"),
+        (
+            "ugh Discord keeps pinging me, and I have a headache, mute it",
+            "mute Discord",
+        ),
+        (
+            "mute Discord, Tom and Steam are driving me mad",
+            "mute Discord",
+        ),
+        ("it's late and loud, turn it down", "level pc -10"),
+        ("turn it down and be quick", "level pc -10"),
+        ("I'm leaving, so lock it up and good night", "power lock"),
+        ("mach Discord stumm und zwar sofort", "mute Discord"),
+        ("mach leiser und danke dir", "level pc -10"),
+        ("baisse le son et merci beaucoup", "level pc -10"),
+        ("ouvre Spotify et mets-le devant", "open Spotify"),
+        ("öffne Spotify und zeig es mir", "open Spotify"),
+        ("open Spotify and bring it to the front", "open Spotify"),
+        ("mute Discord while I talk to Tom and Anna", "mute Discord"),
+        ("mute Discord, I'm on Steam", "mute Discord"),
+        ("quit Discord and maybe Steam", "quit Discord"),
+    ] {
+        let told = missing(said, &[done]);
+        if !told.is_empty() {
+            wrong.push(format!("{said}: {told}"))
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
 #[test]

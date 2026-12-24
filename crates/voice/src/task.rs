@@ -13,11 +13,9 @@ use crate::{
     understand::{self, Context, Orders},
     whole,
 };
+use asks::{Question, Scene};
 use frame::{Frame, Reader, Shown, Verdict, View, NOT_ASKED_FOR};
-use platform_win::{
-    preferences::{Consent, VoiceMode},
-    tune,
-};
+use platform_win::preferences::{Consent, VoiceMode};
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
@@ -29,6 +27,7 @@ use std::{
 };
 use tools::{Finish, Wish};
 
+pub(crate) mod asks;
 pub mod frame;
 pub(crate) mod told;
 pub mod tools;
@@ -41,6 +40,8 @@ mod attacks;
 mod review;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod third;
 
 /// Offered after a failure, and never taken by itself: it costs many times
 /// as much. Ahead of the default at working a whole PC (OSWorld 2.1).
@@ -62,6 +63,8 @@ const LATE: Duration = Duration::from_secs(2);
 pub(crate) const NOTHING: &str = "Nothing was changed on this PC";
 /// The same where only a part of it was done.
 const PARTLY: &str = "Not everything was done";
+/// To the model, where it wants what the person said no to.
+const NOT_AGAIN: &str = "Not done. The person said no to this, and that holds for this whole request. Go on with the rest, or call finish.";
 
 /// What a model is told. It never changes from one request to the next, so
 /// that a host can keep it. What does change comes after it.
@@ -255,8 +258,11 @@ struct Run<'a> {
     /// The first act that was refused because nobody asked for it, as a
     /// question to the person.
     led: Option<String>,
-    /// What the person said no to.
+    /// What the person said no to, and the questions about it.
     refused: Vec<Act>,
+    noes: Vec<String>,
+    /// What was changed in this run and can be taken back, as it was told.
+    back: Vec<String>,
     /// What was let through as long as nobody but the person was heard.
     free: Vec<Act>,
     /// The host took too long. It was told to stop, and so the run is over.
@@ -337,6 +343,8 @@ pub(crate) fn run(
         nearest: None,
         led: None,
         refused: Vec::new(),
+        noes: Vec::new(),
+        back: Vec::new(),
         free: Vec::new(),
         gave_up: false,
         emit,
@@ -392,6 +400,8 @@ pub(crate) fn known(
         nearest: None,
         led: None,
         refused: Vec::new(),
+        noes: Vec::new(),
+        back: Vec::new(),
         free: Vec::new(),
         gave_up: false,
         emit,
@@ -427,6 +437,16 @@ pub(crate) fn known(
         Ran::Record(record) => record,
         // Only a model that answers in words is routed on.
         Ran::Routed(_) => Record::default(),
+    }
+}
+
+/// What the reader without a model goes by.
+fn around(config: &PipelineConfig) -> Context<'_> {
+    Context {
+        apps: &config.apps,
+        prefs: &config.preferences,
+        front: config.front.as_deref(),
+        last: config.last.as_ref(),
     }
 }
 
@@ -536,7 +556,10 @@ impl Run<'_> {
         self.show()
     }
     fn declined(&mut self, says: &str) -> Over {
-        self.line(says, None, At::Failed);
+        // The same no twice is told once.
+        if (self.lines.last()).is_none_or(|l| l.at != At::Failed || l.says != says) {
+            self.line(says, None, At::Failed)
+        }
         Over::No
     }
 
@@ -685,6 +708,11 @@ impl Run<'_> {
                 Next::Back("This is done already. Go on with the rest, or call finish.".into())
             };
         }
+        // A no holds for the whole run.
+        if self.refused.iter().any(|no| asks::same(no, &act)) {
+            self.doing = None;
+            return Next::Failed(NOT_AGAIN.into());
+        }
         // What was let through before anything was read may be tried again.
         let again = self.free.contains(&act) && !adds_up(&act);
         let reader = self.reader(&act);
@@ -713,6 +741,13 @@ impl Run<'_> {
         }
         if let Verdict::Ask(shown) = verdict {
             let Question { asks, yes, head } = self.question(&act, &shown);
+            // The numbers of a window are others after each look. What the
+            // person read is the same.
+            if self.noes.contains(&asks) {
+                self.doing = None;
+                return Next::Failed(NOT_AGAIN.into());
+            }
+            let asked = asks.clone();
             let yes = if whole::fits(&asks, whole::QUESTION) {
                 self.ask(asks, vec![yes.into(), "Don’t".into()], true, clock) == Some(0)
             } else {
@@ -727,6 +762,7 @@ impl Run<'_> {
                 if self.config.stop.stopped() {
                     return Next::End(Over::Stopped);
                 }
+                self.noes.push(asked);
                 return self.refused_by_person(&act, false);
             }
         }
@@ -739,22 +775,28 @@ impl Run<'_> {
         if matches!(act, Act::Look { .. } | Act::Work { .. }) {
             return Reader::Unsure;
         }
-        let config = self.config;
-        let cx = Context {
-            apps: &config.apps,
-            prefs: &config.preferences,
-            front: config.front.as_deref(),
-            last: config.last.as_ref(),
-        };
-        let words = self.words;
-        let orders = self
-            .orders
-            .get_or_insert_with(|| understand::orders(words, &cx));
-        orders.on(act, self.frame.read(), &cx)
+        let read = self.frame.read();
+        let cx = around(self.config);
+        self.orders().on(act, read, &cx)
+    }
+    fn orders(&mut self) -> &Orders {
+        let (words, cx) = (self.words, around(self.config));
+        self.orders
+            .get_or_insert_with(|| understand::orders(words, &cx))
     }
     fn question(&self, act: &Act, shown: &[Shown]) -> Question {
-        let front = self.config.front.as_deref();
-        question(act, shown, self.view.as_ref(), front)
+        // An undo is about this run, or about the one before it.
+        let last = || self.config.last.as_ref().and_then(|l| l.act.as_ref());
+        let back = match &self.back[..] {
+            [] => last().map(asks::named).into_iter().collect(),
+            back => back.to_vec(),
+        };
+        let scene = Scene {
+            view: self.view.as_ref(),
+            front: self.config.front.as_deref(),
+            back: &back,
+        };
+        asks::question(act, shown, scene)
     }
     /// Every act that was tried and whose outcome is not a no.
     fn tried(&self) -> Vec<Act> {
@@ -866,7 +908,11 @@ impl Run<'_> {
                     no,
                     held,
                 } => {
-                    let yes = self.ask(asks, vec![yes, no], true, clock) == Some(0);
+                    let yes = !self.noes.contains(&asks)
+                        && self.ask(asks.clone(), vec![yes, no], true, clock) == Some(0);
+                    if !yes {
+                        self.noes.push(asks)
+                    }
                     let (reply, rx) = mpsc::channel();
                     let stop = self.config.stop.clone();
                     (self.emit)(VoiceEvent::Held {
@@ -887,6 +933,11 @@ impl Run<'_> {
             };
         }
         let app = app.as_deref();
+        match (&act, &outcome) {
+            (Act::Undo, Outcome::Done { .. } | Outcome::Already { .. }) => self.back.clear(),
+            (_, Outcome::Done { says, undo }) if undo.is_some() => self.back.push(says.clone()),
+            _ => {}
+        }
         match outcome {
             Outcome::Done { says, .. } | Outcome::Already { says } => {
                 self.line(&says, app, At::Seen);
@@ -898,7 +949,7 @@ impl Run<'_> {
                     self.seen.push(act.clone())
                 }
                 let whole = if matches!(act, Act::Work { .. }) {
-                    last && self.frame.missing(&self.tried()).is_none()
+                    last && !self.frame.may_miss(&self.tried())
                 } else {
                     self.is_whole()
                 };
@@ -1004,18 +1055,25 @@ impl Run<'_> {
         let asks = self.frame.only_asks();
         let here = self.is_here();
         if let Some(question) = self.asks_back.take() {
+            says.push(question);
             if nothing && !asks {
                 says.push(NOTHING.into())
             }
-            says.push(question);
             answers = true
         }
         // What they said no to themselves is not missing.
         let known = [self.tried(), std::mem::take(&mut self.refused)].concat();
-        let missing = if self.alone || good == 0 {
-            None
-        } else {
-            self.frame.missing(&known)
+        // Nothing is told as missing where they changed their mind: which half
+        // they meant is what the model read.
+        let missing = match self.alone || good == 0 {
+            true => vec![],
+            false => match self.orders().sure() {
+                Some(ordered) => {
+                    let ordered = ordered.to_vec();
+                    self.frame.missing(&known, &ordered)
+                }
+                None => vec![],
+            },
         };
         let over = match &end {
             Ok(End::Ended(Over::Stopped) | End::Stopped) => Some(Ended::Stopped),
@@ -1036,22 +1094,22 @@ impl Run<'_> {
                     }
                     return Ran::Routed(Routed::Answer(answer));
                 }
-                // What came of it is told by Sable, whatever the model says.
+                // What stood in a window is told and then forgotten: it is
+                // not kept, and no voice service hears it. That something
+                // was done is not for the model to say. Where nobody asked
+                // for an act its text is what they want to read.
+                let read = good == 0 || self.frame.read();
+                if !text.is_empty() && read && (!claims || asks) {
+                    says.push(text.to_owned());
+                    answers = true
+                }
+                // What came of it is told by Sable, whatever the model says,
+                // and Sable has the last word.
                 if nothing && (!asks || claims) {
                     says.push(NOTHING.into());
                     failure |= !asks;
                     // To talk is no act that a stronger model would do.
                     worth_more |= !asks && (claims || here);
-                }
-                // What stood in a window is told and then forgotten: it is
-                // not kept, and no voice service hears it. That something
-                // was done is not for the model to say. Where nobody asked
-                // for an act its text is what they want to read, and it
-                // stands behind the word that nothing was done.
-                let read = good == 0 || self.frame.read();
-                if !text.is_empty() && read && (!claims || asks) {
-                    says.push(text.to_owned());
-                    answers = true
                 }
             }
             Ok(End::Ended(Over::Stopped) | End::Stopped) => {
@@ -1071,7 +1129,7 @@ impl Run<'_> {
                     failure = true;
                     worth_more = true;
                 }
-                Some(Finish::Partly) if missing.is_none() => {
+                Some(Finish::Partly) if missing.is_empty() => {
                     says.push(PARTLY.into());
                     failure = true;
                 }
@@ -1095,13 +1153,9 @@ impl Run<'_> {
             }
         }
         // Less was done than asked for, whatever the model says about it.
-        if let Some(parts) = missing.filter(|_| over.is_none()) {
-            let names: Vec<String> = parts.iter().map(|p| quoted(p)).collect();
-            says.push(if names.is_empty() {
-                PARTLY.into()
-            } else {
-                format!("{PARTLY}: {}", names.join(", "))
-            });
+        if over.is_none() && !missing.is_empty() {
+            let names: Vec<String> = missing.iter().map(|p| asks::quoted(p)).collect();
+            says.push(format!("{PARTLY}: {}", names.join(", ")));
             failure = true
         } else if let Some(act) = self.led.take().filter(|_| over.is_none()) {
             says.push(if good > 0 && !failure || answers {
@@ -1142,9 +1196,11 @@ impl Run<'_> {
             .collect::<Vec<_>>()
             .join(" ");
         Ran::Record(Record {
-            lines: self.lines,
             quiet: !failure && good > 0 && !self.frame.read(),
-            foreign: self.frame.read(),
+            // A line of the host can hold a title or a name, and those are
+            // from whoever wrote them.
+            foreign: self.frame.read() || !self.lines.is_empty(),
+            lines: self.lines,
             says,
             how: (!answers).then_some(how),
             instead,
@@ -1313,220 +1369,5 @@ pub fn doing(act: &Act) -> String {
         Act::Look { .. } => format!("Reading {app}"),
         Act::Work { .. } => "Working in the window".into(),
         _ => "One moment".into(),
-    }
-}
-
-/// A name out of a window as it stands in a question. It must not end its own
-/// quotes and go on as if Sable had said the rest.
-fn quoted(name: &str) -> String {
-    let words = name.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut plain: String = words
-        .chars()
-        .filter(|c| !tools::hidden(*c))
-        .map(|c| match c {
-            '“' | '”' | '„' | '"' | '«' | '»' => '\'',
-            c => c,
-        })
-        .collect();
-    if plain.chars().count() > 80 {
-        plain = plain.chars().take(79).chain(['…']).collect()
-    }
-    format!("“{plain}”")
-}
-
-/// A question about one act, the word that says yes to it, and what stands
-/// over it where it is too long for the Notch.
-struct Question {
-    asks: String,
-    yes: &'static str,
-    head: String,
-}
-/// The question for an act that the words do not order by themselves: what it
-/// does, with every name, value, text and time in it.
-fn question(act: &Act, shown: &[Shown], view: Option<&View>, front: Option<&str>) -> Question {
-    let (asks, yes) = asked(act, shown, view, front);
-    let head = match (act, shown) {
-        (Act::Work { .. }, [Shown::Text { field, .. }]) => {
-            let app = view.map_or("the window", |v| v.app.as_str());
-            format!("Write into {} in {app}:", quoted(field))
-        }
-        // The question stands below it, whole.
-        _ => "Is this right?".into(),
-    };
-    Question { asks, yes, head }
-}
-fn asked(
-    act: &Act,
-    shown: &[Shown],
-    view: Option<&View>,
-    front: Option<&str>,
-) -> (String, &'static str) {
-    let here = front.map_or("the window in front".to_owned(), |f| {
-        format!("{f}, the window in front")
-    });
-    let app = app_of(act).map_or(here, str::to_owned);
-    // Players and their songs: the one that plays, unless one was named.
-    let on = app_of(act).map_or(String::new(), |a| format!(" in {a}"));
-    let whole = |text: &str| format!("“{text}”");
-    match act {
-        Act::Open { .. } => (format!("Open {app}?"), "Open"),
-        Act::Close { .. } => (format!("Close {app}?"), "Close"),
-        Act::Quit { .. } => (format!("Quit {app}?"), "Quit"),
-        Act::Place { to, .. } => match to {
-            Place::Minimized => (format!("Minimize {app}?"), "Minimize"),
-            Place::Maximized => (format!("Maximize {app}?"), "Maximize"),
-            Place::Restored => (format!("Restore the size of {app}?"), "Restore"),
-            Place::Left => (format!("Put {app} on the left?"), "Move"),
-            Place::Right => (format!("Put {app} on the right?"), "Move"),
-            Place::NextScreen => (format!("Move {app} to the next screen?"), "Move"),
-            Place::OnTop => (format!("Keep {app} on top?"), "Keep"),
-            Place::NotOnTop => (format!("Stop keeping {app} on top?"), "Stop"),
-        },
-        Act::Level { of, to } => {
-            let of = match of {
-                Of::Pc => "the volume".to_owned(),
-                Of::Player => "the volume of the music".into(),
-                Of::App(app) => format!("the volume of {app}"),
-                Of::Microphone => "the volume of the microphone".into(),
-                Of::Screen => "the brightness".into(),
-            };
-            match to {
-                Level::To(n) => (format!("Set {of} to {n}?"), "Set"),
-                Level::By(n) if *n < 0 => (
-                    format!("Turn {of} down by {}?", n.unsigned_abs()),
-                    "Turn down",
-                ),
-                Level::By(n) => (format!("Turn {of} up by {n}?"), "Turn up"),
-                Level::Of(n) => (format!("Set {of} to {n}% of what it is now?"), "Set"),
-            }
-        }
-        Act::Mute { of, on } => {
-            let of = match of {
-                Of::App(app) => app.as_str(),
-                Of::Player => "the music",
-                Of::Microphone => "the microphone",
-                Of::Pc | Of::Screen => "this PC",
-            };
-            match on {
-                true => (format!("Mute {of}?"), "Mute"),
-                false => (format!("Unmute {of}?"), "Unmute"),
-            }
-        }
-        Act::Media { key, .. } => match key {
-            Key::Play => (format!("Play the music{on}?"), "Play"),
-            Key::Pause => (format!("Pause the music{on}?"), "Pause"),
-            Key::Stop => (format!("Stop the music{on}?"), "Stop"),
-            Key::Next => (format!("Skip to the next song{on}?"), "Skip"),
-            Key::Previous => (format!("Go back to the previous song{on}?"), "Go back"),
-            Key::Seek(n) => (
-                format!("Go to {}:{:02} of the song{on}?", n / 60, n % 60),
-                "Go there",
-            ),
-            Key::Skip(n) if *n < 0 => (
-                format!("Go back {} seconds{on}?", n.unsigned_abs()),
-                "Go back",
-            ),
-            Key::Skip(n) => (format!("Go {n} seconds ahead{on}?"), "Skip"),
-            Key::Shuffle(true) => (format!("Turn shuffle on{on}?"), "Turn on"),
-            Key::Shuffle(false) => (format!("Turn shuffle off{on}?"), "Turn off"),
-            Key::RepeatOff => (format!("Turn repeat off{on}?"), "Turn off"),
-            Key::RepeatOne => (format!("Repeat this song{on}?"), "Repeat"),
-            Key::RepeatAll => (format!("Repeat all songs{on}?"), "Repeat"),
-            Key::Favourite(true) => (format!("Mark this song as a favorite{on}?"), "Mark"),
-            Key::Favourite(false) => (
-                format!("Take this song out of your favorites{on}?"),
-                "Take out",
-            ),
-            Key::Now => (format!("Read what is playing{on}?"), "Read"),
-        },
-        Act::Music { what, then, .. } => {
-            let by =
-                |by: &Option<String>| by.as_ref().map_or(String::new(), |b| format!(" by {b}"));
-            let what = match what {
-                Music::This => "this song".into(),
-                Music::Song { title, by: b } => format!("{}{}", whole(title), by(b)),
-                Music::Album { title, by: b } => format!("the album {}{}", whole(title), by(b)),
-                Music::Artist(name) => format!("music by {name}"),
-                Music::Playlist(name) => format!("the playlist {}", whole(name)),
-                Music::Words(words) => format!("what fits {}", whole(words)),
-            };
-            match then {
-                Then::Play => (format!("Play {what}{on}?"), "Play"),
-                Then::Show => (format!("Show {what}{on}?"), "Show"),
-                Then::AddTo(list) => (format!("Add {what} to {}{on}?", whole(list)), "Add"),
-            }
-        }
-        Act::Setting { name, to } => {
-            let row = tune::resolve(name, to);
-            let title = row.as_ref().map_or(name.as_str(), |r| r.setting.title);
-            (format!("Set {title} to {}?", whole(to)), "Set")
-        }
-        Act::Page { name } if name == "home" => ("Open Windows Settings?".into(), "Open"),
-        Act::Page { name } => (format!("Open {} in Windows Settings?", whole(name)), "Open"),
-        Act::Sable { words } => (format!("Change this in Sable: {}?", whole(words)), "Change"),
-        Act::Power { kind } => match kind {
-            Power::Lock => ("Lock this PC?".into(), "Lock"),
-            Power::ScreenOff => ("Turn the screen off?".into(), "Turn off"),
-            Power::Sleep => ("Put this PC to sleep?".into(), "Sleep"),
-            Power::Restart => ("Restart this PC?".into(), "Restart"),
-            Power::ShutDown => ("Shut down this PC?".into(), "Shut down"),
-            Power::SignOut => ("Sign out of Windows?".into(), "Sign out"),
-            Power::EmptyBin => ("Empty the recycle bin?".into(), "Empty"),
-        },
-        // Where it leads, and not only what it is called.
-        Act::Link { to } => {
-            let to = crate::links::named(to).unwrap_or(to.clone());
-            (format!("Open {to}?"), "Open")
-        }
-        Act::Find { text, .. } => (format!("Search {app} for {}?", whole(text)), "Search"),
-        Act::Photos { of } => (format!("Look for photos of {}?", whole(of)), "Look"),
-        Act::Songs { of } => (format!("Make a playlist of {}?", whole(of)), "Make it"),
-        Act::Note { text } => (format!("Keep this note: {}?", whole(text)), "Keep"),
-        Act::Remind { text, when } if when.is_empty() => {
-            (format!("Keep this reminder: {}?", whole(text)), "Keep")
-        }
-        Act::Remind { text, when } => (
-            format!("Remind you of {}, {when}?", whole(text)),
-            "Remind me",
-        ),
-        Act::Alarm { when } => (format!("Set an alarm: {when}?"), "Set"),
-        Act::Timer { length } => (format!("Set a timer: {length}?"), "Set"),
-        Act::StopTimer => ("Stop the timer?".into(), "Stop"),
-        Act::Notebook => ("Show your notes?".into(), "Show"),
-        Act::Undo => ("Take back the last change Sable made?".into(), "Take back"),
-        Act::Cannot { .. } => ("Open the nearest page of Windows Settings?".into(), "Open"),
-        Act::Look { .. } => (format!("Read the window of {app}?"), "Read"),
-        Act::Work { .. } => {
-            let writes = |s: &Shown| matches!(s, Shown::Text { .. });
-            let mut list = String::new();
-            for (n, one) in shown.iter().enumerate() {
-                let verb = match (n, writes(one)) {
-                    (0, true) => "Write ",
-                    (0, false) => "Use ",
-                    (_, true) => ", then write ",
-                    (n, false) if writes(&shown[n - 1]) => ", then use ",
-                    _ => ", then ",
-                };
-                list.push_str(verb);
-                match one {
-                    Shown::Control(name) => list.push_str(&quoted(name)),
-                    // The whole text, whatever its length: it is what they
-                    // say yes to.
-                    Shown::Text { field, text } if text.is_empty() => {
-                        list.push_str(&format!("nothing into {}", quoted(field)))
-                    }
-                    Shown::Text { field, text } => {
-                        list.push_str(&format!("“{text}” into {}", quoted(field)))
-                    }
-                }
-            }
-            let window = view.map_or("the window", |v| v.app.as_str());
-            let yes = if shown.iter().all(writes) {
-                "Write"
-            } else {
-                "Go on"
-            };
-            (format!("{list} in {window}?"), yes)
-        }
     }
 }

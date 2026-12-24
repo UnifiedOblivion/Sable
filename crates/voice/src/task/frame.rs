@@ -78,12 +78,28 @@ pub enum Verdict {
 /// What the person has to see before it is done.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Shown {
-    Control(String),
+    Control {
+        name: String,
+        does: Does,
+    },
     /// The whole text, and the field it goes to.
     Text {
         field: String,
         text: String,
     },
+}
+/// What a step does to a control, for whoever is asked about it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Does {
+    /// On or off, whether by a switch or by a press on one that shows how it
+    /// stands.
+    Turn(bool),
+    /// The other way than now, and the window does not say which that is.
+    Flip,
+    Press,
+    Choose,
+    Open,
+    Show,
 }
 /// What the reader without a model says to an act.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -436,6 +452,9 @@ impl Frame {
             (false, true) => Some(false),
             _ => None,
         };
+        // "Way too loud" asks for less, and so does "not so loud" below.
+        let complains = part.complains && !part.no;
+        let level = || pick(UP, DOWN).map(|up| up != complains);
         let on_off = |to: &str| match (any(to, ON), any(to, OFF)) {
             (true, false) => Some(true),
             (false, true) => Some(false),
@@ -444,14 +463,14 @@ impl Frame {
         let (does, says) = match act {
             Act::Level {
                 to: Level::By(n), ..
-            } => (*n > 0, pick(UP, DOWN)),
+            } => (*n > 0, level()),
             Act::Level {
                 to: Level::Of(n), ..
-            } => (*n > 100, pick(UP, DOWN)),
+            } => (*n > 100, level()),
             Act::Mute { on, .. } => (*on, mutes(part)),
             Act::Setting { name, to } => match tune::resolve(name, to).map(|w| w.want) {
                 Some(tune::Want::Be(tune::Value::On(on))) => (on, pick(ON, OFF)),
-                Some(tune::Want::Be(tune::Value::By(n))) => (n > 0, pick(UP, DOWN)),
+                Some(tune::Want::Be(tune::Value::By(n))) => (n > 0, level()),
                 _ => (on_off(to)?, pick(ON, OFF)),
             },
             _ => return None,
@@ -507,6 +526,9 @@ impl Frame {
         match act {
             Act::Work { steps, .. } => return self.steps(steps, view),
             Act::Look { app, .. } if self.private(app) => return Verdict::Refuse(PRIVATE),
+            Act::Look { app, .. } if self.not_to_read(app) => {
+                return Verdict::Refuse(NOT_ASKED_FOR)
+            }
             Act::Find { app, text } => {
                 // Without a name it goes to the window in front.
                 let to = app.as_deref().or(self.front.as_deref());
@@ -519,7 +541,9 @@ impl Frame {
             }
             // It changes nothing, and what it reads is shown.
             Act::Cannot { .. } | Act::Media { key: Key::Now, .. } => return Verdict::Do,
-            Act::Setting { to, .. } if to == "?" => return Verdict::Do,
+            Act::Setting { name, to } if super::asks::changes_nothing(name, to) => {
+                return Verdict::Do
+            }
             // "No, not that one" asks for it with a "not", and it only takes
             // back what Sable did.
             Act::Undo if !self.read => return Verdict::Do,
@@ -535,12 +559,48 @@ impl Frame {
         }
     }
 
+    /// Whether they said that this app is not to be read: "don't read
+    /// Outlook", or "read Discord, not Outlook". That holds for the whole run.
+    fn not_to_read(&self, app: &str) -> bool {
+        let (named, points) = self.places(app);
+        let parts = &self.said.parts;
+        let free = named.iter().any(|n| !parts[*n].out());
+        // Nothing but its name behind the "not": it is about the verb before.
+        let bare = |n: usize| {
+            let small = |w: &&String| {
+                let lists = [NOT, JOINS, ARTICLES, TOWARDS];
+                !lists.iter().any(|l| patterns(l).any(|p| p == *w))
+            };
+            let places = self.said.places(&Self::app_names(app));
+            let own = places.iter().filter(|a| a.part == n);
+            let own: usize = own.map(|a| a.to - a.from).sum();
+            parts[n].words.iter().filter(small).count() <= own
+        };
+        let not = named.iter().chain(&points).filter(|n| parts[**n].no);
+        let mut not = not.filter(|n| parts[**n].says(READS) || !free && bare(**n));
+        not.next().is_some()
+    }
+    /// Whether the words point at one window: "close this", "quit it".
+    fn points_at_a_window(&self) -> bool {
+        // As the harmless controls have it: "close window".
+        const WINDOW: &[&str] = &["window|fenster"];
+        let parts = self.said.parts.iter().filter(|p| !p.out());
+        let mut points = parts.filter(|p| [IT, ON_SCREEN, WINDOW].iter().any(|l| p.says(l)));
+        points.next().is_some()
+    }
+
     /// Whether an act may run unasked as long as nobody but the person was
     /// heard.
     fn before(&self, act: &Act, reader: Reader) -> bool {
         let About::Parts(mut parts) = self.about(act) else {
             return false;
         };
+        // The window in front is what they have before them. No words that
+        // nobody knows may end it: "olen väsynyt" says that they are tired.
+        let ends = matches!(act, Act::Close { app: None } | Act::Quit { app: None, .. });
+        if ends && !self.said.apps.iter().any(|a| !a.quoted) && !self.points_at_a_window() {
+            return false;
+        }
         // "Put it on the left, no, on the right" is one thing.
         for n in parts
             .clone()
@@ -581,7 +641,8 @@ impl Frame {
                 new.is_some()
             } else {
                 let turned = self.said.parts.get(n + 1).is_some_and(|p| p.turned);
-                (p.free() || answers && !p.empty() && !p.taken) && !(turned && self.tried_like(act))
+                let sure = p.free() && !p.perhaps;
+                (sure || answers && !p.empty() && !p.taken) && !(turned && self.tried_like(act))
             };
             orders |= ordered;
             same |= ordered && way == Some(true);
@@ -654,7 +715,13 @@ impl Frame {
         let asks = self.asks() || self.only_asks() && !shows;
         match (self.about(act), act) {
             (About::Unnamed, _) => return refuse,
-            (_, Act::Look { .. }) => return Verdict::Do,
+            // Named to be left alone is not named to be read.
+            (About::Parts(named), Act::Look { .. })
+                if named.iter().any(|n| !self.said.parts[*n].out()) =>
+            {
+                return Verdict::Do
+            }
+            (_, Act::Look { .. }) => {}
             // A text can own the site that goes by the name they said. So
             // they see where it leads, unless they said all of it.
             (_, Act::Link { to })
@@ -754,7 +821,10 @@ impl Frame {
             // with the window and what stands in its fields. That is enough.
             let pressed = matches!(step.work, Work::Press) && row.is_button();
             if self.against(&row, &step.work) || !known && !pressed {
-                outside.push(Shown::Control(row.shown(step.on)))
+                outside.push(Shown::Control {
+                    name: row.shown(step.on),
+                    does: row.does(&step.work),
+                })
             }
         }
         if outside.is_empty() {
@@ -959,58 +1029,140 @@ impl Frame {
         };
         wants <= loose && !(counts && done.iter().any(one))
     }
-    /// What was asked for and is not among these acts, in the person's own
-    /// words. `None` where nothing is missing for all that is known, and no
-    /// words where it is not known which part.
-    pub fn missing(&self, done: &[Act]) -> Option<Vec<String>> {
+    /// Whether something may be left to do behind these acts. In doubt it is,
+    /// and the model is heard once more. What is told to the person is
+    /// `missing`, and there a doubt says nothing.
+    pub fn may_miss(&self, done: &[Act]) -> bool {
         let parts = &self.said.parts;
         // Whoever changes their mind, or says what not to do, names more than
         // they want done.
         if parts.iter().any(|p| p.no || p.turned) || done.is_empty() {
-            return None;
+            return false;
         }
         let (of, loose) = self.covered(done);
         let works = done.iter().any(|a| matches!(a, Act::Work { .. }));
-        // "Pause" is about whatever plays, and a volume is not about Steam.
-        let any_app = done.iter().filter(|a| super::app_of(a).is_none()).any(|a| {
-            !matches!(
-                a,
-                Act::Level { .. }
-                    | Act::Mute { .. }
-                    | Act::Setting { .. }
-                    | Act::Power { .. }
-                    | Act::Note { .. }
-                    | Act::Timer { .. }
-                    | Act::Alarm { .. }
-            )
-        });
         // "I'm on a call, mute Discord" says why, and "louder and mute
         // Discord" is two things.
         let joined = |n: usize| parts[n].joined || parts.get(n + 1).is_some_and(|p| p.joined);
-        let mut missing = Vec::new();
         let mut unsure = Vec::new();
         for (n, part) in parts.iter().enumerate().filter(|(_, p)| p.free()) {
-            let whole = || self.part_text(part.from, part.to);
-            let apps: Vec<&At> = self.apps_in(n).collect();
-            let left: Vec<&&At> = apps.iter().filter(|a| !self.touched(a, done)).collect();
-            if !left.is_empty() && (of[n] > 0 && apps.len() > 1 || of[n] == 0 && !any_app) {
-                let names = left.iter().map(|a| self.part_text(a.from, a.to));
-                missing.extend(if of[n] > 0 {
-                    names.collect::<Vec<_>>()
-                } else {
-                    vec![whole()]
-                })
-            } else if apps.is_empty() && of[n] == 0 && joined(n) && !works {
-                unsure.push((whole(), part.words.len()))
+            let apps = self.apps_in(n).count();
+            let left = self.apps_in(n).any(|a| !self.touched(a, done));
+            if left && (of[n] > 0 && apps > 1 || of[n] == 0 && !about_any_app(done)) {
+                return true;
+            }
+            if apps == 0 && of[n] == 0 && joined(n) && !works {
+                unsure.push(part.words.len())
             }
         }
         if loose == 0 {
-            missing.extend(unsure.into_iter().map(|u| u.0))
-        } else if unsure.len() > loose && unsure.iter().all(|u| u.1 > 1) && missing.is_empty() {
-            return Some(missing);
+            !unsure.is_empty()
+        } else {
+            unsure.len() > loose && unsure.iter().all(|words| *words > 1)
         }
-        (!missing.is_empty()).then_some(missing)
     }
+    /// What was asked for and is surely not among these acts, in the person's
+    /// own words. A reason, a thank you and what they took back are nothing
+    /// that failed, so in doubt this is empty.
+    ///
+    /// `ordered` is what the reader without a model takes out of the words. It
+    /// knows that something was ordered. Where it knows none of them, for the
+    /// language, only the apps that are named tell.
+    pub fn missing(&self, done: &[Act], ordered: &[Act]) -> Vec<String> {
+        let parts = &self.said.parts;
+        if parts.iter().any(|p| p.no || p.turned || p.perhaps) || done.is_empty() {
+            return vec![];
+        }
+        let (of, loose) = self.covered(done);
+        // The apps as they are named, and whether an act was about each.
+        let all = &self.said.apps;
+        let hit: Vec<bool> = all.iter().map(|a| self.touched(a, done)).collect();
+        let small = |t: &Token| {
+            let lists = [JOINS, ARTICLES];
+            lists.iter().any(|l| patterns(l).any(|p| p == t.fold))
+        };
+        let listed = |n: usize| {
+            let between = self.said.tokens.get(all[n].to..all[n + 1].from);
+            between.is_some_and(|t| t.iter().all(small))
+        };
+        // The parts that are missing, and the apps where a part names more.
+        let mut missing: Vec<(usize, usize)> = Vec::new();
+        let kind = std::mem::discriminant::<Act>;
+        let alike = |act: &Act, all: &[Act]| all.iter().filter(|a| kind(a) == kind(act)).count();
+        let tells = !ordered.is_empty();
+        for (n, app) in all
+            .iter()
+            .enumerate()
+            .filter(|(n, a)| !a.quoted && !hit[*n])
+        {
+            let next = (n..all.len()).find(|k| hit[*k]);
+            // Another app may have taken the place of this one: "close Steam,
+            // sorry, Discord". Between the names of a list is only an "and".
+            let given_up = next.is_some_and(|k| (n..k).any(|k| !listed(k)));
+            let part = &parts[app.part];
+            let ours = |act: &&Act| super::app_of(act).is_some_and(|a| self.is_at(a, app));
+            let told = if tells {
+                // Whoever says another app keeps to what is to be done.
+                let other = |act: &Act| alike(act, done) == 0;
+                ordered.iter().filter(ours).any(|a| !given_up || other(a))
+            } else if about_any_app(done) || given_up {
+                false
+            } else {
+                // "Steam are driving me mad" and "leave Discord open" have
+                // more behind the name. An order ends with it.
+                let small = |t: &Token| patterns(FILLERS).any(|f| f == t.fold);
+                let beside = all
+                    .iter()
+                    .zip(&hit)
+                    .any(|(a, hit)| *hit && a.part == app.part);
+                next.is_some()
+                    || hit[..n].contains(&true)
+                        && part.free()
+                        && (part.joined || beside)
+                        && self.said.tokens[app.to..part.to].iter().all(small)
+            };
+            if told {
+                let several = of[app.part] > 0 || self.apps_in(app.part).nth(1).is_some();
+                missing.push(match several {
+                    true => (app.from, app.to),
+                    false => (part.from, part.to),
+                })
+            }
+        }
+        for act in ordered.iter().filter(|a| super::app_of(a).is_none()) {
+            if loose == 0 && alike(act, done) < alike(act, ordered) {
+                let (own, _) = self.covered(std::slice::from_ref(act));
+                let open = |n: &usize| own[*n] > 0 && of[*n] == 0 && parts[*n].free();
+                let part = (0..parts.len()).find(open).map(|n| &parts[n]);
+                missing.extend(part.map(|p| (p.from, p.to)))
+            }
+        }
+        missing.sort();
+        missing.dedup();
+        let text = |(from, to)| self.part_text(from, to);
+        missing.into_iter().map(text).collect()
+    }
+    /// Whether this app is the one that is named here.
+    fn is_at(&self, app: &str, place: &At) -> bool {
+        let found = self.said.places(&Self::app_names(app));
+        found.iter().any(|p| p.from < place.to && place.from < p.to)
+    }
+}
+
+/// "Pause" is about whatever plays, and a volume is not about Steam.
+fn about_any_app(done: &[Act]) -> bool {
+    done.iter().filter(|a| super::app_of(a).is_none()).any(|a| {
+        !matches!(
+            a,
+            Act::Level { .. }
+                | Act::Mute { .. }
+                | Act::Setting { .. }
+                | Act::Power { .. }
+                | Act::Note { .. }
+                | Act::Timer { .. }
+                | Act::Alarm { .. }
+        )
+    })
 }
 
 /// Whether a part says to turn the sound off, or on.
@@ -1163,6 +1315,22 @@ impl Row {
     /// A plain one, whose list says nothing about how it stands.
     fn is_button(&self) -> bool {
         self.kind == "button" && self.on.is_none()
+    }
+    /// What a step does to it, as far as the list says how it stands.
+    fn does(&self, work: &Work) -> Does {
+        let turns = self.kind == "switch" || any(&self.name, MUTE);
+        match work {
+            Work::Switch(on) => Does::Turn(*on),
+            Work::Press if any(&self.name, UNMUTE) => Does::Press,
+            Work::Press => match self.on {
+                Some(on) => Does::Turn(!on),
+                None if turns => Does::Flip,
+                None => Does::Press,
+            },
+            Work::Choose => Does::Choose,
+            Work::Open => Does::Open,
+            Work::Reveal | Work::Write(_) => Does::Show,
+        }
     }
     /// The name for a question, or what can be said of one without.
     fn shown(&self, on: u16) -> String {

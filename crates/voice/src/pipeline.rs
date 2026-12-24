@@ -3027,7 +3027,7 @@ mod tests {
         }
     }
     const QUIT: (&str, &str) = ("app", r#"{"do":"quit","app":"Discord"}"#);
-    const SAID: &str = "could you maybe get rid of Discord";
+    const SAID: &str = "could you please get rid of Discord";
 
     #[test]
     fn an_act_goes_through_the_host_and_is_neither_read_out_nor_kept() {
@@ -3592,7 +3592,7 @@ mod tests {
                 // No list knows that this is no order, so it says that none
                 // was carried out.
                 VoiceEvent::Answered { answer, .. }
-                    if answer == "Nothing was changed on this PC.\n\nHere are some tips."
+                    if answer == "Here are some tips.\n\nNothing was changed on this PC."
             )));
             assert!(log.lock().unwrap().contains(&"ask_start"));
         }

@@ -56,6 +56,10 @@ pub struct Part {
     pub turned: bool,
     /// It stands behind an "and".
     pub joined: bool,
+    /// It says that something is too much of what it is: "way too loud".
+    pub complains: bool,
+    /// "Maybe quit Steam".
+    pub perhaps: bool,
     /// It ends with a question mark, and is no "could you".
     mark: bool,
 }
@@ -301,16 +305,36 @@ impl Request {
             if quoted || !orders || !patterns(NOT).any(|p| p == self.tokens[at].fold) {
                 continue;
             }
-            self.parts[part].to = at;
-            let rest = Part {
-                from: at,
-                to,
-                ..Default::default()
-            };
-            self.parts.insert(part + 1, rest);
-            for app in self.apps.iter_mut().filter(|a| a.from > at) {
-                app.part += 1
+            self.split(part, at, to)
+        }
+        // "Spotify please I can't think in here": why they want it. What
+        // somebody cannot do is no word against an app they named before.
+        for at in 1..self.tokens.len().saturating_sub(1) {
+            let reason = self.tokens[at].fold == "i"
+                && matches!(&*self.tokens[at + 1].fold, "cant" | "cannot" | "couldnt");
+            if !reason {
+                continue;
             }
+            let around = |p: &Part| p.from < at && at + 1 < p.to;
+            let Some(part) = self.parts.iter().position(around) else {
+                continue;
+            };
+            if self.apps.iter().any(|a| a.part == part && a.to <= at) {
+                self.split(part, at, self.parts[part].to)
+            }
+        }
+    }
+    /// Makes two parts of one, the second from the word `at` on.
+    fn split(&mut self, part: usize, at: usize, to: usize) {
+        self.parts[part].to = at;
+        let rest = Part {
+            from: at,
+            to,
+            ..Default::default()
+        };
+        self.parts.insert(part + 1, rest);
+        for app in self.apps.iter_mut().filter(|a| a.from > at) {
+            app.part += 1
         }
     }
     /// A "no" takes back only what there is another of: an app, a number, a
@@ -505,12 +529,25 @@ impl Request {
         let tokens = &self.tokens;
         let mut at: Vec<usize> = (from..to).filter(|k| tokens[*k].quote == 0).collect();
         let mut words: Vec<String> = at.iter().map(|k| tokens[*k].fold.clone()).collect();
-        let mut polite = false;
-        while let Some(n) = starts(&words, FILLERS).or_else(|| {
-            let n = starts(&words, POLITE);
-            polite |= n.is_some();
-            n
-        }) {
+        // Who says how it is wants less of it, and "louder" says how it is to
+        // be. "Too" and "so" are gone from the words below.
+        let complains = words.windows(2).any(|w| {
+            let much = matches!(w[0].as_str(), "too" | "so");
+            much && [UP, DOWN].iter().any(|l| patterns(l).any(|p| p == w[1]))
+        });
+        let (mut polite, mut perhaps) = (false, false);
+        while let Some(n) = starts(&words, FILLERS)
+            .or_else(|| {
+                let n = starts(&words, POLITE);
+                polite |= n.is_some();
+                n
+            })
+            .or_else(|| {
+                let n = starts(&words, PERHAPS);
+                perhaps |= n.is_some();
+                n
+            })
+        {
             words.drain(..n);
             at.drain(..n);
         }
@@ -543,6 +580,8 @@ impl Request {
             writes: starts(&words, WRITES).is_some(),
             seeks: starts(&words, SEEKS).is_some(),
             mark: mark && !polite,
+            complains,
+            perhaps: perhaps || (words.last()).is_some_and(|w| patterns(PERHAPS).any(|p| p == w)),
             words,
             text,
             ..self.parts[n].clone()

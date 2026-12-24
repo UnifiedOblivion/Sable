@@ -139,8 +139,10 @@ fn begins(said: &Request, head: &[Token], to: &Goes) -> Option<usize> {
         place = false;
         let field = is(token, FIELDS);
         if !field && !fold(to.field).iter().any(|w| goes_by(&token.fold, w)) {
-            // "Let Tom know in Slack that": the rest of the verb.
-            let rest = others == 1 && mark.is_some() && (at..head.len()).any(app);
+            // "Let Tom know in Slack that": the rest of the verb. Without a
+            // "that" only this one is known, and any other word is shown.
+            let known = token.fold == "know" && head.iter().any(|t| t.fold == "let");
+            let rest = others == 1 && (mark.is_some() || known) && (at..head.len()).any(app);
             if !rest || std::mem::replace(&mut verb, true) {
                 return None;
             }

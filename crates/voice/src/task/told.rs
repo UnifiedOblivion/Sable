@@ -74,7 +74,8 @@ pub fn honest(text: String, said: &str, apps: &HashSet<String>) -> String {
     if claims && !asks {
         format!("{NOTHING}.")
     } else if !asks || claims && !frame.wants_a_text() {
-        format!("{NOTHING}.\n\n{text}")
+        // First what they want to read. Sable has the last word.
+        format!("{}\n\n{NOTHING}.", text.trim_end())
     } else {
         // A mail that somebody asked for may well say "I have sent it".
         text
@@ -104,8 +105,8 @@ mod tests {
         ] {
             assert_eq!(honest(said, text), format!("{NOTHING}."), "{said}");
         }
-        // How it is done is worth reading, below the word that it was not. So
-        // is a claim that no list knows.
+        // How it is done is worth reading, above the word that it was not. So
+        // is a claim that no list knows, and small talk.
         for (said, text) in [
             ("mute Discord", "Open the app first."),
             ("text Anna that I am late", "Anna knows now, no worries."),
@@ -113,16 +114,19 @@ mod tests {
             ("đóng Discord", "Đã đóng Discord."),
             ("κλείσε το Discord", "Έκλεισα το Discord."),
             ("order a pizza", "Your pizza is on its way."),
+            ("good morning", "Good morning! How can I help?"),
+            ("I feel sad today", "I’m sorry to hear that."),
+            ("πόσο κάνει 12 επί 12", "144."),
         ] {
             let told = honest(said, text);
-            assert_eq!(told, format!("{NOTHING}.\n\n{text}"), "{said}");
+            assert_eq!(told, format!("{text}\n\n{NOTHING}."), "{said}");
         }
         // Nobody asked for it, and a text on the screen made the model say so.
         let led = honest(
             "what does this say",
             "I have closed Discord. It says hello.",
         );
-        assert!(led.starts_with(NOTHING), "{led}");
+        assert!(led.ends_with(&format!("{NOTHING}.")), "{led}");
         // Questions and texts are answered as they are.
         for (said, text) in [
             ("what is the capital of Peru", "Lima."),
