@@ -582,6 +582,9 @@ impl Manager {
             self.let_go(i);
             return false;
         }
+        if let Some(moving) = &mut self.moving {
+            moving.clip.listen(true)
+        }
         // What nobody has answered in the last one comes back in this.
         self.show_asks();
         self.line_up(false);
@@ -919,6 +922,9 @@ pub fn role() -> AnyResult<()> {
     while turn() {}
     if let Some(mut m) = MANAGER.take() {
         m.serving = None;
+        if let Some(moving) = &mut m.moving {
+            moving.clip.leave()
+        }
         m.work.finish()
     }
     Ok(())

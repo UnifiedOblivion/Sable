@@ -110,7 +110,7 @@ pub fn holders(root: &Path) -> Vec<String> {
     names
 }
 /// What a running program calls itself, or the name of its file.
-fn program(id: u32) -> Option<String> {
+pub fn program(id: u32) -> Option<String> {
     unsafe {
         let process = Owned::new(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, id).ok()?);
         let mut name = vec![0u16; 1024];

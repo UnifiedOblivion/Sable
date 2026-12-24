@@ -27,6 +27,41 @@ pub fn no_window(program: &str) -> String {
     format!("{program} has no window to go to")
 }
 
+/// What a file is called that is made of a picture or a text, until somebody
+/// says otherwise.
+pub const PICTURE: &str = "Picture";
+pub const TEXT: &str = "Text";
+/// Another program did not let go of the clipboard.
+pub const NOT_COPIED: &str = "Nothing was copied. Another program is using the clipboard";
+/// It was emptied since the menu was opened.
+pub const NOTHING: &str = "There is nothing to paste";
+/// While another program is asked for files, and while they come.
+pub fn takes(who: Option<&str>, comes: bool) -> String {
+    let who = who.unwrap_or("the other program");
+    match comes {
+        true => format!("Receiving files from {who}"),
+        false => format!("Waiting for {who}"),
+    }
+}
+/// How much of them is here. `all` is nought where the program has not said.
+pub fn so_much(got: u64, all: u64) -> String {
+    let mut text = String::new();
+    size(got, &mut text);
+    if all > 0 {
+        text.push_str(" of ");
+        size(all.max(got), &mut text)
+    }
+    text
+}
+pub fn broke(who: Option<&str>) -> String {
+    let who = who.unwrap_or("The other program");
+    format!("{who} stopped in the middle, so nothing was copied. Try again there")
+}
+pub fn bad_name(who: Option<&str>, name: &str) -> String {
+    let who = who.unwrap_or("The other program");
+    format!("Nothing was copied. {who} calls a file “{name}”, which no folder can take")
+}
+
 /// The name of a file as a person knows it. Not every name is text, and the
 /// top of a drive has none.
 pub fn name(path: &Path) -> String {

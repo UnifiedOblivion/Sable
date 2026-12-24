@@ -885,9 +885,9 @@ pub(crate) mod tests {
         let two = files
             .iter()
             .flat_map(|(n, two)| two.map(|t| (*n, t.0, t.1, 0)));
-        let row = |(i, (name, _)): (usize, &(&str, [(u64, i64); 2]))| Row {
+        let row = |i: usize| Row {
             id: i as u32 + 7,
-            name: (*name).into(),
+            name: files[i].0.into(),
             more: "Photos".into(),
             acts: acts.clone(),
             two: Some([i as u32 * 2, i as u32 * 2 + 1]),
@@ -895,7 +895,7 @@ pub(crate) mod tests {
         Sayings {
             number: 5,
             title: "These files already exist".into(),
-            rows: files.iter().enumerate().map(row).collect(),
+            rows: (0..files.len()).map(row).collect(),
             list: Arc::new(Listing::sample(two)),
             paths: files
                 .iter()

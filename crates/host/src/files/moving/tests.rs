@@ -4,6 +4,9 @@ use crate::files::jobs::room::Room;
 use ::files::{Button, Key, Mods};
 use std::sync::atomic::Ordering::SeqCst;
 
+pub mod apart;
+mod clip;
+
 const PLAIN: Mods = Mods {
     ctrl: false,
     shift: false,
@@ -26,7 +29,7 @@ fn join(room: &Arc<Room>) {
         let (post, joins) = (m.post.clone(), m.post.clone());
         let jobs = Jobs::new(&room.home(), room.start(), move || post.send(News::Jobs));
         let ear = Ear::new(move || joins.send(News::Worker)).unwrap();
-        m.moving = Some(Moving::new(jobs, Some(ear)))
+        m.moving = Some(Moving::new(jobs, Some(ear), m.post.clone()))
     });
 }
 /// Do something in the first window as if a person did.
@@ -126,7 +129,8 @@ fn says(name: &str) -> impl Fn(&mut Manager) -> bool + '_ {
             .layout
             .controls
             .iter()
-            .any(|c| c.name == name)
+            // The window has a button to close it too.
+            .any(|c| c.name == name && matches!(c.spot, Spot::Ledger(_) | Spot::Doing(_)))
     }
 }
 fn asked(m: &mut Manager) -> bool {
