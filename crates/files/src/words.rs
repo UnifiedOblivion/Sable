@@ -36,6 +36,7 @@ pub const COLUMNS: &str = "Columns";
 pub const NO_ROOM: &str = "no room now";
 /// What a screen reader calls the lists under the two arrows.
 pub const VISITS: (&str, &str) = ("Folders to go back to", "Folders to go forward to");
+/// The type of a folder, until Windows has said what it calls it.
 pub const FOLDER: &str = "Folder";
 pub const HIDDEN: &str = "hidden";
 /// What a cloud's program says of a file.
@@ -86,18 +87,14 @@ pub fn room(d: &Drive, ejecting: bool, long: bool) -> String {
         None => NOTHING_IN.into(),
     }
 }
-/// A place that is no folder.
-pub fn place(place: Place) -> &'static str {
+/// A place that is no folder. The last two are called as Windows calls them,
+/// and so until it has said how: see [`crate::Shared::place`].
+pub(crate) fn place(place: Place) -> &'static str {
     match place {
         Place::Home => "Home",
         Place::Pc => "This PC",
         Place::Bin => "Recycle Bin",
     }
-}
-/// The place somebody writes by its name.
-pub fn place_called(text: &str) -> Option<Place> {
-    let named = |p: &Place| place(*p).to_lowercase() == text.trim().to_lowercase();
-    Place::ALL.into_iter().find(named)
 }
 /// What a screen reader calls the parts that have no words on them. The
 /// first also stands over the places at the side.
@@ -121,6 +118,49 @@ pub fn sorted(by: By, down: bool) -> &'static str {
 /// What it says when a folder has come up.
 pub fn arrived(name: &str, status: &str) -> String {
     format!("{name}, {status}")
+}
+/// What it says of what a command has just changed.
+pub fn by_order(column: &str, sorted: &str) -> String {
+    format!("{column}, {sorted}")
+}
+pub fn hidden_files(shown: bool, status: &str) -> String {
+    match shown {
+        true => format!("Hidden files shown, {status}"),
+        false => format!("Hidden files not shown, {status}"),
+    }
+}
+pub fn side_bar(open: bool) -> &'static str {
+    match open {
+        true => "Side bar open",
+        false => "Side bar folded",
+    }
+}
+pub fn preview_pane(open: bool) -> &'static str {
+    match open {
+        true => "Preview pane open",
+        false => "Preview pane closed",
+    }
+}
+pub fn column_shown(column: &str, on: bool) -> String {
+    match on {
+        true => format!("{column} shown"),
+        false => format!("{column} not shown"),
+    }
+}
+/// How many folders the path box has found for what is typed.
+pub fn suggestions(n: usize) -> String {
+    match n {
+        1 => "1 suggestion".into(),
+        n => format!("{} suggestions", counted(n)),
+    }
+}
+/// What it adds to a name with signs in it that nobody sees, and that may
+/// turn its letters round. `ending` is the one the file really goes by.
+pub fn hides_signs(ending: &str) -> String {
+    match ending {
+        "" => "hidden signs in the name".into(),
+        ending => format!("hidden signs in the name, ends in {ending}"),
+    }
 }
 /// The arrow behind a part of the path.
 pub fn inside(name: &str) -> String {
@@ -221,6 +261,10 @@ pub const ONLY_ONLINE: &str = "This file is online only";
 pub const FETCH: &str = "Download to preview";
 pub const FETCHING: &str = "Downloading";
 pub const NOT_FETCHED: &str = "This file could not be downloaded";
+/// The same for one on a network drive, for those who want none of them read
+/// before they say so in Settings.
+pub const ON_NETWORK: &str = "This is on a network drive";
+pub const LOOK_IN: &str = "Show the preview";
 /// Over the files of a folder that were written last.
 pub const NEWEST: &str = "Newest";
 /// How large an image is.
@@ -378,7 +422,8 @@ pub fn fold_group(name: &str, folded: bool) -> String {
         false => format!("Fold {name}"),
     }
 }
-pub fn home(home: Home) -> &'static str {
+/// The same for the folders Windows gives everyone.
+pub(crate) fn home(home: Home) -> &'static str {
     match home {
         Home::Desktop => "Desktop",
         Home::Downloads => "Downloads",
@@ -505,6 +550,10 @@ const MONTHS: [&str; 12] = [
 /// When a file was written: the hour today, the day this year, and the year
 /// before that. One form for each, so a column can be scanned.
 pub fn moment(m: Moment, now: Moment, day_first: bool, whole_day: bool, out: &mut String) {
+    // The first year Windows can count is what stands where there is no date.
+    if m.year <= 1601 {
+        return;
+    }
     let clock = |out: &mut String| {
         let _ = if whole_day {
             write!(out, "{}:{:02}", m.hour, m.minute)
@@ -544,13 +593,15 @@ pub struct State {
     pub more: String,
     pub step: &'static str,
 }
-pub fn empty(hidden: usize) -> State {
+/// `hidden` are those a key shows, and `system` those only Settings does.
+pub fn empty(hidden: usize, system: usize) -> State {
     State {
         title: "This folder is empty".into(),
-        more: match hidden {
-            0 => String::new(),
-            1 => "It holds 1 hidden file. Ctrl+H shows it.".into(),
-            n => format!("It holds {} hidden files. Ctrl+H shows them.", counted(n)),
+        more: match (hidden, system) {
+            (0, 0) => String::new(),
+            (0, _) => "It holds only files of Windows itself.".into(),
+            (1, _) => "It holds 1 hidden file. Ctrl+H shows it.".into(),
+            (n, _) => format!("It holds {} hidden files. Ctrl+H shows them.", counted(n)),
         },
         step: GO_UP,
     }
@@ -675,6 +726,7 @@ fn sizes_and_days_are_written_one_way() {
     assert_eq!(when(9, 13, 2026, false, true), "Dec 23 13:20");
     assert_eq!(when(9, 13, 2025, true, true), "23 Dec 2025");
     assert_eq!(when(900, 13, 2024, false, true), "Dec 23, 2024");
+    assert_eq!(when(900, 13, 1601, false, true), "");
     // A file from tomorrow has its day too.
     assert_eq!(when(-1, 13, 2026, false, true), "Dec 23 13:20")
 }

@@ -30,6 +30,29 @@ Moving along the tabs of a Notch shows each tab as you reach it.
 | Search | Type, then use Up and Down to choose a result and Enter to open it. `Ctrl+K` lists its actions and `Ctrl+P` shows the preview. |
 | Capture | Tab goes through the open windows, then the displays. Enter takes the one that is marked. Tab or the arrow keys then move along the tools, and Enter or Space presses one. Each tool also has its own letter. Esc cancels. |
 
+## Files
+
+`F6` goes from one part of the window to the next: the list, the preview, the side, the tabs, the path, the filter and the heads of the columns. `Shift+F6` goes back. A ring marks the part you are in.
+
+| Key | What it does |
+| --- | --- |
+| Arrow keys, Page Up, Page Down, Home, End | Move through the list. With Shift they choose on the way, with Ctrl they only move |
+| Letters | Go to the next name that begins with them |
+| Enter, Ctrl+Enter | Open it, or open it in a new tab |
+| Space | Show what is in a file. The arrow keys turn its pages when the preview has the keyboard, and Shift+Left and Shift+Right change its width |
+| Alt+Left, Alt+Right, Alt+Up | Back, forward, and to the folder above |
+| Ctrl+L | Type a path |
+| Ctrl+F | Filter the list |
+| Ctrl+T, Ctrl+W, Ctrl+Tab | New tab, close it, next tab |
+| `Ctrl+\`, then Tab | Show two folders, and go to the other one |
+| Ctrl+H | Show or hide hidden files |
+| Ctrl+Shift+P | List every command with its key |
+| Menu key, Shift+F10 | Open the menu |
+
+A screen reader hears each file with its type, date and size, whether it is chosen, and its place among all of them. It hears when you come to another folder and how many files are there, when a folder takes long or can't be opened, and what a command has changed. A name with hidden signs that turn the text round says so.
+
+Files follows the text size of Windows (**Settings → Accessibility → Text size**) up to 225%. With Reduced motion nothing slides or fades.
+
 ## What a screen reader hears
 
 - The name of each item and how it stands: how many windows an app has open, whether an agent is waiting for you, whether a switch is on, how far a level is up.
@@ -49,6 +72,8 @@ Turn on a contrast theme in Windows and the Dock, both Notches, Search, menus, c
 - Drawing a region or a Circle needs a pointer. From the keyboard, a capture takes a whole window or display.
 - Pinned captures can't be reached with the keyboard.
 - Pins on the Dock can't be put in a new order from the keyboard. Use **Settings → Dock**.
+- In Files, tabs can't be put in a new order from the keyboard, and the line between two folders can't be moved.
+- The text size of Windows changes Files only. The Dock, both Notches and Search keep theirs.
 - A screen reader reads the text in Search as a whole, not letter by letter as you move the caret.
 
 ## How it works

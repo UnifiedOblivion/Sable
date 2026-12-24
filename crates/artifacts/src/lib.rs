@@ -10,15 +10,19 @@
 //! worker that makes a record writes it through a `Writer` and tells the
 //! thread that holds the `Store`, which then remembers it.
 //!
-//! The failing drive `D:` is never named: a store rooted there does not
-//! open, and a file kept there is not taken.
+//! A drive that Sable leaves alone is never touched: a store rooted there does
+//! not open, and a file kept there is not taken. The record of one that was
+//! taken earlier waits in the index until the drive may be used again.
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashSet, VecDeque},
     fs,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf, Prefix},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        OnceLock,
+    },
 };
 
 pub mod import;
@@ -94,13 +98,30 @@ enum Line {
 /// How a file is replaced whole: written beside itself, then renamed.
 pub type Save = fn(&Path, &[u8]) -> io::Result<()>;
 
-/// Whether a path may be read or written: on a lettered drive that is not
-/// `D:`, absolute, with no step back up.
+/// Says whether the drive with this letter is left alone.
+pub type Apart = fn(char) -> bool;
+static APART: OnceLock<Apart> = OnceLock::new();
+/// The program knows which drives it leaves alone, and says so before any
+/// store is opened. Until then it is `D:`.
+pub fn leave_alone(which: Apart) {
+    let _ = APART.set(which);
+}
+/// The letter of a whole path on a lettered drive, with no step back up.
+fn letter(path: &Path) -> Option<char> {
+    let Some(Component::Prefix(p)) = path.components().next() else {
+        return None;
+    };
+    let Prefix::Disk(letter) = p.kind() else {
+        return None;
+    };
+    let whole = path.is_absolute() && !path.components().any(|p| p == Component::ParentDir);
+    whole.then(|| char::from(letter).to_ascii_uppercase())
+}
+/// Whether a path may be read or written: a whole one, on a drive that is not
+/// left alone.
 pub fn allowed(path: &Path) -> bool {
-    matches!(path.components().next(), Some(Component::Prefix(p))
-        if matches!(p.kind(), Prefix::Disk(b) if !b.eq_ignore_ascii_case(&b'D')))
-        && path.is_absolute()
-        && !path.components().any(|p| p == Component::ParentDir)
+    let apart = |l| APART.get().map_or(l == 'D', |apart| apart(l));
+    letter(path).is_some_and(|l| !apart(l))
 }
 fn refused(what: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, format!("{what} is refused"))
@@ -365,12 +386,14 @@ impl Store {
                 Err(_) => {}
             }
         }
-        // A record whose file is somewhere it may not be is not kept.
-        live.retain(|a| a.file.as_deref().is_none_or(allowed));
+        // A record whose file is nowhere it could ever be is not kept.
+        live.retain(|a| a.file.as_deref().is_none_or(|f| letter(f).is_some()));
         live.sort_by_key(|a| a.id);
-        if lines != live.len() + newer.len() {
+        let may = |a: &Artifact| a.file.as_deref().is_none_or(allowed);
+        let (mut live, waits): (Vec<_>, Vec<_>) = live.into_iter().partition(may);
+        if lines != live.len() + waits.len() + newer.len() {
             let mut out = Vec::with_capacity(text.len());
-            for a in &live {
+            for a in live.iter().chain(&waits) {
                 serde_json::to_writer(&mut out, &Line::Add { a: a.clone() })?;
                 out.push(b'\n')
             }
@@ -380,11 +403,10 @@ impl Store {
             }
             save(&index, &out)?
         }
-        if let Some(last) = live.last() {
-            LAST.fetch_max(last.id, Ordering::SeqCst);
-        }
-        let source_keys: HashSet<Box<str>> =
-            live.iter().filter_map(|a| a.source_key.clone()).collect();
+        let last = |of: &[Artifact]| of.last().map_or(0, |a| a.id);
+        LAST.fetch_max(last(&live).max(last(&waits)), Ordering::SeqCst);
+        let all = live.iter().chain(&waits);
+        let source_keys: HashSet<Box<str>> = all.filter_map(|a| a.source_key.clone()).collect();
         let total = live.len();
         let rows = live.split_off(total.saturating_sub(KEEP)).into();
         Ok(Self {
@@ -770,20 +792,27 @@ mod tests {
             .is_err());
         assert!(store.get(id).unwrap().file.is_none());
         assert_eq!((store.len(), lines(&root).len()), (1, 1));
-        // A line someone wrote by hand that points there is not loaded.
+        // A file that was taken before its drive was left alone. Its record is
+        // not loaded, and stays in the index for the day it may be again, also
+        // when that is written anew. One on a server never was.
         fs::OpenOptions::new()
             .append(true)
             .open(root.join(INDEX))
             .unwrap()
             .write_all(
                 br#"{"op":"add","a":{"id":5,"kind":"File","at":5,"title":"x","file":"D:\\x.png"}}
+{"op":"add","a":{"id":6,"kind":"File","at":6,"title":"x","file":"\\\\server\\x.png"}}
 "#,
             )
             .unwrap();
         drop(store);
-        let again = Store::open(&root, save).unwrap();
-        assert_eq!(again.len(), 1);
-        assert!(lines(&root).iter().all(|l| !l.contains("D:")));
+        for _ in 0..2 {
+            let again = Store::open(&root, save).unwrap();
+            assert_eq!((again.len(), again.total()), (1, 1));
+            let kept = lines(&root);
+            let of = |text: &str| kept.iter().filter(|l| l.contains(text)).count();
+            assert_eq!((kept.len(), of("D:"), of("server")), (2, 1, 0))
+        }
         let _ = fs::remove_dir_all(&root);
     }
     /// Ids are the time in milliseconds, and never repeat: not within one

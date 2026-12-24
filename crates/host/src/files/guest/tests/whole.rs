@@ -126,7 +126,7 @@ impl Stage {
         }
     }
 }
-const LOOK: Look = Look {
+pub const LOOK: Look = Look {
     at: [200, 200, 200, 200],
     keys: true,
     shift: false,

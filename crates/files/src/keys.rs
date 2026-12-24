@@ -1,7 +1,7 @@
 //! What each key does. The keys are Windows' own wherever it has one.
 use crate::{
-    groups::GROUPS, menu::Change, pane::Slide, words, Deed, Files, Key, Mods, Part, Row, Shape,
-    Spot, Want, Whole,
+    groups::GROUPS, menu::Change, pane::Slide, preview::Press, words, Deed, Files, Key, Mods, Part,
+    Row, Seen, Shape, Spot, Want, Whole,
 };
 use platform_win::listing::{By, Place, Sort, FOLDER};
 
@@ -203,6 +203,10 @@ impl Files {
                 self.clear_filter();
                 return true;
             }
+            Key::Tab if m.shift && !m.ctrl && !m.alt => {
+                self.next_part(true);
+                return true;
+            }
             // From the filter on to what it has left.
             Key::Enter | Key::Down | Key::Tab if !m.ctrl && !m.alt => {
                 self.part = Part::List;
@@ -373,7 +377,13 @@ impl Files {
         Some(if f.filter.trim().is_empty() && f.is_bin() {
             words::empty_bin()
         } else if f.filter.trim().is_empty() {
-            words::empty(f.list.len())
+            // What Ctrl+H would bring, and what only Settings would.
+            let system = f.choices.system;
+            let with = match system {
+                true => Seen::All,
+                false => Seen::Hidden,
+            };
+            words::empty(f.how_many(with) - f.all, f.list.len() - f.how_many(with))
         } else {
             words::no_match(&f.filter)
         })
@@ -459,20 +469,24 @@ impl Files {
             Deed::SelectNone => self.choose(|f| f.chosen.clear()),
             Deed::Invert => self.choose(|f| f.invert()),
             Deed::Hidden => {
-                let show = !self.shared.borrow().hidden;
-                self.shared.borrow_mut().hidden = show;
-                self.show_hidden();
-                self.want(Want::Keep)
+                self.decide(|c| c.hidden = !c.hidden);
+                let shown = self.choices().hidden;
+                self.told = Some(words::hidden_files(shown, &self.tally()))
             }
             Deed::CopyPath => self.copy_path(),
             Deed::Side => {
                 self.folded = !self.folded;
+                // The button itself says so to whoever is on it.
+                let told = words::side_bar(!self.is_folded());
+                self.told = (self.stop_at() != Some(Spot::Fold)).then(|| told.into());
                 self.want(Want::Keep)
             }
             Deed::Split => self.split(),
             Deed::Preview => self.preview(),
             Deed::Beside => {
                 self.beside.on = !self.beside.on;
+                let told = words::preview_pane(self.beside.on);
+                self.told = (self.stop_at() != Some(Spot::Preview)).then(|| told.into());
                 self.want(Want::Keep)
             }
             Deed::OtherPane => {
@@ -527,7 +541,12 @@ impl Files {
             Deed::Group(by) => self.group(by),
             Deed::Show(by) => {
                 if let Some(c) = self.pane_mut().columns.get_mut(by) {
-                    c.on = !c.on
+                    c.on = !c.on;
+                    let on = c.on;
+                    // In the list of the columns its own line says so.
+                    let name = self.choice_name(&crate::Choice::Column(by));
+                    let told = words::column_shown(&name, on);
+                    self.told = self.listed().is_none().then_some(told)
                 }
                 self.keep_view()
             }
@@ -542,20 +561,8 @@ impl Files {
         let pane = self.pane_mut();
         pane.slide = None;
         if let Some(f) = &mut pane.folder {
-            how(f)
-        }
-    }
-    /// Hidden files came or went in every window.
-    pub fn show_hidden(&mut self) {
-        let show = self.shared.borrow().hidden;
-        let room = self.room(0);
-        for pane in self.tabs.iter_mut().flat_map(|t| &mut t.panes) {
-            pane.slide = None;
-            let g = pane.grid(room);
-            if let Some(f) = &mut pane.folder {
-                f.set_hidden(show);
-                f.top = f.top.min(f.most(&g, room.high))
-            }
+            how(f);
+            self.told = Some(self.tally())
         }
     }
     pub fn refresh(&mut self) {
@@ -592,8 +599,7 @@ impl Files {
         self.note = Some(words::copied(picked.len()))
     }
     fn set_row(&mut self, row: Row) {
-        self.row = row;
-        self.want(Want::Keep)
+        self.decide(|c| c.row = row)
     }
     /// Show the folder in rows or as pictures from now on. A page looks as it
     /// does.
@@ -601,6 +607,7 @@ impl Files {
         let pane = self.pane_mut();
         if pane.page.is_none() && pane.shape != shape {
             pane.shape = shape;
+            self.told = Some(words::deed(Deed::Look(shape)).0.into());
             self.keep_view()
         }
         if self.part == Part::Header {
@@ -621,6 +628,8 @@ impl Files {
         let want = p.sort_by(Sort { by, down, ..old }, room);
         self.wants.extend(want);
         self.tabs[self.tab].pane = pane;
+        let column = self.choice_name(&crate::Choice::Column(by));
+        self.told = Some(words::by_order(&column, words::sorted(by, down)));
         self.keep_view()
     }
     /// The folder is looked at in this way from now on.
@@ -655,6 +664,8 @@ impl Files {
             (Part::Side, Spot::Pin(_) | Spot::Place(_) | Spot::Drive(_)) => true,
             (Part::Side, Spot::Eject(_) | Spot::Fold) => true,
             (Part::Header, Spot::Column(i, _)) => i == pane,
+            (Part::Look, Spot::LookAt(over, Press::Fetch)) => over == self.peeks(),
+            (Part::Look, Spot::ClosePeek) => true,
             _ => false,
         };
         let all = self.layout.controls.iter().map(|c| c.spot);
@@ -668,8 +679,9 @@ impl Files {
             .copied()
     }
     pub(crate) fn next_part(&mut self, back: bool) {
-        const ROUND: [Part; 6] = [
+        const ROUND: [Part; 7] = [
             Part::List,
+            Part::Look,
             Part::Side,
             Part::Tabs,
             Part::Bar,
@@ -681,7 +693,13 @@ impl Files {
         for _ in ROUND {
             at = (at + if back { ROUND.len() - 1 } else { 1 }) % ROUND.len();
             self.part = ROUND[at];
-            if matches!(self.part, Part::List | Part::Filter) || !self.stops().is_empty() {
+            let there = match self.part {
+                Part::List | Part::Filter => true,
+                // It is read there, whether there is a button in it or not.
+                Part::Look => self.looks_in(),
+                _ => !self.stops().is_empty(),
+            };
+            if there {
                 break;
             }
         }
@@ -700,6 +718,9 @@ impl Files {
         let n = self.stops().len();
         let at = self.place.min(n.saturating_sub(1));
         if self.part == Part::Header && self.header_key(key, m) {
+            return;
+        }
+        if self.part == Part::Look && self.look_key(key, m) {
             return;
         }
         if let (Key::Down, Part::Bar) = (key, self.part) {

@@ -6,6 +6,7 @@ use platform_win::{
     listing::{kind, now_ticks, Drive, DriveKind, Home, Used},
 };
 use render::{InterfaceStyle, Material, Preferences, SurfaceId};
+mod everyone;
 mod groups;
 mod names;
 mod preview;
@@ -306,8 +307,7 @@ fn scenes(l: &Look) {
         let mut s = stage(1.);
         s.f.size = (940., 560.);
         s.show(r"C:\Users\one\Projects\Sable", &files);
-        s.f.shared.borrow_mut().hidden = true;
-        s.f.show_hidden();
+        s.f.decide(|c| c.hidden = true);
         s.f.lay();
         s
     };
@@ -497,8 +497,7 @@ fn icons(l: &Look, scale: f32) {
     let mut s = stage(scale);
     s.f.size = (1000., 700.);
     s.show(r"C:\Users\one\Projects\Sable", &hard());
-    s.f.shared.borrow_mut().hidden = true;
-    s.f.show_hidden();
+    s.f.decide(|c| c.hidden = true);
     let shift = Mods {
         shift: true,
         ..CTRL
@@ -618,8 +617,7 @@ fn pictures(l: &Look, scale: f32) {
         ("0 Holiday", 1, 1, 0x10),
     ]);
     s.show(r"C:\Users\one\Pictures\Morocco", &files);
-    s.f.shared.borrow_mut().hidden = true;
-    s.f.show_hidden();
+    s.f.decide(|c| c.hidden = true);
     let shapes = [
         (4, 3),
         (4, 3),
@@ -714,6 +712,9 @@ macro_rules! looks {
                 }
                 if wanted("groups") {
                     groups::groups(&LOOKS[$i], scale)
+                }
+                if wanted("everyone") {
+                    everyone::everyone(&LOOKS[$i], scale)
                 }
             }
             if wanted("scenes") {

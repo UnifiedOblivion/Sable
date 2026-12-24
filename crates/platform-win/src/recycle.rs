@@ -1,7 +1,7 @@
 //! The Recycle Bin, one allowed drive at a time.
 //!
 //! Windows lets a caller ask about "every drive at once" by passing no
-//! root. This PC has a failing `D:` that must never be touched, so nothing
+//! root. Some drives are left alone, a failing one above all, so nothing
 //! here can pass no root: every call goes through `root()`, which hands
 //! back the text of one allowed fixed drive or nothing at all.
 use super::*;
@@ -35,8 +35,9 @@ impl Bin {
     }
 }
 /// The text of a drive root the bin may be asked about: an allowed, fixed
-/// drive written `X:\`. `D:`, an empty path and anything that is not a bare
-/// drive root give nothing, and the caller then makes no call.
+/// drive written `X:\`. One that is left alone, an empty path and anything
+/// that is not a bare drive root give nothing, and the caller then makes no
+/// call.
 fn root(drive: &Path) -> Option<HSTRING> {
     if !files::drive_root(drive) {
         return None;

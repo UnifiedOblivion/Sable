@@ -406,6 +406,8 @@ export type Snapshot = {
   agents: AgentTools
   dock_shortcuts: BuiltIn[]; dock_widgets: BuiltIn[]; max_pins: number; displays: Display[]
   preferences: Prefs; folders: string[]; fixed_drives: string[]; roots: string[]; custom: string[]
+  /** The letters of the drives Sable leaves alone. */
+  left_alone?: string[]
   controls: Control[]; materials: Material[]; hardware: Hardware; voice: VoiceStatus; import?: ImportStatus
   glass: { active: number; available: boolean; tunable?: boolean }
   everything_running: boolean; hotkey: string; hotkey_status?: Record<string, HotkeyStatus>; writable?: boolean
@@ -414,8 +416,9 @@ export type Snapshot = {
   /** What Windows calls the program it opens folders with, and whether Sable can tell when a window
       of it has come. Nothing when that is File Explorer. */
   file_manager?: { name: string; follows: boolean } | null
-  /** Sable as the program Windows opens folders with. Nothing until the General page has asked. */
+  /** Sable as the program Windows opens folders with. Nothing until the page of Files has asked. */
   folder_opening?: FolderOpening | null
+  files?: FilesPage | null
   player?: {title: string; artist: string; playing: boolean}
   weather: Weather | null; dock_pins: Pin[]; system_reduced: boolean; system_opaque:boolean; clock: string
 }
@@ -433,6 +436,34 @@ export type FolderOpening = {
   portable: boolean
   /** What opens each kind of place now. No name is File Explorer. */
   who: { what: string; name?: string | null }[]
+}
+/** What was chosen for the windows of Files, by the names it is kept under. */
+export type FilesChoices = {
+  start: 'home' | 'this_pc'; tabs: boolean; ready: boolean
+  rows: 'low' | 'middle' | 'high'; view: 'details' | 'small' | 'medium' | 'large'; group: 'none' | 'type' | 'date' | 'size'
+  hidden: boolean; system: boolean; endings: boolean; windows_icons: boolean
+  pictures: boolean; network: boolean
+}
+/** The page of Files. Nothing of it is read while another page is open. */
+export type FilesPage = {
+  choices: FilesChoices
+  /** How the file with the choices was found. `copied`: it was damaged, and the last good copy stands in. */
+  found: 'whole' | 'copied' | 'lost' | 'held'
+  /** The last choice could be written down. */
+  kept: boolean
+  /** Nothing until every drive has answered, or had its time. One that did not goes by its letter.
+   *  `apart` is there and left alone, so nothing more is known of it. `needed`: Windows or Sable is on it. */
+  drives?: { id: string; name?: string | null; kind: 'fixed' | 'removable' | 'network' | 'apart' | 'away'; never: boolean; needed: boolean }[] | null
+  /** Drives that are left alone whatever is chosen here. */
+  alone: string[]
+  /** `damaged` is not an empty list. What is still known of it holds until it is made again. */
+  list: 'asked' | 'known' | 'damaged' | 'nobody'
+  /** The engine's own list was damaged too, and it changes nothing at all until then. */
+  stopped: boolean
+  /** The last change could not be kept. */
+  refused: boolean
+  /** Who is left out of the menu, because it hung or ended the process. */
+  out: { id: string; name: string; file: string }[]
 }
 export type Assets = { icons: Record<string, string>; wallpaper?: string | null }
 export type MemoryEntry = {id:number;body:string;topics:string;enabled:boolean;cloud:boolean;automatic:boolean}

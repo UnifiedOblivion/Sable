@@ -3,7 +3,7 @@
 //! the last window of Files, and whenever Files does.
 use super::{
     cell::{has_windows, Adds, Bell, Cell, Hall, Job, Lists, Question},
-    errands,
+    end, errands,
     known::{self, Extension, Kind},
     others,
     programs::Programs,
@@ -11,7 +11,7 @@ use super::{
     verbs::Verbs,
     whole::{self, Show},
 };
-use platform_win::{pipe, Apartment};
+use platform_win::{pipe, Apartment, Process};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -27,7 +27,7 @@ use windows::Win32::System::{Diagnostics::Debug::*, Threading::*};
 const COMES: Duration = Duration::from_secs(10);
 /// Something that was chosen, shows no window and does not end is left behind
 /// after this long.
-const LOST: Duration = Duration::from_secs(60);
+pub const LOST: Duration = Duration::from_secs(if cfg!(test) { 8 } else { 60 });
 
 /// The thread that finds out who is to be asked. It is not one of them.
 const FINDER: u16 = 0;
@@ -89,10 +89,13 @@ impl Guest {
     /// The threads of all who add something to a menu for this, and who of
     /// them is left out.
     fn those_for(&self, sorts: &known::Sorts) -> (Vec<(u16, Cell)>, Vec<u128>) {
+        // This opens the library of each of them, and one may lie on a drive
+        // that does not answer. Nobody else waits for that.
+        let all = known::extensions(sorts);
         let left = self.left.lock().unwrap().clone();
         let mut cells = self.cells.lock().unwrap();
         let (mut out, mut not) = (vec![], vec![]);
-        for one in known::extensions(sorts) {
+        for one in all {
             if left.contains(&one.who.class) {
                 not.push(one.who.class);
                 continue;
@@ -203,9 +206,24 @@ impl Guest {
         }
     }
     /// Take the wishes of Files until it is gone, or wants this process to go.
-    fn listen(&self, finder: &mpsc::Sender<Find>) {
-        let mut warm = false;
+    /// Whoever carries them out may hang, and this one hears on.
+    fn listen(&self, wishes: &mpsc::Sender<(u128, Say)>) {
         while let Some((number, say)) = self.hall.next() {
+            match say {
+                Say::Leave => return,
+                // It is one of those things from here on, or this process
+                // could go before it has begun.
+                Say::Do(..) | Say::Whole(..) | Say::Errand(..) => {
+                    self.hall.busy.fetch_add(1, Ordering::Relaxed);
+                }
+                _ => {}
+            }
+            let _ = wishes.send((number, say));
+        }
+    }
+    fn carry_out(&self, wishes: mpsc::Receiver<(u128, Say)>, finder: &mpsc::Sender<Find>) {
+        let mut warm = false;
+        for (number, say) in wishes {
             match say {
                 Say::Rules { left, alone } => {
                     *self.left.lock().unwrap() = left.into_iter().collect();
@@ -230,9 +248,11 @@ impl Guest {
                 Say::Do(id, at) => {
                     let (slot, id) = ((id >> 16) as u16, id as u16);
                     let mut cells = self.cells.lock().unwrap();
-                    if let Some(cell) = cells.take(slot) {
-                        self.hall.busy.fetch_add(1, Ordering::Relaxed);
-                        cell.put(Job::Do(number, id, at))
+                    match cells.take(slot) {
+                        Some(cell) => cell.put(Job::Do(number, id, at)),
+                        None => {
+                            self.hall.busy.fetch_sub(1, Ordering::Relaxed);
+                        }
                     }
                     cells.all().for_each(|c| c.1.put(Job::Forget))
                 }
@@ -246,11 +266,9 @@ impl Guest {
                         look,
                         out,
                     };
-                    self.hall.busy.fetch_add(1, Ordering::Relaxed);
                     show.run(self.hall.clone(), self.slot())
                 }
                 Say::Errand(task, on, at) => {
-                    self.hall.busy.fetch_add(1, Ordering::Relaxed);
                     errands::run(self.hall.clone(), (number, self.slot()), task, on, at)
                 }
                 Say::Leave => return,
@@ -258,16 +276,23 @@ impl Guest {
         }
     }
 }
-/// End at once. The code of others is not asked to put itself away: that is
-/// where it would hang.
-fn end() -> ! {
-    unsafe {
-        let _ = TerminateProcess(GetCurrentProcess(), 0);
-    }
-    std::process::abort()
+/// End this process once Files has gone, or `told` says that it is to go. This
+/// takes no lock and asks nobody: whatever hangs in here may have any of them.
+fn watch(hall: Arc<Hall>, files: u32, told: pipe::End) {
+    std::thread::spawn(move || {
+        match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, files) } {
+            Ok(files) => told.comes_before(&Process(files)),
+            // It has gone already, and whoever listens finds that out.
+            Err(_) => told.comes_within(INFINITE),
+        };
+        whole::close();
+        stay(&hall);
+        end::end()
+    });
 }
 /// Wait until nothing that was begun is open any more: a dialog of an
-/// extension, or Windows' own properties.
+/// extension, or Windows' own properties. What hangs without a window is not
+/// waited for longer than [`LOST`].
 fn stay(hall: &Hall) {
     let mut seen = Instant::now();
     loop {
@@ -294,8 +319,11 @@ pub fn run(name: &str) -> crate::AnyResult<()> {
         // names it instead.
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     }
+    end::begins();
     let pipe = pipe::Pipe::connect(name, Instant::now() + COMES)?;
+    let (files, told) = (pipe.other, pipe::End::new()?);
     let hall = Arc::new(Hall::new(Arc::new(pipe)));
+    watch(hall.clone(), files, told.clone());
     let guest = Arc::new(Guest {
         hall: hall.clone(),
         slots: AtomicU16::new(FINDER + 1),
@@ -309,12 +337,13 @@ pub fn run(name: &str) -> crate::AnyResult<()> {
         let _apartment = Apartment::enter();
         questions.into_iter().for_each(|q| finds.find(q))
     });
+    let (to, wishes) = mpsc::channel();
+    let hand = guest.clone();
+    std::thread::spawn(move || hand.carry_out(wishes, &finder));
     hall.say(0, &Hear::Ready);
     std::thread::spawn(move || {
-        guest.listen(&finder);
-        whole::close();
-        stay(&guest.hall);
-        end()
+        guest.listen(&to);
+        told.end()
     });
     // This thread has an apartment, so it has a window that hears every
     // message Windows sends to all.

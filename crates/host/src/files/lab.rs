@@ -400,6 +400,69 @@ fn lab_of_the_window() {
     t.print();
     println!("\n{:.0} s in all", began.elapsed().as_secs_f64())
 }
+/// What a key costs in the filter of 100,000 files, by its two parts, and how
+/// long the folder takes to open: the least and the middle of many, for a PC
+/// that has other work as well.
+///
+/// `sable-….exe files_window::lab::lab_of_a_key --exact --ignored --nocapture`
+#[test]
+#[ignore = "Takes a quarter of a minute. Run by name, in a release build"]
+fn lab_of_a_key() {
+    let folders = [crowd("key-small", 40), crowd("key-hundred", 100_000)];
+    let least = |all: &[f64]| all.iter().copied().fold(f64::MAX, f64::min);
+    on_stage(|| {
+        let [small, hundred] = folders.each_ref().map(|f| f.0.clone());
+        open(&small, Preferences::default());
+        assert!(until(5000, is_there));
+        let card = Card::new(false).unwrap();
+        manager(|m| m.hand_over(card).unwrap());
+        let opened: Vec<f64> = (0..15)
+            .map(|_| {
+                go(&small);
+                go(&hundred)
+            })
+            .collect();
+        println!(
+            "open 100,000: least {:.1} ms, middle {:.1}",
+            least(&opened),
+            middle_of(opened.clone())
+        );
+        for word in ["report 7", "übers", "*5?.png"] {
+            let n = word.chars().count();
+            let mut all = vec![(vec![], vec![]); n];
+            for _ in 0..12 {
+                manager(|m| m.windows[0].files.act(::files::Deed::Filter));
+                for (c, (sought, drawn)) in word.chars().zip(&mut all) {
+                    settle(10);
+                    let took = manager(|m| {
+                        let from = now();
+                        m.windows[0].files.letter(c);
+                        let found = now();
+                        m.draw(0).unwrap();
+                        [found - from, now() - found]
+                    });
+                    let [a, b] = took.unwrap().map(|s| s * 1000.);
+                    sought.push(a);
+                    drawn.push(b)
+                }
+                manager(|m| {
+                    let w = &mut m.windows[0];
+                    w.files.key(::files::Key::Escape, Default::default(), false)
+                });
+            }
+            for (c, (sought, drawn)) in word.chars().zip(all) {
+                println!(
+                    "{word:?} {c:?}: found in {:.2} ms ({:.2}), drawn in {:.2} ({:.2})",
+                    least(&sought),
+                    middle_of(sought.clone()),
+                    least(&drawn),
+                    middle_of(drawn.clone())
+                )
+            }
+        }
+        leave()
+    })
+}
 
 struct Told {
     shown: f64,

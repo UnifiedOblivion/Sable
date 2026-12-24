@@ -446,7 +446,7 @@ impl Menu {
         EDGE + self.head() + i as f32 * PITCH + lines as f32 * LINE
     }
     /// What was typed stands above the rows.
-    fn head(&self) -> f32 {
+    pub fn head(&self) -> f32 {
         if self.typed.is_empty() {
             0.
         } else {

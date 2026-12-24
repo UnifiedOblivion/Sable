@@ -194,7 +194,7 @@ impl ConnectorConfig {
             public_metadata(s)
                 && !s.chars().any(char::is_control)
                 && !s.contains("..")
-                && !s.to_ascii_lowercase().contains("d:")
+                && !crate::apart::is_always_named_in(s)
         };
         connector_id(&self.id)
             && public_metadata(&self.id)
@@ -224,7 +224,7 @@ impl ConnectorConfig {
                 ConnectorTransport::LocalStdio => {
                     self.url.is_empty()
                         && clean(&self.command)
-                        && crate::files::allowed(std::path::Path::new(&self.command))
+                        && crate::files::whole(std::path::Path::new(&self.command))
                         && self.command.to_ascii_lowercase().ends_with(".exe")
                         && self.args.len() <= 32
                         && self.args.iter().all(|arg| {
@@ -2725,7 +2725,9 @@ impl Preferences {
         }
         p.preview_delay_ms = p.preview_delay_ms.clamp(150, 900);
         p.max_depth = p.max_depth.min(12);
-        p.search_roots.retain(|r| crate::files::allowed(r));
+        // One on a drive that is left alone now is not searched, and there
+        // again once the drive is.
+        p.search_roots.retain(|r| crate::files::whole(r));
         // Search is one window: "every display" means the one in use.
         if p.search_screen == Screens::All {
             p.search_screen = Screens::Active

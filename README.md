@@ -201,7 +201,7 @@ Freeze every display at once, drag a region on any display or across monitors, a
 
 ## Replace File Explorer
 
-Off until you turn it on under **Settings → General & Updates → Folders**. When Windows already opens your folders with another file manager, turning this on sends folders that other apps still open in File Explorer to your file manager too, including “Show in folder” with the file selected where supported.
+Off until you turn it on under **Settings → Files → Folders**. When Windows already opens your folders with another file manager, turning this on sends folders that other apps still open in File Explorer to your file manager too, including “Show in folder” with the file selected where supported.
 
 - **Keep one folder in File Explorer:** Hold <kbd>Shift</kbd> while opening a folder to open it in File Explorer instead.
 - **What stays in File Explorer:** Control Panel, the Recycle Bin, phones and zip files always stay in File Explorer.

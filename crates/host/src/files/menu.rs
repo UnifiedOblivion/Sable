@@ -85,6 +85,12 @@ impl Menus {
     pub fn is_open(&self) -> bool {
         self.open.is_some()
     }
+    /// Settings may have changed who is left out of the menu.
+    pub fn renew_guest(&self) {
+        if let Some(guest) = &self.others.guest {
+            guest.renew()
+        }
+    }
     /// Another device draws from now on. Nobody sees the window for menus,
     /// so it goes over to that one in the next quiet moment.
     pub fn is_old(&mut self) {

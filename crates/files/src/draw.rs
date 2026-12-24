@@ -6,7 +6,7 @@ use crate::{
     sheet::Sheet,
     words, Files, Part, Rect, Spot,
 };
-use platform_win::listing::{By, FOLDER, LINK};
+use platform_win::listing::{By, FOLDER};
 use render::{
     mix, reading, Canvas, ContrastTheme, Cut, Glyph, InterfaceStyle, Line, Look, Palette,
     Preferences, DIM, INK, TABULAR, WHITE,
@@ -17,6 +17,7 @@ mod groups;
 mod icons;
 pub(crate) mod marks;
 mod names;
+mod own;
 mod page;
 mod rows;
 mod side;
@@ -33,6 +34,24 @@ pub struct Skin {
     /// whatever lies behind the window.
     quiet: u32,
     quiet_there: u32,
+    /// The accent as a line that says where the keyboard is, on each: as it is
+    /// where that can be seen, and else darker or paler.
+    edge: u32,
+    edge_there: u32,
+}
+/// The least contrast of a line that means something.
+const SEEN: f64 = 3.;
+/// The nearest ink to `hue` that stands out from a surface, whatever lies
+/// behind the window.
+fn standing_out(p: Palette, hue: u32, under: impl Fn(u32) -> u32) -> u32 {
+    use render::accent::contrast;
+    let far = if p.light { 0 } else { WHITE };
+    let seen = |n: &u32| {
+        let all = [0, 0xffffff].into_iter();
+        all.map(&under).all(|u| contrast(*n, u) as f64 >= SEEN)
+    };
+    let mut steps = (0..20).map(|i| mix(hue, far, i as f32 / 20.));
+    steps.find(seen).unwrap_or(far)
 }
 /// The least contrast of quiet words.
 const READ: f64 = 4.6;
@@ -81,6 +100,8 @@ impl Skin {
         Self {
             quiet: quietest(body, low),
             quiet_there: quietest(sheet, high),
+            edge: standing_out(body, live, low),
+            edge_there: standing_out(sheet, live, high),
             body,
             sheet,
             hue: live,
@@ -90,6 +111,7 @@ impl Skin {
     pub(crate) fn there(&self) -> Self {
         Self {
             quiet: self.quiet_there,
+            edge: self.edge_there,
             ..*self
         }
     }
@@ -99,6 +121,21 @@ impl Skin {
     /// The light on a chosen row goes with the pointer.
     pub fn follows_pointer(&self) -> bool {
         self.is(InterfaceStyle::Sable) && !self.body.contrast
+    }
+    /// The accent as a line around what has the keyboard, brighter by so much
+    /// where the window is dark.
+    pub(crate) fn edge(&self, brighter: f32) -> u32 {
+        if self.body.light {
+            // The canvas turns greys round on a light surface, and this one
+            // is as it has to be.
+            return render::flip(self.edge);
+        }
+        mix(self.edge, WHITE, brighter)
+    }
+    /// The same in a pale window, where a white line lies around it: the
+    /// colour the rest of Sable has there.
+    pub(crate) fn halo_edge(&self) -> u32 {
+        render::flip(mix(self.hue, 0x17171c, 0.45))
     }
     /// Words that are there to be found, not to be read first.
     pub(crate) fn quiet(&self) -> u32 {
@@ -194,6 +231,7 @@ impl Under {
 impl Files {
     /// Draw the whole window. `lay` has put everything in its place.
     pub fn draw(&self, c: &Canvas, s: &Skin) {
+        self.wished.borrow_mut().clear();
         c.ground(self.under(s), Under::draw);
         let _ink = c.pale_scope(s.body.light);
         self.draw_title(c, s);
@@ -298,8 +336,11 @@ impl Files {
         if matches!(self.part, Part::List | Part::Filter) {
             return;
         }
-        if let Some(at) = self.stop_at().and_then(|spot| self.control(spot)) {
-            marks::ring(c, s, at.at)
+        let stop = self.stop_at().and_then(|spot| self.control(spot));
+        // A preview without a button has the keyboard as a whole.
+        let whole = self.layout.beside.filter(|_| self.part == Part::Look);
+        if let Some(at) = stop.map(|c| c.at).or(whole) {
+            marks::ring(c, s, at)
         }
     }
     /// The face of a button under the pointer or a finger.
@@ -378,14 +419,19 @@ impl Files {
         if let Some(note) = &self.note {
             return (note.clone(), true);
         }
+        (self.tally(), false)
+    }
+    /// What that line says while nothing is the matter: how much there is, and
+    /// how much of it is chosen.
+    pub fn tally(&self) -> String {
         let pane = self.pane();
         if self.has_page() {
-            return (self.page_status(), false);
+            return self.page_status();
         }
         let Some(f) = pane.folder.as_ref().filter(|_| !pane.is_slow(self.now)) else {
-            return (String::new(), false);
+            return String::new();
         };
-        let text = if f.chosen.count() > 0 {
+        if f.chosen.count() > 0 {
             words::selected(f.chosen.count(), f.count(), f.chosen.bytes())
         } else if !f.filter.trim().is_empty() {
             words::shown(f.count(), f.all)
@@ -395,8 +441,7 @@ impl Files {
             words::partly(f.count())
         } else {
             words::items(f.count())
-        };
-        (text, false)
+        }
     }
     /// What stands in a cell beside the name.
     pub fn cell(&self, f: &crate::Folder, entry: u32, by: By, out: &mut String) {
@@ -404,7 +449,7 @@ impl Files {
         let i = entry as usize;
         let folder = f.list.is(i, FOLDER);
         match by {
-            By::Name => out.push_str(&f.shown(entry)),
+            By::Name => out.push_str(&f.title(entry)),
             By::From => {
                 if let Some(folder) = f.list.was_in(i) {
                     out.push_str(&folder.to_string_lossy())
@@ -419,7 +464,7 @@ impl Files {
                     words::moment(m, now, shared.day_first, shared.whole_day, out)
                 }
             }
-            By::Kind if folder => out.push_str(words::FOLDER),
+            By::Kind if folder => out.push_str(self.shared.borrow().folder()),
             By::Kind => {
                 let shared = self.shared.borrow();
                 let ending = f.list.extension(f.list.kind(i));
@@ -446,23 +491,63 @@ impl Files {
             })
             .fold(head, f32::max)
     }
-    /// What a screen reader adds to a name.
-    pub fn marks_of(&self, f: &crate::Folder, entry: u32) -> Vec<&'static str> {
-        let i = entry as usize;
-        let mut out = vec![];
-        if f.list.is(i, FOLDER) {
-            out.push(words::FOLDER)
+}
+
+/// A flat fill says what is chosen in two of the styles, so it has to be seen
+/// over any desktop, and what is written on it read.
+#[test]
+fn a_chosen_row_stands_out_and_is_read() {
+    use render::accent::{contrast, over};
+    let flat = |l: &&crate::review::Look| l.style != InterfaceStyle::Sable && l.theme.is_none();
+    for l in crate::review::LOOKS.iter().filter(flat) {
+        let (s, _) = crate::review::skin(l);
+        let shown = |ink: u32| if s.body.light { render::flip(ink) } else { ink };
+        for desktop in [0, 0xffffff] {
+            let low = over(s.body.raised, s.body.seen(desktop), s.body.alpha as f64);
+            let high = over(s.sheet.raised, low, s.sheet.alpha as f64);
+            let fill = over(shown(WHITE), high, marks::tint(&s) as f64);
+            let seen = contrast(fill, high);
+            assert!(seen > 1.28, "{}: {seen:.2}", l.name);
+            let words = mix(s.there().quiet(), WHITE, 0.4);
+            let read = contrast(shown(words), fill);
+            assert!(read > 4.5, "{}: {read:.2}", l.name)
         }
-        if f.list.is(i, LINK) {
-            out.push(words::LINK)
+    }
+}
+/// In every look and with every accent, over the desktop that is hardest on
+/// it, on the window as well as on the sheet.
+#[test]
+fn the_line_around_what_has_the_keyboard_is_seen() {
+    use render::accent::{contrast, over, Accent};
+    for l in &crate::review::LOOKS[..9] {
+        for (hue, chroma) in (0..36).map(|i| (i as f32 * 10., 0.17)).chain([(0., 0.)]) {
+            let accent = Accent {
+                hue,
+                chroma,
+                ..Default::default()
+            };
+            let prefs = Preferences {
+                accent,
+                ..crate::review::skin(l).1
+            };
+            let look = prefs.look(render::SurfaceId::Search);
+            let s = Skin::of(look, true, &prefs, None);
+            let shown = |ink: u32| if s.body.light { render::flip(ink) } else { ink };
+            let sees = |ink: u32, under: u32| {
+                let seen = contrast(shown(ink), under) as f64;
+                assert!(seen >= SEEN - 0.01, "{} {hue}: {seen:.2}", l.name)
+            };
+            if s.body.light {
+                sees(s.halo_edge(), WHITE)
+            }
+            for desktop in [0, 0xffffff] {
+                let low = over(s.body.raised, s.body.seen(desktop), s.body.alpha as f64);
+                let high = over(s.sheet.raised, low, s.sheet.alpha as f64);
+                for brighter in [0., 0.2, 0.35] {
+                    sees(s.edge(brighter), low);
+                    sees(s.there().edge(brighter), high)
+                }
+            }
         }
-        out.extend(words::cloud(&f.list, i));
-        if f.list.is(i, platform_win::listing::HIDDEN) {
-            out.push(words::HIDDEN)
-        }
-        if f.cut.has(entry) {
-            out.push(words::CUT)
-        }
-        out
     }
 }

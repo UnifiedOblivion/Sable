@@ -2,6 +2,7 @@
 //! where the keyboard is and how far it is scrolled. A file is known by its
 //! place in the listing. Rows come and go with every sort and filter.
 use crate::{
+    choices::{Choices, Seen},
     groups::{Lines, Span},
     rename::{Called, Naming},
     Chosen, Grid, Mods, Picture,
@@ -63,7 +64,8 @@ pub struct Folder {
     pub icons: HashMap<u32, Option<Arc<Image>>>,
     /// Pictures of the files around what is in sight.
     pub pictures: HashMap<u32, Picture>,
-    pub show_hidden: bool,
+    /// What the user wants to see of it, and how its files are called.
+    pub choices: Choices,
     /// The files that may be shown at all.
     pub all: usize,
     /// The one whose name is being written.
@@ -82,7 +84,7 @@ pub enum Band {
     Add,
 }
 impl Folder {
-    pub fn new(l: Loaded, show_hidden: bool) -> Self {
+    pub fn new(l: Loaded, choices: Choices) -> Self {
         let mut folder = Self {
             path: l.path,
             list: l.list,
@@ -92,14 +94,19 @@ impl Folder {
             sort: l.sort,
             free: l.free,
             at: l.at,
-            show_hidden,
+            choices,
             ..Default::default()
         };
         folder.arrange();
         folder
     }
-    fn is_hidden(&self, i: usize) -> bool {
-        self.list.is(i, HIDDEN)
+    /// How many files `seen` would show.
+    pub(crate) fn how_many(&self, seen: Seen) -> usize {
+        let n = self.list.len();
+        match seen {
+            Seen::All => n,
+            _ => (0..n).filter(|i| seen.takes(&self.list, *i)).count(),
+        }
     }
     pub(crate) fn arrange(&mut self) {
         self.sift();
@@ -107,20 +114,17 @@ impl Folder {
     }
     fn sift(&mut self) {
         let n = self.list.len();
-        self.all = if self.show_hidden {
-            n
-        } else {
-            (0..n).filter(|i| !self.is_hidden(*i)).count()
-        };
+        let seen = self.choices.seen();
+        self.all = self.how_many(seen);
         if self.filter.trim().is_empty() && self.all == n {
             self.rows = self.order.clone();
             return;
         }
         // All names are gone through as they lie, which takes half the time.
         let mut kept = matching(&self.list, n, |i| i, &self.filter);
-        if !self.show_hidden {
+        if self.all < n {
             for (i, kept) in kept.iter_mut().enumerate() {
-                *kept &= !self.list.is(i, HIDDEN)
+                *kept &= seen.takes(&self.list, i)
             }
         }
         self.rows = Arc::new(those(&self.order, |i| kept[i as usize]))
@@ -154,12 +158,18 @@ impl Folder {
             None => self.path.join(self.list.part(entry as usize)),
         }
     }
-    /// The name of a file as it is shown.
+    /// The whole name of a file, as it can be read.
     pub fn shown(&self, entry: u32) -> Cow<'_, str> {
         match self.called.get(&entry) {
             Some(called) => Cow::Borrowed(&called.name),
             None => self.list.shown(entry as usize),
         }
+    }
+    /// What stands in the list for it: the same, or without its ending for
+    /// those who want none.
+    pub fn title(&self, entry: u32) -> Cow<'_, str> {
+        let given = self.called.get(&entry).map(|c| &*c.name);
+        self.choices.title(&self.list, entry, given)
     }
     /// The files that got another name since the list was read.
     pub fn given(&self) -> HashMap<u32, String> {
@@ -225,10 +235,13 @@ impl Folder {
         }
         self.only_visible()
     }
-    pub fn set_hidden(&mut self, show: bool) {
-        self.show_hidden = show;
-        self.arrange();
-        self.only_visible()
+    /// Other files are to be shown, or their names in another way.
+    pub fn choose_other(&mut self, choices: Choices) {
+        let old = std::mem::replace(&mut self.choices, choices);
+        if old.seen() != choices.seen() {
+            self.arrange();
+            self.only_visible()
+        }
     }
     pub(crate) fn only_visible(&mut self) {
         if self.chosen.count() > 0 {
@@ -706,7 +719,7 @@ pub mod tests {
     }
     pub fn folder(names: &[&str]) -> Folder {
         let files: Vec<_> = names.iter().map(|n| (*n, 1, 1, 0)).collect();
-        Folder::new(loaded(&files, Sort::default()), false)
+        Folder::new(loaded(&files, Sort::default()), Choices::default())
     }
     fn picked(f: &Folder) -> Vec<String> {
         f.picked()
@@ -784,7 +797,7 @@ pub mod tests {
             .iter()
             .map(|n| (n.as_str(), 1u64, 1i64, 0u32))
             .collect();
-        let mut f = Folder::new(loaded(&files, Sort::default()), false);
+        let mut f = Folder::new(loaded(&files, Sort::default()), Choices::default());
         f.press(40, NONE);
         f.press(42, CTRL);
         f.top = 38. * 28. + 5.;
@@ -957,14 +970,51 @@ pub mod tests {
         assert_eq!(picked(&f), ["three", "two"]);
         f.set_filter("");
         assert_eq!(f.chosen.count(), 2);
-        let files = [("seen", 1, 1, 0), ("unseen", 1, 1, 2)];
-        let mut f = Folder::new(loaded(&files, Sort::default()), false);
+        let files = [("seen", 1, 1, 0), ("unseen", 1, 1, 2), ("sys", 1, 1, 6)];
+        let mut f = Folder::new(loaded(&files, Sort::default()), Choices::default());
+        let choose = |f: &mut Folder, hidden, system| {
+            f.choose_other(Choices {
+                hidden,
+                system,
+                ..Default::default()
+            });
+            (f.rows.len(), f.all)
+        };
         assert_eq!((f.rows.len(), f.all), (1, 1));
-        f.set_hidden(true);
-        assert_eq!((f.rows.len(), f.all), (2, 2));
+        // Those of Windows itself are shown to nobody who did not ask twice.
+        assert_eq!(choose(&mut f, true, false), (2, 2));
+        assert_eq!(choose(&mut f, true, true), (3, 3));
         f.choose_all();
-        f.set_hidden(false);
+        choose(&mut f, true, false);
+        assert_eq!(picked(&f), ["seen", "unseen"]);
+        assert_eq!(choose(&mut f, false, true), (1, 1));
         assert_eq!(picked(&f), ["seen"])
+    }
+    #[test]
+    fn a_name_loses_its_ending_and_keeps_what_matters() {
+        let names = ["letter.docx", "letter.exe", "photo.jpg.txt", "v1.2"];
+        let mut files: Vec<_> = names.iter().map(|n| (*n, 1, 1, 0)).collect();
+        files.push(("folder.old", 0, 1, 0x10));
+        let choices = Choices {
+            endings: false,
+            ..Default::default()
+        };
+        let mut f = Folder::new(loaded(&files, Sort::default()), choices);
+        let titles =
+            |f: &Folder| -> Vec<String> { (0..5).map(|i| f.title(i).into_owned()).collect() };
+        let all = [
+            "letter",
+            "letter.exe",
+            "photo.jpg.txt",
+            "v1.2",
+            "folder.old",
+        ];
+        assert_eq!(titles(&f), all);
+        // Whoever changes or copies a name has all of it.
+        assert_eq!(f.shown(0), "letter.docx");
+        assert!(f.path_of(0).ends_with("letter.docx"));
+        f.choose_other(Choices::default());
+        assert_eq!(titles(&f)[0], "letter.docx")
     }
     #[test]
     fn typing_finds_the_next_name() {

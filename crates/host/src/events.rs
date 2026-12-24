@@ -2081,6 +2081,7 @@ impl App {
                         }
                         file_manager::KEPT => windows_changed = true,
                         file_manager::FOLDERS => self.folders_changed(),
+                        files::page::NEWS => self.file_page_news(),
                         m if m == shell && shell != 0 => {
                             let code = msg.wParam.0 as u32 & 0x7fff;
                             let window = matches!(

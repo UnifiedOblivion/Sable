@@ -299,7 +299,8 @@ fn a_folder_is_left_and_found_with_its_groups() {
         let name = |i| l.list.shown(i as usize).into_owned();
         files.into_iter().map(name).collect()
     };
-    assert_eq!(names(first.files(&l, false)), ["Folder", "d.zip", "a.txt"]);
+    let first = first.files(&l, &crate::Choices::default());
+    assert_eq!(names(first), ["Folder", "d.zip", "a.txt"]);
     s.answer(&SIZED);
     assert_eq!(s.names(), ["Folder", "d.zip", "a.txt"]);
     // It is read again because something in it changed: a file more in the

@@ -2,6 +2,7 @@
 //! Each question has a thread of its own, so a drive that does not answer
 //! holds up nobody but itself, and the answer goes into the inbox.
 use super::{
+    super::files::{choices, show},
     frame,
     icons::{Found, Icons},
     kept,
@@ -9,8 +10,8 @@ use super::{
     pictures::Pictures,
     News, Post,
 };
-use files::{First, Loaded, Ordered};
-use platform_win::{clipboard, listing::*, storage, Apartment};
+use files::{Choices, First, Loaded, Ordered};
+use platform_win::{apart, clipboard, listing::*, storage, Apartment};
 use render::{Image, Preferences};
 use std::{
     collections::HashMap,
@@ -37,12 +38,16 @@ const TYPED: usize = 6;
 /// The shell has this long to say what is pinned. Then the folders everybody
 /// has stand there until it does.
 const SHELL: Duration = Duration::from_millis(200);
+/// Before the process ends it is waited for no longer than this.
+const READS: Duration = Duration::from_secs(3);
 
-/// What will be seen of a folder first, and whether hidden files are.
+/// What will be seen of a folder first, by what the user has chosen.
 #[derive(Clone, Debug)]
 pub struct View {
     pub first: First,
-    pub hidden: bool,
+    pub choices: Choices,
+    /// The files in it may be read for their icons.
+    pub may_look: bool,
 }
 /// A folder with everything its first picture needs.
 pub struct Ready {
@@ -62,7 +67,14 @@ pub struct Work {
     pub pictures: Arc<Pictures>,
     pub looks: Arc<Looks>,
     typed: Arc<AtomicUsize>,
+    /// How many threads read what is pinned.
+    reading: Arc<AtomicUsize>,
     keeping: Arc<Mutex<Option<Vec<u8>>>>,
+    /// Held by whoever writes that.
+    writes: Arc<Mutex<()>>,
+    /// What the windows remember could not be read, and stays as it is.
+    pub held: bool,
+    chosen: Arc<choices::Writer>,
     /// Sable's settings are watched already.
     settled: bool,
     /// Where Sable keeps its files. None in a test, which has none.
@@ -92,7 +104,11 @@ impl Work {
             post,
             stops: HashMap::new(),
             typed: Default::default(),
+            reading: Default::default(),
             keeping: Default::default(),
+            writes: Default::default(),
+            held: false,
+            chosen: Default::default(),
             settled: false,
             data,
         }
@@ -238,12 +254,18 @@ impl Work {
     /// keeps none of the others waiting, and neither does the shell.
     pub fn places(&self) {
         let post = self.post.clone();
+        away("names", move || post.send(News::Called(Called::ask())));
+        let (post, reading) = (self.post.clone(), self.reading.clone());
         away("places", move || {
             let known = |home: Home| Some((Some(home), home.path()?));
             let homes: Vec<_> = Home::PINNED.into_iter().filter_map(known).collect();
             let (send, answer) = mpsc::channel();
+            reading.fetch_add(1, Ordering::Relaxed);
             away("quick", move || {
-                let _ = send.send(quick());
+                // A test may end this process at any moment.
+                let all = (!show::is_watched()).then(quick).flatten();
+                reading.fetch_sub(1, Ordering::Relaxed);
+                let _ = send.send(all);
             });
             let mut quick = answer.recv_timeout(SHELL).ok();
             if quick.is_none() {
@@ -283,13 +305,36 @@ impl Work {
             }
         })
     }
-    /// How Sable looks. Read here and never written: Sable itself keeps it.
+    /// How Sable looks, which is read here and never written, and what was
+    /// chosen for Files.
     pub fn settings(&self) {
-        let (post, data) = (self.post.clone(), self.data.clone());
+        let Some(data) = self.data.clone() else {
+            return;
+        };
+        // While a choice is being written the file is read once more after it.
+        let count = self.chosen.at_rest();
+        let post = self.post.clone();
         away("settings", move || {
-            let read = data.and_then(|d| settings(&d));
-            post.send(News::Settings(read.map(Box::new)))
+            let (choices, found) = choices::read(&data);
+            let count = count.filter(|_| found != choices::Found::Held);
+            let looks = settings(&data).map(Box::new);
+            let choices = count.map(|count| (choices, count));
+            apart::look_again();
+            post.send(News::Settings(looks, choices, apart::now()))
         })
+    }
+    /// How often something was chosen here.
+    pub fn count(&self) -> u64 {
+        self.chosen.count()
+    }
+    /// Write down what was chosen by a key.
+    pub fn choose(&self, what: choices::Names) {
+        if let Some(data) = &self.data {
+            let post = self.post.clone();
+            // Settings may have written something in the same moment.
+            self.chosen
+                .put(data, what, move |_| post.send(News::Settled))
+        }
     }
     /// Hear when a type of file gets another icon.
     pub fn watch_types(&self) {
@@ -320,28 +365,41 @@ impl Work {
     }
     /// Write down what the windows remember. Only the last of several is.
     pub fn keep(&self, what: Vec<u8>) {
-        let Some(data) = self.data.clone() else {
+        let Some(data) = self.data.clone().filter(|_| !self.held) else {
             return;
         };
         let mut waits = self.keeping.lock().unwrap_or_else(|e| e.into_inner());
         if waits.replace(what).is_some() {
             return;
         }
-        let keeping = self.keeping.clone();
+        let (keeping, writes) = (self.keeping.clone(), self.writes.clone());
         away("keep", move || {
             std::thread::sleep(Duration::from_millis(400));
-            write_kept(&keeping, &data)
+            write_kept(&keeping, &writes, &data)
         })
     }
-    /// Write what is still to be written, before the process ends.
+    /// Write what is still to be written, before the process ends, and see
+    /// that it does not end inside Windows' list for Quick access: every
+    /// rename on this PC would wait for it (`guest/tests/places.rs`).
     pub fn finish(&self) {
         if let Some(data) = self.data.clone() {
-            let keeping = self.keeping.clone();
-            let _ = std::thread::spawn(move || write_kept(&keeping, &data)).join();
+            let (keeping, writes) = (self.keeping.clone(), self.writes.clone());
+            let chosen = self.chosen.clone();
+            let write = move || {
+                chosen.write(&data);
+                write_kept(&keeping, &writes, &data)
+            };
+            let _ = std::thread::spawn(write).join();
+        }
+        let until = Instant::now() + READS;
+        while self.reading.load(Ordering::Relaxed) > 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5))
         }
     }
 }
-fn write_kept(keeping: &Mutex<Option<Vec<u8>>>, data: &Path) {
+fn write_kept(keeping: &Mutex<Option<Vec<u8>>>, writes: &Mutex<()>, data: &Path) {
+    // Whoever ends the process waits for one that is at it.
+    let _alone = writes.lock().unwrap_or_else(|e| e.into_inner());
     let what = keeping.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(what) = what {
         if let Err(e) = storage::save(&data.join(kept::FILE), &what) {
@@ -465,12 +523,15 @@ type Icon = (u32, Option<Arc<Image>>);
 /// The icons of what is seen first. One that takes long comes later.
 fn first_icons(l: &Loaded, v: &View, icons: &Arc<Icons>) -> (Vec<(Box<str>, Kind)>, Vec<Icon>) {
     let px = v.first.px;
-    let seen = v.first.files(l, v.hidden).into_iter();
+    let seen = v.first.files(l, &v.choices).into_iter();
     let seen = seen.filter(|i| !l.list.is(*i as usize, FOLDER));
     let (send, found) = mpsc::channel();
     let (mut kinds, mut own) = (vec![], vec![]);
     let mut asked: Vec<&str> = vec![];
     let mut wait = 0;
+    if v.choices.windows_icons {
+        wait += usize::from(icons.kind(ANY_FOLDER, px, &send, &mut kinds))
+    }
     for entry in seen {
         let i = entry as usize;
         let ending = l.list.extension(l.list.kind(i));
@@ -478,7 +539,7 @@ fn first_icons(l: &Loaded, v: &View, icons: &Arc<Icons>) -> (Vec<(Box<str>, Kind
             asked.push(ending);
             wait += usize::from(icons.kind(ending, px, &send, &mut kinds))
         }
-        if has_own_icon(ending) && !l.list.is(i, AWAY) {
+        if v.may_look && has_own_icon(ending) && !l.list.is(i, AWAY) {
             let binned = l.list.binned(i).map(|b| b.place.clone());
             let path = binned.unwrap_or_else(|| l.path.join(l.list.part(i)));
             wait += usize::from(icons.own(&l.list, entry, path, px, &send, &mut own))
