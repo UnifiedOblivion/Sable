@@ -174,6 +174,10 @@ impl App {
             cleanup_style: self.effective_style(),
             live_preview: self.bar.prefs.voice_live_preview,
             typed: None,
+            // True once `VoiceEvent::Act` is answered below.
+            acts: false,
+            last_app: None,
+            stop: Default::default(),
         }
     }
 
@@ -948,6 +952,14 @@ impl App {
         let events = self.voice_engine.drain();
         for ev in events {
             match ev {
+                // Only sent where `PipelineConfig::acts` is on. A reply that
+                // is dropped says that nothing was done.
+                VoiceEvent::Act { .. }
+                | VoiceEvent::Held { .. }
+                | VoiceEvent::Run(_)
+                | VoiceEvent::Question { .. }
+                | VoiceEvent::Consented { .. }
+                | VoiceEvent::Instead(_) => {}
                 VoiceEvent::MemoryDraft(text) => {
                     self.clear_active_voice_notch();
                     self.remember_draft(text)
