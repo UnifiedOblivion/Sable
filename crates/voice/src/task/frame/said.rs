@@ -205,6 +205,7 @@ impl Said {
         }
         read.roles();
         read.negate();
+        read.statements();
         for n in 0..read.clauses.len() {
             let words = &read.words[read.clauses[n].at.clone()];
             let open = |w: &&Word| w.quote.is_none() && matches!(w.role, Role::Free | Role::When);
@@ -249,6 +250,11 @@ impl Said {
                         .enumerate()
                         .take_while(|(k, w)| w.stop == Stop::None && !joins(n + 1 + k))
                         .any(|(_, w)| order(w))
+                        // "And note milk", but not "and a note from Anna".
+                        || next.is_some_and(|w| w.word == "note" && w.stop == Stop::None)
+                            && words.get(n + 2).is_some_and(|w| {
+                                w.stop == Stop::None && !NOTE_FROM.contains(&w.word.as_str())
+                            })
                 };
                 joins(n) && more || reason(words, n) || FIRST.contains(&w.word.as_str())
             })
@@ -337,9 +343,8 @@ impl Said {
                 let begins = words[first].quote.is_none()
                     && words[first].verb
                     && !words[first].word.ends_with("ing");
-                if own || is(first, MARKS) || !verbs(first) {
-                    all = Some(Role::Told)
-                } else if !begins && !there && (first..at.end).any(|k| is(k, MODALS)) {
+                let should = !begins && !there && (first..at.end).any(|k| is(k, MODALS));
+                if own || is(first, MARKS) || !verbs(first) || should {
                     all = Some(Role::Told)
                 } else {
                     let sure = (begins || there) && !t.open && !t.colon && !polite;
@@ -373,8 +378,11 @@ impl Said {
                 } else {
                     continue;
                 };
+                // "While I'm in a meeting" is now. With a verb in it, it may
+                // tell of somebody.
+                let now = is(WHILE) && !words[k..at.end].iter().any(|w| w.verb);
                 words[k..at.end].iter_mut().for_each(|w| w.role = role);
-                if role == Role::When {
+                if role == Role::When && !now {
                     self.clauses[n].sure = false
                 }
                 break;
@@ -489,6 +497,154 @@ impl Said {
         }
     }
 
+    /// Takes the verbs out that order nothing: "I closed Steam already", "the
+    /// mail about the lock", "Steam is closed". People say them beside their
+    /// request, and a text in a window could take them for one.
+    fn statements(&mut self) {
+        for n in 0..self.clauses.len() {
+            let at = self.clauses[n].at.clone();
+            let words = &self.words;
+            let said = |k: usize, list: &[&str]| {
+                words[k].quote.is_none() && list.contains(&words[k].word.as_str())
+            };
+            let any = |range: Range<usize>, list: &[&str]| range.into_iter().any(|k| said(k, list));
+            let wanted = any(at.clone(), WANTED);
+            let later = any(at.clone(), FIRST) && any(at.clone(), BY_MYSELF_LATER);
+            let told: Vec<usize> = at
+                .clone()
+                .filter(|&k| {
+                    let w = &words[k];
+                    let open = matches!(w.role, Role::Free | Role::When) && w.no != No::Yes;
+                    let verb = w.verb || w.plain.is_some();
+                    if !verb || w.quote.is_some() || w.name || !open {
+                        return false;
+                    }
+                    let word = w.word.as_str();
+                    if spaceless(word) {
+                        return TOLD_AT_THE_END.iter().any(|e| word.ends_with(e))
+                            || words[at.clone()]
+                                .iter()
+                                .any(|w| TOLD_WITHIN.iter().any(|p| w.word.contains(p)));
+                    }
+                    let mut from = k;
+                    while from > at.start
+                        && (said(from - 1, BY_MYSELF)
+                            || said(from - 1, &["to"])
+                                && from > at.start + 1
+                                && said(from - 2, &["going", "about"])
+                            || said(from - 1, &["going", "about"]) && from < k)
+                    {
+                        from -= 1
+                    }
+                    // "Ich will Slack schliessen" wants it, "I will" does not.
+                    let wills = any(from..k, &["will"]) && said(from.max(1) - 1, &["ich"]);
+                    let and = from > at.start && said(from - 1, &["i"]) && !one(w, ENGLISH);
+                    let mine = from > at.start && said(from - 1, FIRST) && !wills && !and;
+                    let topic = (at.start..k).any(|a| {
+                        said(a, ABOUT) && !(a > at.start && said(a - 1, &["how", "what"]))
+                    });
+                    let thing = k > at.start && said(k - 1, TO_THE);
+                    let ing = word.ends_with("ing") && !any(at.start..k, GOES_WITH_ING);
+                    let past = word.ends_with("ed") || one(w, TELLS_OF);
+                    mine || later || topic || thing || (ing || past && !wanted) && !said(k, NO_ING)
+                })
+                .collect();
+            // "Too loud", and not "the wifi is off too".
+            let too = at.clone().skip(1).any(|k| {
+                let much = [LEVEL, UP, DOWN].iter().any(|l| one(&words[k], l));
+                said(k - 1, TOO) && much && words[k].quote.is_none()
+            });
+            // "Anna will quit Steam" may be told to Sable or asked of it.
+            let somebody = (at.start + 1..at.end).any(|k| {
+                let free = |k: usize| words[k].role == Role::Free && words[k].quote.is_none();
+                let small = [
+                    POLITE_START,
+                    FIRST,
+                    FILLERS,
+                    JOINS,
+                    POINTS,
+                    POINTS_BESIDE,
+                    ANYTHING,
+                ];
+                said(k, THEY_DO)
+                    && !too
+                    && free(k)
+                    && free(k - 1)
+                    && !words[k - 1].verb
+                    && !small.iter().any(|l| said(k - 1, l))
+                    && !self
+                        .apps
+                        .iter()
+                        .any(|(_, p)| (p.at..p.at + p.len).contains(&(k - 1)))
+                    && words[k + 1..at.end].iter().any(|w| w.verb)
+            });
+            self.clauses[n].sure &= !somebody;
+
+            // "Off" and "louder" are no verbs and order as much. In a part that
+            // only says how things are, none of its words does.
+            let first = at.clone().find(|&k| {
+                let small = [JOINS, FILLERS, POLITE_START];
+                words[k].quote.is_some() || !small.iter().any(|l| said(k, l))
+            });
+            let first = first.unwrap_or(at.start);
+            let informs = |k: usize| [READS, FIND, SHOWS].iter().any(|l| one(&words[k], l));
+            let orders = |k: usize| {
+                words[k].quote.is_none() && words[k].verb && !informs(k) && !told.contains(&k)
+            };
+            let stands = (first + 1..at.end).find(|&k| {
+                phrase(&words[..at.end], k, STANDS).is_some()
+                    || STANDS
+                        .iter()
+                        .any(|p| p.ends_with('*') && one_is(&words[k], p))
+            });
+            let wish = wanted || too || said(at.start, MARKS);
+            let mut silent: Vec<Range<usize>> = Vec::new();
+            if let Some(k) = stands.filter(|_| !wish && !orders(first)) {
+                // Said without a stop, the order may follow at once: "the
+                // wifi is off turn it on".
+                let next = (k + 2..at.end).find(|&k| orders(k) && !said(k - 1, &["to"]));
+                silent.push(first..next.unwrap_or(at.end))
+            }
+            let ends = at.end.checked_sub(1).map(|k| words[k].word.as_str());
+            let past = ends.is_some_and(|w| TOLD_AT_THE_END.iter().any(|e| w.ends_with(e)))
+                || at
+                    .clone()
+                    .any(|k| TOLD_WITHIN.iter().any(|p| words[k].word.contains(p)));
+            if (past || !told.is_empty()) && !at.clone().any(orders) {
+                silent.push(first..at.end)
+            }
+            for k in at.clone() {
+                let words = &words[..at.end];
+                let digit = |k: usize| {
+                    let w = words.get(k).map(|w| w.word.as_str());
+                    w.is_some_and(|w| w.starts_with(|c: char| c.is_ascii_digit()))
+                };
+                // "About 40" is a number, and "how about" a wish.
+                let topic = said(k, ABOUT)
+                    && !digit(k + 1)
+                    && !(k > at.start && said(k - 1, &["how", "what"]));
+                let called = words[k].quote.is_none().then(|| phrase(words, k, CALLED));
+                if topic {
+                    silent.push(k + 1..at.end)
+                } else if let Some(len) = called.flatten() {
+                    silent.push(k + len..at.end)
+                }
+            }
+            let silent = silent.into_iter().flatten().filter(|&k| {
+                let w = &words[k];
+                let app = |(_, p): &(String, Place)| (p.at..p.at + p.len).contains(&k);
+                matches!(w.role, Role::Free | Role::When)
+                    && w.quote.is_none()
+                    && !(w.verb && informs(k))
+                    && !self.apps.iter().any(app)
+            });
+            let told: Vec<usize> = told.iter().copied().chain(silent).collect();
+            for k in told {
+                self.words[k].role = Role::Asked
+            }
+        }
+    }
+
     // ---- What is asked of it ----
 
     /// The person picked this when they were asked.
@@ -499,6 +655,11 @@ impl Said {
     /// Whether a word of this list is an order somewhere.
     pub fn says(&self, list: &[&str]) -> bool {
         self.clauses.iter().any(|c| c.live.says(list))
+    }
+    /// The same in a part that has none of the others.
+    pub fn says_beside(&self, list: &[&str], others: &[&[&str]]) -> bool {
+        let clear = |c: &Clause| !others.iter().any(|l| c.live.says(l));
+        self.clauses.iter().any(|c| c.live.says(list) && clear(c))
     }
     /// The parts that order something, each as its words, and whether it
     /// surely does.
@@ -730,7 +891,10 @@ impl Said {
                 let other = |(k, o): &(String, Place)| {
                     k != key && o.at > p.at && o.clause < n && self.words[o.at].no != No::Yes
                 };
-                if self.words[p.at].no == No::Yes || self.apps.iter().any(other) {
+                let words = &self.words[self.clauses[p.clause].at.clone()];
+                let done_with = words.iter().any(|w| one(w, DONE_WITH));
+                let no = self.words[p.at].no == No::Yes && !done_with;
+                if no || self.apps.iter().any(other) {
                     Sure::Maybe
                 } else {
                     Sure::Yes
@@ -1151,10 +1315,9 @@ fn segments(word: &str) -> Vec<(String, Stop)> {
         let before = text(0, at);
         let ahead = |list: &[&str]| list.iter().any(|p| rest.starts_with(p));
         let behind = |list: &[&str]| list.iter().any(|p| before.ends_with(p));
-        let cut = if ahead(PART_AHEAD) || !kept[at] && ahead(NO_AHEAD) && !behind(&["不"]) {
-            Some(Stop::Join)
-        } else if kana && behind(VERB_ENDS) && behind(&["て", "で", "ずに"]) && !ahead(GOES_ON)
-        {
+        let no = !kept[at] && ahead(NO_AHEAD) && !behind(&["不"]);
+        let then = kana && behind(VERB_ENDS) && behind(&["て", "で", "ずに"]) && !ahead(GOES_ON);
+        let cut = if ahead(PART_AHEAD) || no || then {
             Some(Stop::Join)
         } else if wide(chars[at]) != wide(chars[at - 1]) || !kana && behind(TAKES_AHEAD) {
             Some(Stop::None)

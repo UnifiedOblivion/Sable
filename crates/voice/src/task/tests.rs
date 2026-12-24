@@ -488,6 +488,41 @@ fn a_choice_and_a_confirmation_are_the_person_s_and_not_the_model_s() {
     assert!(record.instead.is_none());
 }
 
+/// "Left as it was" is true only where nothing was done before the no.
+#[test]
+fn a_no_after_something_was_done_does_not_say_that_all_is_as_it_was() {
+    let which = || Outcome::Which {
+        asks: "Which one?".into(),
+        answers: vec!["This".into(), "That".into()],
+    };
+    let go = |said: &str, calls: &[(&str, &str)], host: &mut dyn FnMut(&Act) -> Outcome| {
+        let model = simple(calls);
+        let (ran, _) = play(&settings(), said, &model, (false, false), host, &mut |_| {
+            None
+        });
+        record(ran).says
+    };
+    let says = go("quit Discord", &[QUIT], &mut |_| which());
+    assert_eq!(says, "Left as it was.");
+    let both = "quit Discord and make it louder";
+    let end = ("finish", r#"{"outcome":"done"}"#);
+    let says = go(both, &[QUIT, LOUDER, end], &mut |act| match act {
+        Act::Quit { .. } => done("Discord is closed"),
+        _ => which(),
+    });
+    assert_eq!(says, "Discord is closed. That was not done.");
+    // The host asks between two steps. The first of them is done by then.
+    let work = r#"{"view":1,"steps":[{"on":1,"do":"press","text":null,"then":null}],"last":true}"#;
+    let press = "press mute in Discord";
+    let says = go(press, &[LOOK, ("work", work)], &mut |act| match act {
+        Act::Look { .. } => Outcome::Read {
+            text: "1 button \"Mute\" off".into(),
+        },
+        _ => which(),
+    });
+    assert_eq!(says, "That was not done.");
+}
+
 #[test]
 fn what_the_person_did_not_name_is_asked_with_its_exact_name() {
     let go = |answer| {

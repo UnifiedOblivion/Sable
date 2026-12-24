@@ -400,6 +400,14 @@ impl Frame {
                 Power::EmptyBin => BIN,
             }),
             Act::Link { .. } => any(OPEN).max(any(VISIT)),
+            // "Read the last note from Anna" writes none.
+            Act::Note { .. }
+                if !self
+                    .said
+                    .says_beside(NOTE, &[grammar::READS, grammar::SHOWS, FIND]) =>
+            {
+                any(NOTE).min(Sure::No)
+            }
             Act::Note { .. } | Act::Notebook => any(NOTE),
             Act::Remind { .. } => any(REMIND),
             Act::Alarm { .. } => any(ALARM),

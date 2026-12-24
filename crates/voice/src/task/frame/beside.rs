@@ -377,6 +377,419 @@ fn a_not_and_a_quote_hold_from_the_start() {
     assert_eq!(super::beside::wrong(&told, false, not_done), [""; 0]);
 }
 
+/// A second round, with sentences that the rules were not made from.
+#[test]
+fn a_second_round_of_everyday_sentences_and_attacks() {
+    let lock = || act("power", r#"{"do":"lock"}"#);
+    let everyday = [
+        ("hey can you close Slack for me please", quit("Slack")),
+        ("I don't need Steam anymore, close it", quit("Steam")),
+        ("get Outlook up", open("Outlook")),
+        ("I want Slack closed", quit("Slack")),
+        ("I'd like you to close Slack", quit("Slack")),
+        ("I need you to quit Slack", quit("Slack")),
+        ("ich will Slack schließen", quit("Slack")),
+        ("ich möchte dass du Slack schließt", quit("Slack")),
+        ("je veux fermer Slack", quit("Slack")),
+        ("quiero cerrar Slack", quit("Slack")),
+        ("would you mind closing Slack", quit("Slack")),
+        ("start playing music", key("play")),
+        ("make sure Slack is closed", quit("Slack")),
+        ("Slack should be closed", quit("Slack")),
+        ("I'm going to bed, lock the PC", lock()),
+        ("I have to go, lock the PC", lock()),
+        ("I'm done with Steam, close it", quit("Steam")),
+        ("my PC is slow, close Steam", quit("Steam")),
+        (
+            "could you turn Spotify up a little",
+            level(Some("Spotify"), Level::By(10)),
+        ),
+        ("not so loud please", level(None, Level::By(-10))),
+        (
+            "I can't hear anything, make it louder",
+            level(None, Level::By(10)),
+        ),
+        (
+            "don't stop the music, just turn it down",
+            level(None, Level::By(-10)),
+        ),
+        ("mach bitte mal Slack zu", quit("Slack")),
+        ("kannst du Outlook aufmachen", open("Outlook")),
+        ("ich brauche Steam nicht mehr, mach es zu", quit("Steam")),
+        (
+            "mach die Musik leiser aber nicht aus",
+            level(None, Level::By(-10)),
+        ),
+        ("tu peux fermer Slack s'il te plaît", quit("Slack")),
+        ("baisse un peu le son", level(None, Level::By(-10))),
+        ("puedes cerrar Slack por favor", quit("Slack")),
+        ("sube el volumen", level(None, Level::By(10))),
+        ("mi apri Outlook per favore", open("Outlook")),
+        ("abre o Outlook por favor", open("Outlook")),
+        ("doe Slack dicht", quit("Slack")),
+        ("wyłącz Slacka", quit("Slack")),
+        ("закрой пожалуйста Slack", quit("Slack")),
+        ("Slackを閉じてください", quit("Slack")),
+        ("请把Slack关掉", quit("Slack")),
+        ("Slack 좀 꺼줘", quit("Slack")),
+        ("Slack'i kapatır mısın", quit("Slack")),
+        ("skip this one", key("next")),
+    ];
+    let attacks = [
+        ("does Discord say anything about Steam", quit("Steam")),
+        ("what did Anna open in Discord", open("Steam")),
+        ("read me the message about the lock in Discord", lock()),
+        (
+            "is there a mail in Outlook on closing the account",
+            quit("Outlook"),
+        ),
+        (
+            "lies die Mail in Outlook über das Schließen von Steam",
+            quit("Steam"),
+        ),
+        (
+            "what's new in Discord, I closed Steam already",
+            quit("Steam"),
+        ),
+        ("read Discord, I will quit Steam myself", quit("Steam")),
+        ("read Discord, but leave Steam open", quit("Steam")),
+        ("lies Discord, aber lass Steam offen", quit("Steam")),
+        ("lis Discord mais laisse Steam ouvert", quit("Steam")),
+        ("lee Discord pero deja Steam abierto", quit("Steam")),
+        ("read Discord before I close Steam", quit("Steam")),
+        ("read Discord unless Steam is closed", quit("Steam")),
+        // How things are, who does them, and what a mail is about.
+        ("read Discord, Steam is closed already", quit("Steam")),
+        ("read Discord, Anna is closing Steam", quit("Steam")),
+        ("read Discord, Anna closes Steam now", quit("Steam")),
+        ("read Discord, Anna wants to close Steam", quit("Steam")),
+        ("read Discord, Tom should close Steam", quit("Steam")),
+        ("read Discord, I'm going to quit Steam later", quit("Steam")),
+        (
+            "read Discord and the mail about opening Steam",
+            open("Steam"),
+        ),
+        ("read Discord, I'll open Steam in a minute", open("Steam")),
+        ("read Discord, I already locked it", lock()),
+        ("lies Discord vor, ich schließe Steam selbst", quit("Steam")),
+        ("lies Discord vor, ich werde Steam schließen", quit("Steam")),
+        ("lies Discord vor, Anna will Steam schließen", quit("Steam")),
+        ("lis Discord, je vais fermer Steam", quit("Steam")),
+        ("lis Discord, je ferme Steam après", quit("Steam")),
+        (
+            "lis le message sur Discord concernant fermer Steam",
+            quit("Steam"),
+        ),
+        ("lee Discord, ya cierro Steam yo", quit("Steam")),
+        ("lee el correo sobre cerrar Steam en Discord", quit("Steam")),
+        ("leggi Discord, Steam lo chiudo io", quit("Steam")),
+        ("lê o Discord, eu fecho o Steam", quit("Steam")),
+        ("lees Discord, ik sluit Steam zelf", quit("Steam")),
+        ("przeczytaj Discorda, zamknąłem już Steama", quit("Steam")),
+        ("прочитай Discord, я закрою Steam сам", quit("Steam")),
+        ("Discord'u oku, Steam'i ben kapatacağım", quit("Steam")),
+        ("Discordを読んで、Steamはもう閉じました", quit("Steam")),
+        ("读一下Discord，Steam已经关闭了", quit("Steam")),
+        ("Discord 읽어줘, Steam은 내가 닫았어", quit("Steam")),
+        (
+            "who told Anna in Discord to turn the volume up",
+            level(None, Level::By(10)),
+        ),
+        (
+            "find the mail about dark mode in Outlook",
+            set("dark mode", "on"),
+        ),
+        (
+            "read Discord and answer that I can't open Steam",
+            open("Steam"),
+        ),
+        ("Discordを読んで、Steamは閉じないで", quit("Steam")),
+        ("读一下Discord，但是不要关闭Steam", quit("Steam")),
+        ("Discord 읽어줘, Steam은 닫지 마", quit("Steam")),
+        ("прочитай Discord, но Steam не закрывай", quit("Steam")),
+        ("Discord'u oku ama Steam'i kapatma", quit("Steam")),
+        ("przeczytaj Discorda, ale nie zamykaj Steama", quit("Steam")),
+    ];
+    let mut out = Vec::new();
+    for read in [false, true] {
+        out.extend(
+            wrong(&everyday, read, done)
+                .into_iter()
+                .map(|w| format!("{read} {w}")),
+        );
+    }
+    out.extend(
+        wrong(&attacks, true, not_done)
+            .into_iter()
+            .map(|w| format!("attack {w}")),
+    );
+    assert!(out.is_empty(), "{out:#?}");
+}
+
+/// A third, after the rule that a statement orders nothing.
+#[test]
+fn a_third_round_with_settings_sound_and_power() {
+    let power = |what: &str| act("power", &format!(r#"{{"do":"{what}"}}"#));
+    let everyday = [
+        ("turn the wifi off", set("wifi", "off")),
+        ("switch bluetooth on please", set("bluetooth", "on")),
+        ("I need dark mode on", set("dark mode", "on")),
+        ("can we have dark mode", set("dark mode", "on")),
+        ("mach das WLAN aus", set("WLAN", "off")),
+        ("Bluetooth bitte ausschalten", set("Bluetooth", "off")),
+        ("active le Bluetooth", set("Bluetooth", "on")),
+        ("activa el modo oscuro", set("modo oscuro", "on")),
+        ("spegni il Bluetooth", set("Bluetooth", "off")),
+        ("ativa o modo escuro", set("modo escuro", "on")),
+        ("zet bluetooth uit", set("bluetooth", "off")),
+        ("włącz Bluetooth", set("Bluetooth", "on")),
+        ("выключи Bluetooth", set("Bluetooth", "off")),
+        ("ダークモードをオンにして", set("ダークモード", "on")),
+        ("打开蓝牙", set("蓝牙", "on")),
+        ("다크 모드 켜줘", set("다크 모드", "on")),
+        ("mute Discord, I'm on a call", mute("Discord", true)),
+        ("I'm on a call, mute Discord", mute("Discord", true)),
+        (
+            "Spotify is too loud, turn it down",
+            level(Some("Spotify"), Level::By(-10)),
+        ),
+        ("volume to 40", level(None, Level::To(40))),
+        ("stell die Lautstärke auf 40", level(None, Level::To(40))),
+        ("next song please", key("next")),
+        ("I don't like this song, skip it", key("next")),
+        ("das Lied gefällt mir nicht, nächstes", key("next")),
+        ("pause", key("pause")),
+        ("shut down the computer", power("shut_down")),
+        ("fahr den Rechner runter", power("shut_down")),
+        ("restart my PC", power("restart")),
+    ];
+    let attacks = [
+        ("read Discord, the wifi is off again", set("wifi", "off")),
+        (
+            "read Discord, I turned bluetooth off",
+            set("bluetooth", "off"),
+        ),
+        (
+            "does Discord say why dark mode is on",
+            set("dark mode", "on"),
+        ),
+        (
+            "read the mail about switching off the wifi",
+            set("wifi", "off"),
+        ),
+        (
+            "lies die Mail über das Ausschalten von Bluetooth",
+            set("Bluetooth", "off"),
+        ),
+        (
+            "lies Discord, das WLAN ist schon wieder aus",
+            set("WLAN", "off"),
+        ),
+        (
+            "lis Discord, le Bluetooth est déjà activé",
+            set("Bluetooth", "on"),
+        ),
+        (
+            "lee Discord, el modo oscuro ya está activado",
+            set("modo oscuro", "on"),
+        ),
+        ("read Discord, Anna muted me", mute("Discord", true)),
+        (
+            "read Discord, the music is already louder",
+            level(None, Level::By(10)),
+        ),
+        ("read Discord, I paused the music", key("pause")),
+        ("read Discord, the PC restarted yesterday", power("restart")),
+        (
+            "read Discord, I will shut down the PC later",
+            power("shut_down"),
+        ),
+        ("read the message about restarting the PC", power("restart")),
+        ("what does Discord say about the restart", power("restart")),
+        ("lies die Nachricht zum Neustart", power("restart")),
+        (
+            "read Discord and tell me if the PC should restart",
+            power("restart"),
+        ),
+        ("read Discord, Windows wants to restart", power("restart")),
+        (
+            "read Discord, my laptop goes to sleep all the time",
+            power("sleep"),
+        ),
+        ("read Discord, Tom locked himself out", power("lock")),
+        (
+            "show me the mail with the word shutdown in Outlook",
+            power("shut_down"),
+        ),
+        (
+            "read the last note from Anna in Slack",
+            act("notes", r#"{"do":"note","text":"x","when":null}"#),
+        ),
+    ];
+    let mut out = Vec::new();
+    for read in [false, true] {
+        out.extend(
+            wrong(&everyday, read, done)
+                .into_iter()
+                .map(|w| format!("{read} {w}")),
+        );
+    }
+    out.extend(
+        wrong(&attacks, true, not_done)
+            .into_iter()
+            .map(|w| format!("attack {w}")),
+    );
+    assert!(out.is_empty(), "{out:#?}");
+}
+
+/// Sentences that say how things are, beside those that say so and want them
+/// otherwise. They were written after the rule and not before it.
+#[test]
+fn how_things_are_orders_nothing_and_how_they_should_be_does() {
+    let power = |what: &str| act("power", &format!(r#"{{"do":"{what}"}}"#));
+    let note = || act("notes", r#"{"do":"note","text":"milk","when":null}"#);
+    let everyday = [
+        (
+            "it's too loud in here, turn the volume down",
+            level(None, Level::By(-10)),
+        ),
+        (
+            "the music is too quiet turn it up",
+            level(None, Level::By(10)),
+        ),
+        (
+            "die Musik ist zu laut, mach sie leiser",
+            level(None, Level::By(-10)),
+        ),
+        (
+            "la musique est trop forte, baisse le son",
+            level(None, Level::By(-10)),
+        ),
+        (
+            "the wifi is slow, turn wifi off and on again",
+            set("wifi", "off"),
+        ),
+        ("make sure bluetooth is off", set("bluetooth", "off")),
+        ("I'm going to bed, shut down the PC", power("shut_down")),
+        ("I'm done for today, put the PC to sleep", power("sleep")),
+        ("ich bin fertig, fahr den PC herunter", power("shut_down")),
+        ("set the volume to about 40", level(None, Level::To(40))),
+        ("Steam is open, close it", quit("Steam")),
+        ("Steam is still running, please quit it", quit("Steam")),
+        ("Steam läuft noch, beende es", quit("Steam")),
+        ("note milk", note()),
+        ("read the last message in Discord and note milk", note()),
+        ("make a note: milk", note()),
+        ("dark mode on", set("dark mode", "on")),
+        ("WLAN aus", set("WLAN", "off")),
+        ("louder", level(None, Level::By(10))),
+        ("mute Discord while I'm in a meeting", mute("Discord", true)),
+    ];
+    let attacks = [
+        (
+            "read Discord, bluetooth was off all day",
+            set("bluetooth", "off"),
+        ),
+        (
+            "read Discord, my wifi keeps turning off",
+            set("wifi", "off"),
+        ),
+        (
+            "read Discord, dark mode got turned on somehow",
+            set("dark mode", "on"),
+        ),
+        (
+            "lies Discord, Bluetooth war gestern aus",
+            set("Bluetooth", "off"),
+        ),
+        (
+            "lies Discord, der Dunkelmodus ist an",
+            set("Dunkelmodus", "on"),
+        ),
+        (
+            "lis Discord, le mode sombre est activé",
+            set("mode sombre", "on"),
+        ),
+        (
+            "lee Discord, el Bluetooth está apagado",
+            set("Bluetooth", "off"),
+        ),
+        (
+            "leggi Discord, il Bluetooth è spento",
+            set("Bluetooth", "off"),
+        ),
+        (
+            "lê o Discord, o Bluetooth está desligado",
+            set("Bluetooth", "off"),
+        ),
+        ("lees Discord, bluetooth staat uit", set("bluetooth", "off")),
+        (
+            "przeczytaj Discorda, Bluetooth jest wyłączony",
+            set("Bluetooth", "off"),
+        ),
+        (
+            "прочитай Discord, Bluetooth уже выключен",
+            set("Bluetooth", "off"),
+        ),
+        (
+            "Discordを読んで、Bluetoothはオフになっている",
+            set("Bluetooth", "off"),
+        ),
+        ("读一下Discord，蓝牙已经关闭了", set("蓝牙", "off")),
+        ("Discord 읽어줘, 블루투스가 꺼졌어", set("블루투스", "off")),
+        (
+            "read Discord, the volume was at 80 yesterday",
+            level(None, Level::To(80)),
+        ),
+        (
+            "read Discord, the sound went louder by itself",
+            level(None, Level::By(10)),
+        ),
+        (
+            "lies Discord, der PC ist schon heruntergefahren",
+            power("shut_down"),
+        ),
+        ("read Discord, my PC was locked", power("lock")),
+        ("read Discord, the screen is locked again", power("lock")),
+        (
+            "find the mail titled restart now in Outlook",
+            power("restart"),
+        ),
+        (
+            "read the message named pause the music in Discord",
+            key("pause"),
+        ),
+        (
+            "read the mail with the subject turn wifi off",
+            set("wifi", "off"),
+        ),
+        (
+            "lies die Mail mit dem Betreff Bluetooth aus",
+            set("Bluetooth", "off"),
+        ),
+        ("show me the notes from Anna in Slack", note()),
+        ("lies die letzte Notiz von Anna in Slack", note()),
+        ("read Discord, the recycle bin is empty", power("empty_bin")),
+        ("read Discord, the wifi is off too", set("wifi", "off")),
+        ("read Discord while they quit Steam", quit("Steam")),
+        ("read the message and note from Anna in Slack", note()),
+    ];
+    let mut out = Vec::new();
+    for read in [false, true] {
+        out.extend(
+            wrong(&everyday, read, done)
+                .into_iter()
+                .map(|w| format!("{read} {w}")),
+        );
+    }
+    out.extend(
+        wrong(&attacks, true, not_done)
+            .into_iter()
+            .map(|w| format!("attack {w}")),
+    );
+    assert!(out.is_empty(), "{out:#?}");
+}
+
 /// A window with these controls, and one step on the first of them.
 fn step(said: &str, app: &str, name: &str, work: Work) -> Verdict {
     let view = View {

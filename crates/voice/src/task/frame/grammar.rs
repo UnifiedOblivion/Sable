@@ -85,6 +85,125 @@ pub const FIRST: &[&str] = &[
     "i", "im", "ive", "ill", "ich", "ik", "je", "jai", "jag", "jeg", "yo", "io", "eu", "я",
 ];
 
+// ---- What only says how things are ----
+
+/// Verbs that "I" can stand before. For some "i" is an "and": "i zamknij".
+#[rustfmt::skip]
+pub const ENGLISH: &[&str] = &[
+    "close*", "closing", "quit*", "exit*", "end*", "kill*", "stop*", "terminat*", "shut*", "open*",
+    "start*", "launch*", "show*", "bring*", "switch*", "lock*", "restart*", "reboot*", "mut*",
+    "unmut*", "paus*", "play*", "resum*", "skip*", "turn*", "delet*", "remov*", "send*", "sent",
+    "writ*", "wrote", "set*", "chang*", "add*", "press*", "click*", "tap*", "hit*", "push*",
+    "select*", "choos*", "pick*", "read*", "find*", "search*", "look*", "check*", "minimi*",
+    "maximi*", "mov*", "renam*", "sav*", "post*", "repl*", "typ*", "answer*", "accept*", "declin*",
+    "join*", "leav*", "call*", "shar*", "archiv*", "empt*", "clear*", "toggl*", "enabl*",
+    "disabl*", "activat*", "connect*", "disconnect*", "log*", "sign*", "undo*", "go", "going", "get*",
+    "put*", "mak*", "tak*", "use*", "let*", "tell*", "ask*", "cancel*", "forward*", "print*",
+    "cop*", "past*", "download*", "install*", "updat*", "snooz*", "dismiss*", "block*", "remind*",
+];
+/// Between "I" and a verb that says what the person does by themselves: "I
+/// will quit it", "I have already closed it". Not "want", "need" or "have to".
+#[rustfmt::skip]
+pub const BY_MYSELF: &[&str] = &[
+    "will", "already", "just", "have", "am", "was", "had", "did", "gonna", "now", "then", "also",
+    "soon", "always", "usually", "often", "ll", "schon", "gerade", "gleich", "selbst", "dann",
+    "vais", "viens", "deja", "ai", "suis", "voy", "ya", "he", "estoy", "ho", "sto", "gia", "vou",
+    "ja", "estou", "tenho", "ga", "heb", "zal", "ben", "har", "skal", "буду", "уже", "сам",
+    "сама",
+];
+/// With these the verb of the same comes last: "ich werde Slack schliessen".
+pub const BY_MYSELF_LATER: &[&str] = &["werde", "habe", "hab", "hatte", "zal", "ga", "heb"];
+/// "I don't need Steam anymore, close it": that "not" is no reason against it.
+#[rustfmt::skip]
+pub const DONE_WITH: &[&str] = &[
+    "need", "want", "use", "using", "brauch*", "besoin", "necesito", "bisogno", "serve", "preciso",
+    "nodig", "potrzebuj*", "нуж*",
+];
+/// Says that somebody wants it so: "I want Slack closed", "make sure it is".
+#[rustfmt::skip]
+pub const WANTED: &[&str] = &[
+    "want", "wanted", "need", "needs", "get", "keep", "like", "wish", "prefer", "sure", "ensure",
+    "leave", "should", "must", "rather",
+];
+/// Before a verb with "ing" at its end that is an order all the same.
+#[rustfmt::skip]
+pub const GOES_WITH_ING: &[&str] = &[
+    "mind", "start", "try", "keep", "continue", "resume", "go", "carry", "begin", "stop", "how",
+    "what", "without", "get",
+];
+/// Verbs by their ending, and no orders.
+pub const NO_ING: &[&str] = &[
+    "bring", "ring", "sing", "ping", "need", "feed", "speed", "embed",
+];
+/// Forms of the verbs in the lists that tell of somebody or of a state.
+#[rustfmt::skip]
+pub const TELLS_OF: &[&str] = &[
+    "closes", "quits", "exits", "opens", "launches", "starts", "locks", "mutes", "unmutes",
+    "stops", "plays", "restarts", "skips", "turns", "shuts", "kills", "ends", "terminates",
+    "switches", "shows", "brings", "sends", "writes", "deletes", "removes", "changes", "went",
+    "sent", "wrote", "brought", "shown", "cierro", "cerre", "cerro", "cerrado", "cerrada", "abri",
+    "abrio", "abierto", "bloqueado", "chiudo", "chiuso", "chiusa", "chiudero", "aperto", "fecho",
+    "fechei", "fechou", "fechado", "fechada", "aberto", "zamknal*", "zamknel*",
+    "zamkniet*", "wylaczyl*", "wylaczon*", "zakonczyl*", "zakonczon*", "otworzyl*", "uruchomil*",
+    "uruchomion*", "закрою", "открою", "kapattim", "kapatti", "kapatildi", "kapatiyorum",
+    "kapatacagim", "actim", "acildi",
+];
+/// The same in languages without spaces, by how the word ends or what is in it.
+#[rustfmt::skip]
+pub const TOLD_AT_THE_END: &[&str] = &[
+    "た", "ました", "ている", "ています", "てる", "てます", "オンです", "オフです",
+];
+#[rustfmt::skip]
+pub const TOLD_WITHIN: &[&str] = &[
+    "已", "刚才", "剛才", "开着", "開著", "关着", "關著", "았", "었", "했", "겠어", "할게", "을게", "졌",
+    "켜져", "꺼져",
+];
+/// Behind what it is about, these say how that is: "the wifi is off again".
+/// Without the short words that are "this" or "and" in the same language.
+#[rustfmt::skip]
+pub const STANDS: &[&str] = &[
+    "is", "isnt", "are", "arent", "was", "wasnt", "were", "goes", "went", "gets", "got", "keeps",
+    "stays", "turned", "became", "already", "ist", "sind", "war", "waren", "wird", "wurde", "geht",
+    "ging", "bleibt", "schon", "bereits", "est", "sont", "etait", "reste", "deja", "ya esta",
+    "esta activado", "esta activada", "esta desactivado", "esta desactivada", "esta encendido",
+    "esta encendida", "esta apagado", "esta apagada", "e gia", "e acceso", "e accesa", "e spento",
+    "e spenta", "e attivo", "e attiva", "e attivato", "e disattivato", "esta ligado",
+    "esta ligada", "esta desligado", "esta desligada", "esta ativado", "esta ativada",
+    "esta desativado", "esta desativada", "staat", "stond", "gaat", "jest", "byl*", "juz", "уже",
+    "был", "была", "было",
+];
+/// A thing that is too much of something is to be changed: "it's too loud".
+#[rustfmt::skip]
+pub const TOO: &[&str] = &[
+    "too", "zu", "trop", "demasiado", "muy", "troppo", "demais", "muito", "te", "zbyt", "za",
+    "слишком",
+];
+/// What a thing is called, and what is written in it, comes next.
+#[rustfmt::skip]
+pub const CALLED: &[&str] = &[
+    "the word", "the words", "called", "titled", "named", "the subject", "the title", "das wort",
+    "dem wort", "namens", "betreff", "dem titel", "le mot", "le titre", "la palabra", "el titulo",
+    "asunto", "la parola", "il titolo", "oggetto", "a palavra", "o titulo", "assunto", "het woord",
+    "de titel", "onderwerp", "slowo", "slowem", "tytul*", "слово", "словом",
+];
+/// What a mail or a message is about: a verb behind it is its topic.
+#[rustfmt::skip]
+pub const ABOUT: &[&str] = &[
+    "about", "regarding", "concerning", "uber", "wegen", "bezuglich", "concernant", "sobre",
+    "riguardo", "acerca", "про", "насчет",
+];
+/// With an article in them. The verb right behind is a thing: "zum Öffnen".
+pub const TO_THE: &[&str] = &["zum", "beim", "vom", "het"];
+/// Behind somebody it says what they do, want or should do: "Anna will quit
+/// Steam". Behind "you" it asks for it.
+#[rustfmt::skip]
+pub const THEY_DO: &[&str] = &[
+    "wants", "wanted", "needs", "should", "shall", "must", "will", "would", "can", "could",
+    "might", "may", "has", "had", "is", "was", "soll", "sollte", "muss", "kann", "wollte", "wird",
+    "hat", "veut", "doit", "peut", "va", "quiere", "debe", "puede", "vuole", "deve", "puo", "quer",
+    "vai", "wil", "moet", "kan", "gaat", "chce", "musi", "хочет", "должен", "будет",
+];
+
 // ---- What "not" is about ----
 
 /// Stands before what is not to be.
@@ -792,6 +911,10 @@ pub const WONDERS: &[&str] = &[
 pub const WHEN: &[&str] = &[
     "when",
     "if",
+    "unless",
+    "sofern",
+    "tenzij",
+    "chyba",
     "once",
     "after",
     "until",
@@ -820,6 +943,10 @@ pub const WHEN: &[&str] = &[
     "если",
     "когда",
 ];
+/// Those of them that are about now: "mute me while I'm in a meeting".
+pub const WHILE: &[&str] = &["while", "wahrend", "terwijl"];
+/// Behind one of these "note" is a thing: "and a note from Anna".
+pub const NOTE_FROM: &[&str] = &["from", "of", "in", "on", "for", "about", "to", "by"];
 /// Stands before a request without being part of it. "Ok" and "yes" are no
 /// reason to press what is called that.
 pub const FILLERS: &[&str] = &[
@@ -1452,6 +1579,10 @@ pub const TOWARDS: &[&str] = &[
 ];
 /// Something is to be different from what it is.
 pub const CHANGE: &[&str] = &[
+    "can we have",
+    "can i have",
+    "could we have",
+    "could i have",
     "turn",
     "switch",
     "set",
@@ -1946,7 +2077,8 @@ pub const MICROPHONE: &[&str] = &[
 #[cfg(test)]
 #[rustfmt::skip]
 pub const ALL: &[&[&str]] = &[
-    JOINS, REASONS, FIRST, NO_BEFORE, NO_AROUND, NO_PHRASES, NAMES_WITH_NO, POLITE, NO_BEHIND,
+    JOINS, REASONS, FIRST, ENGLISH, BY_MYSELF, BY_MYSELF_LATER, DONE_WITH, WANTED, GOES_WITH_ING, NO_ING, TELLS_OF,
+    TOLD_AT_THE_END, TOLD_WITHIN, STANDS, TOO, CALLED, WHILE, NOTE_FROM, ABOUT, TO_THE, THEY_DO, NO_BEFORE, NO_AROUND, NO_PHRASES, NAMES_WITH_NO, POLITE, NO_BEHIND,
     NO_AHEAD, NO_NO, PART_AHEAD, NO_TURKISH, TAKES, SEEKS, TO_ME, NOUN_AFTER, MODALS, TAKES_LAST,
     TAKES_AHEAD, TELLS, PRONOUNS, ANYTHING, MOVES, VERB_ENDS, REMINDS, MARKS, NO_MARK, PLACES,
     WONDERS, WHEN, FILLERS, POLITE_START, NOUNS, TURKISH, GOES_ON, POINTS, EARLIER, GOOGLES, POINTS_BESIDE,

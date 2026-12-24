@@ -715,7 +715,11 @@ impl turns::Tools for Run<'_> {
                     Next::Failed(why)
                 }
                 Reply::Declined if self.config.stop.stopped() => Next::End(Over::Stopped),
-                Reply::Declined => Next::End(self.declined("Cancelled. Nothing was sent.")),
+                Reply::Declined if self.kit.wrote.is_empty() => {
+                    Next::End(self.declined("Cancelled. Nothing was sent."))
+                }
+                // The lines above it say what was.
+                Reply::Declined => Next::End(self.declined("Cancelled. Nothing more was sent.")),
             };
         }
         match tools::read(name, arguments, self.words) {
@@ -861,9 +865,17 @@ impl Run<'_> {
 
     /// Where a no leaves a request with one part there is nothing to go on
     /// with. The others may still be done.
-    fn refused_by_person(&mut self) -> Next<Over> {
-        // Also after "keep it?", where the no puts it back.
-        let over = self.declined("Left as it was.");
+    /// `begun` where the host asked in the middle of the act.
+    fn refused_by_person(&mut self, act: &Act, begun: bool) -> Next<Over> {
+        // Also after "keep it?", where the no puts it back. Something that
+        // was done by then is not as it was: an act before this one, or the
+        // steps before the one that asked. The host names those.
+        let steps = begun && matches!(act, Act::Work { .. });
+        let over = self.declined(if self.done > 0 || steps {
+            "That was not done."
+        } else {
+            "Left as it was."
+        });
         if self.parts > 1 {
             Next::Back("The person said no to this one. Go on with the rest.".into())
         } else {
@@ -936,7 +948,7 @@ impl Run<'_> {
                 if self.config.stop.stopped() {
                     return Next::End(Over::Stopped);
                 }
-                return self.refused_by_person();
+                return self.refused_by_person(&act, false);
             }
         }
         self.carry_out(act, last, clock)
@@ -993,7 +1005,7 @@ impl Run<'_> {
                             self.host(act.clone())
                         }
                         None if self.config.stop.stopped() => Outcome::Stopped,
-                        None => return self.refused_by_person(),
+                        None => return self.refused_by_person(&act, true),
                     }
                 }
                 Outcome::Confirm {
@@ -1016,7 +1028,7 @@ impl Run<'_> {
                     } else if yes {
                         self::outcome(&rx, &stop)
                     } else {
-                        return self.refused_by_person();
+                        return self.refused_by_person(&act, true);
                     }
                 }
                 other => other,
@@ -1097,7 +1109,7 @@ impl Run<'_> {
                 Next::Failed(format!("Not possible: {says}"))
             }
             Outcome::Stopped => Next::End(Over::Stopped),
-            Outcome::Which { .. } | Outcome::Confirm { .. } => self.refused_by_person(),
+            Outcome::Which { .. } | Outcome::Confirm { .. } => self.refused_by_person(&act, true),
         }
     }
 

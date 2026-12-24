@@ -1194,7 +1194,14 @@ pub(crate) fn ask(
         }
         End::Ended(Over::Web(need)) => Ok(Routed::Web(need)),
         End::Ended(Over::Declined) if config.stop.stopped() => Err(stopped()),
-        End::Ended(Over::Declined) => Err(VoiceError::Local(DECLINED.into())),
+        End::Ended(Over::Declined) if talk.kit.wrote.is_empty() => {
+            Err(VoiceError::Local(DECLINED.into()))
+        }
+        // What went out before that no is out.
+        End::Ended(Over::Declined) => Err(VoiceError::Local(format!(
+            "Write cancelled. Already sent to {}.",
+            talk.kit.wrote.join(" and ")
+        ))),
         End::Stopped => Err(stopped()),
         End::Limit => Err(VoiceError::Local("Connector call limit reached".into())),
         End::Stuck => Err(VoiceError::Local(

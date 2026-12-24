@@ -1077,6 +1077,34 @@ fn a_service_that_was_asked_for_answers_without_a_question() {
         assert_eq!(record.says.contains("Sent to Fixture"), yes, "{record:?}");
         assert_eq!(record.says.contains("Nothing was sent"), !yes, "{record:?}");
     }
+    // A no to the second does not take the first one back.
+    let mut config = settings();
+    config.write_safety = platform_win::preferences::ConnectorWriteSafety::ConfirmInNotch;
+    config.connectors = vec![fixture()];
+    let post = |text: &str| {
+        let arguments = json!({"channel":"#general","text":text}).to_string();
+        call("c0_1_fixture_post_message", &arguments)
+    };
+    let mut asked = 0;
+    let (ran, _) = play(
+        &config,
+        "post I am late and then post I am here to #general in our fixture",
+        &Model::list(vec![post("I am late"), post("I am here")]),
+        (true, false),
+        &mut |act| panic!("{act:?}"),
+        &mut |_| {
+            asked += 1;
+            (asked == 1).then_some(0)
+        },
+    );
+    let Ok(Ran::Record(record)) = ran else {
+        panic!("{ran:?}")
+    };
+    assert_eq!(asked, 2);
+    assert_eq!(
+        record.says,
+        "Sent to Fixture. Cancelled. Nothing more was sent."
+    );
 }
 
 /// Without the frame the same orders are carried out, so it is the frame that
