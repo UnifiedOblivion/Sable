@@ -499,6 +499,48 @@ pub enum Cue {
     ReportReady,
     /// A Notch timer reached zero.
     TimerDone,
+    /// Ask did what it was asked to do, has a question first, or could not.
+    Done,
+    Asks,
+    NotDone,
+}
+/// One note of a figure: when it begins, in seconds, how high it is beside
+/// the recording, how loud, and how long it sounds before it fades.
+type Note = (f32, f32, f32, f32);
+/// The figures of Ask's acts, made of the palette's single note as the other
+/// figures were. Done is that note, small and high, over before it is
+/// noticed. A question goes up and is left open. What was not done comes
+/// down, softly: it is news, not an alarm.
+fn figure(cue: Cue) -> Option<&'static [Note]> {
+    Some(match cue {
+        Cue::Done => &[(0., 1.498, 1., 0.2)],
+        Cue::Asks => &[(0., 1., 0.8, 0.22), (0.15, 1.335, 1., 0.6)],
+        Cue::NotDone => &[(0., 0.891, 1., 0.22), (0.16, 0.749, 0.85, 0.5)],
+        _ => return None,
+    })
+}
+/// Play `notes` from one recording, each at its own pitch.
+fn play_notes(take: &[f32], rate: f32, notes: &[Note]) -> Vec<f32> {
+    const FADE: f32 = 0.12;
+    let mut all = Vec::new();
+    for &(at, pitch, loud, long) in notes {
+        let start = (at * rate) as usize;
+        let whole = (take.len() as f32 / pitch) as usize;
+        let n = whole.min(((long + FADE) * rate) as usize);
+        if all.len() < start + n {
+            all.resize(start + n, 0.)
+        }
+        for i in 0..n {
+            let (x, t) = (i as f32 * pitch, i as f32 / rate);
+            let (j, part) = (x as usize, x.fract());
+            let sample = |j: usize| take.get(j).copied().unwrap_or_default();
+            // It dies away like a note that is let go.
+            let fade = (1. - (t - long).max(0.) / FADE).clamp(0., 1.);
+            let s = sample(j) + (sample(j + 1) - sample(j)) * part;
+            all[start + i] += s * loud * fade * fade
+        }
+    }
+    all
 }
 /// Every palette is a set of recordings made for Sable with ElevenLabs
 /// Sound Effects, mono 16-bit at 32 kHz, with its whole tail and set to one
@@ -543,15 +585,20 @@ fn tone(cue: Cue, volume: u8, palette: CuePalette) -> SynthesizedPcm {
         Cue::AnswerReady => (8, 1.),
         Cue::ReportReady => (9, 1.),
         Cue::TimerDone => (10, 1.),
+        // The single note, which `figure` plays.
+        Cue::Done | Cue::Asks | Cue::NotDone => (8, 1.),
     };
     let bytes = takes[take];
     let gain = volume as f32 * 0.009 / 32768. * level(cue, palette);
-    let samples: Vec<f32> = bytes
+    let mut samples: Vec<f32> = bytes
         .as_chunks::<2>()
         .0
         .iter()
         .map(|s| i16::from_le_bytes(*s) as f32 * gain)
         .collect();
+    if let Some(notes) = figure(cue) {
+        samples = play_notes(&samples, RATE, notes)
+    }
     SynthesizedPcm {
         sample_rate: (RATE * pitch) as u32,
         wav_bytes: samples.len() * 2,
@@ -572,6 +619,18 @@ fn level(cue: Cue, palette: CuePalette) -> f32 {
         (CuePalette::Pulse, Cue::Locked) => -1.3,
         (CuePalette::Pulse, Cue::Ask) => -1.7,
         (CuePalette::Pulse, Cue::Edit) => -2.4,
+        // Notes that are short or laid over each other.
+        (CuePalette::Soft, Cue::Done) => -1.7,
+        (CuePalette::Soft, Cue::Asks) => -2.6,
+        (CuePalette::Soft, Cue::NotDone) => -2.3,
+        (CuePalette::Glass, Cue::Done) => -1.2,
+        (CuePalette::Glass, Cue::Asks) => -1.8,
+        (CuePalette::Glass, Cue::NotDone) => -1.6,
+        (CuePalette::Wood, Cue::Done) => -1.2,
+        (CuePalette::Wood, Cue::Asks) => -2.3,
+        (CuePalette::Wood, Cue::NotDone) => -2.4,
+        (CuePalette::Pulse, Cue::Done | Cue::NotDone) => -2.5,
+        (CuePalette::Pulse, Cue::Asks) => -3.2,
         (CuePalette::Soft | CuePalette::Glass | CuePalette::Wood | CuePalette::Pulse, _) => -2.1,
         (CuePalette::Studio, cue) => match cue {
             Cue::Locked => 1.3,
@@ -590,6 +649,9 @@ fn level(cue: Cue, palette: CuePalette) -> f32 {
             Cue::AnswerReady => -2.9,
             Cue::ReportReady => -1.7,
             Cue::TimerDone => -2.1,
+            Cue::Done => -2.3,
+            Cue::Asks => -3.7,
+            Cue::NotDone => -4.4,
         },
     };
     10f32.powf(db / 20.)
@@ -747,7 +809,7 @@ fn every_sound_in_every_palette_is_as_loud_as_the_next() {
     }
 }
 #[cfg(test)]
-const ALL_CUES: [Cue; 14] = [
+const ALL_CUES: [Cue; 17] = [
     Cue::Locked,
     Cue::Listen,
     Cue::Ask,
@@ -762,6 +824,9 @@ const ALL_CUES: [Cue; 14] = [
     Cue::AnswerReady,
     Cue::ReportReady,
     Cue::TimerDone,
+    Cue::Done,
+    Cue::Asks,
+    Cue::NotDone,
 ];
 
 #[test]

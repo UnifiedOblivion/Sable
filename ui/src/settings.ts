@@ -61,11 +61,12 @@ export const PAGES: Page[] = [
   { title: 'Dictation history', icon: 'dictation', surface: 'all' },
   { title: 'Side Notch', icon: 'side', surface: 'side' },
   { title: 'Widgets', icon: 'grid', surface: 'dock' },
+  { title: 'Ask', icon: 'sparkle', surface: 'all', before: 'what ask may do' },
 ]
-export const SIDE = 14, WIDGETS = 15
+export const SIDE = 14, WIDGETS = 15, ASK = 16
 export const GROUPS = [
   { name: 'Desktop', pages: [0, 1, 2, SIDE, WIDGETS, 3] },
-  { name: 'Voice', pages: [4, 13, 11, 12] },
+  { name: 'Voice', pages: [4, ASK, 13, 11, 12] },
   { name: 'Work', pages: [7, 8, 10] },
   { name: 'System', pages: [5, 6, 9] },
 ]
@@ -111,7 +112,7 @@ export const CHAPTERS: Record<number, Chapter[]> = {
     { name: 'Dictionary', icon: 'type', ids: ['phrases'] },
     { name: 'Editing', icon: 'pen', ids: ['review_edits', 'voice_insert_mode', 'follow_focus'] },
     { name: 'Context', icon: 'lasso', ids: ['circle', 'circle_while_dictating', 'screen_context'] },
-    { name: 'Audio', icon: 'sound', ids: ['speech', 'sounds', 'voice_speak_replies', 'reply_seconds', 'cue_agent_done', 'cue_report'] },
+    { name: 'Audio', icon: 'sound', ids: ['speech', 'sounds', 'voice_speak_replies', 'reply_seconds', 'cue_agent_done', 'cue_report', 'cue_acts'] },
     { name: 'Shortcuts', icon: 'keyboard', ids: ['voice_shortcuts', 'standalone_import'] },
   ],
   9: [
@@ -129,6 +130,7 @@ export function chapterFor(page: number, id = '') {
 export function placeOf(page: number, id = ''): number {
   if (page === 2 && id.startsWith('side_notch')) return SIDE
   if (page === 0 && (id === 'dictation_activity' || id === 'activity_week')) return 13
+  if (id === 'ask_acts' || id === 'desktop_actions' || id === 'voice_web_access') return ASK
   return page
 }
 
@@ -148,7 +150,12 @@ export const INDEX: Find[] = [
   [12, 'learning', 'Learn preferences', 'automatic memory suggestions review repeated'],
   [12, 'cloud_default', 'Cloud access for new memories', 'allow sharing privacy Ask local permission'],
   [10, 'notebook', 'Notes & alerts', 'reminders alarm timer notes planner memo'],
-  [10, 'desktop_actions', 'Sable and Windows actions', 'assistant settings voice commands undo automate ask desktop photos music playlist volume launch close'],
+  [ASK, 'ask_acts', 'Let Ask act on this PC', 'sable and windows actions assistant settings voice commands undo automate desktop photos music playlist volume launch close allow'],
+  [ASK, 'ask_model_acts', 'Let the model choose acts', 'ask your words send cloud openrouter privacy allow leaves this pc'],
+  [ASK, 'ask_inside_apps', 'Work inside apps', 'ask window buttons controls picture screenshot click type privacy allow leaves this pc'],
+  [ASK, 'ask_song_search', 'Look up songs at Apple', 'ask music play song name search itunes privacy leaves this pc'],
+  [ASK, 'ask_private_hosts', 'Only hosts that keep nothing', 'ask zero data retention zdr provider openrouter privacy store requests'],
+  [ASK, 'deeds', 'What Ask did', 'history list acts done journal log sent undo'],
   [4, 'circle_while_dictating', 'Circle during dictation', 'ask reference crop hands-free'],
   [4, 'app_styles', 'Styles by app', 'writing per app assign drag executable path browse coding work'],
   [4, 'automatic_styles', 'Automatic styles', 'writing per app detect editors mail chat documents coding'],
@@ -259,7 +266,8 @@ export const INDEX: Find[] = [
   [7, 'agent_activity', 'Show what agents are doing', 'step tool file activity working privacy'],
   [7, 'agent_rows', 'Agents per page', 'sessions notch rows more visible compact three five'],
   [4, 'cue_agent_done', 'Sound when an agent finishes', 'agents cue chime done failed studio'],
-  [4, 'cue_report', 'Sound when a research report is ready', 'answer report timer cue studio recorded'],
+  [4, 'cue_acts', 'Sound when Ask did something', 'act done question failed cue chime'],
+  [4, 'cue_report','Sound when a research report is ready', 'answer report timer cue studio recorded'],
   [7, 'dock_agent_badges', 'Dock agent badges', 'corner status'],
   [7, 'agent_attention_chime', 'Attention chime', 'agent sound'],
   [7, 'default_agent_harness', 'Default harness', 'agents dispatch Claude Codex OpenCode Kiro Cursor'],
@@ -368,7 +376,7 @@ export const INDEX: Find[] = [
   [4, 'voice_polish', 'Polish with the cleanup model', 'filler false starts restart repeat redundancy stutter default dictation cleanup rephrase'],
   [4, 'voice_cleanup_style', 'Writing style', 'raw clean default dictation concise email code coding tidy formal notes casual writing profiles per app'],
   [4, 'review_edits', 'Review voice edits', 'polish selected text selection rewrite preview apply copy edit clipboard compare original'],
-  [4, 'voice_web_access', 'Web search and research in Ask', 'globe search online internet look up browse deep research report sources citations automatic voice assistant'],
+  [ASK, 'voice_web_access', 'Web search and research in Ask', 'globe search online internet look up browse deep research report sources citations automatic voice assistant'],
   [4, 'voice_speak_replies', 'Speak replies', 'tts speech synthesizer voice read aloud'],
   [4, 'voice_insert_mode', 'Insert behavior', 'paste copy clipboard dictation voice'],
   [4, 'voice_shortcuts', 'Voice shortcuts', 'hotkey dictate ask edit ctrl win shift rebind hold talk hands free'],

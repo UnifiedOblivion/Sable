@@ -82,6 +82,8 @@ pub enum Tone {
     Failed,
     Done,
     Timer,
+    /// The person stopped it or said no.
+    Left,
 }
 impl Tone {
     fn status(self) -> Option<Status> {
@@ -90,7 +92,7 @@ impl Tone {
             Self::Waiting => Status::Waiting,
             Self::Failed => Status::Error,
             Self::Done => Status::Completed,
-            Self::Timer => return None,
+            Self::Timer | Self::Left => return None,
         })
     }
     fn word(self) -> &'static str {
@@ -99,13 +101,13 @@ impl Tone {
             Self::Waiting => "Needs you",
             Self::Failed => "Failed",
             Self::Done => "Done",
-            Self::Timer => "",
+            Self::Timer | Self::Left => "",
         }
     }
     /// The ink a state is named in, as the Notch's Agents tab names it.
     fn ink(self, pale: bool, dim: u32) -> u32 {
         let (dark, light) = match self {
-            Self::Working => return dim,
+            Self::Working | Self::Left => return dim,
             Self::Waiting => (0xffc56b, 0x7a460a),
             Self::Failed => (0xff839b, 0x9c1b3a),
             Self::Done => (0x64e2bb, 0x065a42),
@@ -127,11 +129,22 @@ pub enum Target {
     Timer(u64, u64, u64),
     /// The web research running in the background.
     Research,
+    /// What Ask is doing, did or has to know, where no display has a Notch.
+    Ask,
 }
 impl Default for Target {
     fn default() -> Self {
         Self::Agent(0)
     }
+}
+/// The buttons of Ask's row, and how much of the time for them is left, of
+/// a hundred.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Choices {
+    pub words: Vec<String>,
+    /// The one that agrees.
+    pub lead: Option<usize>,
+    pub left: Option<u8>,
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Item {
@@ -155,6 +168,8 @@ pub struct Item {
     pub since: u64,
     /// It can be answered from here.
     pub asks: bool,
+    /// What Ask's row has to press.
+    pub choices: Choices,
     /// It has just finished.
     pub fresh: bool,
 }
@@ -167,6 +182,8 @@ pub enum Hit {
     Row(usize),
     /// Answer the row that waits: no or yes.
     Decide(usize, bool),
+    /// One of the buttons of Ask's row.
+    Choose(usize, u8),
     /// Keep the panel open after the pointer leaves.
     Pin,
     /// The one action a view offers while it has nothing to list, and the
@@ -626,6 +643,11 @@ impl Side {
         let sign = |i: &Item| (i.key, i.tone, i.fresh);
         let differs = self.items.iter().map(sign).ne(items.iter().map(sign));
         self.reseat();
+        fn put(list: &[Item]) -> Option<(&str, &[String])> {
+            let item = list.iter().find(|i| i.target == Target::Ask)?;
+            Some((&item.title, &item.choices.words))
+        }
+        let same_ask = put(&self.items) == put(&items);
         let was = std::mem::replace(&mut self.items, items);
         let keys: Vec<u64> = was.iter().map(|i| i.key).collect();
         let seats = std::mem::take(&mut self.seats);
@@ -660,14 +682,15 @@ impl Side {
             self.leaving
                 .extend(gone.map(|(item, seat)| Leaving { item, seat, t: 0. }))
         }
-        self.follow(&keys);
+        self.follow(&keys, same_ask);
         self.rev = self.rev.wrapping_add(1);
         self.lay();
         differs
     }
     /// The pointer stays on the same row, and a press on it holds, while the
-    /// list moves under it.
-    fn follow(&mut self, keys: &[u64]) {
+    /// list moves under it. A press on one of Ask's buttons is only for what
+    /// stood there when it began.
+    fn follow(&mut self, keys: &[u64], same_ask: bool) {
         if self.view != SideView::Live {
             return;
         }
@@ -681,6 +704,7 @@ impl Side {
                 Hit::Decide(i, yes) => place(i)
                     .filter(|i| self.items[*i].asks)
                     .map(|i| Hit::Decide(i, yes)),
+                Hit::Choose(i, k) => place(i).filter(|_| same_ask).map(|i| Hit::Choose(i, k)),
                 other => Some(other),
             }
         };
@@ -836,12 +860,13 @@ impl Side {
         };
         match hit {
             Hit::Row(i) => slot(i),
-            Hit::Decide(i, _) => {
+            Hit::Decide(i, _) | Hit::Choose(i, _) => {
                 let (_, y, ..) = slot(i)?;
                 let top = y + Self::answers_top(&self.page.slots[i]);
                 let all = self.answers(i).into_iter().flatten();
                 let mut own = all.filter(|a| a.0 == hit);
-                own.next().map(|(_, _, dx, w)| (TEXT + dx, top, w, 28.))
+                own.next()
+                    .map(|(_, _, (dx, dy, w))| (TEXT + dx, top + dy, w, 28.))
             }
             Hit::Pin => Some(self.pin_box()),
             Hit::Previous | Hit::Next => Some(self.pager_box(hit == Hit::Next)),
@@ -920,8 +945,8 @@ impl Side {
         }
         for i in 0..self.page.slots.len() {
             if on(Hit::Row(i)) {
-                let answers = [Hit::Decide(i, false), Hit::Decide(i, true)];
-                let answer = answers.into_iter().find(|k| on(*k));
+                let answers = self.answers(i).into_iter().flatten();
+                let answer = answers.map(|a| a.0).find(|k| on(*k));
                 return answer.unwrap_or(Hit::Row(i));
             }
         }
@@ -1064,15 +1089,15 @@ impl Side {
         // One light glides over rows, tools and the foot.
         let lit = self
             .over
-            .filter(|k| matches!(k, Hit::Row(_) | Hit::Decide(..) | Hit::Foot))
             .map(|k| match k {
-                Hit::Decide(i, _) => Hit::Row(i),
+                Hit::Decide(i, _) | Hit::Choose(i, _) => Hit::Row(i),
                 other => other,
             })
+            .filter(|k| matches!(k, Hit::Row(_) | Hit::Foot))
             .and_then(|k| self.target_box(k));
         if let Some((x, y, w, h)) = lit {
             let row = match self.over {
-                Some(Hit::Row(i) | Hit::Decide(i, _)) => self.items.get(i),
+                Some(Hit::Row(i) | Hit::Decide(i, _) | Hit::Choose(i, _)) => self.items.get(i),
                 _ => None,
             };
             let bare = self.view == SideView::Live && row.is_some_and(Self::asks);
@@ -1484,6 +1509,55 @@ fn research_item(question: &str, step: Option<voice::research::Step>) -> Item {
         ..Default::default()
     }
 }
+/// What Ask has to say, as the first row. Its buttons are the ones that the
+/// line in the Notch would have.
+fn ask_item(steps: &island::steps::Steps) -> Item {
+    use island::steps::{Ask, At, Key};
+    let words = |list: &[&str]| list.iter().map(|w| (*w).to_owned()).collect();
+    let counts = steps.asks() || steps.key() == Some(&Key::Undo);
+    let (tone, choices) = match (&steps.ask, steps.key()) {
+        (Some(Ask::May { no, yes }), _) => (Tone::Waiting, (words(&[no, yes]), Some(1))),
+        (Some(Ask::Which(answers)), _) => {
+            let names = answers.iter().map(|a| a.name.clone());
+            let none = std::iter::once("None of these".to_owned());
+            (Tone::Waiting, (names.chain(none).collect(), None))
+        }
+        (None, _) if steps.running() => (Tone::Working, (words(&["Stop"]), None)),
+        (None, key) => (
+            match steps.mark() {
+                At::Failed => Tone::Failed,
+                At::Unseen => Tone::Waiting,
+                At::Left => Tone::Left,
+                At::Doing | At::Seen => Tone::Done,
+            },
+            match key {
+                Some(Key::Undo) => (words(&["Undo"]), None),
+                Some(Key::Offer(label)) => (words(&[label]), Some(0)),
+                None => (vec![], None),
+            },
+        ),
+    };
+    let doing = match (tone, steps.mark()) {
+        _ if steps.asks() => tone.word(),
+        (Tone::Working, _) | (_, At::Doing | At::Seen) => tone.word(),
+        (_, mark) => mark.word(),
+    };
+    Item {
+        key: number("ask"),
+        tone,
+        title: steps.words(),
+        detail: "Ask".into(),
+        doing: doing.into(),
+        choices: Choices {
+            words: choices.0,
+            lead: choices.1,
+            left: counts.then(|| (steps.span.left() * 100.).round() as u8),
+        },
+        target: Target::Ask,
+        fresh: true,
+        ..Default::default()
+    }
+}
 /// One session as a row.
 fn session_item(i: usize, s: &AgentSession, now: u64, approvals: bool) -> Item {
     let tone = match s.state {
@@ -1560,6 +1634,7 @@ fn session_item(i: usize, s: &AgentSession, now: u64, approvals: bool) -> Item {
             _ => 0,
         },
         asks: approvals && s.request().is_some(),
+        choices: Choices::default(),
         fresh: tone == Tone::Done && now.saturating_sub(s.updated_at) < FRESH,
     }
 }
@@ -1727,6 +1802,10 @@ impl App {
             let at = items.iter().take_while(urgent).count();
             items.insert(at, research_item(question, self.side_notch.step))
         }
+        // The person has just asked for it, so it is before everything.
+        if let Some(steps) = self.deed_beside() {
+            items.insert(0, ask_item(steps))
+        }
         items
     }
     /// List what is at work now, and whether the Side Notch may show.
@@ -1800,7 +1879,8 @@ impl App {
         }
         if self.side_close_at.is_some_and(|at| at <= t) {
             self.side_close_at = None;
-            if !self.side_notch.pinned && !self.keyed(access::Place::Side) {
+            let kept = self.side_notch.pinned || self.deed_calls();
+            if !kept && !self.keyed(access::Place::Side) {
                 self.side_notch.open = false;
                 self.side.dirty = true
             }
@@ -2124,6 +2204,7 @@ impl App {
                     self.agent_action(k, Some(yes))
                 }
             }
+            Hit::Choose(_, k) => self.deed_pick(k.into()),
             Hit::Foot => self.side_foot()?,
             Hit::Write => self.keys_on(access::Place::Side, access::What::Side(Hit::Write))?,
             Hit::Send => self.side_send()?,
@@ -2168,7 +2249,8 @@ impl App {
             Some(Target::Research) => {
                 let _ = self.follow_side_link(Destination::Page(answers::PAGE, None));
             }
-            None => {}
+            // It has a button for each thing it can do.
+            Some(Target::Ask) | None => {}
         }
     }
 }

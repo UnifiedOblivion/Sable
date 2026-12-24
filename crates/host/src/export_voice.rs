@@ -1067,7 +1067,7 @@ fn writing_review(app: &App, dir: &Path) -> AnyResult<()> {
         (4, "app_styles", "apps"),
         (4, "phrases", "vocabulary"),
         (10, "notebook", "notes"),
-        (10, "desktop_actions", "actions"),
+        (webview_settings::ASK_PAGE, "ask_acts", "actions"),
         (3, "hotkey", "shortcuts"),
         (1, "hover_lift", "dock"),
     ] {

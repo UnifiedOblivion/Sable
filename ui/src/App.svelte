@@ -27,6 +27,7 @@
   import Search from './pages/Search.svelte'
   import General from './pages/General.svelte'
   import Widgets from './pages/Widgets.svelte'
+  import Ask from './pages/Ask.svelte'
   import { describe } from './drawn.svelte'
   import Voice from './Voice.svelte'
   import Agents from './Agents.svelte'
@@ -40,7 +41,7 @@
   import AskHistory from './AskHistory.svelte'
   import { apply, ramp } from './accent'
   import { patchOf, sceneFor, themeAt, themeOf, worn } from './themes'
-  import { CHAPTERS, GROUPS, ORDER, PAGES, SIDE, WIDGETS, chapterFor, lookUp, placeOf, provideSettings, type Find, type Patch } from './settings'
+  import { ASK, CHAPTERS, GROUPS, ORDER, PAGES, SIDE, WIDGETS, chapterFor, lookUp, placeOf, provideSettings, type Find, type Patch } from './settings'
   import { DEFAULT_HOTKEYS, clockText, everyMinute, send, tempo, web, type ConnectorJob, type HotkeyCapture, type HotkeyKey, type Incoming, type Prefs, type Snapshot, type VoiceJob } from './shell'
 
   const tints: Record<string, number> = { Whisper: .5, Balanced: 1, Defined: 1.7 }
@@ -313,6 +314,7 @@
     query = ''
     field?.blur()
     // A row that shows only for one style or mode gives way to the choice that brings it out.
+    if (id === 'desktop_actions') id = 'ask_acts'
     if (id === 'notch_weather') id = 'notch_order'
     if (id === 'dither_pattern') id = 'print_pattern'
     if ((id === 'dither_strength' || id === 'dither_accent' || id === 'print_pattern') && !dither) id = 'interface_style'
@@ -639,7 +641,9 @@
           {:else if page === 8}
             <Connectors {snapshot} {found} onchange={change} bind:job={connectorJob}/>
           {:else if page === 10}
-            <Notebook bind:this={notebook} entries={snapshot.notebook ?? []} enabled={prefs.desktop_actions} {found} onchange={v => change({ desktop_actions: v })}/>
+            <Notebook bind:this={notebook} entries={snapshot.notebook ?? []} spoken={prefs.ask_acts} {found} ask={() => jump(ASK, 'ask_acts')}/>
+          {:else if page === ASK}
+            <Ask/>
           {:else if page === 11}
             <AskHistory bind:this={reader} {prefs} {found} onchange={change}/>
           {:else if page === 12}

@@ -125,7 +125,7 @@
   <section>
     <Toggle field="now_playing_side_ears" label="Now playing side ears" hint="Show the cover and a small meter while music plays. Swipe sideways to skip tracks."/>
     <Toggle field="notch_timer" label="Timer countdown" hint="Show the next timer due as a ring with the time left. Click the ring to stop it."/>
-    <Row label="Timers" hint={prefs.desktop_actions ? 'Ask “Start a timer for 15 minutes” or set one in Notes & Alerts.' : 'Start a countdown in Notes & Alerts.'}><button class="add" onclick={newTimer}>Set a timer…</button></Row>
+    <Row label="Timers" hint={prefs.ask_acts ? 'Ask “Start a timer for 15 minutes” or set one in Notes & Alerts.' : 'Start a countdown in Notes & Alerts.'}><button class="add" onclick={newTimer}>Set a timer…</button></Row>
   </section>
 {:else if chapter === 'Hub'}
   <h2>Favorites<span class="count">{prefs.hub_items.length} of {HUB_MOST}</span><button class="add" disabled={hubDefault} onclick={() => s.change({ hub_items: HUB_DEFAULTS.map(Action => ({ Action })) })}>Reset</button></h2>
