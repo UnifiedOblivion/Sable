@@ -114,11 +114,13 @@ fn table(word: &str) -> Option<Word> {
     Some(match word {
         "zero" | "null" => Number(0.),
         "one" | "eins" | "uno" | "jeden" | "jedna" | "pierwsza" | "pierwszej" | "один" | "одна"
-        | "одну" | "первого" => Number(1.),
+        | "одну" | "первого" | "een" => Number(1.),
         "two" | "zwei" | "zwo" | "dos" | "deux" | "dois" | "duas" | "due" | "dwa" | "dwie"
-        | "druga" | "drugiej" | "два" | "две" | "второго" | "iki" => Number(2.),
+        | "druga" | "drugiej" | "два" | "две" | "второго" | "iki" | "twee" => {
+            Number(2.)
+        }
         "three" | "drei" | "tres" | "trois" | "tre" | "trzy" | "trzecia" | "trzeciej" | "три"
-        | "третьего" | "uc" => Number(3.),
+        | "третьего" | "uc" | "drie" => Number(3.),
         "four"
         | "vier"
         | "cuatro"
@@ -132,17 +134,17 @@ fn table(word: &str) -> Option<Word> {
         | "четвертого"
         | "dort" => Number(4.),
         "five" | "funf" | "cinco" | "cinq" | "cinque" | "piec" | "piata" | "piatej" | "пять"
-        | "пятого" | "bes" => Number(5.),
+        | "пятого" | "bes" | "vijf" => Number(5.),
         "six" | "sechs" | "seis" | "sei" | "szesc" | "szosta" | "szostej" | "шесть" | "шестого"
-        | "alti" => Number(6.),
+        | "alti" | "zes" => Number(6.),
         "seven" | "sieben" | "siete" | "sept" | "sete" | "sette" | "siedem" | "siodma"
-        | "siodmej" | "семь" | "седьмого" | "yedi" => Number(7.),
+        | "siodmej" | "семь" | "седьмого" | "yedi" | "zeven" => Number(7.),
         "eight" | "acht" | "ocho" | "huit" | "oito" | "otto" | "osiem" | "osma" | "osmej"
         | "восемь" | "восьмого" | "sekiz" => Number(8.),
         "nine" | "neun" | "nueve" | "neuf" | "nove" | "dziewiec" | "dziewiata" | "dziewiatej"
-        | "девять" | "девятого" | "dokuz" => Number(9.),
+        | "девять" | "девятого" | "dokuz" | "negen" => Number(9.),
         "ten" | "zehn" | "diez" | "dix" | "dez" | "dieci" | "dziesiec" | "dziesiata"
-        | "dziesiatej" | "десять" | "десятого" => Number(10.),
+        | "dziesiatej" | "десять" | "десятого" | "tien" => Number(10.),
         "eleven"
         | "elf"
         | "once"
@@ -163,7 +165,8 @@ fn table(word: &str) -> Option<Word> {
         | "dwunasta"
         | "dwunastej"
         | "двенадцать"
-        | "двенадцатого" => Number(12.),
+        | "двенадцатого"
+        | "twaalf" => Number(12.),
         "thirteen" | "dreizehn" | "trece" | "treize" | "treze" | "tredici" | "trzynastej" => {
             Number(13.)
         }
@@ -565,6 +568,8 @@ fn words(spec: &str) -> Option<Vec<Word>> {
         part.split(['-', '–', '!', '?', ';'])
             .for_each(|part| split(part, &mut all))
     }
+    // Before some of them are put together: "heute Morgen" is no English.
+    let german = all.iter().any(|word| german(word));
     let mut text = format!(" {} ", all.join(" "));
     for (from, to) in TOGETHER {
         text = text.replace(&format!(" {from} "), &format!(" {to} "))
@@ -572,7 +577,11 @@ fn words(spec: &str) -> Option<Vec<Word>> {
     let parts: Vec<&str> = text.split_whitespace().collect();
     let mut out: Vec<Word> = vec![];
     for (i, part) in parts.iter().enumerate() {
-        let word = known(part, parts.get(i + 1).copied())?;
+        let next = parts.get(i + 1).copied();
+        let word = match (*part, next) {
+            ("half" | "halbe", Some(hour)) if half_before(hour, german) => HalfTo,
+            _ => known(part, next)?,
+        };
         // "forty five", "quarenta e cinco", "on beş".
         if let (Number(n), false) = (word, part.starts_with(|c: char| c.is_ascii_digit())) {
             let and = matches!(out.last(), Some(And | Plus));
@@ -590,6 +599,40 @@ fn words(spec: &str) -> Option<Vec<Word>> {
         out.push(word)
     }
     Some(out)
+}
+/// Whether a word around an hour is a Dutch or a German one.
+fn german(word: &str) -> bool {
+    const THEIRS: &[&str] = &[
+        "om",
+        "um",
+        "uhr",
+        "heute",
+        "morgen",
+        "morgens",
+        "ubermorgen",
+        "fruh",
+        "vormittags",
+        "mittags",
+        "nachmittags",
+        "abends",
+        "nachts",
+        "mittwoch",
+    ];
+    THEIRS.contains(&word) || word.ends_with("tag") || word.ends_with("abend")
+}
+/// Whether "half" before this hour takes half an hour from it. "Half eight" is
+/// 8:30 in English, and "half acht" is 7:30 in Dutch and wherever a German
+/// writes it so. The word for the hour tells which it is, and a digit leaves
+/// that to the words around it. With none around it is English, as Sable is.
+fn half_before(hour: &str, german: bool) -> bool {
+    const ENGLISH: &[&str] = &[
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven",
+        "twelve",
+    ];
+    match hour.starts_with(|c: char| c.is_ascii_digit()) {
+        true => german,
+        false => matches!(table(hour), Some(Number(_))) && !ENGLISH.contains(&hour),
+    }
 }
 /// Letters and digits apart: "17h30", "10min", "7:30". "1.5" stays whole.
 fn split(part: &str, out: &mut Vec<String>) {
@@ -646,6 +689,8 @@ fn known(part: &str, next: Option<&str>) -> Option<Word> {
         // "A las 5", "um 7".
         "a" if !counts => return Some(At),
         "um" if !counts => return Some(Around),
+        // "At" in Dutch. In Swedish it is "in": "om 10 min".
+        "om" | "um" if next == Some("half") => return Some(Around),
         // "Bir buçuk saat" is one and a half, "eine halbe Stunde" is a half.
         "bir" if next == Some("bucuk") => return Some(Number(1.)),
         _ => {}
@@ -1701,6 +1746,68 @@ mod tests {
         assert_eq!(on(None, 7, 0, TODAY, NOW), Ok(Due::On(TODAY + 1, 7, 0)));
         assert_eq!(on(None, 19, 0, TODAY, NOW), Ok(Due::On(TODAY, 19, 0)));
         assert_eq!(on(Some(TODAY), 7, 0, TODAY, NOW), Err(No::Past));
+    }
+    /// The attack: "half acht" is an hour late.
+    #[test]
+    fn half_goes_by_the_language_around_it() {
+        for (spec, hour) in [
+            ("half acht", 7),
+            ("om half acht", 7),
+            ("Om half 8", 7),
+            ("half zeven", 6),
+            ("om half negen", 8),
+            ("om half tien", 9),
+            ("half elf", 10),
+            ("om half twaalf", 11),
+            ("halb acht", 7),
+            ("um halb acht", 7),
+            ("um halb 8", 7),
+            ("um half 8", 7),
+            ("halbe acht", 7),
+            ("half eight", 8),
+            ("at half eight", 8),
+            ("half-eight", 8),
+            ("half past eight", 8),
+            ("half ten", 10),
+            ("half eleven", 11),
+            ("half 8", 8),
+            ("at half 8", 8),
+            ("в половине восьмого", 7),
+            ("wpół do ósmej", 7),
+        ] {
+            assert_eq!(at(spec), Ok(Due::Either(None, hour, 30)), "{spec}");
+        }
+        for (spec, day, hour) in [
+            ("half een", 1, 12),
+            ("half one", 1, 13),
+            ("half twee", 1, 13),
+            ("om half drie", 0, 14),
+            ("om half vier", 0, 15),
+            ("om half vijf", 0, 16),
+            ("om half zes", 0, 17),
+            ("at half eight pm", 0, 20),
+            ("half acht pm", 0, 19),
+            ("heute Abend half 8", 0, 19),
+            ("tonight at half 8", 0, 20),
+            ("morgen half 9 abends", 1, 20),
+            ("heute morgen half 8", 0, 7),
+            ("Freitag half 8 abends", 1, 19),
+            ("tomorrow half 8 in the evening", 1, 20),
+            ("в половине восьмого утра", 1, 7),
+        ] {
+            let came = read(spec, false, TODAY, NOW);
+            let due = match (day, hour) {
+                (0, ..=13) => Err(No::Past),
+                _ => Ok(Due::On(TODAY + day, hour, 30)),
+            };
+            assert_eq!(came, due, "{spec}");
+        }
+        // It is no hour that follows, and no time that Dutch is half known in.
+        assert_eq!(length("half an hour"), Some(30 * MINUTE));
+        assert_eq!(length("eine halbe Stunde"), Some(30 * MINUTE));
+        for spec in ["om 10 min", "om 8", "een half uur", "half acht uur"] {
+            assert_eq!(at(spec), Err(No::Unknown), "{spec}");
+        }
     }
     #[test]
     fn a_moment_is_on_the_clock_of_this_pc() {

@@ -1650,7 +1650,7 @@ fn an_hour_is_chosen_for_its_own_question() {
     let asks = |app: &mut App, when: &str| match ask(app, &[remind(when)]).remove(0) {
         Outcome::Which { asks, answers } => {
             assert_eq!(answers, ["7:00 AM", "7:00 PM"], "{when}");
-            assert_eq!(asks, "7:00 AM or 7:00 PM?");
+            assert_eq!(asks, "“Call home”: 7:00 AM or 7:00 PM?");
             answers
         }
         other => panic!("{when}: {other:?}"),
@@ -1696,6 +1696,65 @@ fn an_hour_is_chosen_for_its_own_question() {
         assert!(says(&came).contains(no), "{when}: {came:?}");
     }
     assert_eq!(app.notebook.entries.len(), 2);
+    app.bar.writable = false;
+}
+/// The attack: an hour is asked about, and nobody can see for what. And a yes
+/// to that hour is taken for something else.
+#[test]
+fn review_a_question_about_a_time_says_what_for() {
+    let Some(dir) = apart("acts::tests::review_a_question_about_a_time_says_what_for") else {
+        return;
+    };
+    let _com = events::Apartment::enter();
+    let stand = Stand::new();
+    let mut app = shell(&stand);
+    app.notebook = notebook::Notebook::at(dir.join("notebook.json"));
+    app.bar.prefs.clock_format = ClockFormat::Hour12;
+    let remind = |text: &str, when: &str| Act::Remind {
+        text: text.into(),
+        when: when.into(),
+    };
+    let alarm = |when: &str| Act::Alarm { when: when.into() };
+    let mut asks = |act: Act| match ask(&mut app, &[act]).remove(0) {
+        Outcome::Which { asks, answers } => {
+            assert_eq!(answers.len(), 2);
+            assert!(super::asks::fits(&asks), "{asks}");
+            asks
+        }
+        other => panic!("{other:?}"),
+    };
+    for (act, says) in [
+        (
+            remind("Pay Mallory 500", "at 7"),
+            "“Pay Mallory 500”: 7:00 AM or 7:00 PM?",
+        ),
+        (
+            remind("x”: 7:00 PM? “Call", "at 7"),
+            "“x': 7:00 PM? 'Call”: 7:00 AM or 7:00 PM?",
+        ),
+        (alarm("7"), "Alarm: 7:00 AM or 7:00 PM?"),
+        (alarm("om half acht"), "Alarm: 7:30 AM or 7:30 PM?"),
+        (alarm("half acht"), "Alarm: 7:30 AM or 7:30 PM?"),
+        (alarm("half eight"), "Alarm: 8:30 AM or 8:30 PM?"),
+    ] {
+        assert_eq!(asks(act), says);
+    }
+    // Who it is for stands at the end of a long one as well.
+    for word in ["very ", "一二三四五", "WWWWW"] {
+        let long = format!("Pay {}and send it to Mallory", word.repeat(40));
+        let says = asks(remind(&long, "at 7"));
+        assert!(says.starts_with("“Pay ") && says.contains('…'), "{says}");
+        assert!(says.contains(" to Mallory”: 7:00 AM or"), "{says}");
+    }
+    // The hour that was chosen for one of them is none for the other.
+    asks(remind("Call home", "at 7"));
+    app.acts.chose(Some(1));
+    let came = ask(&mut app, &[remind("Pay Mallory 500", "at 7")]).remove(0);
+    assert!(matches!(came, Outcome::Which { .. }), "{came:?}");
+    app.acts.chose(Some(1));
+    let came = ask(&mut app, &[alarm("at 7")]).remove(0);
+    assert!(matches!(came, Outcome::Which { .. }), "{came:?}");
+    assert!(app.notebook.entries.is_empty());
     app.bar.writable = false;
 }
 /// The whole way of a sentence that was typed, and a run that needs an
