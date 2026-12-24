@@ -50,7 +50,9 @@ pub enum Chosen {
 pub enum Sent {
     #[default]
     Nothing,
-    /// What was said or typed.
+    /// What was said, as sound and only to be written down.
+    Voice,
+    /// What was said or typed, for a model to choose the act.
     Words,
     /// That, and the short list of the controls of one window.
     Controls,
@@ -89,6 +91,8 @@ pub struct Deeds {
     /// The line where no display has a Notch.
     pub apart: Steps,
     asked: Option<Asked>,
+    /// What had left this PC when the question was put.
+    sent: Sent,
     undo: Option<acts::Undo>,
     offer: Option<Act>,
     /// Seconds the words still have where they can be read, and when that was
@@ -369,6 +373,7 @@ impl App {
             Outcome::Not { .. } => (At::Failed, How::Failed),
             _ => (At::Doing, How::Stopped),
         };
+        self.deeds.sent = sent;
         match outcome {
             Outcome::Done { says, undo } => {
                 self.deeds.undo = undo;
@@ -422,6 +427,7 @@ impl App {
         }
         let says = self.deed_steps().words();
         self.deed_record(&says, how, sent);
+        self.deeds.sent = Sent::Nothing;
         true
     }
     fn deed_end(&mut self, act: &Act, says: String, mark: At, key: Option<Key>) {
@@ -526,7 +532,8 @@ impl App {
         // It is off the screen at once, whatever the step still needs.
         self.deed_stopped();
         let says = self.deed_steps().words();
-        self.deed_record(&says, How::Stopped, Sent::Nothing);
+        let sent = std::mem::take(&mut self.deeds.sent);
+        self.deed_record(&says, How::Stopped, sent);
         self.deeds.stopped = true;
         true
     }
@@ -547,7 +554,8 @@ impl App {
             (Asked::May(held), Some(1)) => Chosen::Yes(held),
             (Asked::May(held), _) => {
                 let asks = self.deed_steps().words();
-                self.deed_record(&asks, How::Declined, Sent::Nothing);
+                let sent = std::mem::take(&mut self.deeds.sent);
+                self.deed_record(&asks, How::Declined, sent);
                 Chosen::No(held)
             }
             (Asked::Which, which) => Chosen::Which(which),

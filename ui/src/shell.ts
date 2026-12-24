@@ -288,7 +288,7 @@ export type Prefs = {
   max_depth: number; everything: boolean; controls: Placement[]
   voice_stt_model: string; voice_ask_model: string; voice_vision_model: string
   voice_web_access: 'Automatic' | 'WhenAsked' | 'Off'; voice_research_model: string
-  ask_model_acts: 'Unasked' | 'Allowed' | 'Refused'; ask_inside_apps: 'Unasked' | 'Allowed' | 'Refused'
+  ask_model_acts: Consent; ask_inside_apps: Consent
   ask_private_hosts: boolean; ask_acts: boolean; ask_song_search: boolean
   voice_speak_replies: boolean; voice_insert_mode: 'Paste' | 'CopyOnly'
   voice_cleanup_style: 'Raw' | 'Clean' | 'Concise' | 'Email' | 'Code' | 'Notes' | 'Formal' | 'Casual'
@@ -380,12 +380,22 @@ export type Dictations={
   /** The entry being transcribed again, and the one playing. */
   retrying?:number|null;playing?:number|null;message?:string
 }
+/** What a person said when they were asked once. */
+export type Consent = 'Unasked' | 'Allowed' | 'Refused'
+/** One act Ask was asked for: how it ended, and what left this PC for it. `host/src/steps.rs` has the same names. */
+export type Deed = {
+  at: number; says: string
+  how: 'done' | 'unseen' | 'failed' | 'stopped' | 'declined'
+  sent: 'nothing' | 'voice' | 'words' | 'controls' | 'picture'
+}
 export type Activity = { today:string; days:Record<string,number>; sessionOnly:boolean; unsaved:boolean }
 export type Snapshot = {
   activity:Activity
   dock_motion_defaults:Partial<Prefs>
   search_depths:Record<string, number>
   notebook?:NotebookEntry[]
+  /** What Ask did, the newest first. */
+  deeds?:Deed[]
   update:UpdateInfo
   catalog: {config: ConnectorConfig; description: string; auth: string}[]
   has_token: Record<string, boolean>

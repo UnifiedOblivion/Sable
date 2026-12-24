@@ -1086,6 +1086,7 @@ impl App {
             "player":{"title":self.media.player.title,"artist":self.media.player.artist,"playing":self.playing()},
             "system_reduced":system_reduced,"system_opaque":system_opaque,"clock":self.clock
         }});
+        state["state"]["deeds"] = json!(self.deeds.records);
         state["state"]["activity"] = self.activity.snapshot();
         state["state"]["search_depths"] = json!({
             "Quick":SearchScopePreset::Quick.default_depth(),
@@ -1703,8 +1704,10 @@ pub const AGENTS_PAGE: usize = 7;
 /// The Side Notch's own page.
 pub const SIDE_PAGE: usize = 14;
 pub const WIDGETS_PAGE: usize = 15;
+/// What Ask may do, and what it did.
+pub const ASK_PAGE: usize = 16;
 /// Settings pages in stable capture order.
-pub const PAGES: [&str; 16] = [
+pub const PAGES: [&str; 17] = [
     "appearance",
     "dock",
     "notch",
@@ -1721,6 +1724,7 @@ pub const PAGES: [&str; 16] = [
     "dictations",
     "side",
     "widgets",
+    "ask",
 ];
 /// The variable the shell names the window's size in: `1040x820`.
 const WINDOW_SIZE: &str = "SABLE_SETTINGS_SIZE";
@@ -3502,7 +3506,8 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Message>(bad).is_err(), "{bad}")
         }
-        assert_eq!(PAGES.len(), 16);
+        assert_eq!(PAGES.len(), 17);
+        assert_eq!(PAGES[ASK_PAGE], "ask");
         assert_eq!(PAGES[SIDE_PAGE], "side");
         assert_eq!(PAGES[WIDGETS_PAGE], "widgets");
         assert_eq!(PAGES[15], "widgets");

@@ -338,4 +338,14 @@ fn settings_lists_the_newest_acts_and_no_more_than_it_keeps() {
     assert_eq!(app.deeds.records.len(), KEPT);
     assert_eq!(app.deeds.records[0].says, format!("Act {}", KEPT + 2));
     assert_eq!(app.deeds.records[0].sent, Sent::Words);
+    // A no and a stop hide nothing of what had been sent by then.
+    confirm(&mut app, 1);
+    app.deed_answer(None);
+    let no = &app.deeds.records[0];
+    assert_eq!((no.how, no.sent), (How::Declined, Sent::Words));
+    app.deed_line(line("Reading the window", acts::At::Doing));
+    confirm(&mut app, 2);
+    app.deed_stop();
+    let stopped = &app.deeds.records[0];
+    assert_eq!((stopped.how, stopped.sent), (How::Stopped, Sent::Words));
 }

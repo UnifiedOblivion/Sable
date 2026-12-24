@@ -357,27 +357,9 @@
   {/if}
 </section>
 <section>
-  <div class="row" id="s-voice_web_access" class:found={found === 'voice_web_access'}>
-    <div>
-      Web search and research
-      <small>
-        {#if prefs.voice_web_access === 'Automatic'}
-          Ask searches when a question needs current or outside facts, and starts a research report when you ask for one or the question needs sources weighed. Say “stop the research” to cancel a report.
-        {:else if prefs.voice_web_access === 'WhenAsked'}
-          Start with “search the web” or “look up” for a quick answer, or “research” or “look into” for a report. Other questions get a direct answer.
-        {:else}
-          Ask answers from the model alone. <b>Ask with Web Search</b> in the menu still searches.
-        {/if}
-        Only the question goes to the search: saved memories, screen data and connected tools stay out. OpenRouter bills each search, and a report runs several.
-      </small>
-    </div>
-    <Segmented label="Web search and research" value={prefs.voice_web_access}
-      onchange={v => onchange({ voice_web_access: v })}
-      options={[
-        {value:'Automatic',label:'Automatic',desc:'Ask decides when a question needs the web.'},
-        {value:'WhenAsked',label:'When asked',desc:'Only when you say search, look up or research.'},
-        {value:'Off',label:'Off',desc:'No web search or research from the Ask shortcut.'},
-      ]}/>
+  <div class="row">
+    <div>What Ask may do<small>Acts on this PC, web search and what is sent for each have a page of their own.</small></div>
+    <button class="add" onclick={() => jump('ask_acts')}>Open Ask<Icon name="right" size={13}/></button>
   </div>
 </section>
 {/if}
