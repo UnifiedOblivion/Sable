@@ -94,9 +94,13 @@ pub enum Hear {
     /// its next safe place, and the next worker goes on with it. Until then
     /// this one still hears `Cancel`.
     Leaving = 17,
-    /// Windows' own engine does something for another job, and this one comes
-    /// after it. Over as soon as anything else is said about it.
-    Waits = 18,
+    /// Windows' own engine does something for the job with this number, and
+    /// this one comes after it. Without a number that is some other part of
+    /// Sable. There is no longest wait: Windows may have asked somebody
+    /// something that nobody has answered. It goes on by itself, and `Cancel`
+    /// is heard meanwhile. Over as soon as anything else is said about it, and
+    /// said again when it is behind another one.
+    Waits = 18 (behind: Option<u128>),
 }
 }
 wire! {
