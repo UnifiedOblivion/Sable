@@ -90,6 +90,8 @@ pub struct Deeds {
     on: Option<usize>,
     /// The line where no display has a Notch.
     pub apart: Steps,
+    /// The Side Notch was opened for it.
+    called: bool,
     asked: Option<Asked>,
     /// What had left this PC when the question was put.
     sent: Sent,
@@ -185,6 +187,32 @@ impl App {
     fn deed_island(&self) -> Option<&Island> {
         self.deed_home().map(|s| self.screens[s].island())
     }
+    /// The line of Ask where it stands in the Side Notch, for want of a Notch.
+    pub fn deed_beside(&self) -> Option<&Steps> {
+        let beside = self.deed_home().is_none() && self.deeds.apart.shows();
+        beside.then_some(&self.deeds.apart)
+    }
+    /// The Side Notch stands open for something the person has to read or to
+    /// answer. What went as asked only lights its tab.
+    pub fn deed_calls(&self) -> bool {
+        self.deed_beside()
+            .is_some_and(|s| s.asks() || s.speaks() && matches!(s.mark(), At::Failed | At::Unseen))
+    }
+    /// A button of Ask's row in the Side Notch, by its place.
+    pub fn deed_pick(&mut self, k: usize) {
+        let steps = self.deed_steps();
+        // The last of several names is none of them.
+        let none = matches!(&steps.ask, Some(Ask::Which(answers)) if k >= answers.len());
+        let control = match steps.key() {
+            _ if steps.asks() && none => Control::Dismiss,
+            _ if steps.asks() => Control::Answer(k),
+            _ if steps.running() => Control::StopRun,
+            Some(Key::Undo) => Control::Undo,
+            Some(Key::Offer(_)) => Control::Offer,
+            None => return,
+        };
+        self.deed_press(control)
+    }
     /// The line of Ask, wherever it is.
     pub fn deed_steps(&self) -> &Steps {
         self.deed_island().map_or(&self.deeds.apart, |n| &n.steps)
@@ -237,7 +265,8 @@ impl App {
         self.deeds.held = 0.;
         self.deeds.away = 0.;
         let Some(s) = to else {
-            return self.bar.prefs.side_notch;
+            // Behind a full-screen app nobody sees the Side Notch either.
+            return self.bar.prefs.side_notch && !self.side_notch.away;
         };
         if self.bar.shelf.notice_on.is_some_and(|on| on.0 == s) {
             self.end_notice()
@@ -273,7 +302,16 @@ impl App {
             // Behind a full-screen app the Notch comes out to say it.
             let _ = self.reveal(s);
         } else {
-            self.sync_side()
+            self.sync_side();
+            let calls = self.deed_calls() && !self.side_notch.away;
+            if calls != std::mem::replace(&mut self.deeds.called, calls) {
+                if calls {
+                    self.side_close_at = None;
+                    self.open_side_page(SideView::Live)
+                } else if !self.side_notch.pinned && self.side_notch.over.is_none() {
+                    self.side_close_at = Some(now() + 0.45)
+                }
+            }
         }
         self.deed_dirty();
         self.deed_escape(asks || runs)
@@ -663,7 +701,11 @@ impl App {
                     island.hover.target.is_some() || self.keyed(access::Place::Notch(s)),
                 )
             }
-            None => (!self.side_notch.away, false),
+            None => (
+                !self.side_notch.away,
+                self.side_notch.open
+                    && (self.side_notch.over.is_some() || self.keyed(access::Place::Side)),
+            ),
         };
         let steps = self.deed_steps();
         if steps.asks() {
@@ -685,6 +727,9 @@ impl App {
         }
         let parts = self.deed_steps().parts();
         if parts != std::mem::replace(&mut self.deeds.parts, parts) {
+            if self.deed_beside().is_some() {
+                self.sync_side()
+            }
             self.deed_dirty()
         }
     }

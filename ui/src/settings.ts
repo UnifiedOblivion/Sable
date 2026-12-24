@@ -61,7 +61,7 @@ export const PAGES: Page[] = [
   { title: 'Dictation history', icon: 'dictation', surface: 'all' },
   { title: 'Side Notch', icon: 'side', surface: 'side' },
   { title: 'Widgets', icon: 'grid', surface: 'dock' },
-  { title: 'Ask', icon: 'sparkle', surface: 'all' },
+  { title: 'Ask', icon: 'sparkle', surface: 'all', before: 'what ask may do' },
 ]
 export const SIDE = 14, WIDGETS = 15, ASK = 16
 export const GROUPS = [

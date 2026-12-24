@@ -111,7 +111,7 @@ impl Span {
         self.gone + self.at.map_or(0., |at| at.elapsed().as_secs_f32())
     }
     /// The share that is left, as it is drawn.
-    fn left(&self) -> f32 {
+    pub fn left(&self) -> f32 {
         if self.long <= 0. {
             return 0.;
         }

@@ -314,6 +314,56 @@ fn a_notch_that_goes_away_leaves_no_question_behind() {
     assert!(!app.deed_outcome(&quit(), ask, Sent::Nothing));
 }
 #[test]
+fn without_a_notch_the_side_notch_asks_and_its_buttons_answer() {
+    let (_com, mut app) = shell();
+    for screen in &mut app.screens {
+        screen.notch_wanted = false
+    }
+    let ask = |app: &mut App, held| {
+        // Where it is out of sight it is no place to ask in.
+        app.side_notch.away = true;
+        let may = || Outcome::Confirm {
+            asks: "Quit Discord?".into(),
+            yes: "Quit".into(),
+            no: "Keep".into(),
+            held,
+        };
+        assert!(!app.deed_outcome(&quit(), may(), Sent::Nothing));
+        app.side_notch.away = false;
+        assert!(app.deed_outcome(&quit(), may(), Sent::Nothing));
+        assert!(app.deed_calls() && app.deed_beside().is_some());
+    };
+    ask(&mut app, 1);
+    // Too soon after it came, a press was meant for something else.
+    app.deed_pick(1);
+    assert_eq!(app.deeds.chosen, None);
+    stood(&mut app, 0.6);
+    app.deed_pick(1);
+    assert_eq!(app.deeds.chosen.take(), Some(Chosen::Yes(1)));
+    ask(&mut app, 2);
+    stood(&mut app, 0.6);
+    app.deed_pick(0);
+    assert_eq!(app.deeds.chosen.take(), Some(Chosen::No(2)));
+    // One of three names, or none of them, which is the last button.
+    for (k, chosen) in [(1, Some(1)), (3, None)] {
+        app.side_notch.away = false;
+        which(&mut app);
+        stood(&mut app, 0.6);
+        app.deed_pick(k);
+        assert_eq!(app.deeds.chosen.take(), Some(Chosen::Which(chosen)));
+    }
+    // The one button of a run ends it, and the one of an end takes it back.
+    app.deed_line(line("Reading the window", acts::At::Doing));
+    assert!(!app.deed_calls());
+    app.deed_pick(0);
+    assert_eq!(app.deeds.chosen.take(), Some(Chosen::Stop));
+    done(&mut app, "Volume at 40%", Some(7));
+    assert!(!app.deed_calls());
+    app.deed_pick(0);
+    assert_eq!(app.deeds.chosen.take(), Some(Chosen::Undo(acts::Undo(7))));
+    assert!(app.deed_beside().is_none());
+}
+#[test]
 fn a_list_closes_behind_the_reader_and_a_notice_leaves_a_question_alone() {
     let (_com, mut app) = shell();
     for says in ["One", "Two", "Three"] {

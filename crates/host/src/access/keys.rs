@@ -796,7 +796,8 @@ impl App {
                 | Hit::Send
                 | Hit::Start(_)
                 | Hit::Halt
-                | Hit::Decide(..) => true,
+                | Hit::Decide(..)
+                | Hit::Choose(..) => true,
                 Hit::Row(i) => {
                     let n = &self.side_notch;
                     let timer = |t: &side::Item| matches!(t.target, side::Target::Timer(..));

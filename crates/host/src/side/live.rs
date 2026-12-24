@@ -10,10 +10,14 @@ const LINE: f32 = 16.;
 const KID: f32 = 20.;
 const STEPS: f32 = 12.;
 const ANSWER: f32 = 44.;
+const ANSWERS_APART: f32 = 34.;
 /// The most lines a request takes, and the most sub-agents named one by one.
 const WANTS: u8 = 2;
 const KIDS: usize = 3;
 
+/// A button of a row: its target, its word, and its place from where the
+/// first of them starts, with its width.
+type Button<'a> = (Hit, &'a str, (f32, f32, f32));
 /// A sub-agent still at work.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kid {
@@ -72,8 +76,42 @@ fn lasted(seconds: u64) -> Option<Short> {
 
 impl Side {
     /// The row waits for the owner, and has a plate with its answers on it.
+    /// So has Ask's, for whatever there is to press.
     pub(super) fn asks(item: &Item) -> bool {
         item.tone == Tone::Waiting && matches!(item.target, Target::Agent(_))
+            || !item.choices.words.is_empty()
+    }
+    /// Where two buttons stand beside one another, and how wide each is. The
+    /// one that agrees is to the right, and wider.
+    fn pair(&self) -> [(f32, f32, f32); 2] {
+        let half = ((self.title_room() - 8.) / 2.).min(92.);
+        [(0., 0., half - 12.), (half - 4., 0., half + 12.)]
+    }
+    /// Whether Ask's buttons need a line each: more than two, or words that
+    /// do not fit beside one another.
+    fn stacked(&self, item: &Item) -> bool {
+        let words = &item.choices.words;
+        let narrow = |(word, at): (&String, (f32, f32, f32))| {
+            let room = at.2 - 14.;
+            self.letters.lines(word, (12.5, 1), (room, room)) > 1
+        };
+        words.len() > 2 || words.len() > 1 && words.iter().zip(self.pair()).any(narrow)
+    }
+    /// What the buttons of a row take.
+    fn answers_tall(&self, item: &Item) -> f32 {
+        let lines = match item.choices.words.len() {
+            n if self.stacked(item) => n,
+            _ => 1,
+        };
+        ANSWER + (lines - 1) as f32 * ANSWERS_APART
+    }
+    /// The most lines a title takes. A question names its exact target, so
+    /// none of it is cut.
+    fn title_lines(item: &Item) -> u8 {
+        match item.target {
+            Target::Ask => 5,
+            _ => 2,
+        }
     }
     /// Seconds a row's time counts from, where it shows one.
     fn elapsed(&self, item: &Item) -> Option<Short> {
@@ -94,7 +132,7 @@ impl Side {
         }
     }
     /// The width of a title on one line.
-    fn title_room(&self) -> f32 {
+    pub(super) fn title_room(&self) -> f32 {
         self.panel - TEXT - INSET
     }
     /// Set the rows out. What needs the owner has the room it asks for, and a
@@ -115,12 +153,12 @@ impl Side {
             if Self::asks(item) {
                 let room = self.title_room();
                 let lines = self.letters.lines(&item.wants, (12., 0), (room, room));
-                slot.more = lines.min(WANTS);
-                let own = slot.more as f32 * LINE + ANSWER;
+                slot.more = lines.min(if item.wants.is_empty() { 0 } else { WANTS });
+                let own = slot.more as f32 * LINE + self.answers_tall(item);
                 slot.h += own;
                 more += own
             }
-            if item.target == Target::Research {
+            if item.target == Target::Research || item.choices.left.is_some() {
                 slot.h += STEPS;
                 more += STEPS
             }
@@ -140,9 +178,10 @@ impl Side {
             let first = room - self.beside(item);
             let lines = self.letters.lines(&item.title, (13., 1), (first, room));
             if item.tone != Tone::Timer && lines > 1 {
-                slot.lines = 2;
-                slot.h += LINE;
-                more += LINE
+                slot.lines = lines.min(Self::title_lines(item));
+                let own = LINE * (slot.lines - 1) as f32;
+                slot.h += own;
+                more += own
             }
             y += slot.h;
             page.slots.push(slot)
@@ -257,10 +296,13 @@ impl Side {
     ) {
         let pale = skin.light;
         let dim = skin.secondary_ink();
-        let over = matches!(self.over, Some(Hit::Row(k) | Hit::Decide(k, _)) if k == i);
+        let on =
+            |k: Hit| matches!(k, Hit::Row(k) | Hit::Decide(k, _) | Hit::Choose(k, _) if k == i);
+        let over = self.over.is_some_and(on);
         let asks = Self::asks(item) && slot.h > ROW;
         if asks && parts.still() {
-            self.call_plate(c, skin, (x + slot.x, y, slot.w, slot.h - 4.), over)
+            let calls = item.tone == Tone::Waiting;
+            self.call_plate(c, skin, (x + slot.x, y, slot.w, slot.h - 4.), over, calls)
         }
         // The state leads the row.
         if parts.moving() && i >= self.carried() {
@@ -321,8 +363,14 @@ impl Side {
             let lines = slot.more;
             c.excerpt(&item.wants, left, foot + 10., wide, 12., lines, WHITE);
             foot += lines as f32 * LINE;
-            self.draw_answers(c, (skin, hue), i, item, (left, foot, wide));
-            foot += ANSWER
+            self.draw_answers(c, (skin, hue), i, item, (left, foot));
+            foot += self.answers_tall(item);
+            // How long there is to press one of them.
+            if let Some(rest) = item.choices.left {
+                let part = f32::from(rest) / 100.;
+                c.tick_gauge((left, foot - 2., wide, 6.), part, None, hue, skin);
+                foot += STEPS
+            }
         }
         self.draw_kids(c, skin, item, slot, (x, foot, pale))
     }
@@ -347,7 +395,7 @@ impl Side {
         }
         let room = left + wide - at;
         let words = match item.target {
-            Target::Research => item.doing.as_str(),
+            Target::Research | Target::Ask => item.doing.as_str(),
             _ if item.tone == Tone::Working && !item.doing.is_empty() => &item.doing,
             _ => item.tone.word(),
         };
@@ -410,28 +458,34 @@ impl Side {
         c.text(under, left, y + 31., wide - room, 12., 0, dim)
     }
     /// The plate of a row that waits: the one plate in the list, for it is
-    /// the one with something to press.
+    /// the one with something to press. It has the colour of a call only
+    /// where it `calls`.
     fn call_plate(
         &self,
         c: &Canvas,
         skin: Palette,
         (x, y, w, h): (f32, f32, f32, f32),
         over: bool,
+        calls: bool,
     ) {
         let r = self.plate_corner(c);
-        let ink = Tone::Waiting.ink(skin.light, 0);
+        let ink = if calls {
+            Tone::Waiting.ink(skin.light, 0)
+        } else {
+            WHITE
+        };
         let lift = if over { self.glow.x } else { 0. };
         let (x, y, w, h) = (c.snap(x), c.snap(y), c.snap(w), c.snap(h));
-        if skin.focus {
+        if skin.focus || !calls {
             c.fill(x, y, w, h, r, WHITE, 0.05 + 0.04 * lift)
         } else {
             c.fill(x, y, w, h, r, ink, 0.09 + 0.05 * lift)
         }
         let half = c.px / 2.;
-        let edge = if skin.contrast {
-            0.9
-        } else {
-            0.34 + 0.2 * lift
+        let edge = match (skin.contrast, calls) {
+            (true, _) => 0.9,
+            (_, true) => 0.34 + 0.2 * lift,
+            _ => 0.14 + 0.1 * lift,
         };
         c.ring(
             x + half,
@@ -444,21 +498,40 @@ impl Side {
             c.px,
         )
     }
-    /// The buttons of a row that waits, on the line below its request.
-    pub(super) fn answers(&self, i: usize) -> [Option<(Hit, &'static str, f32, f32)>; 2] {
-        let wide = self.title_room();
-        match self.items.get(i) {
-            // Which one agrees is to the right, and wider.
-            Some(item) if item.asks => {
-                let half = ((wide - 8.) / 2.).min(92.);
-                [
-                    Some((Hit::Decide(i, false), "Deny", 0., half - 12.)),
-                    Some((Hit::Decide(i, true), "Approve", half - 4., half + 12.)),
-                ]
-            }
-            Some(_) => [Some((Hit::Row(i), "Open to answer", 0., 124.)), None],
-            None => [None, None],
+    /// The buttons of a row that waits, below its request: what each does,
+    /// its word, and where it starts and how wide it is.
+    pub(super) fn answers(&self, i: usize) -> [Option<Button<'_>>; 4] {
+        let (wide, pair) = (self.title_room(), self.pair());
+        let Some(item) = self.items.get(i) else {
+            return [None; 4];
+        };
+        let words = &item.choices.words;
+        if !words.is_empty() {
+            let stacked = self.stacked(item);
+            return std::array::from_fn(|k| {
+                let word = words.get(k)?.as_str();
+                let at = match words.len() {
+                    _ if stacked => (0., ANSWERS_APART * k as f32, wide),
+                    1 => {
+                        let own = word.chars().count() as f32 * 7.4 + 32.;
+                        (0., 0., own.clamp(72., wide))
+                    }
+                    _ => pair[k],
+                };
+                Some((Hit::Choose(i, k as u8), word, at))
+            });
         }
+        if item.asks {
+            let [no, yes] = pair;
+            return [
+                Some((Hit::Decide(i, false), "Deny", no)),
+                Some((Hit::Decide(i, true), "Approve", yes)),
+                None,
+                None,
+            ];
+        }
+        let open = (Hit::Row(i), "Open to answer", (0., 0., 124.));
+        [Some(open), None, None, None]
     }
     fn draw_answers(
         &self,
@@ -466,20 +539,19 @@ impl Side {
         (skin, hue): (Palette, u32),
         i: usize,
         item: &Item,
-        (left, y, _): (f32, f32, f32),
+        (left, y): (f32, f32),
     ) {
-        for (hit, word, dx, w) in self.answers(i).into_iter().flatten() {
-            let lead = hit != Hit::Decide(i, false);
-            let glyph = if item.asks {
-                None
-            } else {
-                Some(Glyph::External)
+        for (hit, word, (dx, dy, w)) in self.answers(i).into_iter().flatten() {
+            let lead = match hit {
+                Hit::Choose(_, k) => item.choices.lead == Some(k.into()),
+                _ => hit != Hit::Decide(i, false),
             };
+            let glyph = matches!(hit, Hit::Row(_)).then_some(Glyph::External);
             self.button(
                 c,
                 (skin, hue),
                 hit,
-                (left + dx, y + 6., w, 28.),
+                (left + dx, y + 6. + dy, w, 28.),
                 (word, glyph),
                 lead,
             )

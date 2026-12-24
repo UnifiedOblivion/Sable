@@ -245,6 +245,47 @@ fn side_notch_sheet() {
     states(&sheet);
     films(&sheet);
 }
+/// Ask's row in every state it has, in the three styles and in a contrast
+/// theme. It takes `SABLE_SIDE_SHEET` as the sheet of everything does.
+#[test]
+#[ignore]
+fn side_notch_asks() {
+    let Some(path) = std::env::var_os("SABLE_SIDE_SHEET") else {
+        return;
+    };
+    let (r, _) = headless(16, 16).unwrap();
+    let sheet = Sheet {
+        r,
+        path: path.into(),
+        scale: 1.,
+    };
+    const TALL: f32 = 330.;
+    let deeds = super::tests::deeds();
+    let row = |c: &Canvas, (skin, prefs): (Palette, Preferences), y: f32| {
+        for (k, (name, steps)) in deeds.iter().enumerate() {
+            let mut items = busy();
+            items.truncate(2);
+            items.insert(0, ask_item(steps));
+            let mut n = opened(sample(items, &skin, &prefs), SideView::Live);
+            n.over = (*name == "may").then_some(Hit::Choose(0, 1));
+            settle(&mut n);
+            c.clip(WIDE * k as f32, y, WIDE, TALL, || {
+                put(c, &n, skin, (WIDE * k as f32, y - n.panel_top() + 20.))
+            })
+        }
+    };
+    let wide = WIDE * deeds.len() as f32;
+    for (name, style, materials) in LOOKS {
+        sheet.r.set_tools(&skin(materials[0].0, style).1);
+        sheet.save(&format!("ask-{name}.png"), (wide, 3. * TALL), |c| {
+            for (i, (material, pale)) in materials.into_iter().enumerate() {
+                let y = TALL * i as f32;
+                desktop(c, (0., y, wide, TALL), pale);
+                row(c, skin(material, style), y)
+            }
+        })
+    }
+}
 /// The four views and the strip at rest, in one style.
 fn views_sheet(sheet: &Sheet, name: &str, style: InterfaceStyle, looks: Materials) {
     let size = (2. * 60. + 4. * WIDE, 3. * TALLEST);

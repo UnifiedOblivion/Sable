@@ -99,7 +99,7 @@ impl Side {
     pub(super) fn mark_key(&self, item: &Item, seat: &Seat) -> MarkKey {
         match &item.target {
             &Target::Timer(_, due, total) => MarkKey::Ring(self.arc(due, total)),
-            Target::Agent(_) if self.signal.enabled => {
+            Target::Agent(_) | Target::Ask if self.signal.enabled => {
                 let grid = self.lights_of(item.tone, seat);
                 MarkKey::Lights(item.tone, item.fresh, grid.unwrap_or([0; SIDE * SIDE]))
             }
@@ -147,7 +147,7 @@ impl Side {
                 let time = self.mark_time(Tone::Working);
                 c.sphere((left, top), pose.size, sphere, time, self.tint, skin)
             }),
-            Target::Agent(_) if !self.signal.enabled => {
+            Target::Agent(_) | Target::Ask if !self.signal.enabled => {
                 let turn = (seat.turn * 2. - 1.).abs();
                 let tone = seat.from.filter(|_| seat.turn < 0.5).unwrap_or(item.tone);
                 let Some(status) = tone.status() else { return };
@@ -158,7 +158,7 @@ impl Side {
                     c.emblem(status, x - half, y - half, pose.size, time, self.quiet)
                 })
             }
-            Target::Agent(_) => self.sign(c, skin, item, seat, pose),
+            Target::Agent(_) | Target::Ask => self.sign(c, skin, item, seat, pose),
         }
     }
     fn sign(&self, c: &Canvas, skin: Palette, item: &Item, seat: &Seat, pose: Pose) {
