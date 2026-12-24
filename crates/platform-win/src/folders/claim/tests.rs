@@ -834,7 +834,7 @@ fn setup_looks_at_every_verb_that_is_written() {
                     || named(line) && *verb == "open" && !line.contains("Verb :=")
             })
         };
-        assert!(class.verbs().iter().all(|verb| one(verb)), "{class:?}");
+        assert!(class.verbs().iter().all(one), "{class:?}");
         class.verbs().len()
     });
     assert_eq!(list.matches("Shell := '").count(), count.sum::<usize>());
