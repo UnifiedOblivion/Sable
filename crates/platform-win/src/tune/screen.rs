@@ -35,7 +35,7 @@ fn handle(device: &str) -> Res<HMONITOR> {
         .into_iter()
         .find(|(_, info)| text(&info.szDevice) == device)
         .map(|(h, _)| h)
-        .ok_or(Fault::NotHere("that display anymore"))
+        .ok_or(Fault::NotHere("that display connected"))
 }
 /// The screen a state is about, and the rest of it.
 fn parts(state: &str) -> Res<(&str, &str)> {
@@ -291,7 +291,7 @@ impl Mode {
         let (device, rest) = parts(state)?;
         let to = Shape::parse(rest)?;
         let mut m =
-            mode(device, ENUM_CURRENT_SETTINGS).ok_or(Fault::NotHere("that display anymore"))?;
+            mode(device, ENUM_CURRENT_SETTINGS).ok_or(Fault::NotHere("that display connected"))?;
         m.dmPelsWidth = to.w;
         m.dmPelsHeight = to.h;
         m.dmDisplayFrequency = to.hz;
@@ -376,7 +376,7 @@ impl Door for Mode {
     fn again(&self, like: &str) -> Res<String> {
         let device = parts(like)?.0;
         let m =
-            mode(device, ENUM_CURRENT_SETTINGS).ok_or(Fault::NotHere("that display anymore"))?;
+            mode(device, ENUM_CURRENT_SETTINGS).ok_or(Fault::NotHere("that display connected"))?;
         Ok(Shape::of(&m).text(device))
     }
     fn write(&self, state: &str) -> Res<()> {
@@ -455,7 +455,7 @@ fn path(device: &str) -> Res<DISPLAYCONFIG_PATH_INFO> {
                 DisplayConfigGetDeviceInfo(&mut source.header) == 0
                     && text(&source.viewGdiDeviceName) == device
             })
-            .ok_or(Fault::NotHere("that display anymore"))
+            .ok_or(Fault::NotHere("that display connected"))
     }
 }
 /// One record about a screen, as plain numbers: some of them have no name in
@@ -713,7 +713,7 @@ impl Door for Main {
         let to = all
             .iter()
             .find(|(device, ..)| device == state)
-            .ok_or(Fault::NotHere("that display anymore"))?
+            .ok_or(Fault::NotHere("that display connected"))?
             .2;
         for (device, _, at) in &all {
             let mut m = mode(device, ENUM_CURRENT_SETTINGS).ok_or(Fault::Refused)?;

@@ -771,14 +771,17 @@ fn a_shutdown_for_later_is_told_as_one() {
         say::asks(s, &half, None),
         "Shut down this PC in 30 minutes?"
     );
-    assert!(say::changed(s, &half).contains("if Sable still runs"));
+    assert!(say::changed(s, &half).contains("if Sable stays running"));
     let stays = door.aim(&Value::Minutes(0), &to).unwrap();
     assert!(door.gentle(&stays), "it is asked before the PC stays on");
-    assert_eq!(say::changed(s, &Value::Minutes(0)), "The shutdown is off.");
+    assert_eq!(
+        say::changed(s, &Value::Minutes(0)),
+        "Scheduled shutdown cancelled."
+    );
     // To take it back is said in the same words.
     assert_eq!(
         say::back(s, door.means(&stays).as_ref()),
-        "The shutdown is off."
+        "Scheduled shutdown cancelled."
     );
 }
 /// The screen had been seen at 144, and somebody chose 75 after the crash.

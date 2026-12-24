@@ -63,8 +63,8 @@ fn later(s: &Setting, v: &Value) -> Option<u32> {
 /// What a setting is.
 pub fn is(s: &Setting, v: &Value) -> String {
     match later(s, v) {
-        Some(0) => return "No shutdown is planned.".into(),
-        Some(n) => return format!("This PC shuts down in {}.", time(n)),
+        Some(0) => return "No shutdown is scheduled.".into(),
+        Some(n) => return format!("This PC will shut down in {}.", time(n)),
         None => {}
     }
     format!("{}: {}.", s.title, shown(s, v))
@@ -74,8 +74,8 @@ pub fn is(s: &Setting, v: &Value) -> String {
 pub fn news(news: News) -> &'static str {
     match news {
         News::Back(_) => "",
-        News::Leaves => "This PC shuts down in a minute",
-        News::Missed => "The PC was asleep when it was to shut down, so it stays on",
+        News::Leaves => "This PC will shut down in 1 minute",
+        News::Missed => "This PC was asleep during the scheduled shutdown, so it stayed on",
     }
 }
 pub fn standard(s: &Setting) -> String {
@@ -83,9 +83,14 @@ pub fn standard(s: &Setting) -> String {
 }
 pub fn changed(s: &Setting, v: &Value) -> String {
     match later(s, v) {
-        Some(0) => return "The shutdown is off.".into(),
+        Some(0) => return "Scheduled shutdown cancelled.".into(),
         // It is Sable that waits for it.
-        Some(n) => return format!("This PC shuts down in {}, if Sable still runs.", time(n)),
+        Some(n) => {
+            return format!(
+                "This PC will shut down in {}, if Sable stays running.",
+                time(n)
+            )
+        }
         None => {}
     }
     let mut says = match v {
@@ -110,7 +115,7 @@ pub fn asks(s: &Setting, v: &Value, about: Option<&str>) -> String {
             format!("{}? This can’t be undone.", s.title)
         }
         (Value::Do, _) => format!("{}?", s.title),
-        (v, Some(about)) => format!("Change {} to {} for {about}?", s.title, shown(s, v)),
+        (v, Some(about)) => format!("Change {} to {} for “{about}”?", s.title, shown(s, v)),
         (v, None) => format!("Change {} to {}?", s.title, shown(s, v)),
     }
 }
