@@ -288,3 +288,28 @@ fn nobody_sees_the_graphics_card_take_over() {
         assert!(!bad, "a picture jumps")
     })
 }
+/// The real window as the compositor has it, for whoever wants to look.
+#[test]
+#[ignore = "Writes pictures to the folder in SABLE_REVIEW"]
+fn look_at_the_real_window() {
+    on_stage(|| {
+        let dir = mixed("real", 60);
+        for (name, style, material) in [
+            ("sable", InterfaceStyle::Sable, Material::LiquidGlass),
+            ("light", InterfaceStyle::Sable, Material::LightLiquidGlass),
+            ("dither", InterfaceStyle::Dither, Material::PureObsidian),
+            ("focus", InterfaceStyle::Focus, Material::PureObsidian),
+        ] {
+            let mut prefs = Preferences::default();
+            prefs.interface_style = style;
+            prefs.material = material;
+            let hwnd = open(&dir.0, prefs);
+            assert!(until(5000, is_there));
+            settle(400);
+            let glass = manager(|m| m.windows[0].glass.is_some());
+            println!("{name}: glass {glass:?}");
+            keep(&format!("real-{name}.png"), &photograph(hwnd));
+            leave()
+        }
+    })
+}
