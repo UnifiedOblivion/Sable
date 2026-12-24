@@ -86,9 +86,6 @@ impl Manager {
             moving.clip.give(hwnd.0 as isize, files, cut)
         }
     }
-    pub fn not_given(&mut self, window: isize) {
-        self.note(HWND(window as _), said_as::NOT_COPIED.into())
-    }
     /// Another program has pasted files that were cut here, and leaves it to
     /// us to remove them. They go to the bin, for it may be wrong.
     pub fn are_taken(&mut self, left: Vec<PathBuf>) {

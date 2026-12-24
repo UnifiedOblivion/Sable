@@ -308,12 +308,76 @@ fn another_process_hears_of_a_job() {
     other.until("the end", |b, _| b.job(n).is_some_and(Job::is_over));
     let job = other.jobs.board.job(n).unwrap();
     assert!(!job.own && job.kind == Some(Kind::Copy));
-    assert_eq!(over(job), "1 item copied");
+    // What it is about, too, and where it went.
+    assert_eq!(doing(job), "Copying “x.txt” to b");
+    assert_eq!(over(job), "“x.txt” copied");
     other.turns();
     let step = other.jobs.board.turn(false).unwrap();
     assert_eq!((step.first, step.count), (from, 1));
     drop((s.jobs, other.jobs));
     s.room.end()
+}
+
+/// Nobody was there when a job ended with trouble. Whoever comes next hears of
+/// it, and once somebody has read it nobody else does.
+#[test]
+fn a_report_nobody_has_seen_comes_to_the_next_one() {
+    let mut s = Stage::new("unseen");
+    let gone = s.room.at("a/gone.txt");
+    let there = s.room.file("a/there.txt", "x");
+    let n = s
+        .jobs
+        .ask(Ask::Copy(vec![there, gone], s.room.folder("b"), false));
+    s.done(n);
+    let room = s.room.clone();
+    drop(s.jobs);
+    room.is_quiet();
+    assert!(fileops::journal::has_news(&room.home()));
+    let mut next = Stage::of(room.clone());
+    next.jobs.look();
+    next.until("the report", |b, _| b.job(n).is_some_and(Job::is_over));
+    let job = next.jobs.board.job(n).unwrap();
+    assert!(job.has_trouble() && !job.own);
+    next.jobs.seen(n);
+    // Its last word is on the disk when a new question is answered.
+    next.turns();
+    drop(next.jobs);
+    room.is_quiet();
+    assert!(!fileops::journal::has_news(&room.home()));
+    room.end()
+}
+
+/// What had begun is never lost: it is said to go on later, and does.
+#[test]
+fn a_job_outlives_its_worker() {
+    let mut b = Board::default();
+    let about = talked::About {
+        first: r"C:\a\x.txt".into(),
+        count: 1,
+        to: Some(r"C:\b".into()),
+    };
+    let begun = || Hear::Begun(3, Kind::Copy, about.clone(), vec![]);
+    b.asked(7, Kind::Copy, About::default());
+    b.asked(8, Kind::Move, About::default());
+    let far = |b: &Board, n| how_far(b.job(n).unwrap(), 0.);
+    b.hear(7, begun(), 0.);
+    assert_eq!(b.hear(7, Hear::Waits, 0.), Some(Said::Job(7)));
+    assert_eq!(far(&b, 7), "Waiting for Windows to finish another job");
+    assert_eq!(b.hear(0, Hear::Leaving, 0.), Some(Said::Leaving));
+    assert_eq!(far(&b, 7), "Stops here, and goes on when Sable is back");
+    assert_eq!(b.job(8).unwrap().state, State::Looks, "the next one looks");
+    // The next worker could not be had. Only the one that had not begun is
+    // over with that.
+    for n in [7, 8] {
+        b.hear(n, Hear::NoWorker(5), 0.);
+    }
+    let job = b.job(7).unwrap();
+    assert!(job.is_halted() && job.has_trouble() && !job.is_over());
+    assert_eq!(b.job(8).unwrap().state, State::Over(Over::Nobody(5)));
+    // Somebody has started one after all.
+    b.hear(7, begun(), 0.);
+    assert_eq!(doing(b.job(7).unwrap()), "Copying “x.txt” to b");
+    assert!(b.job(7).unwrap().is_at_work())
 }
 
 #[test]

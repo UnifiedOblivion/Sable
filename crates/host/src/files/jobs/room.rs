@@ -5,6 +5,7 @@
 //! one of the program, on a thread of the test. Only the Recycle Bin is not
 //! Windows': it is a folder of the room, so that nobody's own bin is touched.
 use fileops::{guard::*, names::*, sys::*, work, Real};
+use platform_win::listing;
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -18,6 +19,16 @@ use std::{
 const MARK: &str = "sable-files-room-";
 /// How the bin of one person is called.
 const PERSON: &str = "S-1-5-21-0-0-0-1";
+/// The note Windows keeps about something in the bin: a version, the size, the
+/// time and where it was.
+fn note(was: &Path, size: u64) -> Vec<u8> {
+    let path: Vec<u16> = wide(was.as_os_str()).into_iter().chain([0]).collect();
+    let time = 133_000_000_000_000_000_u64;
+    let head = [2, size, time].into_iter().flat_map(u64::to_le_bytes);
+    let units = (path.len() as u32).to_le_bytes();
+    let text = path.into_iter().flat_map(u16::to_le_bytes);
+    head.chain(units).chain(text).collect()
+}
 /// In the letters of the disk, which is how the worker answers.
 fn temp() -> PathBuf {
     plain(&std::fs::canonicalize(std::env::temp_dir()).unwrap())
@@ -86,19 +97,20 @@ impl Room {
     }
     /// Where the files in the bin of the room were.
     pub fn in_bin(&self) -> Vec<PathBuf> {
-        let Ok(all) = std::fs::read_dir(self.bin()) else {
-            return vec![];
+        self.binned().into_iter().map(|b| b.from).collect()
+    }
+    /// The same, and where they lie now.
+    pub fn binned(&self) -> Vec<listing::Binned> {
+        let all = std::fs::read_dir(self.bin()).into_iter().flatten();
+        let file = |e: std::fs::DirEntry| {
+            let place = e.path();
+            let note = fileops::bin::note_of(&Name::of(&place)?)?;
+            let note = std::fs::read(place.with_file_name(note.os())).ok()?;
+            let from = fileops::bin::note_says(&note)?;
+            Some(listing::Binned { place, from })
         };
-        let there = |note: &PathBuf| {
-            let name = note.file_name().unwrap().to_string_lossy().into_owned();
-            let file = name.strip_prefix("$I").map(|n| format!("$R{n}"));
-            file.is_some_and(|f| std::fs::symlink_metadata(note.with_file_name(f)).is_ok())
-        };
-        let notes = all.flatten().map(|e| e.path()).filter(there);
-        let mut out: Vec<PathBuf> = notes
-            .map(|n| std::fs::read_to_string(n).unwrap().into())
-            .collect();
-        out.sort();
+        let mut out: Vec<_> = all.flatten().filter_map(file).collect();
+        out.sort_by(|a, b| a.from.cmp(&b.from));
         out
     }
     fn bin(&self) -> PathBuf {
@@ -154,6 +166,16 @@ struct Pretend {
     rules: Arc<Rules>,
 }
 impl Pretend {
+    /// What Windows says about a drive that was pulled out, also to somebody
+    /// who had a folder of it open.
+    fn there(&self, at: &Folder, call: Call) -> Res<()> {
+        let gone = self.rules.gone.lock().unwrap();
+        let is_gone = gone.as_ref().is_some_and(|g| plain(&at.dos).starts_with(g));
+        match is_gone {
+            true => Err(Fault::new(call, 1167)),
+            false => Ok(()),
+        }
+    }
     fn order(&self, order: &Order) -> Res<Arrived> {
         let io = |e: std::io::Error| Fault::new(Call::Shell, e.raw_os_error().unwrap_or(1) as u32);
         match order {
@@ -162,8 +184,8 @@ impl Pretend {
                 std::fs::create_dir_all(&self.bin).map_err(io)?;
                 let n = self.real.random() as u32;
                 let was = plain(&at.dos.join(name.os()));
-                let note = self.bin.join(format!("$I{n:08x}"));
-                std::fs::write(note, was.to_string_lossy().as_bytes()).map_err(io)?;
+                let text = note(&was, file.stamp().size);
+                std::fs::write(self.bin.join(format!("$I{n:08x}")), text).map_err(io)?;
                 let home = self.real.folder(&self.bin, Will::Change)?;
                 let new = Name::text(&format!("$R{n:08x}")).unwrap();
                 self.real.rename(&file, &home, &new)?;
@@ -187,18 +209,12 @@ impl Pretend {
 }
 impl Sys for Pretend {
     fn folder(&self, at: &Path, will: Will) -> Res<Folder> {
-        let gone = self.rules.gone.lock().unwrap();
         let folder = self.real.folder(at, will)?;
-        // By a path the drive is not found. That is what Windows says then.
-        if gone
-            .as_ref()
-            .is_some_and(|g| plain(&folder.dos).starts_with(g))
-        {
-            return Err(Fault::new(Call::Folder, 1167));
-        }
+        self.there(&folder, Call::Folder)?;
         Ok(folder)
     }
     fn open(&self, at: &Folder, name: &Name, how: How) -> Res<File> {
+        self.there(at, Call::Open)?;
         self.real.open(at, name, how)
     }
     fn open_stream(&self, at: &Folder, name: &Name, stream: &Stream, how: How) -> Res<File> {
@@ -239,6 +255,7 @@ impl Sys for Pretend {
             }
             std::thread::sleep(Duration::from_millis(5))
         }
+        self.there(to.0, Call::Copy)?;
         self.real.copy(from, to, told)
     }
     fn make_folder(&self, at: &Folder, name: &Name) -> Res<()> {
@@ -269,8 +286,19 @@ impl Sys for Pretend {
         }
         Ok(found)
     }
-    fn shell(&self, orders: &[Order], _asking: bool, _told: Told) -> Vec<Res<Arrived>> {
-        orders.iter().map(|o| self.order(o)).collect()
+    fn shell(
+        &self,
+        orders: &[Order],
+        _asking: bool,
+        told: ToldOfAll,
+        _waits: &dyn Fn(),
+    ) -> Vec<Res<Arrived>> {
+        let one = |(n, order)| {
+            let said = self.order(order);
+            told(0, n as u32 + 1);
+            said
+        };
+        orders.iter().enumerate().map(one).collect()
     }
     fn may_link(&self) -> bool {
         true
@@ -284,6 +312,9 @@ impl Sys for Pretend {
             on,
             free: if on { 1 << 30 } else { 0 },
         })
+    }
+    fn bins(&self, _: Option<&Path>) -> Vec<PathBuf> {
+        vec![self.bin.clone()]
     }
     fn never(&self, drives: Vec<VolumeId>) {
         self.real.never(drives)
