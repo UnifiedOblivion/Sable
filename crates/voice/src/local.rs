@@ -360,6 +360,9 @@ fn args(model: &Path, prompt: &str) -> Vec<OsString> {
         "--no-prints".into(),
         "-f".into(),
         "-".into(),
+        // It takes "-" for where the text goes as well, and then writes only
+        // what it is told to write. Without this it says nothing at all.
+        "-otxt".into(),
     ];
     if !prompt.is_empty() {
         args.extend([OsString::from("--prompt"), prompt.into()])
@@ -559,7 +562,7 @@ mod tests {
     #[test]
     fn worker_uses_stdin_and_one_prompt_argument() {
         let args = args(Path::new("base.bin"), "OpenRouter, useEffect");
-        assert!(args.contains(&"--no-timestamps".into()));
+        assert!(args.contains(&"--no-timestamps".into()) && args.contains(&"-otxt".into()));
         assert_eq!(args[args.len() - 2], "--prompt");
         assert_eq!(args.last().unwrap(), "OpenRouter, useEffect");
     }
