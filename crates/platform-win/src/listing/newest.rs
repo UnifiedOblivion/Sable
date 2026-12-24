@@ -27,7 +27,7 @@ impl Newest {
         self.flags & flag != 0
     }
 }
-/// What a folder holds, without what is hidden in it.
+/// What a folder holds, without what is not to be seen of it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Latest {
     pub folders: usize,
@@ -37,9 +37,14 @@ pub struct Latest {
     pub at: Option<Whereabouts>,
 }
 
-/// Look for the `most` that came last. `stop` ends it early, with what was
-/// seen until then.
-pub fn newest(path: &Path, most: usize, stop: &AtomicBool) -> std::result::Result<Latest, Trouble> {
+/// Look for the `most` that came last, among those with marks that are `seen`.
+/// `stop` ends it early, with what was found until then.
+pub fn newest(
+    path: &Path,
+    most: usize,
+    seen: &dyn Fn(u8) -> bool,
+    stop: &AtomicBool,
+) -> std::result::Result<Latest, Trouble> {
     let folder = open(path)?;
     let mut all = Latest {
         at: whereabouts(&folder),
@@ -56,7 +61,7 @@ pub fn newest(path: &Path, most: usize, stop: &AtomicBool) -> std::result::Resul
         None,
         &mut |name, found| {
             let flags = found.flags();
-            if flags & (HIDDEN | SYSTEM) != 0 {
+            if !seen(flags) {
                 return;
             }
             if flags & FOLDER != 0 {
@@ -103,8 +108,9 @@ mod tests {
     };
     use std::time::{Duration, SystemTime};
 
+    const PLAIN: &dyn Fn(u8) -> bool = &|marks| marks & HIDDEN == 0;
     fn all(path: &Path, most: usize) -> std::result::Result<Latest, Trouble> {
-        newest(path, most, &AtomicBool::new(false))
+        newest(path, most, PLAIN, &AtomicBool::new(false))
     }
     fn names(of: &Latest) -> Vec<String> {
         let name = |n: &Newest| n.name.to_string_lossy().into_owned();
@@ -147,6 +153,8 @@ mod tests {
         every.sort_by_key(|i| Reverse(list.time(*i)));
         let every: Vec<String> = every[..5].iter().map(|i| list.shown(*i).into()).collect();
         assert_eq!(names(&found), every);
+        let with = newest(&dir, 1, &|_| true, &AtomicBool::new(false)).unwrap();
+        assert_eq!((&*names(&with)[0], with.files), ("hidden.txt", 1202));
         assert!(all(&dir, 0).unwrap().newest.is_empty());
         assert_eq!(all(&dir, 5000).unwrap().newest.len(), 1202)
     }
@@ -173,7 +181,7 @@ mod tests {
         assert_eq!(all(Path::new(r"D:\some"), 3), Err(Trouble::KeptOut));
         assert_eq!(all(&dir, 3).map(|l| l.files), Ok(1));
         // Whoever gives up is not kept waiting.
-        let some = newest(&dir, 3, &AtomicBool::new(true)).unwrap();
+        let some = newest(&dir, 3, PLAIN, &AtomicBool::new(true)).unwrap();
         assert!(some.files <= 1)
     }
 }

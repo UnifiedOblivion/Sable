@@ -110,6 +110,22 @@ pub fn drives() -> Vec<Drive> {
         })
         .collect()
 }
+/// Whether what lies there is on another PC. Windows says what a letter stands
+/// for, and nobody asks the drive.
+pub fn is_far(path: &Path) -> bool {
+    use std::path::{Component, Prefix};
+    let Some(Component::Prefix(at)) = path.components().next() else {
+        return false;
+    };
+    match at.kind() {
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            let root = HSTRING::from(format!("{}:\\", letter as char));
+            !kept_out(path) && unsafe { GetDriveTypeW(&root) } == 4
+        }
+        _ => false,
+    }
+}
 impl Drive {
     /// Ask the drive for its name and its room. This may take as long as a
     /// dead server does, so each drive is asked on a thread of its own.
@@ -332,6 +348,21 @@ fn its_own_folders_are_called_as_windows_calls_them() {
     })
     .join()
     .unwrap()
+}
+#[test]
+fn a_share_is_far_and_a_drive_of_this_pc_is_not() {
+    for (path, far) in [
+        (r"\\server\share", true),
+        (r"\\server\share\a\b.txt", true),
+        (r"\\?\UNC\server\share\a", true),
+        (r"C:\", false),
+        (r"\\?\C:\a", false),
+        (r"D:\a", false),
+        ("shell:::{645ff040-5081-101b-9f08-00aa002f954e}", false),
+        ("", false),
+    ] {
+        assert_eq!(is_far(Path::new(path)), far, "{path}")
+    }
 }
 #[test]
 fn places_are_found_and_drive_d_is_not_asked() {

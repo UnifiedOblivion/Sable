@@ -52,6 +52,9 @@ pub struct Handover<W = Watch> {
     /// the folder it lies in.
     #[cfg(test)]
     pub asked: [Vec<std::path::PathBuf>; 2],
+    /// Where a test has written down what somebody chose for Files.
+    #[cfg(test)]
+    pub data: Option<std::path::PathBuf>,
 }
 impl<W> Default for Handover<W> {
     fn default() -> Self {
@@ -65,6 +68,8 @@ impl<W> Default for Handover<W> {
             pretends: false,
             #[cfg(test)]
             asked: Default::default(),
+            #[cfg(test)]
+            data: None,
         }
     }
 }
@@ -106,6 +111,17 @@ impl App {
             return true;
         }
         self.handover.here.is_some()
+    }
+    /// The folder where it is written down what the user has chosen for the
+    /// windows of Files.
+    #[cfg(not(test))]
+    pub fn files_data(&self) -> Option<std::path::PathBuf> {
+        platform_win::storage::data_dir()
+    }
+    /// A test never goes by what the user of this PC has chosen.
+    #[cfg(test)]
+    pub fn files_data(&self) -> Option<std::path::PathBuf> {
+        self.handover.data.clone()
     }
     /// Open a folder in the program that opens folders here. False when it
     /// cannot be opened at all.

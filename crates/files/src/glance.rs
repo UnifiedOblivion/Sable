@@ -9,7 +9,7 @@ use crate::{
     preview::{self, Clock, Press, Told, View, DOT},
     shown::Ground,
     tile::{tag_line, told},
-    words, Rect,
+    words, Choices, Rect,
 };
 use platform_win::{
     insides,
@@ -116,6 +116,12 @@ pub struct Glance {
     files: Vec<File>,
     count: String,
     clock: Clock,
+    /// What the person has chosen for the windows of Files. The card names
+    /// files as they do.
+    choices: Choices,
+    /// It is on another PC, whose files are looked into only when somebody
+    /// says so.
+    closed: bool,
     pub over: Option<Spot>,
     /// The keyboard put it there.
     pub keyed: bool,
@@ -139,9 +145,10 @@ fn ending(name: &OsStr) -> Option<String> {
     Some(format!(".{}", ending.to_string_lossy().to_lowercase()))
 }
 impl File {
-    fn new(folder: &Path, of: &Newest, clock: Clock) -> Self {
+    fn new(folder: &Path, of: &Newest, clock: Clock, choices: &Choices) -> Self {
         let is = facts(of);
-        let (name, hides) = told(of.name.to_string_lossy());
+        let name = choices.title_of(of.name.to_string_lossy(), is.folder);
+        let (name, hides) = told(name);
         let mut said = String::new();
         if is.time > 0 {
             words::moment(
@@ -183,12 +190,20 @@ impl Glance {
             files: vec![],
             count: String::new(),
             clock,
+            choices: Choices::default(),
+            closed: false,
             over: None,
             keyed: false,
             look: None,
             room,
             wants: Default::default(),
         }
+    }
+    /// What the person has chosen for Files, for what is read from here on.
+    /// `far` says that the folder is on another PC.
+    pub fn choose(&mut self, choices: Choices, far: bool) {
+        self.choices = choices;
+        self.closed = far && !choices.network
     }
     /// What came of reading it. What is known already of a file that is still
     /// there stays.
@@ -211,7 +226,7 @@ impl Glance {
         self.state = State::There;
         let newest = all.newest.iter().take(self.fits());
         for one in newest {
-            let mut file = File::new(&self.path, one, self.clock);
+            let mut file = File::new(&self.path, one, self.clock, &self.choices);
             if let Some(old) = was.iter().find(|old| old.same(&file)) {
                 file.icon = old.icon.clone();
                 file.picture = old.picture.clone()
@@ -294,12 +309,11 @@ impl Glance {
         let Some(file) = self.files.get(i) else {
             return;
         };
+        // Over what is in it stands its whole name.
         let facts = preview::Facts {
-            path: file.path.clone(),
-            name: file.name.clone(),
-            kind: String::new(),
             is: Some(file.is),
-            closed: false,
+            closed: self.closed,
+            ..preview::Facts::at(file.path.clone())
         };
         let clock = self.clock;
         let look = self.look.get_or_insert_with(|| Look {
@@ -470,6 +484,11 @@ impl Glance {
 
     // ---- What is said of it ----
 
+    /// What the button is called over a file nobody has looked into yet.
+    pub fn button(&self) -> &'static str {
+        let look = self.look.as_ref();
+        look.map_or("", |l| l.view.called(Press::Fetch))
+    }
     /// What stands in the place of the files.
     pub fn says(&self) -> Option<&str> {
         match &self.state {

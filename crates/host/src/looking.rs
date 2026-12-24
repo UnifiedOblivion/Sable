@@ -9,11 +9,14 @@
 //! Dock asks nothing of a drive: one that does not answer costs a line on the
 //! card, and never the Dock.
 use super::*;
-use crate::files_window::{looks::Looks, order_of_dates};
+use crate::{
+    files::choices,
+    files_window::{looks::Looks, order_of_dates},
+};
 use ::files::{
     glance::{self, Glance, PICTURE},
     preview::{Clock, Press, Told},
-    words,
+    words, Choices,
 };
 use platform_win::{
     insides,
@@ -21,7 +24,7 @@ use platform_win::{
     pictures::{has_picture, is_ours, Maker, Store},
 };
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
@@ -45,8 +48,21 @@ const LIMIT: Duration = Duration::from_secs(4);
 /// The pointer goes this far, in units, before a file is dragged.
 const SHAKE: f32 = 6.;
 
+/// What the user has chosen for the windows of Files, for one folder.
+#[derive(Clone, Copy)]
+struct Chosen {
+    choices: Choices,
+    /// The folder is on another PC.
+    far: bool,
+}
+impl Chosen {
+    /// Its files are looked into without being asked.
+    fn may_look(&self) -> bool {
+        self.choices.network || !self.far
+    }
+}
 enum News {
-    Read(std::result::Result<Latest, Trouble>),
+    Read(Chosen, std::result::Result<Latest, Trouble>),
     /// Its list is in a cloud, and was not asked for.
     Away,
     Watched(Watch),
@@ -76,6 +92,8 @@ impl Post {
 struct Question {
     card: u64,
     path: PathBuf,
+    /// Where it is written down what the user has chosen.
+    data: Option<PathBuf>,
     /// How large its pictures are, in pixels.
     px: u32,
     /// It was read before, and somebody hears already when it changes.
@@ -102,10 +120,16 @@ impl Question {
         if is.is_some_and(|is| is.folder && is.away) {
             return tell(News::Away);
         }
+        let chosen = Chosen {
+            choices: chosen(self.data.as_deref()),
+            far: listing::is_far(&self.path),
+        };
+        let seen = chosen.choices.seen();
+        let shows = |marks| seen.shows(|mark| marks & mark != 0);
         let since = listing::written(&self.path);
-        let found = listing::newest(&self.path, glance::NEWEST, &self.over);
+        let found = listing::newest(&self.path, glance::NEWEST, &shows, &self.over);
         let all = found.as_ref().ok().cloned();
-        tell(News::Read(found));
+        tell(News::Read(chosen, found));
         let Some(all) = all.filter(|_| !self.is_over()) else {
             return;
         };
@@ -116,8 +140,10 @@ impl Question {
                 tell(News::Watched(watch))
             }
         }
-        self.icons(&all, &tell);
-        self.pictures(&all, &tell)
+        self.icons(&all, chosen, &tell);
+        if chosen.may_look() && chosen.choices.pictures {
+            self.pictures(&all, &tell)
+        }
     }
     /// The files of it that have something to show: one that is only online
     /// has its type's icon, which nobody has to fetch.
@@ -130,11 +156,15 @@ impl Question {
             (path, ending, n.is(AWAY))
         })
     }
-    fn icons(&self, all: &Latest, tell: &dyn Fn(News)) {
+    fn icons(&self, all: &Latest, chosen: Chosen, tell: &dyn Fn(News)) {
         for (path, ending, _) in self.files(all) {
             if let Some(icon) = listing::kind(&ending, self.px).icon {
                 tell(News::Icon(path, icon))
             }
+        }
+        // The icon a program brings along is in the program.
+        if !chosen.may_look() {
+            return;
         }
         for (path, ending, away) in self.files(all) {
             if !away && listing::has_own_icon(&ending) {
@@ -169,12 +199,18 @@ impl Question {
         }
     }
 }
+/// What the user has chosen for the windows of Files. It is written in this
+/// folder.
+fn chosen(data: Option<&Path>) -> Choices {
+    data.map_or_else(Choices::default, |data| choices::read(data).0)
+}
 /// A card, and what goes on for it.
 struct Card {
     number: u64,
     /// Its tile, as the previews count them.
     tile: usize,
     path: PathBuf,
+    data: Option<PathBuf>,
     px: u32,
     /// The card itself, until the previews have it.
     held: Option<Box<Glance>>,
@@ -245,6 +281,7 @@ impl Looking {
         let question = Arc::new(Question {
             card: card.number,
             path: card.path.clone(),
+            data: card.data.clone(),
             px: card.px,
             again,
             changed: card.changed.clone(),
@@ -343,6 +380,7 @@ impl App {
             number: self.looking.cards,
             tile,
             path: path.clone(),
+            data: self.files_data(),
             px: (PICTURE * scale).round() as u32,
             held: Some(Box::new(Glance::new(path, name, clock, room))),
             opens: None,
@@ -427,11 +465,12 @@ impl App {
                     card._watch = Some(watch)
                 }
             }
-            News::Read(found) => {
+            News::Read(chosen, found) => {
                 let tile = card.map(|c| c.tile);
                 let taken = self.on_card(to, |g| {
                     let (waited, still) = (g.waits(), g.holds_still());
                     if !still {
+                        g.choose(chosen.choices, chosen.far);
                         g.read(&found)
                     }
                     (still, waited.then(|| g.first()))
@@ -537,6 +576,14 @@ impl App {
 
     // ---- A result of Search ----
 
+    /// Look into the chosen result. False where there is nothing to look into.
+    pub fn look_at_result(&mut self) -> bool {
+        if self.bar.looks_at().is_none() {
+            return false;
+        }
+        let network = chosen(self.files_data().as_deref()).network;
+        self.bar.look(now(), network)
+    }
     /// The next frame of the file that is looked at in Search. True while it
     /// moves.
     pub fn look_in_search(&mut self, dt: f32) -> bool {

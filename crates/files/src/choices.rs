@@ -136,13 +136,18 @@ impl Choices {
             return name;
         }
         match given {
-            Some(given) => {
-                let ending = &given[names::ending_at(given, false)..];
-                let ending = ending.trim_start_matches('.').to_lowercase();
-                without_ending(name, &ending)
-            }
+            Some(_) => self.title_of(name, false),
             None => without_ending(name, list.extension(list.kind(i))),
         }
+    }
+    /// The same for a file that stands in no list.
+    pub fn title_of<'a>(&self, name: Cow<'a, str>, folder: bool) -> Cow<'a, str> {
+        if self.endings || folder {
+            return name;
+        }
+        let ending = &name[names::ending_at(&name, false)..];
+        let ending = ending.trim_start_matches('.').to_lowercase();
+        without_ending(name, &ending)
     }
     /// Which files of a folder are shown.
     pub fn seen(&self) -> Seen {
@@ -166,11 +171,15 @@ pub enum Seen {
 }
 impl Seen {
     pub(crate) fn takes(self, list: &Listing, i: usize) -> bool {
+        self.shows(|mark| list.is(i, mark))
+    }
+    /// The same for a file with these marks, in a list or not.
+    pub fn shows(self, is: impl Fn(u8) -> bool) -> bool {
         match self {
             Self::All => true,
-            _ if !list.is(i, HIDDEN) => true,
+            _ if !is(HIDDEN) => true,
             Self::Plain => false,
-            Self::Hidden => !list.is(i, SYSTEM),
+            Self::Hidden => !is(SYSTEM),
         }
     }
 }

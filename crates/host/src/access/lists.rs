@@ -8,7 +8,6 @@ use super::{
 use ::files::{
     glance::{self, Glance},
     preview::Press,
-    words,
 };
 use platform_win::agents::{Session, Status};
 
@@ -581,7 +580,7 @@ pub fn folder_list(card: &Glance, frame: Frame) -> Tree {
                 e.point.y = e.bounds.top + 4;
                 e
             }
-            In(Press::Fetch) => list.add(0, Part::Button, "fetch", words::FETCH.into(), at),
+            In(Press::Fetch) => list.add(0, Part::Button, "fetch", card.button().into(), at),
             In(_) => continue,
             Back => list.add(0, Part::Button, "back", glance::BACK.into(), at),
             Open => list.add(0, Part::Button, "open", glance::OPEN.into(), at),

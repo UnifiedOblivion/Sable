@@ -540,6 +540,11 @@ impl View {
         }
         all
     }
+    /// What a screen reader calls one of them.
+    pub fn called(&self, press: Press) -> &'static str {
+        let mut all = self.presses().into_iter();
+        all.find(|p| p.0 == press).map_or("", |p| p.2)
+    }
     pub fn press(&mut self, what: Press) {
         match what {
             // It is asked for as it is laid.
