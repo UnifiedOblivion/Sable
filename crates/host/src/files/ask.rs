@@ -223,21 +223,32 @@ impl Look for Disk {
         platform_win::folders::is_locked(path)
     }
 }
+/// The path as it is, in the plain way where Windows reads that the same.
+fn meant(path: PathBuf) -> PathBuf {
+    let ends = b". ".map(u16::from);
+    let cut = path.as_os_str().encode_wide().collect::<Vec<_>>();
+    let cut = cut
+        .split(|u| *u == u16::from(b'\\'))
+        .any(|name| name.last().is_some_and(|u| ends.contains(u)));
+    if cut {
+        exact(&path)
+    } else {
+        path
+    }
+}
 /// The folder that was meant, where the disk can tell.
 fn found(ask: Ask, disk: &dyn Look) -> Option<Ask> {
     let Ask::Folder(path) = ask else {
         return Some(ask);
     };
     if !disk.is_near(&path) {
-        return Some(Ask::Folder(path));
+        return Some(Ask::Folder(meant(path)));
     }
     if disk.is_locked(&path) {
         return None;
     }
     if disk.is_folder(&path) {
-        let end = path.as_os_str().encode_wide().last();
-        let cut = end.is_some_and(|u| b". ".map(u16::from).contains(&u));
-        return Some(Ask::Folder(if cut { exact(&path) } else { path }));
+        return Some(Ask::Folder(meant(path)));
     }
     // Windows gives a name that ends in a dot without it.
     let mut dotted = path.clone().into_os_string();
@@ -249,13 +260,13 @@ fn found(ask: Ask, disk: &dyn Look) -> Option<Ask> {
     if disk.is_file(&path) {
         if let (Some(folder), Some(name)) = (path.parent(), path.file_name()) {
             return Some(Ask::Select {
-                folder: folder.into(),
+                folder: meant(folder.into()),
                 names: vec![name.into()],
             });
         }
     }
     // It has gone. The window says so, and offers the next step.
-    Some(Ask::Folder(path))
+    Some(Ask::Folder(meant(path)))
 }
 
 // ---- Between two processes ----
@@ -350,8 +361,9 @@ impl Ask {
 pub enum Answer {
     /// It is there and understands. Nothing is done until it hears `Go`.
     Ready,
-    /// From the one who asks: it is still there, and leaves it to the other.
-    Go,
+    /// From the one who asks: it is still there, and leaves it to the other
+    /// for so many milliseconds. After that nothing may be shown any more.
+    Go(u32),
     /// This window shows it.
     Shown(isize),
     /// It cannot be shown here. Whoever asked has to go on.
@@ -361,19 +373,21 @@ impl Answer {
     pub fn frame(self, number: u128) -> Vec<u8> {
         let mut to = vec![match self {
             Answer::Ready => 1,
-            Answer::Go => 2,
+            Answer::Go(_) => 2,
             Answer::Shown(_) => 3,
             Answer::No => 4,
         }];
-        if let Answer::Shown(window) = self {
-            to.extend((window as i64).to_le_bytes())
+        match self {
+            Answer::Go(left) => to.extend(left.to_le_bytes()),
+            Answer::Shown(window) => to.extend((window as i64).to_le_bytes()),
+            _ => {}
         }
         frame(number, &to)
     }
     fn parse(from: &[u8]) -> Option<Self> {
         match from {
             [1] => Some(Answer::Ready),
-            [2] => Some(Answer::Go),
+            [2, left @ ..] => Some(Answer::Go(u32::from_le_bytes(left.try_into().ok()?))),
             [3, window @ ..] => {
                 let window = i64::from_le_bytes(window.try_into().ok()?);
                 Some(Answer::Shown(window as isize))
@@ -591,6 +605,47 @@ mod tests {
         assert_eq!(ask(r"E:\", &locked), None);
         assert_eq!(found(Ask::Home, &locked), Some(Ask::Home));
     }
+    /// Windows leaves out a dot at the end of any name on the way, and that is
+    /// another folder.
+    #[test]
+    fn a_dot_anywhere_in_a_path_is_kept() {
+        let ask = |path: &str, disk: &Fake| found(Ask::Folder(path.into()), disk);
+        let disk = Fake::new(
+            &[r"C:\x\dot.\sub"],
+            &[r"C:\x\dot.\a.txt", r"C:\x\end \a.txt"],
+        );
+        assert_eq!(ask(r"C:\x\dot.\sub", &disk), folder(r"\\?\C:\x\dot.\sub"));
+        let shown = |folder: &str| {
+            Some(Ask::Select {
+                folder: folder.into(),
+                names: vec!["a.txt".into()],
+            })
+        };
+        assert_eq!(ask(r"C:\x\dot.\a.txt", &disk), shown(r"\\?\C:\x\dot."));
+        assert_eq!(ask(r"C:\x\end \a.txt", &disk), shown(r"\\?\C:\x\end "));
+        // One that has gone, and one that nobody asks the disk about.
+        assert_eq!(ask(r"C:\x\dot.\gone", &disk), folder(r"\\?\C:\x\dot.\gone"));
+        let mut far = Fake::new(&[], &[]);
+        far.near = false;
+        assert_eq!(
+            ask(r"\\nas\films\dot.\sub", &far),
+            folder(r"\\?\UNC\nas\films\dot.\sub")
+        );
+        // It stays so on its way to the Sable that runs.
+        let there = Ask::Folder(r"\\?\C:\x\dot.\sub".into());
+        assert_eq!(back(&there.frame(1)).unwrap().1, Some(there));
+        // On a real disk, with both of them.
+        let id = platform_win::agents::unique().unwrap();
+        let dir = std::env::temp_dir().join(format!("sable-ask-{id}"));
+        let (dotted, plain) = (exact(&dir.join(r"dot.\sub")), dir.join(r"dot\sub"));
+        std::fs::create_dir_all(&dotted).unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+        let ask =
+            |path: &str| read_command_line(&line(&format!("\"{}\"", dir.join(path).display())));
+        let both = [ask(r"dot.\sub"), ask(r"dot\sub")];
+        std::fs::remove_dir_all(exact(&dir)).unwrap();
+        assert_eq!(both, [Some(Ask::Folder(dotted)), Some(Ask::Folder(plain))]);
+    }
     /// Names that Windows' own programs cannot make, on a real disk.
     #[test]
     fn a_real_folder_with_a_dot_at_the_end_is_found() {
@@ -641,7 +696,13 @@ mod tests {
         ] {
             assert_eq!(back(&ask.frame(7)).unwrap(), (7, Some(ask)));
         }
-        for answer in [Answer::Ready, Answer::Go, Answer::Shown(-5), Answer::No] {
+        let all = [
+            Answer::Ready,
+            Answer::Go(750),
+            Answer::Shown(-5),
+            Answer::No,
+        ];
+        for answer in all {
             let all = answer.frame(9);
             let mut at = 0;
             let read = next_answer(&mut |to| {

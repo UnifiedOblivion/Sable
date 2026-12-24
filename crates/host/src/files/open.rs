@@ -24,8 +24,7 @@ struct Ways<'a> {
     explorer: &'a dyn Fn(Leaves) -> bool,
 }
 pub fn run() -> i32 {
-    let by = Instant::now() + LIMIT;
-    let running = |ask: &Ask| name().map_or(Told::Nobody, |name| ask_running(&name, ask, by));
+    let running = running(name());
     let alone = |ask: &Ask| {
         // A Sable that was ended may have left a window of Explorer's hidden.
         platform_win::folders::recover();
@@ -37,6 +36,14 @@ pub fn run() -> i32 {
         explorer: &show::leave,
     };
     i32::from(!open(&command_line(), &ways))
+}
+/// The Sable that answers to this name. Its second begins when it is asked,
+/// and not before: the disk may have taken longer to say what is there.
+fn running(name: Option<String>) -> impl Fn(&Ask) -> Told {
+    move |ask| {
+        let ask = |name| ask_running(name, ask, Instant::now() + LIMIT);
+        name.as_deref().map_or(Told::Nobody, ask)
+    }
 }
 /// All of it, as Windows wrote it.
 fn command_line() -> OsString {
@@ -116,6 +123,21 @@ mod tests {
             assert_eq!(went, way, "{told:?} {alone:?}");
             assert!(open);
         }
+    }
+    /// A disk that has to start turning says for seconds nothing of what is on
+    /// it. The Sable that runs has its whole second after that.
+    #[test]
+    fn a_disk_that_sleeps_takes_no_time_from_sable() {
+        let id = platform_win::agents::unique().unwrap();
+        let name = platform_win::pipe::name("test", &std::env::temp_dir().join(id));
+        let show: super::super::serve::Show = std::sync::Arc::new(|_, _| Some(7));
+        let _serving = super::super::serve::Serving::start(name.clone(), show).unwrap();
+        while running(Some(name.clone()))(&Ask::Home) == Told::Nobody {
+            std::thread::sleep(std::time::Duration::from_millis(1))
+        }
+        let running = running(Some(name));
+        std::thread::sleep(LIMIT + LIMIT / 5);
+        assert_eq!(running(&Ask::Folder(r"C:\Plans".into())), Told::Shown);
     }
     /// It is decided here, and no Sable is asked first.
     #[test]

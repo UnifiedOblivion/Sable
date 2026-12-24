@@ -15,13 +15,18 @@ use std::{
 
 /// From the question to the last word.
 pub const LIMIT: Duration = Duration::from_secs(1);
+/// What is kept of that for the last word itself. A window that comes at the
+/// last moment must not be taken for none because the PC is busy: whoever
+/// asked would open the folder once more.
+const RETURNS: Duration = Duration::from_millis(200);
 /// The name that a program in this folder asks at, and is asked at.
 pub fn name() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     Some(platform_win::pipe::name("open", exe.parent()?))
 }
 
-/// Shows something by then, or says that it does not.
+/// Shows something by then, or says that it does not. After that time it must
+/// show nothing: File Explorer does by then.
 pub type Show = Arc<dyn Fn(&Ask, Instant) -> Option<isize> + Send + Sync>;
 /// The questions of the last minutes with their answers. One that comes twice
 /// is shown once.
@@ -102,9 +107,14 @@ fn answer(pipe: &Pipe, known: &Known, show: &Show) -> io::Result<()> {
     let say = |answer: Answer| pipe.write(&answer.frame(number), by);
     if let Some(ask) = ask {
         say(Answer::Ready)?;
-        if next_answer(&mut |to| pipe.read(to, by))? != (number, Some(Answer::Go)) {
+        let (of, Some(Answer::Go(left))) = next_answer(&mut |to| pipe.read(to, by))? else {
+            return Ok(());
+        };
+        if of != number {
             return Ok(());
         }
+        // The other's second began before this one's.
+        let by = by.min(Instant::now() + Duration::from_millis(left.into()));
         let last = once(known, number);
         let last = last.get_or_init(|| show(&ask, by).map_or(Answer::No, Answer::Shown));
         say(*last)?
@@ -179,7 +189,12 @@ fn talk(pipe: &Pipe, ask: &Ask, number: u128, by: Instant) -> io::Result<bool> {
     if hear()? != Answer::Ready {
         return Ok(false);
     }
-    pipe.write(&Answer::Go.frame(number), by)?;
+    // Too little to show anything in: File Explorer is asked right away.
+    let left = by.saturating_duration_since(Instant::now());
+    let Some(left) = left.checked_sub(RETURNS).filter(|left| !left.is_zero()) else {
+        return Ok(false);
+    };
+    pipe.write(&Answer::Go(left.as_millis() as u32).frame(number), by)?;
     Ok(matches!(hear()?, Answer::Shown(_)))
 }
 
@@ -263,6 +278,29 @@ mod tests {
         drop(serving);
         assert!(from.elapsed() < LIMIT);
         assert_eq!(ask_running(&name, &Ask::Home, soon()), Told::Nobody);
+    }
+    /// Its window takes half a second. Whoever asks with less than that left
+    /// goes to File Explorer, and then nothing comes from here as well.
+    #[test]
+    fn nothing_is_shown_once_the_other_has_given_up() {
+        let (name, shown) = (fresh(), Arc::new(AtomicU32::new(0)));
+        let to = shown.clone();
+        let slow: Show = Arc::new(move |_, by| {
+            let ready = Instant::now() + LIMIT / 2;
+            std::thread::sleep(ready.min(by).saturating_duration_since(Instant::now()));
+            (ready < by).then(|| to.fetch_add(1, SeqCst) as isize)
+        });
+        let _serving = Serving::start(name.clone(), slow).unwrap();
+        while ask_running(&name, &Ask::Home, soon()) == Told::Nobody {
+            std::thread::sleep(Duration::from_millis(1))
+        }
+        assert_eq!(shown.swap(0, SeqCst), 1, "it has time enough in a second");
+        for left in [20, 150, 300, 450] {
+            let by = Instant::now() + Duration::from_millis(left);
+            assert_eq!(ask_running(&name, &folder(1), by), Told::No);
+            std::thread::sleep(LIMIT * 3 / 4);
+            assert_eq!(shown.load(SeqCst), 0, "with {left} ms left");
+        }
     }
     /// A Sable that shows a folder only after the other has given up is told
     /// how long it has, and that is within the second.

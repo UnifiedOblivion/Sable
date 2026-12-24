@@ -113,13 +113,13 @@ impl Probe {
     pub fn arrives(&self) -> bool {
         // Windows asks the real classes, and nobody else's.
         let real = Root::of_this_run().is_some_and(|root| root.is_real());
-        !real || self.arrives_by(as_windows_does)
+        !real || self.arrives_by(&std::env::temp_dir(), as_windows_does)
     }
-    fn arrives_by(&self, open: impl FnOnce(&Path) -> bool) -> bool {
+    fn arrives_by(&self, at: &Path, open: impl FnOnce(&Path) -> bool) -> bool {
         let Ok(id) = platform_win::agents::unique() else {
             return false;
         };
-        let folder = std::env::temp_dir().join(format!("Sable {id}"));
+        let folder = at.join(format!("Sable {id}"));
         if std::fs::create_dir(&folder).is_err() {
             return false;
         }
@@ -137,7 +137,12 @@ impl Probe {
         let Ask::Folder(folder) = ask else {
             return None;
         };
-        let (_, tell) = self.expected().take_if(|known| known.0 == *folder)?;
+        // Windows may write the way there differently, in long names or in
+        // other letters. The name of the folder itself is like no other.
+        let name = |path: &Path| path.file_name().map(|n| n.to_ascii_uppercase());
+        let (_, tell) = self
+            .expected()
+            .take_if(|known| name(&known.0) == name(folder))?;
         tell.send(()).ok()?;
         // Shown, as far as whoever asks has to know.
         Some(0)
@@ -170,13 +175,14 @@ mod tests {
         }
         // The one that is only to be seen arriving is not shown.
         let probe = here.probe();
-        let came = probe.arrives_by(|probed| {
+        let temp = std::env::temp_dir();
+        let came = probe.arrives_by(&temp, |probed| {
             assert!(probed.is_dir());
             ask_running(&name, &Ask::Folder(probed.into()), soon()) == Told::Shown
         });
         assert!(came);
         // Windows starts somebody else, or nobody.
-        assert!(!probe.arrives_by(|_| false));
+        assert!(!probe.arrives_by(&temp, |_| false));
         // Sable's own "Show in folder", which starts nothing.
         let own = meant(Some(&folder), &["a.txt".into()]);
         let file = folder.join("a.txt");
@@ -186,5 +192,30 @@ mod tests {
         drop(here);
         assert_eq!(ask_running(&name, &ask, soon()), Told::Nobody);
         assert_eq!(*seen.lock().unwrap(), [ask]);
+    }
+    /// `%TEMP%` can be written in a short way or in other letters. Windows
+    /// gives its folders on as they are on the disk.
+    #[test]
+    fn the_folder_is_known_however_windows_writes_it() {
+        let temp = std::env::temp_dir();
+        let probe = Probe::default();
+        // `C:\Users\RUNNER~1\AppData\Local\Temp`, which Windows writes out.
+        let long = |probed: &Path| {
+            let long = Path::new(r"C:\Users\runneradmin\AppData\Local\Temp");
+            let arrives = long.join(probed.file_name().unwrap());
+            probe.came(&Ask::Folder(arrives)).is_some()
+        };
+        assert!(probe.arrives_by(&temp, long));
+        // In capitals, and what the shell of this PC makes of that.
+        let capitals = PathBuf::from(temp.to_string_lossy().to_uppercase());
+        let shells = |probed: &Path| {
+            let arrives = std::fs::canonicalize(probed).unwrap();
+            assert_ne!(arrives, probed);
+            probe.came(&Ask::Folder(arrives)).is_some()
+        };
+        assert!(probe.arrives_by(&capitals, shells));
+        // Any other folder is none of its business.
+        let other = |probed: &Path| probe.came(&Ask::Folder(probed.join("x"))).is_some();
+        assert!(!probe.arrives_by(&temp, other));
     }
 }
