@@ -7,6 +7,8 @@ mod marks;
 mod points;
 mod prompt;
 mod speech;
+mod tokens;
+mod tongue;
 pub use guard::{accepts, keeps_what_was_said, numbers_kept, preserves_intent, unwrapped};
 use platform_win::preferences::{CleanupStrength, CleanupStyle, Preferences};
 pub use prompt::{cleanup_prompt, prompt_for, POLISH};
@@ -269,6 +271,7 @@ fn tidy_words(input: &str, drop_hedges: bool, preserve_case: bool) -> String {
     let collapsed = collapse_whitespace(input);
     let mut kept: Vec<Cow<'_, str>> = Vec::new();
     let mut last_core: Option<&'static str> = None;
+    let mut foreign = None;
 
     let mut tokens = collapsed.split(' ').peekable();
     while let Some(raw_tok) = tokens.next() {
@@ -304,7 +307,9 @@ fn tidy_words(input: &str, drop_hedges: bool, preserve_case: bool) -> String {
         // Standalone lowercase "i" -> "I" (except in Code style).
         if !preserve_case {
             if tok == "i" {
-                tok = Cow::Borrowed("I");
+                if !*foreign.get_or_insert_with(|| tongue::foreign(input)) {
+                    tok = Cow::Borrowed("I");
+                }
             } else if let Some(rest) = tok.strip_prefix("i'") {
                 tok = Cow::Owned(format!("I'{rest}"));
             }
