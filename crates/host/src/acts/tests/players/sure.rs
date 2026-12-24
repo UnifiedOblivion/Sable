@@ -580,8 +580,7 @@ fn to_add_the_sound_is_never_enough() {
         assert!(is_done(&came) && added(&stand), "{said}: {came:?}");
     }
 }
-/// 7. The same title with something in brackets or behind a dash, by the same
-/// people: it may be there already.
+/// 7. The same title but for brackets or a dash may be there already.
 #[test]
 fn a_song_that_may_be_there_in_another_writing_is_asked_about() {
     let _com = events::Apartment::enter();
@@ -605,8 +604,7 @@ fn a_song_that_may_be_there_in_another_writing_is_asked_about() {
         }
     }
 }
-/// 5. A yes is to the song in the question. What is found for its words
-/// afterwards can be another one.
+/// 5. A yes is to the song in the question, whatever is found afterwards.
 #[test]
 fn a_yes_is_to_that_one_song() {
     let _com = events::Apartment::enter();
