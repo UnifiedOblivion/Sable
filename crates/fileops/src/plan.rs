@@ -54,6 +54,13 @@ impl About {
             Ask::EmptyBin(drive) => some(drive.as_slice(), None),
         }
     }
+    /// Where the first of them was to be, for a job of which nothing is done.
+    pub fn place(&self) -> PathBuf {
+        match (&self.to, self.first.file_name()) {
+            (Some(to), Some(name)) => to.join(name),
+            _ => self.first.clone(),
+        }
+    }
 }
 wire! {
 #[derive(Clone, Debug, PartialEq, Eq)]

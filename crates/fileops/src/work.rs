@@ -549,7 +549,7 @@ impl Worker {
                 let (id, not) = match self.engine.begin(draft) {
                     Ok(it) => it,
                     Err(why) => {
-                        return self.over(number, Hear::Refused(vec![(PathBuf::new(), why)]))
+                        return self.over(number, Hear::Refused(vec![(about.place(), why)]))
                     }
                 };
                 empty = Some(Report {

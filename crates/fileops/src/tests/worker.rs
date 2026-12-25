@@ -1,7 +1,11 @@
 //! The worker and its windows, over the real pipe: T16, one lock, the number
 //! that is accepted once, and what happens when either side goes.
-use super::world::{
-    both, clean, contents, files, name, nothing_lost, replace, seen, shown, tree, two_drives, World,
+use super::{
+    found::copy,
+    world::{
+        both, clean, contents, files, name, nothing_lost, replace, seen, shown, tree, two_drives,
+        World,
+    },
 };
 use crate::{client::*, job::*, lab::*, plan::*, sys::*, talk::*, work};
 use std::{
@@ -197,6 +201,40 @@ fn a_job_a_question_and_undo_over_the_pipe() {
         work::lock(&*lab, &room.at("home")).is_some(),
         "the lock is free again"
     );
+}
+/// Nothing of it is done, and the window hears of what: by where it was to be.
+#[test]
+fn a_refusal_names_the_thing() {
+    let room = Room::new("refusal");
+    files(&room, &[("a/1", "one"), ("shut/", ""), ("b/", "")]);
+    let b = Volume {
+        read_only: true,
+        ..drive(2, Fs::Ntfs)
+    };
+    let rules = Rules {
+        protected: vec![room.at("shut")],
+        volumes: vec![(room.at("b"), b)],
+        ..rules()
+    };
+    let (_lab, w) = worker(&room, rules, 300);
+    let window = Window::of(&room);
+    let refused = |number, path: &str, why| {
+        let hear = window.end(number, replace);
+        assert_eq!(hear, Hear::Refused(vec![(room.at(path), why)]))
+    };
+    let ask = |ask| window.client.ask(ask);
+    let shut = Ask::NewFolder(room.at("shut"), name("new"));
+    refused(ask(shut), r"shut\new", Trouble::Denied);
+    let nowhere = Ask::NewFolder(room.at("none"), name("new"));
+    refused(ask(nowhere), r"none\new", Trouble::Missing);
+    refused(ask(copy(&room, &["a/1"], "b")), r"b\1", Trouble::Denied);
+    // Taken back already.
+    let made = Ask::NewFolder(room.at("a"), name("new"));
+    let id = report(window.end(ask(made), replace)).id;
+    report(window.end(window.client.undo(id), replace));
+    refused(window.client.undo(id), r"a\new", Trouble::Missing);
+    drop(window);
+    w.join().unwrap().unwrap();
 }
 /// T16: two windows, the Shelf and the Dock, with the same files at once.
 #[test]

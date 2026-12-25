@@ -220,6 +220,13 @@ pub struct Plan {
     pub not: Vec<(PathBuf, Ended)>,
 }
 }
+impl Plan {
+    /// The first thing it is about, for the user.
+    pub fn what(&self) -> PathBuf {
+        let first = self.items.first();
+        first.map(|i| i.path(&self.folders)).unwrap_or_default()
+    }
+}
 wire! {
 /// Something only the user can decide.
 #[derive(Clone, Debug, PartialEq, Eq)]

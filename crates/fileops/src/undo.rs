@@ -275,7 +275,7 @@ pub fn turned(
         draft.push(new, None);
     }
     if draft.plan.items.is_empty() && bad.is_empty() {
-        bad.push((PathBuf::new(), Trouble::Missing))
+        bad.push((first.plan.what(), Trouble::Missing))
     }
     let within = within(&draft.plan);
     let (not, no_bin) = refusals(sys, &draft, &within);

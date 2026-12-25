@@ -357,12 +357,11 @@ impl Engine {
         let past = |j: &Job| {
             let last: Vec<_> = undo::last(&journal.jobs, j).into_iter().flatten().collect();
             let undone = !last.is_empty() && last.iter().all(|l| undo::is_back(l.0));
-            let first = j.plan.items.first();
             Past {
                 id: j.id,
                 kind: j.plan.kind,
                 time: j.plan.time,
-                what: first.map(|i| i.path(&j.plan.folders)).unwrap_or_default(),
+                what: j.plan.what(),
                 count: j.plan.items.len() as u32,
                 undone,
                 can: !last.is_empty()
@@ -388,7 +387,6 @@ impl Engine {
         self.turn(number, id, Kind::Redo)
     }
     fn turn(&self, number: u128, id: JobId, kind: Kind) -> Result<Draft, Vec<(PathBuf, Trouble)>> {
-        let not = |why| Err(vec![(PathBuf::new(), why)]);
         // The disk is asked for each of its files, and nobody waits for that.
         let about: Vec<Job> = {
             let journal = self.journal.lock().unwrap();
@@ -397,7 +395,11 @@ impl Engine {
                 .cloned()
                 .collect()
         };
-        match about.iter().find(|j| j.id == id) {
+        let first = about.iter().find(|j| j.id == id);
+        // Only a job that nobody knows any more has nothing to be named by.
+        let what = first.map(|j| j.plan.what()).unwrap_or_default();
+        let not = |why| Err(vec![(what, why)]);
+        match first {
             // One that is halted, say, still has some of it in hand.
             _ if about.iter().any(|j| j.settled.is_none()) => not(Trouble::Busy(vec![])),
             // Not even a folder that had nothing in it.
