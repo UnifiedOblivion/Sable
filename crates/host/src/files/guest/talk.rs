@@ -711,6 +711,27 @@ mod tests {
         let file = Target::one(Path::new(r"C:\one\a.txt"), false);
         assert_eq!(file.paths(), [PathBuf::from(r"C:\one\a.txt")]);
     }
+    /// By their names where one folder has them all, and otherwise each by its
+    /// whole path. A name alone would mean the one in the first folder.
+    #[test]
+    fn files_of_several_folders_are_named_whole() {
+        let paths = |all: &[&str]| -> Vec<PathBuf> { all.iter().map(PathBuf::from).collect() };
+        let one = paths(&[r"C:\a\same.txt", r"C:\a\x"]);
+        let beside = Target::these(&one).unwrap();
+        assert_eq!((beside.folder(), beside.paths()), (Path::new(r"C:\a"), one));
+        for all in [
+            [r"C:\a\same.txt", r"C:\b\same.txt"],
+            [r"C:\a\same.txt", r"C:\a\b\same.txt"],
+            [r"C:\a\x", r"D:\"],
+        ] {
+            let all = paths(&all);
+            let on = Target::these(&all).unwrap();
+            assert_eq!((on.folder(), on.paths()), (Path::new(""), all));
+            let say = Say::Errand(Task::Properties, on, (0, 0));
+            assert_eq!(there(&say), Some(say))
+        }
+        assert!(Target::these(&[]).is_none())
+    }
     /// Whatever stands in a message, it is read or it is not, and nothing
     /// falls over or takes the memory of the PC.
     #[test]

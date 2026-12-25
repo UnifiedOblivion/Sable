@@ -1396,6 +1396,112 @@ mod tests {
             assert_eq!(place(Spot::Drive(0)), Some((1, 1)))
         })
     }
+    /// More of what is found: the way to each, and its name.
+    fn found(f: &mut Files, ticket: u64, files: &[(&str, &str)], end: bool) {
+        let list = files.iter().map(|(way, name)| (*way, *name, 1, 1, 0));
+        let list = Listing::sample_below(list);
+        let sort = f.pane().sort();
+        let names = listing::by_name(&list);
+        let order = listing::arranged(&list, &names, sort, &[]);
+        let loaded = ::files::Loaded {
+            path: f.pane().path.clone(),
+            list: Arc::new(list),
+            names: Arc::new(names),
+            order: Arc::new(order),
+            groups: None,
+            sort,
+            at: None,
+            free: None,
+        };
+        let part = ::files::Found {
+            loaded,
+            reached: Default::default(),
+            end,
+            held: Arc::new(()),
+        };
+        assert!(f.found(ticket, Ok(part)));
+        f.lay()
+    }
+    fn sought(f: &mut Files) -> u64 {
+        let asked = |w: &Want| match w {
+            Want::Below { ticket, .. } => Some(*ticket),
+            _ => None,
+        };
+        f.wants().iter().find_map(asked).expect("a search")
+    }
+    /// Three files have one name. Each is read with its folder, no number of
+    /// one goes over to another, and what there is is told once, at the end.
+    #[test]
+    fn what_a_search_finds_is_told_once_and_each_with_its_folder() {
+        const SAME: [(&str, &str); 3] = [
+            ("", "same.txt"),
+            ("Old", "same.txt"),
+            (r"Photos\2024", "same.txt"),
+        ];
+        super::super::stage::on_stage(|| {
+            let mut f = window(r"C:\work", &[("other", 1, 1, 0), ("same.txt", 1, 1, 0)]);
+            let mut h = Heard::default();
+            f.act(Deed::Filter);
+            f.write("same");
+            told(&mut h, &mut f);
+            let switch = |f: &Files| {
+                let t = tree(f, (0, 0));
+                let at = t
+                    .items
+                    .iter()
+                    .find(|e| Some(e.id) == number(Spot::Below(0)));
+                let at = at.expect("the reader has the step below");
+                (at.name.clone(), at.on)
+            };
+            assert_eq!(switch(&f), (words::BELOW.into(), Some(false)));
+            // A client presses it.
+            asked(&mut f, number(Spot::Below(0)).unwrap(), Verb::Flip);
+            let ticket = sought(&mut f);
+            assert_eq!(told(&mut h, &mut f), [words::AND_BELOW]);
+            assert_eq!(switch(&f), (words::BELOW.into(), Some(true)));
+            for n in 1..3 {
+                found(&mut f, ticket, &SAME[..n], false);
+                assert!(told(&mut h, &mut f).is_empty(), "told in between")
+            }
+            found(&mut f, ticket, &SAME, true);
+            assert_eq!(told(&mut h, &mut f), [words::found(3)]);
+            assert!(told(&mut h, &mut f).is_empty());
+            let rows = |f: &Files| {
+                let t = tree(f, (0, 0));
+                let list = t.items.iter().find(|e| e.id == LIST).unwrap();
+                assert_eq!(list.name, words::found_below("work"));
+                let rows = t.items.iter().filter(|e| e.id & ROW != 0);
+                let rows = rows.map(|e| (e.id, e.name.clone(), e.help.clone()));
+                rows.collect::<Vec<_>>()
+            };
+            let first = rows(&f);
+            assert_eq!(first.len(), 3);
+            for ((_, name, help), (way, _)) in first.iter().zip(SAME) {
+                assert_eq!(name, "same.txt");
+                let said = help.starts_with("in ");
+                assert_eq!(said, !way.is_empty(), "{help}");
+                assert!(way.is_empty() || help.starts_with(&words::found_in(way)))
+            }
+            // A client opens the one it has read, and no other.
+            asked(&mut f, first[2].0, Verb::Choose);
+            let folder = f.pane().folder.as_ref().unwrap();
+            let picked = folder.picked().into_iter().map(|i| folder.path_of(i));
+            let picked: Vec<PathBuf> = picked.collect();
+            assert_eq!(picked, [PathBuf::from(r"C:\work\Photos\2024\same.txt")]);
+            // The next search counts from the beginning. Who still has a
+            // number of the last one reaches nobody with it.
+            f.act(Deed::Refresh);
+            let ticket = sought(&mut f);
+            found(&mut f, ticket, &SAME[1..], true);
+            let next = rows(&f);
+            assert_eq!(next.len(), 2);
+            assert!(next.iter().all(|n| first.iter().all(|o| o.0 != n.0)));
+            let chosen = |f: &Files| f.pane().folder.as_ref().unwrap().picked();
+            let before = chosen(&f);
+            asked(&mut f, first[1].0, Verb::Choose);
+            assert_eq!(chosen(&f), before)
+        })
+    }
     /// Its letters stand the other way round for whoever sees them, and
     /// nobody hears that.
     #[test]

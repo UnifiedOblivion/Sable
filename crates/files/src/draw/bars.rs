@@ -283,7 +283,7 @@ impl Files {
             None => s.quiet(),
         };
         if at.w < 40. {
-            let glyph = if on { Glyph::Hub } else { Glyph::Folder };
+            let glyph = if on { Glyph::FolderOpen } else { Glyph::Folder };
             return c.glyph_stamp(glyph, at.x + (at.w - 12.) / 2., at.mid() - 6., 12., ink);
         }
         let word = if on {

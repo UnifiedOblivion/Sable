@@ -1,6 +1,7 @@
 //! The windows themselves, on a desktop that is not shown.
 use super::{files::serve::Errand, stage::*, *};
 
+mod below;
 mod chosen;
 mod groups;
 mod pictures;

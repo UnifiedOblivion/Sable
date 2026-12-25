@@ -430,8 +430,15 @@ impl Files {
         }
         let (text, loud) = self.status();
         let ink = if loud { WHITE } else { s.quiet() };
+        // What a search could not look into may take all the room there is.
+        let long = || c.renderer().line_width(&text, 12., TABULAR) > (end - x).min(400.);
         if loud {
             c.line_of(line(&text, x, y, end - x, 12., ink));
+        } else if long() {
+            c.line_of(Line {
+                weight: TABULAR,
+                ..line(&text, x, y, end - x, 12., ink)
+            });
         } else {
             marks::figure(c, s, &text, x, y, false);
         }

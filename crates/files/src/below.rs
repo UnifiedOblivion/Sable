@@ -393,10 +393,10 @@ impl Pane {
         if std::mem::take(&mut b.fresh) {
             f.forget_before()
         }
-        let at = f.at;
+        let (at, free) = (f.at, f.free);
         f.follow(found.loaded, &g, hold);
-        // The folder that is watched is the same.
-        f.at = at;
+        // The folder that is watched is the same, on the same drive.
+        (f.at, f.free) = (at, free);
         f.search = by.unwrap_or(f.search);
         if let Some(seek) = b.seek.take_if(|s| found.end || s.acts != acts) {
             if seek.acts == acts {

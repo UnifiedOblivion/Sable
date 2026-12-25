@@ -207,13 +207,19 @@ impl Pane {
     }
     /// The same folder in another pane, which reads it for itself.
     pub fn twin(&self) -> Self {
+        let mut rest = self.visit();
+        if rest.below.take().is_some() {
+            // As a filter, a search is that of its own pane, and nothing is
+            // looked through that nobody asked for.
+            rest.top = 0.
+        }
         Self {
             path: self.path.clone(),
             back: self.back.clone(),
             forward: self.forward.clone(),
             columns: self.columns.clone(),
             shape: self.shape,
-            rest: Some(self.visit()),
+            rest: Some(rest),
             ..Self::new()
         }
     }

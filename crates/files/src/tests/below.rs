@@ -94,6 +94,19 @@ impl Stage {
         self.f.pane().folder.as_ref().unwrap().top
     }
 }
+/// The second pane shows the folder, and looks through nothing. The first one
+/// goes on with what it has found.
+#[test]
+fn a_second_pane_does_not_look_for_itself() {
+    let mut s = on_stage();
+    s.f.reach_row(0, 0, Reach::Only);
+    s.f.act(Deed::Split);
+    assert_eq!(s.answer(&OWN), Path::new(HERE));
+    assert!(s.sought().0.is_none());
+    let panes = s.f.panes();
+    assert!(panes[0].is_found() && !panes[1].is_below());
+    assert_eq!((s.names().len(), s.chosen()), (4, vec!["same.txt".into()]))
+}
 /// A folder in which all three were found.
 fn on_stage() -> Stage {
     let mut s = Stage::new();

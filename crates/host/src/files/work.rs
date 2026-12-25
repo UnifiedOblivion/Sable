@@ -92,6 +92,9 @@ pub struct Work {
     typed: Arc<AtomicUsize>,
     /// How many threads read what is pinned.
     reading: Arc<AtomicUsize>,
+    /// How many parts searches have told. Each that still goes on has it too.
+    #[cfg(test)]
+    pub hunts: Arc<AtomicUsize>,
     keeping: Arc<Mutex<Option<Vec<u8>>>>,
     /// Held by whoever writes that.
     writes: Arc<Mutex<()>>,
@@ -128,6 +131,8 @@ impl Work {
             stops: HashMap::new(),
             typed: Default::default(),
             reading: Default::default(),
+            #[cfg(test)]
+            hunts: Default::default(),
             keeping: Default::default(),
             writes: Default::default(),
             held: false,
@@ -174,7 +179,11 @@ impl Work {
         let stop = Arc::new(AtomicBool::new(false));
         self.stops.insert(of.ticket, stop.clone());
         let post = self.post.clone();
+        #[cfg(test)]
+        let hunts = self.hunts.clone();
         away("below", move || {
+            #[cfg(test)]
+            let _goes_on = hunts.clone();
             let Hunt {
                 ticket,
                 path,
@@ -212,6 +221,8 @@ impl Work {
                 };
                 post.send(News::Below(ticket, Box::new(Ok(found))));
                 next = Instant::now() + BETWEEN.max(began.elapsed() * 8);
+                #[cfg(test)]
+                hunts.fetch_add(1, Ordering::Relaxed);
                 true
             };
             let seen = of.choices.seen();

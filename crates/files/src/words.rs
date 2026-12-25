@@ -684,8 +684,18 @@ pub const NO_PLACE: &str = "These files lie in several folders. Open one of them
 /// The same for files that are dragged there.
 pub const NO_DROP: &str = "Not into a search";
 /// Behind the name of a file that was found in a folder below: the way there.
+/// The folders stand in their order whichever way their letters go, and no
+/// sign in one of their names turns the rest round.
 pub fn found_in(way: &str) -> String {
-    format!("in {}", way.replace('\\', " › "))
+    let (way, _) = crate::tile::told(way.into());
+    format!("in {}", way.replace('\\', "\u{200e} › \u{200e}"))
+}
+#[test]
+fn a_way_is_told_in_the_order_of_its_folders() {
+    let plain = |way: &str| found_in(way).replace('\u{200e}', "");
+    assert_eq!(plain(r"Photos\2024"), "in Photos › 2024");
+    assert_eq!(plain("a\u{202e}b"), "in ab");
+    assert_eq!(found_in("Old"), "in Old")
 }
 /// What a screen reader calls the list of what was found.
 pub fn found_below(folder: &str) -> String {

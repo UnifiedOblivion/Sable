@@ -6,6 +6,7 @@ use platform_win::{
     listing::{kind, now_ticks, Drive, DriveKind, Home, Used},
 };
 use render::{InterfaceStyle, Material, Preferences, SurfaceId};
+mod below;
 mod everyone;
 mod groups;
 mod moving;
@@ -716,6 +717,9 @@ macro_rules! looks {
                 }
                 if wanted("moving") {
                     moving::moving(&LOOKS[$i], scale)
+                }
+                if wanted("below") {
+                    below::below(&LOOKS[$i], scale)
                 }
                 if wanted("everyone") {
                     everyone::everyone(&LOOKS[$i], scale)
