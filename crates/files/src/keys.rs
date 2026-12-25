@@ -682,7 +682,7 @@ impl Files {
             (Part::Side, Spot::Pin(_) | Spot::Place(_) | Spot::Drive(_)) => true,
             (Part::Side, Spot::Eject(_) | Spot::Fold) => true,
             (Part::Header, Spot::Column(i, _)) => i == pane,
-            (Part::Foot, Spot::Doing(_)) => true,
+            (Part::Foot, Spot::Doing(_) | Spot::Also(_)) => true,
             (Part::Look, Spot::LookAt(over, Press::Fetch)) => over == self.peeks(),
             (Part::Look, Spot::ClosePeek) => true,
             _ => false,

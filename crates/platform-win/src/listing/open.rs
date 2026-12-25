@@ -50,11 +50,12 @@ pub fn open_file(path: &Path) -> Opened {
         Ok(()) => Opened::Started,
     }
 }
-/// Start a program by its name, as the Run box would, in a folder.
-pub fn start_in(program: &str, words: Option<&str>, folder: &Path) -> Opened {
+/// Start a program in a folder, by its whole path: the shell looks for a bare
+/// name in that folder first. Or show a page of the web.
+pub fn start_in(program: &std::ffi::OsStr, words: Option<&str>, folder: &Path) -> Opened {
     waits::may();
     let _apartment = Apartment::enter();
-    match start(PCWSTR::null(), program.as_ref(), words, folder) {
+    match start(PCWSTR::null(), program, words, folder) {
         Ok(()) => Opened::Started,
         Err(code) => Opened::Failed(code),
     }

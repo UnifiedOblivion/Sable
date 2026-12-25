@@ -20,17 +20,21 @@ use std::{
     ffi::{OsStr, OsString},
 };
 
+mod along;
 mod asks;
 pub mod clip;
 pub mod drag;
 mod drops;
 mod front;
 mod line;
+mod so;
 mod spool;
 mod takes;
 #[cfg(test)]
 mod tests;
 mod told;
+mod ways;
+pub use along::Ways;
 pub use asks::Found;
 use spool::Spool;
 
@@ -61,8 +65,11 @@ pub struct Moving {
     takes: Vec<takes::Take>,
     pub drags: drag::Drags,
     told: told::Told,
-    /// Somebody wants to see this job before any other.
+    /// Somebody wants to see this job before any other, until something new is
+    /// done.
     first: Option<u128>,
+    /// By window: which of those that wait to be read comes next.
+    next: HashMap<isize, u128>,
 }
 /// Who asked for something: the window, and how much had been done there.
 #[derive(Clone, Copy, Debug, Default)]
@@ -136,6 +143,8 @@ struct Did {
     came: Vec<PathBuf>,
     /// They are still where they were as well.
     stays: bool,
+    /// It was taken back, and whoever stood in one of them has gone back too.
+    undone: bool,
 }
 
 /// The files of each folder.
@@ -328,6 +337,7 @@ impl Moving {
             drags: Default::default(),
             told: Default::default(),
             first: None,
+            next: HashMap::new(),
         }
     }
     /// Nothing that only this process knows of is still to be done.
@@ -344,6 +354,7 @@ impl Moving {
             self.jobs.board.is_about(number, b.from.clone())
         }
         let ask = Some(ask);
+        self.first = None;
         self.mine.insert(number, Mine { ask, ..mine });
         number
     }
@@ -429,8 +440,8 @@ impl Manager {
             Change::Copy(files) => self.give(hwnd, files, false),
             Change::Paste(to) => self.paste(hwnd, to),
             Change::Rename(number, names) => self.give_names(by, number, names),
-            Change::Recycle(files) => self.begin(by, Ask::Recycle(files), Mine::default()),
-            Change::Delete(files) => self.begin(by, Ask::Delete(files), own(Own::Forever)),
+            Change::Recycle(files) => self.remove(by, Ask::Recycle(files), Mine::default()),
+            Change::Delete(files) => self.remove(by, Ask::Delete(files), own(Own::Forever)),
             Change::NewFolder(at) => {
                 let name = Name::text(said_as::NEW_FOLDER).expect("a name of our own");
                 let mine = Mine {
@@ -442,6 +453,11 @@ impl Manager {
             Change::Restore(binned) => self.restore(by, binned),
             // It asks before anything goes.
             Change::EmptyBin => self.begin(by, Ask::EmptyBin(None), Mine::default()),
+        }
+    }
+    fn remove(&mut self, by: By, ask: Ask, mine: Mine) {
+        if self.moving.as_ref().is_some_and(|m| !m.goes_already(&ask)) {
+            self.begin(by, ask, mine)
         }
     }
     /// Out of the bin, each to where it was.
@@ -482,6 +498,7 @@ impl Manager {
             return;
         };
         if moving.jobs.step(redo) {
+            moving.first = None;
             moving.steps.push_back(by)
         } else {
             self.note(hwnd, said_as::BUSY.into())
@@ -588,6 +605,25 @@ impl Manager {
         let Some(moving) = &mut self.moving else {
             return;
         };
+        // A single one has its box, which says why. Of many the line says it.
+        let mine = moving.mine.get(&number);
+        let boxed = mine.is_some_and(|m| {
+            let one = matches!(&m.ask, Some(Ask::Rename(pairs)) if pairs.len() == 1);
+            one && m.rename.is_some()
+        });
+        if !boxed && mine.is_some_and(|m| m.own == Own::Name) {
+            // Nobody has left these out: that is how a name that was taken
+            // meanwhile is answered here.
+            moving.jobs.correct(number, |report| {
+                let mut all = report.rest.iter_mut().map(|r| &mut r.1);
+                all.by_ref()
+                    .filter(|e| e.end == End::Skipped)
+                    .for_each(|e| e.end = End::Failed(Trouble::Taken))
+            })
+        }
+        if moving.went_before(number) {
+            return moving.forget(number);
+        }
         let (Some(job), Some(mine)) = (moving.jobs.board.job(number), moving.mine.get_mut(&number))
         else {
             return;
@@ -611,16 +647,30 @@ impl Manager {
             (Some(Ask::Rename(pairs)), Some(n)) => Some((n, not_renamed(pairs, over))),
             _ => None,
         };
-        let (kind, trouble) = (job.kind, job.has_trouble());
-        let mut settled = None;
+        let left = names.as_ref().is_some_and(|n| !n.1.is_empty());
+        let (kind, trouble) = (job.kind, job.has_trouble() || left);
+        if !trouble && moving.first == Some(number) {
+            // It was looked for because of another one, which waits.
+            moving.first = None
+        }
+        let (mut settled, mut led, mut after_all) = (None, None, vec![]);
         if let Over::Done(report) = over {
             let turned = matches!(kind, Some(Kind::Undo | Kind::Redo));
             if turned {
                 let of = job.about.of;
-                let known = moving.did.iter().find(|d| Some(d.0) == of);
-                settled = known.map(|d| (d.1.clone(), kind == Some(Kind::Undo)))
+                let back = kind == Some(Kind::Undo);
+                let known = moving.did.iter_mut().find(|d| Some(d.0) == of);
+                settled = known.map(|(_, did)| {
+                    did.undone = back;
+                    (did.clone(), back)
+                })
+            } else if let Some(ask) = job.moved_one() {
+                let (id, did) = (report.id, Did::of(&ask, report, &[]));
+                led = Some(did.clone());
+                moving.remember(id, did)
             } else if let Some(ask) = &mine.ask {
                 let (id, did) = (report.id, Did::of(ask, report, &mine.binned));
+                after_all = moving.has_worked(number, &did);
                 settled = Some((did.clone(), false));
                 moving.remember(id, did)
             }
@@ -628,15 +678,23 @@ impl Manager {
         // Whoever gave a name or made a folder sees it there. Nothing has to
         // be said about it.
         let plain = matches!(kind, Some(Kind::Rename | Kind::NewFolder));
-        if rename.is_some() || plain && !trouble {
+        if boxed || plain && !trouble {
             moving.forget(number)
         }
+        after_all.into_iter().for_each(|n| self.put_away(n));
         if let Some((n, refused)) = names {
-            self.post.send(News::Renamed(n, refused))
+            self.post.send(match boxed {
+                true => News::Renamed(n, refused),
+                false => News::NamesBack(n, refused),
+            })
         }
         self.settle_take(cut, spooled, settled.as_ref().map(|s| &s.0));
         if let Some((did, back)) = settled {
-            self.settle(by, &did, back, new)
+            self.settle(by, &did, back, new);
+            self.take_along(&did, back)
+        }
+        if let Some(did) = led {
+            self.take_along(&did, false)
         }
     }
     /// Choose what a job has brought, and read the folders it was about.
@@ -673,11 +731,22 @@ impl Manager {
         for w in &mut self.windows {
             w.files.turns = turns.clone()
         }
+        for number in board.turned_since() {
+            self.put_away(number)
+        }
+        self.turned_elsewhere();
         self.line_up(true)
     }
 
     /// Something was pressed in the line about a job, or below its sheet.
     pub fn step_of_job(&mut self, hwnd: HWND, number: u128, step: Step) {
+        if step == Step::More {
+            if let Some(moving) = &mut self.moving {
+                let next = moving.next.get(&(hwnd.0 as isize)).copied();
+                moving.first = next.or(moving.first)
+            }
+            return self.line_up(true);
+        }
         if self.step_of_take(number) || self.step_of_told(hwnd, number, step) {
             return;
         }
@@ -697,6 +766,7 @@ impl Manager {
                         since: now(),
                         ..Default::default()
                     };
+                    moving.first = None;
                     moving.mine.insert(new, mine);
                     moving.forget(number)
                 }
@@ -722,6 +792,8 @@ impl Manager {
                     w.dirty = true
                 }
             }
+            Step::Way => self.go_on(hwnd, number),
+            Step::More => {}
         }
         self.line_up(true)
     }
@@ -849,9 +921,14 @@ fn once_more(ask: &Ask, left: &[PathBuf]) -> Vec<Ask> {
         Ask::Copy(from, to, _) | Ask::Move(from, to) => (from, to),
         Ask::Recycle(_) => return vec![Ask::Recycle(left.into())],
         Ask::Delete(_) => return vec![Ask::Delete(left.into())],
-        Ask::Rename(_) | Ask::NewFolder(..) | Ask::Restore(_) | Ask::EmptyBin(_) => {
-            return vec![ask.clone()]
+        Ask::Rename(pairs) => {
+            let left: HashSet<_> = left.iter().map(|p| jobs::key(p)).collect();
+            let mut pairs = pairs.clone();
+            pairs.retain(|p| left.contains(&jobs::key(&p.0)));
+            let some = (!pairs.is_empty()).then_some(Ask::Rename(pairs));
+            return some.into_iter().collect();
         }
+        Ask::NewFolder(..) | Ask::Restore(_) | Ask::EmptyBin(_) => return vec![ask.clone()],
     };
     let roots: Vec<(Vec<u16>, &PathBuf)> = from.iter().map(|f| (jobs::key(f), f)).collect();
     let mut groups: Vec<(PathBuf, Vec<PathBuf>)> = vec![];

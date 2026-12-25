@@ -12,7 +12,7 @@
 //! started rings the [`Ear`].
 use super::*;
 use crate::files::jobs::{
-    self, words, Answer as Reply, Clash, Ear, End as Went, Job, Jobs, Kind, Over, Question, Said,
+    words, Answer as Reply, Clash, Ear, End as Went, Job, Jobs, Kind, Over, Question, Said,
     State as Stands, Turn,
 };
 use island::Errand;
@@ -21,6 +21,7 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering::SeqCst},
 };
+mod alive;
 mod bin;
 pub mod says;
 
@@ -101,6 +102,7 @@ pub struct Work {
     /// This one was held up, and the person had it tried once more.
     tried: Option<u128>,
     sign: Option<Errand>,
+    alive: alive::Alive,
     /// The pointer or the keyboard was on the question a moment ago.
     held: bool,
     /// A window of Files is in front.
@@ -186,11 +188,11 @@ fn sign_for(reply: Reply, clash: &Clash) -> Glyph {
     }
 }
 /// How a job came out. What the person left out or ended is no failure.
-fn mark_of(over: &Over) -> At {
+fn mark_of(job: &Job, over: &Over) -> At {
     match over {
         Over::Done(report) => {
             let any = |is: fn(&Went) -> bool| report.rest.iter().any(|r| is(&r.1.end));
-            if any(|e| matches!(e, Went::Failed(_))) {
+            if job.told().any(|(_, r)| matches!(r.1.end, Went::Failed(_))) {
                 At::Failed
             } else if any(|e| *e == Went::Cancelled)
                 || report.done == 0 && !any(|e| *e == Went::Done)
@@ -206,16 +208,19 @@ fn mark_of(over: &Over) -> At {
 }
 /// The file there is something to say about, and what that is: one that was
 /// not done, before one that was done with a word about it.
-fn word_of(over: &Over) -> Option<(&Path, String)> {
+fn word_of<'a>(job: &'a Job, over: &'a Over) -> Option<(&'a Path, String)> {
     let (path, what) = match over {
-        Over::Done(report) => {
-            let failed = |r: &&(PathBuf, jobs::Ended)| matches!(r.1.end, Went::Failed(_));
-            let told = |r: &&(PathBuf, jobs::Ended)| jobs::is_told(&r.1);
-            let mut all = report.rest.iter();
-            let (path, ended) = all.find(failed).or(report.rest.iter().find(told))?;
+        Over::Done(_) => {
+            let mut all = job.told().map(|(_, r)| r);
+            let failed = all.find(|r| matches!(r.1.end, Went::Failed(_)));
+            let (path, ended) = failed.or_else(|| job.told().next().map(|(_, r)| r))?;
             (path, words::ended(ended))
         }
-        Over::Refused(why) => why.first().map(|(p, why)| (p, words::trouble(why)))?,
+        // Of a job as a whole the engine gives a reason and no file.
+        Over::Refused(why) => {
+            let mut named = why.iter().filter(|w| !w.0.as_os_str().is_empty());
+            named.next().map(|(p, why)| (p, words::trouble(why)))?
+        }
         Over::Dropped | Over::Nobody(_) => return None,
     };
     Some((path, says::about(path, &what)))
@@ -237,7 +242,7 @@ impl Work {
     }
     fn open(&self) -> impl Iterator<Item = &Job> {
         let jobs = self.jobs.iter().flat_map(|j| &j.board.jobs);
-        jobs.filter(|j| !j.is_over() && !self.is_quiet(j.number))
+        jobs.filter(|j| !j.is_over() && !self.is_quiet(j.number) && !self.is_left(j))
     }
     fn seen(&mut self, number: u128) {
         if let Some(jobs) = &mut self.jobs {
@@ -282,7 +287,7 @@ impl Work {
                 let Stands::Over(over) = &job.state else {
                     return;
                 };
-                let left = mark_of(over) == At::Left && !job.has_trouble();
+                let left = mark_of(job, over) == At::Left && !job.has_trouble();
                 // Whoever ended it elsewhere knows that.
                 if here || !left {
                     self.ends.push_back((number, t))
@@ -411,6 +416,9 @@ impl App {
 
     /// Take up what the jobs have said, and say what is due.
     pub(super) fn files_tick(&mut self, t: f64) {
+        if let (true, Some(jobs)) = (crate::native::drive_came(), &self.deeds.files.jobs) {
+            jobs.a_drive_came()
+        }
         if self.deeds.files.woken.swap(false, SeqCst) {
             if let Some(jobs) = self.files_jobs() {
                 jobs.join()
@@ -421,7 +429,11 @@ impl App {
         let (mut over, mut emptied) = (false, false);
         match &mut work.jobs {
             Some(jobs) if news => {
-                for said in jobs.take_up(t) {
+                let all = jobs.take_up(t);
+                if !all.is_empty() {
+                    work.is_alive(t)
+                }
+                for said in all {
                     if let Said::Over(number) = said {
                         let kind = work.job(number).and_then(|j| j.kind);
                         over = true;
@@ -433,6 +445,7 @@ impl App {
             None if work.told.is_empty() && work.on.is_none() => return,
             _ => {}
         }
+        work.look_alive(t);
         if over {
             // It may have moved what was dropped from the Shelf.
             self.look_again()
@@ -465,7 +478,9 @@ impl App {
         let sign = work.since.map(|since| since + QUIET);
         let end = work.ends.iter().flat_map(|e| [e.1 + TURNS, e.1 + READS]);
         let t = now();
-        let coming = sign.into_iter().chain(end).filter(|at| *at > t);
+        let look = work.next_look().map(|at| at.max(t + 0.01));
+        let coming = sign.into_iter().chain(end).chain(look);
+        let coming = coming.filter(|at| *at > t);
         coming.reduce(f64::min).map(|at| at - t + 0.005)
     }
     /// The line and what is thought to be on it come together again: the
@@ -703,8 +718,8 @@ impl App {
         let Stands::Over(over) = &job.state else {
             return;
         };
-        let (mark, turn) = (mark_of(over), work.way_back(job));
-        let (show, next) = match word_of(over) {
+        let (mark, turn) = (mark_of(job, over), work.way_back(job));
+        let (show, next) = match word_of(job, over) {
             Some((path, what)) => (Some(path.to_owned()), what),
             None => (None, String::new()),
         };
@@ -716,12 +731,11 @@ impl App {
             (None, Some(_)) if failed && there => Some(Key::Offer(words::SEE.into())),
             _ => None,
         };
-        let says = words::over(job);
         let end = End {
             // Why nothing was changed stands beside the file.
-            says: match says.split_once(". ") {
-                Some((says, _)) if !next.is_empty() => says.into(),
-                _ => says::plain(says),
+            says: match over {
+                Over::Refused(_) if !next.is_empty() => words::nothing(job),
+                _ => says::plain(words::over(job)),
             },
             next,
             face: Some(Face::Glyph(sign_of(job))),

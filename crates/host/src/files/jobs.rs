@@ -20,7 +20,7 @@ use fileops::{
     work,
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
@@ -30,6 +30,7 @@ mod ear;
 mod pace;
 #[cfg(test)]
 pub mod room;
+mod sum;
 #[cfg(test)]
 mod tests;
 pub mod words;
@@ -41,6 +42,7 @@ pub use fileops::{
     talk::Report,
 };
 use pace::Pace;
+use sum::Sum;
 
 /// So many jobs that are over and were shown are still known by their number:
 /// the worker may tell of one twice.
@@ -153,6 +155,10 @@ pub struct Job {
     pub told: Vec<(PathBuf, Note)>,
     round: u64,
     pace: Pace,
+    /// Something was done since it began to wait.
+    passed: bool,
+    /// What its report comes to, once it is over.
+    sum: Sum,
 }
 impl Job {
     fn new(number: u128) -> Self {
@@ -167,10 +173,21 @@ impl Job {
             told: vec![],
             round: 0,
             pace: Pace::default(),
+            passed: false,
+            sum: Sum::default(),
+        }
+    }
+    fn add_up(&mut self) {
+        if let State::Over(Over::Done(report)) = &self.state {
+            self.sum = Sum::of(report)
         }
     }
     pub fn is_over(&self) -> bool {
         matches!(self.state, State::Over(_))
+    }
+    /// It takes another job back, or does it again.
+    pub fn is_turn(&self) -> bool {
+        matches!(self.kind, Some(Kind::Undo | Kind::Redo))
     }
     /// Something goes on just now, or is about to by itself.
     pub fn is_at_work(&self) -> bool {
@@ -182,6 +199,10 @@ impl Job {
                 | State::Works(_)
                 | State::Leaves
         )
+    }
+    /// One that leaves has said so, and somebody sees to it.
+    fn is_others_at_work(&self) -> bool {
+        !self.own && self.begun && self.is_at_work() && self.state != State::Leaves
     }
     /// It stays as it is until somebody says that it should go on.
     pub fn is_halted(&self) -> bool {
@@ -219,10 +240,36 @@ impl Job {
     /// The user has to hear how it ended.
     pub fn has_trouble(&self) -> bool {
         match &self.state {
-            State::Over(Over::Done(report)) => report.rest.iter().any(|r| is_told(&r.1)),
+            State::Over(Over::Done(_)) => self.told().next().is_some(),
             State::Over(Over::Refused(_) | Over::Nobody(_)) => true,
             _ => self.is_halted(),
         }
+    }
+    /// The files of its report that somebody has to hear of, each with its
+    /// place there.
+    pub fn told(&self) -> impl Iterator<Item = (usize, &(PathBuf, Ended))> {
+        let report = match &self.state {
+            State::Over(Over::Done(report)) => Some(report),
+            _ => None,
+        };
+        let all = report.into_iter().flat_map(|r| r.rest.iter().enumerate());
+        all.filter(|(i, r)| is_told(&r.1) && !self.sum.only_stays(*i))
+    }
+    /// What somebody else has asked to be moved. It is known only where that is
+    /// one file or folder: of more the engine tells the first.
+    pub fn moved_one(&self) -> Option<Ask> {
+        let is = !self.own && self.kind == Some(Kind::Move) && self.about.count == 1;
+        let to = self.about.to.clone().filter(|_| is)?;
+        Some(Ask::Move(vec![self.about.first.clone()], to))
+    }
+    /// The files that were not done, whyever that is.
+    pub fn not_done(&self) -> impl Iterator<Item = &Path> {
+        let report = match &self.state {
+            State::Over(Over::Done(report)) => Some(report),
+            _ => None,
+        };
+        let all = report.into_iter().flat_map(|r| &r.rest);
+        all.filter(|r| r.1.end != End::Done).map(|r| &*r.0)
     }
 }
 
@@ -230,7 +277,7 @@ impl Job {
 /// about it. What the user left out or ended is none of that, nor is a name
 /// with a number: the file stands there, and is chosen. One that came out of
 /// the bin to another folder has to be found first.
-pub fn is_told(e: &Ended) -> bool {
+fn is_told(e: &Ended) -> bool {
     let word = |n: &Note| !matches!(n, Note::Named(_));
     matches!(e.end, End::Failed(_)) || e.notes.iter().any(word)
 }
@@ -308,6 +355,12 @@ pub struct Board {
     known: VecDeque<u128>,
     /// What can be taken back has to be asked for once more.
     stale: bool,
+    /// Open jobs of other processes, since a worker has let this one in. It
+    /// names all that are open and those that nobody was told of. What it does
+    /// not name has ended meanwhile.
+    unnamed: Vec<u128>,
+    /// It has named all of them.
+    is_told: bool,
 }
 impl Board {
     pub fn job(&self, number: u128) -> Option<&Job> {
@@ -321,6 +374,59 @@ impl Board {
         if let Some(job) = self.job_mut(number) {
             job.about.first = first
         }
+    }
+    /// Jobs that are over, and it is not so any more: what was done has been
+    /// taken back since, or done again, here or by another process. None while
+    /// the worker is asked what can be taken back, for what is known of that
+    /// may be from before the job.
+    pub fn turned_since(&self) -> Vec<u128> {
+        if !self.is_fresh() {
+            return vec![];
+        }
+        let turned = |j: &&Job| {
+            // Which one it is about, and whether it says that this is undone.
+            let (id, undone) = match (&j.state, j.about.of) {
+                // It was refused, and has worked after all.
+                (State::Over(Over::Refused(_)), Some(of)) => (of, j.kind != Some(Kind::Undo)),
+                // What went wrong is still to be read.
+                _ if j.has_trouble() => return false,
+                (State::Over(Over::Done(report)), _) if !j.is_turn() => (report.id, false),
+                (State::Over(Over::Done(_)), Some(of)) if j.sum.whole => {
+                    (of, j.kind == Some(Kind::Undo))
+                }
+                _ => return false,
+            };
+            let mut past = self.past.iter().flatten();
+            past.any(|p| p.id == id && p.undone != undone)
+        };
+        let jobs = self.jobs.iter().filter(turned);
+        jobs.map(|j| j.number).collect()
+    }
+    /// Nobody waits for a newer word on what can be taken back.
+    fn is_fresh(&self) -> bool {
+        let asked = |s: &Small| matches!(s, Small::Past);
+        !self.stale && !self.small.values().any(asked)
+    }
+    /// Whether a job of before is taken back now. None while that is asked, or
+    /// where it is not known any more.
+    pub fn stands_undone(&self, id: JobId) -> Option<bool> {
+        let mut past = self.past.iter().flatten().filter(|_| self.is_fresh());
+        past.find(|p| p.id == id).map(|p| p.undone)
+    }
+    /// It was taken back, as far as that is known.
+    pub fn is_undone(&self, id: JobId) -> bool {
+        let mut past = self.past.iter().flatten();
+        past.any(|p| p.id == id && p.undone)
+    }
+    /// Jobs of other processes that a worker is thought to be at. It is on
+    /// nobody here to see that they go on, should that worker die.
+    pub fn others_at_work(&self) -> impl Iterator<Item = &Job> {
+        self.jobs.iter().filter(|j| j.is_others_at_work())
+    }
+    /// There is no worker, and nobody starts another one.
+    pub fn is_left(&mut self) {
+        let jobs = self.jobs.iter_mut().filter(|j| j.is_others_at_work());
+        jobs.for_each(|j| j.state = State::Alone)
     }
     /// Jobs that wait for an answer, the oldest first.
     pub fn asking(&self) -> impl Iterator<Item = &Job> {
@@ -360,12 +466,20 @@ impl Board {
         let mut past = self.past.iter().flatten();
         past.find(|p| p.id == id && p.can).map(Turn::of)
     }
-    /// A step back would take back something older than what is being done.
+    /// What a job of before did, as far as it can still be taken back.
+    pub fn did(&self, id: JobId) -> Option<Kind> {
+        let mut past = self.past.iter().flatten();
+        past.find(|p| p.id == id).map(|p| p.kind)
+    }
+    /// A step back would take back something older than what is being done, by
+    /// this process or another one. A job that began and waits is half done,
+    /// and counts until something newer is done.
     fn is_busy(&self) -> bool {
-        let turns = |j: &Job| matches!(j.kind, Some(Kind::Undo | Kind::Redo));
-        self.jobs
-            .iter()
-            .any(|j| j.own && j.is_at_work() && !turns(j))
+        // Steps of our own wait for each other.
+        let turns = |j: &Job| j.own && j.is_turn();
+        let waits = |j: &Job| j.begun && !j.is_over() && !j.passed;
+        let mut jobs = self.jobs.iter().filter(|j| !turns(j));
+        jobs.any(|j| j.is_at_work() || waits(j))
     }
     fn forget(&mut self, number: u128) {
         let there = self.jobs.len();
@@ -392,11 +506,23 @@ impl Board {
                 for job in self.jobs.iter_mut().filter(begun) {
                     job.state = State::Leaves
                 }
+                // This one names no job any more. The next one does.
+                self.unnamed.clear();
                 return Some(Said::Leaving);
             }
-            Hear::Hello(_) | Hear::Past(_) | Hear::Holders(_) | Hear::OnDrive(_) => return None,
+            Hear::Hello(_) => {
+                let open = |j: &&Job| !j.own && j.begun && !j.is_over();
+                self.unnamed = self.jobs.iter().filter(open).map(|j| j.number).collect();
+                // An answer comes after all of them were named. One that is
+                // here already is from the last worker.
+                self.is_told = false;
+                self.stale |= !self.unnamed.is_empty();
+                return None;
+            }
+            Hear::Past(_) | Hear::Holders(_) | Hear::OnDrive(_) => return None,
             _ => {}
         }
+        self.unnamed.retain(|n| *n != number);
         if self.known.contains(&number) {
             return None;
         }
@@ -415,6 +541,11 @@ impl Board {
         let job = self.job_mut(number)?;
         if job.is_over() {
             return None;
+        }
+        if job.begun && hear == Hear::Dropped {
+            // It is on record no more. Nobody can say how it ended.
+            self.forget(number);
+            return Some(Said::Over(number));
         }
         job.state = match hear {
             Hear::Queued => State::Waits,
@@ -476,11 +607,18 @@ impl Board {
             return Some(Said::Job(number));
         }
         job.stopping = false;
-        let turned = matches!(job.kind, Some(Kind::Undo | Kind::Redo));
-        if turned && !matches!(job.state, State::Over(Over::Done(_))) {
+        job.add_up();
+        let (turned, done) = (
+            job.is_turn(),
+            matches!(job.state, State::Over(Over::Done(_))),
+        );
+        if turned && !done {
             // Whoever pressed three times has not seen what became of this
             // one, and the next is about something else.
             self.wishes.clear()
+        } else if !turned && done {
+            let before = self.jobs.iter_mut().take_while(|j| j.number != number);
+            before.for_each(|j| j.passed |= !j.is_at_work())
         }
         self.stale = true;
         Some(Said::Over(number))
@@ -489,6 +627,7 @@ impl Board {
         match (small, hear) {
             (Small::Past, Hear::Past(all)) => {
                 self.past = Some(all);
+                self.is_told = true;
                 Some(Said::Turns)
             }
             (Small::Past, _) => {
@@ -567,6 +706,25 @@ impl Jobs {
     pub fn join(&self) {
         self.client.resume()
     }
+    /// Find out whether there is a worker, on a thread of its own. What it had
+    /// begun is on record when it dies, and nobody goes on with that before
+    /// there is another one.
+    pub fn is_worked(&self, said: impl FnOnce(bool) + Send + 'static) {
+        let home = self.home.clone();
+        let look = move || {
+            #[cfg(not(test))]
+            let guard = Some(Guard::owner(vec![]));
+            #[cfg(test)]
+            let guard = Guard::only(home.parent().unwrap()).ok();
+            // Whoever has the lock is the worker. One that is just starting
+            // comes back for it.
+            let lock = guard.and_then(|g| work::lock(&fileops::Real::new(g), &home));
+            said(lock.is_none())
+        };
+        let _ = std::thread::Builder::new()
+            .name("files-worker".into())
+            .spawn(look);
+    }
     /// Hear of what was before, when the first who shows it has just come.
     /// Reads one file, on a thread of its own, and starts a worker only when
     /// something is open or was told to nobody.
@@ -600,6 +758,13 @@ impl Jobs {
                 self.go_on(&mut out)
             }
             out.extend(said)
+        }
+        if std::mem::take(&mut self.board.is_told) {
+            // The engine has no question about a job. To end one that is over
+            // is answered with how it ended, and changes nothing.
+            for number in std::mem::take(&mut self.board.unnamed) {
+                self.client.cancel(number)
+            }
         }
         if std::mem::take(&mut self.board.stale) {
             self.ask_past()
@@ -668,6 +833,14 @@ impl Jobs {
     pub fn again(&self) {
         self.client.resume()
     }
+    /// Windows has told of a drive. A job that waits for one is tried at once,
+    /// without anybody having to say so. Costs nothing where none waits.
+    pub fn a_drive_came(&self) {
+        let waits = |j: &Job| j.state == State::Halted(Trouble::Gone) && !j.stopping;
+        if self.board.jobs.iter().any(waits) {
+            self.again()
+        }
+    }
     /// One step back, or forward again. Always the last thing that was done,
     /// whoever did it, so the worker is asked for that first. False while
     /// something newer is still being done.
@@ -708,6 +881,21 @@ impl Jobs {
         let number = self.client.on_drive(path);
         self.board.small.insert(number, Small::OnDrive);
         number
+    }
+    /// How a job ended, in the words of whoever asked for it: the engine does
+    /// not know why it was given an answer, or what somebody knows already.
+    pub fn correct(&mut self, number: u128, with: impl FnOnce(&mut Report)) {
+        let Some(job) = self.board.job_mut(number) else {
+            return;
+        };
+        if let State::Over(Over::Done(report)) = &mut job.state {
+            let was = is_kept(report);
+            with(report);
+            if was && !is_kept(report) {
+                self.client.seen(report.id)
+            }
+            job.add_up()
+        }
     }
     /// The user was shown how it ended. It leaves the board, and no other
     /// window tells of it.

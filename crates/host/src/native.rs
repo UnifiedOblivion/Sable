@@ -114,9 +114,15 @@ thread_local! {
     /// Explorer has made its taskbar anew, and the shell has not put its
     /// own part back. Every window hears of that too.
     static RESTARTED: Cell<bool> = const { Cell::new(false) };
+    /// A drive has come. Jobs that change files may have waited for it.
+    static DRIVE_CAME: Cell<bool> = const { Cell::new(false) };
     /// What Windows has told of the display, the lock and energy saver, and
     /// the loop has not taken yet.
     static TOLD: std::cell::RefCell<Vec<seen::Change>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+/// Whether a drive has come since this was last asked.
+pub fn drive_came() -> bool {
+    DRIVE_CAME.take()
 }
 /// The changes behind `SEEN_CHANGED`, oldest first. They wait here and not in
 /// the message, which a menu's own loop may throw away.
@@ -315,6 +321,13 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         | WM_SYSCOLORCHANGE => {
             if !REFLOWING.replace(true) {
                 let _ = PostThreadMessageW(GetCurrentThreadId(), REFLOW, WPARAM(0), LPARAM(0));
+            }
+        }
+        // Every window of the shell hears of it, and once is enough.
+        WM_DEVICECHANGE if w.0 as u32 == DBT_DEVICEARRIVAL => {
+            if !DRIVE_CAME.replace(true) {
+                let changed = crate::steps::files::CHANGED;
+                let _ = PostThreadMessageW(GetCurrentThreadId(), changed, WPARAM(0), LPARAM(0));
             }
         }
         // Read here, while the notice it points at is still in memory.

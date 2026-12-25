@@ -15,6 +15,7 @@ use platform_win::{apart, clipboard, listing::*, storage, Apartment};
 use render::{Image, Preferences};
 use std::{
     collections::HashMap,
+    ffi::OsString,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -22,7 +23,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HWND};
 
 /// A folder that is ready waits this long at most for its first icons.
 pub const ICONS: Duration = Duration::from_millis(60);
@@ -187,12 +188,23 @@ impl Work {
     }
     /// Start the programs of files, one after another.
     pub fn open(&self, hwnd: HWND, paths: Vec<PathBuf>) {
+        if cfg!(test) {
+            println!("OPENS {paths:?}");
+            // Only the tour that looks for the code of others goes on. Its
+            // file is of the tests' own type, which their own library opens.
+            if std::env::var_os("SABLE_TOUR").is_none() {
+                return;
+            }
+        }
         let (post, hwnd) = (self.post.clone(), hwnd.0 as isize);
         away("open", move || {
             for path in paths {
                 if opens_inside(&path) {
                     // Another maker's library would come into this process.
                     post.send(News::OpensInside(hwnd, path));
+                    continue;
+                }
+                if cfg!(test) {
                     continue;
                 }
                 let done = open_file(&path);
@@ -202,14 +214,48 @@ impl Work {
     }
     /// Start a program where a folder is. Not every PC has the terminal.
     pub fn start(&self, hwnd: HWND, program: &'static str, folder: PathBuf) {
+        #[cfg(test)]
+        {
+            let _ = hwnd;
+            println!("STARTS {program} in {folder:?}")
+        }
+        #[cfg(not(test))]
+        self.start_really(hwnd, program, folder)
+    }
+    #[cfg_attr(test, allow(dead_code))]
+    fn start_really(&self, hwnd: HWND, program: &'static str, folder: PathBuf) {
         let (post, hwnd) = (self.post.clone(), hwnd.0 as isize);
         away("start", move || {
+            // Never one that only lies in that folder under this name.
+            let start = |name: &str, words| match program_called(name) {
+                Some(path) => start_in(path.as_os_str(), words, &folder),
+                None => Opened::Failed(ERROR_FILE_NOT_FOUND.0),
+            };
             let words = (program == "wt").then_some("-d .");
-            let mut done = start_in(program, words, &folder);
+            let mut done = start(program, words);
             if program == "wt" && matches!(done, Opened::Failed(_)) {
-                done = start_in("powershell", None, &folder)
+                done = start("powershell", None)
             }
             post.send(News::Opened(hwnd, program.into(), done))
+        })
+    }
+    /// Start what somebody has written into the path box: a program, by its
+    /// path, or a page of the web.
+    pub fn run(&self, hwnd: HWND, what: OsString, folder: PathBuf) {
+        #[cfg(test)]
+        {
+            let _ = hwnd;
+            println!("RUNS {what:?} in {folder:?}")
+        }
+        #[cfg(not(test))]
+        self.run_really(hwnd, what, folder)
+    }
+    #[cfg_attr(test, allow(dead_code))]
+    fn run_really(&self, hwnd: HWND, what: OsString, folder: PathBuf) {
+        let (post, hwnd) = (self.post.clone(), hwnd.0 as isize);
+        away("start", move || {
+            let done = start_in(&what, None, &folder);
+            post.send(News::Opened(hwnd, what.into(), done))
         })
     }
     pub fn copy(&self, hwnd: HWND, text: String) {
@@ -247,7 +293,7 @@ impl Work {
             } else {
                 watch(&path, at, since, tell()).into_iter().collect()
             };
-            post.send(News::Watching(path, all))
+            post.send(News::Watching(path, at, all))
         })
     }
     /// What stands at the side and on the pages. A drive that does not answer

@@ -45,6 +45,8 @@ pub struct Address {
     pub under: Option<Under>,
     completing: u64,
     following: u64,
+    /// What is followed is the text itself, by Enter, and nothing of the list.
+    written: bool,
 }
 impl Address {
     /// A list under a control.
@@ -58,6 +60,7 @@ impl Address {
             under: Some(under),
             completing: 0,
             following: 0,
+            written: false,
         }
     }
     /// From this line on it is about something else: how files are put
@@ -120,6 +123,7 @@ impl Files {
             under: None,
             completing: 0,
             following: 0,
+            written: false,
         });
         if command {
             self.suggest()
@@ -176,6 +180,8 @@ impl Files {
         a.trouble = None;
         a.at = None;
         a.completing = 0;
+        // What was sent off before is no longer what is meant.
+        a.following = 0;
         let text = a.field.text.clone();
         if let Some(start) = text.strip_prefix('>') {
             // What is done with the bin is there where somebody can do it.
@@ -226,7 +232,7 @@ impl Files {
                 self.leave_address();
                 self.act(deed)
             }
-            Some(Choice::Folder { text, .. }) => self.follow(text),
+            Some(Choice::Folder { text, .. }) => self.follow(text, false),
             Some(Choice::Visit { steps, .. }) => {
                 let forward = self.listed() == Some(Spot::Forward);
                 self.leave_address();
@@ -240,7 +246,7 @@ impl Files {
             None => {}
         }
     }
-    fn follow(&mut self, text: String) {
+    fn follow(&mut self, text: String, written: bool) {
         let here = self.pane().path.clone();
         let ticket = ticket();
         let place = self.shared.borrow().place_called(&text);
@@ -249,7 +255,7 @@ impl Files {
                 self.tabs[self.tab].pane = a.pane;
                 return self.show(&place.path(), vec![]);
             }
-            a.following = ticket;
+            (a.following, a.written) = (ticket, written);
             self.want(Want::Follow { ticket, text, here })
         }
     }
@@ -257,6 +263,23 @@ impl Files {
     pub fn followed(&mut self, ticket: u64, to: Typed) {
         let Some(a) = self.address.as_mut().filter(|a| a.following == ticket) else {
             return;
+        };
+        // From the open folder it leads nowhere. It may be a name that stands at
+        // the side.
+        let to = match to {
+            Typed::Program(_) | Typed::Page(_) | Typed::Trouble(_) => {
+                let shared = self.shared.borrow();
+                match shared.folder_called(&a.field.text) {
+                    Some(path) => Typed::Folder(path),
+                    // Only what somebody has written and sent off starts
+                    // anything. A folder of the list that is gone does not.
+                    None if !a.written && !matches!(to, Typed::Trouble(_)) => Typed::Trouble(
+                        Trouble::Gone(shared.base(&self.tabs[self.tab].panes[a.pane].path)),
+                    ),
+                    None => to,
+                }
+            }
+            to => to,
         };
         match to {
             Typed::Folder(path) => {
@@ -267,24 +290,44 @@ impl Files {
                 self.tabs[self.tab].pane = a.pane;
                 self.show(&folder, vec![name])
             }
-            Typed::Program(name) => {
+            Typed::Program(path) => {
                 let here = self.shared.borrow().base(&self.pane().path);
                 self.leave_address();
-                self.want(Want::Start(name, here))
+                // It has to be told where to begin.
+                let is_terminal = path
+                    .file_stem()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("wt"));
+                self.want(match is_terminal {
+                    true => Want::Start("wt", here),
+                    false => Want::Run(path, here),
+                })
+            }
+            Typed::Page(address) => {
+                self.leave_address();
+                self.want(Want::Page(address))
             }
             Typed::Trouble(trouble) => {
                 let text = a.field.text.trim();
                 let name = text.trim_end_matches('\\').rsplit('\\').next();
                 let name = name.filter(|n| !n.is_empty()).unwrap_or(text);
-                a.trouble = Some(words::trouble(&trouble, name));
                 a.choices.clear();
                 a.at = None;
-                if let Trouble::Gone(near) = trouble {
-                    a.choices.push(Choice::Folder {
-                        name: near.to_string_lossy().into_owned(),
-                        text: near.to_string_lossy().into_owned(),
-                    })
-                }
+                a.trouble = Some(match trouble {
+                    // Nobody knows whether it was ever there. That the open
+                    // folder is there everybody sees.
+                    Trouble::Gone(near) => {
+                        let pane = &self.tabs[self.tab].panes[a.pane];
+                        let here = self.shared.borrow().base(&pane.path);
+                        let near = (near != here).then(|| near.to_string_lossy().into_owned());
+                        let state = words::not_found(name, near.as_deref());
+                        a.choices.extend(near.map(|near| Choice::Folder {
+                            name: near.clone(),
+                            text: near,
+                        }));
+                        state
+                    }
+                    trouble => words::trouble(&trouble, name),
+                })
             }
         }
     }
@@ -305,7 +348,7 @@ impl Files {
                     if text.trim().is_empty() {
                         self.leave_address()
                     } else {
-                        self.follow(text)
+                        self.follow(text, true)
                     }
                 }
                 None => {}

@@ -190,6 +190,23 @@ fn without_motion_nothing_is_on_its_way() {
         assert_eq!(moved, if motion { 7 } else { 0 })
     }
 }
+/// Files in the bin are chosen by where they were. Two may have one name, and
+/// of two from one place the last that was thrown away is meant.
+#[test]
+fn files_in_the_bin_are_chosen_by_where_they_were() {
+    let mut s = on_stage();
+    let names = [r"C:\Work\b.txt", r"c:\work\A.TXT", r"C:\Work\gone.txt"];
+    let names = names.map(OsString::from).into();
+    s.f.show(&Place::Bin.path(), names);
+    let times = [("a", 10), ("b", 20), ("b", 90), ("b", 50), ("c", 60)];
+    let files = times.map(|(name, time)| (format!(r"C:\Work\{name}.txt"), time));
+    let other = (r"C:\Other\a.txt", 1, 95, 0);
+    let files: Vec<_> = files.iter().map(|f| (&*f.0, 1, f.1, 0)).collect();
+    s.answer_bin(&[&files[..], &[other]].concat());
+    let f = s.f.pane().folder.as_ref().unwrap();
+    let chosen: Vec<_> = f.chosen.each().collect();
+    assert_eq!(chosen, [0, 2]);
+}
 /// Many pinned folders, a low window or large letters: what does not fit is
 /// scrolled to and not lost.
 #[test]

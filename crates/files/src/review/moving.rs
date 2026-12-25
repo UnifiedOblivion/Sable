@@ -19,7 +19,7 @@ fn doing(what: &str, far: &str, share: Option<f32>, steps: &[(Step, &str)]) -> D
         far: far.into(),
         share,
         steps: steps.iter().map(|(s, n)| (*s, String::from(*n))).collect(),
-        loud: false,
+        ..Default::default()
     }
 }
 /// Names that are taken, with what tells the two files apart.
@@ -168,6 +168,7 @@ fn lines() -> [(&'static str, Doing); 4] {
             "trouble",
             Doing {
                 loud: true,
+                brief: Some((Step::See, "Show".into())),
                 ..doing(
                     &format!("{report} was not moved. Word has it open"),
                     "",
@@ -182,6 +183,28 @@ fn lines() -> [(&'static str, Doing); 4] {
         ),
     ]
 }
+/// One job goes on, and what was done beside it, went wrong or waits stands
+/// before it.
+fn beside(s: &mut Stage, l: &Look, name: &str) {
+    let [(_, works), _, (_, done), (_, trouble)] = lines();
+    let more = (Step::More, String::from("2 more"));
+    let with = |mut line: Doing, what: &str| {
+        line.what = what.into();
+        line.steps.insert(0, more.clone());
+        line
+    };
+    let done = with(done, "“notes.txt” moved to the Recycle Bin");
+    let trouble = with(trouble, "“notes.txt” is left. Word is using it");
+    s.f.set_doing(Some(works));
+    for (what, line) in [("done", done.clone()), ("trouble", trouble)] {
+        s.f.set_also(Some(line));
+        picture(s, l, &format!("{name}-{what}-beside"))
+    }
+    s.f.set_also(None);
+    s.f.set_doing(Some(done));
+    picture(s, l, &format!("{name}-more"));
+    s.f.set_doing(None);
+}
 /// The largest text of Windows on a display of 1366 by 768: no window has less
 /// room for all of this.
 fn large(l: &Look) {
@@ -193,12 +216,12 @@ fn large(l: &Look) {
         s.f.set_doing(Some(line));
         picture(&mut s, l, &format!("moving-large-{name}"))
     }
-    s.f.set_doing(None);
+    beside(&mut s, l, "moving-large");
     sheet(&mut s, taken());
     picture(&mut s, l, "moving-large-asks");
     s.f.key(Key::Escape, NONE, false);
     sheet(&mut s, trouble());
-    picture(&mut s, l, "moving-large-more")
+    picture(&mut s, l, "moving-large-all")
 }
 
 pub fn moving(l: &Look, scale: f32) {
@@ -209,6 +232,7 @@ pub fn moving(l: &Look, scale: f32) {
         s.f.set_doing(Some(line));
         picture(&mut s, l, &format!("moving-line-{name}"))
     }
+    beside(&mut s, l, "moving-line");
     let [(_, works), (_, waits), ..] = lines();
     s.f.set_doing(Some(works.clone()));
     // Files that were cut, and some of them chosen.
@@ -286,6 +310,7 @@ pub fn moving(l: &Look, scale: f32) {
     picture(&mut s, l, "moving-line-small");
     s.f.set_doing(Some(waits));
     picture(&mut s, l, "moving-line-small-waits");
+    beside(&mut s, l, "moving-line-small");
     sheet(&mut s, taken());
     picture(&mut s, l, "moving-asks-small")
 }

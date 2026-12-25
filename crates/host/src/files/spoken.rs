@@ -40,9 +40,10 @@ const WORDS: i32 = 15;
 /// The sheet for the names of several files, and the names on it.
 const SHEET: i32 = 17;
 pub(super) const NAMES: i32 = 18;
-/// The line about a job, the sheet with what it asks or tells, and the files
-/// on that.
+/// The line about a job and the one before it, the sheet with what it asks or
+/// tells, and the files on that.
 const JOB: i32 = 19;
+const ALSO: i32 = 22;
 const ASKS: i32 = 20;
 const ASKED: i32 = 21;
 
@@ -86,6 +87,7 @@ fn number(spot: Spot) -> Option<i32> {
         Spot::Batch(Naming::Rename) => (35, 0, 0),
         Spot::Group(p, of) => (GROUP, p, of),
         Spot::Doing(step) => (38, 0, step_number(step)),
+        Spot::Also(step) => (38, 1, step_number(step)),
         Spot::Ledger(ledger::Press::Foot(i)) => (39, 0, i),
         Spot::Ledger(ledger::Press::Row(i)) => (40, 0, i),
         // As many kinds as a row has buttons.
@@ -103,7 +105,9 @@ fn step_number(step: Step) -> usize {
         Step::Again => 4,
         Step::Close => 5,
         Step::Other => 6,
-        Step::Holder(i) => 7 + i,
+        Step::More => 7,
+        Step::Way => 8,
+        Step::Holder(i) => 9 + i,
     }
 }
 fn numbered(kind: i32, pane: usize, i: usize) -> i32 {
@@ -602,14 +606,21 @@ impl Maker<'_> {
     /// done about it.
     fn job(&mut self) {
         let files = self.files;
-        let (Some(d), Some(line)) = (files.doing(), &files.layout.doing) else {
-            return;
-        };
-        let mut e = blank(JOB, Part::Group, d.what.clone());
-        e.help = words::DOING.into();
-        e.value = (!d.far.is_empty()).then(|| d.far.clone());
-        let job = self.put(0, e, line.at);
-        self.controls(job, Part::Button, |s| matches!(s, Spot::Doing(_)))
+        let l = &files.layout;
+        for (id, d, line) in [(JOB, files.doing(), l.doing), (ALSO, files.also(), l.also)] {
+            let (Some(d), Some(line)) = (d, line) else {
+                continue;
+            };
+            let mut e = blank(id, Part::Group, d.what.clone());
+            e.help = words::DOING.into();
+            e.value = (!d.far.is_empty()).then(|| d.far.clone());
+            let job = self.put(0, e, line.at);
+            self.controls(job, Part::Button, |s| match s {
+                Spot::Doing(_) => id == JOB,
+                Spot::Also(_) => id == ALSO,
+                _ => false,
+            })
+        }
     }
     /// The sheet with what a job asks or tells: its files, each with what can
     /// be answered, and the buttons for all of them.
@@ -972,7 +983,8 @@ fn of_job(f: &Files) -> Option<(Say, String)> {
             text,
         ));
     }
-    let d = f.doing()?;
+    // What came to its end or calls is news, and the one that goes on is not.
+    let d = f.also().or(f.doing())?;
     let has = |step: Step| d.steps.iter().any(|s| s.0 == step);
     let say = match d.loud {
         true if has(Step::Decide) => Say::Ask,
@@ -1261,10 +1273,7 @@ mod tests {
             let gone = Typed::Trouble(Trouble::Gone(r"C:\".into()));
             f.followed(ticket.unwrap(), gone);
             let said = told(&mut h, &mut f);
-            assert!(
-                said[0].starts_with("nowhere is not here any more"),
-                "{said:?}"
-            );
+            assert!(said[0].starts_with("nowhere was not found"), "{said:?}");
             f.leave_address();
             // And so does a question.
             let many: Vec<String> = (0..99).map(|i| format!("{i}")).collect();

@@ -21,6 +21,10 @@ pub const CLOSE: &str = "Close";
 pub const NEW_FOLDER: &str = "New folder";
 /// What the sheet about the bin has as a name.
 pub const BIN: &str = "Recycle Bin";
+/// So many others wait to be read or answered. It shows the next of them.
+pub fn more(n: usize) -> String {
+    format!("{} more", counted(n))
+}
 /// Leads to the job that is in the way of this one.
 pub const OTHER: &str = "Show that job";
 /// Nobody goes on with a job that has begun.
@@ -58,6 +62,8 @@ pub fn strange(n: usize) -> String {
 }
 /// Leads to where a file is.
 pub const WHERE: &str = "Show in its folder";
+/// Leads to files that a step back could not bring out of the bin.
+pub const IN_BIN: &str = "Show in the Recycle Bin";
 /// Brings the program to the front that has a file open.
 pub fn go_to(program: &str) -> String {
     plain(format!("Go to {program}"))
@@ -226,49 +232,100 @@ fn questions(n: usize) -> String {
         n => format!("{} files need an answer", counted(n)),
     }
 }
+/// That a job was refused as a whole. A step back also says which file is
+/// why, and how many more there are: the others were not brought back either.
+pub fn nothing(job: &Job) -> String {
+    let nothing = match job.kind {
+        Some(Kind::Undo) => "Nothing was undone",
+        Some(Kind::Redo) => "Nothing was done again",
+        Some(Kind::NewFolder) => return not_made(&job.about.first),
+        _ => return "Nothing was changed".into(),
+    };
+    let State::Over(Over::Refused(why)) = &job.state else {
+        return nothing.into();
+    };
+    // Not every reason is about a file.
+    let mut files = why.iter().filter(|w| !w.0.as_os_str().is_empty());
+    let Some(first) = files.next().map(|w| name(&w.0)) else {
+        return nothing.into();
+    };
+    match files.count() {
+        0 => format!("{nothing} because of “{first}”"),
+        more => format!("{nothing} because of “{first}” and {} more", counted(more)),
+    }
+}
 /// How it ended, in one line. Nothing is called done that is not.
 pub fn over(job: &Job) -> String {
-    let report = match &job.state {
-        State::Over(Over::Done(report)) => report,
+    match &job.state {
+        State::Over(Over::Done(_)) => {}
         State::Over(Over::Refused(why)) => {
-            let first = why.first().map(|w| trouble(&w.1));
-            let first = first.unwrap_or_else(|| "Nothing was changed".into());
-            return format!("Nothing was changed. {first}");
+            let nothing = nothing(job);
+            return match why.first() {
+                Some((_, why)) => format!("{nothing}. {}", trouble(why)),
+                None => nothing,
+            };
         }
         State::Over(Over::Dropped) => return "Cancelled. Nothing was changed".into(),
         State::Over(Over::Nobody(_)) => {
             return "Sable can’t change files just now. Try again in a moment".into()
         }
         _ => return String::new(),
-    };
-    let count = |is: fn(&End) -> bool| report.rest.iter().filter(|r| is(&r.1.end)).count();
-    let failed = count(|e| matches!(e, End::Failed(_)));
-    let ended = count(|e| *e == End::Cancelled);
-    // Those with only another name are counted by the engine already.
-    let more = report.rest.iter().filter(|r| r.1.end == End::Done);
-    let done = report.done as usize + more.filter(|r| !r.1.well()).count();
+    }
+    let (sum, named) = (&job.sum, job.about.count);
     // The engine also counts what lies in a folder, and folders it has made
-    // on the way. Where all of it went well, that many were chosen.
-    let whole = report.rest.iter().all(|r| r.1.end == End::Done);
-    let done = match (job.about.count, whole) {
-        (0, _) | (_, false) => done,
-        (named, true) => done.min(named),
+    // on the way. Where all of it went well, that many were chosen. And where
+    // nobody has chosen a folder, each of them is known.
+    let known = match (job.kind, named) {
+        (Some(Kind::EmptyBin), _) => Some(sum.done),
+        (Some(Kind::Undo | Kind::Redo), _) if !sum.whole => None,
+        (_, 0) if sum.whole => Some(sum.done),
+        (_, named) if sum.whole => Some(sum.done.min(named)),
+        _ => (sum.each && sum.done + sum.not == named).then_some(sum.done),
     };
-    let mut out = match (done, failed, ended) {
-        (0, 0, 0) => return "Nothing to do".into(),
-        (0, ..) => String::new(),
-        _ => did(job, done),
+    let mut out = match (sum.done, known) {
+        (0, _) => String::new(),
+        (_, Some(done)) => did(job, done),
+        (_, None) => in_part(job),
+    };
+    let ended = match known {
+        None if sum.done > 0 => "the rest cancelled".into(),
+        _ => format!("{} cancelled", counted(sum.cancelled)),
     };
     for (n, text) in [
-        (failed, format!("{} not", counted(failed))),
-        (ended, format!("{} cancelled", counted(ended))),
+        (sum.failed, format!("{} not", counted(sum.failed))),
+        (sum.skipped, format!("{} skipped", counted(sum.skipped))),
+        (sum.cancelled, ended),
     ] {
         if n > 0 {
             out.push_str(if out.is_empty() { "" } else { ", " });
             out.push_str(&text)
         }
     }
-    out
+    match out.is_empty() {
+        true => "Nothing to do".into(),
+        false => out,
+    }
+}
+/// Some of it is done and some is not, and how many files that is nobody has
+/// said: the engine counts the folders among them.
+fn in_part(job: &Job) -> String {
+    let did = match job.kind {
+        Some(Kind::Copy) => "copied",
+        Some(Kind::Move) => "moved",
+        Some(Kind::Rename) => "renamed",
+        Some(Kind::NewFolder) => "made",
+        Some(Kind::Recycle) => "moved to the Recycle Bin",
+        Some(Kind::Delete) => "deleted",
+        Some(Kind::Restore) => "restored",
+        Some(Kind::EmptyBin) => "deleted for good",
+        Some(Kind::Undo) => return "Undone in part".into(),
+        Some(Kind::Redo) => return "Done again in part".into(),
+        None => return "Done in part".into(),
+    };
+    match job.about.count {
+        1 => format!("{} {did} in part", what(&job.about)),
+        _ => format!("Some of it {did}"),
+    }
 }
 fn did(job: &Job, done: usize) -> String {
     let what = match job.about.count {
@@ -366,7 +423,7 @@ pub fn note(note: &Note) -> String {
         Note::Mark => "The mark that it came from the internet was left out".into(),
         Note::Streams => "Something kept with the file did not fit on the drive".into(),
         Note::Binned => "It went to the Recycle Bin".into(),
-        Note::Stays(why) => format!("The file is still where it was. {}", trouble(why)),
+        Note::Stays(why) => format!("It is still where it was. {}", trouble(why)),
         Note::OldNamed(name) => format!("The old file is now called “{name}”"),
         Note::OldAside(name) => format!("The old file is in the folder “{name}”"),
         Note::Named(name) => format!("It is called “{name}”, for its name was taken"),
@@ -465,9 +522,22 @@ pub fn answer(clash: &Clash, answer: Answer) -> &'static str {
         (Answer::Yes, _) => "Go on without it",
     }
 }
-/// The one file that was not done, and why, for the line at the foot.
-pub fn failed(path: &Path, why: &Trouble) -> String {
-    format!("“{}” is left. {}", name(path), trouble(why))
+/// The one file that was not done, and why, for the line at the foot. Where
+/// nobody has said which one it was, it is said of the job.
+pub fn failed(job: &Job, path: &Path, why: &Trouble) -> String {
+    let what = match job.kind {
+        _ if path.as_os_str().is_empty() => return over(job),
+        // It never was there.
+        Some(Kind::NewFolder) => not_made(path),
+        _ => format!("“{}” is left", name(path)),
+    };
+    format!("{what}. {}", trouble(why))
+}
+fn not_made(path: &Path) -> String {
+    match path.as_os_str().is_empty() {
+        true => "The folder was not made".into(),
+        false => format!("“{}” was not made", name(path)),
+    }
 }
 /// All there is to say about one file of a report.
 pub fn ended(e: &Ended) -> String {

@@ -274,6 +274,8 @@ impl Manager {
             Want::Complete { ticket, text, here } => self.work.complete(ticket, text, here),
             Want::Open(paths) => self.work.open(hwnd, paths),
             Want::Start(program, folder) => self.work.start(hwnd, program, folder),
+            Want::Run(program, folder) => self.work.run(hwnd, program.into(), folder),
+            Want::Page(address) => self.work.run(hwnd, address.into(), PathBuf::new()),
             Want::Copy(text) => self.work.copy(hwnd, text),
             Want::Paste => self.work.paste(hwnd),
             Want::Look => self.look(),

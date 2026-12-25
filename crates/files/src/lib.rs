@@ -15,6 +15,7 @@ use std::{
     },
 };
 
+mod along;
 pub mod batch;
 mod choices;
 mod chosen;
@@ -52,6 +53,7 @@ mod tile;
 mod under;
 mod well;
 pub mod words;
+pub use along::led;
 pub use batch::Batch;
 pub use choices::{Choices, Seen, Value};
 pub use chosen::Chosen;
@@ -212,6 +214,11 @@ pub enum Want {
     Open(Vec<PathBuf>),
     /// Start a program where a folder is.
     Start(&'static str, PathBuf),
+    /// The same for one that somebody has written the name of, by its path.
+    Run(PathBuf, PathBuf),
+    /// Show a page of the web in the browser. Somebody has written its
+    /// address.
+    Page(String),
     Copy(String),
     /// The text to paste into the field that is written in.
     Paste,
@@ -359,8 +366,9 @@ pub struct Files {
     asking: Option<Vec<PathBuf>>,
     /// Files that are dragged over it.
     drag: Option<drag::Over>,
-    /// The job in the line at the foot.
+    /// The job in the line at the foot, and what stands before it.
     doing: Option<Doing>,
+    also: Option<Doing>,
     /// What a step back would take back, and a step forward do again, as the
     /// menu says it. None while nobody has asked what was done last.
     pub turns: Option<[Option<String>; 2]>,
@@ -420,6 +428,7 @@ impl Files {
             asking: None,
             drag: None,
             doing: None,
+            also: None,
             turns: None,
             acts: 0,
             layout: Layout::default(),
@@ -696,6 +705,11 @@ impl Files {
     pub fn awaits(&self, ticket: u64) -> bool {
         let mut panes = self.tabs.iter().flat_map(|t| &t.panes);
         panes.any(|p| p.going.as_ref().is_some_and(|g| g.ticket == ticket))
+    }
+    /// Whether one of the panes in sight waits for the files of this folder.
+    pub fn reads(&self, path: &Path) -> bool {
+        let going = self.panes().iter().filter_map(|p| p.going.as_ref());
+        { going }.any(|g| g.path == path)
     }
     /// Something changed in a folder. The panes in sight that show it read it
     /// again, and nothing on screen changes until that is done.

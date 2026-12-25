@@ -2,10 +2,11 @@
 //! are told to it, and what it wants done is read back.
 use super::*;
 use crate::folder::tests::loaded;
-use platform_win::listing::{Drive, DriveKind, Home, Typed, Used};
+use platform_win::listing::{Called, Drive, DriveKind, Home, Typed, Used};
 mod choices;
 mod groups;
 mod icons;
+mod made;
 mod preview;
 mod reached;
 mod rename;
@@ -337,6 +338,122 @@ fn the_path_is_written_and_followed() {
     s.key(Key::Enter, NONE);
     assert_eq!(s.f.panes().len(), 2);
     assert_eq!(s.answer(&FEW), Path::new(r"C:\Users\one\Desktop"))
+}
+/// Write this into the path and press Enter. The answer comes from outside.
+fn follow(s: &mut Stage, text: &str, to: Typed) {
+    s.key(Key::Letter('L'), CTRL);
+    s.text(text);
+    s.key(Key::Enter, NONE);
+    let Some(Want::Follow { ticket, .. }) = s.f.wants().pop() else {
+        panic!("{text} was not followed")
+    };
+    s.f.followed(ticket, to);
+    s.f.lay()
+}
+fn nowhere(near: &str) -> Typed {
+    Typed::Trouble(Trouble::Gone(near.into()))
+}
+/// A pinned folder and a drive are found by the name that stands at the side.
+#[test]
+fn a_place_is_found_by_the_name_it_has_here() {
+    let mut s = Stage::new();
+    s.show(r"C:\work", &FEW);
+    for (text, path) in [
+        ("downloads", r"C:\Users\one\Downloads"),
+        ("  System (C:) ", r"C:\"),
+        ("Desktop", r"C:\Users\one\Desktop"),
+    ] {
+        follow(&mut s, text, nowhere(r"C:\work"));
+        assert_eq!(s.answer(&FEW), Path::new(path));
+        assert!(s.f.address.is_none(), "{text}")
+    }
+    // By the name Windows has for it here, and by Sable's own.
+    let german = Called::sample(&[(Home::Downloads, "Herunterladen")], "", "", "");
+    s.f.shared.borrow_mut().called = german;
+    for text in ["herunterladen", "Downloads"] {
+        follow(&mut s, text, nowhere(r"C:\work"));
+        assert_eq!(s.answer(&FEW), Path::new(r"C:\Users\one\Downloads"));
+        s.show(r"C:\Users\one\Desktop", &FEW)
+    }
+    // What lies in the open folder comes first.
+    let own = r"C:\Users\one\Desktop\Downloads";
+    follow(&mut s, "Downloads", Typed::Folder(own.into()));
+    assert_eq!(s.answer(&FEW), Path::new(own))
+}
+/// The name of a program starts it where the window is, and an address opens
+/// in the browser. Only for whoever has written it and pressed Enter.
+#[test]
+fn a_program_and_a_page_start_for_whoever_writes_their_name() {
+    let mut s = Stage::new();
+    s.show(r"C:\work", &FEW);
+    let program = |name: &str| Typed::Program(format!(r"C:\Windows\{name}.exe").into());
+    let here = || PathBuf::from(r"C:\work");
+    follow(&mut s, "notepad", program("notepad"));
+    let wants = s.f.wants();
+    let run =
+        |w: &Want| matches!(w, Want::Run(p, at) if p.ends_with("notepad.exe") && *at == here());
+    assert!(matches!(&wants[..], [w] if run(w)));
+    assert!(s.f.address.is_none());
+    // The terminal wants to be told where it is.
+    follow(&mut s, "WT", program("WT"));
+    let wants = s.f.wants();
+    assert!(matches!(&wants[..], [Want::Start("wt", at)] if *at == here()));
+    let page = "https://example.com";
+    follow(&mut s, page, Typed::Page(page.into()));
+    assert!(matches!(&s.f.wants()[..], [Want::Page(p)] if p == page));
+    // Whoever goes on writing means something else.
+    s.key(Key::Letter('L'), CTRL);
+    s.text("notepad");
+    s.key(Key::Enter, NONE);
+    let Some(Want::Follow { ticket, .. }) = s.f.wants().pop() else {
+        panic!("the name was not followed")
+    };
+    s.text("s of today");
+    s.f.wants();
+    s.f.followed(ticket, program("notepad"));
+    assert!(s.f.wants().is_empty() && s.f.address.is_some());
+    s.key(Key::Escape, NONE);
+    // A folder of the list that is gone by then starts nothing, whatever it
+    // was called.
+    for to in [program("notepad"), Typed::Page(page.into())] {
+        s.key(Key::Letter('L'), CTRL);
+        s.text("no");
+        let Some(Want::Complete { ticket, .. }) = s.f.wants().pop() else {
+            panic!("nothing was looked up")
+        };
+        s.f.completed(ticket, vec!["notepad".into()]);
+        s.key(Key::Down, NONE);
+        s.key(Key::Enter, NONE);
+        let Some(Want::Follow { ticket, .. }) = s.f.wants().pop() else {
+            panic!("the folder was not followed")
+        };
+        s.f.followed(ticket, to);
+        assert!(s.f.wants().is_empty());
+        assert!(s.f.address.as_ref().unwrap().trouble.is_some());
+        s.key(Key::Escape, NONE);
+    }
+}
+/// Nobody knows whether something was ever there.
+#[test]
+fn what_is_not_there_is_not_found() {
+    let mut s = Stage::new();
+    s.show(r"C:\work", &FEW);
+    let said = |s: &Stage| {
+        let a = s.f.address.as_ref().unwrap();
+        let state = a.trouble.as_ref().unwrap();
+        let more = state.more.is_empty();
+        (state.title.clone(), more, a.choices.len())
+    };
+    follow(&mut s, r"C:\no\such", nowhere(r"C:\"));
+    assert_eq!(said(&s), ("such was not found".into(), false, 1));
+    s.key(Key::Escape, NONE);
+    // The folder that is open is no help.
+    follow(&mut s, "nothing", nowhere(r"C:\work"));
+    assert_eq!(said(&s), ("nothing was not found".into(), true, 0));
+    s.key(Key::Escape, NONE);
+    // One that was shown has been there.
+    let state = words::trouble(&Trouble::Gone(r"C:\work".into()), "Folder");
+    assert_eq!(state.title, "Folder is not here any more")
 }
 #[test]
 fn tabs_open_move_close_and_come_back() {

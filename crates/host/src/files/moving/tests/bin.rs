@@ -161,7 +161,8 @@ fn a_job_in_the_way_is_led_to() {
         // That one is over, so the other one can be tried again.
         let there = until(8000, says("Try again"));
         assert!(there, "{}", manager(how_it_is).unwrap());
-        assert!(until(8000, line("5.txt")));
+        let there = until(8000, line("5.txt"));
+        assert!(there, "{}", manager(how_it_is).unwrap());
         room.rules.gone.lock().unwrap().take();
         press_named("Try again");
         assert!(until(8000, |_| room.in_bin() == [room.at("from/5.txt")]));
