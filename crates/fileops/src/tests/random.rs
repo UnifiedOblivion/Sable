@@ -964,6 +964,7 @@ impl<'a> Life<'a> {
         self.world()
             .repair(both)
             .map_err(|t| format!("repair of {ask:?}, {stop:?}: {t:?}"))?;
+        self.bin.clear();
         self.model.files = read(&self.room);
         self.none_went(had, agreed)
             .map_err(|e| format!("{ask:?}, {stop:?}: {e}"))
@@ -994,6 +995,7 @@ impl<'a> Life<'a> {
                 .map_err(|t| format!("{ask:?}, cancelled: {t:?}"))?
         }
         self.tally.cancelled.fetch_add(1, Relaxed);
+        self.bin.clear();
         self.model.files = read(&self.room);
         self.none_went(had, gone)
             .map_err(|e| format!("{ask:?}, cancelled after {n}: {e}"))
@@ -1069,7 +1071,8 @@ impl<'a> Life<'a> {
         }
     }
     /// The contents of what is in the bins now. Nobody writes to it there, so
-    /// each is read once.
+    /// each is read once, and again when a job was broken off: of a folder in a
+    /// bin that was being emptied, some is gone by then.
     fn binned(&mut self) -> Vec<String> {
         let mut known = BTreeMap::new();
         for bin in ["", "b"].map(|d| {
