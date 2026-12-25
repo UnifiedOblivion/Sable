@@ -713,6 +713,9 @@ impl Manager {
         for w in &mut self.windows {
             w.files.turns = turns.clone()
         }
+        for number in board.turned_since() {
+            self.put_away(number)
+        }
         self.line_up(true)
     }
 

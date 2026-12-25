@@ -146,6 +146,38 @@ fn a_second_delete_at_once_takes_no_undo_away() {
         room.end()
     })
 }
+/// The Notch takes back what a window has just said to be moved.
+#[test]
+fn a_line_goes_when_its_job_was_undone_elsewhere() {
+    on_stage(|| {
+        let room = Room::new("elsewhere");
+        let trip = room.file("from/trip.txt", "x");
+        room.folder("to");
+        open_in(&room, "from");
+        bring(Ask::Move(vec![trip.clone()], room.at("to")));
+        let moved = is_line("“trip.txt” moved");
+        assert!(until(8000, moved), "{}", manager(how_it_is).unwrap());
+        assert!(until(3000, says("Undo")));
+        let turn = |m: &mut Manager| m.moving.as_ref().unwrap().jobs.board.turn(false);
+        assert!(until(3000, |m| turn(m).is_some()));
+        let turn = manager(turn).unwrap().unwrap();
+        let mut notch = other(&room);
+        notch.turn(&turn);
+        assert!(until(8000, |_| trip.exists()));
+        let stale = |m: &mut Manager| line_of(m).is_some_and(|l| l.contains("moved"));
+        assert!(until(3000, |m| !stale(m)), "{:?}", manager(line_of));
+        // A step back of one's own stays, with the way forward.
+        ask(Change::Recycle(vec![trip.clone()]));
+        assert!(until(8000, says("Undo")));
+        press_named("Undo");
+        assert!(until(8000, |m| trip.exists() && is_line("Undone")(m)));
+        settle(400);
+        assert!(manager(is_line("Undone")).unwrap() && manager(says("Redo")).unwrap());
+        drop(notch);
+        leave();
+        room.end()
+    })
+}
 /// The engine may say why without saying of what. No line has an empty name in
 /// it, and a folder that was not made is not "left".
 #[test]

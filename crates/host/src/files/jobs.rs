@@ -359,6 +359,32 @@ impl Board {
             job.about.first = first
         }
     }
+    /// Jobs that are over, and it is not so any more: what was done has been
+    /// taken back since, or done again, here or by another process. None while
+    /// the worker is asked what can be taken back, for what is known of that
+    /// may be from before the job.
+    pub fn turned_since(&self) -> Vec<u128> {
+        let asked = |s: &Small| matches!(s, Small::Past);
+        if self.stale || self.small.values().any(asked) {
+            return vec![];
+        }
+        let turned = |j: &&Job| {
+            // Which one it is about, and whether it says that this is undone.
+            let (id, undone) = match (&j.state, j.about.of) {
+                // What went wrong is still to be read.
+                _ if j.has_trouble() => return false,
+                (State::Over(Over::Done(report)), _) if !j.is_turn() => (report.id, false),
+                (State::Over(Over::Done(_)), Some(of)) if j.sum.whole => {
+                    (of, j.kind == Some(Kind::Undo))
+                }
+                _ => return false,
+            };
+            let mut past = self.past.iter().flatten();
+            past.any(|p| p.id == id && p.undone != undone)
+        };
+        let jobs = self.jobs.iter().filter(turned);
+        jobs.map(|j| j.number).collect()
+    }
     /// It was taken back, as far as that is known.
     pub fn is_undone(&self, id: JobId) -> bool {
         let mut past = self.past.iter().flatten();
