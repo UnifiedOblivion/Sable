@@ -2,7 +2,7 @@
 //! worker has to go away at one certain moment, a pretended one is at the
 //! other end of the pipe: it reads and says what the test wants.
 use super::{
-    worker::{report, rules, worker, Window, SOON},
+    worker::{connect, report, rules, worker, Window, SOON},
     world::{files, plain_rules, replace, seen, shown, two_drives, World},
 };
 use crate::{
@@ -199,6 +199,67 @@ fn w10_a_job_that_waits_for_its_drive() {
     let pipe = worker.come().unwrap();
     let said: Vec<_> = all_of(&pipe).into_iter().map(|s| s.1).collect();
     assert!(said.contains(&Say::Resume), "{said:?}");
+}
+/// A window that only wants to hear what there is asks nothing that has an
+/// answer. When the worker goes before it has said a word, that window has
+/// heard nothing, and asks the next one. After a word it has heard all there
+/// was, and nobody is asked again.
+#[test]
+fn a_worker_that_goes_without_a_word_is_not_the_last() {
+    let room = Room::new("no-word");
+    let mut worker = Pretended::new(&room);
+    let window = Window::of(&room);
+    window.client.resume();
+    window.client.seen(7);
+    let wants = [Say::Resume, Say::Seen(7)];
+    let first = worker.come().unwrap();
+    assert_eq!([hears(&first).1, hears(&first).1], wants);
+    first.close();
+    drop(first);
+    let next = worker.come().expect("it has heard nothing yet");
+    assert_eq!([hears(&next).1, hears(&next).1], wants);
+    say(&next, 0, &Hear::Hello(VERSION));
+    assert_eq!(window.any(SOON), Some((0, Hear::Hello(VERSION))));
+    next.close();
+    drop(next);
+    assert!(worker.soon().is_none(), "it has heard all there was");
+}
+/// The worker has had nothing to do for its time, and in the last moment a
+/// window comes for the report that nobody has seen. It hears it, and the
+/// worker stays for it.
+#[test]
+fn a_window_that_comes_in_the_last_moment() {
+    let room = Room::new("last-moment");
+    files(&room, &[("a/1", "one"), ("b/", "")]);
+    let world = World::new(&room, plain_rules(&room)).unwrap();
+    let from = vec![room.at("a/1"), room.at("a/not")];
+    let r = world.job(&Ask::Copy(from, room.at("b"), false), replace);
+    let id = r.unwrap().id;
+    drop(world);
+    let idle = Duration::from_secs(2);
+    let (lab, home) = (Lab::new(room.path(), rules()), room.at("home"));
+    let w = std::thread::spawn(move || {
+        // When it is let in, the time is over.
+        let accept = |server: &mut Server, ms| {
+            let came = server.accept(ms);
+            if let Ok(Some(_)) = came {
+                std::thread::sleep(idle)
+            }
+            came
+        };
+        work::run_with(lab, &home, || idle, accept, |_| {})
+    });
+    let pipe = connect(&room);
+    let hear = || unframe::<Hear>(|into| pipe.read(into)).map(|h| h.1);
+    assert_eq!(hear().unwrap(), Some(Hear::Hello(VERSION)));
+    let Some(Hear::Ended(report)) = hear().unwrap() else {
+        panic!()
+    };
+    assert_eq!(report.id, id);
+    pipe.write(&frame(5, &Say::Past)).unwrap();
+    assert!(matches!(hear().unwrap(), Some(Hear::Past(_))));
+    drop(pipe);
+    assert_eq!(w.join().unwrap().unwrap(), work::Left::Idle);
 }
 /// W14 and S11: a job whose drive never comes back holds nobody up, and can be
 /// closed. B34: what it needs stays, and whoever wants to change it hears of

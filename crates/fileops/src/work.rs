@@ -860,6 +860,9 @@ impl Worker {
                         .for_each(|hear| window.tell(*number, hear))
                 }
             }
+            // Somebody is here again. Else a worker whose time is just over
+            // would hang up before the window has heard anything.
+            state.last = Some(Instant::now());
             state.windows.insert(id, window.clone());
         }
         // After that, or one that ends just now would be missed. So it may come

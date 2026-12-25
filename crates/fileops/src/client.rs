@@ -38,6 +38,12 @@ struct State {
     /// In the order they were asked. When a worker goes away, the next one is
     /// asked again, in the same order and with the same numbers.
     open: Vec<Sent>,
+    /// What has no answer and was said to a worker that has not said a word
+    /// yet. One that is just going lets a window in and never listens. Then
+    /// the next one hears this.
+    unheard: Vec<(u128, Say)>,
+    /// This worker has said something.
+    greeted: bool,
     pipe: Option<Arc<Pipe>>,
     closed: bool,
     /// The thread that talks has ended.
@@ -307,7 +313,11 @@ impl Inner {
             };
             let mut state = self.state.lock().unwrap();
             state.pipe = None;
-            state.queue.retain(|(_, s)| !matches!(s, Say::Answer(..)));
+            state.greeted = false;
+            let first = std::mem::take(&mut state.unheard).into_iter();
+            let then = std::mem::take(&mut state.queue).into_iter();
+            let then = then.filter(|(_, s)| !matches!(s, Say::Answer(..)));
+            state.queue = first.chain(then).collect();
             drop(state);
             self.leave_word()
         }
@@ -355,12 +365,19 @@ impl Inner {
                     waits: false,
                 })
             }
+            // What has an answer is in `open`, and so is what was ended. What has
+            // none was only of use to that worker, but for these.
+            let keep = matches!(say, Say::Resume | Say::SeenLost | Say::Seen(_));
+            if keep && !state.greeted {
+                state.unheard.push((number, say.clone()))
+            }
             drop(state);
             if pipe.write(&frame(number, &say)).is_err() {
-                // What has an answer is in `open`, and so is what was ended.
-                // What has none was only of use to that worker, but for these.
-                if matches!(say, Say::Resume | Say::SeenLost | Say::Seen(_)) {
-                    self.state.lock().unwrap().queue.push_front((number, say))
+                // Whatever that worker has said, it did not hear this.
+                if keep {
+                    let mut state = self.state.lock().unwrap();
+                    state.unheard.retain(|u| u.0 != number);
+                    state.queue.push_front((number, say))
                 }
                 return;
             }
@@ -375,6 +392,9 @@ impl Inner {
             let Some(hear) = hear else { continue };
             {
                 let mut state = self.state.lock().unwrap();
+                // It stays for a while, and listens.
+                state.greeted = true;
+                state.unheard.clear();
                 let waits = matches!(hear, Hear::Halted(_));
                 good |= waits || hear == Hear::Leaving;
                 if is_the_last_word(&hear) {
