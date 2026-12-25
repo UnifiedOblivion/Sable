@@ -13,7 +13,7 @@ use platform_win::{
     discovery::{self, Application},
     hands::{
         self,
-        browser::{First, Steer, Tab, To},
+        browser::{Closed, First, Steer, Steered, Tab, To},
         player::{Order, Said, Still},
         Terms, View,
     },
@@ -244,9 +244,21 @@ pub trait Pc: Send + Sync {
     fn browser(&self) -> Option<String>;
     /// Hands a browser an address, or words for its search engine.
     fn browse(&self, app: &Application, what: &str) -> bool;
-    /// Tells the window of a browser one thing. Whether it did it.
-    fn steer(&self, window: Window, what: Steer, terms: &Terms) -> Result<bool, hands::Why>;
+    /// Whether a window of a browser is a private one. `inside`: Sable may
+    /// read it.
+    fn private(&self, window: Window, inside: bool, terms: &Terms) -> Result<bool, hands::Why>;
+    /// Tells the window of a browser one thing.
+    fn steer(&self, window: Window, what: Steer, terms: &Terms) -> Result<Steered, hands::Why>;
+    /// What its tabs are called.
+    fn tabs(&self, window: Window, terms: &Terms) -> Result<Vec<String>, hands::Why>;
     fn tab(&self, window: Window, to: &To, terms: &Terms) -> Result<Tab, hands::Why>;
+    /// Closes the tab in front, or the one with this name.
+    fn close_tab(
+        &self,
+        window: Window,
+        name: Option<&str>,
+        terms: &Terms,
+    ) -> Result<Closed, hands::Why>;
     /// Opens the first result of the search that was opened there just now.
     fn first(
         &self,
@@ -532,8 +544,22 @@ impl Pc for Windows {
         hardware::armed() && by_shell(|| app.invoke(true, what))
     }
     // The hands ask by themselves whether they are armed.
-    fn steer(&self, window: Window, what: Steer, terms: &Terms) -> Result<bool, hands::Why> {
+    fn private(&self, window: Window, inside: bool, terms: &Terms) -> Result<bool, hands::Why> {
+        hands::browser::is_private(app_at(window), inside, terms)
+    }
+    fn steer(&self, window: Window, what: Steer, terms: &Terms) -> Result<Steered, hands::Why> {
         hands::browser::steer(app_at(window), what, terms)
+    }
+    fn tabs(&self, window: Window, terms: &Terms) -> Result<Vec<String>, hands::Why> {
+        hands::browser::names(app_at(window), terms)
+    }
+    fn close_tab(
+        &self,
+        window: Window,
+        name: Option<&str>,
+        terms: &Terms,
+    ) -> Result<Closed, hands::Why> {
+        hands::browser::close(app_at(window), name, terms)
     }
     fn tab(&self, window: Window, to: &To, terms: &Terms) -> Result<Tab, hands::Why> {
         hands::browser::tab(app_at(window), to, terms)

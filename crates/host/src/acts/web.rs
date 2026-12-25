@@ -5,7 +5,7 @@ use super::{already, done, not, pc::*, players::barred, unseen, work::*};
 use platform_win::{
     discovery::Application,
     hands::{
-        browser::{First, Steer, Tab, To},
+        browser::{meant, short, Closed, First, Steer, Steered, Tab, To},
         is_browser, Why,
     },
 };
@@ -66,6 +66,11 @@ fn browser(here: &Here, said: Option<&str>, open: bool) -> Result<Option<Browser
         let (name, app) = here.app(said, Among::Installed)?;
         return match is(app) {
             true => Ok(Some(of(app))),
+            // Of one from the Microsoft Store it is not known which program it
+            // is. It can be a browser all the same.
+            false if app.source == "MSIX" && app.executable.is_empty() => {
+                Err(not(&format!("Sable can’t open pages in {name}")).into())
+            }
             false => Err(not(&format!("{name} isn’t a browser")).into()),
         };
     }
@@ -80,6 +85,23 @@ fn browser(here: &Here, said: Option<&str>, open: bool) -> Result<Option<Browser
             false => all.iter().find(|a| usual(a)),
         });
     Ok(found.map(|app| of(app)))
+}
+/// Nothing is done for words that were said in front of a private window. What
+/// Sable opens comes in a normal one, into its history and its account.
+fn not_private(here: &Here, browser: Option<&Browser>) -> Result<(), Not> {
+    let front = here.front.as_ref().map(|w| w.window);
+    let theirs = |b: &Browser| front.filter(|w| b.windows.contains(w));
+    let Some(front) = browser.and_then(theirs) else {
+        return Ok(());
+    };
+    match here.pc.private(front, here.in_apps, &here.terms()) {
+        Ok(true) => {
+            let says = "This is a private window, and Sable does nothing in those. \
+                        Go to a normal one and ask again";
+            Err(not(says).into())
+        }
+        _ => Ok(()),
+    }
 }
 /// The words for the search engine of a browser, as it takes them when it is
 /// started. They cannot end the quotes they stand in. The way of Chromium was
@@ -116,7 +138,10 @@ enum Goes<'a> {
 }
 /// Hands an address or a search to the browser, which opens a tab for it.
 fn go(here: &Here, browser: Option<&Browser>, to: Goes) -> Result<Opened, Not> {
+    not_private(here, browser)?;
     let before = here.pc.front();
+    let titled = |w: &Window| (*w, here.pc.title(*w));
+    let titles: Vec<_> = browser.map_or(vec![], |b| b.windows.iter().map(titled).collect());
     let by_google;
     let started = match (browser, &to) {
         (Some(b), Goes::Address(address)) if !b.usual => here.pc.browse(&b.app, address),
@@ -136,10 +161,9 @@ fn go(here: &Here, browser: Option<&Browser>, to: Goes) -> Result<Opened, Not> {
         let name = browser.map_or("the browser", |b| &b.app.name);
         return Err(not(&format!("Windows couldn’t open {name}")).into());
     }
-    let there = here.until(OPENS, LOOK, || here.pc.front() != before)?;
-    let now = here.pc.front().window;
     let Some(browser) = browser else {
-        let window = there.then_some(now);
+        let there = here.until(OPENS, LOOK, || here.pc.front() != before)?;
+        let window = there.then_some(here.pc.front().window);
         return Ok(Opened { there, window });
     };
     let windows = || {
@@ -147,15 +171,28 @@ fn go(here: &Here, browser: Option<&Browser>, to: Goes) -> Result<Opened, Not> {
         here.pc.windows(&mut all);
         windows_by(&all, &browser.app)
     };
+    // One that is new, or that shows something else than before. The next song
+    // or one more mail in another window is no sign of it.
+    let shows = |w: Window| {
+        let was = titles.iter().find(|(known, _)| *known == w);
+        was.is_none_or(|(_, title)| here.pc.title(w) != *title)
+    };
+    let seen = std::cell::Cell::new(before);
+    let there = here.until(OPENS, LOOK, || {
+        let now = here.pc.front();
+        // To ask for all windows takes longer.
+        now != seen.replace(now) && windows().contains(&now.window) && shows(now.window)
+    })?;
     // It may be starting.
     here.until(STARTS, LOOK * 4, || !windows().is_empty())?;
-    let windows = windows();
+    let (windows, now) = (windows(), here.pc.front().window);
     let window = windows.iter().find(|w| **w == now).or(windows.first());
     if let Some(window) = window {
         come(here, *window)?
     }
+    let came = |w: &Window| here.pc.front().window == *w && shows(*w);
     Ok(Opened {
-        there: there || window.is_some_and(|w| here.pc.front().window == *w && *w != before.window),
+        there: there || window.is_some_and(came),
         window: window.copied(),
     })
 }
@@ -208,6 +245,7 @@ pub fn web(here: &Here, said: Option<&str>, what: &Web) -> Result<Worked, Not> {
                     _ => none(),
                 };
             };
+            not_private(here, Some(&browser))?;
             let name = browser.app.name.clone();
             Ok(tabs(here, browser, what)?.of(&name))
         }
@@ -285,15 +323,22 @@ fn search(
     ))
 }
 
-/// Where no tab is called that: the site of that name in a new one.
+/// Where no tab is called that: the site of that name in a new one. Only a
+/// site that Sable knows, and never an address: they asked for a tab, and
+/// nobody has seen where that would lead.
 fn instead(here: &Here, said: Option<&str>, name: &str) -> Result<Worked, Not> {
     match links::find(name) {
-        Some(Link::Web(address)) => {
+        Some(Link::Web(address)) if links::is_listed(&address) => {
             let title = links::title(&address).unwrap_or(name.to_owned());
             page(here, said, &address, &title)
         }
-        _ => Ok(not(&format!("No open tab is called {}", quoted(name))).into()),
+        _ => Ok(missing(name).into()),
     }
+}
+/// It can be there all the same: Chrome tells of no tab that it has no room
+/// for.
+fn missing(name: &str) -> Outcome {
+    not(&format!("Couldn’t find a tab called {}", quoted(name)))
 }
 fn tabs(here: &Here, browser: Browser, what: &Web) -> Result<Worked, Not> {
     let name = &browser.app.name;
@@ -312,41 +357,60 @@ fn tabs(here: &Here, browser: Browser, what: &Web) -> Result<Worked, Not> {
     }
     let terms = here.terms();
     let steer = |window, what| here.pc.steer(window, what, &terms);
-    let told = |came: Result<bool, Why>, yes: &str, no: String| -> Worked {
+    let told = |came: Result<Steered, Why>, yes: &str, no: String| -> Worked {
         match came {
-            Ok(true) => done(yes.into()),
-            Ok(false) => not(&no),
+            Ok(Steered::Did) => done(yes.into()),
+            Ok(Steered::Not) => not(&no),
+            Ok(Steered::Asks) => asks_first(name),
+            Ok(Steered::Unseen) => unseen(format!("Couldn’t confirm that {name} did it")),
+            Ok(Steered::Stopped) => Outcome::Stopped,
             Err(why) => super::work::no(why),
         }
         .into()
     };
+    // A tab that counts its messages can be called something else between two
+    // looks, and is looked for once more.
+    let mut looks = 2;
     Ok(match what {
         Web::NewTab => {
             come(here, window)?;
             let no = format!("{name} didn’t open a new tab");
             told(steer(window, Steer::NewTab), "Opened a new tab", no)
         }
+        // They see what goes, and read what it was called.
         Web::CloseTab(None) => {
-            let no = format!("{name} didn’t close the tab");
-            told(steer(window, Steer::CloseTab), "Closed the tab", no)
+            come(here, window)?;
+            closed_told(here.pc.close_tab(window, None, &terms), name).into()
         }
-        Web::CloseTab(Some(tab)) => match find(here, &windows, tab)? {
-            Ok((window, tab)) => {
-                let yes = format!("Closed {}", quoted(&tab));
-                let no = format!("{name} didn’t close the tab");
-                told(steer(window, Steer::CloseTab), &yes, no)
+        Web::CloseTab(Some(tab)) => loop {
+            looks -= 1;
+            let (window, full) = match find(here, &windows, tab, true)? {
+                Found::One(window, full) => (window, full),
+                Found::Missing => break missing(tab).into(),
+                found => break found_told(found, name),
+            };
+            come(here, window)?;
+            match here.pc.close_tab(window, Some(&full), &terms) {
+                Ok(Closed::Missing) if looks > 0 => {}
+                came => break closed_told(came, name).into(),
             }
-            Err(Tab::Missing) => not(&format!("No open tab is called {}", quoted(tab))).into(),
-            Err(came) => tab_told(came),
         },
-        Web::Tab(tab) => match find(here, &windows, tab)? {
-            Ok((window, tab)) => {
-                come(here, window)?;
-                done(format!("Switched to {}", quoted(&tab))).into()
+        Web::Tab(tab) => loop {
+            looks -= 1;
+            let (window, full) = match find(here, &windows, tab, false)? {
+                Found::One(window, full) => (window, full),
+                // It is opened then: that is what they want to see.
+                Found::Missing => return instead(here, Some(name), tab),
+                found => break found_told(found, name),
+            };
+            come(here, window)?;
+            match here.pc.tab(window, &To::Named(full.clone()), &terms) {
+                Ok(Tab::Missing) if looks > 0 => {}
+                Ok(Tab::Missing) => break missing(&short(&full)).into(),
+                Ok(Tab::Already(tab)) => break tab_told(Tab::Chosen(tab), name),
+                Ok(came) => break tab_told(came, name),
+                Err(why) => break super::work::no(why).into(),
             }
-            // It is opened then: that is what they want to see.
-            Err(Tab::Missing) => return instead(here, Some(name), tab),
-            Err(came) => tab_told(came),
         },
         Web::NextTab | Web::PreviousTab => {
             come(here, window)?;
@@ -355,7 +419,7 @@ fn tabs(here: &Here, browser: Browser, what: &Web) -> Result<Worked, Not> {
                 _ => To::Previous,
             };
             match here.pc.tab(window, &to, &terms) {
-                Ok(came) => tab_told(came),
+                Ok(came) => tab_told(came, name),
                 Err(why) => super::work::no(why).into(),
             }
         }
@@ -377,37 +441,135 @@ fn tabs(here: &Here, browser: Browser, what: &Web) -> Result<Worked, Not> {
         Web::Show | Web::Open(_) | Web::Search { .. } => unreachable!("done before"),
     })
 }
-/// Brings the tab of that name to the front of its window, wherever it is:
-/// that window and the name, or what came of it where there is not one.
-fn find(here: &Here, windows: &[Window], name: &str) -> Result<Result<(Window, String), Tab>, Not> {
-    let to = To::Named(name.to_owned());
-    let mut refused = None;
+/// The tab that somebody means, in all windows of a browser.
+enum Found {
+    /// In which window, and all of its name.
+    One(Window, String),
+    Several(Vec<String>),
+    /// More than one with the same name, where it has to be one.
+    Alike(String),
+    Missing,
+    /// The browser shows no tabs.
+    Hidden,
+}
+/// `closes`: it is to go, and so it has to be the only one that is meant.
+fn find(here: &Here, windows: &[Window], words: &str, closes: bool) -> Result<Found, Not> {
+    let terms = here.terms();
+    let mut all: Vec<(Window, String)> = vec![];
+    let (mut refused, mut sealed, mut hidden) = (None, false, false);
+    let mut asleep = vec![];
     for window in windows.iter().take(WINDOWS) {
         if here.stop.stopped() {
             return Err(Outcome::Stopped.into());
         }
-        match here.pc.tab(*window, &to, &here.terms()) {
-            Ok(Tab::Chosen(name) | Tab::Already(name)) => return Ok(Ok((*window, name))),
-            Ok(Tab::Missing) => {}
-            Ok(came) => return Ok(Err(came)),
-            // One that is private or minimized says nothing of the others.
+        match here.pc.tabs(*window, &terms) {
+            Ok(names) if names.is_empty() => hidden = true,
+            Ok(names) => all.extend(names.into_iter().map(|n| (*window, n))),
+            Err(Why::Asleep) => asleep.push(*window),
+            // Nothing is looked for in a private one.
+            Err(Why::Sealed) => sealed = true,
             Err(why) => refused = refused.or(Some(why)),
         }
     }
-    match refused {
-        Some(why) => Err(super::work::no(why).into()),
-        None => Ok(Err(Tab::Missing)),
+    let among = |all: &[(Window, String)]| {
+        let names: Vec<&str> = all.iter().map(|(_, n)| n.as_str()).collect();
+        meant(&names, words, !closes)
+    };
+    let mut found = among(&all);
+    // One that is minimized and was never read can be read once it is seen.
+    for window in asleep {
+        if !found.is_empty() {
+            break;
+        }
+        come(here, window)?;
+        match here.pc.tabs(window, &terms) {
+            Ok(names) => {
+                all.extend(names.into_iter().map(|n| (window, n)));
+                found = among(&all)
+            }
+            Err(why) => refused = refused.or(Some(why)),
+        }
     }
+    let one = |at: usize| Found::One(all[at].0, all[at].1.clone());
+    let mut names: Vec<String> = vec![];
+    for at in &found {
+        let name = short(&all[*at].1);
+        if !names.contains(&name) {
+            names.push(name)
+        }
+    }
+    let refused = refused.or((sealed && all.is_empty() && !hidden).then_some(Why::Sealed));
+    Ok(match (found.as_slice(), refused) {
+        ([], Some(why)) => return Err(super::work::no(why).into()),
+        ([], None) if hidden => Found::Hidden,
+        ([], None) => Found::Missing,
+        ([at], _) => one(*at),
+        // To look at, one is as good as the other.
+        ([at, ..], _) if names.len() == 1 && !closes => one(*at),
+        _ if names.len() == 1 => Found::Alike(names.remove(0)),
+        _ => {
+            names.truncate(5);
+            Found::Several(names)
+        }
+    })
 }
-fn tab_told(came: Tab) -> Worked {
-    match came {
-        Tab::Chosen(name) => done(format!("Switched to {}", quoted(&name))),
-        Tab::Already(name) => already(&format!("{} is the open tab", quoted(&name))),
-        Tab::Several(answers) => Outcome::Which {
+fn found_told(found: Found, browser: &str) -> Worked {
+    match found {
+        Found::Several(answers) => Outcome::Which {
             asks: "Which tab?".into(),
             answers,
         },
+        Found::Alike(name) => alike(&name),
+        Found::Hidden => hidden(browser),
+        Found::Missing | Found::One(..) => unreachable!("told by whoever looked for it"),
+    }
+    .into()
+}
+fn alike(name: &str) -> Outcome {
+    not(&format!(
+        "More than one tab is called {}. Click the one you mean, then say “close this tab”",
+        quoted(name)
+    ))
+}
+fn hidden(browser: &str) -> Outcome {
+    not(&format!(
+        "Couldn’t see any tabs in {browser}. Leave full screen and try again"
+    ))
+}
+fn asks_first(browser: &str) -> Outcome {
+    not(&format!(
+        "{browser} asks you something first. Answer it there"
+    ))
+}
+fn closed_told(came: Result<Closed, Why>, browser: &str) -> Outcome {
+    match came {
+        Ok(Closed::Gone(name)) => done(format!("Closed {}", quoted(&name))),
+        Ok(Closed::Asks(Some(name))) => not(&format!(
+            "{} is still open. {browser} asks you something first",
+            quoted(&name)
+        )),
+        Ok(Closed::Asks(None)) => asks_first(browser),
+        Ok(Closed::Many) => not("Several tabs are selected, and all of them would close. \
+             Click the one you mean and try again"),
+        Ok(Closed::Kept(name)) => not(&format!(
+            "Couldn’t switch to {}, so nothing was closed",
+            quoted(&name)
+        )),
+        Ok(Closed::Alike(name)) => alike(&name),
+        Ok(Closed::Unseen(name)) => {
+            unseen(format!("Couldn’t confirm that {} closed", quoted(&name)))
+        }
+        Ok(Closed::Missing | Closed::Not) => not(&format!("{browser} didn’t close the tab")),
+        Ok(Closed::Stopped) => Outcome::Stopped,
+        Err(why) => super::work::no(why),
+    }
+}
+fn tab_told(came: Tab, browser: &str) -> Worked {
+    match came {
+        Tab::Chosen(name) => done(format!("Switched to {}", quoted(&name))),
+        Tab::Already(name) => already(&format!("{} is the open tab", quoted(&name))),
         Tab::Missing => not("There’s no other tab"),
+        Tab::Hidden => hidden(browser),
         Tab::Unseen(name) => unseen(format!("Couldn’t confirm that {} came up", quoted(&name))),
         Tab::Stopped => Outcome::Stopped,
     }

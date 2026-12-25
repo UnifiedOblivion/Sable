@@ -39,6 +39,8 @@ mod again;
 #[cfg(test)]
 mod attacks;
 #[cfg(test)]
+mod closing;
+#[cfg(test)]
 mod review;
 #[cfg(test)]
 mod tests;
@@ -1281,6 +1283,8 @@ fn patience(act: &Act) -> Duration {
 }
 
 /// Whether doing it twice is more than doing it once, as in "skip two songs".
+/// A tab is closed once: a model that says it again would end one more, with
+/// all that was written in it.
 pub(crate) fn adds_up(act: &Act) -> bool {
     matches!(
         act,
@@ -1294,12 +1298,7 @@ pub(crate) fn adds_up(act: &Act) -> bool {
             | Act::Look { .. }
             | Act::Work { .. }
             | Act::Web {
-                what: Web::NewTab
-                    | Web::CloseTab(None)
-                    | Web::NextTab
-                    | Web::PreviousTab
-                    | Web::Back
-                    | Web::Forward,
+                what: Web::NewTab | Web::NextTab | Web::PreviousTab | Web::Back | Web::Forward,
                 ..
             }
     )

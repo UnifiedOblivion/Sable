@@ -198,6 +198,20 @@ fn site(
     let is = |n: &&str| n.eq_ignore_ascii_case(name) && n.len() > 1;
     SITES.iter().find(|s| s.0.iter().any(&is))
 }
+/// Whether an address is one of a site above, as it stands there.
+pub fn is_listed(address: &str) -> bool {
+    let plain = |a: &str| {
+        a.trim_start_matches("https://")
+            .trim_end_matches('/')
+            .to_owned()
+    };
+    SITES.iter().any(|s| plain(s.1) == plain(address))
+}
+/// Whether an address is that of a site, and of no page in it.
+pub fn is_home(address: &str) -> bool {
+    let rest = address.trim_start_matches("https://").trim_end_matches('/');
+    is_listed(address) || !rest.contains(['/', '?', '#'])
+}
 /// The name of a site as it writes it, by what somebody called it: "YouTube"
 /// for "you tube" and for "youtube.com". Another one goes by its address.
 pub fn title(said: &str) -> Option<String> {

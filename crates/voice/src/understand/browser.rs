@@ -632,6 +632,13 @@ fn tab_of_front(cx: &Context) -> bool {
 const THIS_ONE: &[&str] = &[
     "this", "the", "that", "my", "current", "browser", "open", "active", "tab",
 ];
+/// Words that say which tab by its place or its age, or whose it is, and not
+/// by its name.
+const WHICH: &[&str] = &[
+    "new", "newest", "old", "oldest", "next", "previous", "other", "others", "first", "second",
+    "third", "last", "latest", "left", "right", "middle", "empty", "blank", "same", "whole", "a",
+    "an", "another", "any", "one", "all", "every", "it", "me", "now", "us", "please",
+];
 /// What is done with a tab, and with the page in it. Other programs have both
 /// as well: without a word about where, it is meant of a browser in `front`,
 /// and no tab is closed that the person does not see.
@@ -682,7 +689,9 @@ fn tab_work(
             return front.then_some(Web::CloseTab(None));
         }
         let name = tab_called(what).filter(|name| known(*name))?;
-        return Some(Web::CloseTab(Some(name.said())));
+        // "The last tab" is called something else.
+        let place = |w: &Word| WHICH.contains(&&*w.key) || THIS_ONE.contains(&&*w.key);
+        return (!name.words.iter().all(place)).then(|| Web::CloseTab(Some(name.said())));
     }
     let to = p.after(&[
         "switch back to",
@@ -778,10 +787,18 @@ fn tab_called(p: Part) -> Option<Part> {
 }
 
 /// What goes on from the last act, where that was one of these: the first
-/// result of a search, or the tab that was opened for it.
-pub fn follows(p: Part, last: &Act) -> Option<Act> {
-    let Act::Web { browser, what } = last else {
+/// result of a search, or the tab that was opened for it. Both are in the
+/// browser that it was done in, whatever is in front by now.
+pub fn follows(p: Part, last: &Last) -> Option<Act> {
+    let Some(Act::Web { browser, what }) = &last.act else {
         return None;
+    };
+    // By its name, for the person may have gone on to another tab.
+    let tab = match what {
+        Web::Open(to) => links::title(to),
+        Web::Search { site: Some(to), .. } => links::title(to),
+        Web::Search { text, .. } => Some(text.clone()),
+        _ => None,
     };
     let new = match what {
         Web::Search { site, text, .. } if picks(p) => Web::Search {
@@ -789,13 +806,11 @@ pub fn follows(p: Part, last: &Act) -> Option<Act> {
             text: text.clone(),
             first: true,
         },
-        Web::Open(_) | Web::Search { .. } | Web::NewTab if p.is(&["close it", "close that"]) => {
-            Web::CloseTab(None)
-        }
+        _ if p.is(&["close it", "close that"]) => Web::CloseTab(Some(tab?)),
         _ => return None,
     };
     Some(Act::Web {
-        browser: browser.clone(),
+        browser: browser.clone().or_else(|| last.app.clone()),
         what: new,
     })
 }

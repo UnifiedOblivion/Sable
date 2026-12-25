@@ -451,7 +451,12 @@ fn same_page(ours: &Web, theirs: &Web) -> bool {
             let title = |site: &Option<String>| site.as_deref().and_then(links::title);
             title(a) == title(b) && low(x, y) && (*first || !opens)
         }
-        (Web::Open(a), Web::Open(b)) => links::named(a) == links::named(b),
+        // "Reddit" is reddit.com, and no page behind it.
+        (Web::Open(a), Web::Open(b)) => {
+            let home = |a: &str| links::named(a).is_some_and(|a| links::is_home(&a));
+            links::named(a) == links::named(b)
+                || home(a) && home(b) && links::title(a) == links::title(b)
+        }
         (Web::Tab(a), Web::Tab(b)) | (Web::CloseTab(Some(a)), Web::CloseTab(Some(b))) => low(a, b),
         _ => ours == theirs,
     }
@@ -897,7 +902,7 @@ fn follows(p: Part, cx: &Context) -> Option<Act> {
     }
     let last = cx.last?;
     let act = last.act.as_ref();
-    if let Some(act) = act.and_then(|act| browser::follows(p, act)) {
+    if let Some(act) = browser::follows(p, last) {
         return Some(act);
     }
     if last.rest.is_some() && p.is(GO_ON) {

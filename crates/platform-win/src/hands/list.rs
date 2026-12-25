@@ -867,6 +867,20 @@ impl Hands {
         }
         Ok(all)
     }
+    /// The controls of one kind, also those that are scrolled out of sight.
+    pub(super) fn every(
+        &self,
+        ward: &Ward,
+        root: &IUIAutomationElement,
+        kind: UIA_CONTROLTYPE_ID,
+    ) -> Done<Vec<Seen>> {
+        let is = || unsafe {
+            let kind = self.is(UIA_ControlTypePropertyId, kind.0.into())?;
+            let usable = self.usable(true)?;
+            self.uia.CreateAndCondition(&usable, &kind)
+        };
+        self.all(ward, root, &is().map_err(fault)?)
+    }
 
     pub(super) fn look(&mut self, app: App, word: Option<&str>, terms: &Terms) -> Done<View> {
         let ward = ward(app, &terms.excluded)?;

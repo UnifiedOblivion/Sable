@@ -409,8 +409,8 @@ impl Pc for Stand {
     fn appears(&self, _: Window, name: &str, _: &Terms) -> Result<bool, hands::Why> {
         Ok(self.room().controls.iter().any(|i| i.name == name))
     }
-    fn title(&self, _: Window) -> String {
-        self.room().title.clone()
+    fn title(&self, window: Window) -> String {
+        web::title(self, window).unwrap_or_else(|| self.room().title.clone())
     }
     fn works(&self, _: Window) {
         self.room().line += 1
@@ -721,8 +721,10 @@ impl Pc for Stand {
     }
     fn open(&self, what: &str) -> bool {
         self.note(format!("open {what}"));
+        let stuck = self.room().stuck;
+        let opened = !stuck && what.starts_with("https:") && web::opens(self);
         let mut room = self.room();
-        if !room.stuck {
+        if !stuck && !opened {
             room.front = Front::at((60, 7), 0)
         }
         true
@@ -738,8 +740,22 @@ impl Pc for Stand {
         window: Window,
         what: hands::browser::Steer,
         terms: &Terms,
-    ) -> Result<bool, hands::Why> {
+    ) -> Result<hands::browser::Steered, hands::Why> {
         web::steer(self, window, what, terms)
+    }
+    fn private(&self, window: Window, inside: bool, terms: &Terms) -> Result<bool, hands::Why> {
+        web::private(self, window, inside, terms)
+    }
+    fn tabs(&self, window: Window, terms: &Terms) -> Result<Vec<String>, hands::Why> {
+        web::tabs(self, window, terms)
+    }
+    fn close_tab(
+        &self,
+        window: Window,
+        name: Option<&str>,
+        terms: &Terms,
+    ) -> Result<hands::browser::Closed, hands::Why> {
+        web::close_tab(self, window, name, terms)
     }
     fn tab(
         &self,

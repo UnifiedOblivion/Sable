@@ -639,6 +639,12 @@ impl Frame {
         let mut points = parts.filter(|p| [IT, ON_SCREEN, WINDOW].iter().any(|l| p.says(l)));
         points.next().is_some()
     }
+    /// Whether the words close one tab, and this one if it has a name.
+    fn closes_a_tab(&self, name: Option<&str>) -> bool {
+        let named = name.is_none_or(|name| !self.holds(name).is_empty());
+        let mut parts = self.said.parts.iter().filter(|p| !p.out());
+        named && parts.any(|p| p.says(CLOSES) && p.says(TABS) && !p.says(EVERY))
+    }
 
     /// Whether an act may run unasked as long as nobody but the person was
     /// heard.
@@ -651,6 +657,16 @@ impl Frame {
         let ends = matches!(act, Act::Close { app: None } | Act::Quit { app: None, .. });
         if ends && !self.said.apps.iter().any(|a| !a.quoted) && !self.points_at_a_window() {
             return false;
+        }
+        // Nor a tab, with what was written in it. Sable cannot bring it back.
+        if let Act::Web {
+            what: Web::CloseTab(name),
+            ..
+        } = act
+        {
+            if !self.closes_a_tab(name.as_deref()) {
+                return false;
+            }
         }
         // "Put it on the left, no, on the right" is one thing.
         for n in parts

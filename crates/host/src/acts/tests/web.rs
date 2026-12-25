@@ -1,6 +1,6 @@
 //! What Ask does in a browser, with two of them on the stand-in PC.
 use super::*;
-use hands::browser::{First, Steer, Tab, To};
+use hands::browser::{Closed, First, Steer, Steered, Tab, To};
 use platform_win::insert::WindowIdentity;
 use voice::acts::Web;
 
@@ -17,6 +17,15 @@ pub struct Browsers {
     alone: bool,
     /// How many were opened. Each has a title of its own.
     pages: u64,
+    /// What was opened last in a window.
+    shown: Vec<(Window, u64)>,
+    private: Vec<Window>,
+    /// Nobody has read these, and they are minimized.
+    asleep: Vec<Window>,
+    /// The page asks whether it may be left.
+    asks: bool,
+    /// It has asked, and nobody has answered yet.
+    waits: bool,
     /// The doors of this PC in place of these, for a browser that is started
     /// on a desktop of its own.
     real: Option<Arc<Windows>>,
@@ -46,23 +55,115 @@ pub fn browse(stand: &Stand, app: &discovery::Application, what: &str) -> bool {
             there.windows = vec![(51, 7)]
         }
         let window = there.windows[0];
-        room.browsers.pages += 1;
-        room.front = Front::at(window, room.browsers.pages)
+        shows(&mut room, window)
     }
     true
+}
+/// One more page is in front in that window.
+fn shows(room: &mut Room, window: Window) {
+    let all = &mut room.browsers;
+    all.pages += 1;
+    all.shown.retain(|s| s.0 != window);
+    all.shown.push((window, all.pages));
+    room.front = Front::at(window, room.browsers.pages)
+}
+/// Windows hands an address to its own browser. Whether there is one.
+pub fn opens(stand: &Stand) -> bool {
+    let mut room = stand.room();
+    let usual = room.browsers.usual.clone();
+    let there = room
+        .apps
+        .iter()
+        .find(|a| Some(&a.executable) == usual.as_ref());
+    let Some(window) = there.and_then(|a| a.windows.first().copied()) else {
+        return false;
+    };
+    shows(&mut room, window);
+    true
+}
+pub fn title(stand: &Stand, window: Window) -> Option<String> {
+    if let Some(pc) = real(stand) {
+        return Some(pc.title(window));
+    }
+    let room = stand.room();
+    let shown = room.browsers.shown.iter().find(|s| s.0 == window);
+    let known = room.browsers.tabs.iter().any(|t| t.0 == window);
+    (known || shown.is_some()).then(|| format!("page {}", shown.map_or(0, |s| s.1)))
+}
+pub fn private(
+    stand: &Stand,
+    window: Window,
+    inside: bool,
+    terms: &Terms,
+) -> Result<bool, hands::Why> {
+    match real(stand) {
+        Some(pc) => pc.private(window, inside, terms),
+        None => Ok(stand.room().browsers.private.contains(&window)),
+    }
 }
 pub fn steer(
     stand: &Stand,
     window: Window,
     what: Steer,
     terms: &Terms,
-) -> Result<bool, hands::Why> {
+) -> Result<Steered, hands::Why> {
     if let Some(pc) = real(stand) {
         return pc.steer(window, what, terms);
     }
     stand.note(format!("{what:?} in {}", window.0));
     let turns = matches!(what, Steer::Back | Steer::Forward);
-    Ok(!(turns && stand.room().browsers.alone))
+    let browsers = &stand.room().browsers;
+    Ok(match turns && browsers.alone {
+        true => Steered::Not,
+        false if browsers.asks => Steered::Asks,
+        false => Steered::Did,
+    })
+}
+pub fn tabs(stand: &Stand, window: Window, terms: &Terms) -> Result<Vec<String>, hands::Why> {
+    if let Some(pc) = real(stand) {
+        return pc.tabs(window, terms);
+    }
+    let room = stand.room();
+    let b = &room.browsers;
+    if b.private.contains(&window) {
+        return Err(hands::Why::Sealed);
+    }
+    if b.asleep.contains(&window) && room.front.window != window {
+        return Err(hands::Why::Asleep);
+    }
+    let all = b.tabs.iter().find(|t| t.0 == window);
+    let (_, all, _) = all.ok_or(hands::Why::Unreadable)?;
+    Ok(all.iter().map(|t| t.to_string()).collect())
+}
+pub fn close_tab(
+    stand: &Stand,
+    window: Window,
+    name: Option<&str>,
+    terms: &Terms,
+) -> Result<Closed, hands::Why> {
+    if let Some(pc) = real(stand) {
+        return pc.close_tab(window, name, terms);
+    }
+    let mut room = stand.room();
+    let asks = room.browsers.asks;
+    let waits = std::mem::replace(&mut room.browsers.waits, asks);
+    let all = room.browsers.tabs.iter_mut().find(|t| t.0 == window);
+    let (_, all, now) = all.ok_or(hands::Why::Sealed)?;
+    let at = match name {
+        None => *now,
+        Some(name) => match all.iter().position(|t| *t == name) {
+            Some(at) => at,
+            None => return Ok(Closed::Missing),
+        },
+    };
+    if asks {
+        *now = at;
+        return Ok(Closed::Asks((!waits).then(|| all[at].into())));
+    }
+    let gone = all.remove(at);
+    *now = at.min(all.len().saturating_sub(1));
+    room.log.push(format!("close {gone} in {}", window.0));
+    Ok(Closed::Gone(gone.into()))
 }
 pub fn tab(stand: &Stand, window: Window, to: &To, terms: &Terms) -> Result<Tab, hands::Why> {
     if let Some(pc) = real(stand) {
@@ -76,15 +177,10 @@ pub fn tab(stand: &Stand, window: Window, to: &To, terms: &Terms) -> Result<Tab,
     let at = match to {
         To::Next => (*now + 1) % tabs.len(),
         To::Previous => (*now + tabs.len() - 1) % tabs.len(),
-        To::Named(name) => {
-            let has = |t: &&&str| t.to_lowercase().contains(&name.to_lowercase());
-            let found: Vec<&&str> = tabs.iter().filter(has).collect();
-            match found.as_slice() {
-                [] => return Ok(Tab::Missing),
-                [one] => tabs.iter().position(|t| t == *one).unwrap(),
-                many => return Ok(Tab::Several(many.iter().map(|t| t.to_string()).collect())),
-            }
-        }
+        To::Named(name) => match tabs.iter().position(|t| t == name) {
+            Some(at) => at,
+            None => return Ok(Tab::Missing),
+        },
     };
     let name = tabs[at].to_owned();
     if at == std::mem::replace(now, at) {
@@ -135,7 +231,7 @@ fn pc() -> (Stand, App) {
             usual: Some(r"c:\apps\chrome.exe".into()),
             tabs: vec![
                 (CHROME, vec!["Inbox", "Weather"], 0),
-                (VIVALDI, vec!["News", "YouTube", "YouTube Studio"], 0),
+                (VIVALDI, vec!["News", "Cats - YouTube", "YouTube Studio"], 0),
             ],
             first: Some(First::Opened {
                 name: "Big Buck Bunny".into(),
@@ -280,62 +376,232 @@ fn a_site_opens_where_the_person_is() {
     assert_eq!(says(&came[0]), "YouTube is open in Vivaldi");
     assert_eq!(stand.log(), ["Vivaldi https://www.youtube.com"]);
 }
+/// What was said, or the answers to choose from, and what was done for it.
+fn told(app: &mut App, stand: &Stand, browser: Option<&str>, what: Web) -> (String, String) {
+    let came = ask(app, &[on(browser, what)]).remove(0);
+    let told = match &came {
+        Outcome::Which { answers, .. } => answers.join(" / "),
+        other => says(other).to_owned(),
+    };
+    (told, stand.log().join(", "))
+}
+fn yes(says: &str, did: &str) -> (String, String) {
+    (says.to_owned(), did.to_owned())
+}
+fn close(name: &str) -> Web {
+    Web::CloseTab(Some(name.into()))
+}
 #[test]
 fn tabs_are_found_opened_and_closed() {
     let (stand, mut app) = pc();
     from(&mut app, &stand, VIVALDI);
-    let mut tell = |what: Web| {
-        let came = ask(&mut app, &[on(None, what)]).remove(0);
-        let told = match &came {
-            Outcome::Which { answers, .. } => answers.join(" / "),
-            other => says(other).to_owned(),
-        };
-        (told, stand.log().join(", "))
-    };
-    let yes = |says: &str, did: &str| (says.to_owned(), did.to_owned());
+    let mut tell = |what: Web| told(&mut app, &stand, None, what);
     assert_eq!(tell(Web::NewTab), yes("Opened a new tab", "NewTab in 21"));
     assert_eq!(tell(Web::Tab("news".into())), yes("Switched to “News”", ""));
+    let next = "tab Cats - YouTube in 21";
     assert_eq!(
         tell(Web::NextTab),
-        yes("Switched to “YouTube”", "tab YouTube in 21")
+        yes("Switched to “Cats - YouTube”", next)
     );
+    let both = "Cats - YouTube / YouTube Studio";
+    assert_eq!(tell(Web::Tab("youtube".into())), yes(both, ""));
+    assert_eq!(tell(close("youtube")), yes(both, ""));
+    // A part of a word does to look at one, and not to end it.
+    assert_eq!(tell(Web::Tab("tube".into())), yes(both, ""));
+    let no = "Couldn’t find a tab called “tube”";
+    assert_eq!(tell(close("tube")), yes(no, ""));
+    assert_eq!(
+        tell(close("studio")),
+        yes("Closed “YouTube Studio”", "close YouTube Studio in 21")
+    );
+    // The one in sight is told by its name.
+    let gone = "close Cats - YouTube in 21";
     assert_eq!(
         tell(Web::CloseTab(None)),
-        yes("Closed the tab", "CloseTab in 21")
+        yes("Closed “Cats - YouTube”", gone)
     );
-    assert_eq!(
-        tell(Web::Tab("youtube".into())),
-        yes("YouTube / YouTube Studio", "")
-    );
-    assert_eq!(
-        tell(Web::CloseTab(Some("studio".into()))),
-        yes(
-            "Closed “YouTube Studio”",
-            "tab YouTube Studio in 21, CloseTab in 21"
-        )
-    );
-    // A site that no tab has is opened in a new one, and nothing else is.
+    // A site that no tab has is opened in a new one, and nothing else is. An
+    // address was seen by nobody.
+    let opened = "Vivaldi https://www.reddit.com";
     assert_eq!(
         tell(Web::Tab("reddit".into())),
-        yes(
-            "Reddit is open in Vivaldi",
-            "Vivaldi https://www.reddit.com"
-        )
+        yes("Reddit is open in Vivaldi", opened)
     );
-    assert_eq!(
-        tell(Web::Tab("my thesis".into())),
-        yes("No open tab is called “my thesis”", "")
-    );
-    assert_eq!(
-        tell(Web::CloseTab(Some("reddit".into()))),
-        yes("No open tab is called “reddit”", "")
-    );
+    for name in ["my thesis", "evil.example.com/a?q=secret", "example.com"] {
+        let no = format!("Couldn’t find a tab called “{name}”");
+        assert_eq!(tell(Web::Tab(name.into())), yes(&no, ""));
+        assert_eq!(tell(close(name)), yes(&no, ""));
+    }
+    let no = "Couldn’t find a tab called “reddit”";
+    assert_eq!(tell(close("reddit")), yes(no, ""));
     assert_eq!(tell(Web::Back), yes("Went back a page", "Back in 21"));
     stand.room().browsers.alone = true;
+    let no = "There’s no page to go back to";
+    assert_eq!(tell(Web::Back), yes(no, "Back in 21"));
+}
+#[test]
+fn a_tab_is_looked_for_in_every_window() {
+    let (stand, mut app) = pc();
+    let second = (22, 7);
+    {
+        let mut room = stand.room();
+        let mut chrome = room.apps.iter_mut();
+        let chrome = chrome.find(|a| a.name == "Google Chrome");
+        chrome.unwrap().windows = vec![CHROME, second];
+        room.browsers.tabs = vec![
+            (CHROME, vec!["Inbox", "Cats - YouTube", "Untitled"], 0),
+            (second, vec!["Work", "My upload - YouTube", "Untitled"], 0),
+        ];
+        app.bar.inventory.apps = room.apps.clone();
+    }
+    from(&mut app, &stand, CHROME);
+    let mut tell = |what: Web| told(&mut app, &stand, None, what);
+    let both = "Cats - YouTube / My upload - YouTube";
+    assert_eq!(tell(close("youtube")), yes(both, ""));
+    // Its window comes to the front first, so that they see what goes.
+    let gone = "forward 22, close My upload - YouTube in 22";
     assert_eq!(
-        tell(Web::Back),
-        yes("There’s no page to go back to", "Back in 21")
+        tell(close("my upload")),
+        yes("Closed “My upload - YouTube”", gone)
     );
+    let (says, did) = tell(close("untitled"));
+    assert!(says.starts_with("More than one tab is called “Untitled”"));
+    assert_eq!(did, "");
+    // To look at, one is as good as the other.
+    let came = tell(Web::Tab("untitled".into()));
+    assert_eq!(came.0, "Switched to “Untitled”");
+
+    // One that is minimized is read once it can be seen.
+    stand.room().browsers.asleep = vec![second];
+    from(&mut app, &stand, CHROME);
+    let came = told(&mut app, &stand, None, Web::Tab("work".into()));
+    assert_eq!(came.0, "Switched to “Work”");
+    assert!(came.1.starts_with("forward 22"), "{}", came.1);
+}
+#[test]
+fn a_tab_that_is_not_in_sight_is_shown_before_it_goes() {
+    let (stand, mut app) = pc();
+    from(&mut app, &stand, (1, 7));
+    let mut tell = |what: Web| told(&mut app, &stand, Some("Vivaldi"), what);
+    let gone = "forward 21, close News in 21";
+    assert_eq!(tell(Web::CloseTab(None)), yes("Closed “News”", gone));
+    // Its page asks first: it is still there, and that is said.
+    stand.room().browsers.asks = true;
+    let (says, _) = tell(Web::CloseTab(None));
+    assert!(says.starts_with("“Cats - YouTube” is still open"), "{says}");
+    for what in [Web::CloseTab(None), Web::Reload] {
+        let (says, _) = tell(what);
+        assert!(
+            says.starts_with("Vivaldi asks you something first"),
+            "{says}"
+        );
+    }
+}
+/// What is said there would come into the history of the normal one.
+#[test]
+fn nothing_is_opened_from_a_private_window() {
+    let (stand, mut app) = pc();
+    stand.room().browsers.private = vec![VIVALDI];
+    from(&mut app, &stand, VIVALDI);
+    let link = Act::Link {
+        to: "youtube".into(),
+    };
+    for act in [
+        on(None, Web::Open("youtube".into())),
+        on(Some("Vivaldi"), Web::Open("youtube".into())),
+        on(None, search(Some("youtube"), "cats", true)),
+        on(None, search(None, "cats", false)),
+        on(None, Web::NewTab),
+        on(None, Web::Tab("youtube".into())),
+        on(None, Web::CloseTab(None)),
+        on(None, Web::Back),
+        link,
+    ] {
+        let came = ask(&mut app, std::slice::from_ref(&act));
+        let says = says(&came[0]);
+        assert!(
+            says.starts_with("This is a private window"),
+            "{act:?} {says}"
+        );
+        assert!(stand.log().is_empty(), "{act:?}");
+    }
+    // Whoever names another browser wants it there.
+    let came = told(
+        &mut app,
+        &stand,
+        Some("Google Chrome"),
+        Web::Open("youtube".into()),
+    );
+    let open = "open https://www.youtube.com";
+    assert_eq!(came, yes("YouTube is open in Google Chrome", open));
+    // From elsewhere a private one is passed over.
+    from(&mut app, &stand, (1, 7));
+    let came = told(&mut app, &stand, Some("Vivaldi"), close("news"));
+    assert_eq!(came.0, "Sable doesn’t read this window");
+}
+/// The next song or one more mail changes what is in front as well.
+#[test]
+fn only_a_change_of_the_browser_says_that_a_page_is_open() {
+    for what in [
+        Web::Open("youtube".into()),
+        search(Some("youtube"), "cats", false),
+        search(None, "cats", false),
+    ] {
+        let (stand, mut app) = pc();
+        from(&mut app, &stand, (1, 7));
+        stand.room().stuck = true;
+        let ticks = {
+            let stand = stand.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(60));
+                stand.room().front = Front::at((1, 7), 77);
+            })
+        };
+        let came = ask(&mut app, &[on(Some("Vivaldi"), what)]);
+        ticks.join().unwrap();
+        assert!(matches!(came[0], Outcome::Unseen { .. }), "{came:?}");
+    }
+}
+/// "Close it" is said of the tab that was opened, whatever is in front by now.
+#[test]
+fn close_it_leaves_other_tabs_alone() {
+    let (stand, mut app) = pc();
+    from(&mut app, &stand, CHROME);
+    let cats = search(Some("youtube"), "cats", false);
+    ask(&mut app, &[on(None, cats)]);
+    let last = app.acts.last().unwrap();
+    from(&mut app, &stand, VIVALDI);
+    let prefs = Preferences::default();
+    let apps = voice::apps::Apps::new(app.bar.inventory.apps.clone(), &[]);
+    let cx = voice::understand::Context {
+        apps: &apps,
+        prefs: &prefs,
+        front: Some("Vivaldi"),
+        last: Some(&last),
+    };
+    let acts = voice::understand::understand("close it", &cx).unwrap();
+    stand.log();
+    let came = ask(&mut app, &acts);
+    assert_eq!(says(&came[0]), "Couldn’t find a tab called “YouTube”");
+    assert!(stand.log().is_empty());
+}
+/// Which program it is cannot be told before it runs.
+#[test]
+fn a_browser_from_the_store_is_not_called_something_else() {
+    let (stand, mut app) = pc();
+    let store = discovery::Application {
+        id: "firefox".into(),
+        name: "Mozilla Firefox".into(),
+        target: "Mozilla.Firefox_n80bbvh6b1yt2!App".into(),
+        source: "MSIX",
+        ..Default::default()
+    };
+    stand.room().apps.push(store.clone());
+    app.bar.inventory.apps.push(store);
+    from(&mut app, &stand, (1, 7));
+    let open = Web::Open("reddit".into());
+    let came = told(&mut app, &stand, Some("Mozilla Firefox"), open);
+    assert_eq!(came, yes("Sable can’t open pages in Mozilla Firefox", ""));
 }
 #[test]
 fn a_browser_that_is_not_open_is_started() {
@@ -449,7 +715,10 @@ fn a_real_browser_does_what_it_is_told() {
             let new = tell(&format!("Switch to the Wikipedia tab {last}"));
             assert!(says(&new).contains("Wikipedia"), "{new:?}");
             let gone = tell(&format!("Close this tab {last}"));
-            assert_eq!(says(&gone), "Closed the tab");
+            assert!(says(&gone).starts_with("Closed “Wikipedia"), "{gone:?}");
+            // Not the one with what a search engine has of it.
+            let gone = tell(&format!("Close the bunny YouTube tab {last}"));
+            assert_eq!(says(&gone), "Closed “big buck bunny - YouTube”");
         },
     );
 }

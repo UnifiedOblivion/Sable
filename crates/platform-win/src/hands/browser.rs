@@ -1,164 +1,14 @@
-//! What a browser does for Sable without its window in front, without keys
-//! and without the pointer. Its tabs take the commands that the extra keys of
-//! a keyboard send, which Chromium and Firefox know in every language and
-//! answer with whether they did it. And of a search that Sable has opened
-//! there the first result can be opened: only on the page of that very
-//! search, and only a link that stays on that site and leads to a result.
+//! What a browser does for Sable without keys and without the pointer. Its
+//! tabs and its page are told what to do in [`steer`]. And of a search that
+//! Sable has opened there the first result can be opened: only on the page of
+//! that very search, and only a link that stays on that site and leads to a
+//! result.
 use super::{leads::Address, *};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 
-/// What the window of a browser can be told.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Steer {
-    NewTab,
-    CloseTab,
-    Back,
-    Forward,
-    Reload,
-}
-/// Tells it once. Whether it did it: there may be no page to go back to.
-pub fn steer(app: App, what: Steer, terms: &Terms) -> Result<bool, Why> {
-    // One of an administrator takes nothing from here.
-    let ward = ward(app, &terms.excluded)?;
-    let h = ward.window();
-    // As in winuser.h, where they are called APPCOMMAND_…
-    let command: isize = match what {
-        Steer::Back => 1,
-        Steer::Forward => 2,
-        Steer::Reload => 3,
-        Steer::NewTab => 29,
-        Steer::CloseTab => 31,
-    };
-    let mut did = 0usize;
-    let sent = unsafe {
-        SendMessageTimeoutW(
-            h,
-            WM_APPCOMMAND,
-            WPARAM(app.window as usize),
-            LPARAM(command << 16),
-            SMTO_ABORTIFHUNG,
-            SLOW,
-            Some(&mut did),
-        )
-    };
-    match sent.0 {
-        0 => Err(Why::Hangs),
-        // Of these commands Vivaldi does not know the two that turn pages.
-        _ if did == 0 && ward.exe == "vivaldi" => match what {
-            Steer::Back => turn(app, XBUTTON1, terms),
-            Steer::Forward => turn(app, XBUTTON2, terms),
-            _ => Ok(false),
-        },
-        _ => Ok(did != 0),
-    }
-}
-/// The button at the side of a mouse that turns a page, told to this window
-/// alone. Nothing answers that, and so it is seen by the address of the page.
-fn turn(app: App, button: u16, terms: &Terms) -> Result<bool, Why> {
-    let terms = terms.clone();
-    ask(move |hands| {
-        let ward = ward(app, &terms.excluded)?;
-        let root = hands.root(&ward, &terms)?;
-        hands.wake(&ward, &root, &terms)?;
-        let before = hands.addresses(&root, false).map_err(fault)?;
-        let window = ward.window();
-        let mut size = RECT::default();
-        unsafe { GetClientRect(window, &mut size).map_err(fault)? }
-        if size.right == 0 || size.bottom == 0 || terms.stopped() {
-            return Ok(false);
-        }
-        // The page is in the middle, whatever stands around it.
-        let at = LPARAM((((size.bottom / 2) as isize) << 16) | (size.right / 2) as isize);
-        let which = (button as usize) << 16;
-        // As winuser.h has them: the button that is down, beside which it is.
-        let down = if button == XBUTTON1 { 0x20 } else { 0x40 };
-        for (message, buttons) in [
-            (WM_MOUSEMOVE, 0),
-            (WM_XBUTTONDOWN, which | down),
-            (WM_XBUTTONUP, which),
-        ] {
-            unsafe { PostMessageW(Some(window), message, WPARAM(buttons), at).map_err(fault)? }
-        }
-        let end = Instant::now() + TURNS;
-        while Instant::now() < end && !terms.stopped() {
-            std::thread::sleep(LOOK);
-            let now = hands.addresses(&root, false).unwrap_or_default();
-            if !now.is_empty() && now != before {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    })
-}
+mod steer;
+pub use steer::*;
 
-/// Which tab of a window is wanted.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum To {
-    /// By words of what it is called.
-    Named(String),
-    Next,
-    Previous,
-}
-/// What came of it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Tab {
-    /// It is the one in front now, by its name.
-    Chosen(String),
-    /// It was before.
-    Already(String),
-    /// More than one is called that.
-    Several(Vec<String>),
-    Missing,
-    /// It was asked for, and was not seen to come.
-    Unseen(String),
-    Stopped,
-}
-/// Brings a tab of this window to its front.
-pub fn tab(app: App, to: &To, terms: &Terms) -> Result<Tab, Why> {
-    let (to, terms) = (to.clone(), terms.clone());
-    ask(move |hands| hands.tab(app, &to, &terms))
-}
-impl Hands {
-    fn tab(&mut self, app: App, to: &To, terms: &Terms) -> Done<Tab> {
-        let ward = ward(app, &terms.excluded)?;
-        let root = self.root(&ward, terms)?;
-        self.wake(&ward, &root, terms)?;
-        let mut tabs = self.read(&ward, &root)?;
-        // A page has tabs of its own, and they are none of the browser's.
-        tabs.retain(|s| s.kind == Kind::Tab && !self.in_a_page(&root, s));
-        let now = tabs.iter().position(|s| s.state == State::Chosen);
-        let at = match (to, now) {
-            (To::Named(words), _) => match which(tabs.iter().map(|s| s.name.as_str()), words) {
-                Which::One(at) => at,
-                Which::Several(names) => return Ok(Tab::Several(names)),
-                Which::None => return Ok(Tab::Missing),
-            },
-            (_, None) => return Ok(Tab::Missing),
-            (To::Next, Some(now)) => (now + 1) % tabs.len(),
-            (To::Previous, Some(now)) => (now + tabs.len() - 1) % tabs.len(),
-        };
-        let name = tabs[at].short();
-        if Some(at) == now {
-            return Ok(Tab::Already(name));
-        }
-        let tab = tabs.swap_remove(at);
-        // Those of Vivaldi are part of its page, and only a click brings one
-        // to the front.
-        if ward.exe == "vivaldi" {
-            return self.click(&ward, &tab, terms).map(|seen| match seen {
-                true => Tab::Chosen(name),
-                false => Tab::Unseen(name),
-            });
-        }
-        let view = self.hold(&ward, vec![tab], None, None, 0, terms);
-        Ok(match self.work(view.id, 1, &Work::Choose, None, terms)? {
-            Worked::Seen { .. } => Tab::Chosen(name),
-            Worked::Already { .. } => Tab::Already(name),
-            Worked::Stopped { .. } => Tab::Stopped,
-            _ => Tab::Unseen(name),
-        })
-    }
-}
 impl Hands {
     /// A click on a tab of a window drawn by a page, told to that window
     /// alone: the pointer stays where it is. It goes to the words of the tab,
@@ -231,36 +81,33 @@ unsafe fn words_in(
     }
     None
 }
-#[derive(Debug, PartialEq, Eq)]
-enum Which {
-    One(usize),
-    Several(Vec<String>),
-    None,
-}
-/// The tab whose name has all these words in it. Of some with one name it is
-/// the first.
-fn which<'a>(names: impl Iterator<Item = &'a str>, words: &str) -> Which {
+/// Which of these tabs somebody means by these words: those that have all of
+/// them in their name. `loosely`: where no name has them as words, they may be
+/// parts of some, as "mail" is of "Gmail". That will do to show a tab and
+/// never to close one.
+pub fn meant(names: &[&str], words: &str, loosely: bool) -> Vec<usize> {
     let said = words::fold(words);
     let words: Vec<&str> = said.split(' ').filter(|w| !w.is_empty()).collect();
-    let mut found: Vec<(usize, &str)> = vec![];
-    for (at, name) in names.enumerate() {
-        let low = words::fold(name);
-        let has = !words.is_empty() && words.iter().all(|w| low.contains(w));
-        if has && !found.iter().any(|(_, n)| *n == name) {
-            found.push((at, name))
-        }
+    if words.is_empty() {
+        return vec![];
     }
+    let low: Vec<String> = names.iter().map(|n| words::fold(n)).collect();
+    let those = |is: &dyn Fn(usize) -> bool| (0..names.len()).filter(|at| is(*at)).collect();
     // An answer to "Which tab?" is the whole name, and that may be a part of
     // another one.
-    let whole = |(_, name): &&(usize, &str)| words::fold(&list::cut(name)) == said;
-    if let Some((at, _)) = found.iter().find(whole) {
-        return Which::One(*at);
+    let whole: Vec<usize> = those(&|at| words::fold(&list::cut(names[at])) == said);
+    if !whole.is_empty() {
+        return whole;
     }
-    match found.as_slice() {
-        [] => Which::None,
-        [(at, _)] => Which::One(*at),
-        many => Which::Several(many.iter().take(5).map(|(_, n)| list::cut(n)).collect()),
+    let found: Vec<usize> = those(&|at| words.iter().all(|w| words::says(&low[at], w)));
+    match found.is_empty() && loosely {
+        true => those(&|at| words.iter().all(|w| low[at].contains(w))),
+        false => found,
     }
+}
+/// The name of a tab as a person is told it.
+pub fn short(name: &str) -> String {
+    list::cut(name)
 }
 
 /// What came of the first result of a search.
@@ -529,6 +376,7 @@ fn plain(words: &str) -> String {
 mod tests {
     use super::*;
     use crate::stage;
+    mod real;
 
     const SEARCH: &str = "https://www.youtube.com/results?search_query=cats%20%26%20dogs";
 
@@ -624,12 +472,65 @@ mod tests {
         assert_eq!(at(tab(387, 568), rect(415, 415)), None);
     }
     #[test]
+    fn a_tab_is_meant_by_whole_words() {
+        let tabs = [
+            "Shopping Cart - Amazon",
+            "Inbox (3) - Gmail",
+            "Cats - YouTube",
+            "Dogs - YouTube",
+            "Untitled document",
+            "Untitled document",
+            "東京の天気 - Yahoo!",
+        ];
+        for (words, closes, shows) in [
+            ("cart", &[0][..], &[0][..]),
+            ("the inbox", &[], &[]),
+            // A part of a word is enough to look at a tab, and never to end
+            // one with all that was written in it.
+            ("art", &[], &[0]),
+            ("mail", &[], &[1]),
+            ("x", &[], &[1]),
+            ("youtube", &[2, 3], &[2, 3]),
+            ("youtube cats", &[2], &[2]),
+            ("cats - YouTube", &[2], &[2]),
+            // With one name they cannot be told apart.
+            ("untitled", &[4, 5], &[4, 5]),
+            ("天気", &[6], &[6]),
+            ("reddit", &[], &[]),
+            ("?", &[], &[]),
+        ] {
+            assert_eq!(meant(&tabs, words, false), closes, "{words}");
+            assert_eq!(meant(&tabs, words, true), shows, "{words}");
+        }
+        // The answer to "Which tab?" is the whole of one, and is in another.
+        let tabs = ["YouTube Studio", "YouTube"];
+        assert_eq!(meant(&tabs, "YouTube", false), [1]);
+        let long = "a ".repeat(200);
+        let tabs = [&long[..], "a"];
+        assert_eq!(meant(&tabs, &short(&long), false), [0]);
+    }
+    #[test]
+    fn the_memory_of_a_tab_is_not_its_name() {
+        for (name, is) in [
+            ("Inbox - Gmail - Memory usage - 332 MB", "Inbox - Gmail"),
+            ("Inbox - Arbeitsspeichernutzung – 1,2 GB", "Inbox"),
+            ("Inbox - Utilisation - 47,3 Mo", "Inbox"),
+            ("Inbox - Gmail", "Inbox - Gmail"),
+            ("Top 10 MB", "Top 10 MB"),
+            ("Files - 20 MB", "Files - 20 MB"),
+            ("", ""),
+        ] {
+            assert_eq!(steer::without_memory(name), is, "{name}");
+        }
+    }
+    #[test]
     fn an_unarmed_program_tells_a_browser_nothing() {
         let app = App { window: 1, pid: 1 };
-        assert_eq!(
-            steer(app, Steer::CloseTab, &Terms::free()),
-            Err(Why::Unarmed)
-        );
+        let terms = Terms::free();
+        assert_eq!(steer(app, Steer::Reload, &terms), Err(Why::Unarmed));
+        assert_eq!(close(app, None, &terms), Err(Why::Unarmed));
+        assert_eq!(names(app, &terms), Err(Why::Unarmed));
+        assert_eq!(is_private(app, true, &terms), Err(Why::Unarmed));
         assert_eq!(
             first(app, SEARCH, "/watch?v=", &Terms::free()),
             Err(Why::Unarmed)
@@ -731,8 +632,10 @@ mod tests {
                 };
                 let named = |name: &str| To::Named(name.to_owned());
                 assert!(matches!(to(named("the nothing")), Ok(Tab::Missing)));
-                assert!(matches!(to(named("page")), Ok(Tab::Several(all)) if all.len() == 3));
-                assert!(matches!(to(named("alpha")), Ok(Tab::Chosen(_))));
+                // The tabs inside of the page are none of these.
+                let all = names(app, &terms).unwrap();
+                assert_eq!(all, ["Alpha page", "Beta page", "Gamma page"]);
+                assert!(matches!(to(named("Alpha page")), Ok(Tab::Chosen(_))));
                 assert!(soon(app, "Alpha page"));
                 assert!(matches!(to(named("Alpha page")), Ok(Tab::Already(_))));
                 assert!(matches!(to(To::Next), Ok(Tab::Chosen(_))));
@@ -742,7 +645,7 @@ mod tests {
                 assert!(matches!(to(To::Previous), Ok(Tab::Chosen(_))));
                 assert!(soon(app, "Gamma page"));
 
-                assert_eq!(steer(app, Steer::Back, &terms), Ok(false));
+                assert_eq!(steer(app, Steer::Back, &terms), Ok(Steered::Not));
                 let view = look(app, Some("to beta"), &terms).unwrap();
                 let link = view.items.iter().find(|i| i.kind == Kind::Link).unwrap();
                 println!("the link leads to {:?}", link.leads);
@@ -751,17 +654,30 @@ mod tests {
                         println!("field {:?}", field.name)
                     }
                 }
-                assert_eq!(steer(app, Steer::Reload, &terms), Ok(true));
-                assert_eq!(steer(app, Steer::NewTab, &terms), Ok(true));
+                assert_eq!(steer(app, Steer::Reload, &terms), Ok(Steered::Did));
+                assert_eq!(steer(app, Steer::NewTab, &terms), Ok(Steered::Did));
                 let end = Instant::now() + Duration::from_secs(5);
                 while called(app).contains("Gamma page") && Instant::now() < end {
                     std::thread::sleep(LOOK)
                 }
                 assert!(!called(app).contains("Gamma page"), "{}", called(app));
-                assert_eq!(steer(app, Steer::CloseTab, &terms), Ok(true));
+                let end = |name: Option<&str>| {
+                    let start = Instant::now();
+                    let came = close(app, name, &terms);
+                    println!(
+                        "close {name:?}: {came:?}, {} ms",
+                        start.elapsed().as_millis()
+                    );
+                    came
+                };
+                assert!(matches!(end(None), Ok(Closed::Gone(_))));
                 assert!(soon(app, "Gamma page"));
-                assert_eq!(steer(app, Steer::CloseTab, &terms), Ok(true));
+                let gone = |name: &str| Ok(Closed::Gone(name.to_owned()));
+                assert_eq!(end(None), gone("Gamma page"));
                 assert!(soon(app, "Beta page"));
+                assert_eq!(end(Some("Gamma page")), Ok(Closed::Missing));
+                assert_eq!(end(Some("Alpha page")), gone("Alpha page"));
+                assert_eq!(names(app, &terms).unwrap(), ["Beta page"]);
             },
         );
     }
@@ -787,14 +703,15 @@ mod tests {
                 // No advertisement: those are called by what is to be done.
                 assert!(name.to_lowercase().contains("bunny"), "{name}");
                 assert!(soon(app, "Bunny") || soon(app, "bunny"));
-                assert_eq!(steer(app, Steer::Back, &terms), Ok(true));
+                assert_eq!(steer(app, Steer::Back, &terms), Ok(Steered::Did));
                 assert!(soon(app, "big buck bunny"));
-                assert_eq!(steer(app, Steer::Forward, &terms), Ok(true));
+                assert_eq!(steer(app, Steer::Forward, &terms), Ok(Steered::Did));
                 // A tab that plays something looks another way.
                 browser.open("https://example.com/");
                 assert!(soon(app, "Example Domain"));
-                let to = To::Named("bunny".into());
-                let back = tab(app, &to, &terms);
+                let all = names(app, &terms).unwrap();
+                let at = all.iter().position(|n| n.contains("Bunny")).unwrap();
+                let back = tab(app, &To::Named(all[at].clone()), &terms);
                 println!("{back:?}");
                 assert!(soon(app, "Bunny"));
                 assert!(matches!(back, Ok(Tab::Chosen(_))));

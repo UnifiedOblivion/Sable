@@ -284,8 +284,75 @@ fn what_goes_on_from_a_search() {
         let first = search("Vivaldi", "YouTube", "lofi", true);
         assert_eq!(hear(said), Some(vec![first]), "{said}");
     }
-    let close = on("Vivaldi", Web::CloseTab(None));
+    let close = on("Vivaldi", Web::CloseTab(Some("YouTube".into())));
     assert_eq!(hear("Close it"), Some(vec![close]));
+}
+/// "It" is the tab that was opened, in the browser it was opened in, and no
+/// other that is in front by now.
+#[test]
+fn close_it_is_said_of_the_tab_that_was_opened() {
+    let after = |act: Act, app: &str, said: &str| {
+        let last = Last {
+            app: (!app.is_empty()).then(|| app.into()),
+            ..Last::of(&act)
+        };
+        hear(said, "Vivaldi", Some(&last))
+    };
+    let close = |app: &str, name: &str| Some(vec![on(app, Web::CloseTab(Some(name.into())))]);
+    let web = |text: &str| search("", "", text, false);
+    for (act, name) in [
+        (search("", "YouTube", "cats", false), "YouTube"),
+        (search("", "youtube.com", "cats", true), "YouTube"),
+        (on("", Web::Open("reddit".into())), "Reddit"),
+        (web("heat pumps"), "heat pumps"),
+    ] {
+        let came = after(act, "Google Chrome", "close it");
+        assert_eq!(came, close("Google Chrome", name));
+    }
+    // What a new tab is called is not known.
+    let new = on("", Web::NewTab);
+    let came = after(new, "Google Chrome", "close it");
+    let tab = |a: &Act| matches!(a, Act::Web { .. });
+    assert!(!came.iter().flatten().any(tab), "{came:?}");
+    // The first result too comes in the browser that has the results.
+    let came = after(web("cats"), "Google Chrome", "open the first one");
+    assert_eq!(came, Some(vec![search("Google Chrome", "", "cats", true)]));
+}
+/// Words that say which tab by its place or its age are no name: "new" is in
+/// the name of many a tab.
+#[test]
+fn a_place_is_no_name_of_a_tab() {
+    for said in [
+        "close the last tab",
+        "close the first tab",
+        "close the second tab",
+        "close the other tab",
+        "close the next tab",
+        "close the previous tab",
+        "close the new tab",
+        "close the old tab",
+        "close another tab",
+        "close the tab on the right",
+        "close the empty tab",
+        "close the right tab",
+        "close the tab for me",
+        "close all the other tabs",
+    ] {
+        let got = hear(said, "Google Chrome", None);
+        let named = |a: &Act| {
+            matches!(
+                a,
+                Act::Web {
+                    what: Web::CloseTab(Some(_)),
+                    ..
+                }
+            )
+        };
+        assert!(!got.iter().flatten().any(named), "{said}: {got:?}");
+    }
+    let times = Web::CloseTab(Some("New York Times".into()));
+    let got = hear("close the New York Times tab", "Google Chrome", None);
+    assert_eq!(got, Some(vec![on("", times)]));
 }
 /// What a browser is named in and is none of its work, and what only sounds
 /// like it. A model reads these, or another part of the reader.
