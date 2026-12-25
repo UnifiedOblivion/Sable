@@ -7,8 +7,9 @@ fn hold(room: &Room, file: &str) -> File {
     let mut how = std::fs::OpenOptions::new();
     how.read(true).share_mode(1).open(room.at(file)).unwrap()
 }
-fn is_line(text: &'static str) -> impl Fn(&mut Manager) -> bool {
-    move |m| line_of(m).as_deref() == Some(text)
+fn is_line(text: impl Into<String>) -> impl Fn(&mut Manager) -> bool {
+    let text = Some(text.into());
+    move |m| line_of(m) == text
 }
 
 /// Many files get new names, and one of them is in use. The line says which
@@ -105,8 +106,20 @@ fn a_folder_that_was_ended_in_the_middle_is_not_called_done() {
         };
         assert!(until(12000, some));
         press_named("Cancel");
-        let part = is_line("“trip” copied in part, the rest cancelled");
-        assert!(until(8000, part), "{}", manager(how_it_is).unwrap());
+        assert!(until(8000, no_jobs), "{}", manager(how_it_is).unwrap());
+        // So many as lie there.
+        let came = |d| room.names(&format!("to/trip/d{d}")).len();
+        let came: usize = (0..4)
+            .filter(|d| room.at(&format!("to/trip/d{d}")).exists())
+            .map(came)
+            .sum();
+        assert!(came > 1 && came < 12, "{came}");
+        let part = format!("{came} files copied, {} cancelled", 12 - came);
+        assert!(
+            until(3000, is_line(part)),
+            "{}",
+            manager(how_it_is).unwrap()
+        );
         assert!(until(3000, says("Undo")));
         leave();
         room.end()

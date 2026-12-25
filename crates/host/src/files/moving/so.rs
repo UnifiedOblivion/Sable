@@ -76,8 +76,7 @@ impl Moving {
         let gone = report.rest.iter().filter(|r| twice(r));
         let gone: HashSet<Vec<u16>> = gone.map(|r| jobs::key(&r.0)).collect();
         files.retain(|f| !gone.contains(&jobs::key(f)));
-        self.jobs
-            .correct(number, |report| report.rest.retain(|r| !twice(r)));
+        self.jobs.leave_out(number, twice);
         let State::Over(Over::Done(report)) = &self.jobs.board.job(number).unwrap().state else {
             return false;
         };
