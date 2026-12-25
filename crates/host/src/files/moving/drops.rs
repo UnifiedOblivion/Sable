@@ -18,7 +18,7 @@ use std::{
     fs::File,
     os::windows::fs::OpenOptionsExt,
     sync::{
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
         Mutex, Weak,
     },
 };
@@ -39,10 +39,24 @@ pub struct Kept {
     failed: Arc<AtomicBool>,
     /// Nobody can write to these or remove them.
     held: Mutex<Vec<File>>,
+    /// The program does nothing else until it has its answer.
+    waits: AtomicBool,
 }
 impl Kept {
     pub fn failed(&self) {
         self.failed.store(true, Relaxed)
+    }
+    pub fn stands_still(&self) -> bool {
+        self.waits.load(Relaxed)
+    }
+}
+/// So many programs are just being told how it ended.
+static TOLD: AtomicUsize = AtomicUsize::new(0);
+/// Before this process ends they have heard it, but for one that hangs.
+pub fn are_told() {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while TOLD.load(Relaxed) > 0 && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(5))
     }
 }
 impl Drop for Kept {
@@ -51,8 +65,18 @@ impl Drop for Kept {
             return;
         };
         let (well, effect) = (!self.failed.load(Relaxed), self.effect);
+        TOLD.fetch_add(1, Relaxed);
+        /// Also where no thread can be made for it.
+        struct IsTold;
+        impl Drop for IsTold {
+            fn drop(&mut self) {
+                TOLD.fetch_sub(1, Relaxed);
+            }
+        }
+        let is_told = IsTold;
         // It may take its time to hear that.
         work::away("drop", move || {
+            let _is_told = is_told;
             if let Ok(offer) = sent.offer() {
                 offer.is_read(well, if well { effect } else { NONE })
             }
@@ -115,6 +139,7 @@ fn take_files(offer: &Offer, files: Vec<PathBuf>, landed: Landed, verb: Verb) ->
         effect,
         failed: failed.clone(),
         held: Mutex::default(),
+        waits: AtomicBool::new(!later),
     });
     let left = Arc::downgrade(&kept);
     let hold = (!later && verb == Verb::Copy).then(|| files.clone());
@@ -128,19 +153,22 @@ fn take_files(offer: &Offer, files: Vec<PathBuf>, landed: Landed, verb: Verb) ->
     if later {
         return effect;
     }
-    let is_held = Arc::new(AtomicBool::new(false));
     if let (Some(files), Some(post)) = (hold, post) {
-        let (left, is_held) = (left.clone(), is_held.clone());
+        let left = left.clone();
         work::away("hold", move || {
             if hold_all(&files, &left) {
-                is_held.store(true, Relaxed);
                 // Whoever waits for that sleeps.
                 post.send(News::Jobs)
             }
         })
     }
-    meanwhile(|| left.strong_count() == 0 || is_held.load(Relaxed));
-    if failed.load(Relaxed) {
+    // However long that is: a job that is held up has its line in the window,
+    // and both of its steps bring this to an end.
+    let waits = || left.upgrade().is_some_and(|k| k.stands_still());
+    meanwhile(|| !waits());
+    // It still waits where this process ends. What will come of its files
+    // nobody knows then.
+    if waits() || failed.load(Relaxed) {
         NONE
     } else {
         effect
@@ -186,6 +214,7 @@ fn hold_all(files: &[PathBuf], kept: &Weak<Kept>) -> bool {
         return false;
     };
     *kept.held.lock().unwrap_or_else(|e| e.into_inner()) = held;
+    kept.waits.store(false, Relaxed);
     true
 }
 /// Files that are not written yet, a picture or a text. They are here, whole

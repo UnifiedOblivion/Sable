@@ -556,6 +556,21 @@ pub fn answer(clash: &Clash, answer: Answer) -> &'static str {
         (Answer::Yes, _) => "Go on without it",
     }
 }
+/// Files of another program that are not where they were, so nobody can try
+/// again. Said instead of the reason, which would tell the person to do so.
+const TAKEN: &str = "The files that are left are not there any more. The program they came from may have removed them";
+pub const TAKEN_ONE: &str =
+    "It is not there any more. The program it came from may have removed it";
+/// The same for the line of a job. `one` is the only file that is left of it.
+pub fn taken(job: &Job, one: Option<&Path>) -> String {
+    let what = match (&job.state, one) {
+        (State::Over(_), Some(one)) => return format!("“{}” is left. {TAKEN_ONE}", name(one)),
+        (State::Over(Over::Refused(_)), _) => nothing(job),
+        (State::Over(_), _) => over(job),
+        _ => doing(job),
+    };
+    format!("{what}. {TAKEN}")
+}
 /// The one file that was not done, and why, for the line at the foot. Where
 /// nobody has said which one it was, it is said of the job.
 pub fn failed(job: &Job, path: &Path, why: &Trouble) -> String {

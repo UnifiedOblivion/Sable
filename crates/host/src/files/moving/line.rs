@@ -79,6 +79,8 @@ fn line(moving: &Moving, job: &Job, at: f64) -> Doing {
         ..Default::default()
     };
     let mut step = |step: Step, name: &str| d.steps.push((step, name.into()));
+    let mine = moving.mine.get(&job.number);
+    let taken = mine.is_some_and(|m| m.taken);
     match &job.state {
         State::Asks(all) => {
             d.what = said_as::waits(all);
@@ -86,11 +88,17 @@ fn line(moving: &Moving, job: &Job, at: f64) -> Doing {
             step(Step::Decide, said_as::DECIDE)
         }
         State::Halted(_) | State::Alone => {
-            step(Step::Again, said_as::AGAIN);
+            let taken = taken && !job.stopping;
+            if !taken {
+                step(Step::Again, said_as::AGAIN)
+            }
             if !job.stopping {
                 step(Step::Cancel, said_as::CANCEL)
             }
-            d.what = format!("{}. {}", d.what, said_as::how_far(job, at));
+            d.what = match taken {
+                true => said_as::taken(job, None),
+                false => format!("{}. {}", d.what, said_as::how_far(job, at)),
+            };
             d.loud = true
         }
         // A step back brings all of it or nothing, so what is said is about
@@ -109,8 +117,7 @@ fn line(moving: &Moving, job: &Job, at: f64) -> Doing {
         }
         State::Over(over) if job.has_trouble() => {
             let left = asks::troubles(job);
-            let mine = moving.mine.get(&job.number);
-            let asked = mine.is_some_and(|m| m.ask.is_some());
+            let asked = mine.is_some_and(|m| m.ask.is_some()) && !taken;
             if asks::in_the_way(job, &moving.jobs.board).is_some() {
                 step(Step::Other, said_as::OTHER)
             }
@@ -145,6 +152,10 @@ fn line(moving: &Moving, job: &Job, at: f64) -> Doing {
                     step(Step::See, said_as::SEE);
                     d.what = said_as::over(job)
                 }
+            }
+            if taken {
+                let one = (left.len() == 1).then(|| left[0].path);
+                d.what = said_as::taken(job, one)
             }
             d.steps.push((Step::Close, said_as::CLOSE.into()));
             // The sheet has all of them for each file.
@@ -302,11 +313,13 @@ impl Manager {
                 false => moving.lined + 2. * FIGURES,
             }
         });
-        all.chain(takes).min_by(f64::total_cmp)
+        let looks = moving.mine.values().filter_map(Mine::next_look);
+        all.chain(takes).chain(looks).min_by(f64::total_cmp)
     }
     /// The time came for that, and for folders a job has brought files into.
     pub fn moving_late(&mut self, at: f64) {
         if self.next_line().is_some_and(|t| t <= at) {
+            self.look_late(at);
             self.line_up(false)
         }
     }

@@ -353,14 +353,18 @@ impl Manager {
             .filter(|t| !mine.handled.contains(&t.id))
             .map(|t| {
                 let mut acts: Vec<_> = go_to(&holders(t.why)).into_iter().collect();
-                if can_ask && t.why.is_some_and(may_go_on) {
+                let gone = mine.taken || mine.gone.contains(&t.id);
+                if can_ask && !gone && t.why.is_some_and(may_go_on) {
                     again += 1;
                     acts.push((Act::Step(Step::Again), said_as::AGAIN.into()))
                 }
                 Row {
                     id: t.id,
                     name: said_as::name(t.path),
-                    more: t.said,
+                    more: match gone {
+                        true => said_as::TAKEN_ONE.into(),
+                        false => t.said,
+                    },
                     acts: kinds.of(acts),
                     two: None,
                 }

@@ -966,7 +966,7 @@ pub fn role() -> AnyResult<()> {
     if let Some(mut m) = MANAGER.take() {
         m.serving = None;
         if let Some(moving) = &mut m.moving {
-            moving.clip.leave()
+            moving.leave()
         }
         m.work.finish()
     }

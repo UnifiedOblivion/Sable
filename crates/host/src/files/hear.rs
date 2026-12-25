@@ -42,6 +42,9 @@ pub enum News {
     Worker,
     /// What is known of the files a job asks about.
     Found(Box<moving::Found>),
+    /// Which files of another program are still there, for a job that needs
+    /// them.
+    Seen(moving::Seen),
     /// Something was not done that a window wanted. It says this at its foot.
     Note(isize, &'static str),
     /// The files that are cut, by the number the clipboard had then.
@@ -217,6 +220,10 @@ impl Manager {
                 }
             }
             News::Found(found) => self.found(*found),
+            News::Seen(seen) => {
+                self.is_seen(seen);
+                self.serve_all()
+            }
             News::Note(window, text) => self.note(HWND(window as _), text.into()),
             News::Cut(seq, cut) => self.cut_is(seq, cut),
             News::Taken(left) => self.are_taken(left),
