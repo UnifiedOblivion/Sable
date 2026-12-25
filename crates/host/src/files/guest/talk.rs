@@ -27,7 +27,7 @@ const WIDE: u32 = 64;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     /// These of one folder, and how many of them are folders. A drive is in
-    /// none, and is named whole.
+    /// none, and is named whole. So are files that lie in several folders.
     Items {
         folder: PathBuf,
         names: Vec<OsString>,
@@ -49,14 +49,27 @@ impl Target {
             folders: is_folder.into(),
         }
     }
-    /// These, which are in one folder.
+    /// These. By their names, where they lie in one folder, and otherwise each
+    /// by its whole path: of two with one name, both are meant.
     pub fn these(paths: &[PathBuf]) -> Option<Self> {
-        let (first, more) = paths.split_first()?;
-        let mut on = Self::one(first, false);
-        if let Self::Items { names, .. } = &mut on {
-            names.extend(more.iter().filter_map(|p| p.file_name()).map(Into::into))
-        }
-        Some(on)
+        let folder = paths.first()?.parent();
+        let names = paths.iter().map(|p| {
+            let beside = p.parent() == folder;
+            p.file_name().filter(|_| beside).map(OsString::from)
+        });
+        let names: Option<Vec<OsString>> = names.collect();
+        Some(match (folder, names) {
+            (Some(folder), Some(names)) => Self::Items {
+                folder: folder.into(),
+                names,
+                folders: 0,
+            },
+            _ => Self::Items {
+                folder: PathBuf::new(),
+                names: paths.iter().map(Into::into).collect(),
+                folders: 0,
+            },
+        })
     }
     pub fn paths(&self) -> Vec<PathBuf> {
         match self {

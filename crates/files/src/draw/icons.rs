@@ -173,5 +173,14 @@ impl Files {
             let (x, y) = t.line_at(1);
             marks::ending(c, &tag, (x, y), t.wide[1], LINE)
         }
+        if let Some(way) = f.found_in(entry) {
+            let (x, y) = t.way_at();
+            c.line_of(Line {
+                x,
+                y,
+                ink: inks.quiet,
+                ..tile::way_line(&way, Tile::room(t.at))
+            });
+        }
     }
 }

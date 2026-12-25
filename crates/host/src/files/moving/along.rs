@@ -68,6 +68,7 @@ impl Manager {
             }
         }
         for did in turned {
+            self.tell_found(&did, did.undone, None);
             self.take_along(&did, did.undone)
         }
     }

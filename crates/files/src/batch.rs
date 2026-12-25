@@ -213,9 +213,12 @@ impl Batch {
     /// Work out all names anew, and which of them cannot be given.
     fn name_all(&mut self, f: &Folder) {
         let new: Vec<String> = (0..self.of.len()).map(|i| self.name(i)).collect();
-        let mut there: HashMap<String, usize> = HashMap::new();
-        for name in &new {
-            *there.entry(names::fold(name)).or_default() += 1
+        // Two files of different folders may well be called the same.
+        let within = |entry: u32| f.list.folder(entry as usize);
+        let mut there: HashMap<(u32, String), usize> = HashMap::new();
+        for (old, name) in self.of.iter().zip(&new) {
+            let place = (within(old.entry), names::fold(name));
+            *there.entry(place).or_default() += 1
         }
         // The names of all others in the folder. Those of the files that are
         // renamed are free, for whichever of them wants one.
@@ -223,27 +226,28 @@ impl Batch {
         for old in &self.of {
             mine.set(&f.list, old.entry, true)
         }
-        let mut taken: HashSet<String> = HashSet::new();
-        let mut folded = String::new();
-        for i in (0..f.list.len() as u32).filter(|i| !mine.has(*i)) {
-            names::fold_into(&String::from_utf8_lossy(f.called_now(i)), &mut folded);
-            if there.contains_key(&folded) {
-                taken.insert(folded.clone());
+        let mut taken: HashSet<(u32, String)> = HashSet::new();
+        let mut at = (0, String::new());
+        let others = |i: &u32| !mine.has(*i) && !f.gone.contains_key(i);
+        for i in (0..f.list.len() as u32).filter(others) {
+            at.0 = within(i);
+            names::fold_into(&String::from_utf8_lossy(f.called_now(i)), &mut at.1);
+            if there.contains_key(&at) {
+                taken.insert(at.clone());
             }
         }
-        let wrong = |name: &str| {
-            let folded = names::fold(name);
+        let wrong = |entry: u32, name: &str| {
+            let at = (within(entry), names::fold(name));
             names::wrong(name)
-                .or_else(|| taken.contains(&folded).then_some(Bad::Taken))
-                .or_else(|| (there[&folded] > 1).then_some(Bad::Twice))
+                .or_else(|| taken.contains(&at).then_some(Bad::Taken))
+                .or_else(|| (there[&at] > 1).then_some(Bad::Twice))
         };
-        self.new = new
-            .into_iter()
-            .map(|name| {
-                let bad = wrong(&name);
-                (name, bad)
-            })
-            .collect();
+        let named = self.of.iter().zip(new);
+        let named = named.map(|(old, name)| {
+            let bad = wrong(old.entry, &name);
+            (name, bad)
+        });
+        self.new = named.collect();
         self.bad = self.new.iter().filter(|n| n.1.is_some()).count();
         let others = self.of.iter().zip(&self.new);
         self.changed = others.filter(|(old, new)| old.name != new.0).count()

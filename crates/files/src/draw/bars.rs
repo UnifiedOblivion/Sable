@@ -244,12 +244,56 @@ impl Files {
             return;
         }
         let from = at.x + FILTER_TEXT;
-        let area = Rect::new(at.x, at.y, at.w - if used { 26. } else { 4. }, at.h);
+        let below = self.control(Spot::Below(i)).map(|c| c.at);
+        let aside = if used { 26. } else { 4. } + below.map_or(0., |b| b.w + 2.);
+        let area = Rect::new(at.x, at.y, at.w - aside, at.h);
         let hint = if used { "" } else { words::FILTER };
         draw_field(c, s, &pane.filter, hint, from, area, on && self.active);
         if used {
             self.draw_small(c, s, Spot::ClearFilter(i), Glyph::Close)
         }
+        if let Some(at) = below {
+            self.draw_reach(c, s, Spot::Below(i), at, pane.is_below())
+        }
+    }
+    /// How far the filter reaches, at its end: a word, or a sign where there
+    /// is no room for one.
+    fn draw_reach(&self, c: &Canvas, s: &Skin, spot: Spot, at: Rect, on: bool) {
+        let hot = self.over == Some(spot);
+        let theme = c.theme().filter(|_| on);
+        if let Some(t) = theme {
+            c.inked(false, || {
+                c.fill(at.x, at.y, at.w, at.h, 0., t.highlight, 1.)
+            })
+        } else {
+            if on && !s.is(InterfaceStyle::Focus) {
+                c.fill(at.x, at.y, at.w, at.h, c.pill(at.h), s.hue, 0.22)
+            }
+            let a = match (on, hot) {
+                (_, true) => 0.13,
+                (true, _) => 0.09,
+                _ => 0.04,
+            };
+            marks::face(c, s, at, a)
+        }
+        let _own = theme.map(|_| c.pale_scope(false));
+        let ink = match theme {
+            Some(t) => t.chosen,
+            None if on || hot => WHITE,
+            None => s.quiet(),
+        };
+        if at.w < 40. {
+            let glyph = if on { Glyph::Hub } else { Glyph::Folder };
+            return c.glyph_stamp(glyph, at.x + (at.w - 12.) / 2., at.mid() - 6., 12., ink);
+        }
+        let word = if on {
+            words::AND_BELOW
+        } else {
+            words::THIS_FOLDER
+        };
+        let wide = c.renderer().line_width(word, SMALL, 0);
+        let x = at.x + (at.w - wide) / 2.;
+        c.line_of(line(word, x, at.mid(), wide + 1., SMALL, ink));
     }
     pub(super) fn draw_choices(&self, c: &Canvas, s: &Skin) {
         let (Some(at), Some(a)) = (self.layout.choices, &self.address) else {

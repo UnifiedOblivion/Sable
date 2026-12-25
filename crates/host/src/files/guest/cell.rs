@@ -84,11 +84,24 @@ impl Lists {
                 Target::Items { folder, names, .. } => (folder, names),
             };
             if folder.as_os_str().is_empty() {
-                let path = names.first().map(std::path::Path::new);
-                let (parent, last) = split(parsed(path.ok_or(E_INVALIDARG)?)?);
+                if let [one] = &names[..] {
+                    let (parent, last) = split(parsed(std::path::Path::new(one))?);
+                    return Ok(Self {
+                        parent,
+                        items: vec![last],
+                        space: None,
+                    });
+                }
+                // Files of several folders have only the desktop in common,
+                // and that is a list with nothing in it.
+                let all = names.iter().map(std::path::Path::new);
+                let items: Vec<_> = all.filter_map(|p| parsed(p).ok()).collect();
+                if items.is_empty() {
+                    return Err(ERROR_FILE_NOT_FOUND.into());
+                }
                 return Ok(Self {
-                    parent,
-                    items: vec![last],
+                    parent: vec![0, 0],
+                    items,
                     space: None,
                 });
             }

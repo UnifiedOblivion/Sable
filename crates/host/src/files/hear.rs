@@ -4,6 +4,7 @@ use super::*;
 use ::files::{menu::Refusal, Choices};
 use platform_win::listing::{Called, Drive, Ejected, Typed, Used};
 use std::sync::Arc;
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND};
 
 /// A folder that changes all the time is read again this often at most.
 const AGAIN: f64 = 0.3;
@@ -18,6 +19,8 @@ pub enum News {
     SoFar(u64, usize),
     /// The first files of a folder that takes long.
     Begun(u64, Box<work::Ready>),
+    /// What a search below a folder has found so far, or all of it.
+    Below(u64, Box<std::result::Result<::files::Found, Trouble>>),
     Order(u64, ::files::Ordered),
     Icon(icons::Found),
     Picture(pictures::Found),
@@ -145,6 +148,20 @@ impl Manager {
                     self.reveal(i);
                 }
             }
+            News::Below(ticket, answer) => {
+                if (*answer).as_ref().map_or(true, |found| found.end) {
+                    self.work.done(ticket)
+                }
+                let mut all = self.windows.iter_mut();
+                let Some(w) = all.find(|w| w.files.awaits(ticket)) else {
+                    return;
+                };
+                w.files.now = now();
+                w.files.found(ticket, *answer);
+                w.dirty = true;
+                let hwnd = w.hwnd;
+                self.serve(hwnd)
+            }
             News::Order(ticket, order) => {
                 for w in &mut self.windows {
                     w.files.ordered(ticket, order.clone())
@@ -253,7 +270,11 @@ impl Manager {
             }
             News::Settings(prefs, choices, apart) => {
                 // Whoever is in one of them leaves it, as when it is pulled out.
-                if std::mem::replace(&mut self.apart, apart.clone()) != apart {
+                let was = std::mem::replace(&mut self.apart, apart.clone());
+                if was != apart {
+                    for letter in apart.iter().filter(|a| !was.contains(a)) {
+                        self.end_on(Path::new(&format!("{letter}:\\")))
+                    }
                     self.work.places()
                 }
                 if let Some(prefs) = prefs.filter(|p| **p != self.prefs) {
@@ -346,14 +367,18 @@ impl Manager {
             w.files.drive_gone(root);
         }
     }
-    /// Take a drive out for a window. Nothing of ours may hold it: no folder
-    /// that is read, and none that is watched.
-    pub fn eject(&mut self, hwnd: HWND, root: PathBuf) {
+    /// Nobody reads on this drive any longer, and nobody searches it.
+    fn end_on(&mut self, root: &Path) {
         for w in &mut self.windows {
-            for ticket in w.files.stop_on(&root) {
+            for ticket in w.files.stop_on(root) {
                 self.work.stop(ticket)
             }
         }
+    }
+    /// Take a drive out for a window. Nothing of ours may hold it: no folder
+    /// that is read, and none that is watched.
+    pub fn eject(&mut self, hwnd: HWND, root: PathBuf) {
+        self.end_on(&root);
         self.work.pictures.leave(&root);
         self.work.looks.leave(&root);
         self.watch();
@@ -368,6 +393,11 @@ impl Manager {
             Opened::Started => return,
             Opened::Folder(to) => w.files.show(&to, vec![]),
             Opened::Failed(code) => {
+                if [ERROR_FILE_NOT_FOUND.0, ERROR_PATH_NOT_FOUND.0].contains(&code) {
+                    // What a search has found is not watched. It leaves the
+                    // list when it turns out to be gone.
+                    w.files.is_gone(path)
+                }
                 let name = path.file_name().unwrap_or(path.as_os_str());
                 w.files.note = Some(words::not_opened(&name.to_string_lossy(), code))
             }

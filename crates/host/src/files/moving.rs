@@ -167,6 +167,15 @@ fn rest(report: &Report) -> Rest<'_> {
     report.rest.iter().map(|(p, e)| (jobs::key(p), e)).collect()
 }
 impl Did {
+    /// The places files have left, and those they are at now.
+    fn moved(&self, back: bool) -> (&[PathBuf], &[PathBuf]) {
+        match back {
+            true => (&self.came, &self.was),
+            // What was copied is still where it was.
+            false if self.stays => (&[], &self.came),
+            false => (&self.was, &self.came),
+        }
+    }
     fn of(ask: &Ask, report: &Report, binned: &[Binned]) -> Self {
         let rest = rest(report);
         // The name a file has now, or none where nothing was done with it.
@@ -286,6 +295,21 @@ fn refusal(why: &Trouble) -> Refusal {
         Trouble::Missing | Trouble::Gone | Trouble::Changed => Refusal::Missing,
         Trouble::BadName | Trouble::Name => Refusal::Name,
         _ => Refusal::Other,
+    }
+}
+/// The files a job was to do something with, and that are there no more.
+fn missing(over: &Over) -> Vec<PathBuf> {
+    let left = |e: &Ended| matches!(e.end, End::Failed(Trouble::Missing));
+    match over {
+        Over::Done(report) => {
+            let all = report.rest.iter().filter(|r| left(&r.1));
+            all.map(|r| r.0.clone()).collect()
+        }
+        Over::Refused(why) => {
+            let all = why.iter().filter(|w| matches!(w.1, Trouble::Missing));
+            all.map(|w| w.0.clone()).collect()
+        }
+        Over::Dropped | Over::Nobody(_) => vec![],
     }
 }
 /// The files that have not got the names they were given.
@@ -647,6 +671,7 @@ impl Manager {
             (Some(Ask::Rename(pairs)), Some(n)) => Some((n, not_renamed(pairs, over))),
             _ => None,
         };
+        let missing = missing(over);
         let left = names.as_ref().is_some_and(|n| !n.1.is_empty());
         let (kind, trouble) = (job.kind, job.has_trouble() || left);
         if !trouble && moving.first == Some(number) {
@@ -682,6 +707,12 @@ impl Manager {
             moving.forget(number)
         }
         after_all.into_iter().for_each(|n| self.put_away(n));
+        if !missing.is_empty() {
+            // The line says so. A list of what was found learns it only here.
+            for w in &mut self.windows {
+                w.files.settled(&missing, &[], None)
+            }
+        }
         if let Some((n, refused)) = names {
             self.post.send(match boxed {
                 true => News::Renamed(n, refused),
@@ -694,24 +725,20 @@ impl Manager {
             self.take_along(&did, back)
         }
         if let Some(did) = led {
+            self.tell_found(&did, false, None);
             self.take_along(&did, false)
         }
     }
     /// Choose what a job has brought, and read the folders it was about.
     fn settle(&mut self, by: By, did: &Did, back: bool, new: bool) {
-        let (gone, here) = match back {
-            true => (&did.came[..], &did.was[..]),
-            // What was copied is still where it was.
-            false if did.stays => (&[][..], &did.came[..]),
-            false => (&did.was[..], &did.came[..]),
-        };
+        self.tell_found(did, back, Some(by));
+        let (gone, here) = did.moved(back);
         let (gone, here) = (by_folder(gone), by_folder(here));
         for (folder, _) in gone.iter().chain(&here) {
             self.is_new(folder)
         }
         if let Some(i) = self.at(HWND(by.window as _)) {
             let f = &mut self.windows[i].files;
-            f.now = now();
             for (folder, _) in &gone {
                 f.taken(folder, by.acts)
             }
@@ -721,6 +748,17 @@ impl Manager {
             self.windows[i].dirty = true
         }
         self.look_again()
+    }
+    /// What a search has found is watched by nobody, wherever it is shown. It
+    /// hears of the files themselves, each by its whole path.
+    fn tell_found(&mut self, did: &Did, back: bool, by: Option<By>) {
+        let (gone, here) = did.moved(back);
+        for w in &mut self.windows {
+            let own = by.filter(|by| HWND(by.window as _) == w.hwnd);
+            w.files.now = now();
+            w.files.settled(gone, here, own.map(|by| by.acts));
+            w.dirty = true
+        }
     }
     /// What a step back is about, for the menus.
     fn know_turns(&mut self) {

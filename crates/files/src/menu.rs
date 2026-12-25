@@ -32,7 +32,14 @@ pub use look::MenuSkin;
 /// only when somebody needs them: there may be a hundred thousand.
 #[derive(Clone, Debug)]
 pub struct Picked {
+    /// The folder all of them lie in. Where a search has found them in
+    /// several, the one that was looked through.
     pub folder: PathBuf,
+    /// They lie in several folders, so none of them is said by that one and a
+    /// name.
+    pub scattered: bool,
+    /// The folder that was read, or looked through.
+    top: PathBuf,
     list: Arc<Listing>,
     rows: Vec<u32>,
     pub folders: usize,
@@ -40,11 +47,20 @@ pub struct Picked {
     called: HashMap<u32, OsString>,
 }
 impl Picked {
-    pub fn new(folder: PathBuf, list: Arc<Listing>, rows: Vec<u32>) -> Self {
+    pub fn new(top: PathBuf, list: Arc<Listing>, rows: Vec<u32>) -> Self {
         let is_folder = |i: &&u32| list.is(**i as usize, FOLDER);
         let folders = rows.iter().filter(is_folder).count();
+        let within = |i: &u32| list.folder(*i as usize);
+        let first = rows.first().filter(|_| list.is_search());
+        let scattered = first.is_some_and(|f| rows.iter().any(|i| within(i) != within(f)));
+        let folder = match first.filter(|_| !scattered) {
+            Some(i) => list.folder_in(&top, *i as usize),
+            None => top.clone(),
+        };
         Self {
             folder,
+            scattered,
+            top,
             list,
             rows,
             folders,
@@ -72,17 +88,27 @@ impl Picked {
     pub fn count(&self) -> usize {
         self.rows.len()
     }
+    /// A search has found them.
+    pub fn is_found(&self) -> bool {
+        self.list.is_search()
+    }
     pub fn files(&self) -> usize {
         self.rows.len() - self.folders
     }
-    pub fn names(&self) -> Vec<OsString> {
-        self.rows.iter().map(|i| self.name(*i)).collect()
+    /// What they are called in [`folder`](Self::folder). None where they lie in
+    /// several: a name would not say which of two is meant.
+    pub fn names(&self) -> Option<Vec<OsString>> {
+        let names = || self.rows.iter().map(|i| self.name(*i)).collect();
+        (!self.scattered).then(names)
     }
     /// Where they are. What lies in the bin goes by where it was.
     pub fn paths(&self) -> Vec<PathBuf> {
         let path = |i: &u32| match self.list.binned(*i as usize) {
             Some(binned) => binned.from.clone(),
-            None => self.folder.join(self.name(*i)),
+            None => {
+                let folder = self.list.folder_in(&self.top, *i as usize);
+                folder.join(self.name(*i))
+            }
         };
         self.rows.iter().map(path).collect()
     }
@@ -106,6 +132,9 @@ pub enum On {
     Binned(Picked),
     /// The empty space of a folder, or of the bin.
     Folder(PathBuf),
+    /// The empty space among what a search has found below this folder. It is
+    /// no folder that something could be put into.
+    Found(PathBuf),
     /// A folder or a drive at the side or on a page, or one of the places.
     Place(PathBuf),
     /// A tab by its place, and the folder it shows.
@@ -119,14 +148,14 @@ impl On {
     pub fn folder(&self) -> &PathBuf {
         match self {
             On::Files(p) | On::Binned(p) => &p.folder,
-            On::Folder(p) | On::Place(p) | On::Tab(_, p) | On::Dropped(p, _) => p,
+            On::Folder(p) | On::Found(p) | On::Place(p) | On::Tab(_, p) | On::Dropped(p, _) => p,
         }
     }
     /// Everything it is about.
     pub fn paths(&self) -> Vec<PathBuf> {
         match self {
             On::Files(p) | On::Binned(p) => p.paths(),
-            On::Folder(p) | On::Place(p) | On::Tab(_, p) | On::Dropped(p, _) => vec![p.clone()],
+            _ => vec![self.folder().clone()],
         }
     }
     /// The place that it is, or is in, where that is no folder on a drive.

@@ -343,7 +343,7 @@ impl Files {
     /// A page has something to say only where the filter leaves nothing of it.
     pub(crate) fn page_state(&self, page: &Page, filter: &str) -> Option<words::State> {
         let none = !filter.trim().is_empty() && self.on_page(page, filter).is_empty();
-        none.then(|| words::no_match(filter))
+        none.then(|| words::no_match(filter, false))
     }
     /// The keyboard is on a page, and not among the files of a folder.
     pub(crate) fn has_page(&self) -> bool {

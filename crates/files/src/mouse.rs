@@ -431,6 +431,7 @@ impl Files {
         }
     }
     pub fn moved(&mut self, at: (f32, f32), m: Mods) {
+        self.points |= self.pointer != Some(at);
         self.pointer = Some(at);
         self.over = self.spot(at);
         let from = self.held.from;
@@ -606,7 +607,11 @@ impl Files {
             Spot::Path(_) => self.act(Deed::EditPath),
             Spot::Inside(i, k) => self.list_inside(i, k),
             Spot::ClearFilter(_) => self.clear_filter(),
-            Spot::Filter(_) => self.act(Deed::Filter),
+            Spot::Filter(_) => self.begin_filter(),
+            Spot::Below(i) => {
+                self.tabs[self.tab].pane = i;
+                self.act(Deed::Below)
+            }
             Spot::Split => self.act(Deed::Split),
             Spot::Preview => self.act(Deed::Beside),
             Spot::ClosePeek => self.close_peek(),
@@ -759,10 +764,13 @@ impl Files {
     /// more to come.
     pub fn step(&mut self, dt: f64) -> bool {
         let (now, px) = (self.now, 1. / self.scale as f64);
-        let mut more = false;
+        let (mut more, mut wants) = (false, vec![]);
         for pane in self.panes_mut() {
+            wants.extend(pane.step_below(now));
             more |= pane.step(now, dt, px)
         }
+        self.wants.extend(wants);
+        self.take_all_waiting();
         more |= self.step_views(dt) | self.step_batch(dt) | self.step_ledger(dt);
         more |= self.step_drag(dt);
         if let Some((entry, _)) = self.slow.take_if(|s| s.1 - now < 1e-3) {
@@ -820,6 +828,7 @@ pub(crate) fn pane_of(spot: Spot) -> Option<usize> {
         Spot::Path(i)
         | Spot::Filter(i)
         | Spot::ClearFilter(i)
+        | Spot::Below(i)
         | Spot::Blank(i)
         | Spot::Group(i, _)
         | Spot::FoldGroup(i, _)

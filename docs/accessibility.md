@@ -42,7 +42,7 @@ Moving along the tabs of a Notch shows each tab as you reach it.
 | Space | Show what is in a file. The arrow keys turn its pages when the preview has the keyboard, and Shift+Left and Shift+Right change its width |
 | Alt+Left, Alt+Right, Alt+Up | Back, forward, and to the folder above |
 | Ctrl+L | Type a path |
-| Ctrl+F | Filter the list |
+| Ctrl+F | Filter the list. Pressed again in the filter, it looks in the folders below as well, and Esc ends that |
 | Ctrl+T, Ctrl+W, Ctrl+Tab | New tab, close it, next tab |
 | `Ctrl+\`, then Tab | Show two folders, and go to the other one |
 | Ctrl+H | Show or hide hidden files |

@@ -11,7 +11,11 @@ use super::{
     News, Post,
 };
 use files::{Choices, First, Loaded, Ordered};
-use platform_win::{apart, clipboard, listing::*, storage, Apartment};
+use platform_win::{
+    apart, clipboard,
+    listing::{self, *},
+    storage, Apartment,
+};
 use render::{Image, Preferences};
 use std::{
     collections::HashMap,
@@ -42,6 +46,24 @@ const SHELL: Duration = Duration::from_millis(200);
 /// Before the process ends it is waited for no longer than this.
 const READS: Duration = Duration::from_secs(3);
 
+/// More files than this are not looked for. Nobody reads as many, and each
+/// takes about as much memory as one in a folder.
+const MOST: usize = 100_000;
+/// Between two parts of what a search has found, at least.
+const BETWEEN: Duration = Duration::from_millis(60);
+
+/// What is looked for in a folder and in all below it.
+pub struct Hunt {
+    pub ticket: u64,
+    pub path: PathBuf,
+    /// The words of the filter.
+    pub text: String,
+    pub sort: Sort,
+    pub choices: Choices,
+    /// Of an icon, in pixels.
+    pub px: u32,
+    pub hands: usize,
+}
 /// What will be seen of a folder first, by what the user has chosen.
 #[derive(Clone, Debug)]
 pub struct View {
@@ -143,6 +165,74 @@ impl Work {
             if !stop.load(Ordering::Relaxed) {
                 post.send(News::Loaded(ticket, Box::new(answer)))
             }
+        })
+    }
+    /// Look for files in a folder and in all below it. What is found goes to
+    /// the window in parts: the next one once the last was in a picture, and
+    /// not before it has rested as long as eight of them take.
+    pub fn below(&mut self, of: Hunt) {
+        let stop = Arc::new(AtomicBool::new(false));
+        self.stops.insert(of.ticket, stop.clone());
+        let post = self.post.clone();
+        away("below", move || {
+            let Hunt {
+                ticket,
+                path,
+                text,
+                sort,
+                ..
+            } = of;
+            let laid = |list: Listing| {
+                let names = Arc::new(by_name(&list));
+                let (order, groups) = in_order(&list, &names, sort, of.px);
+                Loaded {
+                    path: path.clone(),
+                    list: Arc::new(list),
+                    names,
+                    order,
+                    groups,
+                    sort,
+                    at: None,
+                    free: None,
+                }
+            };
+            let mut held = Arc::new(());
+            let mut next = Instant::now() + BETWEEN;
+            let mut tell = |list: &Listing, reached: Reached| {
+                let began = Instant::now();
+                if began < next || Arc::strong_count(&held) > 1 {
+                    return false;
+                }
+                held = Arc::new(());
+                let found = ::files::Found {
+                    loaded: laid(list.clone()),
+                    reached,
+                    end: false,
+                    held: held.clone(),
+                };
+                post.send(News::Below(ticket, Box::new(Ok(found))));
+                next = Instant::now() + BETWEEN.max(began.elapsed() * 8);
+                true
+            };
+            let seen = of.choices.seen();
+            let below = Below {
+                top: &path,
+                hands: of.hands,
+                most: MOST,
+                seen: &|list, i| seen.shows(|mark| list.is(i, mark)),
+                wanted: &|list| ::files::matches(list, &text),
+            };
+            let all = listing::below(&below, &stop, &mut tell);
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let all = all.map(|(list, reached)| ::files::Found {
+                loaded: laid(list),
+                reached,
+                end: true,
+                held: Arc::new(()),
+            });
+            post.send(News::Below(ticket, Box::new(all)))
         })
     }
     pub fn stop(&mut self, ticket: u64) {
@@ -587,7 +677,7 @@ fn first_icons(l: &Loaded, v: &View, icons: &Arc<Icons>) -> (Vec<(Box<str>, Kind
         }
         if v.may_look && has_own_icon(ending) && !l.list.is(i, AWAY) {
             let binned = l.list.binned(i).map(|b| b.place.clone());
-            let path = binned.unwrap_or_else(|| l.path.join(l.list.part(i)));
+            let path = binned.unwrap_or_else(|| l.list.path_in(&l.path, i));
             wait += usize::from(icons.own(&l.list, entry, path, px, &send, &mut own))
         }
     }

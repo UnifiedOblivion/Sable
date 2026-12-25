@@ -2,7 +2,7 @@
 //! picture, so nothing can be left behind from the one before.
 use super::{line, marks, Skin};
 use crate::{
-    layout::{state_y, BAR_ROOM, HEAD, INSET, TEXT},
+    layout::{state_y, BAR_ROOM, HEAD, INSET, SMALL, TEXT},
     tile::{tag, tag_line, told},
     Files, Folder, PaneLayout, Part, Rect, Spot,
 };
@@ -366,12 +366,31 @@ impl Files {
             // Its new name is being written there.
             return;
         }
-        if let Some(tag) = hides.then(|| tag(f, entry)).flatten() {
-            // What the file is, apart from what its name makes of it.
-            let wide = c.renderer().width_of(&tag_line(&tag)) + 12.;
-            room -= wide + 8.;
-            let end = from + c.renderer().line_width(&name, TEXT, 0).min(room) + 8.;
-            marks::ending(c, &tag, (end, y), wide, 16.)
+        // Behind the name: what the file is, apart from what its name makes of
+        // it, and the folder it was found in. The name comes first, but leaves
+        // some of the way in sight.
+        let tag = hides.then(|| tag(f, entry)).flatten();
+        let tag = tag.map(|t| (c.renderer().width_of(&tag_line(&t)) + 12., t));
+        let way = f.found_in(entry).map(|way| {
+            let wide = c.renderer().line_width(&way, SMALL, 0) + 1.;
+            (wide.min((room * 0.4).min(120.)), way)
+        });
+        if tag.is_some() || way.is_some() {
+            let end = from + room;
+            room -= tag.as_ref().map_or(0., |t| t.0 + 8.);
+            room -= way.as_ref().map_or(0., |w| w.0 + 10.);
+            let mut at = from + c.renderer().line_width(&name, TEXT, 0).min(room);
+            if let Some((wide, tag)) = tag {
+                marks::ending(c, &tag, (at + 8., y), wide, 16.);
+                at += wide + 8.
+            }
+            if let Some((_, way)) = way {
+                let at = at + 10.;
+                c.line_of(Line {
+                    cut: Cut::Middle,
+                    ..line(&way, at, y, end - at, SMALL, inks.quiet)
+                });
+            }
         }
         let whole = Line {
             cut: Cut::Middle,

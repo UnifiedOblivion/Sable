@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 /// The rest of a path below a folder, in whatever letters both are written.
 /// Empty where it is the folder itself.
-fn below<'a>(path: &'a Path, folder: &Path) -> Option<&'a Path> {
+pub(crate) fn below<'a>(path: &'a Path, folder: &Path) -> Option<&'a Path> {
     let mut parts = path.components();
     for part in folder.components() {
         let own = parts.next()?.as_os_str().to_string_lossy();
@@ -55,6 +55,9 @@ impl Pane {
             // It may be on another drive, and is another folder there. That
             // comes with its files.
             f.at = None
+        }
+        if moved && self.is_below() {
+            return self.search_goes_along(now);
         }
         let on_the_way = self.going.as_ref().and_then(|g| led(&g.path, ways));
         if let Some(path) = on_the_way {

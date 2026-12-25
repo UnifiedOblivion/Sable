@@ -92,6 +92,7 @@ fn number(spot: Spot) -> Option<i32> {
         Spot::Ledger(ledger::Press::Row(i)) => (40, 0, i),
         // As many kinds as a row has buttons.
         Spot::Ledger(ledger::Press::Act(row, k)) => (41 + k.min(7) as i32, 0, row),
+        Spot::Below(p) => (49, p, 0),
         _ => return None,
     };
     Some(numbered(kind, pane, i))
@@ -118,9 +119,13 @@ const NAME_LINE: i32 = 36;
 /// The heading of a group.
 const GROUP: i32 = 37;
 /// The number of a file. The one its drive knows it by stays when others
-/// come and go beside it.
-fn row_number(list: &Listing, entry: u32, pane: usize) -> i32 {
+/// come and go beside it. What a search has found goes by its place in that
+/// search, for one file may lie in two folders. In the next search it has
+/// another number, so whoever still has the old one means nothing, and never
+/// another file.
+fn row_number(list: &Listing, search: u64, entry: u32, pane: usize) -> i32 {
     let own = match list.id(entry as usize) {
+        _ if list.is_search() => (search & 0xfff) << 17 | entry as u64,
         0 => entry as u64,
         id => id,
     };
@@ -131,6 +136,8 @@ fn row_number(list: &Listing, entry: u32, pane: usize) -> i32 {
 struct Rows {
     pane: usize,
     list: Arc<Listing>,
+    /// Which search has found them.
+    search: u64,
     /// The few that are called otherwise by now.
     given: HashMap<u32, String>,
     choices: Choices,
@@ -173,6 +180,7 @@ impl Rows {
         Self {
             pane,
             list: f.list.clone(),
+            search: f.search,
             given: f.given(),
             choices: f.choices,
             rows: f.rows.clone(),
@@ -193,13 +201,15 @@ impl Rows {
         let given = self.given.get(&entry).map(|n| &**n);
         self.choices.title(&self.list, entry, given)
     }
+    fn number(&self, entry: u32) -> i32 {
+        row_number(&self.list, self.search, entry, self.pane)
+    }
     fn row_of(&self, id: i32) -> Option<u32> {
         let all = self.places.get_or_init(|| {
             let mut all = HashMap::with_capacity(self.rows.len());
             for (row, i) in self.rows.iter().enumerate() {
                 // Of two with one number the first counts, as everywhere.
-                let number = row_number(&self.list, *i, self.pane);
-                all.entry(number).or_insert(row as u32);
+                all.entry(self.number(*i)).or_insert(row as u32);
             }
             all
         });
@@ -215,6 +225,11 @@ impl Rows {
             let ending = self.list.extension(self.list.kind(i));
             let ending = if is(FOLDER) { "" } else { ending };
             said.push(words::hides_signs(ending))
+        }
+        // Several may have one name. The folder tells them apart.
+        let way = self.list.way(i);
+        if !way.is_empty() {
+            said.push(words::found_in(&String::from_utf8_lossy(way)))
         }
         for by in &self.columns {
             let mut text = String::new();
@@ -258,11 +273,7 @@ impl Rows {
             help: self.more(entry),
             chosen: Some(self.chosen.has(entry)),
             place: Some((row as i32 + 1, self.rows.len() as i32)),
-            ..blank(
-                row_number(&self.list, entry, self.pane),
-                Part::ListItem,
-                self.name(entry),
-            )
+            ..blank(self.number(entry), Part::ListItem, self.name(entry))
         })
     }
 }
@@ -284,15 +295,14 @@ impl Long for Rows {
             Sought::Chosen(on) => self.chosen.has(**entry) == *on,
         };
         let entry = self.rows.get(from..)?.iter().find(is)?;
-        Some(row_number(&self.list, *entry, self.pane))
+        Some(self.number(*entry))
     }
     fn chosen(&self, most: usize) -> Vec<i32> {
         if self.chosen.count() == 0 {
             return vec![];
         }
         let chosen = self.rows.iter().filter(|i| self.chosen.has(**i));
-        let number = |i: &u32| row_number(&self.list, *i, self.pane);
-        chosen.take(most).map(number).collect()
+        chosen.take(most).map(|i| self.number(*i)).collect()
     }
     fn grid(&self) -> Option<(i32, i32)> {
         let across = self.across?;
@@ -308,7 +318,7 @@ impl Long for Rows {
         let (run, above) = self.runs.get(run.checked_sub(1)?)?;
         let row = run.start + (line - above) * across + column;
         let entry = self.rows.get(row).filter(|_| row < run.end)?;
-        Some(row_number(&self.list, *entry, self.pane))
+        Some(self.number(*entry))
     }
     fn place(&self, id: i32) -> Option<(i32, i32)> {
         let (row, across) = (self.row_of(id)? as usize, self.across?);
@@ -445,6 +455,7 @@ impl Maker<'_> {
                 }
             }
             Spot::Preview => e.on = Some(f.beside.on),
+            Spot::Below(p) => e.on = Some(f.panes()[p].is_below()),
             Spot::Fold => e.open = Some(!f.is_folded()),
             Spot::Pin(_) | Spot::Place(_) | Spot::Drive(_) => {
                 let here = f.pane().shown_path(f.now);
@@ -505,6 +516,7 @@ impl Maker<'_> {
         }
         let called = match p.page {
             Some(_) => name,
+            None if p.is_found() => words::found_below(&name),
             None => words::files_in(&name),
         };
         let list = blank(LIST + i as i32, Part::List, called);
@@ -735,7 +747,7 @@ fn focus(f: &Files) -> Option<i32> {
         ::files::Part::List => match f.pane().folder.as_ref() {
             Some(folder) if f.state(pane).is_none() => match (folder.on_head, folder.cursor) {
                 (Some(of), _) => number(Spot::Group(pane, of)),
-                (_, Some(entry)) => Some(row_number(&folder.list, entry, pane)),
+                (_, Some(entry)) => Some(row_number(&folder.list, folder.search, entry, pane)),
                 _ => Some(LIST + pane as i32),
             },
             _ => number(Spot::Step(pane)),
@@ -780,6 +792,7 @@ pub(super) fn tree(files: &Files, from: (i32, i32)) -> Tree {
                 | Spot::Crumb(..)
                 | Spot::Inside(..)
                 | Spot::ClearFilter(_)
+                | Spot::Below(_)
                 | Spot::View
                 | Spot::Split
                 | Spot::Preview
@@ -911,10 +924,15 @@ impl Heard {
         let there = state.is_some() || pane.folder.is_some() || pane.page.is_some();
         if there && self.at.as_ref() != Some(&at) {
             self.at = Some(at);
-            now.push(match state {
-                Some(state) => [state.title, state.more].join(" ").trim().into(),
-                None => words::arrived(&f.title(f.tab), &f.tally()),
-            })
+            // What a search finds is told once, when it is over, and it says
+            // that itself.
+            let searches = pane.is_below() && (pane.looks_below() || !now.is_empty());
+            if !searches {
+                now.push(match state {
+                    Some(state) => [state.title, state.more].join(" ").trim().into(),
+                    None => words::arrived(&f.title(f.tab), &f.tally()),
+                })
+            }
         }
         let wrong = pane.trouble.is_some() || pane.is_slow(f.now);
         if !now.is_empty() && (all || wrong) {
@@ -1000,7 +1018,7 @@ pub(super) fn asked(f: &mut Files, id: i32, verb: Verb) {
         let pane = usize::from(id & PANE != 0);
         let folder = f.panes().get(pane).and_then(|p| p.folder.as_ref());
         let row = folder.and_then(|folder| {
-            let is = |i: &u32| row_number(&folder.list, *i, pane) == id;
+            let is = |i: &u32| row_number(&folder.list, folder.search, *i, pane) == id;
             folder.rows.iter().position(is)
         });
         let Some(row) = row else { return };
