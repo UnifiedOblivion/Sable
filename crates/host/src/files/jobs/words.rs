@@ -238,6 +238,7 @@ pub fn nothing(job: &Job) -> String {
     let nothing = match job.kind {
         Some(Kind::Undo) => "Nothing was undone",
         Some(Kind::Redo) => "Nothing was done again",
+        Some(Kind::NewFolder) => return not_made(&job.about.first),
         _ => return "Nothing was changed".into(),
     };
     let State::Over(Over::Refused(why)) = &job.state else {
@@ -521,9 +522,22 @@ pub fn answer(clash: &Clash, answer: Answer) -> &'static str {
         (Answer::Yes, _) => "Go on without it",
     }
 }
-/// The one file that was not done, and why, for the line at the foot.
-pub fn failed(path: &Path, why: &Trouble) -> String {
-    format!("“{}” is left. {}", name(path), trouble(why))
+/// The one file that was not done, and why, for the line at the foot. Where
+/// nobody has said which one it was, it is said of the job.
+pub fn failed(job: &Job, path: &Path, why: &Trouble) -> String {
+    let what = match job.kind {
+        _ if path.as_os_str().is_empty() => return over(job),
+        // It never was there.
+        Some(Kind::NewFolder) => not_made(path),
+        _ => format!("“{}” is left", name(path)),
+    };
+    format!("{what}. {}", trouble(why))
+}
+fn not_made(path: &Path) -> String {
+    match path.as_os_str().is_empty() {
+        true => "The folder was not made".into(),
+        false => format!("“{}” was not made", name(path)),
+    }
 }
 /// All there is to say about one file of a report.
 pub fn ended(e: &Ended) -> String {

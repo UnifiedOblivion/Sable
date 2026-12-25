@@ -124,7 +124,7 @@ fn line(moving: &Moving, job: &Job, at: f64) -> Doing {
                         step(Step::Again, said_as::AGAIN)
                     }
                     d.what = match one.why {
-                        Some(why) => said_as::failed(one.path, why),
+                        Some(why) => said_as::failed(job, one.path, why),
                         None => format!("“{}”: {}", said_as::name(one.path), one.said),
                     };
                     // That the others are done, for one of many or in a folder.
@@ -148,7 +148,8 @@ fn line(moving: &Moving, job: &Job, at: f64) -> Doing {
             }
             d.steps.push((Step::Close, said_as::CLOSE.into()));
             // The sheet has all of them for each file.
-            d.brief = (!left.is_empty()).then(|| (Step::See, said_as::SEE.into()));
+            let named = left.iter().any(|l| !l.path.as_os_str().is_empty());
+            d.brief = named.then(|| (Step::See, said_as::SEE.into()));
             d.loud = true
         }
         State::Over(_) => {

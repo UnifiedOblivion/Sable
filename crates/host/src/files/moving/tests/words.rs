@@ -112,3 +112,36 @@ fn a_folder_that_was_ended_in_the_middle_is_not_called_done() {
         room.end()
     })
 }
+/// The engine may say why without saying of what. No line has an empty name in
+/// it, and a folder that was not made is not "left".
+#[test]
+fn a_folder_that_was_not_made_has_its_name() {
+    on_stage(|| {
+        let room = Room::new("notmade");
+        room.file("here/a.txt", "a");
+        open_in(&room, "here");
+        for path in [PathBuf::new(), room.at("here/New folder")] {
+            manager(|m| {
+                let by = m.by(m.windows[0].hwnd);
+                let name = Name::text(said_as::NEW_FOLDER).unwrap();
+                let ask = Ask::NewFolder(room.at("nowhere"), name);
+                m.begin(by, ask, Mine::default());
+                let board = &mut m.moving.as_mut().unwrap().jobs.board;
+                let number = board.jobs.last().unwrap().number;
+                let why = vec![(path, Trouble::Denied)];
+                let said = board.hear(number, fileops::talk::Hear::Refused(why), now());
+                m.hear_job(said.unwrap());
+                m.line_up(true)
+            });
+            let line = "“New folder” was not made. Windows doesn’t allow this here";
+            assert_eq!(manager(line_of).unwrap().as_deref(), Some(line));
+            manager(|m| {
+                let hwnd = m.windows[0].hwnd;
+                let number = m.windows[0].files.doing().unwrap().number;
+                m.step_of_job(hwnd, number, Step::Close)
+            });
+        }
+        leave();
+        room.end()
+    })
+}

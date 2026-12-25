@@ -452,7 +452,7 @@ fn no_name_turns_the_words_round() {
         doing(&job),
         words::behind(&job),
         turn(&turned),
-        words::failed(bad, &Trouble::Half(name())),
+        words::failed(&job, bad, &Trouble::Half(name())),
         words::trouble(&Trouble::Busy(vec![holder])),
         words::note(&Note::OldNamed(name())),
         words::note(&Note::Elsewhere(bad.join("x"))),

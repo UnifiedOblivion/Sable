@@ -216,7 +216,11 @@ fn word_of<'a>(job: &'a Job, over: &'a Over) -> Option<(&'a Path, String)> {
             let (path, ended) = failed.or_else(|| job.told().next().map(|(_, r)| r))?;
             (path, words::ended(ended))
         }
-        Over::Refused(why) => why.first().map(|(p, why)| (p, words::trouble(why)))?,
+        // Of a job as a whole the engine gives a reason and no file.
+        Over::Refused(why) => {
+            let mut named = why.iter().filter(|w| !w.0.as_os_str().is_empty());
+            named.next().map(|(p, why)| (p, words::trouble(why)))?
+        }
         Over::Dropped | Over::Nobody(_) => return None,
     };
     Some((path, says::about(path, &what)))
