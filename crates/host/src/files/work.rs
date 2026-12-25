@@ -188,22 +188,23 @@ impl Work {
     }
     /// Start the programs of files, one after another.
     pub fn open(&self, hwnd: HWND, paths: Vec<PathBuf>) {
-        #[cfg(test)]
-        {
-            let _ = hwnd;
-            println!("OPENS {paths:?}")
+        if cfg!(test) {
+            println!("OPENS {paths:?}");
+            // Only the tour that looks for the code of others goes on. Its
+            // file is of the tests' own type, which their own library opens.
+            if std::env::var_os("SABLE_TOUR").is_none() {
+                return;
+            }
         }
-        #[cfg(not(test))]
-        self.open_really(hwnd, paths)
-    }
-    #[cfg_attr(test, allow(dead_code))]
-    fn open_really(&self, hwnd: HWND, paths: Vec<PathBuf>) {
         let (post, hwnd) = (self.post.clone(), hwnd.0 as isize);
         away("open", move || {
             for path in paths {
                 if opens_inside(&path) {
                     // Another maker's library would come into this process.
                     post.send(News::OpensInside(hwnd, path));
+                    continue;
+                }
+                if cfg!(test) {
                     continue;
                 }
                 let done = open_file(&path);
