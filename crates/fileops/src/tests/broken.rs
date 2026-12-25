@@ -479,6 +479,19 @@ fn a_file_that_is_still_to_be_copied_is_not_replaced() {
     assert_eq!(r, Outcome::Halted(Trouble::Failing));
     assert_eq!(read(&room, "a/d/o").as_deref(), Some("outer"));
     assert!(!room.at("a/o").exists());
+    // The one that Windows makes is not encrypted here, and the user is asked.
+    let Outcome::Waiting(q) = w.engine.run(id, &Unwatched, true) else {
+        panic!("nothing is asked")
+    };
+    w.engine.answer(id, &[(q[0].id, Answer::Yes)]).unwrap();
+    let Outcome::Settled(ends) = w.engine.run(id, &Unwatched, false) else {
+        panic!("it waits")
+    };
+    let failed = ends.iter().filter(|e| matches!(e.end, End::Failed(_)));
+    assert_eq!(failed.count(), ROW, "{ends:?}");
+    assert_eq!(read(&room, "a/o").as_deref(), Some("outer"));
+    assert_eq!(read(&room, "a/d/o").as_deref(), Some("inner"));
+    clean(&room).unwrap();
 }
 
 // --- the real calls ------------------------------------------------------

@@ -2356,12 +2356,15 @@ impl<'a> Run<'a> {
             self.came_to_nothing(n, why)?
         }
         self.put(vec![Record::Proven(proven)])?;
-        // One that is still to be copied, because the drive fails, is not
-        // replaced before that. Whatever was to do so waits with it.
+        // One that is still to be copied, because the drive fails or because
+        // the user is asked about it, is not replaced before that. Whatever was
+        // to do so waits with it.
         let in_hand: HashSet<usize> = ready.iter().map(|w| w.n).collect();
         let untried = |m: &usize| {
-            let open = self.sofar.ends[*m].is_none() && self.job.state[*m].placed.is_none();
-            open && self.fails() && !in_hand.contains(m)
+            let state = &self.job.state[*m];
+            let open = self.sofar.ends[*m].is_none() && state.placed.is_none();
+            let asked = state.waiting.is_some() && state.safe.is_none();
+            open && (self.fails() || asked) && !in_hand.contains(m)
         };
         ready.retain(|w| self.forward(w.n) || !self.replaces_what(w.n).iter().any(untried));
         // A file whose own copy has failed is not replaced: without a bin it
