@@ -39,6 +39,9 @@ const TURNS: f64 = 0.5;
 /// Seconds a window of Files has to be in front for what went wrong to be read
 /// there. When it goes before that, it is told here.
 const READS: f64 = 6.;
+/// Seconds what was asked for here and went well is still news. Something else
+/// may have to be read before it, and it is said after that.
+const STALE: f64 = 60.;
 
 /// Questions that are the same but for the file, and get one answer.
 struct Group {
@@ -546,10 +549,15 @@ impl App {
         self.files_pass_over(front, t);
         // What is still to be read stays.
         let steps = self.deed_steps();
-        let free = match &self.deeds.files.on {
+        let work = &self.deeds.files;
+        let mine = |end: &(u128, f64)| work.job(end.0).is_some_and(|j| j.own);
+        let free = match &work.on {
             None | Some(On::Goes(_)) => true,
             Some(On::Ended { failed: false, .. }) => !steps.speaks(),
-            Some(On::Halted(_) | On::Asks(_) | On::Ended { .. } | On::Told(_)) => false,
+            // It has time, and comes again after this. Whoever has just asked
+            // for something here wants to know what came of that.
+            Some(On::Halted(_)) => work.ends.iter().any(mine),
+            Some(On::Asks(_) | On::Ended { .. } | On::Told(_)) => false,
         };
         if !free || !self.files_may_speak() {
             return;
@@ -576,7 +584,9 @@ impl App {
             return self.files_say(end, On::Told((says, next)));
         }
         let ours = |end: &(u128, f64)| !front || work.job(end.0).is_none_or(|j| j.own);
-        if let Some(i) = work.ends.iter().position(ours) {
+        let mut ends = work.ends.iter();
+        let mine = ends.position(|end| work.job(end.0).is_some_and(|j| j.own));
+        if let Some(i) = mine.or_else(|| work.ends.iter().position(ours)) {
             let (number, since) = work.ends[i];
             let turned = |j: &Job| matches!(j.kind, Some(Kind::Undo | Kind::Redo));
             let ready = |j: &Job| turned(j) || work.way_back(j).is_some();
@@ -608,7 +618,8 @@ impl App {
             };
             let good = !job.has_trouble();
             let shown = front && !job.own && (good || t > since + READS);
-            if shown || good && t > since + BACK as f64 {
+            let old = if job.own { STALE } else { BACK as f64 };
+            if shown || good && t > since + old {
                 work.seen(number)
             } else {
                 work.ends.push_back((number, since))

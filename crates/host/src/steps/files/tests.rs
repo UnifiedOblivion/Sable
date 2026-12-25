@@ -989,6 +989,47 @@ fn a_half_file_is_named_when_a_job_is_called_off() {
     }
     s.end()
 }
+/// Files are dropped on the Dock's bin while a job is held up. One that the
+/// job needs stays where it is, and that is said at once. What did go is said
+/// too, with the step that takes it back, and then the job calls again.
+#[test]
+fn what_the_bin_did_is_said_while_a_job_is_held_up() {
+    let mut s = Stage::new("notch-needed");
+    s.slow(60);
+    let from = s.large(12);
+    let to = s.room.at("b");
+    let n = s.copy(from.clone(), "b");
+    s.until("some of it", |app| {
+        let job = app.deeds.files.job(n);
+        job.and_then(Job::share).is_some_and(|share| share > 0.1)
+    });
+    *s.room.rules.gone.lock().unwrap() = Some(to);
+    let again = Key::Offer(words::AGAIN.into());
+    let held = |app: &App| app.deed_steps().key() == Some(&again);
+    s.until("the trouble", held);
+    let free = s.room.file("c/free.txt", "free");
+    s.app.recycle(vec![from[11].clone()]);
+    s.app.recycle(vec![free.clone()]);
+    s.until("why it stays", |app| {
+        let words = app.deed_steps().words();
+        words.contains("“11.txt”: Another job that is not done needs this file")
+    });
+    let read = s.app.deeds.files.later.contains(&n);
+    assert!(!read, "it did not wait until the job was read");
+    s.until("that the other one went", |app| {
+        app.deeds.files.ends.len() == 1 || app.deed_steps().key() == Some(&Key::Undo)
+    });
+    // It is said once the first was read, however long that takes.
+    wait(&mut s.app, BACK as f64 + 0.1);
+    s.says("“free.txt” moved to the Recycle Bin");
+    assert_eq!(s.app.deed_steps().key(), Some(&Key::Undo));
+    assert_eq!(s.room.in_bin(), [free]);
+    assert!(from[11].exists());
+    wait(&mut s.app, TOLD + 0.1);
+    stood(&mut s.app, BACK + 0.1);
+    s.until("the job again", held);
+    s.end()
+}
 /// No window of Files is open when the stick is put in again. Windows tells
 /// the shell, and the job goes on without anybody having to say so.
 #[test]
