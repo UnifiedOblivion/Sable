@@ -96,8 +96,8 @@ fn not_private(here: &Here, browser: Option<&Browser>) -> Result<(), Not> {
     };
     match here.pc.private(front, here.in_apps, &here.terms()) {
         Ok(true) => {
-            let says = "This is a private window, and Sable does nothing in those. \
-                        Go to a normal one and ask again";
+            let says = "Sable doesn’t work in private windows. \
+                        Switch to a normal window and try again";
             Err(not(says).into())
         }
         _ => Ok(()),
@@ -237,7 +237,11 @@ pub fn web(here: &Here, said: Option<&str>, what: &Web) -> Result<Worked, Not> {
             Some(browser) => Ok(bring(here, &browser.app)?.of(&browser.app.name)),
             None => none(),
         },
-        Web::WhichTab => Ok(not("Go to the tab you mean and say “close this tab”").into()),
+        Web::WhichTab => Ok(
+            not("Couldn’t tell which tab you meant, so nothing was closed. \
+             Switch to it and say “close this tab”")
+            .into(),
+        ),
         what => {
             let Some(browser) = browser(here, said, true)? else {
                 // A tab of a site can still be opened where nothing is.
@@ -294,7 +298,7 @@ fn search(
     let (address, mark) = match &to {
         Search::Site(address, _, Some(mark)) => (address, *mark),
         _ => {
-            let says = format!("{shown}, but Sable can’t pick a result there yet");
+            let says = format!("{shown}, but Sable can’t open a result there yet");
             return Ok(of(unseen(says).into()));
         }
     };
@@ -359,7 +363,7 @@ fn tabs(here: &Here, browser: Browser, what: &Web) -> Result<Worked, Not> {
         };
     };
     if !here.in_apps && what.inside() {
-        return Ok(barred("work its tabs", name).into());
+        return Ok(barred("control tabs or pages", name).into());
     }
     let terms = here.terms();
     let steer = |window, what| here.pc.steer(window, what, &terms);
@@ -535,7 +539,7 @@ fn found_told(found: Found, browser: &str) -> Worked {
 }
 fn alike(name: &str) -> Outcome {
     not(&format!(
-        "More than one tab is called {}. Click the one you mean, then say “close this tab”",
+        "More than one tab is called {}, so nothing was closed. Click the one you mean, then say “close this tab”",
         quoted(name)
     ))
 }
@@ -546,18 +550,18 @@ fn hidden(browser: &str) -> Outcome {
 }
 fn asks_first(browser: &str) -> Outcome {
     not(&format!(
-        "{browser} asks you something first. Answer it there"
+        "{browser} is asking you something first. Answer it there"
     ))
 }
 fn closed_told(came: Result<Closed, Why>, browser: &str) -> Outcome {
     match came {
         Ok(Closed::Gone(name)) => done(format!("Closed {}", quoted(&name))),
         Ok(Closed::Asks(Some(name))) => not(&format!(
-            "{} is still open. {browser} asks you something first",
+            "{} is still open. {browser} is asking whether to leave. Answer it there",
             quoted(&name)
         )),
         Ok(Closed::Asks(None)) => asks_first(browser),
-        Ok(Closed::Many) => not("Several tabs are selected, and all of them would close. \
+        Ok(Closed::Many) => not("Several tabs are selected, so nothing was closed. \
              Click the one you mean and try again"),
         Ok(Closed::Kept(name)) => not(&format!(
             "Couldn’t switch to {}, so nothing was closed",
@@ -575,10 +579,10 @@ fn closed_told(came: Result<Closed, Why>, browser: &str) -> Outcome {
 fn tab_told(came: Tab, browser: &str) -> Worked {
     match came {
         Tab::Chosen(name) => done(format!("Switched to {}", quoted(&name))),
-        Tab::Already(name) => already(&format!("{} is the open tab", quoted(&name))),
+        Tab::Already(name) => already(&format!("{} is already the current tab", quoted(&name))),
         Tab::Missing => not("There’s no other tab"),
         Tab::Hidden => hidden(browser),
-        Tab::Unseen(name) => unseen(format!("Couldn’t confirm that {} came up", quoted(&name))),
+        Tab::Unseen(name) => unseen(format!("Couldn’t confirm switching to {}", quoted(&name))),
         Tab::Stopped => Outcome::Stopped,
     }
     .into()

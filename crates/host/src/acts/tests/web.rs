@@ -494,7 +494,7 @@ fn a_tab_that_is_not_in_sight_is_shown_before_it_goes() {
     for what in [Web::CloseTab(None), Web::Reload] {
         let (says, _) = tell(what);
         assert!(
-            says.starts_with("Vivaldi asks you something first"),
+            says.starts_with("Vivaldi is asking you something first"),
             "{says}"
         );
     }
@@ -522,7 +522,7 @@ fn nothing_is_opened_from_a_private_window() {
         let came = ask(&mut app, std::slice::from_ref(&act));
         let says = says(&came[0]);
         assert!(
-            says.starts_with("This is a private window"),
+            says.starts_with("Sable doesn’t work in private windows"),
             "{act:?} {says}"
         );
         assert!(stand.log().is_empty(), "{act:?}");
@@ -607,7 +607,7 @@ fn close_it_after_a_step_in_a_browser_takes_one_tab_at_most() {
         // From elsewhere nobody knows which tab they mean by now.
         ask(&mut app, &[on(None, what.clone())]);
         from(&mut app, &stand, (1, 7));
-        let told = "Go to the tab you mean and say “close this tab”";
+        let told = "Couldn’t tell which tab you meant, so nothing was closed. Switch to it and say “close this tab”";
         assert_eq!(close_it(&mut app, &stand, "Notepad"), yes(told, ""));
     }
     let (stand, mut app) = pc();
