@@ -3,7 +3,8 @@
 //! The one process that does that stops at its next safe place. What it was
 //! doing stays on record, and the new version goes on with it. Until the
 //! program is replaced its lock is held here, so that no other such process
-//! starts: a window of Files asks for one as soon as its job has stopped.
+//! starts. A window of Files whose job has stopped leaves some seconds for
+//! that, and any other one asks for such a process at once.
 use fileops::{
     sys::Sys,
     work::{self, Lock},
@@ -81,8 +82,8 @@ mod tests {
         }
     }
     /// A job stops in the middle. Nobody goes on with it while the program is
-    /// replaced, though its window asks for that, and then it comes to its end
-    /// by itself.
+    /// replaced, and then it comes to its end by itself. That takes one more
+    /// worker and no other.
     #[test]
     fn a_job_stops_and_goes_on_later() {
         let room = Room::new("way");
@@ -94,10 +95,11 @@ mod tests {
         room.rules.slow.store(0, SeqCst);
         std::thread::sleep(Duration::from_millis(600));
         assert_eq!(room.names("b"), there);
-        // The one that is waiting for the lock now is a newer one.
+        assert_eq!(room.rules.started.load(SeqCst), 1);
         drop(free);
         jobs.join();
         until(&mut jobs, n, Job::is_over);
+        assert_eq!(room.rules.started.load(SeqCst), 2);
         assert!(!jobs.board.job(n).unwrap().has_trouble());
         assert_eq!(room.names("b").len(), MANY);
         drop(jobs);
@@ -110,7 +112,8 @@ mod tests {
         use windows::Win32::System::Com::*;
         unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
         let room = Room::new("waits");
-        let (mut jobs, n) = copying(&room, 1500);
+        room.rules.firm.store(true, SeqCst);
+        let (mut jobs, n) = copying(&room, 3000);
         let mut app = crate::App::new(false).unwrap();
         app.updates.make_way(sys(&room), room.home());
         let mut goes = |what: &str, is: fn(&crate::updates::Updates) -> bool| {

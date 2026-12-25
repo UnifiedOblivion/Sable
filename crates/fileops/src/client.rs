@@ -16,6 +16,11 @@ use std::{
 const COMES_UP: Duration = Duration::from_secs(10);
 /// A worker that goes away this often in a row is not asked again.
 const BREAKS: u32 = 3;
+/// How long nobody is started after a worker that was asked to leave. Whoever
+/// asked it wants the lock, looks for it many times a second, and another
+/// worker would often have it first. It is far more than an update needs, also
+/// on a busy PC. When none comes, or one gives up, the job goes on after that.
+const MAKES_WAY: Duration = Duration::from_secs(5);
 
 type Heard = Box<dyn Fn(u128, Hear) + Send + Sync>;
 type Start = Box<dyn Fn() -> io::Result<()> + Send + Sync>;
@@ -44,6 +49,8 @@ struct State {
     unheard: Vec<(u128, Say)>,
     /// This worker has said something.
     greeted: bool,
+    /// When the last worker went, if it went because it was asked to.
+    left: Option<Instant>,
     pipe: Option<Arc<Pipe>>,
     closed: bool,
     /// The thread that talks has ended.
@@ -386,7 +393,7 @@ impl Inner {
     /// The thread that reads. True when something came to its end, or as far as
     /// it can come now.
     fn listen(&self, pipe: &Pipe) -> bool {
-        let mut good = false;
+        let (mut good, mut leaves) = (false, false);
         while let Ok((number, hear)) = unframe::<Hear>(|into| pipe.read(into)) {
             // Something of a newer worker that this window cannot know.
             let Some(hear) = hear else { continue };
@@ -396,7 +403,8 @@ impl Inner {
                 state.greeted = true;
                 state.unheard.clear();
                 let waits = matches!(hear, Hear::Halted(_));
-                good |= waits || hear == Hear::Leaving;
+                leaves |= hear == Hear::Leaving;
+                good |= waits || leaves;
                 if is_the_last_word(&hear) {
                     good = true;
                     state.open.retain(|s| s.number != number)
@@ -406,12 +414,16 @@ impl Inner {
             }
             (self.heard)(number, hear)
         }
-        self.state.lock().unwrap().pipe = None;
+        let mut state = self.state.lock().unwrap();
+        state.pipe = None;
+        state.left = leaves.then(Instant::now);
+        drop(state);
         self.news.notify_all();
         good
     }
     fn connect(&self) -> io::Result<Pipe> {
-        let begun = Instant::now();
+        let left = self.state.lock().unwrap().left;
+        let mut begun = Instant::now();
         let mut started = None;
         loop {
             match Pipe::connect(&self.name) {
@@ -424,8 +436,11 @@ impl Inner {
             if self.state.lock().unwrap().closed {
                 return Err(io::ErrorKind::Interrupted.into());
             }
+            if left.is_some_and(|l| l.elapsed() < MAKES_WAY) {
+                // Whoever comes up meanwhile is asked, and has its whole time.
+                begun = Instant::now()
             // One that was ending may have been in the way of the first.
-            if started.is_none_or(|s: Instant| s.elapsed() > Duration::from_secs(4)) {
+            } else if started.is_none_or(|s: Instant| s.elapsed() > Duration::from_secs(4)) {
                 (self.start)()?;
                 started = Some(Instant::now())
             }
