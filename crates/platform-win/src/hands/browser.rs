@@ -650,6 +650,7 @@ mod tests {
                     let page = format!(
                         "<!doctype html><title>{name} page</title><h1>{name}</h1>\
                          <div role=tablist><button role=tab>Beta inside</button></div>\
+                         <button>Close</button>\
                          <a href=\"Beta.html\">to beta</a>"
                     );
                     std::fs::write(browser.profile.join(format!("{name}.html")), page).unwrap();
@@ -703,6 +704,13 @@ mod tests {
                 let view = look(app, Some("to beta"), &terms).unwrap();
                 let link = view.items.iter().find(|i| i.kind == Kind::Link).unwrap();
                 println!("the link leads to {:?}", link.leads);
+                // The one of the page, and no cross of a tab or of the window.
+                for word in [Some("close"), None] {
+                    let all = look(app, word, &terms).unwrap().items;
+                    let close = |i: &&Item| i.kind != Kind::Tab && i.name.starts_with("Close");
+                    let all: Vec<_> = all.iter().filter(close).collect();
+                    assert!(all.len() == 1 && all[0].name == "Close", "{all:?}");
+                }
                 for field in look(app, None, &terms).unwrap().items {
                     if field.kind == Kind::Field {
                         println!("field {:?}", field.name)

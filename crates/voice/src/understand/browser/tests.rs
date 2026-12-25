@@ -388,6 +388,58 @@ fn close_it_never_takes_the_whole_browser() {
     });
     assert_eq!(hear("close it", "Google Chrome", Some(&opened)), whole);
 }
+/// The other words for an end point at the same. What is turned off can be the
+/// video too, and nobody knows that here.
+#[test]
+fn to_get_rid_of_it_takes_no_browser_either() {
+    let video = Web::Search {
+        site: Some("youtube".into()),
+        text: "cats".into(),
+        first: true,
+    };
+    for (last, name) in [
+        (Web::NewTab, None),
+        (Web::Back, None),
+        (Web::Tab("Inbox".into()), Some("Inbox")),
+        (video, Some("YouTube")),
+    ] {
+        let last = Last::of(&on("Google Chrome", last));
+        for front in ["Google Chrome", "Notepad"] {
+            for said in [
+                "get rid of it",
+                "get rid of that",
+                "get rid of this one",
+                "shut it down",
+                "shut that down",
+            ] {
+                let tab = match (name, front) {
+                    (Some(name), _) => Web::CloseTab(Some(name.into())),
+                    (None, "Notepad") => Web::WhichTab,
+                    (None, _) => Web::CloseTab(None),
+                };
+                let came = hear(said, front, Some(&last));
+                assert_eq!(came, Some(vec![on("Google Chrome", tab)]), "{said}");
+            }
+            for said in [
+                "turn it off",
+                "turn that off",
+                "switch it off",
+                "shut it off",
+                "turn this one off",
+            ] {
+                assert_eq!(hear(said, front, Some(&last)), None, "{said} {last:?}");
+            }
+        }
+    }
+    // By its name it is all of it.
+    let tab = Last::of(&on("Google Chrome", Web::NewTab));
+    let quit = Act::Quit {
+        app: Some("Google Chrome".into()),
+        force: false,
+    };
+    let came = hear("get rid of Chrome", "Google Chrome", Some(&tab));
+    assert_eq!(came, Some(vec![quit]));
+}
 /// Words that say which tab by its place or its age are no name: "new" is in
 /// the name of many a tab.
 #[test]

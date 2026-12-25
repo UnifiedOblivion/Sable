@@ -1216,6 +1216,10 @@ fn ends(p: Part, cx: &Context, loose: bool) -> Option<Act> {
         return None;
     }
     let app = app(what, Among::Running, cx)?;
+    if let Some(tab) = browser::one_tab(what, Some(&app), cx) {
+        // "Turn it off" is said of a video as well, and stops that.
+        return (!p.has(&["off"])).then_some(tab);
+    }
     Some(Act::Quit {
         app: Some(app),
         force: false,

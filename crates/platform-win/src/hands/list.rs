@@ -605,19 +605,23 @@ impl Hands {
         if !self.browses(ward, root) {
             return Ok(());
         }
-        match sealed::inside(&self.uia, root, &ward.exe) {
+        match self.private(ward, root) {
             Ok(Some(true)) => return Err(Why::Sealed),
             // It has drawn itself and could have said it. One that is
             // minimized gives no place for anything.
             Ok(None) if self.woken.contains(&ward.app) && !ward.hidden => return Err(Why::Unclear),
-            Err(e) if fault(e.clone()) == Why::Hangs => return Err(Why::Hangs),
+            Err(Why::Hangs) => return Err(Why::Hangs),
             _ => {}
         }
-        match self.addresses(root, ward.hidden) {
+        match self.patient(ward, || self.addresses(root, ward.hidden)) {
             Ok(all) if all.iter().any(|a| sealed::page(a)) => Err(Why::Sealed),
-            Err(e) if fault(e.clone()) == Why::Hangs => Err(Why::Hangs),
+            Err(Why::Hangs) => Err(Why::Hangs),
             _ => Ok(()),
         }
+    }
+    /// What a browser says of that inside of its window.
+    pub(super) fn private(&self, ward: &Ward, root: &IUIAutomationElement) -> Done<Option<bool>> {
+        self.patient(ward, || sealed::inside(&self.uia, root, &ward.exe))
     }
     /// The addresses of the pages a window shows. A page inside a page is not
     /// asked: it is what it is because of the one around it, and there can be
@@ -889,6 +893,18 @@ impl Hands {
         let root = self.root(&ward, terms)?;
         self.wake(&ward, &root, terms)?;
         let mut all = self.read(&ward, &root)?;
+        if self.browses(&ward, &root) {
+            // The cross of a tab and that of the window are both "Close", and
+            // one of them takes all tabs along. What a browser has around its
+            // page under a name that hurts nobody is told to it another way.
+            all.retain(|s| {
+                let works = matches!(
+                    s.kind,
+                    Kind::Button | Kind::Switch | Kind::Entry | Kind::Item | Kind::Part
+                );
+                !works || !harmless::harmless(&s.name, false) || self.in_a_page(&root, s)
+            })
+        }
         let page = all.iter().map(Seen::trace).collect();
         let mut matched = true;
         let mut most = MOST;

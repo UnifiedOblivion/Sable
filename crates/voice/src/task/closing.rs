@@ -164,6 +164,8 @@ fn a_browser_goes_only_by_its_name_or_as_a_window() {
         ("mach das bitte wieder zu", true),
         ("ferme ça", true),
         ("schließ es", true),
+        ("turn it off", true),
+        ("switch that off", true),
         ("schließ das hier", false),
         ("ferme ceci", false),
     ] {

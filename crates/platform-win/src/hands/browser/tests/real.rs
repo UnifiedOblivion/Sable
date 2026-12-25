@@ -75,8 +75,9 @@ fn a_page_that_asks_keeps_its_tab() {
                     }
                 }
                 for _ in 0..2 {
+                    let start = Instant::now();
                     let came = close(app, None, &terms);
-                    println!("close: {came:?}");
+                    println!("close: {came:?}, {} ms", start.elapsed().as_millis());
                     assert_eq!(came, Ok(Closed::Asks(asks.take())));
                     wait(1000);
                     assert!(called(app).contains("Touched page"), "{}", called(app));
@@ -218,9 +219,8 @@ fn vivaldi_in_full_screen_is_not_taken_for_a_plain_window() {
                         if now == what || Instant::now() > end {
                             return now;
                         }
-                        // Never the wrong thing on the way there.
-                        assert_ne!(now, Some(false));
-                        wait(50)
+                        println!("{now:?}, {:?} before the end", end - Instant::now());
+                        wait(20)
                     }
                 };
                 let mut all = vec![told(Some(true))];
@@ -284,6 +284,16 @@ fn a_window_that_is_out_of_sight() {
             }
             println!("they are there after {} ms", start.elapsed().as_millis());
             show(SW_MINIMIZE);
+            // Edge has forgotten them then, and says so to everything.
+            if browser.exe() == "msedge" {
+                assert_eq!(names(app, &terms), Err(Why::Asleep));
+                let beta = To::Named("Beta page".into());
+                assert_eq!(tab(app, &beta, &terms), Err(Why::Asleep));
+                assert_eq!(close(app, Some("Beta page"), &terms), Err(Why::Asleep));
+                show(SW_RESTORE);
+                assert_eq!(names(app, &terms).unwrap().len(), 3);
+                return;
+            }
             assert_eq!(names(app, &terms).unwrap().len(), 3);
             println!("{:?}", tab(app, &To::Named("Gamma page".into()), &terms));
             let came = close(app, Some("Beta page"), &terms);

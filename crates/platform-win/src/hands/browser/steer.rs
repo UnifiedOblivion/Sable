@@ -53,6 +53,8 @@ const GOES: Duration = Duration::from_millis(2500);
 /// A page may call itself something else just as it asks.
 const SETTLES: Duration = Duration::from_millis(150);
 const GLANCE: Duration = Duration::from_millis(25);
+/// How long a window that has just come back may tell of no tab.
+const SHOWS: Duration = Duration::from_millis(500);
 /// How long Firefox may take to say that it closes a tab, in milliseconds.
 const SAYS: u32 = 800;
 
@@ -144,9 +146,16 @@ pub fn close(app: App, name: Option<&str>, terms: &Terms) -> Result<Closed, Why>
 pub fn names(app: App, terms: &Terms) -> Result<Vec<String>, Why> {
     let terms = terms.clone();
     ask(move |hands| {
-        let (ward, root) = hands.browser(app, &terms)?;
-        let tabs = hands.tabs(&ward, &root)?;
-        Ok(tabs.iter().map(|t| called(t).to_owned()).collect())
+        let end = Instant::now() + SHOWS;
+        loop {
+            let (ward, root) = hands.browser(app, &terms)?;
+            let tabs = hands.tabs(&ward, &root)?;
+            // Edge tells of them only a moment after it has come back.
+            if !tabs.is_empty() || Instant::now() >= end || terms.stopped() {
+                return Ok(tabs.iter().map(|t| called(t).to_owned()).collect());
+            }
+            std::thread::sleep(LOOK)
+        }
     })
 }
 /// Whether a window of a browser is a private one. `inside`: Sable may read
@@ -166,12 +175,12 @@ pub fn is_private(app: App, inside: bool, terms: &Terms) -> Result<bool, Why> {
         if sealed::is_private(&name) {
             return Ok(true);
         }
-        let mut told = sealed::inside(&hands.uia, &root, &ward.exe).map_err(fault)?;
+        let mut told = hands.private(&ward, &root)?;
         if told.is_none() && inside {
             // It has drawn nothing yet that could be read. That it is sealed
             // is what is asked here, and no reason to stop.
             let _ = hands.wake(&ward, &root, &terms);
-            told = sealed::inside(&hands.uia, &root, &ward.exe).map_err(fault)?
+            told = hands.private(&ward, &root)?
         }
         Ok(told == Some(true))
     })
@@ -421,6 +430,12 @@ impl Hands {
             return Ok(Closed::Asks(None));
         }
         let (page, was) = (page_of(h), title(h));
+        if name.is_none() {
+            // A tab that has just come is in the title before it is among the
+            // tabs, and then the one before it still counts as the chosen one.
+            let full = list::tidy(&was);
+            tab = tab.filter(|t| full.starts_with(t.as_str()) || t.starts_with(&page));
+        }
         let name = match &tab {
             Some(tab) => name_of(tab, h),
             None => list::cut(&page),
@@ -430,8 +445,9 @@ impl Hands {
         };
         let gecko = GECKO.contains(&ward.exe.as_str());
         let took = match send(h, 31, if gecko { SAYS } else { SLOW }) {
-            // Firefox says nothing before its question is answered.
-            Err(Why::Hangs) if gecko => true,
+            // Firefox says nothing before its question is answered, and now
+            // and then that it did not where it did.
+            Err(Why::Hangs) | Ok(false) if gecko => true,
             took => took?,
         };
         if !took {
@@ -519,7 +535,11 @@ impl Hands {
     fn tabs(&self, ward: &Ward, root: &IUIAutomationElement) -> Done<Vec<list::Seen>> {
         let mut tabs = self.every(ward, root, UIA_TabItemControlTypeId)?;
         tabs.retain(|s| !self.in_a_page(root, s));
-        Ok(tabs)
+        // Edge tells of none while it is minimized.
+        match tabs.is_empty() && ward.hidden {
+            true => Err(Why::Asleep),
+            false => Ok(tabs),
+        }
     }
     fn tab(&mut self, app: App, to: &To, terms: &Terms) -> Done<Tab> {
         let (ward, root) = self.browser(app, terms)?;
