@@ -559,9 +559,20 @@ unsafe fn read_window(
         return None;
     }
     // Others say it further inside. Where that cannot be told, nothing is
-    // read: the words do without it.
-    if hands::is_browser(exe) && hands::private_inside(&a, &root, exe).ok()? != Some(false) {
-        return None;
+    // read: the words do without it. Vivaldi makes what can be read only when
+    // it is asked for the first time, in a tenth of a second or so.
+    if hands::is_browser(exe) {
+        let end = Instant::now() + Duration::from_millis(400);
+        let private = loop {
+            let told = hands::private_inside(&a, &root, exe).ok()?;
+            if told.is_some() || Instant::now() >= end {
+                break told;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        if private != Some(false) {
+            return None;
+        }
     }
     let focus = a.GetFocusedElement().ok()?;
     let safe = || {

@@ -117,6 +117,56 @@ fn a_private_window_is_left_alone() {
         },
     );
 }
+/// Dictation asks a window that nobody has read before, without the hands.
+/// What it is told at first, and when it is told more.
+#[test]
+#[ignore = "a real browser: set SABLE_BROWSER"]
+fn a_window_that_nobody_has_read_says_whether_it_is_private() {
+    use windows::Win32::System::Com::*;
+    stage::run(
+        "hands::browser::tests::real::a_window_that_nobody_has_read_says_whether_it_is_private",
+        || {
+            for private in [false, true] {
+                let browser = second(Browser::here(), &private.to_string());
+                // The first one is still there when the second is looked for.
+                let name = if private { "Secret" } else { "Plain" };
+                let page = page(&browser, name, "");
+                let how: &[&str] = match private {
+                    true => &["--incognito", &page],
+                    false => &[&page],
+                };
+                start(&browser, how);
+                let app = browser.window(&format!("{name} page"));
+                wait(3000);
+                let exe = match browser.file.contains("vivaldi") {
+                    true => "vivaldi",
+                    false => "chrome",
+                };
+                let told = std::thread::spawn(move || unsafe {
+                    CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
+                    let uia: IUIAutomation =
+                        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+                    let start = Instant::now();
+                    let mut last = None;
+                    while start.elapsed() < Duration::from_secs(4) {
+                        let from = Instant::now();
+                        let root = uia.ElementFromHandle(HWND(app.window as _));
+                        let now = root.and_then(|root| sealed::inside(&uia, &root, exe));
+                        let now = now.map_err(|e| e.code().0);
+                        if last.as_ref() != Some(&now) {
+                            let (at, took) = (start.elapsed(), from.elapsed());
+                            println!("private {private}: {now:?} at {at:?}, asked for {took:?}");
+                            last = Some(now)
+                        }
+                        wait(20)
+                    }
+                    last
+                });
+                assert_eq!(told.join().unwrap(), Some(Ok(Some(private))));
+            }
+        },
+    );
+}
 #[test]
 #[ignore = "a real browser: set SABLE_BROWSER"]
 fn a_window_that_is_out_of_sight() {
