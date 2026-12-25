@@ -72,7 +72,7 @@ Only your own words count. Sable runs what your model picks when the app, addres
 
 Sable writes your own words into an app without asking. If the model changes or shortens them, or the field belongs to someone you didn’t name, you’ll see the full text and field name first. Longer text opens in a review with **Apply**, **Copy** and **Cancel**.
 
-After Sable checks the result, the Notch tells you what happened. If nothing changed, it says so regardless of what the model answers. When a change can be reversed, **Undo** appears briefly beside it and undoes everything from that request. Actions that can’t be undone, like force quitting an app, restarting your PC or replacing text, always ask first in the Notch. Sable never types passwords, handles payments, types into terminals or reads password managers and private windows.
+After Sable checks the result, the Notch tells you what happened. If nothing changed, it says so regardless of what the model answers. When a change can be reversed, **Undo** appears briefly beside it and undoes everything from that request. Actions that can’t be undone, like force quitting an app, restarting your PC or replacing text, always ask first in the Notch. Sable never types passwords, handles payments, types into terminals or reads password managers and private windows (in Chrome, Edge, Firefox, Vivaldi and Brave). Where Vivaldi hides its address bar, Sable can’t tell whether the window is private and reads nothing there either.
 
 | Goal | Say |
 | --- | --- |
@@ -93,6 +93,8 @@ After Sable checks the result, the Notch tells you what happened. If nothing cha
 | Work inside an app | “Mute me in Discord”. Once you allow it in **Settings → Ask**, your model reads the control names and list rows in that window, such as mail subjects, chats and file names. A connected tool gets none of that unless you ask for the tool and approve what it receives. Pressing a key or moving the mouse stops Sable while it types. Say “Go on” to continue. |
 | Follow up on the last request | “And Discord too”, “a bit more”, “the other one” or “Undo that” |
 | Search inside an app | “Search Notepad for release notes”. Sable needs an accessible Find field. |
+| Open or search in a browser | “Open YouTube and search for lofi” or “Open the first result”. A site opens without asking when you named it. Opening the first result needs **Work inside apps**. |
+| Manage browser tabs | “Open a new tab”, “Go to my Gmail tab”, “Next tab”, “Close this tab”, “Go back” or “Reload”. Works in Chrome, Edge, Firefox, Vivaldi and Brave (not Microsoft Store builds). Switching, closing and page controls need **Work inside apps**. |
 | Change the PC’s volume | “Turn the volume down”, “Set the volume to 30 percent” or “Mute” |
 | Adjust one app | “Set Slack to 30 percent”, “Turn Slack down” or “Mute Slack”. The app needs an active audio session. |
 | Control what plays | “Pause”, “Next song”, “Skip to 2:10”, “Shuffle” or “Play this song on repeat” |

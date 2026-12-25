@@ -11,7 +11,7 @@
 
 [**Download Sable Setup (6.70 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · [**Download EXE (10.15 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · [**Download Portable ZIP (6.05 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip)
 
-Windows 11 x64 · [Release notes (v0.8.1)](https://github.com/UnifiedOblivion/Sable/releases/latest) · [Watch 1080p tour](docs/media/sable-v08-tour.mp4) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md) · [Accessibility](docs/accessibility.md)
+Windows 11 x64 · [Release notes (v0.8.2)](https://github.com/UnifiedOblivion/Sable/releases/latest) · [Watch 1080p tour](docs/media/sable-v08-tour.mp4) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md) · [Accessibility](docs/accessibility.md)
 
 </div>
 
@@ -174,9 +174,10 @@ Settings is rebuilt around live previews drawn by the desktop’s own code, so y
 
 ## Dictation and Ask
 
-Hold <kbd>Ctrl</kbd>+<kbd>Win</kbd> to dictate into any focused app, or double-tap for hands-free recording. Press <kbd>Ctrl</kbd>+<kbd>Win</kbd>+<kbd>Shift</kbd> to ask a question, change Sable settings by voice, set timers, adjust app volume or run cited web research.
+Hold <kbd>Ctrl</kbd>+<kbd>Win</kbd> to dictate into any focused app, or double-tap for hands-free recording. Press <kbd>Ctrl</kbd>+<kbd>Win</kbd>+<kbd>Shift</kbd> to ask a question, control apps, Windows, music and your browser, or run cited web research.
 
 - **Local cleanup first:** Rules on your PC remove fillers, apply spoken corrections and format counted lists in every style except Raw, backed by a 237-term editable dictionary and per-app writing styles.
+- **Control apps, Windows and the browser:** Open, close and place windows, change Windows and Sable settings, adjust PC or per-app volume, play or add music, and search sites or manage tabs in Chrome, Edge, Firefox, Vivaldi and Brave. Opt into **Work inside apps** under **Settings → Ask** to work controls inside windows; actions that can’t be undone ask first, and reversible changes offer **Undo**.
 - **Optional cloud polish and research:** With your own OpenRouter key (provider charges may apply), Default takes can be polished with checks that reject dropped facts or flipped negations, and Ask can search the web or write cited reports.
 - **Edit and Circle:** Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>E</kbd> to revise selected text with diff review, or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>1</kbd> to circle any screen region for local OCR or Ask about image.
 - **History and sound palettes:** Review raw vs. cleaned takes in Dictation history (with optional local recordings) and pick from five recorded sound palettes. [Complete voice guide](docs/voice-controls.md)
