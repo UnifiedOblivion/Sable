@@ -10,6 +10,7 @@ mod clip;
 mod drag;
 mod drops;
 mod truth;
+mod words;
 
 const PLAIN: Mods = Mods {
     ctrl: false,

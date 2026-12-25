@@ -208,8 +208,12 @@ impl Files {
         }
         let end = x - BETWEEN + 4.;
         let mut x = end;
-        if !d.far.is_empty() {
-            let mut w = r.line_width(&d.far, WORDS, TABULAR);
+        let far = r.line_width(&d.far, WORDS, TABULAR);
+        // What somebody has to read comes whole before any figures.
+        let what = r.line_width(&d.what, WORDS, 0).ceil() + 1.;
+        let fits = (far / GRAIN).ceil() * GRAIN + BETWEEN + what <= end - from;
+        if !d.far.is_empty() && (fits || !d.loud) {
+            let mut w = far;
             // How far it is says more than how fast and how long.
             line.short = d.share.is_some() && w > (end - from) * 0.6;
             if line.short {
@@ -229,8 +233,7 @@ impl Files {
             line.bar = Some(Rect::new(x, y, BAR, FOOT - 2.));
             x -= BETWEEN
         }
-        let w = r.line_width(&d.what, WORDS, 0).ceil() + 1.;
-        let w = w.min((x - from).max(0.));
+        let w = what.min((x - from).max(0.));
         line.what = Rect::new(x - w, y, w, FOOT - 2.);
         line.at = Rect::new(x - w, y, right - (x - w), FOOT);
         line

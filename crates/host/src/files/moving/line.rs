@@ -107,7 +107,7 @@ fn line(moving: &Moving, job: &Job, at: f64) -> Doing {
             d.brief = Some((Step::See, said_as::SEE.into()));
             d.loud = true
         }
-        State::Over(_) if job.has_trouble() => {
+        State::Over(over) if job.has_trouble() => {
             let left = asks::troubles(job);
             let mine = moving.mine.get(&job.number);
             let asked = mine.is_some_and(|m| m.ask.is_some());
@@ -126,6 +126,11 @@ fn line(moving: &Moving, job: &Job, at: f64) -> Doing {
                     d.what = match one.why {
                         Some(why) => said_as::failed(one.path, why),
                         None => format!("“{}”: {}", said_as::name(one.path), one.said),
+                    };
+                    // That the others are done, for one of many.
+                    let some = |over: &Over| matches!(over, Over::Done(r) if r.done > 0);
+                    if job.about.count > 1 && some(over) {
+                        d.far = said_as::over(job)
                     }
                 }
                 [] => {

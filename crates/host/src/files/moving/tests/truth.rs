@@ -3,22 +3,22 @@
 use super::*;
 
 /// The Dock, or whatever else of Sable changes files beside the windows.
-fn other(room: &Arc<Room>) -> Jobs {
+pub fn other(room: &Arc<Room>) -> Jobs {
     let jobs = Jobs::new(&room.home(), room.start(), || {});
     // As when a worker rings that has started for somebody else.
     manager(|m| m.moving.as_ref().unwrap().jobs.join());
     jobs
 }
 /// How the jobs of a window stand, the oldest first.
-fn stands(m: &mut Manager) -> Vec<State> {
+pub fn stands(m: &mut Manager) -> Vec<State> {
     let jobs = &m.moving.as_ref().unwrap().jobs.board.jobs;
     jobs.iter().map(|j| j.state.clone()).collect()
 }
-fn note(m: &mut Manager) -> Option<String> {
+pub fn note(m: &mut Manager) -> Option<String> {
     m.windows[0].files.note.clone()
 }
 /// A picture of the window for whoever looks at the words.
-fn shot(name: &str) {
+pub fn shot(name: &str) {
     let Some(dir) = std::env::var_os("SABLE_REVIEW") else {
         return;
     };
@@ -28,7 +28,7 @@ fn shot(name: &str) {
     std::fs::write(path, encode_png(&image).unwrap()).unwrap()
 }
 /// So many files that take a while to copy.
-fn large(room: &Room, folder: &str, n: usize) -> Vec<PathBuf> {
+pub fn large(room: &Room, folder: &str, n: usize) -> Vec<PathBuf> {
     let text = "x".repeat((1 << 20) + 1);
     let file = |i| room.file(&format!("{folder}/{i}.bin"), &text);
     (0..n).map(file).collect()
@@ -37,7 +37,7 @@ fn both(m: &mut Manager) -> [String; 2] {
     [line_of(m), also(m)].map(Option::unwrap_or_default)
 }
 /// It was said long enough that these went well.
-fn later() {
+pub fn later() {
     manager(|m| {
         let moving = m.moving.as_mut().unwrap();
         let over = moving.mine.values_mut().filter_map(|m| m.over.as_mut());

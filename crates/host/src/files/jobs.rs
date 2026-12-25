@@ -339,6 +339,14 @@ impl Board {
             job.about.first = first
         }
     }
+    /// How a job ended, in the words of whoever asked for it: the engine does
+    /// not know why it was given an answer.
+    pub fn correct(&mut self, number: u128, with: impl FnOnce(&mut Report)) {
+        let state = self.job_mut(number).map(|j| &mut j.state);
+        if let Some(State::Over(Over::Done(report))) = state {
+            with(report)
+        }
+    }
     /// Jobs of other processes that a worker is thought to be at. It is on
     /// nobody here to see that they go on, should that worker die.
     pub fn others_at_work(&self) -> impl Iterator<Item = &Job> {

@@ -46,10 +46,12 @@ impl Files {
         if let (Some(at), Some(share)) = (l.bar, d.share) {
             draw_bar(c, s, at, share)
         }
-        c.line_of(Line {
-            weight: TABULAR,
-            ..line(d.how_far(l.short), l.far.x, y, l.far.w, WORDS, s.quiet())
-        });
+        if l.far.w > 0. {
+            c.line_of(Line {
+                weight: TABULAR,
+                ..line(d.how_far(l.short), l.far.x, y, l.far.w, WORDS, s.quiet())
+            });
+        }
         for (step, name) in d.buttons(l.brief) {
             let spot = spot(*step);
             let Some(at) = self.control(spot).map(|c| c.at) else {

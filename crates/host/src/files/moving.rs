@@ -595,6 +595,22 @@ impl Manager {
         let Some(moving) = &mut self.moving else {
             return;
         };
+        // A single one has its box, which says why. Of many the line says it.
+        let mine = moving.mine.get(&number);
+        let boxed = mine.is_some_and(|m| {
+            let one = matches!(&m.ask, Some(Ask::Rename(pairs)) if pairs.len() == 1);
+            one && m.rename.is_some()
+        });
+        if !boxed && mine.is_some_and(|m| m.own == Own::Name) {
+            // Nobody has left these out: that is how a name that was taken
+            // meanwhile is answered here.
+            moving.jobs.board.correct(number, |report| {
+                let mut all = report.rest.iter_mut().map(|r| &mut r.1);
+                all.by_ref()
+                    .filter(|e| e.end == End::Skipped)
+                    .for_each(|e| e.end = End::Failed(Trouble::Taken))
+            })
+        }
         let (Some(job), Some(mine)) = (moving.jobs.board.job(number), moving.mine.get_mut(&number))
         else {
             return;
@@ -618,7 +634,8 @@ impl Manager {
             (Some(Ask::Rename(pairs)), Some(n)) => Some((n, not_renamed(pairs, over))),
             _ => None,
         };
-        let (kind, trouble) = (job.kind, job.has_trouble());
+        let left = names.as_ref().is_some_and(|n| !n.1.is_empty());
+        let (kind, trouble) = (job.kind, job.has_trouble() || left);
         let mut settled = None;
         if let Over::Done(report) = over {
             let turned = matches!(kind, Some(Kind::Undo | Kind::Redo));
@@ -635,11 +652,14 @@ impl Manager {
         // Whoever gave a name or made a folder sees it there. Nothing has to
         // be said about it.
         let plain = matches!(kind, Some(Kind::Rename | Kind::NewFolder));
-        if rename.is_some() || plain && !trouble {
+        if boxed || plain && !trouble {
             moving.forget(number)
         }
         if let Some((n, refused)) = names {
-            self.post.send(News::Renamed(n, refused))
+            self.post.send(match boxed {
+                true => News::Renamed(n, refused),
+                false => News::NamesBack(n, refused),
+            })
         }
         self.settle_take(cut, spooled, settled.as_ref().map(|s| &s.0));
         if let Some((did, back)) = settled {
@@ -866,9 +886,14 @@ fn once_more(ask: &Ask, left: &[PathBuf]) -> Vec<Ask> {
         Ask::Copy(from, to, _) | Ask::Move(from, to) => (from, to),
         Ask::Recycle(_) => return vec![Ask::Recycle(left.into())],
         Ask::Delete(_) => return vec![Ask::Delete(left.into())],
-        Ask::Rename(_) | Ask::NewFolder(..) | Ask::Restore(_) | Ask::EmptyBin(_) => {
-            return vec![ask.clone()]
+        Ask::Rename(pairs) => {
+            let left: HashSet<_> = left.iter().map(|p| jobs::key(p)).collect();
+            let mut pairs = pairs.clone();
+            pairs.retain(|p| left.contains(&jobs::key(&p.0)));
+            let some = (!pairs.is_empty()).then_some(Ask::Rename(pairs));
+            return some.into_iter().collect();
         }
+        Ask::NewFolder(..) | Ask::Restore(_) | Ask::EmptyBin(_) => return vec![ask.clone()],
     };
     let roots: Vec<(Vec<u16>, &PathBuf)> = from.iter().map(|f| (jobs::key(f), f)).collect();
     let mut groups: Vec<(PathBuf, Vec<PathBuf>)> = vec![];

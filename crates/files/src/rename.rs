@@ -275,26 +275,15 @@ impl Files {
             self.name(next, order)
         }
     }
+    /// What came of a change of names, where somebody else says which files have
+    /// not got theirs, and why: these are called as before.
+    pub fn names_back(&mut self, number: u64, refused: &[(PathBuf, Refusal)]) {
+        self.take_names(number, refused);
+    }
     /// What came of a change of names: the files that have not got theirs. A
     /// single one gets its box back, with what was written in it.
     pub fn renamed(&mut self, number: u64, refused: &[(PathBuf, Refusal)]) {
-        let mut lost: Vec<(u32, String, Refusal)> = vec![];
-        let (mut all, mut of) = (0, None);
-        let refused: HashMap<&PathBuf, Refusal> = refused.iter().map(|r| (&r.0, r.1)).collect();
-        for f in self.every_pane().filter_map(|p| p.folder.as_mut()) {
-            for (i, c) in f.called.iter_mut().filter(|c| c.1.number == number) {
-                all += 1;
-                c.done = true;
-                if let Some(why) = refused.get(&c.from) {
-                    // It is called as before, which may be a name that was
-                    // given a moment ago.
-                    let old = c.from.file_name().unwrap_or_default();
-                    let old = old.to_string_lossy().into_owned();
-                    lost.push((*i, std::mem::replace(&mut c.name, old), *why));
-                    of = Some(f.path.clone())
-                }
-            }
-        }
+        let (all, of, lost) = self.take_names(number, refused);
         let Some((entry, name, why)) = lost.first() else {
             return;
         };
@@ -316,6 +305,32 @@ impl Files {
             n.put(name.clone());
             n.note = Some(why)
         }
+    }
+    /// How many names were asked for, as far as they are not seen yet, and
+    /// which files have not got theirs, with that name.
+    fn take_names(
+        &mut self,
+        number: u64,
+        refused: &[(PathBuf, Refusal)],
+    ) -> (usize, Option<PathBuf>, Vec<(u32, String, Refusal)>) {
+        let mut lost: Vec<(u32, String, Refusal)> = vec![];
+        let (mut all, mut of) = (0, None);
+        let refused: HashMap<&PathBuf, Refusal> = refused.iter().map(|r| (&r.0, r.1)).collect();
+        for f in self.every_pane().filter_map(|p| p.folder.as_mut()) {
+            for (i, c) in f.called.iter_mut().filter(|c| c.1.number == number) {
+                all += 1;
+                c.done = true;
+                if let Some(why) = refused.get(&c.from) {
+                    // It is called as before, which may be a name that was
+                    // given a moment ago.
+                    let old = c.from.file_name().unwrap_or_default();
+                    let old = old.to_string_lossy().into_owned();
+                    lost.push((*i, std::mem::replace(&mut c.name, old), *why));
+                    of = Some(f.path.clone())
+                }
+            }
+        }
+        (all, of, lost)
     }
 
     /// The box, while its file is in sight.

@@ -28,6 +28,9 @@ pub enum News {
     /// What came of new names, by the number of the change: the files that have
     /// not got theirs. Whoever carries it out says so in any case.
     Renamed(u64, Vec<(PathBuf, Refusal)>),
+    /// The same of many at once. Which of them and why stands in the line of
+    /// the job.
+    NamesBack(u64, Vec<(PathBuf, Refusal)>),
     /// The worker that changes files has said something.
     Jobs,
     /// Such a worker has started for somebody.
@@ -173,6 +176,13 @@ impl Manager {
                 for w in &mut self.windows {
                     w.files.now = now();
                     w.files.renamed(number, &refused)
+                }
+                self.draw_all();
+                self.serve_all()
+            }
+            News::NamesBack(number, refused) => {
+                for w in &mut self.windows {
+                    w.files.names_back(number, &refused)
                 }
                 self.draw_all();
                 self.serve_all()
