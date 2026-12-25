@@ -4,7 +4,11 @@ use super::{
     apart::{apart, Other},
     *,
 };
-use std::{ffi::OsString, os::windows::ffi::OsStringExt, time::Instant};
+use std::{
+    ffi::OsString,
+    os::windows::ffi::OsStringExt,
+    time::{Duration, Instant},
+};
 
 /// A window that hears of the clipboard, as one of the program does.
 fn open_here(room: &Arc<Room>, folder: &str) -> HWND {
@@ -394,6 +398,42 @@ fn a_clipboard_that_another_program_holds_is_said_and_nothing_is_lost() {
         gives('X');
         comes(|m| faded(m) == 1);
         close(&room)
+    })
+}
+
+/// Somebody looks at the clipboard in the middle of a paste, as our own
+/// windows do whenever something was copied. The paste waits for that: what
+/// was cut is still to be moved, and nobody is told that it stopped.
+#[test]
+fn a_paste_waits_for_whoever_reads_the_clipboard() {
+    use platform_win::exchange::{Offer, MOVE};
+    use windows::Win32::System::DataExchange::{CloseClipboard, OpenClipboard};
+    apart(|| {
+        let room = Room::new("between");
+        let file = room.file("there/a.txt", "a");
+        let _other = Other::new("cuts", std::slice::from_ref(&file));
+        let offer = Offer::clipboard().unwrap();
+        let reads = || {
+            let (says, hears) = mpsc::channel();
+            let reader = std::thread::spawn(move || unsafe {
+                while OpenClipboard(None).is_err() {
+                    std::thread::yield_now()
+                }
+                says.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(100));
+                CloseClipboard().unwrap()
+            });
+            hears.recv().unwrap();
+            reader
+        };
+        let reader = reads();
+        assert_eq!(offer.preferred(), Some(MOVE));
+        reader.join().unwrap();
+        let reader = reads();
+        assert_eq!(offer.files(), Some(vec![file]));
+        reader.join().unwrap();
+        drop(offer);
+        room.end()
     })
 }
 
