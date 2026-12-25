@@ -16,8 +16,10 @@ use windows::{
     },
 };
 
-/// Nobody writes these endings, in the order Windows tries them.
-const UNWRITTEN: [&str; 4] = ["com", "exe", "bat", "cmd"];
+/// Nobody writes these endings, in the order Windows tries them. A script is
+/// none of them, with its ending or without: the command prompt runs it, and
+/// looks for all that it calls in the open folder first.
+const UNWRITTEN: [&str; 2] = ["com", "exe"];
 /// These start as well, for whoever does write them.
 const WRITTEN: [&str; 2] = ["msc", "cpl"];
 
@@ -52,8 +54,8 @@ fn find(
         return None;
     }
     let ending = Path::new(name).extension().unwrap_or_default();
-    let is = |e: &&str| ending.eq_ignore_ascii_case(e);
-    let names: Vec<String> = if UNWRITTEN.iter().chain(&WRITTEN).any(|e| is(&e)) {
+    let mut endings = UNWRITTEN.iter().chain(&WRITTEN);
+    let names: Vec<String> = if endings.any(|e| ending.eq_ignore_ascii_case(e)) {
         vec![name.into()]
     } else {
         UNWRITTEN.iter().map(|e| format!("{name}.{e}")).collect()
@@ -61,7 +63,11 @@ fn find(
     // One that is not whole would mean the folder this process stands in.
     let folders = folders.filter(|f| f.is_absolute() && !out_of_reach(f));
     let here = |f: PathBuf| names.iter().map(|n| f.join(n)).find(|p| is_file(p));
-    let there = |n: &String| told(n).filter(|p| p.is_absolute() && is_file(p));
+    let starts = |p: &Path| {
+        let ending = p.extension().unwrap_or_default();
+        UNWRITTEN.iter().any(|e| ending.eq_ignore_ascii_case(e))
+    };
+    let there = |n: &String| told(n).filter(|p| p.is_absolute() && starts(p) && is_file(p));
     { folders }
         .find_map(here)
         .or_else(|| names.iter().find_map(there))
@@ -144,6 +150,10 @@ mod tests {
             "no such program here",
             r"System32\cmd",
             "cmd /k dir",
+            "cmd.exe /k dir",
+            "powershell -c calc",
+            "notepad a.txt",
+            "cmd&calc",
             r"C:\Windows\System32\cmd.exe",
             "\"cmd\"",
             "System32",
@@ -153,7 +163,13 @@ mod tests {
         // Only the folders that are named are looked in, in their order, and
         // one that is not whole is none.
         let dir = Scratch::new("programs");
-        for at in ["one/tool.cmd", "one/tool.exe", "two/other.bat"] {
+        let files = [
+            "one/tool.cmd",
+            "one/tool.exe",
+            "one/script.bat",
+            "two/other.exe",
+        ];
+        for at in files {
             std::fs::create_dir_all(dir.join(at).parent().unwrap()).unwrap();
             dir.file(at, 1);
         }
@@ -164,9 +180,10 @@ mod tests {
         };
         let find = |name: &str| find(name, folders(), |_| None);
         assert_eq!(find("tool"), Some(dir.join("one").join("tool.exe")));
-        assert_eq!(find("tool.cmd"), Some(dir.join("one").join("tool.cmd")));
-        assert_eq!(find("other"), Some(dir.join("two").join("other.bat")));
-        assert_eq!(find("Cargo.toml"), None);
+        assert_eq!(find("other"), Some(dir.join("two").join("other.exe")));
+        for name in ["Cargo.toml", "tool.cmd", "script", "script.bat"] {
+            assert_eq!(find(name), None, "{name}")
+        }
         // Where a program has said that it is counts last, and only when it
         // is there.
         let told = |at: &'static str| {
@@ -177,6 +194,7 @@ mod tests {
         };
         assert_eq!(told("one/tool.exe"), Some(dir.join("one/tool.exe")));
         assert_eq!(told("one/gone.exe"), None);
+        assert_eq!(told("one/script.bat"), None);
         assert_eq!(
             super::find("mine", folders(), |_| Some("tool.exe".into())),
             None

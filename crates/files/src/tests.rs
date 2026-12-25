@@ -401,6 +401,18 @@ fn a_program_and_a_page_start_for_whoever_writes_their_name() {
     let page = "https://example.com";
     follow(&mut s, page, Typed::Page(page.into()));
     assert!(matches!(&s.f.wants()[..], [Want::Page(p)] if p == page));
+    // Whoever goes on writing means something else.
+    s.key(Key::Letter('L'), CTRL);
+    s.text("notepad");
+    s.key(Key::Enter, NONE);
+    let Some(Want::Follow { ticket, .. }) = s.f.wants().pop() else {
+        panic!("the name was not followed")
+    };
+    s.text("s of today");
+    s.f.wants();
+    s.f.followed(ticket, program("notepad"));
+    assert!(s.f.wants().is_empty() && s.f.address.is_some());
+    s.key(Key::Escape, NONE);
     // A folder of the list that is gone by then starts nothing, whatever it
     // was called.
     for to in [program("notepad"), Typed::Page(page.into())] {

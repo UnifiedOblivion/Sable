@@ -282,7 +282,12 @@ mod tests {
             let Typed::Program(at) = follow_typed(name, &dir) else {
                 panic!("{name} was not found")
             };
-            assert!(!at.starts_with(&*dir), "{at:?}")
+            assert!(at.is_absolute() && !at.starts_with(&*dir), "{at:?}")
+        }
+        // With words after it, it is no name, and no shell gets to read them.
+        for text in ["cmd /c calc", "notepad a file.txt", "calc & notepad"] {
+            let to = follow_typed(text, &dir);
+            assert!(matches!(to, Typed::Trouble(_)), "{text}: {to:?}")
         }
         std::fs::create_dir(dir.join("control")).unwrap();
         assert_eq!(

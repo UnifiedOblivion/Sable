@@ -180,6 +180,8 @@ impl Files {
         a.trouble = None;
         a.at = None;
         a.completing = 0;
+        // What was sent off before is no longer what is meant.
+        a.following = 0;
         let text = a.field.text.clone();
         if let Some(start) = text.strip_prefix('>') {
             // What is done with the bin is there where somebody can do it.
