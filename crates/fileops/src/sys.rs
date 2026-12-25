@@ -75,6 +75,14 @@ pub enum Why {
     NoBin,
     Other,
 }
+impl Why {
+    /// Nothing can be done on this drive now, and nothing is wrong with the
+    /// file: it was pulled out, or the user has put it into the list of those
+    /// that Sable leaves alone.
+    pub fn away(self) -> bool {
+        matches!(self, Self::Gone | Self::Refused)
+    }
+}
 /// Codes of our own, in the range Windows leaves to programs.
 pub const REFUSED: u32 = 0xe000_0001;
 pub const STOPPED: u32 = 0xe000_0002;
@@ -228,8 +236,15 @@ pub struct Folder {
     pub cased: bool,
     /// Opened with the right to add to it, which flushing it needs as well.
     pub change: bool,
+    /// Shown to the guard before every step in it. None for Sable's own.
+    pub(crate) pass: Option<Arc<Pass>>,
 }
 impl Folder {
+    /// Sable's own folder, where the journal is. No list holds for it: a job
+    /// that has to stop could not even write that down.
+    pub(crate) fn ours(self) -> Self {
+        Self { pass: None, ..self }
+    }
     pub(crate) fn raw(&self) -> HANDLE {
         HANDLE(self.handle.as_raw_handle())
     }
@@ -305,6 +320,8 @@ pub struct File {
     /// Where it was opened, for the log of the tests. Never used to act.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) at: PathBuf,
+    /// That of the folder it was opened in.
+    pub(crate) pass: Option<Arc<Pass>>,
 }
 impl File {
     pub(crate) fn raw(&self) -> HANDLE {
@@ -337,6 +354,15 @@ pub enum How {
     New,
     /// Read past the memory of Windows, from the disk itself.
     Disk,
+}
+impl How {
+    /// Whether it is opened to change something about it.
+    pub fn changes(self) -> bool {
+        !matches!(
+            self,
+            Self::Look | Self::Read | Self::ReadAnyway | Self::Disk
+        )
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flush {
@@ -530,8 +556,13 @@ pub type ToldOfAll<'a> = &'a (dyn Fn(u64, u32) -> bool + Sync);
 /// again and again while somebody else of Sable has the turn there, and with
 /// false right before the order. No means that nothing of it is done.
 pub type May<'a> = &'a dyn Fn(bool) -> bool;
+/// Whether nothing of what these orders are about has come into the list of
+/// drives that are left alone.
+pub type Still = Arc<dyn Fn() -> bool + Send + Sync>;
 
-/// Windows, or a test standing in for it.
+/// Windows, or a test standing in for it. Each step asks the guard first, also
+/// on what has been open for long: a drive that has come into the list of those
+/// that are left alone is not touched by it, and it fails as `Refused`.
 pub trait Sys: Send + Sync {
     /// The step that a test wants to see the engine without.
     #[cfg(test)]

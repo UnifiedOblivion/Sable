@@ -270,6 +270,8 @@ pub struct Lab {
     away: Mutex<Vec<VolumeId>>,
     /// The drive that is left alone just now, as in `Rules::list`.
     listed: Mutex<Option<Option<PathBuf>>>,
+    /// The drive the room itself is on.
+    own: VolumeId,
     /// Turns that are left.
     turns: AtomicU64,
     /// The job has its turn, for more than one order.
@@ -415,8 +417,10 @@ fn no_drive(call: Call) -> u32 {
 impl Lab {
     pub fn new(room: &Path, rules: Rules) -> Arc<Self> {
         tell_of_crashes();
-        Arc::new(Self {
-            real: Real::new(Guard::only(room).unwrap()),
+        let real = Real::new(Guard::only(room).unwrap());
+        let lab = Self {
+            own: real.folder(room, Will::Read).unwrap().volume.id,
+            real,
             room: room.to_owned(),
             disk: rules.memory.clone().or_else(|| {
                 let new = |seed| Arc::new(Disk::new(room, seed, rules.harsh));
@@ -432,7 +436,9 @@ impl Lab {
             never: Mutex::default(),
             away: Mutex::default(),
             listed: Mutex::default(),
-        })
+        };
+        lab.tell_guard();
+        Arc::new(lab)
     }
     /// How many calls were made so far.
     pub fn count(&self) -> u64 {
@@ -477,27 +483,54 @@ impl Lab {
         let all = std::mem::take(&mut *self.away.lock().unwrap());
         all.into_iter().for_each(|v| self.forget(Some(v)))
     }
+    /// The user puts a drive into the list, as in `Rules::list`.
+    pub fn list_it(&self, drive: Option<PathBuf>) {
+        *self.listed.lock().unwrap() = Some(drive);
+        self.tell_guard()
+    }
     /// The user has taken the drive off the list again.
     pub fn off_the_list(&self) {
-        *self.listed.lock().unwrap() = None
+        *self.listed.lock().unwrap() = None;
+        self.tell_guard()
     }
-    /// Whether this is on the drive that is left alone. Sable's own folder
-    /// never is.
-    fn is_listed(&self, at: &Path, will: Will) -> bool {
-        let listed = self.listed.lock().unwrap();
-        let on = listed.as_ref();
-        let Some(which) = on.filter(|_| will != Will::Read || !self.rules.may_read) else {
-            return false;
+    /// The guard hears which drives of the room are left alone, and asks for
+    /// them itself, as it does for the real ones.
+    fn tell_guard(&self) {
+        let listed = self.listed.lock().unwrap().clone();
+        let mut never = self.never.lock().unwrap().clone();
+        never.extend(&self.rules.never);
+        if listed.is_none() && never.is_empty() {
+            return self.real.guard.pretend(vec![]);
+        }
+        let alone = |at: Option<&PathBuf>, id: VolumeId| {
+            let listed = listed.as_ref().is_some_and(|d| d.as_ref() == at);
+            if listed && !self.rules.may_read {
+                return Some(Alone::Whole);
+            }
+            let never = never.iter().any(|v| v.either(&id));
+            (listed || never).then_some(Alone::Changes)
         };
-        // What is not there is on the drive of the folder above it.
-        let open = |p: &Path| self.real.folder(p, Will::Read).ok();
-        let Some(near) = at.ancestors().find_map(open) else {
-            return false;
-        };
-        let at = plain(&near.dos);
-        let drives = self.rules.volumes.iter().map(|v| &v.0);
-        let drive = drives.into_iter().find(|d| at.starts_with(d));
-        !at.starts_with(self.room.join("home")) && drive == which.as_ref()
+        let volumes = self.rules.volumes.iter();
+        let mut all: Vec<_> = volumes
+            .map(|(at, v)| Pretended {
+                at: at.clone(),
+                alone: alone(Some(at), v.id),
+            })
+            .collect();
+        all.push(Pretended {
+            at: self.room.clone(),
+            alone: alone(None, self.own),
+        });
+        // Sable's own folder is on none of them.
+        all.push(Pretended {
+            at: self.room.join("home"),
+            alone: None,
+        });
+        self.real.guard.pretend(all)
+    }
+    /// For what the lab does by itself. `real` asks before all that it does.
+    fn still(&self, call: Call, file: &File) -> Res<()> {
+        self.real.still(call, &file.pass, true)
     }
     fn forget(&self, which: Option<VolumeId>) {
         let Some(disk) = &self.disk else { return };
@@ -532,7 +565,7 @@ impl Lab {
             }
         }
         if let Some((_, drive)) = self.rules.list.as_ref().filter(|l| l.0 == n) {
-            *self.listed.lock().unwrap() = Some(drive.clone())
+            self.list_it(drive.clone())
         }
         let away = line.volume.is_some_and(|v| self.pulled(v));
         match self.rules.stop {
@@ -672,6 +705,7 @@ impl Lab {
     // --- the same with and without a disk that forgets -------------------
 
     fn does_write(&self, file: &File, at: u64, from: &[u8]) -> Res<()> {
+        self.still(Call::Write, file)?;
         let mut bad;
         let mut from = from;
         if let Some((_, seed)) = self.spoils().filter(|_| !from.is_empty()) {
@@ -688,6 +722,7 @@ impl Lab {
         }
     }
     fn does_rename(&self, volume: VolumeId, file: &File, to: &Folder, name: &Name) -> Res<()> {
+        self.still(Call::Rename, file)?;
         match &self.disk {
             Some(disk) => disk.rename(volume, file, to, name),
             None => self.real.rename(file, to, name),
@@ -883,9 +918,6 @@ impl Sys for Lab {
             Self::line(Call::Folder, at, 0),
             || (),
             || {
-                if self.is_listed(at, will) {
-                    return Err(Fault::new(Call::Folder, REFUSED));
-                }
                 // The drives of the lab are folders of one, so its root cannot
                 // say which of them is gone. It is only asked after a folder
                 // was not found.
@@ -897,16 +929,6 @@ impl Sys for Lab {
                 self.pretend(&mut folder);
                 if self.pulled(folder.volume.id) {
                     return Err(Fault::new(Call::Folder, no_drive(Call::Folder)));
-                }
-                let never = will != Will::Read
-                    && self
-                        .rules
-                        .never
-                        .iter()
-                        .chain(&*self.never.lock().unwrap())
-                        .any(|v| v.either(&folder.volume.id));
-                if never {
-                    return Err(Fault::new(Call::Folder, REFUSED));
                 }
                 let dos = plain(&folder.dos);
                 if will == Will::Change && self.rules.protected.iter().any(|p| dos.starts_with(p)) {
@@ -965,7 +987,10 @@ impl Sys for Lab {
         self.go(
             Self::about(Call::Look, file),
             || (),
-            || name_of(file, !self.rules.volumes.iter().any(server)),
+            || {
+                self.real.still(Call::Look, &file.pass, false)?;
+                name_of(file, !self.rules.volumes.iter().any(server))
+            },
         )
     }
     fn list(&self, at: &Folder) -> Res<Vec<Entry>> {
@@ -1015,6 +1040,7 @@ impl Sys for Lab {
             Self::about(Call::Reserve, file),
             || (),
             || {
+                self.still(Call::Reserve, file)?;
                 if self.rules.full && size > self.real.look(file)?.stamp.size {
                     return Err(Fault::new(Call::Reserve, 112));
                 }
@@ -1034,6 +1060,7 @@ impl Sys for Lab {
             line,
             || (),
             || {
+                self.still(Call::Flush, file)?;
                 if self.rules.quick {
                     may_flush(file)?
                 } else {
@@ -1057,6 +1084,7 @@ impl Sys for Lab {
             line,
             || (),
             || {
+                self.real.still(Call::Flush, &at.pass, true)?;
                 if !self.rules.quick {
                     self.real.flush_folder(at)?
                 }
@@ -1131,9 +1159,12 @@ impl Sys for Lab {
         self.go(
             Self::about(Call::Dress, file),
             || (),
-            || match &self.disk {
-                Some(disk) => disk.dress(file, dress),
-                None => self.real.dress(file, dress),
+            || {
+                self.still(Call::Dress, file)?;
+                match &self.disk {
+                    Some(disk) => disk.dress(file, dress),
+                    None => self.real.dress(file, dress),
+                }
             },
         )
     }
@@ -1164,9 +1195,12 @@ impl Sys for Lab {
         self.go(
             line,
             || (),
-            || match &self.disk {
-                Some(disk) => disk.swap(file, to, name),
-                None => self.real.swap(file, to, name),
+            || {
+                self.still(Call::Swap, file)?;
+                match &self.disk {
+                    Some(disk) => disk.swap(file, to, name),
+                    None => self.real.swap(file, to, name),
+                }
             },
         )
     }
@@ -1174,9 +1208,12 @@ impl Sys for Lab {
         self.go(
             Self::about(Call::Remove, &file),
             || (),
-            || match &self.disk {
-                Some(disk) => disk.remove(file, known),
-                None => self.real.remove(file, known),
+            || {
+                self.still(Call::Remove, &file)?;
+                match &self.disk {
+                    Some(disk) => disk.remove(file, known),
+                    None => self.real.remove(file, known),
+                }
             },
         )
     }
@@ -1186,9 +1223,6 @@ impl Sys for Lab {
             || (),
             || {
                 let mut found = self.real.by_id(near, id)?;
-                if self.is_listed(&near.place, Will::Read) {
-                    return Err(Fault::new(Call::ById, REFUSED));
-                }
                 if let Some(f) = &mut found {
                     f.bin |=
                         f.at.place
@@ -1203,7 +1237,8 @@ impl Sys for Lab {
         )
     }
     fn never(&self, drives: Vec<VolumeId>) {
-        *self.never.lock().unwrap() = drives
+        *self.never.lock().unwrap() = drives;
+        self.tell_guard()
     }
     fn may_link(&self) -> bool {
         self.rules.links
@@ -1249,12 +1284,11 @@ impl Sys for Lab {
             let not = |_| Err(Fault::new(Call::Shell, 1223));
             return orders.iter().map(not).collect();
         }
-        let refuse =
-            |o: &Order| matches!(o, Order::Restore { bin, .. } if self.is_listed(bin, Will::Read));
+        let still = self.real.still_all(orders);
         let all = |orders: &[Order]| -> Vec<Res<Arrived>> {
             if orders.is_empty() {
                 vec![]
-            } else if orders.iter().any(refuse) {
+            } else if !still() {
                 let no = |_| Err(Fault::new(Call::Shell, REFUSED));
                 orders.iter().map(no).collect()
             } else if real || own {
@@ -1300,10 +1334,13 @@ impl Sys for Lab {
         self.go(
             Self::line(Call::Space, &at.dos, 0).on(at.volume.id),
             || (),
-            || match self.rules.space {
-                Some(free) => Ok(free),
-                None if self.rules.full => Ok(0),
-                None => self.real.space(at),
+            || {
+                let free = self.real.space(at)?;
+                Ok(match self.rules.space {
+                    Some(free) => free,
+                    None if self.rules.full => 0,
+                    None => free,
+                })
             },
         )
     }
@@ -1311,10 +1348,13 @@ impl Sys for Lab {
         self.go(
             Self::line(Call::Bin, &at.dos, 0).on(at.volume.id),
             || (),
-            || match self.rules.bin {
-                BinIs::Real => self.real.bin(at),
-                BinIs::Pretend(free) if at.volume.bin => Ok(BinRoom { on: true, free }),
-                _ => Ok(BinRoom { on: false, free: 0 }),
+            || {
+                self.real.still(Call::Bin, &at.pass, false)?;
+                match self.rules.bin {
+                    BinIs::Real => self.real.bin(at),
+                    BinIs::Pretend(free) if at.volume.bin => Ok(BinRoom { on: true, free }),
+                    _ => Ok(BinRoom { on: false, free: 0 }),
+                }
             },
         )
     }

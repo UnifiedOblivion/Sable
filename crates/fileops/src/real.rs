@@ -4,6 +4,7 @@ use crate::{bin, guard::*, names::*, shell::Shell, sys::*};
 use platform_win::turn::Turn;
 use std::{
     any::Any,
+    cell::Cell,
     collections::HashMap,
     ffi::OsString,
     mem::{size_of, zeroed},
@@ -30,7 +31,7 @@ use windows::{
 };
 
 pub struct Real {
-    guard: Guard,
+    pub(crate) guard: Arc<Guard>,
     volumes: Mutex<HashMap<PathBuf, Arc<Volume>>>,
     /// A folder's handle remembers how far it was read.
     listing: Mutex<()>,
@@ -40,11 +41,50 @@ impl Real {
     /// There is no other way to make one, so nothing runs without a guard.
     pub fn new(guard: Guard) -> Self {
         Self {
-            guard,
+            guard: Arc::new(guard),
             volumes: Default::default(),
             listing: Default::default(),
             shell: Default::default(),
         }
+    }
+    /// The first thing in every step on something that is open: its drive may
+    /// be in the list by now. A handle would not notice.
+    pub(crate) fn still(&self, call: Call, pass: &Option<Arc<Pass>>, changes: bool) -> Res<()> {
+        let may = |pass: &Arc<Pass>| self.guard.still(pass, changes);
+        let may = pass.as_ref().is_none_or(may);
+        may.then_some(()).ok_or(Fault::new(call, REFUSED))
+    }
+    /// The same for all that these orders read and change, to be asked again
+    /// and again while Windows is at work on them.
+    pub(crate) fn still_all(&self, orders: &[Order]) -> Still {
+        let mut all: Vec<(Arc<Pass>, bool)> = vec![];
+        let mut take = |at: &Folder, changes: bool| {
+            let Some(pass) = &at.pass else { return };
+            let is = |(p, c): &(Arc<Pass>, bool)| Arc::ptr_eq(p, pass) && *c == changes;
+            if !all.iter().any(is) {
+                all.push((pass.clone(), changes))
+            }
+        };
+        for order in orders {
+            match order {
+                Order::Copy { from, to } => {
+                    take(from.0, false);
+                    take(to.0, true)
+                }
+                Order::Rename { from, to } => {
+                    take(from.0, true);
+                    take(to.0, true)
+                }
+                Order::Recycle { at, .. } => take(at, true),
+                // Its bin is on the same drive.
+                Order::Restore { to, .. } => take(to.0, true),
+            }
+        }
+        let guard = self.guard.clone();
+        Arc::new(move || {
+            all.iter()
+                .all(|(pass, changes)| guard.still(pass, *changes))
+        })
     }
     fn volume(&self, handle: HANDLE, place: &Path, dos: &Path) -> Res<Arc<Volume>> {
         let serial = id_info(handle).map(|i| i.VolumeSerialNumber);
@@ -135,6 +175,7 @@ impl Real {
         }
     }
     fn open_at(&self, at: &Folder, path: PathBuf, how: How, stream: bool) -> Res<File> {
+        self.still(Call::Open, &at.pass, how.changes())?;
         let everyone = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
         let (read, all) = (GENERIC_READ.0, GENERIC_READ.0 | GENERIC_WRITE.0);
         let look = FILE_READ_ATTRIBUTES.0;
@@ -195,6 +236,7 @@ impl Real {
             handle,
             look,
             at: path,
+            pass: at.pass.clone(),
         })
     }
 }
@@ -420,8 +462,10 @@ impl Sys for Real {
                 size_of::<FILE_CASE_SENSITIVE_INFO>() as u32,
             )
         };
+        let pass = Pass::new(&place, &dos, volume.id, has_letter(&place, &dos));
         Ok(Folder {
             handle,
+            pass: Some(Arc::new(pass)),
             place,
             dos,
             volume,
@@ -447,9 +491,11 @@ impl Sys for Real {
         self.open_at(at, path.into(), how, true)
     }
     fn name(&self, file: &File) -> Res<Name> {
+        self.still(Call::Look, &file.pass, false)?;
         name_of(file, true)
     }
     fn look(&self, file: &File) -> Res<Look> {
+        self.still(Call::Look, &file.pass, false)?;
         // Only the volume's kind and identity are needed, and both are in what
         // was seen when it was opened.
         let volume = Volume {
@@ -469,6 +515,7 @@ impl Sys for Real {
         look_at(file.raw(), &volume, Call::Look)
     }
     fn list(&self, at: &Folder) -> Res<Vec<Entry>> {
+        self.still(Call::List, &at.pass, false)?;
         let _one = self.listing.lock().unwrap();
         let mut out = vec![];
         let mut block = vec![0u64; 8192];
@@ -571,6 +618,7 @@ impl Sys for Real {
         }
     }
     fn read(&self, file: &File, at: u64, into: &mut [u8]) -> Res<usize> {
+        self.still(Call::Read, &file.pass, false)?;
         let mut done = 0;
         let mut place = OVERLAPPED::default();
         place.Anonymous.Anonymous.Offset = at as u32;
@@ -582,6 +630,7 @@ impl Sys for Real {
         }
     }
     fn write(&self, file: &File, at: u64, from_: &[u8]) -> Res<()> {
+        self.still(Call::Write, &file.pass, true)?;
         let mut done = 0;
         let mut place = OVERLAPPED::default();
         place.Anonymous.Anonymous.Offset = at as u32;
@@ -595,6 +644,7 @@ impl Sys for Real {
         }
     }
     fn reserve(&self, file: &File, size: u64) -> Res<()> {
+        self.still(Call::Reserve, &file.pass, true)?;
         let end = FILE_END_OF_FILE_INFO {
             EndOfFile: size as i64,
         };
@@ -610,6 +660,7 @@ impl Sys for Real {
     }
     fn flush(&self, file: &File, how: Flush) -> Res<()> {
         windows_core::link!("ntdll.dll" "system" fn NtFlushBuffersFileEx(file: *mut core::ffi::c_void, flags: u32, parameters: *const core::ffi::c_void, size: u32, status: *mut [usize; 2]) -> i32);
+        self.still(Call::Flush, &file.pass, true)?;
         match how {
             Flush::Disk => {
                 unsafe { FlushFileBuffers(file.raw()) }.map_err(|e| from(Call::Flush, &e))
@@ -625,6 +676,7 @@ impl Sys for Real {
         }
     }
     fn flush_folder(&self, at: &Folder) -> Res<()> {
+        self.still(Call::Flush, &at.pass, true)?;
         // Windows' own driver for FAT does nothing at all for a folder, unless
         // it is the root: that one is the whole drive.
         let root = (at.volume.local && !at.volume.lasting_ids())
@@ -641,6 +693,7 @@ impl Sys for Real {
         }
     }
     fn streams(&self, file: &File) -> Res<Vec<Stream>> {
+        self.still(Call::Streams, &file.pass, false)?;
         let mut block = vec![0u64; 512];
         loop {
             let size = (block.len() * 8) as u32;
@@ -699,6 +752,13 @@ impl Sys for Real {
         }
     }
     fn copy(&self, (a, an): (&Folder, &Name), (b, bn): (&Folder, &Name), told: Told) -> Res<()> {
+        /// Asked after every piece.
+        struct Asked<'a> {
+            /// Whether the drives may still be touched.
+            still: &'a dyn Fn() -> bool,
+            told: Told<'a>,
+            refused: Cell<bool>,
+        }
         unsafe extern "system" fn step(
             message: *const COPYFILE2_MESSAGE,
             context: *const core::ffi::c_void,
@@ -710,30 +770,55 @@ impl Sys for Real {
                 COPYFILE2_CALLBACK_STREAM_STARTED => 0,
                 _ => return COPYFILE2_PROGRESS_CONTINUE,
             };
-            if (**context.cast::<Told>())(done) {
+            let asked = &*context.cast::<Asked>();
+            // Told in any case: there is a file by now.
+            let goes_on = (asked.told)(done);
+            if !(asked.still)() {
+                // To remove what is written would be a change of the drive like
+                // any other, so half of it stays. Only a pause leaves it there:
+                // after "stop" Windows removes it, whatever is written about
+                // that. Measured.
+                asked.refused.set(true);
+                COPYFILE2_PROGRESS_PAUSE
+            } else if goes_on {
                 COPYFILE2_PROGRESS_CONTINUE
             } else {
                 COPYFILE2_PROGRESS_CANCEL
             }
         }
+        let still = || {
+            let from = self.still(Call::Copy, &a.pass, false);
+            from.and_then(|()| self.still(Call::Copy, &b.pass, true))
+        };
+        still()?;
+        let asked = Asked {
+            still: &|| still().is_ok(),
+            told,
+            refused: Cell::new(false),
+        };
         let path = |f: &Folder, n: &Name| HSTRING::from(f.place.join(n.os()).as_os_str());
         with_flags(|flags| {
             let with = COPYFILE2_EXTENDED_PARAMETERS {
                 dwSize: size_of::<COPYFILE2_EXTENDED_PARAMETERS>() as u32,
                 dwCopyFlags: flags,
                 pProgressRoutine: Some(step),
-                pvCallbackContext: (&raw const told).cast_mut().cast(),
+                pvCallbackContext: (&raw const asked).cast_mut().cast(),
                 ..Default::default()
             };
-            unsafe { CopyFile2(&path(a, an), &path(b, bn), Some(&with)) }
-                .map_err(|e| from(Call::Copy, &e))
+            let r = unsafe { CopyFile2(&path(a, an), &path(b, bn), Some(&with)) };
+            r.map_err(|e| match asked.refused.get() {
+                true => Fault::new(Call::Copy, REFUSED),
+                false => from(Call::Copy, &e),
+            })
         })
     }
     fn make_folder(&self, at: &Folder, name: &Name) -> Res<()> {
+        self.still(Call::MakeFolder, &at.pass, true)?;
         let path = HSTRING::from(at.place.join(name.os()).as_os_str());
         unsafe { CreateDirectoryW(&path, None) }.map_err(|e| from(Call::MakeFolder, &e))
     }
     fn link_data(&self, link: &File) -> Res<Vec<u8>> {
+        self.still(Call::LinkData, &link.pass, false)?;
         let mut data = vec![0u8; 16 * 1024];
         let mut size = 0;
         unsafe {
@@ -753,6 +838,7 @@ impl Sys for Real {
         Ok(data)
     }
     fn make_link(&self, at: &Folder, name: &Name, directory: bool, data: &[u8]) -> Res<()> {
+        self.still(Call::MakeLink, &at.pass, true)?;
         let path = at.place.join(name.os());
         let symbolic = data.starts_with(&0xa000_000cu32.to_le_bytes());
         if symbolic {
@@ -785,6 +871,8 @@ impl Sys for Real {
             look: Look::default(),
             at: path,
             handle,
+            // To the end of this one step.
+            pass: None,
         };
         unsafe {
             DeviceIoControl(
@@ -805,6 +893,7 @@ impl Sys for Real {
         })
     }
     fn dress(&self, file: &File, dress: Dress) -> Res<()> {
+        self.still(Call::Dress, &file.pass, true)?;
         let info = FILE_BASIC_INFO {
             CreationTime: dress.created.unwrap_or(0) as i64,
             LastWriteTime: dress.written.unwrap_or(0) as i64,
@@ -828,13 +917,19 @@ impl Sys for Real {
         .map_err(|e| from(Call::Dress, &e))
     }
     fn rename(&self, file: &File, to: &Folder, name: &Name) -> Res<()> {
+        self.still(Call::Rename, &file.pass, true)?;
+        self.still(Call::Rename, &to.pass, true)?;
         rename_to(file, &to.place.join(name.os()), None)
     }
     fn swap(&self, file: &File, to: &Folder, name: &Name) -> Res<()> {
+        self.still(Call::Swap, &to.pass, true)?;
         // Replace what is there, whoever still has the old one open.
         rename_to(file, &to.place.join(name.os()), Some(1 | 2))
     }
     fn remove(&self, file: File, known: Option<&[Stream]>) -> Res<()> {
+        self.still(Call::Remove, &file.pass, true)?;
+        // From here on it is one step, that is done or is taken back.
+        let file = File { pass: None, ..file };
         let flags = [
             FILE_DISPOSITION_FLAG_DELETE,
             FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
@@ -907,6 +1002,7 @@ impl Sys for Real {
         if id == 0 {
             return Ok(None);
         }
+        self.still(Call::ById, &near.pass, false)?;
         let mut which: FILE_ID_DESCRIPTOR = unsafe { zeroed() };
         which.dwSize = size_of::<FILE_ID_DESCRIPTOR>() as u32;
         which.Type = ExtendedFileIdType;
@@ -1006,14 +1102,20 @@ impl Sys for Real {
             Order::Restore { bin, .. } => self.guard.bin(bin).is_err(),
             _ => false,
         };
-        if orders.iter().any(refuse) {
+        let still = self.still_all(orders);
+        if orders.iter().any(refuse) || !still() {
             return orders
                 .iter()
                 .map(|_| Err(Fault::new(Call::Shell, REFUSED)))
                 .collect();
         }
-        self.shell
-            .run(orders, asking, told, may, &|at: &Folder, path: &Path| {
+        self.shell.run(
+            orders,
+            asking,
+            told,
+            may,
+            still,
+            &|at: &Folder, path: &Path| {
                 // What the bin's own report says is there, by handle.
                 let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
                 let path = verbatim(path)?;
@@ -1041,9 +1143,11 @@ impl Sys for Real {
                         .collect()
                 };
                 Some(Binned { stamp, place })
-            })
+            },
+        )
     }
     fn space(&self, at: &Folder) -> Res<u64> {
+        self.still(Call::Space, &at.pass, false)?;
         let mut free = 0;
         let path = HSTRING::from(at.place.join("").as_os_str());
         unsafe { GetDiskFreeSpaceExW(&path, Some(&mut free), None, None) }
@@ -1051,6 +1155,7 @@ impl Sys for Real {
         Ok(free)
     }
     fn bin(&self, at: &Folder) -> Res<BinRoom> {
+        self.still(Call::Bin, &at.pass, false)?;
         Ok(match letter(&at.dos) {
             Some(root) => bin::room(Path::new(&root), &at.volume),
             None => BinRoom { on: false, free: 0 },
@@ -1071,6 +1176,9 @@ impl Sys for Real {
         let path = HSTRING::from(plain(&at.dos.join(name.os())).as_os_str());
         let (mut session, mut key) = (0u32, [0u16; 64]);
         let mut out = vec![];
+        if self.still(Call::Open, &at.pass, false).is_err() {
+            return out;
+        }
         unsafe {
             if RmStartSession(&mut session, None, PWSTR(key.as_mut_ptr())).is_err() {
                 return out;

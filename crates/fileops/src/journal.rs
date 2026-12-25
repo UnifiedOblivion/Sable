@@ -371,7 +371,7 @@ pub struct Journal {
 impl Journal {
     /// Only for whoever holds the lock.
     pub fn open(sys: Arc<dyn Sys>, home: &Path) -> Res<Self> {
-        let home = sys.folder(home, crate::guard::Will::Change)?;
+        let home = sys.folder(home, crate::guard::Will::Change)?.ours();
         let mut journal = Self {
             sys,
             home,

@@ -205,6 +205,9 @@ pub struct Run<'a> {
     absent: HashMap<VolumeId, Trouble>,
     /// Items with something to say that is not on record yet.
     unsaid: BTreeSet<usize>,
+    /// Items of which something lies under its temporary name, and that is not
+    /// on record yet.
+    begun: Mutex<BTreeSet<usize>>,
     /// It is this job's turn in Windows' engine, for a whole round.
     holds: Arc<AtomicBool>,
 }
@@ -374,6 +377,7 @@ impl<'a> Run<'a> {
             resumed,
             absent: HashMap::new(),
             unsaid: BTreeSet::new(),
+            begun: Mutex::default(),
             holds: Arc::default(),
         })
     }
@@ -382,7 +386,7 @@ impl<'a> Run<'a> {
         let outcome = loop {
             let halt = match self.all() {
                 Ok(outcome) => break outcome,
-                Err(Halt::Away) => match self.give_up() {
+                Err(Halt::Away) => match self.name_begun().and_then(|()| self.give_up()) {
                     Ok(true) => continue,
                     Ok(false) => Halt::Away,
                     Err(halt) => halt,
@@ -457,6 +461,14 @@ impl<'a> Run<'a> {
         self.settle().map(Outcome::Settled)
     }
 
+    /// What was being written when its drive went away, or came into the list,
+    /// stays there as it is. Nobody may even look for it, so the journal says
+    /// where it is.
+    fn name_begun(&mut self) -> Go {
+        let begun = std::mem::take(self.begun.get_mut().unwrap());
+        let begun = begun.into_iter().map(|n| n as u32).collect();
+        self.put(vec![Record::Stray(begun)])
+    }
     /// What came to nothing because its drive went away, or is left alone now,
     /// has not come to its end: the job waits for that drive.
     fn drive_went(&mut self) -> Go {
@@ -542,18 +554,18 @@ impl<'a> Run<'a> {
             // For every other kind that is the old file, and not this one.
             Act::Recycle | Act::Unmake if s.bin.is_some() => End::Done,
             Act::Copy | Act::Carry if s.direct => End::Failed(why),
-            // Where both are out of reach, nobody can say that the source is gone.
+            // Where the source is out of reach, nobody can say that it is gone,
+            // or that it is there: what is whole stays, and is told of.
             Act::Copy | Act::Carry
-                if s.safe.is_some()
-                    && !(self.is_absent(n) && self.comes_from_absent(n))
-                    && !self.source_there(n)? =>
+                if s.safe.is_some() && !self.comes_from_absent(n) && !self.source_there(n)? =>
             {
                 End::Failed(Trouble::Half(temp))
             }
             Act::Copy | Act::Carry => {
-                if !self.is_absent(n) {
+                let whole = s.safe.is_some();
+                if !self.is_absent(n) && !(whole && self.comes_from_absent(n)) {
                     self.drop_temp(n)?
-                } else if s.safe.is_some() {
+                } else if whole || s.stray {
                     self.note(n, Note::Left(temp))
                 }
                 End::Cancelled
@@ -963,9 +975,13 @@ impl<'a> Run<'a> {
     }
     /// Somebody took the name meanwhile: ask, when the rest is done.
     fn late(&mut self, n: usize, at: &Folder, name: &Name) -> Go {
-        let there = self.there(at, name).ok().flatten().unwrap_or_default();
+        let (there, room) = (self.there(at, name), self.sys.bin(at));
+        if let Some(fault) = there.err().or(room.err()) {
+            self.unless_gone(&fault.into())?
+        }
+        let there = there.ok().flatten().unwrap_or_default();
         let folder = there.directory() || self.item(n).folder;
-        let room = self.sys.bin(at).unwrap_or(BinRoom { on: false, free: 0 });
+        let room = room.unwrap_or(BinRoom { on: false, free: 0 });
         let undo = room.on && room.free >= there.stamp.size && fits_bin(&at.dos.join(name.os()));
         self.wait_for(
             n,
@@ -1806,6 +1822,7 @@ impl<'a> Run<'a> {
                     self.note(n, Note::Streams)
                 }
                 if let Err(f) = target.and_then(|t| self.dress_folder(&t, &to.name, dress)) {
+                    self.unless_gone(&f.into())?;
                     self.note(n, Note::Stays(f.into()));
                     let empty = (0..self.job.plan.items.len())
                         .find(|m| self.item(*m).act == Act::Empty && self.item(*m).from == from);
@@ -2128,6 +2145,8 @@ impl<'a> Run<'a> {
                     .collect(),
             ),
         ])?;
+        // From here on each is on record, or was seen to go.
+        self.begun.get_mut().unwrap().clear();
         // 3. A source that is to go: read back from the disk and compared.
         let (carry, copy): (Vec<_>, Vec<_>) = ready
             .into_iter()
@@ -2207,7 +2226,7 @@ impl<'a> Run<'a> {
             }
             match self.flush(Step::FlushOnStick, &w.temp, Flush::Disk) {
                 Ok(()) => {}
-                Err(f) if f.why() == Why::Gone => return Err(Halt::Away),
+                Err(f) if f.why().away() => return Err(Halt::Away),
                 Err(f) => {
                     if w.held.take().is_some() {
                         self.note(w.n, Note::Stays(f.into()))
@@ -2266,7 +2285,8 @@ impl<'a> Run<'a> {
         }
     }
     /// What was written of this item goes. When it cannot go now, that is put
-    /// on record, and the job is looked after until it could.
+    /// on record, and the job is looked after until it could. When its drive
+    /// cannot be had, the job waits.
     fn drop_temp(&mut self, n: usize) -> Go {
         if !self.copies(n) {
             return Ok(());
@@ -2277,8 +2297,14 @@ impl<'a> Run<'a> {
             Err(f) => Err(f),
         };
         match gone {
-            Ok(()) => Ok(()),
-            Err(_) => self.put(vec![Record::Stray(vec![n as u32])]),
+            Ok(()) => {
+                self.begun.get_mut().unwrap().remove(&n);
+                Ok(())
+            }
+            Err(f) => {
+                self.unless_gone(&f.into())?;
+                self.put(vec![Record::Stray(vec![n as u32])])
+            }
         }
     }
     fn copies(&self, n: usize) -> bool {
@@ -2447,6 +2473,7 @@ impl<'a> Run<'a> {
             let before = self.bytes.load(Relaxed);
             let one = !many;
             let told = |done: u64| {
+                self.has_begun(n);
                 if one {
                     self.bytes.store(before + done, Relaxed);
                     self.tell(false);
@@ -2502,6 +2529,15 @@ impl<'a> Run<'a> {
             let must = if forward { Must::Go } else { Must::No };
             let said = self.all_by_windows(&items, &orders, false, must, &goes_on)?;
             drop(orders);
+            // Where Windows was when it was told to stop.
+            let refused = |r: &Res<_>| matches!(r, Err(f) if f.why() == Why::Refused);
+            let stopped = said.iter().position(refused);
+            let there = held.iter().zip(&said).enumerate();
+            for (k, (h, r)) in there {
+                if r.is_ok() || stopped == Some(k) {
+                    self.has_begun(h.0)
+                }
+            }
             for ((n, _, target, _, h, again), said) in held.into_iter().zip(said) {
                 let r = match said {
                     Ok(Arrived::Named(name)) if name == temps[&n] => {
@@ -2528,6 +2564,10 @@ impl<'a> Run<'a> {
         }
         out.sort_by_key(|o| o.0);
         Ok(out)
+    }
+    /// Something of this item lies under its temporary name from here on.
+    fn has_begun(&self, n: usize) {
+        self.begun.lock().unwrap().insert(n);
     }
     /// A file that this job wrote, open so that it can be flushed, or one of
     /// its streams. A read-only one loses its mark for this moment. The handle
@@ -2686,6 +2726,7 @@ impl<'a> Run<'a> {
                     f.into()
                 }
             })?;
+            self.has_begun(n);
             // Only what it leads to is in the data.
             let look = held.file.look;
             let dress = Dress {
@@ -2761,7 +2802,7 @@ impl<'a> Run<'a> {
         };
         if self.item(n).act == Act::Carry {
             match sys.dress(&temp, day) {
-                Err(f) if f.why() == Why::Gone => return Err(f.into()),
+                Err(f) if f.why().away() => return Err(f.into()),
                 Err(_) => note(Note::Day),
                 Ok(()) => (),
             }
@@ -3271,7 +3312,7 @@ impl<'a> Run<'a> {
             if !self.job.state[n].stray || told {
                 continue;
             }
-            if self.is_absent(n) {
+            if self.is_absent(n) || (self.comes_from_absent(n) && self.temp_there(n)?) {
                 left = true;
                 continue;
             }
@@ -3592,7 +3633,7 @@ impl<'a> Run<'a> {
                 self.late(n, &b, &to.name)?;
                 Ok(None)
             }
-            Err(f) if f.why() == Why::Gone => Err(Halt::Away),
+            Err(f) if f.why().away() => Err(Halt::Away),
             // It may be renamed, and is not: somebody has something in it open.
             Err(f) if f.why() == Why::Denied && self.item(n).folder => {
                 Ok(Some(Trouble::Busy(vec![])))
@@ -4533,7 +4574,7 @@ impl<'a> Run<'a> {
     fn flush_names(&self, on: &Folder) -> Go {
         match self.sys.flush_folder(on) {
             Ok(()) => Ok(()),
-            Err(fault) if fault.why() == Why::Gone => Err(Halt::Away),
+            Err(fault) if fault.why().away() => Err(Halt::Away),
             Err(fault) => Err(Halt::Flush(fault)),
         }
     }
@@ -4584,7 +4625,7 @@ impl<'a> Run<'a> {
         for n in 0..self.job.state.len() {
             let s = &self.job.state[n];
             let over = s.placed.is_some() || self.sofar.ends[n] == Some(End::Done);
-            if s.safe.is_none() || over || self.is_absent(n) {
+            if s.safe.is_none() || over || self.is_absent(n) || self.comes_from_absent(n) {
                 continue;
             }
             if self.only_copy(n)? {

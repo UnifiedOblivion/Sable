@@ -262,15 +262,18 @@ impl Draft {
                     .ok()
             })
             .flatten();
+        // A drive that cannot be asked now would say no to every name there is.
+        // Should this one be taken, it is a late clash.
+        let is_free = |f: &Fault| f.why() == Why::Missing || f.why().away();
         for n in 2.. {
             let name = at.name.again(n, folder);
             let keys = [name.fold(), name.units().to_vec()];
+            let there =
+                |f: &Folder| !matches!(sys.open(f, &name, How::Look), Err(f) if is_free(&f));
             let taken = keys
                 .into_iter()
                 .any(|k| self.names.contains_key(&(at.folder, k)))
-                || open.as_ref().is_some_and(
-                    |f| !matches!(sys.open(f, &name, How::Look), Err(f) if f.why() == Why::Missing),
-                );
+                || open.as_ref().is_some_and(there);
             if !taken || n > 100_000 {
                 return name;
             }
@@ -1126,8 +1129,10 @@ impl Maker<'_> {
             folder: n,
             name: name.clone(),
         };
-        if !matches!(self.sys.open(&folder, name, How::Look), Err(f) if f.why() == Why::Missing) {
-            to.name = self.draft.free(self.sys, &to, true);
+        match self.sys.open(&folder, name, How::Look) {
+            Err(f) if f.why() == Why::Missing => {}
+            Err(f) if f.why().away() => return Err(f),
+            _ => to.name = self.draft.free(self.sys, &to, true),
         }
         self.draft.push(
             Item {
