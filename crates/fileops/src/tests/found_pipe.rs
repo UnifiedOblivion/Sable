@@ -200,10 +200,155 @@ fn w10_a_job_that_waits_for_its_drive() {
     let said: Vec<_> = all_of(&pipe).into_iter().map(|s| s.1).collect();
     assert!(said.contains(&Say::Resume), "{said:?}");
 }
-/// A window that only wants to hear what there is asks nothing that has an
-/// answer. When the worker goes before it has said a word, that window has
-/// heard nothing, and asks the next one. After a word it has heard all there
-/// was, and nobody is asked again.
+/// "Try again" comes to a worker whose time has just ended. It has greeted this
+/// window long ago, and only an answer says that it has heard this. Without one
+/// the next worker hears it, and with one nobody is asked once more.
+#[test]
+fn try_again_in_the_last_moment() {
+    let room = Room::new("again-late");
+    let mut worker = Pretended::new(&room);
+    let window = Window::of(&room);
+    let n = window.client.ask(ask(&room, 1));
+    let pipe = worker.come().unwrap();
+    assert_eq!(hears(&pipe).0, n);
+    say(&pipe, 0, &Hear::Hello(VERSION));
+    let begun = Hear::Begun(1, Kind::Recycle, About::default(), vec![]);
+    say(&pipe, n, &begun);
+    say(&pipe, n, &Hear::Halted(Trouble::Gone));
+    assert!(matches!(window.next(n), Hear::Begun(..)));
+    assert_eq!(window.next(n), Hear::Halted(Trouble::Gone));
+    window.client.resume();
+    let again = hears(&pipe);
+    assert_eq!(again.1, Say::Resume);
+    pipe.close();
+    drop(pipe);
+    let next = worker.come().expect("nobody has heard it");
+    // The job that waits comes first, as always.
+    assert!([hears(&next), hears(&next)].contains(&again));
+    say(&next, again.0, &Hear::Hello(VERSION));
+    say(&next, n, &Hear::Halted(Trouble::Gone));
+    assert_eq!(window.next(n), Hear::Halted(Trouble::Gone));
+    next.close();
+    drop(next);
+    assert!(worker.soon().is_none(), "it was heard");
+    // The answer is for the client, and a window knows of no such job.
+    while let Some((number, hear)) = window.any(QUIET) {
+        assert_ne!(number, again.0, "{hear:?}")
+    }
+}
+/// The calls that look for this folder, in their order.
+fn looks_for(at: &std::path::Path, call: Call, folder: &str) -> bool {
+    call == Call::Folder && at.ends_with(folder)
+}
+/// "Try again" comes when the job has just come as far as it can, and before it
+/// waits. The job goes on.
+#[test]
+fn try_again_before_the_job_waits() {
+    let job = |what: &str| {
+        let room = Room::new(what);
+        files(&room, &[("a/1", "one"), ("b/", "")]);
+        let world = World::new(&room, two_drives(&room)).unwrap();
+        let from = vec![room.at("a/1")];
+        let draft = world.engine.plan(9, &Ask::Move(from, room.at("b")));
+        world.engine.begin(draft).unwrap();
+        room
+    };
+    let out = |room: &Room| Rules {
+        pull: Some((1, drive(2, Fs::Ntfs).id)),
+        ..two_drives(room)
+    };
+    // How often the job looks for its drive before it waits.
+    let room = job("again-looks");
+    let (lab, w) = worker(&room, out(&room), 300);
+    let window = Window::of(&room);
+    window.client.past();
+    while window.next(9) != Hear::Halted(Trouble::Gone) {}
+    let log = lab.log();
+    let looks = log.iter().filter(|l| looks_for(&l.at, l.call, "b")).count();
+    assert!(looks > 0);
+    drop(window);
+    w.join().unwrap().unwrap();
+
+    // In the last of them it is said, and after it the drive is there.
+    let room = job("again-early");
+    let (home, count) = (room.at("home"), AtomicU32::new(0));
+    let there = Arc::new(std::sync::OnceLock::<Arc<Lab>>::new());
+    let (lab, said) = (there.clone(), std::sync::Mutex::new(None));
+    let hook: Hook = Box::new(move |_, call, at| {
+        if !looks_for(at, call, "b") {
+            return;
+        }
+        let n = count.fetch_add(1, SeqCst) as usize + 1;
+        if n == looks {
+            *said.lock().unwrap() = Some(says_again(&home))
+        } else if n == looks + 1 {
+            lab.wait().put_back()
+        }
+    });
+    let rules = Rules {
+        hook: Some(hook),
+        ..out(&room)
+    };
+    let (lab, w) = worker(&room, rules, 300);
+    let _ = there.set(lab);
+    let window = Window::of(&room);
+    window.client.past();
+    let end = window.within(SOON, 9).expect("it was said to nobody");
+    assert_eq!(report(end).done, 1);
+    drop(window);
+    w.join().unwrap().unwrap();
+}
+/// A drive fails for one file after the other. What was said before anybody
+/// could know that is no reason to go on with it.
+#[test]
+fn try_again_is_not_meant_for_a_drive_that_fails_later() {
+    let room = Room::new("again-fails");
+    let names: Vec<_> = (0..10).map(|n| format!("a/bad-{n}")).collect();
+    let all: Vec<_> = names.iter().map(|n| (n.as_str(), "bad")).collect();
+    files(&room, &all);
+    files(&room, &[("b/", "")]);
+    let (home, count) = (room.at("home"), Arc::new(AtomicU32::new(0)));
+    let (tries, said) = (count.clone(), std::sync::Mutex::new(None));
+    let hook: Hook = Box::new(move |_, call, _| {
+        if call == Call::Copy && tries.fetch_add(1, SeqCst) == 7 {
+            *said.lock().unwrap() = Some(says_again(&home))
+        }
+    });
+    let rules = Rules {
+        hook: Some(hook),
+        always: vec![(Call::Copy, r"a\bad".into(), 1117)],
+        ..two_drives(&room)
+    };
+    let (_, w) = worker(&room, rules, 300);
+    let window = Window::of(&room);
+    let from = names.iter().map(|n| room.at(n)).collect();
+    let n = window.client.ask(Ask::Copy(from, room.at("b"), false));
+    assert!(matches!(window.next(n), Hear::Begun(..)));
+    assert_eq!(window.next(n), Hear::Halted(Trouble::Failing));
+    std::thread::sleep(QUIET);
+    assert_eq!(count.load(SeqCst), 8);
+    window.client.resume();
+    assert_eq!(report(window.next(n)).done, 0);
+    assert_eq!(count.load(SeqCst), 10);
+    drop(window);
+    w.join().unwrap().unwrap();
+}
+/// Say it to the worker of this folder, and give it the time to hear that.
+fn says_again(home: &std::path::Path) -> Pipe {
+    let pipe = loop {
+        match Pipe::connect(&pipe::name(home)) {
+            Ok(pipe) => break pipe,
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    pipe.write(&frame(5, &Say::Resume)).unwrap();
+    std::thread::sleep(QUIET);
+    pipe
+}
+/// A window that only wants to hear what there is asks nothing that has a last
+/// word. When the worker goes before it has said a word, that window has heard
+/// nothing, and asks the next one. After its answer it has heard all there was,
+/// and nobody is asked again.
 #[test]
 fn a_worker_that_goes_without_a_word_is_not_the_last() {
     let room = Room::new("no-word");
@@ -217,8 +362,10 @@ fn a_worker_that_goes_without_a_word_is_not_the_last() {
     first.close();
     drop(first);
     let next = worker.come().expect("it has heard nothing yet");
-    assert_eq!([hears(&next).1, hears(&next).1], wants);
+    let said = [hears(&next), hears(&next)];
+    assert_eq!([&said[0].1, &said[1].1], [&wants[0], &wants[1]]);
     say(&next, 0, &Hear::Hello(VERSION));
+    say(&next, said[0].0, &Hear::Hello(VERSION));
     assert_eq!(window.any(SOON), Some((0, Hear::Hello(VERSION))));
     next.close();
     drop(next);

@@ -29,7 +29,9 @@ pub enum Say {
     Answer = 4 (round: u64, answers: Vec<(u32, Answer)>),
     /// End it. What was not answered yet is forgotten.
     Cancel = 5,
-    /// Try jobs again that wait for their drive or for the journal.
+    /// Try jobs again that wait for their drive or for the journal. The answer
+    /// is `Hello` with this number. A worker that is just going gives none, and
+    /// the next one has to hear it.
     Resume = 6,
     Past = 7,
     /// Who has this file open.
@@ -55,7 +57,8 @@ wire! {
 /// the last thing that was said about it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hear {
-    /// First of all, with the newest version it speaks.
+    /// First of all, with the newest version it speaks. Also the answer to
+    /// `Resume`, with its number, which only the client hears.
     Hello = 1 (version: u16),
     /// Another job uses the same files. This one comes after it.
     Queued = 2,

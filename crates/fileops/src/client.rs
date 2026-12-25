@@ -43,9 +43,10 @@ struct State {
     /// In the order they were asked. When a worker goes away, the next one is
     /// asked again, in the same order and with the same numbers.
     open: Vec<Sent>,
-    /// What has no answer and was said to a worker that has not said a word
-    /// yet. One that is just going lets a window in and never listens. Then
-    /// the next one hears this.
+    /// What was said to a worker that may not have heard it. One that is just
+    /// going lets a window in and never listens. Then the next one hears this.
+    /// "Try again" is in here until it is answered, and all else that is not in
+    /// `open` until this worker has said a word.
     unheard: Vec<(u128, Say)>,
     /// This worker has said something.
     greeted: bool,
@@ -375,7 +376,7 @@ impl Inner {
             // What has an answer is in `open`, and so is what was ended. What has
             // none was only of use to that worker, but for these.
             let keep = matches!(say, Say::Resume | Say::SeenLost | Say::Seen(_));
-            if keep && !state.greeted {
+            if keep && (!state.greeted || say == Say::Resume) {
                 state.unheard.push((number, say.clone()))
             }
             drop(state);
@@ -397,11 +398,16 @@ impl Inner {
         while let Ok((number, hear)) = unframe::<Hear>(|into| pipe.read(into)) {
             // Something of a newer worker that this window cannot know.
             let Some(hear) = hear else { continue };
+            // It has heard "try again", and that is all this says.
+            let answers = number != 0 && matches!(hear, Hear::Hello(_));
             {
                 let mut state = self.state.lock().unwrap();
-                // It stays for a while, and listens.
+                // It stays for a while, and listens. But its time may end
+                // before it has come to what is said later.
                 state.greeted = true;
-                state.unheard.clear();
+                let open = |(n, say): &(u128, Say)| *say == Say::Resume && *n != number;
+                state.unheard.retain(open);
+                good |= answers;
                 let waits = matches!(hear, Hear::Halted(_));
                 leaves |= hear == Hear::Leaving;
                 good |= waits || leaves;
@@ -412,7 +418,9 @@ impl Inner {
                     s.waits = waits
                 }
             }
-            (self.heard)(number, hear)
+            if !answers {
+                (self.heard)(number, hear)
+            }
         }
         let mut state = self.state.lock().unwrap();
         state.pipe = None;
