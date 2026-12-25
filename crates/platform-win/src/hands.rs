@@ -14,7 +14,9 @@
 //! Three doors
 //! lead to a control, and each only to one that was read: [`look`] and
 //! [`find`] give a numbered list, [`work`] works a number of it. Where only
-//! real keys help, [`work`] says so and [`type_in`] does it.
+//! real keys help, [`work`] says so and [`type_in`] does it. A browser has a
+//! door of its own: [`browser`].
+pub mod browser;
 mod classic;
 mod find;
 mod harmless;
@@ -34,7 +36,7 @@ pub use leads::Leads;
 use list::Held;
 #[doc(hidden)]
 pub use list::Offers;
-pub use sealed::sealed;
+pub use sealed::{browser as is_browser, sealed};
 use serde::{Deserialize, Serialize};
 #[doc(hidden)]
 pub use shows::Looks;

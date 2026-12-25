@@ -436,7 +436,7 @@ pub fn text(el: &IUIAutomationElement) -> Option<String> {
 /// Where a link of a page leads, or where a page is. Chromium gives it as its
 /// value, and Firefox to the older interface. One without an end, as a picture
 /// that is its own address, is only its beginning.
-fn address(el: &IUIAutomationElement) -> String {
+pub(super) fn address(el: &IUIAutomationElement) -> String {
     const LONG: usize = 2000;
     [
         UIA_ValueValuePropertyId,
@@ -448,6 +448,11 @@ fn address(el: &IUIAutomationElement) -> String {
     .map(|text| text.to_string().chars().take(LONG).collect::<String>())
     .find(|text| !text.is_empty())
     .unwrap_or_default()
+}
+/// Whether this is the page that Vivaldi draws its own window with. All its
+/// tabs and buttons are in it, and the page that is shown.
+pub(super) fn draws_a_browser(address: &str) -> bool {
+    address.starts_with("chrome-extension://mpognobbkildjkofajifpdfhcoklimli/")
 }
 /// Whether a control of a page that is on or off is a switch, by what the page
 /// calls it. The other kind is a button that stays pressed.
@@ -609,8 +614,11 @@ impl Hands {
     /// The addresses of the pages a window shows. A page inside a page is not
     /// asked: it is what it is because of the one around it, and there can be
     /// hundreds. The tools for developers beside a page are a page too.
+    ///
+    /// Vivaldi draws itself with a page, and what it shows stands deep in that,
+    /// in some without an address. These are none of them.
     pub(super) fn addresses(&self, root: &IUIAutomationElement, hidden: bool) -> Told<Vec<String>> {
-        const PAGES: usize = 4;
+        const PAGES: usize = 16;
         let mut all = vec![];
         unsafe {
             let mut page = self.is(
@@ -625,20 +633,34 @@ impl Hands {
             }
             let walker = self.uia.CreateTreeWalker(&page)?;
             let mut at = walker.GetFirstChildElement(root);
+            // Those of Vivaldi that are still to be looked into.
+            let (mut around, mut vivaldi) = (vec![], false);
             for _ in 0..PAGES {
                 let el = match at {
                     Ok(el) => el,
                     // No more of them is no error.
-                    Err(e) if e.code().is_ok() => break,
+                    Err(e) if e.code().is_ok() => match around.pop() {
+                        Some(around) => {
+                            at = walker.GetFirstChildElement(&around);
+                            continue;
+                        }
+                        None => break,
+                    },
                     Err(e) => return Err(e),
                 };
-                if let Ok(address) = el
-                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                    .and_then(|v| v.CurrentValue())
-                {
-                    all.push(address.to_string());
-                }
                 at = walker.GetNextSiblingElement(&el);
+                let address = el
+                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .and_then(|v| v.CurrentValue());
+                let address = address.map(|a| a.to_string()).ok();
+                let draws = address.as_deref().is_some_and(draws_a_browser);
+                vivaldi |= draws;
+                match address {
+                    _ if draws => around.push(el),
+                    Some(address) if !vivaldi || !address.is_empty() => all.push(address),
+                    _ if vivaldi => around.push(el),
+                    _ => {}
+                }
             }
         }
         Ok(all)
@@ -647,25 +669,35 @@ impl Hands {
     /// all others: what a page takes in from elsewhere is not its site. Where
     /// it cannot be told the page is none, and every link leaves it.
     pub(super) fn leads(&self, link: &IUIAutomationElement) -> Option<Leads> {
-        const DEEP: usize = 8;
-        let page = || -> Told<Option<IUIAutomationElement>> {
+        const DEEP: usize = 12;
+        let page = || -> Told<Option<String>> {
             let page = self.is(
                 UIA_ControlTypePropertyId,
                 UIA_DocumentControlTypeId.0.into(),
             )?;
             let walker = unsafe { self.uia.CreateTreeWalker(&page) }?;
-            let mut page = None;
+            let mut pages: Vec<String> = vec![];
+            let mut at = link.clone();
             for _ in 0..DEEP {
-                match unsafe { walker.GetParentElement(page.as_ref().unwrap_or(link)) } {
-                    Ok(around) => page = Some(around),
+                match unsafe { walker.GetParentElement(&at) } {
+                    Ok(around) => {
+                        let there = address(&around);
+                        if draws_a_browser(&there) {
+                            // Between Vivaldi and what it shows stand some
+                            // without an address.
+                            return Ok(pages.into_iter().rfind(|p| !p.is_empty()));
+                        }
+                        pages.push(there);
+                        at = around
+                    }
                     // No more of them is no error.
-                    Err(e) if e.code().is_ok() => return Ok(page),
+                    Err(e) if e.code().is_ok() => return Ok(pages.pop()),
                     Err(e) => return Err(e),
                 }
             }
             Ok(None)
         };
-        let page = page().ok().flatten().as_ref().map(address);
+        let page = page().ok().flatten();
         leads(&address(link), &page.unwrap_or_default())
     }
     pub(super) fn is(
@@ -711,9 +743,18 @@ impl Hands {
                     UIA_ControlTypePropertyId,
                     UIA_DocumentControlTypeId.0.into(),
                 )?;
-                let page = root.FindFirst(TreeScope_Descendants, &page)?;
-                page.FindFirst(TreeScope_Children, &self.uia.CreateTrueCondition()?)?;
-                Ok(true)
+                let first = root.FindFirst(TreeScope_Descendants, &page)?;
+                if !draws_a_browser(&address(&first)) {
+                    first.FindFirst(TreeScope_Children, &self.uia.CreateTrueCondition()?)?;
+                    return Ok(true);
+                }
+                // What Vivaldi shows comes later than what it is drawn with,
+                // and only once somebody has read that.
+                let there = !self.addresses(root, ward.hidden)?.is_empty();
+                if !there {
+                    let _ = self.each(root, &self.usable(ward.hidden)?);
+                }
+                Ok(there)
             }
         };
         while !filled().unwrap_or(false) {
@@ -813,7 +854,13 @@ impl Hands {
     }
     /// Every usable control of the window, in the order of the window.
     pub(super) fn read(&self, ward: &Ward, root: &IUIAutomationElement) -> Done<Vec<Seen>> {
-        self.all(ward, root, &self.usable(ward.hidden).map_err(fault)?)
+        let all = self.all(ward, root, &self.usable(ward.hidden).map_err(fault)?)?;
+        // In Vivaldi the page of a new tab may have come just now, and only
+        // then can it be told which it is.
+        if ward.exe == "vivaldi" {
+            self.open_to_us(ward, root)?
+        }
+        Ok(all)
     }
 
     pub(super) fn look(&mut self, app: App, word: Option<&str>, terms: &Terms) -> Done<View> {
