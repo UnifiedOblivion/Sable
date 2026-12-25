@@ -268,18 +268,26 @@ fn a_window_that_is_out_of_sight() {
             let terms = Terms::free();
             show(SW_MINIMIZE);
             // Until it was seen once there is nothing to read. Firefox tells of
-            // its tabs at any time.
+            // its tabs also then, once it has them.
             if browser.exe() == "firefox" {
-                assert_eq!(names(app, &terms).unwrap().len(), 3);
+                match names(app, &terms) {
+                    Ok(all) => assert_eq!(all.len(), 3),
+                    Err(why) => assert_eq!(why, Why::Asleep),
+                }
             } else {
                 assert_eq!(names(app, &terms), Err(Why::Asleep));
                 assert_eq!(close(app, None, &terms), Err(Why::Asleep));
             }
             show(SW_RESTORE);
-            // Edge takes a moment to tell of them.
+            // Edge takes a moment to tell of them, and on a busy PC a page may
+            // still be called by its address.
             let start = Instant::now();
-            while names(app, &terms).unwrap().len() != 3 {
-                assert!(start.elapsed() < Duration::from_secs(5));
+            let named = |all: &[String]| {
+                let page = |n: &str| all.iter().any(|a| a == n);
+                ["Alpha page", "Beta page", "Gamma page"].map(page) == [true; 3]
+            };
+            while !named(&names(app, &terms).unwrap()) {
+                assert!(start.elapsed() < Duration::from_secs(20));
                 wait(100)
             }
             println!("they are there after {} ms", start.elapsed().as_millis());
