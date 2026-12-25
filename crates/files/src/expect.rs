@@ -2,7 +2,7 @@
 //! brought are chosen and in sight, where files have gone the next one is
 //! chosen, and files that were cut stand there faded. Whoever has gone on to
 //! something else meanwhile keeps what they have chosen.
-use crate::{names, Chosen, Files, Folder, Pane, Room, Shared};
+use crate::{names, Chosen, Field, Files, Folder, Pane, Part, Room, Shared};
 use std::{
     collections::HashSet,
     ffi::OsString,
@@ -86,6 +86,11 @@ impl Pane {
                 }
                 named = found.first().copied().filter(|_| *new);
                 f.unfold_for(&found);
+                if f.hides(&found) {
+                    // Whoever has just made a file wants to see it.
+                    self.filter = Field::default();
+                    f.set_filter("")
+                }
                 f.chosen.clear();
                 for i in &found {
                     f.chosen.set(&f.list, *i, true)
@@ -136,6 +141,10 @@ impl Files {
         let Some(entry) = entry.filter(|_| self.pane().path == folder && self.can.rename) else {
             return;
         };
+        if self.part == Part::Filter && self.pane().filter.text.is_empty() {
+            // It was there until the file came, and has nothing to say now.
+            self.part = Part::List
+        }
         let order = self.pane().folder.as_ref().map(|f| f.rows.clone());
         if let Some(order) = order.filter(|_| !self.is_written_in()) {
             self.name(entry, order)

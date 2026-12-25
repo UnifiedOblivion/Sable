@@ -96,6 +96,8 @@ impl Folder {
         let pairs = from.iter().cloned();
         let pairs = pairs.zip(names.iter().map(|n| n.1.clone())).collect();
         for ((entry, name), from) in names.into_iter().zip(from) {
+            // It would be gone from under the eyes of whoever has named it.
+            self.stays.set(&self.list, entry, true);
             let called = Called {
                 name,
                 from,

@@ -6,6 +6,7 @@ use platform_win::listing::{Drive, DriveKind, Home, Typed, Used};
 mod choices;
 mod groups;
 mod icons;
+mod made;
 mod preview;
 mod reached;
 mod rename;

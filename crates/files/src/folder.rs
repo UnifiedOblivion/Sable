@@ -12,7 +12,7 @@ use render::Image;
 use std::{
     borrow::Cow,
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     sync::Arc,
@@ -77,6 +77,9 @@ pub struct Folder {
     pub(crate) naming: Option<Naming>,
     /// Names that were given and that no reading of the folder has shown yet.
     pub(crate) called: HashMap<u32, Called>,
+    /// Files that got another name behind this filter. Whether it matches or
+    /// not, they stay until the filter is another one.
+    pub(crate) stays: Chosen,
     /// The file under the keyboard has another name, and may go elsewhere
     /// with it. It is to stay in sight.
     pub(crate) renamed: bool,
@@ -127,6 +130,7 @@ impl Folder {
         }
         // All names are gone through as they lie, which takes half the time.
         let mut kept = matching(&self.list, n, |i| i, &self.filter);
+        self.stays.each().for_each(|i| kept[i as usize] = true);
         if self.all < n {
             for (i, kept) in kept.iter_mut().enumerate() {
                 *kept &= seen.takes(&self.list, i)
@@ -232,6 +236,7 @@ impl Folder {
         // One letter more finds nothing that was not found before. A pattern
         // may: it is for the whole of a name.
         let old = std::mem::replace(&mut self.filter, filter.into());
+        self.stays.clear();
         let on = !old.trim().is_empty() && filter.starts_with(&old) && self.folded.is_empty();
         if on && !filter.contains(['*', '?']) {
             self.narrow()
@@ -239,6 +244,19 @@ impl Folder {
             self.arrange()
         }
         self.only_visible()
+    }
+    /// The filter keeps one of these out of sight.
+    pub(crate) fn hides(&self, files: &[u32]) -> bool {
+        if self.filter.is_empty() {
+            return false;
+        }
+        let seen = self.choices.seen();
+        let mut out: HashSet<u32> = files.iter().copied().collect();
+        out.retain(|i| seen.takes(&self.list, *i as usize));
+        for i in self.rows.iter() {
+            out.remove(i);
+        }
+        !out.is_empty()
     }
     /// Other files are to be shown, or their names in another way.
     pub fn choose_other(&mut self, choices: Choices) {
@@ -315,6 +333,7 @@ impl Folder {
         };
         over(&mut self.chosen);
         over(&mut self.cut);
+        over(&mut self.stays);
         // Where the keyboard was, or the next file below that is still there.
         let near = |i: u32| {
             let row = above.iter().position(|r| *r == i)?;
