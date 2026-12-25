@@ -221,7 +221,7 @@ fn large(l: &Look) {
     picture(&mut s, l, "moving-large-asks");
     s.f.key(Key::Escape, NONE, false);
     sheet(&mut s, trouble());
-    picture(&mut s, l, "moving-large-more")
+    picture(&mut s, l, "moving-large-all")
 }
 
 pub fn moving(l: &Look, scale: f32) {
