@@ -21,6 +21,7 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering::SeqCst},
 };
+mod alive;
 mod bin;
 pub mod says;
 
@@ -101,6 +102,7 @@ pub struct Work {
     /// This one was held up, and the person had it tried once more.
     tried: Option<u128>,
     sign: Option<Errand>,
+    alive: alive::Alive,
     /// The pointer or the keyboard was on the question a moment ago.
     held: bool,
     /// A window of Files is in front.
@@ -237,7 +239,7 @@ impl Work {
     }
     fn open(&self) -> impl Iterator<Item = &Job> {
         let jobs = self.jobs.iter().flat_map(|j| &j.board.jobs);
-        jobs.filter(|j| !j.is_over() && !self.is_quiet(j.number))
+        jobs.filter(|j| !j.is_over() && !self.is_quiet(j.number) && !self.is_left(j))
     }
     fn seen(&mut self, number: u128) {
         if let Some(jobs) = &mut self.jobs {
@@ -421,7 +423,11 @@ impl App {
         let (mut over, mut emptied) = (false, false);
         match &mut work.jobs {
             Some(jobs) if news => {
-                for said in jobs.take_up(t) {
+                let all = jobs.take_up(t);
+                if !all.is_empty() {
+                    work.is_alive(t)
+                }
+                for said in all {
                     if let Said::Over(number) = said {
                         let kind = work.job(number).and_then(|j| j.kind);
                         over = true;
@@ -433,6 +439,7 @@ impl App {
             None if work.told.is_empty() && work.on.is_none() => return,
             _ => {}
         }
+        work.look_alive(t);
         if over {
             // It may have moved what was dropped from the Shelf.
             self.look_again()
@@ -465,7 +472,9 @@ impl App {
         let sign = work.since.map(|since| since + QUIET);
         let end = work.ends.iter().flat_map(|e| [e.1 + TURNS, e.1 + READS]);
         let t = now();
-        let coming = sign.into_iter().chain(end).filter(|at| *at > t);
+        let look = work.next_look().map(|at| at.max(t + 0.01));
+        let coming = sign.into_iter().chain(end).chain(look);
+        let coming = coming.filter(|at| *at > t);
         coming.reduce(f64::min).map(|at| at - t + 0.005)
     }
     /// The line and what is thought to be on it come together again: the

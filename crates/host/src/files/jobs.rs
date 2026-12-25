@@ -190,6 +190,10 @@ impl Job {
                 | State::Leaves
         )
     }
+    /// One that leaves has said so, and somebody sees to it.
+    fn is_others_at_work(&self) -> bool {
+        !self.own && self.begun && self.is_at_work() && self.state != State::Leaves
+    }
     /// It stays as it is until somebody says that it should go on.
     pub fn is_halted(&self) -> bool {
         matches!(self.state, State::Halted(_) | State::Alone)
@@ -328,6 +332,16 @@ impl Board {
         if let Some(job) = self.job_mut(number) {
             job.about.first = first
         }
+    }
+    /// Jobs of other processes that a worker is thought to be at. It is on
+    /// nobody here to see that they go on, should that worker die.
+    pub fn others_at_work(&self) -> impl Iterator<Item = &Job> {
+        self.jobs.iter().filter(|j| j.is_others_at_work())
+    }
+    /// There is no worker, and nobody starts another one.
+    pub fn is_left(&mut self) {
+        let jobs = self.jobs.iter_mut().filter(|j| j.is_others_at_work());
+        jobs.for_each(|j| j.state = State::Alone)
     }
     /// Jobs that wait for an answer, the oldest first.
     pub fn asking(&self) -> impl Iterator<Item = &Job> {
@@ -587,6 +601,25 @@ impl Jobs {
     /// tells everybody from now on.
     pub fn join(&self) {
         self.client.resume()
+    }
+    /// Find out whether there is a worker, on a thread of its own. What it had
+    /// begun is on record when it dies, and nobody goes on with that before
+    /// there is another one.
+    pub fn is_worked(&self, said: impl FnOnce(bool) + Send + 'static) {
+        let home = self.home.clone();
+        let look = move || {
+            #[cfg(not(test))]
+            let guard = Some(Guard::owner(vec![]));
+            #[cfg(test)]
+            let guard = Guard::only(home.parent().unwrap()).ok();
+            // Whoever has the lock is the worker. One that is just starting
+            // comes back for it.
+            let lock = guard.and_then(|g| work::lock(&fileops::Real::new(g), &home));
+            said(lock.is_none())
+        };
+        let _ = std::thread::Builder::new()
+            .name("files-worker".into())
+            .spawn(look);
     }
     /// Hear of what was before, when the first who shows it has just come.
     /// Reads one file, on a thread of its own, and starts a worker only when

@@ -470,6 +470,78 @@ fn a_shell_that_starts_in_the_middle_of_a_job_goes_on_with_it() {
     assert_eq!(s.room.names("b").len(), 12);
     s.end()
 }
+/// A job of a window that is closed by now, some of it done, and its worker is
+/// a process that can be ended.
+fn left_by_a_window(what: &str) -> (Stage, u128) {
+    let mut s = Stage::new(what);
+    s.room.rules.apart.store(true, SeqCst);
+    s.slow(60);
+    let from = s.large(30);
+    let mut window = Other::new(&s.room);
+    let to = s.room.at("b");
+    let n = window.jobs.ask(Wish::Copy(from, to, false));
+    window.until(|b| b.job(n).is_some_and(|j| j.begun));
+    // As when its worker rings.
+    s.jobs().join();
+    s.until("some of it", |app| {
+        let job = app.deeds.files.job(n);
+        job.and_then(Job::share).is_some_and(|share| share > 0.1)
+    });
+    s.until("the sign", |app| {
+        matches!(app.island().errand, Some(Errand::Files(_)))
+    });
+    drop(window);
+    (s, n)
+}
+/// Its worker dies after the window was closed. The shell notices, and has
+/// another one go on with it.
+#[test]
+fn a_worker_that_dies_is_followed_by_another_one() {
+    let (mut s, n) = left_by_a_window("notch-dies");
+    s.app.island_click(Control::Jobs).unwrap();
+    assert!(s.app.deed_steps().shows());
+    s.room.rules.dies.store(true, SeqCst);
+    s.room.end_workers();
+    // Nothing is said to go on while nothing does.
+    s.until("no sign", |app| app.island().errand.is_none());
+    assert!(!s.app.deed_steps().shows());
+    assert!(!s.job(n).unwrap().is_over());
+    s.room.rules.dies.store(false, SeqCst);
+    s.until("the end", |app| {
+        app.deed_steps().words() == "30 items copied"
+    });
+    assert_eq!(s.room.names("b").len(), 30);
+    assert_eq!(s.errand(), None);
+    s.end()
+}
+/// One that dies again and again is started three times and no more. The Notch
+/// says so, and one press tries it once more.
+#[test]
+fn a_worker_that_always_dies_is_not_started_for_ever() {
+    let (mut s, n) = left_by_a_window("notch-dies-again");
+    s.room.rules.dies.store(true, SeqCst);
+    s.room.end_workers();
+    // It was started for the third time a moment ago.
+    let t = now();
+    s.app
+        .deeds
+        .files
+        .alive
+        .has_started(&[t - 300., t - 200., t - 1.]);
+    let before = s.room.rules.started.load(SeqCst);
+    let again = Key::Offer(words::AGAIN.into());
+    s.until("that nobody does", |app| {
+        app.deed_steps().key() == Some(&again)
+    });
+    assert_eq!(s.errand(), Some(Errand::FilesAsk));
+    assert_eq!(s.job(n).unwrap().state, Stands::Alone);
+    assert_eq!(s.room.rules.started.load(SeqCst), before);
+    s.room.rules.dies.store(false, SeqCst);
+    s.app.deed_press(Control::Offer);
+    s.says("30 items copied");
+    assert_eq!(s.room.names("b").len(), 30);
+    s.end()
+}
 /// Ask has the line whenever it needs it. The question comes back when Ask is
 /// done, and nothing of either is lost.
 #[test]
