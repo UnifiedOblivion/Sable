@@ -12,7 +12,7 @@
 //! started rings the [`Ear`].
 use super::*;
 use crate::files::jobs::{
-    self, words, Answer as Reply, Clash, Ear, End as Went, Job, Jobs, Kind, Over, Question, Said,
+    words, Answer as Reply, Clash, Ear, End as Went, Job, Jobs, Kind, Over, Question, Said,
     State as Stands, Turn,
 };
 use island::Errand;

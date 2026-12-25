@@ -2,7 +2,7 @@
 //! shows nothing, and nobody's keyboard or pointer is touched.
 use super::super::tests::{line, shell, stood, wait, Com};
 use super::*;
-use crate::files::jobs::{room::Room, Ask as Wish, Name};
+use crate::files::jobs::{self, room::Room, Ask as Wish, Name};
 use std::time::Duration;
 
 /// A shell that uses Files, with the jobs of this room.

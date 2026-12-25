@@ -191,8 +191,7 @@ impl Work {
         #[cfg(test)]
         {
             let _ = hwnd;
-            println!("OPENS {paths:?}");
-            return;
+            println!("OPENS {paths:?}")
         }
         #[cfg(not(test))]
         self.open_really(hwnd, paths)
@@ -217,8 +216,7 @@ impl Work {
         #[cfg(test)]
         {
             let _ = hwnd;
-            println!("STARTS {program} in {folder:?}");
-            return;
+            println!("STARTS {program} in {folder:?}")
         }
         #[cfg(not(test))]
         self.start_really(hwnd, program, folder)
@@ -246,8 +244,7 @@ impl Work {
         #[cfg(test)]
         {
             let _ = hwnd;
-            println!("RUNS {what:?} in {folder:?}");
-            return;
+            println!("RUNS {what:?} in {folder:?}")
         }
         #[cfg(not(test))]
         self.run_really(hwnd, what, folder)
