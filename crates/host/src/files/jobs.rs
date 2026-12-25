@@ -153,6 +153,8 @@ pub struct Job {
     pub told: Vec<(PathBuf, Note)>,
     round: u64,
     pace: Pace,
+    /// Something was done since it began to wait.
+    passed: bool,
 }
 impl Job {
     fn new(number: u128) -> Self {
@@ -167,10 +169,15 @@ impl Job {
             told: vec![],
             round: 0,
             pace: Pace::default(),
+            passed: false,
         }
     }
     pub fn is_over(&self) -> bool {
         matches!(self.state, State::Over(_))
+    }
+    /// It takes another job back, or does it again.
+    pub fn is_turn(&self) -> bool {
+        matches!(self.kind, Some(Kind::Undo | Kind::Redo))
     }
     /// Something goes on just now, or is about to by itself.
     pub fn is_at_work(&self) -> bool {
@@ -360,12 +367,15 @@ impl Board {
         let mut past = self.past.iter().flatten();
         past.find(|p| p.id == id && p.can).map(Turn::of)
     }
-    /// A step back would take back something older than what is being done.
+    /// A step back would take back something older than what is being done, by
+    /// this process or another one. A job that began and waits is half done,
+    /// and counts until something newer is done.
     fn is_busy(&self) -> bool {
-        let turns = |j: &Job| matches!(j.kind, Some(Kind::Undo | Kind::Redo));
-        self.jobs
-            .iter()
-            .any(|j| j.own && j.is_at_work() && !turns(j))
+        // Steps of our own wait for each other.
+        let turns = |j: &Job| j.own && j.is_turn();
+        let waits = |j: &Job| j.begun && !j.is_over() && !j.passed;
+        let mut jobs = self.jobs.iter().filter(|j| !turns(j));
+        jobs.any(|j| j.is_at_work() || waits(j))
     }
     fn forget(&mut self, number: u128) {
         let there = self.jobs.len();
@@ -476,11 +486,17 @@ impl Board {
             return Some(Said::Job(number));
         }
         job.stopping = false;
-        let turned = matches!(job.kind, Some(Kind::Undo | Kind::Redo));
-        if turned && !matches!(job.state, State::Over(Over::Done(_))) {
+        let (turned, done) = (
+            job.is_turn(),
+            matches!(job.state, State::Over(Over::Done(_))),
+        );
+        if turned && !done {
             // Whoever pressed three times has not seen what became of this
             // one, and the next is about something else.
             self.wishes.clear()
+        } else if !turned && done {
+            let before = self.jobs.iter_mut().take_while(|j| j.number != number);
+            before.for_each(|j| j.passed |= !j.is_at_work())
         }
         self.stale = true;
         Some(Said::Over(number))

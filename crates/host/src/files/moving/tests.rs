@@ -9,6 +9,7 @@ mod bin;
 mod clip;
 mod drag;
 mod drops;
+mod truth;
 
 const PLAIN: Mods = Mods {
     ctrl: false,
