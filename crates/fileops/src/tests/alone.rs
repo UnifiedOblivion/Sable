@@ -35,6 +35,7 @@ pub fn alone(step: Step) -> Option<Scenario> {
         Step::Record(21) => a_temporary_file_that_stays,
         Step::Record(22) => in_use_and_cut,
         Step::Record(24) => put_back_by_hand,
+        Step::Record(27) => a_bad_file_and_a_cut,
         Step::FlushBack => an_old_file_under_another_name,
         Step::FlushJournal | Step::FlushSwap => a_list_and_a_power_cut,
         Step::FlushAgain => a_stick_after_a_cut,
@@ -561,6 +562,44 @@ fn put_back_by_hand(without: Option<Step>) -> Result<(), String> {
     is(over && read(&room, "b/1").as_deref() == Some("old"), || {
         format!("asked again: {r:?}")
     })
+}
+/// The drive cannot read one file, and then the process ends. The next one says
+/// so of that file, and does not read it once more.
+fn a_bad_file_and_a_cut(without: Option<Step>) -> Result<(), String> {
+    let all = [("a/1", "one"), ("a/2", "two"), ("b/", "")];
+    let rules = |r: &Room| Rules {
+        always: vec![(Call::Copy, r"a\1".into(), 1117)],
+        ..two_drives(r)
+    };
+    let tries = |w: &World| {
+        let of = |l: &&Line| l.call == Call::Copy && l.at.ends_with("1");
+        w.lab.log().iter().filter(of).count()
+    };
+    let (room, w) = world("bad-cut", &all, rules);
+    let _ = w.job(&copy(&room, &["a/1", "a/2"], "b"), replace);
+    // Right after the other file has its name: from there on it is on record.
+    let log = w.lab.log();
+    let named = log.iter().filter(|l| l.call == Call::Rename);
+    let n = named.map(|l| l.n).max().unwrap();
+    let (room, w) = world("bad-cut", &all, |r| Rules {
+        stop: Some(Stop::After(n)),
+        without,
+        ..rules(r)
+    });
+    let _ = w.job(&copy(&room, &["a/1", "a/2"], "b"), replace);
+    is(tries(&w) == 1, || "it was not read".into())?;
+    drop(w);
+    let w = World::new(&room, rules(&room)).unwrap();
+    let id = w.engine.open_jobs()[0];
+    let r = w.engine.run(id, &Unwatched, true);
+    let Outcome::Settled(ends) = &r else {
+        return Err(format!("it waits: {r:?}"));
+    };
+    let bad = End::Failed(Trouble::Broken(Side::Either, 1117));
+    is(ends[0].end == bad && ends[1].end == End::Done, || {
+        format!("{ends:?}")
+    })?;
+    is(tries(&w) == 0, || "it was read once more".into())
 }
 /// The drive goes when an old file has made way and the new one has no name
 /// yet. The user ends the job, and then the drive is back.

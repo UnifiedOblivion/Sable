@@ -7,8 +7,8 @@
 use crate::{
     names::*,
     sys::{
-        Arrived, Binned, Call, Fault, Folder, May, Order, Res, Still, ToldOfAll, NO_ANSWER, NO_BIN,
-        REFUSED,
+        Arrived, Binned, Call, Fault, Folder, May, Order, Res, Still, ToldOfAll, IN_A_ROW,
+        NO_ANSWER, NO_BIN, REFUSED, UNTRIED,
     },
 };
 use platform_win::turn::Turn;
@@ -79,15 +79,37 @@ struct Shared {
     still: Still,
     /// It has said no.
     refused: AtomicBool,
+    /// Counted on from one queue to the next.
+    row: Arc<InARow>,
+}
+/// Orders that failed one after the other, because the drive could not read or
+/// write what they are about.
+#[derive(Default)]
+pub struct InARow(AtomicU32);
+impl InARow {
+    pub fn saw(&self, code: Option<u32>) {
+        match code.map(|code| Fault::new(Call::Shell, code)) {
+            None => self.0.store(0, Relaxed),
+            Some(f) if f.is_the_drive() => {
+                self.0.fetch_add(1, Relaxed);
+            }
+            Some(_) => {}
+        }
+    }
+    /// Nothing more is begun.
+    pub fn over(&self) -> bool {
+        self.0.load(Relaxed) >= IN_A_ROW
+    }
 }
 impl Shared {
-    fn new(still: Still) -> Arc<Self> {
+    fn new(still: Still, row: Arc<InARow>) -> Arc<Self> {
         Arc::new(Self {
             done: AtomicU64::new(0),
             said: AtomicU32::new(0),
             stop: AtomicBool::new(false),
             still,
             refused: AtomicBool::new(false),
+            row,
         })
     }
     /// Once it was refused, this queue is over.
@@ -202,13 +224,20 @@ impl Shell {
         let mut again = items;
         // A refusal ends the queue, so the rest is queued again, as long as
         // each round brings at least one answer.
+        let row = Arc::<InARow>::default();
         while !again.is_empty() {
+            if row.over() {
+                for (n, _) in &again {
+                    results[*n] = Some(Err(fault(UNTRIED)))
+                }
+                break;
+            }
             // One kind at a time: the flags are for all of a queue.
             let kind = again[0].1.kind;
             let (now, later): (Vec<_>, Vec<_>) = again.into_iter().partition(|i| i.1.kind == kind);
             // Nobody waits for a copy. Whoever can still say no is asked while
             // this waits, and once more when nothing is in the way any more.
-            let shared = Shared::new(still.clone());
+            let shared = Shared::new(still.clone(), row.clone());
             let waits = || shared.goes_on() && may(true);
             let turn = (kind != Kind::Copy).then(|| Turn::take(waits));
             if matches!(turn, Some(None)) || !shared.goes_on() || !may(false) {
@@ -227,6 +256,8 @@ impl Shell {
             let all = now.iter().map(|i| i.1.clone()).collect();
             let (said, stopped) = self.once(all, asking, shared.clone(), &told);
             let refused = shared.refused.load(Relaxed);
+            // Those were not begun, and the one it stopped at was not done.
+            let untried = row.over();
             again = later;
             let stuck = stopped || said.iter().all(Option::is_none);
             for ((n, item), said) in now.into_iter().zip(said) {
@@ -234,6 +265,8 @@ impl Shell {
                     // Whoever breaks off is told so for the item it was at.
                     None if refused => Some(Err(fault(REFUSED))),
                     Some((hr, _)) if refused && is_broken_off(hr) => Some(Err(fault(REFUSED))),
+                    None if untried => Some(Err(fault(UNTRIED))),
+                    Some((hr, _)) if untried && is_broken_off(hr) => Some(Err(fault(UNTRIED))),
                     Some((hr, _)) if hr.is_err() => Some(Err(fault(hr.0 as u32))),
                     Some((_, at)) => {
                         Some(arrived(&orders[n], at, seen).ok_or(fault(ERROR_FILE_NOT_FOUND.0)))
@@ -333,6 +366,7 @@ impl Log {
             if let Some(said) = self.said.get_mut(n) {
                 *said = Some((hr, new));
                 self.shared.said.fetch_add(1, Relaxed);
+                self.shared.row.saw(hr.is_err().then_some(hr.0 as u32));
             }
         }
     }
@@ -348,7 +382,7 @@ impl Sink {
     /// The last moment before an item is touched. A no ends the whole queue.
     fn pre(&self) -> Result<()> {
         let shared = self.0.borrow().shared.clone();
-        if shared.goes_on() {
+        if shared.goes_on() && !shared.row.over() {
             Ok(())
         } else {
             Err(E_ABORT.into())
@@ -565,7 +599,8 @@ pub fn by_another_program(from: &Path, name: &str) {
         to: None,
         name: name.encode_utf16().collect(),
     };
-    let said = perform(&[item], false, &Shared::new(Arc::new(|| true)));
+    let shared = Shared::new(Arc::new(|| true), Arc::default());
+    let said = perform(&[item], false, &shared);
     assert!(
         matches!(&said[..], [Some((hr, _))] if hr.is_ok()),
         "{said:?}"
@@ -589,7 +624,7 @@ mod tests {
         let log = Rc::new(RefCell::new(Log {
             wait: HashMap::from([(Log::key(&at), vec![0])]),
             said: vec![None],
-            shared: Shared::new(Arc::new(|| true)),
+            shared: Shared::new(Arc::new(|| true), Arc::default()),
         }));
         let sink: IFileOperationProgressSink = Sink(log.clone()).into();
         let item: IShellItem =
@@ -600,5 +635,41 @@ mod tests {
         assert!(ask(TSF_NORMAL.0).is_err());
         let said = log.take_said();
         assert_eq!(said, [Some((HRESULT(NO_BIN as i32), None))]);
+    }
+    /// B-2: so many in a row that the drive could not read or write, and
+    /// Windows' engine hears no before the next one. One that went well, or
+    /// that somebody has open, is not one of a row.
+    #[test]
+    fn no_more_is_begun_on_a_drive_that_fails_for_one_after_the_other() {
+        let many = 2 * IN_A_ROW as usize;
+        let room = Room::new("sink-row");
+        let paths: Vec<_> = (0..many).map(|n| room.at(&n.to_string())).collect();
+        paths.iter().for_each(|p| std::fs::write(p, b"x").unwrap());
+        let _own = apartment();
+        let keys = paths.iter().enumerate();
+        let log = Rc::new(RefCell::new(Log {
+            wait: keys.map(|(n, p)| (Log::key(p), vec![n])).collect(),
+            said: vec![None; many],
+            shared: Shared::new(Arc::new(|| true), Arc::default()),
+        }));
+        let sink: IFileOperationProgressSink = Sink(log.clone()).into();
+        let bad = ERROR_IO_DEVICE.to_hresult();
+        let busy = ERROR_SHARING_VIOLATION.to_hresult();
+        let mut said = [bad, busy, S_OK].into_iter().chain([bad; 7]);
+        let mut begun = 0;
+        for path in &paths {
+            let item: IShellItem =
+                unsafe { SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None) }
+                    .unwrap();
+            let flags = TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32;
+            if unsafe { sink.PreDeleteItem(flags, &item) }.is_err() {
+                break;
+            }
+            begun += 1;
+            let hr = said.next().unwrap_or(bad);
+            unsafe { sink.PostDeleteItem(flags, &item, hr, None) }.unwrap()
+        }
+        // One, one that is busy, one that went well, and then a row.
+        assert_eq!(begun, 3 + IN_A_ROW);
     }
 }

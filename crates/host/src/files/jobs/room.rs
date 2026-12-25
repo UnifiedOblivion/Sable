@@ -40,6 +40,8 @@ fn temp() -> PathBuf {
 pub struct Rules {
     /// Each file takes this many milliseconds more to copy.
     pub slow: AtomicU32,
+    /// And in that time it cannot be broken off.
+    pub firm: AtomicBool,
     /// The worker stays this many milliseconds longer with nothing to do. A
     /// very long question is not heard before all of it is there.
     pub stays: AtomicU32,
@@ -343,7 +345,7 @@ impl Sys for Pretend {
     fn copy(&self, from: (&Folder, &Name), to: (&Folder, &Name), told: Told) -> Res<()> {
         let slow = self.rules.slow.load(SeqCst);
         for _ in 0..slow.div_ceil(5) {
-            if !told(0) {
+            if !told(0) && !self.rules.firm.load(SeqCst) {
                 return Err(Fault::new(Call::Copy, 1235));
             }
             std::thread::sleep(Duration::from_millis(5))

@@ -572,7 +572,11 @@ impl Worker {
         };
         while turn.is_some() {
             let (cancel, about) = {
-                let e = &self.state().jobs[&number];
+                let mut state = self.state();
+                let e = state.jobs.get_mut(&number).expect("it is still here");
+                // Whoever says so from here on is heard when this try is over,
+                // however soon that is.
+                e.again = false;
                 (e.cancel.clone(), e.about())
             };
             let watch = Watcher {
@@ -617,6 +621,9 @@ impl Worker {
                     // one. The stamps still say whether a file is the one it
                     // was, when this job goes on.
                     self.let_go(number);
+                    if why == Trouble::Failing {
+                        self.only_an_end(number)
+                    }
                     self.say(number, Hear::Halted(why));
                     if !self.wait_again(number) {
                         return;
@@ -627,11 +634,20 @@ impl Worker {
             turn = self.turn(number, &claim, true)
         }
     }
-    /// Block until somebody says that it is worth another try.
+    /// "Try again" that was said before anybody could know that a drive fails
+    /// for one file after the other was said about something else. That the user
+    /// has ended the job counts.
+    fn only_an_end(&self, number: u128) {
+        if let Some(e) = self.state().jobs.get_mut(&number) {
+            e.again &= e.cancel.load(Relaxed)
+        }
+    }
+    /// Block until somebody says that it is worth another try, or has said so
+    /// since the last one began.
     fn wait_again(&self, number: u128) -> bool {
         let mut state = self.state();
         let e = state.jobs.get_mut(&number).expect("it is still here");
-        (e.phase, e.again) = (Phase::Halted, false);
+        e.phase = Phase::Halted;
         loop {
             if state.closing {
                 return false;
@@ -730,7 +746,14 @@ impl Worker {
                     window.tell(number, &said.unwrap_or(Hear::Dropped))
                 }
             }
-            Say::Resume => self.state().jobs.values_mut().for_each(|e| e.again = true),
+            Say::Resume => {
+                let mut state = self.state();
+                // Without an answer the window says it to the next worker.
+                if !state.closing {
+                    state.jobs.values_mut().for_each(|e| e.again = true);
+                    window.tell(number, &Hear::Hello(VERSION))
+                }
+            }
             Say::Past => window.tell(number, &Hear::Past(self.engine.past())),
             // Should one of these fail, it is told once more.
             Say::SeenLost => {

@@ -84,6 +84,9 @@ pub struct Engine {
     /// Jobs that wait for the user: what is known beyond the journal, and
     /// what was asked.
     waiting: Mutex<HashMap<JobId, (Sofar, Vec<Question>)>>,
+    /// The same of jobs whose drive has trouble. All that was in hand came to
+    /// its end, so whoever says "try again" goes on from there.
+    paused: Mutex<HashMap<JobId, Sofar>>,
 }
 impl Engine {
     pub fn open(sys: Arc<dyn Sys>, home: &Path) -> Res<Self> {
@@ -93,6 +96,7 @@ impl Engine {
             sys,
             journal: Mutex::new(journal),
             waiting: Mutex::default(),
+            paused: Mutex::default(),
         })
     }
     /// Drives that the user has said must never be changed. Nothing when that
@@ -164,18 +168,29 @@ impl Engine {
         if let Err(f) = self.journal.lock().unwrap().whole_again() {
             return Outcome::Halted(Trouble::Journal(f.code));
         }
-        let sofar = self.waiting.lock().unwrap().remove(&id).map(|w| w.0);
-        // After a stop in the middle the disk has to be asked again.
+        // After a stop in the middle the disk has to be asked again. One that
+        // was paused has not stopped in the middle of anything.
+        let (sofar, resumed) = match self.paused.lock().unwrap().remove(&id) {
+            Some(sofar) => (Some(sofar), false),
+            None => {
+                let waited = self.waiting.lock().unwrap().remove(&id);
+                (waited.map(|w| w.0), resumed)
+            }
+        };
         let Some(run) = Run::new(&*self.sys, &self.journal, watch, id, sofar, resumed) else {
             // Nothing was left to do.
             return Outcome::Settled(vec![]);
         };
         let (outcome, sofar) = run.go();
-        if let Outcome::Waiting(questions) = &outcome {
-            self.waiting
-                .lock()
-                .unwrap()
-                .insert(id, (sofar, questions.clone()));
+        match (&outcome, sofar) {
+            (Outcome::Waiting(questions), Some(sofar)) => {
+                let it = (sofar, questions.clone());
+                self.waiting.lock().unwrap().insert(id, it);
+            }
+            (Outcome::Halted(_), Some(sofar)) => {
+                self.paused.lock().unwrap().insert(id, sofar);
+            }
+            _ => {}
         }
         if matches!(outcome, Outcome::Settled(_)) {
             // Room for the next ones. If it fails, the old one still holds.

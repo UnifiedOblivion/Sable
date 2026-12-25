@@ -1,6 +1,8 @@
 //! What a request comes to: every file one by one, what is in the way, and
 //! what only the user can decide. Nothing on a disk is changed here.
-use crate::{bin, guard::Will, job::*, names::*, prove, sys::*, taken::key, wire::wire};
+use crate::{
+    bin, guard::Will, job::*, names::*, prove, run::tell_apart, sys::*, taken::key, wire::wire,
+};
 use std::{
     collections::{hash_map::Entry, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -198,6 +200,18 @@ pub fn make(sys: &dyn Sys, number: u128, ask: &Ask) -> Draft {
     if let Err(f) = r {
         draft.refused = Some(f.into())
     }
+    // A request that is refused as a whole is so for either of its drives.
+    let about = &draft.plan.about;
+    let of = [Some(&about.first), about.to.as_ref()];
+    for path in of.into_iter().flatten() {
+        tell_apart(sys, draft.refused.iter_mut().map(|why| (&**path, why)))
+    }
+    let ended = draft.ended.iter_mut();
+    let failed = ended.filter_map(|(path, e)| match &mut e.end {
+        End::Failed(why) => Some((&**path, why)),
+        _ => None,
+    });
+    tell_apart(sys, failed);
     draft
 }
 
@@ -272,7 +286,7 @@ impl Draft {
             .flatten();
         // A drive that cannot be asked now would say no to every name there is.
         // Should this one be taken, it is a late clash.
-        let is_free = |f: &Fault| f.why() == Why::Missing || f.why().away();
+        let is_free = |f: &Fault| f.why() == Why::Missing || f.why().away() || f.is_the_drive();
         for n in 2.. {
             let name = at.name.again(n, folder);
             let keys = [name.fold(), name.units().to_vec()];
@@ -1156,7 +1170,7 @@ impl Maker<'_> {
         };
         match self.sys.open(&folder, name, How::Look) {
             Err(f) if f.why() == Why::Missing => {}
-            Err(f) if f.why().away() => return Err(f),
+            Err(f) if f.why().away() || f.is_the_drive() => return Err(f),
             _ => to.name = self.draft.free(self.sys, &to, true),
         }
         self.draft.push(

@@ -438,6 +438,52 @@ fn the_program_waits_for_its_worker() {
     clean(&room).unwrap()
 }
 
+/// B-3: a window whose job has stopped for an update starts nobody before that
+/// had its time, or the next worker would often have the lock first. When none
+/// comes, or when one gives up, the job goes on by itself. Each time that takes
+/// one more worker than before, and no other.
+#[test]
+fn a_window_leaves_an_update_its_time() {
+    for comes in [true, false] {
+        let room = Room::new("its-time");
+        let (home, ask) = (room.at("home"), many(&room));
+        // The last one is the first.
+        let labs: Vec<_> = [two_drives, two_drives, two_drives, slow]
+            .map(|rules| Lab::new(room.path(), rules(&room)))
+            .into();
+        let other = labs[0].clone();
+        let (labs, workers) = (Mutex::new(labs), Arc::new(Mutex::new(vec![])));
+        let (all, at) = (workers.clone(), home.clone());
+        let started = move || {
+            let lab = labs.lock().unwrap().pop().expect("far too many");
+            let at = at.clone();
+            let work = move || crate::work::run(lab, &at, Duration::from_millis(300));
+            all.lock().unwrap().push(std::thread::spawn(work));
+            Ok(())
+        };
+        let count = || workers.lock().unwrap().len();
+        let window = Window::new(&room, started);
+        let n = window.client.ask(ask);
+        assert!(matches!(window.next(n), Hear::Begun(..)));
+        assert!(crate::work::make_way(&home, SOON));
+        // An update that is as late as none ever is.
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(count(), 1, "somebody was started for the job");
+        assert!(journal::has_open_jobs(&home), "it was in the middle");
+        if comes {
+            let lock = crate::work::lock(&*other, &home);
+            drop(lock.expect("nobody else has it"))
+        }
+        let end = window.within(2 * SOON, n).expect("the job goes on");
+        assert_eq!((report(end).done, count()), (60, 2));
+        drop(window);
+        for w in workers.lock().unwrap().drain(..) {
+            w.join().unwrap().unwrap();
+        }
+        clean(&room).unwrap()
+    }
+}
+
 /// Windows' own engine does something for somebody else of Sable. The job comes
 /// after that, and says that it waits.
 #[test]

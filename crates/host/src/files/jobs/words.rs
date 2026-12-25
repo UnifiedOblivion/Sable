@@ -432,6 +432,21 @@ pub fn trouble(why: &Trouble) -> String {
             "Another job that is not done needs this file. Let it finish, or cancel it".into()
         }
         Trouble::NoNote => "Windows kept no note of where it was. You can move it out".into(),
+        Trouble::Broken(side, code) => {
+            use fileops::job::Side;
+            let what = match side {
+                Side::Read => "The drive could not read this file",
+                Side::Write => "The drive could not write this file",
+                // In the middle of a copy Windows does not say which of the
+                // two it was.
+                Side::Either => "A drive could not read or write this file",
+            };
+            format!("{what}. Windows gives error {code}")
+        }
+        Trouble::Failing => {
+            "The drive has trouble with one file after another. Look at it before you try again"
+                .into()
+        }
     })
 }
 /// Said about a file that was done.
