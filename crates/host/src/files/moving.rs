@@ -636,6 +636,10 @@ impl Manager {
         };
         let left = names.as_ref().is_some_and(|n| !n.1.is_empty());
         let (kind, trouble) = (job.kind, job.has_trouble() || left);
+        if !trouble && moving.first == Some(number) {
+            // It was looked for because of another one, which waits.
+            moving.first = None
+        }
         let mut settled = None;
         if let Over::Done(report) = over {
             let turned = matches!(kind, Some(Kind::Undo | Kind::Redo));
