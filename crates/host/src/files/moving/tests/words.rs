@@ -56,3 +56,59 @@ fn one_of_many_names_is_told_by_the_file_and_why() {
         room.end()
     })
 }
+/// Some files of a folder were left out by choice. That is no trouble: so many
+/// are said, and all of it can be taken back.
+#[test]
+fn a_folder_with_files_left_out_is_moved_in_part() {
+    on_stage(|| {
+        let room = Room::new("part");
+        for name in ["a", "b", "c"] {
+            room.file(&format!("from/Trip/{name}.txt"), "new");
+        }
+        for name in ["a", "b"] {
+            room.file(&format!("here/Trip/{name}.txt"), "old, longer");
+        }
+        open_in(&room, "here");
+        bring(Ask::Move(vec![room.at("from/Trip")], room.at("here")));
+        assert!(until(8000, asked));
+        for _ in 0..2 {
+            key(Key::Letter('3'), PLAIN)
+        }
+        key(Key::Enter, PLAIN);
+        let part = is_line("“Trip” moved in part, 2 skipped");
+        assert!(until(8000, part), "{}", manager(how_it_is).unwrap());
+        shot("a3-in-part");
+        assert!(until(3000, says("Undo")) && !manager(says("Close")).unwrap());
+        assert_eq!(room.names("from/Trip"), ["a.txt", "b.txt"]);
+        press_named("Undo");
+        assert!(until(8000, |m| no_jobs(m) && room.names("from/Trip").len() == 3));
+        assert_eq!(room.names("here/Trip"), ["a.txt", "b.txt"]);
+        leave();
+        room.end()
+    })
+}
+/// Half of a folder is not all of it, whatever else is counted.
+#[test]
+fn a_folder_that_was_ended_in_the_middle_is_not_called_done() {
+    on_stage(|| {
+        let room = Room::new("half");
+        for d in 0..4 {
+            large(&room, &format!("from/trip/d{d}"), 3);
+        }
+        room.folder("to");
+        open_in(&room, "to");
+        room.rules.slow.store(150, SeqCst);
+        bring(Ask::Copy(vec![room.at("from/trip")], room.at("to"), false));
+        let some = |m: &mut Manager| {
+            let jobs = &m.moving.as_ref().unwrap().jobs.board.jobs;
+            jobs[0].share().is_some_and(|s| s > 0.2)
+        };
+        assert!(until(12000, some));
+        press_named("Cancel");
+        let part = is_line("“trip” copied in part, the rest cancelled");
+        assert!(until(8000, part), "{}", manager(how_it_is).unwrap());
+        assert!(until(3000, says("Undo")));
+        leave();
+        room.end()
+    })
+}

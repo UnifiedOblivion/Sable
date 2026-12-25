@@ -170,6 +170,123 @@ fn only_a_job_that_was_not_named_has_ended() {
     assert_eq!(b.hear(1, Hear::Dropped, 0.), Some(Said::Over(1)));
     assert!(b.job(1).is_none() && b.job(2).is_some());
 }
+/// The engine counts folders and what lies in them alike. Nothing is called
+/// done of which only a part is, no folder is counted as a file, and one that
+/// stands there for a file in it has no trouble of its own.
+#[test]
+fn an_end_counts_no_folder_and_says_what_is_done_in_part() {
+    let end = |end, notes: &[Note]| Ended {
+        end,
+        notes: notes.to_vec(),
+    };
+    let busy = || end(End::Failed(Trouble::Busy(vec![])), &[]);
+    let stays = || end(End::Done, &[Note::Stays(Trouble::NotEmpty)]);
+    let full = || end(End::Failed(Trouble::NotEmpty), &[]);
+    let (skipped, ended) = (|| end(End::Skipped, &[]), || end(End::Cancelled, &[]));
+    type Rest = Vec<(&'static str, Ended)>;
+    let all: [(Kind, usize, u32, Rest, &str, usize); 13] = [
+        (Kind::Move, 1, 7, vec![], "“Trip” moved", 0),
+        (Kind::Move, 3, 7, vec![], "3 items moved", 0),
+        // A flat list, of which each one is known.
+        (
+            Kind::Copy,
+            4,
+            1,
+            vec![("a", busy()), ("b", skipped()), ("c", ended())],
+            "1 item copied, 1 not, 1 skipped, 1 cancelled",
+            1,
+        ),
+        (Kind::Copy, 1, 0, vec![("Trip", busy())], "1 not", 1),
+        (Kind::Copy, 1, 0, vec![("Trip", skipped())], "1 skipped", 0),
+        // Something in a folder was left.
+        (
+            Kind::Move,
+            1,
+            4,
+            vec![("Trip", stays()), ("Trip/a", busy())],
+            "“Trip” moved in part, 1 not",
+            1,
+        ),
+        (
+            Kind::Move,
+            1,
+            0,
+            vec![("Trip", stays()), ("Trip/a", skipped())],
+            "1 skipped",
+            0,
+        ),
+        (
+            Kind::Move,
+            2,
+            4,
+            vec![
+                ("Trip", stays()),
+                ("Trip/sea", stays()),
+                ("Trip/sea/a", skipped()),
+            ],
+            "Some of it moved, 1 skipped",
+            0,
+        ),
+        (
+            Kind::Delete,
+            1,
+            4,
+            vec![("Trip", full()), ("Trip/a", busy())],
+            "“Trip” deleted in part, 1 not",
+            1,
+        ),
+        // Somebody has put something in meanwhile.
+        (Kind::Move, 1, 4, vec![("Trip", stays())], "“Trip” moved", 1),
+        (
+            Kind::Copy,
+            1,
+            5,
+            vec![("Trip/d", ended()), ("Trip/d/a", ended())],
+            "“Trip” copied in part, the rest cancelled",
+            0,
+        ),
+        (
+            Kind::EmptyBin,
+            0,
+            9,
+            vec![("Trip", busy())],
+            "9 items deleted for good, 1 not",
+            1,
+        ),
+        (
+            Kind::Undo,
+            3,
+            2,
+            vec![("a", busy())],
+            "Undone in part, 1 not",
+            1,
+        ),
+    ];
+    for (i, (kind, count, done, rest, says, told)) in all.into_iter().enumerate() {
+        let mut b = Board::default();
+        let about = talked::About {
+            first: r"C:\from\Trip".into(),
+            count: count as u32,
+            to: None,
+        };
+        b.hear(1, Hear::Begun(9, kind, about, vec![]), 0.);
+        let from = Path::new(r"C:\from");
+        let rest = rest.into_iter().map(|(p, e)| (from.join(p), e)).collect();
+        let report = Report {
+            id: 9,
+            kind,
+            done,
+            rest,
+        };
+        b.hear(1, Hear::Ended(report), 0.);
+        let job = b.job(1).unwrap();
+        assert_eq!(
+            (over(job).as_str(), job.told().count()),
+            (says, told),
+            "{i}"
+        )
+    }
+}
 /// What Undo would take back while something is copied is not that copy, so
 /// it takes back nothing.
 #[test]
@@ -224,7 +341,7 @@ fn a_question_is_answered_by_its_number() {
     let report = s.done(n);
     assert_eq!(report.done, 2);
     let job = s.jobs.board.job(n).unwrap();
-    assert_eq!(over(job), "2 items moved");
+    assert_eq!(over(job), "2 items moved, 1 skipped");
     assert!(!job.has_trouble(), "the user has left it out");
     assert_eq!(s.room.names("b"), ["0 (2).txt", "0.txt", "1.txt", "2.txt"]);
     assert_eq!(

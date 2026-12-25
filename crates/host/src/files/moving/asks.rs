@@ -38,20 +38,18 @@ pub fn troubles(job: &Job) -> Vec<Left<'_>> {
         return vec![];
     };
     match over {
-        Over::Done(report) => {
-            let all = report.rest.iter().enumerate();
-            all.filter(|(_, r)| jobs::is_told(&r.1))
-                .map(|(i, (path, e))| Left {
-                    id: i as u32,
-                    path,
-                    why: match &e.end {
-                        End::Failed(why) => Some(why),
-                        _ => None,
-                    },
-                    said: said_as::ended(e),
-                })
-                .collect()
-        }
+        Over::Done(_) => job
+            .told()
+            .map(|(i, (path, e))| Left {
+                id: i as u32,
+                path,
+                why: match &e.end {
+                    End::Failed(why) => Some(why),
+                    _ => None,
+                },
+                said: said_as::ended(e),
+            })
+            .collect(),
         Over::Refused(why) => why
             .iter()
             .enumerate()

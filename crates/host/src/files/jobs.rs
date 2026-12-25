@@ -20,7 +20,7 @@ use fileops::{
     work,
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
@@ -30,6 +30,7 @@ mod ear;
 mod pace;
 #[cfg(test)]
 pub mod room;
+mod sum;
 #[cfg(test)]
 mod tests;
 pub mod words;
@@ -41,6 +42,7 @@ pub use fileops::{
     talk::Report,
 };
 use pace::Pace;
+use sum::Sum;
 
 /// So many jobs that are over and were shown are still known by their number:
 /// the worker may tell of one twice.
@@ -155,6 +157,8 @@ pub struct Job {
     pace: Pace,
     /// Something was done since it began to wait.
     passed: bool,
+    /// What its report comes to, once it is over.
+    sum: Sum,
 }
 impl Job {
     fn new(number: u128) -> Self {
@@ -170,6 +174,12 @@ impl Job {
             round: 0,
             pace: Pace::default(),
             passed: false,
+            sum: Sum::default(),
+        }
+    }
+    fn add_up(&mut self) {
+        if let State::Over(Over::Done(report)) = &self.state {
+            self.sum = Sum::of(report)
         }
     }
     pub fn is_over(&self) -> bool {
@@ -230,10 +240,20 @@ impl Job {
     /// The user has to hear how it ended.
     pub fn has_trouble(&self) -> bool {
         match &self.state {
-            State::Over(Over::Done(report)) => report.rest.iter().any(|r| is_told(&r.1)),
+            State::Over(Over::Done(_)) => self.told().next().is_some(),
             State::Over(Over::Refused(_) | Over::Nobody(_)) => true,
             _ => self.is_halted(),
         }
+    }
+    /// The files of its report that somebody has to hear of, each with its
+    /// place there.
+    pub fn told(&self) -> impl Iterator<Item = (usize, &(PathBuf, Ended))> {
+        let report = match &self.state {
+            State::Over(Over::Done(report)) => Some(report),
+            _ => None,
+        };
+        let all = report.into_iter().flat_map(|r| r.rest.iter().enumerate());
+        all.filter(|(i, r)| is_told(&r.1) && !self.sum.only_stays(*i))
     }
 }
 
@@ -241,7 +261,7 @@ impl Job {
 /// about it. What the user left out or ended is none of that, nor is a name
 /// with a number: the file stands there, and is chosen. One that came out of
 /// the bin to another folder has to be found first.
-pub fn is_told(e: &Ended) -> bool {
+fn is_told(e: &Ended) -> bool {
     let word = |n: &Note| !matches!(n, Note::Named(_));
     matches!(e.end, End::Failed(_)) || e.notes.iter().any(word)
 }
@@ -342,9 +362,12 @@ impl Board {
     /// How a job ended, in the words of whoever asked for it: the engine does
     /// not know why it was given an answer.
     pub fn correct(&mut self, number: u128, with: impl FnOnce(&mut Report)) {
-        let state = self.job_mut(number).map(|j| &mut j.state);
-        if let Some(State::Over(Over::Done(report))) = state {
-            with(report)
+        let Some(job) = self.job_mut(number) else {
+            return;
+        };
+        if let State::Over(Over::Done(report)) = &mut job.state {
+            with(report);
+            job.add_up()
         }
     }
     /// Jobs of other processes that a worker is thought to be at. It is on
@@ -536,6 +559,7 @@ impl Board {
             return Some(Said::Job(number));
         }
         job.stopping = false;
+        job.add_up();
         let (turned, done) = (
             job.is_turn(),
             matches!(job.state, State::Over(Over::Done(_))),

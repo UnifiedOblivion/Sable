@@ -127,9 +127,11 @@ fn line(moving: &Moving, job: &Job, at: f64) -> Doing {
                         Some(why) => said_as::failed(one.path, why),
                         None => format!("“{}”: {}", said_as::name(one.path), one.said),
                     };
-                    // That the others are done, for one of many.
+                    // That the others are done, for one of many or in a folder.
                     let some = |over: &Over| matches!(over, Over::Done(r) if r.done > 0);
-                    if job.about.count > 1 && some(over) {
+                    let is_all =
+                        job.about.count == 1 && jobs::key(one.path) == jobs::key(&job.about.first);
+                    if !is_all && some(over) {
                         d.far = said_as::over(job)
                     }
                 }

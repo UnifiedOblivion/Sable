@@ -188,11 +188,11 @@ fn sign_for(reply: Reply, clash: &Clash) -> Glyph {
     }
 }
 /// How a job came out. What the person left out or ended is no failure.
-fn mark_of(over: &Over) -> At {
+fn mark_of(job: &Job, over: &Over) -> At {
     match over {
         Over::Done(report) => {
             let any = |is: fn(&Went) -> bool| report.rest.iter().any(|r| is(&r.1.end));
-            if any(|e| matches!(e, Went::Failed(_))) {
+            if job.told().any(|(_, r)| matches!(r.1.end, Went::Failed(_))) {
                 At::Failed
             } else if any(|e| *e == Went::Cancelled)
                 || report.done == 0 && !any(|e| *e == Went::Done)
@@ -208,13 +208,12 @@ fn mark_of(over: &Over) -> At {
 }
 /// The file there is something to say about, and what that is: one that was
 /// not done, before one that was done with a word about it.
-fn word_of(over: &Over) -> Option<(&Path, String)> {
+fn word_of<'a>(job: &'a Job, over: &'a Over) -> Option<(&'a Path, String)> {
     let (path, what) = match over {
-        Over::Done(report) => {
-            let failed = |r: &&(PathBuf, jobs::Ended)| matches!(r.1.end, Went::Failed(_));
-            let told = |r: &&(PathBuf, jobs::Ended)| jobs::is_told(&r.1);
-            let mut all = report.rest.iter();
-            let (path, ended) = all.find(failed).or(report.rest.iter().find(told))?;
+        Over::Done(_) => {
+            let mut all = job.told().map(|(_, r)| r);
+            let failed = all.find(|r| matches!(r.1.end, Went::Failed(_)));
+            let (path, ended) = failed.or_else(|| job.told().next().map(|(_, r)| r))?;
             (path, words::ended(ended))
         }
         Over::Refused(why) => why.first().map(|(p, why)| (p, words::trouble(why)))?,
@@ -284,7 +283,7 @@ impl Work {
                 let Stands::Over(over) = &job.state else {
                     return;
                 };
-                let left = mark_of(over) == At::Left && !job.has_trouble();
+                let left = mark_of(job, over) == At::Left && !job.has_trouble();
                 // Whoever ended it elsewhere knows that.
                 if here || !left {
                     self.ends.push_back((number, t))
@@ -715,8 +714,8 @@ impl App {
         let Stands::Over(over) = &job.state else {
             return;
         };
-        let (mark, turn) = (mark_of(over), work.way_back(job));
-        let (show, next) = match word_of(over) {
+        let (mark, turn) = (mark_of(job, over), work.way_back(job));
+        let (show, next) = match word_of(job, over) {
             Some((path, what)) => (Some(path.to_owned()), what),
             None => (None, String::new()),
         };

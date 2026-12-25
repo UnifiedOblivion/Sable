@@ -255,8 +255,8 @@ pub fn nothing(job: &Job) -> String {
 }
 /// How it ended, in one line. Nothing is called done that is not.
 pub fn over(job: &Job) -> String {
-    let report = match &job.state {
-        State::Over(Over::Done(report)) => report,
+    match &job.state {
+        State::Over(Over::Done(_)) => {}
         State::Over(Over::Refused(why)) => {
             let nothing = nothing(job);
             return match why.first() {
@@ -269,35 +269,62 @@ pub fn over(job: &Job) -> String {
             return "Sable can’t change files just now. Try again in a moment".into()
         }
         _ => return String::new(),
-    };
-    let count = |is: fn(&End) -> bool| report.rest.iter().filter(|r| is(&r.1.end)).count();
-    let failed = count(|e| matches!(e, End::Failed(_)));
-    let ended = count(|e| *e == End::Cancelled);
-    // Those with only another name are counted by the engine already.
-    let more = report.rest.iter().filter(|r| r.1.end == End::Done);
-    let done = report.done as usize + more.filter(|r| !r.1.well()).count();
+    }
+    let (sum, named) = (&job.sum, job.about.count);
     // The engine also counts what lies in a folder, and folders it has made
-    // on the way. Where all of it went well, that many were chosen.
-    let whole = report.rest.iter().all(|r| r.1.end == End::Done);
-    let done = match (job.about.count, whole) {
-        (0, _) | (_, false) => done,
-        (named, true) => done.min(named),
+    // on the way. Where all of it went well, that many were chosen. And where
+    // nobody has chosen a folder, each of them is known.
+    let known = match (job.kind, named) {
+        (Some(Kind::EmptyBin), _) => Some(sum.done),
+        (Some(Kind::Undo | Kind::Redo), _) if !sum.whole => None,
+        (_, 0) if sum.whole => Some(sum.done),
+        (_, named) if sum.whole => Some(sum.done.min(named)),
+        _ => (sum.each && sum.done + sum.not == named).then_some(sum.done),
     };
-    let mut out = match (done, failed, ended) {
-        (0, 0, 0) => return "Nothing to do".into(),
-        (0, ..) => String::new(),
-        _ => did(job, done),
+    let mut out = match (sum.done, known) {
+        (0, _) => String::new(),
+        (_, Some(done)) => did(job, done),
+        (_, None) => in_part(job),
+    };
+    let ended = match known {
+        None if sum.done > 0 => "the rest cancelled".into(),
+        _ => format!("{} cancelled", counted(sum.cancelled)),
     };
     for (n, text) in [
-        (failed, format!("{} not", counted(failed))),
-        (ended, format!("{} cancelled", counted(ended))),
+        (sum.failed, format!("{} not", counted(sum.failed))),
+        (sum.skipped, format!("{} skipped", counted(sum.skipped))),
+        (sum.cancelled, ended),
     ] {
         if n > 0 {
             out.push_str(if out.is_empty() { "" } else { ", " });
             out.push_str(&text)
         }
     }
-    out
+    match out.is_empty() {
+        true => "Nothing to do".into(),
+        false => out,
+    }
+}
+/// Some of it is done and some is not, and how many files that is nobody has
+/// said: the engine counts the folders among them.
+fn in_part(job: &Job) -> String {
+    let did = match job.kind {
+        Some(Kind::Copy) => "copied",
+        Some(Kind::Move) => "moved",
+        Some(Kind::Rename) => "renamed",
+        Some(Kind::NewFolder) => "made",
+        Some(Kind::Recycle) => "moved to the Recycle Bin",
+        Some(Kind::Delete) => "deleted",
+        Some(Kind::Restore) => "restored",
+        Some(Kind::EmptyBin) => "deleted for good",
+        Some(Kind::Undo) => return "Undone in part".into(),
+        Some(Kind::Redo) => return "Done again in part".into(),
+        None => return "Done in part".into(),
+    };
+    match job.about.count {
+        1 => format!("{} {did} in part", what(&job.about)),
+        _ => format!("Some of it {did}"),
+    }
 }
 fn did(job: &Job, done: usize) -> String {
     let what = match job.about.count {
@@ -395,7 +422,7 @@ pub fn note(note: &Note) -> String {
         Note::Mark => "The mark that it came from the internet was left out".into(),
         Note::Streams => "Something kept with the file did not fit on the drive".into(),
         Note::Binned => "It went to the Recycle Bin".into(),
-        Note::Stays(why) => format!("The file is still where it was. {}", trouble(why)),
+        Note::Stays(why) => format!("It is still where it was. {}", trouble(why)),
         Note::OldNamed(name) => format!("The old file is now called “{name}”"),
         Note::OldAside(name) => format!("The old file is in the folder “{name}”"),
         Note::Named(name) => format!("It is called “{name}”, for its name was taken"),
