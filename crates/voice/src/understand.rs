@@ -22,6 +22,7 @@ use platform_win::{preferences::Preferences, tune};
 mod browser;
 mod part;
 mod sound;
+pub(crate) use browser::is_one as is_browser;
 use part::{percent, tokens, Part, Word};
 
 /// What the words are held against.
@@ -1157,6 +1158,9 @@ fn ends(p: Part, cx: &Context, loose: bool) -> Option<Act> {
     let whole = |what: Part, whole: bool| -> Option<Act> {
         let rest = what.before(ALL);
         let app = target(rest.unwrap_or(what), among, cx)?.name();
+        if let Some(tab) = browser::one_tab(rest.unwrap_or(what), app.as_deref(), cx) {
+            return Some(tab);
+        }
         // "Quit it" says "stop that" as well. Only what is known is ended.
         if whole && app.is_none() && what.is(PRONOUNS) {
             return None;

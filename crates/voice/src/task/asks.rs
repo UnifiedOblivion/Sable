@@ -278,7 +278,7 @@ fn asked(act: &Act, shown: &[Shown], scene: Scene) -> (String, &'static str) {
                     }
                 }
                 Web::NewTab => (format!("Open a new tab{on}?"), "Open"),
-                Web::CloseTab(None) => (format!("Close this tab{on}?"), "Close"),
+                Web::CloseTab(None) | Web::WhichTab => (format!("Close this tab{on}?"), "Close"),
                 Web::CloseTab(Some(tab)) => (format!("Close the tab {}{on}?", whole(tab)), "Close"),
                 Web::Tab(tab) => (format!("Switch to the tab {}{on}?", whole(tab)), "Switch"),
                 Web::NextTab => (format!("Switch to the next tab{on}?"), "Switch"),

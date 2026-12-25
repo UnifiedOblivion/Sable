@@ -215,6 +215,8 @@ pub enum Web {
     NewTab,
     /// The tab in front, or one by words of its name.
     CloseTab(Option<String>),
+    /// "Close it", where nobody can tell which tab that is. Nothing is done.
+    WhichTab,
     Tab(String),
     NextTab,
     PreviousTab,
@@ -228,7 +230,11 @@ impl Web {
     pub fn inside(&self) -> bool {
         !matches!(
             self,
-            Self::Show | Self::Open(_) | Self::Search { first: false, .. } | Self::NewTab
+            Self::Show
+                | Self::Open(_)
+                | Self::Search { first: false, .. }
+                | Self::NewTab
+                | Self::WhichTab
         )
     }
 }

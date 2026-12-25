@@ -309,14 +309,84 @@ fn close_it_is_said_of_the_tab_that_was_opened() {
         let came = after(act, "Google Chrome", "close it");
         assert_eq!(came, close("Google Chrome", name));
     }
-    // What a new tab is called is not known.
-    let new = on("", Web::NewTab);
-    let came = after(new, "Google Chrome", "close it");
-    let tab = |a: &Act| matches!(a, Act::Web { .. });
-    assert!(!came.iter().flatten().any(tab), "{came:?}");
     // The first result too comes in the browser that has the results.
     let came = after(web("cats"), "Google Chrome", "open the first one");
     assert_eq!(came, Some(vec![search("Google Chrome", "", "cats", true)]));
+}
+/// "Close it" was once read as the whole window after a new tab, with every
+/// tab in it. It is one tab at most, whatever was done before.
+#[test]
+fn close_it_never_takes_the_whole_browser() {
+    let named = |name: &str| Web::CloseTab(Some(name.into()));
+    let said = [
+        "close it",
+        "close that",
+        "close it again",
+        "close that one",
+        "quit it",
+        "exit it",
+        "close out of it",
+        "close it completely",
+    ];
+    for (last, name) in [
+        (Web::NewTab, None),
+        (Web::Show, None),
+        (Web::NextTab, None),
+        (Web::PreviousTab, None),
+        (Web::Back, None),
+        (Web::Forward, None),
+        (Web::Reload, None),
+        (Web::CloseTab(None), None),
+        (Web::CloseTab(Some("Inbox".into())), None),
+        (Web::Tab("Inbox".into()), Some("Inbox")),
+        (Web::Open("reddit".into()), Some("Reddit")),
+        (Web::Open("example.org/a/b".into()), Some("example.org")),
+    ] {
+        for app in ["Google Chrome", ""] {
+            let last = Last {
+                app: (!app.is_empty()).then(|| app.into()),
+                ..Last::of(&on(app, last.clone()))
+            };
+            // Without the browser that did it only this says what it is about.
+            let said = if app.is_empty() {
+                &said[..1]
+            } else {
+                &said[..]
+            };
+            for said in said {
+                // In front of it that is the tab they see.
+                let came = hear(said, "Google Chrome", Some(&last));
+                let one = name.map_or(Web::CloseTab(None), named);
+                assert_eq!(came, Some(vec![on(app, one)]), "{said} after {last:?}");
+                // And elsewhere nobody knows which one is in front by now.
+                let came = hear(said, "Notepad", Some(&last));
+                let none = name.map_or(Web::WhichTab, named);
+                assert_eq!(came, Some(vec![on(app, none)]), "{said} after {last:?}");
+            }
+        }
+        let last = Last::of(&on("Google Chrome", last));
+        let came = hear("close this", "Google Chrome", Some(&last));
+        assert_eq!(came, Some(vec![on("", Web::CloseTab(None))]));
+    }
+    // With nothing done before.
+    for said in ["close it", "close this"] {
+        let came = hear(said, "Google Chrome", None);
+        assert_eq!(came, Some(vec![on("", Web::CloseTab(None))]), "{said}");
+        let came = hear(said, "Notepad", None);
+        assert_eq!(came, Some(vec![Act::Close { app: None }]), "{said}");
+    }
+    // Who says the window or its name means all of it, and so does who has
+    // just opened the browser.
+    let window = Some(vec![Act::Close { app: None }]);
+    assert_eq!(hear("close this window", "Google Chrome", None), window);
+    let chrome = Some("Google Chrome".to_owned());
+    let whole = Some(vec![Act::Close { app: chrome }]);
+    let tab = Last::of(&on("Google Chrome", Web::NewTab));
+    assert_eq!(hear("close Chrome", "Google Chrome", Some(&tab)), whole);
+    let opened = Last::of(&Act::Open {
+        app: "Google Chrome".into(),
+    });
+    assert_eq!(hear("close it", "Google Chrome", Some(&opened)), whole);
 }
 /// Words that say which tab by its place or its age are no name: "new" is in
 /// the name of many a tab.

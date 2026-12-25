@@ -4,6 +4,7 @@
 //! until only one thing is left to do. Whatever is left over beside that makes
 //! it a request for the model, as everywhere here.
 use super::*;
+use crate::desktop::app_key;
 
 #[cfg(test)]
 mod tests;
@@ -35,12 +36,15 @@ fn web(at: &Where, what: Web) -> Act {
 }
 
 /// Whether an app of this PC is a browser.
-fn is_browser(name: &str, cx: &Context) -> bool {
-    let found = apps::one(cx.apps.entries(), name).ok().flatten();
+pub fn is_one(name: &str, apps: &Apps) -> bool {
+    let found = apps::one(apps.entries(), name).ok().flatten();
     found.is_some_and(|all| {
         all.iter()
             .any(|a| platform_win::hands::is_browser(&apps::effective_exe_stem(a)))
     })
+}
+fn is_browser(name: &str, cx: &Context) -> bool {
+    is_one(name, cx.apps)
 }
 /// "My current Vivaldi browser that's open", "a new tab in Chrome": every word
 /// of it says which window is meant.
@@ -625,7 +629,7 @@ const WITH_TABS: &[&str] = &[
 ];
 /// Whether "a new tab" may be one of the program in front.
 fn tab_of_front(cx: &Context) -> bool {
-    let has = |app: &str| WITH_TABS.contains(&crate::desktop::app_key(app).as_str());
+    let has = |app: &str| WITH_TABS.contains(&app_key(app).as_str());
     cx.front.is_some_and(has)
 }
 /// Words of a tab that say no more than which one is in sight.
@@ -786,31 +790,54 @@ fn tab_called(p: Part) -> Option<Part> {
     behind.or_else(|| p.before(&["browser tab", "tab"]))
 }
 
-/// What goes on from the last act, where that was one of these: the first
-/// result of a search, or the tab that was opened for it. Both are in the
-/// browser that it was done in, whatever is in front by now.
+/// What goes on from the last act, where that was a search in a browser: its
+/// first result, in the browser that it was done in, whatever is in front by
+/// now.
 pub fn follows(p: Part, last: &Last) -> Option<Act> {
     let Some(Act::Web { browser, what }) = &last.act else {
         return None;
     };
-    // By its name, for the person may have gone on to another tab.
-    let tab = match what {
-        Web::Open(to) => links::title(to),
-        Web::Search { site: Some(to), .. } => links::title(to),
-        Web::Search { text, .. } => Some(text.clone()),
-        _ => None,
+    let Web::Search { site, text, .. } = what else {
+        return None;
     };
-    let new = match what {
-        Web::Search { site, text, .. } if picks(p) => Web::Search {
+    picks(p).then(|| Act::Web {
+        browser: browser.clone().or_else(|| last.app.clone()),
+        what: Web::Search {
             site: site.clone(),
             text: text.clone(),
             first: true,
         },
-        _ if p.is(&["close it", "close that"]) => Web::CloseTab(Some(tab?)),
-        _ => return None,
+    })
+}
+/// What "close it" and "quit this" end where a browser is meant and nobody has
+/// said its name, or that it is the window: one tab, and never all of them.
+/// `app` is what "it" was found to be, and nothing where that is in front.
+pub fn one_tab(what: Part, app: Option<&str>, cx: &Context) -> Option<Act> {
+    let this = what.is(&["this"]);
+    if !this && !what.is(PRONOUNS) || what.has(&["app"]) {
+        return None;
+    }
+    let front = cx.front.filter(|f| is_browser(f, cx));
+    let last = cx.last.and_then(|l| l.act.as_ref()).filter(|_| !this);
+    let Some(Act::Web { what: last, .. }) = last else {
+        // "Open Chrome", "close it" is said of all of it.
+        return (app.is_none() && front.is_some())
+            .then(|| web(&Where::default(), Web::CloseTab(None)));
     };
+    // By the name of the last act, for they may have gone on to another tab.
+    let name = match last {
+        Web::Open(to) | Web::Search { site: Some(to), .. } => links::title(to),
+        Web::Search { text, .. } => Some(text.clone()),
+        Web::Tab(name) => Some(name.clone()),
+        _ => None,
+    };
+    let there = front.is_some_and(|f| app.is_none_or(|a| app_key(f) == app_key(a)));
     Some(Act::Web {
-        browser: browser.clone().or_else(|| last.app.clone()),
-        what: new,
+        browser: app.map(str::to_owned),
+        what: match name {
+            Some(name) => Web::CloseTab(Some(name)),
+            None if there => Web::CloseTab(None),
+            None => Web::WhichTab,
+        },
     })
 }

@@ -50,6 +50,8 @@ pub struct Frame {
     last: Option<String>,
     /// The app in front. An act without a name is about its window.
     front: Option<String>,
+    /// Those of these two that are browsers, by their keys.
+    browsers: Vec<String>,
     /// Something was read that the person did not say.
     read: bool,
     /// Something of this PC is known to the model. None of it may go to a
@@ -176,6 +178,7 @@ impl Frame {
             apps: HashSet::new(),
             last: last.map(str::to_owned),
             front: None,
+            browsers: Vec::new(),
             read: false,
             looked: false,
             sought: Vec::new(),
@@ -194,6 +197,13 @@ impl Frame {
     }
     pub fn in_front(mut self, app: Option<&str>) -> Self {
         self.front = app.map(str::to_owned);
+        self
+    }
+    /// With what is a browser, once the app in front is known.
+    pub fn with_tabs(mut self, is_browser: impl Fn(&str) -> bool) -> Self {
+        let both = [&self.front, &self.last].into_iter().flatten();
+        let browsers = both.filter(|app| is_browser(app)).map(|app| app_key(app));
+        self.browsers = browsers.collect();
         self
     }
     /// From here on there is text about that the person did not say.
@@ -639,11 +649,74 @@ impl Frame {
         let mut points = parts.filter(|p| [IT, ON_SCREEN, WINDOW].iter().any(|l| p.says(l)));
         points.next().is_some()
     }
-    /// Whether the words close one tab, and this one if it has a name.
+    /// Whether an act ends a browser with all of its tabs where the words do
+    /// no more than point at it. "Mach das zu" is said of a page.
+    fn takes_all_tabs(&self, act: &Act) -> bool {
+        let (Act::Close { app } | Act::Quit { app, .. }) = act else {
+            return false;
+        };
+        let Some(app) = app.as_ref().or(self.front.as_ref()) else {
+            return false;
+        };
+        if !self.browsers.contains(&app_key(app)) {
+            return false;
+        }
+        let parts = &self.said.parts;
+        let places = self.said.places(&Self::app_names(app));
+        let named = places.iter().any(|p| !p.quoted && !parts[p.part].out());
+        !named && !parts.iter().any(|p| !p.out() && p.says(WINDOWS))
+    }
+    /// Whether the words close one tab: the one in front, or this one if it
+    /// has a name. What they say beside that may be which one they mean, and
+    /// a model cannot tell Sable "the second" or "the one on the right".
     fn closes_a_tab(&self, name: Option<&str>) -> bool {
-        let named = name.is_none_or(|name| !self.holds(name).is_empty());
-        let mut parts = self.said.parts.iter().filter(|p| !p.out());
-        named && parts.any(|p| p.says(CLOSES) && p.says(TABS) && !p.says(EVERY))
+        self.said.parts.iter().enumerate().any(|(n, p)| {
+            let closes = !p.out() && p.says(CLOSES) && p.says(TABS) && !p.says(EVERY);
+            closes
+                && match name {
+                    Some(name) => self.calls(n, name),
+                    None => self.this_tab(p),
+                }
+        })
+    }
+    /// Whether every word of a name that says something stands in a part. In
+    /// "mit dem Rad" that is one.
+    fn calls(&self, part: usize, name: &str) -> bool {
+        const SMALL: [&[&str]; 7] = [ARTICLES, TOWARDS, JOINS, IT, ON_SCREEN, TABS, FILLERS];
+        let words = fold(name);
+        let long = |w: &&String| w.chars().count() > 2 || spaceless(w);
+        let says = |w: &&String| !SMALL.iter().any(|l| is(w, l));
+        let mut all = words.iter().filter(long).filter(says).peekable();
+        let said = |w: &String| {
+            let places = self.said.places(std::slice::from_ref(w));
+            places.iter().any(|p| p.part == part)
+        };
+        all.peek().is_some() && all.all(said)
+    }
+    /// Whether a part that closes a tab says nothing of which one, or points
+    /// at the one in sight.
+    fn this_tab(&self, p: &Part) -> bool {
+        if p.words.iter().any(|w| spaceless(w)) {
+            return (p.says(ON_SCREEN) || p.says(IN_SIGHT)) && !p.says(ASIDE);
+        }
+        // With what is said around a request: "on the right" has lost its end
+        // among the words of the part.
+        let tokens = self.said.tokens[p.from..p.to].iter();
+        let words: Vec<&String> = tokens.map(|t| &t.fold).collect();
+        let Some(at) = words.iter().position(|w| is(w, TABS)) else {
+            return false;
+        };
+        let (before, behind) = (&words[..at], &words[at + 1..]);
+        // "This tab", and not "the tab next to this one".
+        let points = before.last().is_some_and(|w| {
+            let points = is(w, ON_SCREEN) || is(w, IT) || is(w, IN_SIGHT);
+            points && !is(w, ARTICLES)
+        });
+        const NOTHING: [&[&str]; 7] = [
+            CLOSES, ARTICLES, TOWARDS, FILLERS, IN_SIGHT, TABS, BESIDE_IT,
+        ];
+        let nothing = |w: &&String| *w != "right" && NOTHING.iter().any(|l| is(w, l));
+        behind.iter().all(nothing) && (points || before.iter().all(nothing))
     }
 
     /// Whether an act may run unasked as long as nobody but the person was
@@ -656,6 +729,9 @@ impl Frame {
         // nobody knows may end it: "olen väsynyt" says that they are tired.
         let ends = matches!(act, Act::Close { app: None } | Act::Quit { app: None, .. });
         if ends && !self.said.apps.iter().any(|a| !a.quoted) && !self.points_at_a_window() {
+            return false;
+        }
+        if self.takes_all_tabs(act) {
             return false;
         }
         // Nor a tab, with what was written in it. Sable cannot bring it back.
@@ -1300,7 +1376,9 @@ fn texts(act: &Act) -> Vec<String> {
                 format!("{text} search {}", names.join(" "))
             }
             Web::Tab(tab) | Web::CloseTab(Some(tab)) => format!("{tab} tab"),
-            Web::NewTab | Web::CloseTab(None) | Web::NextTab | Web::PreviousTab => "tab".into(),
+            Web::NewTab | Web::CloseTab(None) | Web::WhichTab | Web::NextTab | Web::PreviousTab => {
+                "tab".into()
+            }
             Web::Show => "browser".into(),
             Web::Back | Web::Forward | Web::Reload => "page".into(),
         },

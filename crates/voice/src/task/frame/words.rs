@@ -107,6 +107,10 @@ pub fn any(name: &str, list: &[&str]) -> bool {
     let text = format!(" {} ", words.join(" "));
     says(&words, &text, list)
 }
+/// Whether a word by itself is one of these.
+pub fn is(word: &str, list: &[&str]) -> bool {
+    says(&[word.to_owned()], &format!(" {word} "), list)
+}
 /// How many words from the first on are one of these.
 pub fn starts(words: &[String], list: &[&str]) -> Option<usize> {
     patterns(list).find_map(|p| {
@@ -410,7 +414,7 @@ pub const ON_SCREEN: &[&str] = &[
 /// What is closed in a browser. "Closed" is not among the words for it: "the
 /// tab I just closed" is wanted back.
 pub const TABS: &[&str] = &[
-    "tab|page|site|website|browsertab|reiter|seite|onglet|pestana|solapa|pagina|scheda|aba|guia|tabblad|karta|karte|karty|zakladka|zakladke|strona|strone|вкладк*|страниц*|sekme*|flik*|fane*|valilehti|valilehden|panel|lapot",
+    "tab|page|site|website|browsertab|reiter|seite|onglet|longlet|pestana|solapa|pagina|scheda|aba|guia|tabblad|karta|karte|karty|zakladka|zakladke|strona|strone|вкладк*|страниц*|sekme*|flik*|fane*|valilehti|valilehden|panel|lapot",
     "タブ|ページ|标签*|標籤*|分頁|分页|页面|탭|페이지",
 ];
 pub const CLOSES: &[&str] = &[
@@ -420,6 +424,25 @@ pub const CLOSES: &[&str] = &[
 /// More than one of them, and more than any act closes.
 pub const EVERY: &[&str] = &[
     "all|every|each|both|others|except|alle|jeden|beide|anderen|ausser|tous|toutes|chaque|sauf|todas|todos|cada|menos|excepto|tutte|tutti|ogni|tranne|exceto|elke|behalve|wszystkie|kazda|oprocz|все|кроме|усі|tum|butun|alla|kaikki|vsechny|osszes|全部|所有|すべて|全て|모든",
+];
+/// The tab in front, by what it is and not by its name.
+pub const IN_SIGHT: &[&str] = &[
+    "current|active|open|aktuell*|aktiv*|offen*|geoffnet*|actuel*|ouvert*|actual|abiert*|activ*|corrente|attual*|apert*|atual|abert*|huidige|actieve|biezac*|aktywn*|эту|текущ*|открыт*|цю|поточн*",
+    "今の|現在|当前|當前|目前|이 탭|이 페이지|현재|지금",
+];
+/// What stands around "close this tab" and says nothing of which one.
+pub const BESIDE_IT: &[&str] = &[
+    "me|us|can|could|would|will|you|go|ahead|up|down|out|mir|uns|mach|mache|mich|kannst|du|moi|nous|peux|tu|me|nos|puedes|puoi|mi|ci|pode|voce|kun|je|mozesz|можешь|ты|пожалуйста",
+];
+/// Which one, in languages without spaces: beside, right, left, next, other,
+/// first, last, a number.
+pub const ASIDE: &[&str] = &[
+    "隣|となり|右|左|次|前|後|他|別|最初|最後|番|目|旁|边|邊|下一|上一|另|其他|第|个|個|옆|오른|왼|다음|이전|다른|첫|마지막|번째",
+];
+/// Says that a window or a whole program is meant.
+pub const WINDOWS: &[&str] = &[
+    "window|windows|app|browser|program|fenster|programm|fenetre|application|navigateur|logiciel|ventana|aplicacion|navegador|programa|finestra|applicazione|programma|janela|aplicativo|venster|okno|okna|aplikacj*|przegladark*|окно|браузер*|приложени*|программ*|вікно|застосун*|pencere*|tarayici*|uygulama*|fonster|webblasare|vindue|vindu|nettleser|ikkuna|selain|prohlizec|ablak|bongeszo",
+    "ウィンドウ|ブラウザ|アプリ|窗口|視窗|浏览器|瀏覽器|应用|應用|창|브라우저|앱",
 ];
 /// "This week" is not on the screen.
 pub const TIMES: &[&str] = &[
