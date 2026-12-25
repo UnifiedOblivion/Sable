@@ -21,6 +21,10 @@ pub const CLOSE: &str = "Close";
 pub const NEW_FOLDER: &str = "New folder";
 /// What the sheet about the bin has as a name.
 pub const BIN: &str = "Recycle Bin";
+/// So many others wait to be read or answered. It shows the next of them.
+pub fn more(n: usize) -> String {
+    format!("{} more", counted(n))
+}
 /// Leads to the job that is in the way of this one.
 pub const OTHER: &str = "Show that job";
 /// Nobody goes on with a job that has begun.

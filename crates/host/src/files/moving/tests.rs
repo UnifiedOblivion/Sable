@@ -99,6 +99,14 @@ fn bring(ask: Ask) {
 fn line_of(m: &mut Manager) -> Option<String> {
     m.windows[0].files.doing().map(|d| d.what.clone())
 }
+/// What stands before that, while the other job goes on.
+fn also(m: &mut Manager) -> Option<String> {
+    m.windows[0].files.also().map(|d| d.what.clone())
+}
+/// A button of the sheet or of a line.
+fn is_ours(spot: Spot) -> bool {
+    matches!(spot, Spot::Ledger(_) | Spot::Doing(_) | Spot::Also(_))
+}
 /// For a test that waited in vain.
 fn how_it_is(m: &mut Manager) -> String {
     let jobs = &m.moving.as_ref().unwrap().jobs.board.jobs;
@@ -115,9 +123,7 @@ fn no_jobs(m: &mut Manager) -> bool {
 fn press_named(name: &str) {
     act(|f| {
         let all: Vec<_> = f.layout.controls.iter().map(|c| c.name.clone()).collect();
-        let is = |c: &&::files::Control| {
-            c.name == name && matches!(c.spot, Spot::Ledger(_) | Spot::Doing(_))
-        };
+        let is = |c: &&::files::Control| c.name == name && is_ours(c.spot);
         let Some(at) = f.layout.controls.iter().find(is).map(|c| c.at) else {
             panic!("no “{name}” among {all:?}")
         };
@@ -134,7 +140,7 @@ fn says(name: &str) -> impl Fn(&mut Manager) -> bool + '_ {
             .controls
             .iter()
             // The window has a button to close it too.
-            .any(|c| c.name == name && matches!(c.spot, Spot::Ledger(_) | Spot::Doing(_)))
+            .any(|c| c.name == name && is_ours(c.spot))
     }
 }
 fn asked(m: &mut Manager) -> bool {

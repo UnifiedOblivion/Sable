@@ -26,6 +26,8 @@ pub enum Step {
     Close,
     /// Show the job that is in the way of this one.
     Other,
+    /// Show the next of those that wait to be read.
+    More,
 }
 /// A job as the window shows it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -37,8 +39,31 @@ pub struct Doing {
     /// From nought to one, while that is known.
     pub share: Option<f32>,
     pub steps: Vec<(Step, String)>,
+    /// Where they have no room beside another job, this stands for those that
+    /// are about the job itself.
+    pub brief: Option<(Step, String)>,
     /// Somebody has to read it.
     pub loud: bool,
+}
+impl Doing {
+    /// How far it is, and in short without how fast and how long.
+    pub(crate) fn how_far(&self, short: bool) -> &str {
+        match self.far.split_once(", ") {
+            Some((first, _)) if short => first,
+            _ => &self.far,
+        }
+    }
+    /// Its buttons, or those for little room.
+    pub(crate) fn buttons(&self, brief: bool) -> Vec<&(Step, String)> {
+        let Some(one) = self.brief.as_ref().filter(|_| brief) else {
+            return self.steps.iter().collect();
+        };
+        let stays = |s: &&(Step, String)| matches!(s.0, Step::More | Step::Close);
+        let mut all: Vec<_> = self.steps.iter().filter(stays).collect();
+        let at = all.iter().position(|s| s.0 == Step::Close);
+        all.insert(at.unwrap_or(all.len()), one);
+        all
+    }
 }
 /// Where the parts of the line are.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -46,12 +71,17 @@ pub struct Line {
     pub at: Rect,
     pub what: Rect,
     pub far: Rect,
+    /// There is only room for the first of the figures, and for few buttons.
+    pub short: bool,
+    pub brief: bool,
     pub bar: Option<Rect>,
 }
 
 pub(crate) const WORDS: f32 = 12.;
 const BAR: f32 = 96.;
 const BETWEEN: f32 = 12.;
+/// Between two jobs.
+const APART: f32 = 24.;
 /// The figures change all the time. The room they have grows in steps this
 /// wide, so that nothing beside them trembles.
 const GRAIN: f32 = 48.;
@@ -99,6 +129,11 @@ impl Files {
     pub fn doing(&self) -> Option<&Doing> {
         self.doing.as_ref()
     }
+    /// What stands before it: another job, that came to its end or calls for
+    /// somebody while this one goes on.
+    pub fn also(&self) -> Option<&Doing> {
+        self.also.as_ref()
+    }
     /// Show another state of the job, another one, or none. True where that
     /// is to be seen.
     pub fn set_doing(&mut self, doing: Option<Doing>) -> bool {
@@ -110,35 +145,77 @@ impl Files {
         }
         new
     }
-    pub(crate) fn step_of(&mut self, step: Step) {
-        if let Some(d) = &self.doing {
+    /// The same for what stands before it.
+    pub fn set_also(&mut self, also: Option<Doing>) -> bool {
+        let new = self.also != also;
+        self.also = also;
+        new
+    }
+    pub(crate) fn step_of(&mut self, step: Step, also: bool) {
+        let d = if also { &self.also } else { &self.doing };
+        if let Some(d) = d {
             let number = d.number;
             self.want(Want::Step(number, step))
         }
     }
     pub(crate) fn lay_doing(&self, l: &mut Layout) {
-        let Some(d) = &self.doing else { return };
-        let r = &self.renderer;
-        let foot = l.foot;
         let from = l.panes.first().map_or(l.side.right(), |p| p.sheet.x) + INSET;
-        let right = foot.right() - 8. - 4.;
-        let y = foot.y;
+        let right = l.foot.right() - 8. - 4.;
+        let Some(d) = &self.doing else { return };
+        // The one that goes on stays where it is when another one comes and
+        // goes. Each has half of the room, and what the other one leaves.
+        let room = right - from;
+        let part = self.also.as_ref().map_or(0., |also| {
+            let wide = self.line_is_wide(also) + APART;
+            wide.min(room / 2.)
+        });
+        let line = self.lay_line(l, d, from + part, right, false);
+        l.doing = Some(line);
+        if let Some(also) = &self.also {
+            let line = self.lay_line(l, also, from, line.at.x - APART, true);
+            l.also = Some(line)
+        }
+    }
+    /// How much room its buttons want, and a line that has no figures.
+    fn steps_are_wide(&self, d: &Doing) -> f32 {
+        let wide = |s: &(Step, String)| self.renderer.line_width(&s.1, WORDS, 1).ceil() + 24.;
+        d.steps.iter().map(wide).sum()
+    }
+    fn line_is_wide(&self, d: &Doing) -> f32 {
+        let what = self.renderer.line_width(&d.what, WORDS, 0).ceil() + 1.;
+        what + BETWEEN - 4. + self.steps_are_wide(d)
+    }
+    fn lay_line(&self, l: &mut Layout, d: &Doing, from: f32, right: f32, also: bool) -> Line {
+        let r = &self.renderer;
+        let y = l.foot.y;
         let mut x = right;
-        for (step, name) in d.steps.iter().rev() {
+        let mut line = Line {
+            brief: also && right - from - self.steps_are_wide(d) < LEAST,
+            ..Default::default()
+        };
+        for (step, name) in d.buttons(line.brief).into_iter().rev() {
             let w = r.line_width(name, WORDS, 1).ceil() + 20.;
             x -= w;
             let at = Rect::new(x, y + 1., w, FOOT - 4.);
-            l.add(Spot::Doing(*step), at, name.as_str());
+            let spot = match also {
+                true => Spot::Also(*step),
+                false => Spot::Doing(*step),
+            };
+            l.add(spot, at, name.as_str());
             x -= 4.
         }
         let end = x - BETWEEN + 4.;
-        let mut line = Line::default();
         let mut x = end;
         if !d.far.is_empty() {
-            let w = r.line_width(&d.far, WORDS, TABULAR);
-            let w = (w / GRAIN).ceil() * GRAIN;
+            let mut w = r.line_width(&d.far, WORDS, TABULAR);
+            // How far it is says more than how fast and how long.
+            line.short = d.share.is_some() && w > (end - from) * 0.6;
+            if line.short {
+                w = r.line_width(d.how_far(true), WORDS, TABULAR)
+            }
             // Why it waits may be long. What it is about has its part too.
             let part = if d.share.is_some() { 1. } else { 0.6 };
+            let w = (w / GRAIN).ceil() * GRAIN;
             let w = w.min(((end - from) * part).max(0.));
             x -= w;
             line.far = Rect::new(x, y, w, FOOT - 2.);
@@ -154,12 +231,12 @@ impl Files {
         let w = w.min((x - from).max(0.));
         line.what = Rect::new(x - w, y, w, FOOT - 2.);
         line.at = Rect::new(x - w, y, right - (x - w), FOOT);
-        l.doing = Some(line)
+        line
     }
     /// How far the words about the folder may go. None where they have no
     /// room at all beside a job.
     pub(crate) fn foot_ends(&self, from: f32, right: f32) -> Option<f32> {
-        match &self.layout.doing {
+        match self.layout.also.as_ref().or(self.layout.doing.as_ref()) {
             Some(line) => {
                 let end = line.at.x - 24.;
                 (end - from >= LEAST).then_some(end)

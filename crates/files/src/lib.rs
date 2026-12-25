@@ -359,8 +359,9 @@ pub struct Files {
     asking: Option<Vec<PathBuf>>,
     /// Files that are dragged over it.
     drag: Option<drag::Over>,
-    /// The job in the line at the foot.
+    /// The job in the line at the foot, and what stands before it.
     doing: Option<Doing>,
+    also: Option<Doing>,
     /// What a step back would take back, and a step forward do again, as the
     /// menu says it. None while nobody has asked what was done last.
     pub turns: Option<[Option<String>; 2]>,
@@ -420,6 +421,7 @@ impl Files {
             asking: None,
             drag: None,
             doing: None,
+            also: None,
             turns: None,
             acts: 0,
             layout: Layout::default(),

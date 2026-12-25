@@ -625,7 +625,8 @@ impl Files {
             Spot::Choice(i) => self.take_choice(i),
             Spot::Cell(i, k) => self.open_cell(i, k, m.ctrl),
             Spot::Eject(_) | Spot::Out(..) => self.eject(spot),
-            Spot::Doing(step) => self.step_of(step),
+            Spot::Doing(step) => self.step_of(step, false),
+            Spot::Also(step) => self.step_of(step, true),
             Spot::Crumb(..) | Spot::Pin(_) | Spot::Place(_) | Spot::Drive(_) => {
                 if let Some(path) = self.leads_to(spot) {
                     if m.ctrl {

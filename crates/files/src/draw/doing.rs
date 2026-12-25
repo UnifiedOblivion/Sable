@@ -2,16 +2,21 @@
 //! rest of the foot, unless somebody has to do something about it.
 use super::{line, marks, Skin};
 use crate::{
-    doing::{fitted, WORDS},
-    Files, Rect, Spot,
+    doing::{fitted, Line as Place, WORDS},
+    Doing, Files, Rect, Spot, Step,
 };
 use render::{mix, Canvas, Cut, InterfaceStyle, Line, TABULAR, WHITE};
 
 impl Files {
     pub(super) fn draw_doing(&self, c: &Canvas, s: &Skin) {
-        let (Some(d), Some(l)) = (&self.doing, &self.layout.doing) else {
-            return;
-        };
+        if let (Some(d), Some(l)) = (&self.doing, &self.layout.doing) {
+            self.draw_line(c, s, d, l, Spot::Doing)
+        }
+        if let (Some(d), Some(l)) = (&self.also, &self.layout.also) {
+            self.draw_line(c, s, d, l, Spot::Also)
+        }
+    }
+    fn draw_line(&self, c: &Canvas, s: &Skin, d: &Doing, l: &Place, spot: fn(Step) -> Spot) {
         // On the line the words of the folder stand on.
         let y = l.at.y + l.at.h / 2. - 1.;
         let ink = if d.loud {
@@ -23,7 +28,8 @@ impl Files {
         let short = fitted(&d.what, l.what.w, wide);
         c.line_of(Line {
             // Once the name has given way, what is said begins with the reason.
-            cut: if short.is_some() {
+            // And a short name that comes first is what one knows it by.
+            cut: if short.is_some() || d.what.starts_with('“') {
                 Cut::End
             } else {
                 Cut::Middle
@@ -42,10 +48,10 @@ impl Files {
         }
         c.line_of(Line {
             weight: TABULAR,
-            ..line(&d.far, l.far.x, y, l.far.w, WORDS, s.quiet())
+            ..line(d.how_far(l.short), l.far.x, y, l.far.w, WORDS, s.quiet())
         });
-        for (step, name) in &d.steps {
-            let spot = Spot::Doing(*step);
+        for (step, name) in d.buttons(l.brief) {
+            let spot = spot(*step);
             let Some(at) = self.control(spot).map(|c| c.at) else {
                 continue;
             };

@@ -61,8 +61,11 @@ pub struct Moving {
     takes: Vec<takes::Take>,
     pub drags: drag::Drags,
     told: told::Told,
-    /// Somebody wants to see this job before any other.
+    /// Somebody wants to see this job before any other, until something new is
+    /// done.
     first: Option<u128>,
+    /// By window: which of those that wait to be read comes next.
+    next: HashMap<isize, u128>,
 }
 /// Who asked for something: the window, and how much had been done there.
 #[derive(Clone, Copy, Debug, Default)]
@@ -328,6 +331,7 @@ impl Moving {
             drags: Default::default(),
             told: Default::default(),
             first: None,
+            next: HashMap::new(),
         }
     }
     /// Nothing that only this process knows of is still to be done.
@@ -344,6 +348,7 @@ impl Moving {
             self.jobs.board.is_about(number, b.from.clone())
         }
         let ask = Some(ask);
+        self.first = None;
         self.mine.insert(number, Mine { ask, ..mine });
         number
     }
@@ -482,6 +487,7 @@ impl Manager {
             return;
         };
         if moving.jobs.step(redo) {
+            moving.first = None;
             moving.steps.push_back(by)
         } else {
             self.note(hwnd, said_as::BUSY.into())
@@ -678,6 +684,13 @@ impl Manager {
 
     /// Something was pressed in the line about a job, or below its sheet.
     pub fn step_of_job(&mut self, hwnd: HWND, number: u128, step: Step) {
+        if step == Step::More {
+            if let Some(moving) = &mut self.moving {
+                let next = moving.next.get(&(hwnd.0 as isize)).copied();
+                moving.first = next.or(moving.first)
+            }
+            return self.line_up(true);
+        }
         if self.step_of_take(number) || self.step_of_told(hwnd, number, step) {
             return;
         }
@@ -697,6 +710,7 @@ impl Manager {
                         since: now(),
                         ..Default::default()
                     };
+                    moving.first = None;
                     moving.mine.insert(new, mine);
                     moving.forget(number)
                 }
@@ -722,6 +736,7 @@ impl Manager {
                     w.dirty = true
                 }
             }
+            Step::More => {}
         }
         self.line_up(true)
     }

@@ -17,6 +17,93 @@ fn stands(m: &mut Manager) -> Vec<State> {
 fn note(m: &mut Manager) -> Option<String> {
     m.windows[0].files.note.clone()
 }
+/// So many files that take a while to copy.
+fn large(room: &Room, folder: &str, n: usize) -> Vec<PathBuf> {
+    let text = "x".repeat((1 << 20) + 1);
+    let file = |i| room.file(&format!("{folder}/{i}.bin"), &text);
+    (0..n).map(file).collect()
+}
+fn both(m: &mut Manager) -> [String; 2] {
+    [line_of(m), also(m)].map(Option::unwrap_or_default)
+}
+/// It was said long enough that these went well.
+fn later() {
+    manager(|m| {
+        let moving = m.moving.as_mut().unwrap();
+        let over = moving.mine.values_mut().filter_map(|m| m.over.as_mut());
+        over.for_each(|at| *at -= 11.)
+    });
+}
+/// A file that another program does not let go is asked to go to the bin.
+fn one_is_left(room: &Room, file: &str) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut how = std::fs::OpenOptions::new();
+    let held = how.read(true).share_mode(0).open(room.at(file)).unwrap();
+    ask(Change::Recycle(vec![room.at(file)]));
+    let left = |m: &mut Manager| line_of(m).is_some_and(|l| l.contains("is left"));
+    assert!(until(12000, left), "{}", manager(how_it_is).unwrap());
+    drop(held)
+}
+
+/// What went wrong stays until it is closed, and hides nothing that comes
+/// after it: neither how far a copy is, with Cancel, nor what was done last,
+/// with Undo.
+#[test]
+fn an_old_message_hides_nothing_that_comes_after_it() {
+    on_stage(|| {
+        let room = Room::new("oldline");
+        for name in ["a", "b", "c"] {
+            room.file(&format!("here/{name}.txt"), name);
+        }
+        let from = large(&room, "from", 40);
+        room.folder("to");
+        open_in(&room, "here");
+        one_is_left(&room, "here/a.txt");
+        // The end of what is done after it.
+        ask(Change::Recycle(vec![room.at("here/b.txt")]));
+        let gone = |m: &mut Manager| line_of(m).is_some_and(|l| l.starts_with("“b.txt” moved"));
+        assert!(until(8000, gone), "{}", manager(how_it_is).unwrap());
+        assert!(until(3000, says("Undo")));
+        let more = said_as::more(1);
+        assert!(until(3000, says(&more)), "that it waits is seen");
+        // It comes at a press, and by itself as soon as the line is free.
+        let left = |text: &str| text.starts_with("“a.txt” is left");
+        press_named(&more);
+        assert!(until(3000, |m| line_of(m).is_some_and(|l| left(&l))));
+        assert!(until(3000, |m| !says(&more)(m)));
+        // A job that runs keeps its place, whatever comes and goes beside it.
+        room.rules.slow.store(150, SeqCst);
+        bring(Ask::Copy(from, room.at("to"), false));
+        let runs = |m: &mut Manager| {
+            let d = m.windows[0].files.doing();
+            d.is_some_and(|d| d.share.is_some_and(|s| s > 0.02))
+        };
+        assert!(until(8000, runs), "{}", manager(how_it_is).unwrap());
+        assert!(until(3000, says("Cancel")));
+        later();
+        assert!(until(3000, |m| left(&both(m)[1])), "{:?}", manager(both));
+        assert_eq!(manager(both).unwrap()[0], "Copying 40 items to to");
+        ask(Change::Recycle(vec![room.at("here/c.txt")]));
+        let gone = |m: &mut Manager| also(m).is_some_and(|l| l.starts_with("“c.txt” moved"));
+        assert!(until(8000, gone), "{:?}", manager(both));
+        for name in ["Undo", "Cancel", &more] {
+            assert!(until(3000, says(name)), "{name}")
+        }
+        later();
+        assert!(until(3000, |m| left(&both(m)[1])), "{:?}", manager(both));
+        press_named("Cancel");
+        assert!(until(8000, no_jobs));
+        // Once it is closed it is gone, and nothing else is.
+        let stopped = |m: &mut Manager| line_of(m).is_some_and(|l| l.contains("cancelled"));
+        assert!(until(3000, stopped), "{:?}", manager(both));
+        later();
+        assert!(until(3000, |m| left(&both(m)[0])), "{:?}", manager(both));
+        press_named("Close");
+        assert!(until(3000, |m| line_of(m).is_none()));
+        leave();
+        room.end()
+    })
+}
 
 /// The Dock is at work when Ctrl+Z is pressed in a window. What was done before
 /// that stays as it is.

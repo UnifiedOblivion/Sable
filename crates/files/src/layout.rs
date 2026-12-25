@@ -99,9 +99,10 @@ pub enum Spot {
     Naming,
     /// The sheet for the names of several files.
     Batch(crate::batch::Press),
-    /// A button in the line about a job, and the sheet with what it asks or
-    /// has to tell.
+    /// A button in the line about a job, or in that before it, and the sheet
+    /// with what it asks or has to tell.
     Doing(crate::Step),
+    Also(crate::Step),
     Ledger(crate::ledger::Press),
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -156,8 +157,9 @@ pub struct Layout {
     pub naming: Option<Rect>,
     pub note: Option<Rect>,
     pub batch: Option<crate::batch::Places>,
-    /// The line about a job, at the foot.
+    /// The line about a job, at the foot, and another one before it.
     pub doing: Option<crate::doing::Line>,
+    pub also: Option<crate::doing::Line>,
     pub ledger: Option<crate::ledger::Places>,
     /// The first tab that has room.
     pub first_tab: usize,
