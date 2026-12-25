@@ -112,6 +112,40 @@ fn a_folder_that_was_ended_in_the_middle_is_not_called_done() {
         room.end()
     })
 }
+/// Delete is pressed twice at once. The second finds its files on their way
+/// already, and there is nothing to say about that.
+#[test]
+fn a_second_delete_at_once_takes_no_undo_away() {
+    on_stage(|| {
+        let room = Room::new("twice");
+        for name in ["a", "b", "c"] {
+            room.file(&format!("here/{name}.txt"), name);
+        }
+        open_in(&room, "here");
+        let (a, b) = (room.at("here/a.txt"), room.at("here/b.txt"));
+        ask(Change::Recycle(vec![a.clone()]));
+        ask(Change::Recycle(vec![a.clone()]));
+        assert!(until(8000, |m| no_jobs(m) && room.in_bin().len() == 1));
+        let gone = is_line("“a.txt” moved to the Recycle Bin");
+        assert!(until(3000, gone), "{}", manager(how_it_is).unwrap());
+        settle(300);
+        assert!(manager(says("Undo")).unwrap());
+        assert_eq!(manager(stands).unwrap().len(), 1);
+        // One of two is new, and only that one counts.
+        ask(Change::Recycle(vec![a, b]));
+        let gone = is_line("1 item moved to the Recycle Bin");
+        assert!(until(8000, gone), "{}", manager(how_it_is).unwrap());
+        assert!(until(3000, says("Undo")));
+        // What was gone before somebody else took it is still told.
+        room.file("here/x.txt", "x");
+        std::fs::remove_file(room.at("here/x.txt")).unwrap();
+        ask(Change::Recycle(vec![room.at("here/x.txt")]));
+        let left = |m: &mut Manager| line_of(m).is_some_and(|l| l.starts_with("“x.txt” is left"));
+        assert!(until(8000, left), "{}", manager(how_it_is).unwrap());
+        leave();
+        room.end()
+    })
+}
 /// The engine may say why without saying of what. No line has an empty name in
 /// it, and a folder that was not made is not "left".
 #[test]

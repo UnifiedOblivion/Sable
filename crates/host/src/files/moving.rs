@@ -26,6 +26,7 @@ pub mod drag;
 mod drops;
 mod front;
 mod line;
+mod so;
 mod spool;
 mod takes;
 #[cfg(test)]
@@ -435,8 +436,8 @@ impl Manager {
             Change::Copy(files) => self.give(hwnd, files, false),
             Change::Paste(to) => self.paste(hwnd, to),
             Change::Rename(number, names) => self.give_names(by, number, names),
-            Change::Recycle(files) => self.begin(by, Ask::Recycle(files), Mine::default()),
-            Change::Delete(files) => self.begin(by, Ask::Delete(files), own(Own::Forever)),
+            Change::Recycle(files) => self.remove(by, Ask::Recycle(files), Mine::default()),
+            Change::Delete(files) => self.remove(by, Ask::Delete(files), own(Own::Forever)),
             Change::NewFolder(at) => {
                 let name = Name::text(said_as::NEW_FOLDER).expect("a name of our own");
                 let mine = Mine {
@@ -448,6 +449,11 @@ impl Manager {
             Change::Restore(binned) => self.restore(by, binned),
             // It asks before anything goes.
             Change::EmptyBin => self.begin(by, Ask::EmptyBin(None), Mine::default()),
+        }
+    }
+    fn remove(&mut self, by: By, ask: Ask, mine: Mine) {
+        if self.moving.as_ref().is_some_and(|m| !m.goes_already(&ask)) {
+            self.begin(by, ask, mine)
         }
     }
     /// Out of the bin, each to where it was.
@@ -604,12 +610,15 @@ impl Manager {
         if !boxed && mine.is_some_and(|m| m.own == Own::Name) {
             // Nobody has left these out: that is how a name that was taken
             // meanwhile is answered here.
-            moving.jobs.board.correct(number, |report| {
+            moving.jobs.correct(number, |report| {
                 let mut all = report.rest.iter_mut().map(|r| &mut r.1);
                 all.by_ref()
                     .filter(|e| e.end == End::Skipped)
                     .for_each(|e| e.end = End::Failed(Trouble::Taken))
             })
+        }
+        if moving.went_before(number) {
+            return moving.forget(number);
         }
         let (Some(job), Some(mine)) = (moving.jobs.board.job(number), moving.mine.get_mut(&number))
         else {

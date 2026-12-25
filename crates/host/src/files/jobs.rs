@@ -359,16 +359,10 @@ impl Board {
             job.about.first = first
         }
     }
-    /// How a job ended, in the words of whoever asked for it: the engine does
-    /// not know why it was given an answer.
-    pub fn correct(&mut self, number: u128, with: impl FnOnce(&mut Report)) {
-        let Some(job) = self.job_mut(number) else {
-            return;
-        };
-        if let State::Over(Over::Done(report)) = &mut job.state {
-            with(report);
-            job.add_up()
-        }
+    /// It was taken back, as far as that is known.
+    pub fn is_undone(&self, id: JobId) -> bool {
+        let mut past = self.past.iter().flatten();
+        past.any(|p| p.id == id && p.undone)
     }
     /// Jobs of other processes that a worker is thought to be at. It is on
     /// nobody here to see that they go on, should that worker die.
@@ -833,6 +827,21 @@ impl Jobs {
         let number = self.client.on_drive(path);
         self.board.small.insert(number, Small::OnDrive);
         number
+    }
+    /// How a job ended, in the words of whoever asked for it: the engine does
+    /// not know why it was given an answer, or what somebody knows already.
+    pub fn correct(&mut self, number: u128, with: impl FnOnce(&mut Report)) {
+        let Some(job) = self.board.job_mut(number) else {
+            return;
+        };
+        if let State::Over(Over::Done(report)) = &mut job.state {
+            let was = is_kept(report);
+            with(report);
+            if was && !is_kept(report) {
+                self.client.seen(report.id)
+            }
+            job.add_up()
+        }
     }
     /// The user was shown how it ended. It leaves the board, and no other
     /// window tells of it.
