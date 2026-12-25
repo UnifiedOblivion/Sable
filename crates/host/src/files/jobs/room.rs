@@ -308,6 +308,15 @@ impl Sys for Pretend {
         }
         Ok(folder)
     }
+    /// A drive of the room is a folder in it, so the root of the real one
+    /// cannot answer for it. What is asked about does.
+    fn is_there(&self, at: &Path, volume: &VolumeId) -> Res<bool> {
+        match self.folder(at, Will::Read) {
+            // This folder went, and not its drive.
+            Err(f) if f.why() == Why::Missing => Ok(true),
+            at => at.map(|at| at.volume.id == *volume),
+        }
+    }
     fn open(&self, at: &Folder, name: &Name, how: How) -> Res<File> {
         self.there(at, Call::Open)?;
         self.real.open(at, name, how)
