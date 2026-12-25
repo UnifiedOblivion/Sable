@@ -83,6 +83,7 @@ pub fn may_go_on(why: &Trouble) -> bool {
             | Trouble::Differs
             | Trouble::Left
             | Trouble::Other(_)
+            | Trouble::Broken(..)
             | Trouble::Journal(_)
             | Trouble::Needed
             | Trouble::Unknown

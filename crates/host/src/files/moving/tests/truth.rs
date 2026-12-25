@@ -182,6 +182,47 @@ fn an_old_message_hides_nothing_that_comes_after_it() {
     })
 }
 
+/// A drive cannot read one file, and does so the next time. The others are
+/// there, and that one is tried again from the line or from its row.
+#[test]
+fn a_file_a_drive_could_not_read_can_be_tried_again() {
+    on_stage(|| {
+        let room = Room::new("broken");
+        room.file("here/x.txt", "x");
+        room.folder("to");
+        open_in(&room, "here");
+        for bad in [&["1.bin"][..], &["1.bin", "2.bin"]] {
+            let from = large(&room, "from", 3);
+            *room.rules.broken.lock().unwrap() = Some((bad[0], 1117));
+            // The second one is missing by then, and cannot be tried again.
+            if bad.len() > 1 {
+                std::fs::remove_file(room.at("from").join(bad[1])).unwrap()
+            }
+            bring(Ask::Copy(from, room.at("to"), false));
+            assert!(until(8000, no_jobs), "{}", manager(how_it_is).unwrap());
+            if bad.len() > 1 {
+                assert!(until(3000, says("Show")), "{}", manager(how_it_is).unwrap());
+                press_named("Show");
+                assert!(until(3000, asked))
+            }
+            let there = until(3000, says("Try again"));
+            assert!(there, "{}", manager(how_it_is).unwrap());
+            assert!(!room.at("to").join(bad[0]).exists());
+            *room.rules.broken.lock().unwrap() = None;
+            press_named("Try again");
+            let there = until(8000, |m| no_jobs(m) && room.at("to").join(bad[0]).exists());
+            assert!(there, "{}", manager(how_it_is).unwrap());
+            for name in room.names("to") {
+                std::fs::remove_file(room.at("to").join(name)).unwrap()
+            }
+            key(Key::Escape, PLAIN);
+            later()
+        }
+        leave();
+        room.end()
+    })
+}
+
 /// A move is called off while its drive is gone. What had moved by then is
 /// said, with the step that takes it back, and so is the half file that stays
 /// there, with its folder.

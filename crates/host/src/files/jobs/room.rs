@@ -55,6 +55,8 @@ pub struct Rules {
     pub other: Mutex<Option<PathBuf>>,
     /// Nobody may open this folder.
     pub closed: Mutex<Option<PathBuf>>,
+    /// The file of this name cannot be copied, and what Windows says of that.
+    pub broken: Mutex<Option<(&'static str, u32)>>,
     /// These have the file open, whoever asks.
     pub held: Mutex<Vec<Holder>>,
     /// The worker is a process of its own, which can be ended by force.
@@ -360,6 +362,10 @@ impl Sys for Pretend {
             std::thread::sleep(Duration::from_millis(5))
         }
         self.there(to.0, Call::Copy)?;
+        let broken = *self.rules.broken.lock().unwrap();
+        if let Some((_, code)) = broken.filter(|b| from.1.os() == b.0) {
+            return Err(Fault::new(Call::Copy, code));
+        }
         self.real.copy(from, to, told)
     }
     fn make_folder(&self, at: &Folder, name: &Name) -> Res<()> {
