@@ -697,9 +697,9 @@ fn a_window_that_goes_leaves_it_to_the_notch() {
 }
 /// The page in the menu of the bin's tile, with so much in the bin as far as
 /// the Dock knows.
-fn bin_page(s: &mut Stage, items: u64) {
+fn bin_page(s: &mut Stage, items: u64, bytes: u64) {
     use crate::menu::{Item, Menu};
-    s.app.items.bin = recycle::Bin { items, bytes: 1 };
+    s.app.items.bin = recycle::Bin { items, bytes };
     s.app.bin_opens();
     let rows: Vec<Item> = crate::menu::confirm_empty_items(&s.app.bin_holds());
     s.app.popup = Some(Menu::new(rows, Some(0), 0))
@@ -724,7 +724,7 @@ fn the_bin_loses_what_the_page_has_said() {
     let mut s = Stage::new("notch-bin");
     thrown(&mut s, &["1.txt", "2.txt"]);
     assert_eq!(s.room.in_bin().len(), 2);
-    bin_page(&mut s, 3);
+    bin_page(&mut s, 3, 1);
     assert_eq!(page_says(&s.app), "Empty 3 items");
     s.until("the engine has counted", |app| {
         page_says(app) == "Empty 2 items, 10 B"
@@ -758,7 +758,7 @@ fn a_page_that_is_closed_empties_nothing() {
     s.app.handover.pretends = true;
     thrown(&mut s, &["1.txt"]);
     for counted in [true, false] {
-        bin_page(&mut s, 1);
+        bin_page(&mut s, 1, 1);
         if counted {
             s.until("the engine has counted", |app| {
                 page_says(app) == "Empty 1 item, 5 B"
@@ -775,14 +775,15 @@ fn a_page_that_is_closed_empties_nothing() {
     s.end()
 }
 /// Somebody is quicker than the engine. Where the Dock knew how many there
-/// are, that is a yes to them, and otherwise the Notch asks with the right
-/// figures.
+/// are and how large, that is a yes to them, and otherwise the Notch asks with
+/// the right figures.
 #[test]
 fn a_quick_yes_is_to_what_was_said() {
     let mut s = Stage::new("notch-quick");
-    for (said, asks) in [(2, false), (1, true)] {
+    // As many as before may be others by now.
+    for (said, bytes, asks) in [(2, 10, false), (1, 10, true), (2, 900, true)] {
         thrown(&mut s, &["1.txt", "2.txt"]);
-        bin_page(&mut s, said);
+        bin_page(&mut s, said, bytes);
         s.app.popup = None;
         s.app.empty_bin();
         if asks {

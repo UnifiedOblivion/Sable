@@ -14,8 +14,8 @@ use ::files::words::{items, size};
 
 pub(super) struct Page {
     number: u128,
-    /// Yes was said, to so many things.
-    agreed: Option<u64>,
+    /// Yes was said, to so many things of that size.
+    agreed: Option<(u64, u64)>,
 }
 impl Work {
     /// Nobody is told of this one: the page in the menu asks it, or was closed
@@ -92,8 +92,9 @@ impl App {
         if self.deeds.files.bin.is_none() {
             self.bin_opens()
         }
-        let said = self.deeds.files.bin_asks().map(|asks| asks.1);
-        let said = said.unwrap_or(self.items.bin.items);
+        let said = self.deeds.files.bin_asks().map(|asks| (asks.1, asks.2));
+        let bin = self.items.bin;
+        let said = said.unwrap_or((bin.items, bin.bytes));
         let work = &mut self.deeds.files;
         if let Some(page) = &mut work.bin {
             page.agreed = Some(said);
@@ -117,10 +118,11 @@ impl App {
             return;
         };
         // From here on it is a job like any other. Where there is more or less
-        // than was said, its question is still open.
-        if let Some((id, count, _)) = asks {
+        // than was said, or something else, its question is still open.
+        if let Some((id, count, bytes)) = asks {
             work.bin = None;
-            if let Some(jobs) = work.jobs.as_mut().filter(|_| count == said) {
+            let same = (count, bytes) == said;
+            if let Some(jobs) = work.jobs.as_mut().filter(|_| same) {
                 jobs.answer(number, vec![(id, Reply::Yes)])
             }
         } else if work.job(number).is_none_or(|j| j.begun) {
