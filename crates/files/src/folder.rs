@@ -10,7 +10,12 @@ use crate::{
 use platform_win::listing::*;
 use render::Image;
 use std::{
-    borrow::Cow, cell::RefCell, collections::HashMap, ffi::OsString, path::PathBuf, sync::Arc,
+    borrow::Cow,
+    cell::RefCell,
+    collections::HashMap,
+    ffi::{OsStr, OsString},
+    path::{Path, PathBuf},
+    sync::Arc,
 };
 
 /// A folder that a worker has read, sorted and found the first icons for.
@@ -426,8 +431,12 @@ impl Folder {
         }
     }
     /// Files by their names: as they are, or as Windows takes them, in any
-    /// capitals.
+    /// capitals. In the bin also by the whole path where they were, and of two
+    /// from one place the one that was thrown away last.
     pub fn find_names(&self, names: &[OsString]) -> Vec<Option<u32>> {
+        if self.is_bin() && names.iter().any(|n| Path::new(n).has_root()) {
+            return self.find_places(names);
+        }
         let mut found: Vec<Option<u32>> = names
             .iter()
             .map(|n| self.list.find(n.to_string_lossy().as_bytes()))
@@ -447,6 +456,20 @@ impl Folder {
             }
         }
         found
+    }
+    fn find_places(&self, places: &[OsString]) -> Vec<Option<u32>> {
+        let low = |path: &OsStr| path.to_string_lossy().to_lowercase();
+        let mut last: HashMap<String, u32> = HashMap::new();
+        for i in 0..self.list.len() {
+            let Some(b) = self.list.binned(i) else {
+                continue;
+            };
+            let last = last.entry(low(b.from.as_os_str())).or_insert(i as u32);
+            if self.list.time(*last as usize) < self.list.time(i) {
+                *last = i as u32
+            }
+        }
+        places.iter().map(|p| last.get(&low(p)).copied()).collect()
     }
     pub fn choose_names(&mut self, names: &[OsString]) {
         self.chosen.clear();

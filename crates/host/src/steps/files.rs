@@ -716,12 +716,11 @@ impl App {
             (None, Some(_)) if failed && there => Some(Key::Offer(words::SEE.into())),
             _ => None,
         };
-        let says = words::over(job);
         let end = End {
             // Why nothing was changed stands beside the file.
-            says: match says.split_once(". ") {
-                Some((says, _)) if !next.is_empty() => says.into(),
-                _ => says::plain(says),
+            says: match over {
+                Over::Refused(_) if !next.is_empty() => words::nothing(job),
+                _ => says::plain(words::over(job)),
             },
             next,
             face: Some(Face::Glyph(sign_of(job))),

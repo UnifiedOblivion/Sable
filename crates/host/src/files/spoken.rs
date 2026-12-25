@@ -106,7 +106,8 @@ fn step_number(step: Step) -> usize {
         Step::Close => 5,
         Step::Other => 6,
         Step::More => 7,
-        Step::Holder(i) => 8 + i,
+        Step::Way => 8,
+        Step::Holder(i) => 9 + i,
     }
 }
 fn numbered(kind: i32, pane: usize, i: usize) -> i32 {

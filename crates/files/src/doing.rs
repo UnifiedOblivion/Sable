@@ -28,6 +28,8 @@ pub enum Step {
     Other,
     /// Show the next of those that wait to be read.
     More,
+    /// Go where the person can go on from here.
+    Way,
 }
 /// A job as the window shows it.
 #[derive(Clone, Debug, Default, PartialEq)]

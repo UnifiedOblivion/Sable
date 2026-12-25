@@ -17,6 +17,16 @@ fn stands(m: &mut Manager) -> Vec<State> {
 fn note(m: &mut Manager) -> Option<String> {
     m.windows[0].files.note.clone()
 }
+/// A picture of the window for whoever looks at the words.
+fn shot(name: &str) {
+    let Some(dir) = std::env::var_os("SABLE_REVIEW") else {
+        return;
+    };
+    settle(300);
+    let image = photograph(manager(|m| m.windows[0].hwnd).unwrap());
+    let path = Path::new(&dir).join(format!("{name}.png"));
+    std::fs::write(path, encode_png(&image).unwrap()).unwrap()
+}
 /// So many files that take a while to copy.
 fn large(room: &Room, folder: &str, n: usize) -> Vec<PathBuf> {
     let text = "x".repeat((1 << 20) + 1);
@@ -43,6 +53,72 @@ fn one_is_left(room: &Room, file: &str) {
     let left = |m: &mut Manager| line_of(m).is_some_and(|l| l.contains("is left"));
     assert!(until(12000, left), "{}", manager(how_it_is).unwrap());
     drop(held)
+}
+
+/// Where the line leads when a step back was refused.
+fn way(m: &mut Manager) -> Option<(PathBuf, Vec<OsString>)> {
+    let moving = m.moving.as_ref().unwrap();
+    let job = moving.jobs.board.jobs.last()?;
+    ways::on(moving, job).map(|w| (w.folder, w.files))
+}
+/// One of the names is in use again, so nothing comes back. The line says so,
+/// and leads to the files in the bin.
+#[test]
+fn a_step_back_that_was_refused_says_that_nothing_came_back() {
+    on_stage(|| {
+        let room = Room::new("refused");
+        for name in ["a", "b", "c", "d"] {
+            room.file(&format!("here/{name}.txt"), name);
+        }
+        open_in(&room, "here");
+        let thrown = ["a", "b", "c"].map(|n| room.at(&format!("here/{n}.txt")));
+        ask(Change::Recycle(thrown.to_vec()));
+        assert!(until(8000, |m| no_jobs(m) && shown(m).0 == ["d.txt"]));
+        room.file("here/b.txt", "newer");
+        room.file("here/c.txt", "newer");
+        key(Key::Letter('Z'), CTRL);
+        let refused = "Nothing was undone because of “c.txt” and 1 more. The name is taken";
+        let there = until(8000, |m| line_of(m).as_deref() == Some(refused));
+        assert!(there, "{}", manager(how_it_is).unwrap());
+        assert_eq!(room.in_bin(), thrown);
+        assert!(until(3000, says(said_as::IN_BIN)));
+        shot("a1-refused");
+        // The bin itself is not opened here: it is that of this PC.
+        let files = thrown.clone().map(PathBuf::into_os_string).to_vec();
+        assert_eq!(manager(way).unwrap(), Some((Place::Bin.path(), files)));
+        press_named("Show");
+        assert!(until(3000, asked));
+        let rows = manager(|m| m.windows[0].files.ledger().unwrap().say.rows.len());
+        assert_eq!(rows, Some(2));
+        leave();
+        room.end()
+    })
+}
+/// Somebody has changed one of two copies. Neither goes, and the line leads to
+/// the one that was changed.
+#[test]
+fn a_copy_that_was_changed_is_shown_when_it_stays() {
+    on_stage(|| {
+        let room = Room::new("changed");
+        let from = ["a", "b"].map(|n| room.file(&format!("from/{n}.txt"), n));
+        room.folder("to");
+        open_in(&room, "from");
+        bring(Ask::Copy(from.to_vec(), room.at("to"), false));
+        assert!(until(8000, |m| no_jobs(m) && room.names("to").len() == 2));
+        room.file("to/b.txt", "and more");
+        key(Key::Letter('Z'), CTRL);
+        let refused = "Nothing was undone because of “b.txt”. It was changed since";
+        let there = until(8000, |m| line_of(m).is_some_and(|l| l.starts_with(refused)));
+        assert!(there, "{}", manager(how_it_is).unwrap());
+        assert_eq!(room.names("to"), ["a.txt", "b.txt"]);
+        assert!(until(3000, says(said_as::WHERE)));
+        press_named(said_as::WHERE);
+        assert!(until(5000, |m| chosen(m) == ["b.txt"]));
+        let at = manager(|m| m.windows[0].files.pane().path.clone());
+        assert_eq!(at, Some(room.at("to")));
+        leave();
+        room.end()
+    })
 }
 
 /// What went wrong stays until it is closed, and hides nothing that comes

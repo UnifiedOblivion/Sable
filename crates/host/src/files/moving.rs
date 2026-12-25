@@ -31,6 +31,7 @@ mod takes;
 #[cfg(test)]
 mod tests;
 mod told;
+mod ways;
 pub use asks::Found;
 use spool::Spool;
 
@@ -736,6 +737,7 @@ impl Manager {
                     w.dirty = true
                 }
             }
+            Step::Way => self.go_on(hwnd, number),
             Step::More => {}
         }
         self.line_up(true)

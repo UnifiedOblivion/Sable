@@ -93,6 +93,20 @@ fn line(moving: &Moving, job: &Job, at: f64) -> Doing {
             d.what = format!("{}. {}", d.what, said_as::how_far(job, at));
             d.loud = true
         }
+        // A step back brings all of it or nothing, so what is said is about
+        // all of it.
+        State::Over(Over::Refused(why)) if job.is_turn() => {
+            d.what = said_as::over(job);
+            if why.len() > 1 {
+                step(Step::See, said_as::SEE)
+            }
+            if let Some(way) = ways::on(moving, job) {
+                step(Step::Way, way.name())
+            }
+            step(Step::Close, said_as::CLOSE);
+            d.brief = Some((Step::See, said_as::SEE.into()));
+            d.loud = true
+        }
         State::Over(_) if job.has_trouble() => {
             let left = asks::troubles(job);
             let mine = moving.mine.get(&job.number);

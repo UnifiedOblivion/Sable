@@ -62,6 +62,8 @@ pub fn strange(n: usize) -> String {
 }
 /// Leads to where a file is.
 pub const WHERE: &str = "Show in its folder";
+/// Leads to files that a step back could not bring out of the bin.
+pub const IN_BIN: &str = "Show in the Recycle Bin";
 /// Brings the program to the front that has a file open.
 pub fn go_to(program: &str) -> String {
     plain(format!("Go to {program}"))
@@ -230,14 +232,37 @@ fn questions(n: usize) -> String {
         n => format!("{} files need an answer", counted(n)),
     }
 }
+/// That a job was refused as a whole. A step back also says which file is
+/// why, and how many more there are: the others were not brought back either.
+pub fn nothing(job: &Job) -> String {
+    let nothing = match job.kind {
+        Some(Kind::Undo) => "Nothing was undone",
+        Some(Kind::Redo) => "Nothing was done again",
+        _ => return "Nothing was changed".into(),
+    };
+    let State::Over(Over::Refused(why)) = &job.state else {
+        return nothing.into();
+    };
+    // Not every reason is about a file.
+    let mut files = why.iter().filter(|w| !w.0.as_os_str().is_empty());
+    let Some(first) = files.next().map(|w| name(&w.0)) else {
+        return nothing.into();
+    };
+    match files.count() {
+        0 => format!("{nothing} because of “{first}”"),
+        more => format!("{nothing} because of “{first}” and {} more", counted(more)),
+    }
+}
 /// How it ended, in one line. Nothing is called done that is not.
 pub fn over(job: &Job) -> String {
     let report = match &job.state {
         State::Over(Over::Done(report)) => report,
         State::Over(Over::Refused(why)) => {
-            let first = why.first().map(|w| trouble(&w.1));
-            let first = first.unwrap_or_else(|| "Nothing was changed".into());
-            return format!("Nothing was changed. {first}");
+            let nothing = nothing(job);
+            return match why.first() {
+                Some((_, why)) => format!("{nothing}. {}", trouble(why)),
+                None => nothing,
+            };
         }
         State::Over(Over::Dropped) => return "Cancelled. Nothing was changed".into(),
         State::Over(Over::Nobody(_)) => {

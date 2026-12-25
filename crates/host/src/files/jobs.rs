@@ -367,6 +367,11 @@ impl Board {
         let mut past = self.past.iter().flatten();
         past.find(|p| p.id == id && p.can).map(Turn::of)
     }
+    /// What a job of before did, as far as it can still be taken back.
+    pub fn did(&self, id: JobId) -> Option<Kind> {
+        let mut past = self.past.iter().flatten();
+        past.find(|p| p.id == id).map(|p| p.kind)
+    }
     /// A step back would take back something older than what is being done, by
     /// this process or another one. A job that began and waits is half done,
     /// and counts until something newer is done.
