@@ -54,6 +54,8 @@ pub enum Call {
 pub struct Fault {
     pub call: Call,
     pub code: u32,
+    /// It was about something this job has written, whatever was asked of it.
+    pub target: bool,
 }
 /// What a failure means to the rules. The code stays beside it for the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,8 +66,11 @@ pub enum Why {
     Busy,
     Denied,
     Full,
-    /// The drive, or the way to it, is no longer there.
+    /// The drive, or the way to it, may no longer be there. Windows says the
+    /// same of a bad place on one that is, so somebody has to look.
     Gone,
+    /// The drive is there, and cannot read or write this.
+    Broken,
     NotEmpty,
     OtherDrive,
     Cancelled,
@@ -92,6 +97,16 @@ pub const NO_BIN: u32 = 0xe000_0003;
 pub const NO_ANSWER: u32 = 0xe000_0004;
 /// Something else stands there than what was seen before.
 pub const CHANGED: u32 = 0xe000_0005;
+/// Somebody has looked, and the drive is not there.
+pub const AWAY: u32 = 0xe000_0006;
+/// Not begun, because the drive had failed for so many before this one.
+pub const UNTRIED: u32 = 0xe000_0007;
+/// So many files in a row may fail because their drive could not read or write
+/// them. Then the job waits. Four are in hand at once and may lie in the same
+/// bad place, so four say nothing about the rest, and twice as many do. Windows
+/// can try for a minute before it gives one up: these cost minutes, and all of
+/// a large job would cost days.
+pub const IN_A_ROW: u32 = 8;
 
 impl Fault {
     pub fn new(call: Call, code: u32) -> Self {
@@ -101,7 +116,22 @@ impl Fault {
         } else {
             code
         };
-        Self { call, code }
+        Self {
+            call,
+            code,
+            target: false,
+        }
+    }
+    /// It was about something this job has written.
+    pub fn at_target(self) -> Self {
+        Self {
+            target: true,
+            ..self
+        }
+    }
+    /// The drive could not read or write it, or it is not there.
+    pub fn is_the_drive(&self) -> bool {
+        matches!(self.why(), Why::Gone | Why::Broken)
     }
     pub fn why(&self) -> Why {
         match self.code {
@@ -111,7 +141,8 @@ impl Fault {
             5 | 19 | 1314 | 0x8027_0002 | 0x8027_0021 | 0x8027_0022 | 0x8027_003f => Why::Denied,
             39 | 112 | 1295 | 0x8027_000e | 0x8027_0032 | 0x8027_0033 => Why::Full,
             21 | 31 | 55 | 59 | 64 | 121 | 433 | 1006 | 1110 | 1117 | 1167 | 1617 | 0x8027_0025
-            | 0x8027_0026 => Why::Gone,
+            | 0x8027_0026 | AWAY => Why::Gone,
+            23 | 27 | 29 | 30 | 483 | 1127 | 1392 | 1393 => Why::Broken,
             145 | 0x8027_003d => Why::NotEmpty,
             17 => Why::OtherDrive,
             995 | 1223 | 1235 | 0x8027_0000 | 0x8027_0001 | STOPPED => Why::Cancelled,
@@ -571,6 +602,13 @@ pub trait Sys: Send + Sync {
     }
     /// Open a folder, following links on the way to it. The guard is asked.
     fn folder(&self, at: &Path, will: Will) -> Res<Folder>;
+    /// Whether this volume is there: its root, opened anew. `at` is any path on
+    /// it. No file is read for that.
+    fn is_there(&self, at: &Path, volume: &VolumeId) -> Res<bool> {
+        let root: PathBuf = at.components().take(2).collect();
+        self.folder(&root, Will::Read)
+            .map(|root| root.volume.id == *volume)
+    }
     /// Open what has this name in the folder: a link itself, never its target.
     fn open(&self, at: &Folder, name: &Name, how: How) -> Res<File>;
     /// One stream of a file. `how` is `Read`, `Take`, `Disk` or `New`.
@@ -702,7 +740,9 @@ mod tests {
             (0x8027_0022, Why::Denied),
             (183, Why::Taken),
             (1617, Why::Gone),
-            (23, Why::Other),
+            (23, Why::Broken),
+            (0x8007_0570, Why::Broken),
+            (87, Why::Other),
         ] {
             assert_eq!(Fault::new(Call::Copy, code).why(), why, "{code:#x}");
         }

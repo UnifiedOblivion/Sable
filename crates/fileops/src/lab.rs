@@ -10,6 +10,7 @@ use crate::{
     guard::*,
     names::*,
     real::{name_of, Real},
+    shell::InARow,
     sys::*,
 };
 use std::{
@@ -171,9 +172,13 @@ pub struct Rules {
     /// The call with this number fails with this code.
     pub fail: Option<(u64, u32)>,
     /// Every call of this kind on a path that contains this fails, beginning
-    /// with the call of the number in `from`.
+    /// with the call of the number in `from`. A copy also when it goes to such
+    /// a path.
     pub always: Vec<(Call, String, u32)>,
     pub from: u64,
+    /// Every single order for Windows' engine about a path that contains this
+    /// fails.
+    pub orders: Vec<(String, u32)>,
     /// Copies and renames of Windows' engine are its own. What goes to the bin
     /// and comes out of it is still as `bin` says.
     pub windows: bool,
@@ -215,6 +220,7 @@ impl Default for Rules {
             fail: None,
             always: vec![],
             from: 0,
+            orders: vec![],
             windows: false,
             protected: vec![],
             volumes: vec![],
@@ -264,6 +270,8 @@ pub struct Lab {
     dead: AtomicBool,
     log: Mutex<Vec<Line>>,
     pub waited: AtomicU64,
+    /// How many single orders have failed, as `Rules::orders` says.
+    pub bad_orders: AtomicU64,
     never: Mutex<Vec<VolumeId>>,
     pub disk: Option<Arc<Disk>>,
     /// Drives that are pulled out just now.
@@ -433,6 +441,7 @@ impl Lab {
             dead: AtomicBool::new(false),
             log: Mutex::default(),
             waited: AtomicU64::new(0),
+            bad_orders: AtomicU64::new(0),
             never: Mutex::default(),
             away: Mutex::default(),
             listed: Mutex::default(),
@@ -579,11 +588,16 @@ impl Lab {
             _ => {}
         }
         let text = line.at.to_string_lossy();
+        // A copy can fail on either of its two drives.
+        let to = line.to.as_ref().filter(|_| call == Call::Copy);
+        let to = to.map(|to| to.to_string_lossy()).unwrap_or_default();
         let always = self
             .rules
             .always
             .iter()
-            .find(|a| a.0 == call && n >= self.rules.from && text.contains(&a.1))
+            .find(|a| {
+                a.0 == call && n >= self.rules.from && (text.contains(&a.1) || to.contains(&a.1))
+            })
             .map(|a| a.2);
         let code = self
             .rules
@@ -758,6 +772,19 @@ impl Lab {
 
     // --- Windows' engine -------------------------------------------------
 
+    /// This order fails, as `Rules::orders` says, and is counted.
+    fn bad(&self, order: &Order) -> Option<u32> {
+        let (from, to, _) = told_of(order);
+        let is = |at: &Option<PathBuf>, text: &str| {
+            let at = at.as_ref();
+            at.is_some_and(|at| at.to_string_lossy().contains(text))
+        };
+        let mut rules = self.rules.orders.iter();
+        let rule = rules.find(|(text, _)| is(&from, text) || is(&to, text))?;
+        self.bad_orders.fetch_add(1, SeqCst);
+        Some(rule.1)
+    }
+
     /// The file that Windows' engine takes for this one, and its folder.
     fn theirs(&self, at: &Folder, name: &Name) -> Res<(Folder, Name)> {
         let path = as_windows_reads(&at.dos.join(name.os()));
@@ -919,8 +946,8 @@ impl Sys for Lab {
             || (),
             || {
                 // The drives of the lab are folders of one, so its root cannot
-                // say which of them is gone. It is only asked after a folder
-                // was not found.
+                // say which of them is gone. A plan asks it after something was
+                // not found.
                 let root = at.components().count() <= 2;
                 if root && !self.away.lock().unwrap().is_empty() {
                     return Err(Fault::new(Call::Folder, no_drive(Call::Folder)));
@@ -937,6 +964,14 @@ impl Sys for Lab {
                 Ok(folder)
             },
         )
+    }
+    /// Each drive of the lab answers for itself, by its folder of the room.
+    fn is_there(&self, at: &Path, volume: &VolumeId) -> Res<bool> {
+        let mut all = self.rules.volumes.iter();
+        let home = all.find(|v| v.1.id == *volume).map(|v| v.0.clone());
+        let root = || at.components().take(2).collect();
+        let line = Self::line(Call::Folder, &home.unwrap_or_else(root), 0);
+        self.go(line.on(*volume), || (), || Ok(true))
     }
     fn open(&self, at: &Folder, name: &Name, how: How) -> Res<File> {
         self.go(
@@ -1301,8 +1336,16 @@ impl Sys for Lab {
                     .map(|_| Err(Fault::new(Call::Shell, NO_BIN)))
                     .collect()
             } else {
+                let row = InARow::default();
                 let one = |(n, o)| {
-                    let said = self.order(o);
+                    if row.over() {
+                        return Err(Fault::new(Call::Shell, UNTRIED));
+                    }
+                    let said = match self.bad(o) {
+                        Some(code) => Err(Fault::new(Call::Shell, code)),
+                        None => self.order(o),
+                    };
+                    row.saw(said.as_ref().err().map(|f| f.code));
                     told(0, n as u32 + 1);
                     said
                 };

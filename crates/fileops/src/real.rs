@@ -415,6 +415,7 @@ fn rename_to(file: &File, to: &Path, flags: Option<u32>) -> Res<()> {
 const CHANGED_NOW: Fault = Fault {
     call: Call::Remove,
     code: CHANGED,
+    target: false,
 };
 /// What the attributes of a copy can be set to.
 const KEPT: u32 = 0x1 | 0x2 | 0x4 | 0x20 | 0x2000;
@@ -758,19 +759,31 @@ impl Sys for Real {
             still: &'a dyn Fn() -> bool,
             told: Told<'a>,
             refused: Cell<bool>,
+            /// Which of the two could not even be opened. For all that comes
+            /// after that Windows says that it was writing, also when it could
+            /// not read, so then nobody knows. Measured.
+            failed: Cell<Call>,
         }
         unsafe extern "system" fn step(
             message: *const COPYFILE2_MESSAGE,
             context: *const core::ffi::c_void,
         ) -> COPYFILE2_MESSAGE_ACTION {
             let m = &*message;
+            let asked = &*context.cast::<Asked>();
             let done = match m.Type {
                 COPYFILE2_CALLBACK_CHUNK_FINISHED => m.Info.ChunkFinished.uliTotalBytesTransferred,
                 COPYFILE2_CALLBACK_CHUNK_STARTED => return COPYFILE2_PROGRESS_CONTINUE,
                 COPYFILE2_CALLBACK_STREAM_STARTED => 0,
+                COPYFILE2_CALLBACK_ERROR => {
+                    asked.failed.set(match m.Info.Error.CopyPhase {
+                        COPYFILE2_PHASE_PREPARE_SOURCE => Call::Read,
+                        COPYFILE2_PHASE_PREPARE_DEST => Call::Write,
+                        _ => Call::Copy,
+                    });
+                    return COPYFILE2_PROGRESS_CONTINUE;
+                }
                 _ => return COPYFILE2_PROGRESS_CONTINUE,
             };
-            let asked = &*context.cast::<Asked>();
             // Told in any case: there is a file by now.
             let goes_on = (asked.told)(done);
             if !(asked.still)() {
@@ -795,6 +808,7 @@ impl Sys for Real {
             still: &|| still().is_ok(),
             told,
             refused: Cell::new(false),
+            failed: Cell::new(Call::Copy),
         };
         let path = |f: &Folder, n: &Name| HSTRING::from(f.place.join(n.os()).as_os_str());
         with_flags(|flags| {
@@ -808,7 +822,7 @@ impl Sys for Real {
             let r = unsafe { CopyFile2(&path(a, an), &path(b, bn), Some(&with)) };
             r.map_err(|e| match asked.refused.get() {
                 true => Fault::new(Call::Copy, REFUSED),
-                false => from(Call::Copy, &e),
+                false => from(asked.failed.get(), &e),
             })
         })
     }

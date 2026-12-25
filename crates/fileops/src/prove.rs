@@ -54,8 +54,8 @@ pub fn is_part(sys: &dyn Sys, part: &File, whole: &File) -> Res<bool> {
         at += n as u64
     }
 }
-/// Compare an open file with another, to the last byte. `told` hears how many
-/// were compared and can stop it.
+/// Compare an open file with what was made from it, to the last byte. `told`
+/// hears how many were compared and can stop it.
 pub fn same(sys: &dyn Sys, a: &File, b: &File, told: Told) -> Res<bool> {
     let large = a.look.stamp.size > LARGE;
     let size = if large {
@@ -80,7 +80,7 @@ pub fn same(sys: &dyn Sys, a: &File, b: &File, told: Told) -> Res<bool> {
         } else {
             (fill(sys, a, at, x), fill(sys, b, at, y))
         };
-        let (n, m) = (n?, m?);
+        let (n, m) = (n?, m.map_err(Fault::at_target)?);
         if n != m || x[..n] != y[..m] {
             return Ok(false);
         }
