@@ -264,7 +264,8 @@ pub fn is_private(title: &str) -> bool {
 /// The same, by what a browser says only inside of its window. Chrome has it
 /// behind the name of the view that everything stands in. Vivaldi has a sign
 /// before the address, which is called the same in every language. `None`
-/// where Vivaldi shows no address, or has drawn nothing yet that can be read.
+/// where Vivaldi shows no address, as in full screen, or has drawn nothing yet
+/// that can be read.
 pub fn inside(
     uia: &IUIAutomation,
     root: &IUIAutomationElement,
@@ -289,9 +290,14 @@ pub fn inside(
         let bar = find(root, "toolbar-addressbar", true, TreeScope_Descendants)?;
         let Some(bar) = bar else { return Ok(None) };
         let sign = "UrlBar-PrivateWindowIndicator";
-        return Ok(Some(
-            find(&bar, sign, false, TreeScope_Descendants)?.is_some(),
-        ));
+        if find(&bar, sign, false, TreeScope_Descendants)?.is_some() {
+            return Ok(Some(true));
+        }
+        // In full screen, and where it is turned off, the bar is still there
+        // without the sign, and takes no room.
+        let place = unsafe { bar.CurrentBoundingRectangle()? };
+        let seen = place.right > place.left && place.bottom > place.top;
+        return Ok(seen.then_some(false));
     }
     let view = find(root, "BrowserRootView", false, TreeScope_Children)?;
     let name = match view {

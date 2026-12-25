@@ -53,6 +53,8 @@ const GOES: Duration = Duration::from_millis(2500);
 /// A page may call itself something else just as it asks.
 const SETTLES: Duration = Duration::from_millis(150);
 const GLANCE: Duration = Duration::from_millis(25);
+/// How long Firefox may take to say that it closes a tab, in milliseconds.
+const SAYS: u32 = 800;
 
 /// Whether a browser waits for an answer: its window takes nothing from the
 /// person then. What is sent to it comes through all the same, and a second
@@ -62,7 +64,7 @@ fn asks(h: HWND) -> bool {
 }
 /// Sends a window the command of such a key, by its number in winuser.h,
 /// where they are called APPCOMMAND_… Whether it was taken.
-fn send(h: HWND, command: isize) -> Done<bool> {
+fn send(h: HWND, command: isize, wait: u32) -> Done<bool> {
     let mut took = 0usize;
     let sent = unsafe {
         SendMessageTimeoutW(
@@ -71,7 +73,7 @@ fn send(h: HWND, command: isize) -> Done<bool> {
             WPARAM(h.0 as usize),
             LPARAM(command << 16),
             SMTO_ABORTIFHUNG,
-            SLOW,
+            wait,
             Some(&mut took),
         )
     };
@@ -190,9 +192,30 @@ impl Hands {
             return Ok(Steered::Asks);
         }
         // A new tab has nothing to do with the page that is there.
-        if what != Steer::NewTab {
-            self.browser(app, terms)?;
+        let root = match what {
+            Steer::NewTab => None,
+            _ => Some(self.browser(app, terms)?.1),
+        };
+        if let Some(root) = &root {
+            if self.prompts(&ward, root, false)? {
+                return Ok(Steered::Asks);
+            }
         }
+        let gecko = GECKO.contains(&ward.exe.as_str());
+        if gecko && what == Steer::NewTab {
+            return self.new_tab(app, h, terms);
+        }
+        let turns = matches!(what, Steer::Back | Steer::Forward);
+        // Firefox takes these also where there is no page to turn to.
+        let blind = turns && gecko;
+        // There the page before may keep the title of the other for good, as
+        // on YouTube. Its address is another one.
+        let shows = || {
+            let root = root.as_ref().filter(|_| blind)?;
+            let all = self.addresses(root, false).ok()?;
+            (!all.is_empty()).then_some(all)
+        };
+        let from = shows();
         if terms.stopped() {
             return Ok(Steered::Stopped);
         }
@@ -205,6 +228,7 @@ impl Hands {
                 Steer::Reload => 3,
                 Steer::NewTab => 29,
             },
+            SLOW,
         )?;
         if !took {
             // Of these commands Vivaldi does not know the two that turn pages.
@@ -214,20 +238,26 @@ impl Hands {
                 _ => Ok(Steered::Not),
             };
         }
-        let turns = matches!(what, Steer::Back | Steer::Forward);
-        // Firefox takes these also where there is no page to turn to.
-        let blind = turns && GECKO.contains(&ward.exe.as_str());
         let wait = match what {
             Steer::NewTab => Duration::ZERO,
             _ if blind => TURNS,
             _ => ASKS,
         };
         let end = Instant::now() + wait;
+        let prompts = || {
+            let root = root.as_ref();
+            root.is_some_and(|root| self.prompts(&ward, root, false).unwrap_or(false))
+        };
         loop {
-            if asks(h) {
+            if asks(h) || prompts() {
                 return Ok(Steered::Asks);
             }
-            if turns && title(h) != before {
+            let turned = match &from {
+                // The tab that was in front just before can still be there.
+                Some(from) => shows().is_some_and(|now| now.iter().any(|a| !from.contains(a))),
+                None => title(h) != before,
+            };
+            if turns && turned {
                 return Ok(Steered::Did);
             }
             if Instant::now() >= end || terms.stopped() {
@@ -236,7 +266,76 @@ impl Hands {
                     false => Steered::Did,
                 });
             }
-            std::thread::sleep(GLANCE);
+            std::thread::sleep(if gecko { LOOK } else { GLANCE });
+        }
+    }
+    /// Whether Firefox waits for an answer in this window. It asks inside of
+    /// it, and only about the tab the question stands in. A second "close" is
+    /// taken for a yes there too. `all`: in any tab, for the one that has just
+    /// come to the front may not count as seen yet.
+    fn prompts(&self, ward: &Ward, root: &IUIAutomationElement, all: bool) -> Done<bool> {
+        if !GECKO.contains(&ward.exe.as_str()) {
+            return Ok(false);
+        }
+        self.patient(ward, || unsafe {
+            let is = |what, value: &str| self.is(what, windows::core::BSTR::from(value).into());
+            let inside = |from: &IUIAutomationElement, is: &IUIAutomationCondition| {
+                let all = match from.FindAll(TreeScope_Children, is) {
+                    Ok(all) => all,
+                    // Nothing found is no array at all.
+                    Err(e) if e.code().is_ok() => return Ok(vec![]),
+                    Err(e) => return Err(e),
+                };
+                (0..all.Length()?).map(|at| all.GetElement(at)).collect()
+            };
+            let every = match all {
+                true => self.uia.CreateTrueCondition()?,
+                false => self.is(UIA_IsOffscreenPropertyId, false.into())?,
+            };
+            // Never into the pages, which can be long: from what holds the
+            // tabs to a tab, to the frame of a question, to the question.
+            let mut at = vec![root.clone()];
+            for step in [
+                is(UIA_AutomationIdPropertyId, "tabbrowser-tabpanels")?,
+                every,
+                is(UIA_ClassNamePropertyId, "dialogFrame")?,
+                is(UIA_AutomationIdPropertyId, "commonDialogWindow")?,
+            ] {
+                let mut next = vec![];
+                for from in &at {
+                    next.extend(inside(from, &step)?)
+                }
+                at = next
+            }
+            Ok(!at.is_empty())
+        })
+    }
+    /// Firefox opens a tab and says that it did not. So they are counted, and
+    /// in a window that may not be read its title has to do.
+    fn new_tab(&mut self, app: App, h: HWND, terms: &Terms) -> Done<Steered> {
+        let mut count = || {
+            let (ward, root) = self.browser(app, terms).ok()?;
+            let tabs = self.tabs(&ward, &root).ok()?.len();
+            (tabs > 0).then_some(tabs)
+        };
+        let (many, was) = (count(), title(h));
+        if terms.stopped() {
+            return Ok(Steered::Stopped);
+        }
+        send(h, 29, SLOW)?;
+        let end = Instant::now() + TURNS;
+        loop {
+            let new = match many {
+                Some(many) => count().is_some_and(|now| now > many),
+                None => title(h) != was,
+            };
+            if new {
+                return Ok(Steered::Did);
+            }
+            if Instant::now() >= end || terms.stopped() {
+                return Ok(Steered::Unseen);
+            }
+            std::thread::sleep(LOOK);
         }
     }
     /// The button at the side of a mouse that turns a page, told to this window
@@ -293,6 +392,12 @@ impl Hands {
         if tabs.iter().filter(|t| chosen(t)).count() > 1 {
             return Ok(Closed::Many);
         }
+        // Edge has more in its title than the page: "… and 4 more pages -
+        // Personal". So a tab goes by its own name, where it is seen.
+        let mut tab = tabs
+            .iter()
+            .find(|t| chosen(t))
+            .map(|t| called(t).to_owned());
         if let Some(name) = name {
             let mut those = (0..before).filter(|at| called(&tabs[*at]) == name);
             let at = match (those.next(), those.next()) {
@@ -307,18 +412,34 @@ impl Hands {
                     _ => return Ok(Closed::Kept(list::cut(name))),
                 }
             }
+            tab = Some(name.to_owned())
         }
         if terms.stopped() {
             return Ok(Closed::Stopped);
         }
+        if self.prompts(&ward, &root, name.is_some())? {
+            return Ok(Closed::Asks(None));
+        }
         let (page, was) = (page_of(h), title(h));
-        let name = list::cut(&page);
-        if !send(h, 31)? {
+        let name = match &tab {
+            Some(tab) => name_of(tab, h),
+            None => list::cut(&page),
+        };
+        let same = |t: &list::Seen| {
+            t.name.starts_with(&page) || tab.as_ref().is_some_and(|tab| t.name.starts_with(tab))
+        };
+        let gecko = GECKO.contains(&ward.exe.as_str());
+        let took = match send(h, 31, if gecko { SAYS } else { SLOW }) {
+            // Firefox says nothing before its question is answered.
+            Err(Why::Hangs) if gecko => true,
+            took => took?,
+        };
+        if !took {
             return Ok(Closed::Not);
         }
         let end = Instant::now() + GOES;
         while Instant::now() < end {
-            if asks(h) {
+            if asks(h) || self.prompts(&ward, &root, false).unwrap_or(false) {
                 return Ok(Closed::Asks(Some(name)));
             }
             if title(h) != was {
@@ -335,7 +456,7 @@ impl Hands {
             if !unsafe { IsWindow(Some(h)) }.as_bool() {
                 return Ok(Closed::Gone(name));
             }
-            if asks(h) {
+            if asks(h) || self.prompts(&ward, &root, false).unwrap_or(false) {
                 return Ok(Closed::Asks(Some(name)));
             }
             let left = self
@@ -345,9 +466,9 @@ impl Hands {
             let gone = match left {
                 Ok(left) if before > 1 => {
                     // One that has just come may not have been counted. Firefox
-                    // asks inside of its window, where it is not seen here.
-                    let there = left.iter().any(|t| t.name.starts_with(&page));
-                    let new = changed && !there && !GECKO.contains(&ward.exe.as_str());
+                    // tells of all of them, and its question may come later.
+                    let there = left.iter().any(same);
+                    let new = changed && !there && !gecko;
                     left.len() < before || new
                 }
                 _ => changed,

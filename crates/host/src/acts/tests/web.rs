@@ -45,7 +45,9 @@ pub fn browse(stand: &Stand, app: &discovery::Application, what: &str) -> bool {
         // Never as it was found, whatever was found: without a profile of its
         // own it would be the browser of whoever sits here.
         let ours = stand.room().apps[0].clone();
-        assert!(ours.args.contains("--user-data-dir=") && ours.executable == app.executable);
+        let own = ["--user-data-dir=", "-profile "];
+        assert!(own.iter().any(|p| ours.args.starts_with(p)));
+        assert_eq!(ours.executable, app.executable);
         return pc.browse(&ours, what);
     }
     let mut room = stand.room();
@@ -663,20 +665,18 @@ fn a_real_browser_does_what_it_is_told() {
             let file = std::env::var("SABLE_BROWSER").expect("SABLE_BROWSER is not set");
             let profile =
                 std::env::temp_dir().join(format!("sable-browser-{}", std::process::id()));
-            let name = match file.contains("vivaldi") {
-                true => "Vivaldi",
-                false => "Google Chrome",
+            let name = match file.rsplit(['/', '\\']).next() {
+                Some("vivaldi.exe") => "Vivaldi",
+                Some("firefox.exe") => "Mozilla Firefox",
+                Some("msedge.exe") => "Microsoft Edge",
+                _ => "Google Chrome",
             };
             let browser = discovery::Application {
                 id: name.into(),
                 name: name.into(),
                 executable: file.replace('/', "\\").to_lowercase(),
                 target: file.replace('/', "\\"),
-                args: format!(
-                    "--user-data-dir={} --no-first-run --no-default-browser-check \
-                     --mute-audio --disable-sync",
-                    profile.display()
-                ),
+                args: crate::stage::browser(&file, &profile).join(" "),
                 source: "Start Menu",
                 ..Default::default()
             };
@@ -755,7 +755,12 @@ fn a_real_browser_does_what_it_is_told() {
             assert!(says(&gone).starts_with("Closed “Wikipedia"), "{gone:?}");
             // Not the one with what a search engine has of it.
             let gone = tell(&format!("Close the bunny YouTube tab {last}"));
-            assert_eq!(says(&gone), "Closed “big buck bunny - YouTube”");
+            let says_so = match name {
+                // There it keeps the name of the film after going back.
+                "Mozilla Firefox" => says(&gone).starts_with("Closed “Big Buck Bunny"),
+                _ => says(&gone) == "Closed “big buck bunny - YouTube”",
+            };
+            assert!(says_so, "{gone:?}");
             // "It" is the new tab, and the window with the others stays.
             let new = tell(&format!("Open a new tab {last}"));
             assert_eq!(says(&new), "Opened a new tab");

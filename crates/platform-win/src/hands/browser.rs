@@ -131,6 +131,7 @@ const PAGE: Duration = Duration::from_secs(10);
 const RESULTS: Duration = Duration::from_secs(7);
 const LEFT: Duration = Duration::from_secs(3);
 const OPENS: Duration = Duration::from_secs(5);
+const AGAIN: Duration = Duration::from_millis(1500);
 const LOOK: Duration = Duration::from_millis(120);
 /// How long the page before may take to come.
 const TURNS: Duration = Duration::from_millis(2500);
@@ -153,7 +154,7 @@ impl Hands {
         let mut there: Option<Instant> = None;
         // Why it could not be looked at the last time, if it could not.
         let mut unread;
-        let (link, name) = loop {
+        let name = loop {
             if terms.stopped() {
                 return Ok(First::Stopped);
             }
@@ -167,9 +168,17 @@ impl Hands {
                     there = Some(Instant::now());
                     let root = self.root(&ward, terms)?;
                     // A page that builds itself has parts that are gone by
-                    // the time they are asked.
-                    if let Ok(Some(found)) = self.result(&root, address, mark) {
-                        break found;
+                    // the time they are asked, or pressed. Then nothing was
+                    // pressed.
+                    if let Ok(Some((link, name))) = self.result(&root, address, mark) {
+                        if terms.stopped() {
+                            return Ok(First::Stopped);
+                        }
+                        match press(&link) {
+                            Ok(()) => break name,
+                            Err(Why::Changed) => {}
+                            Err(why) => return Err(why),
+                        }
                     }
                 }
                 Ok(false) => {}
@@ -189,21 +198,29 @@ impl Hands {
             }
             std::thread::sleep(LOOK);
         };
-        if terms.stopped() {
-            return Ok(First::Stopped);
-        }
-        unsafe {
-            link.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
-                .and_then(|p| p.Invoke())
-                .map_err(fault)?
-        }
         end = Instant::now() + OPENS;
+        let mut again = Instant::now() + AGAIN;
         let there = |page: &str| is_result(page, address, mark);
         loop {
             // It was pressed, and nothing that is read now undoes that.
             let seen = self.shows(&ward, terms, there).unwrap_or(false);
             if seen || Instant::now() >= end || terms.stopped() {
                 return Ok(First::Opened { name, seen });
+            }
+            // A page that still builds itself can lose what was pressed. Only
+            // the same link is pressed again, and that leads to the same page.
+            if Instant::now() >= again {
+                again = Instant::now() + AGAIN;
+                let search = |page: &str| same_search(page, address);
+                if self.shows(&ward, terms, search).unwrap_or(false) {
+                    let root = self.root(&ward, terms)?;
+                    match self.result(&root, address, mark) {
+                        Ok(Some((link, same))) if same == name && !terms.stopped() => {
+                            let _ = press(&link);
+                        }
+                        _ => {}
+                    }
+                }
             }
             std::thread::sleep(LOOK);
         }
@@ -287,6 +304,18 @@ impl Hands {
             }
         }
         false
+    }
+}
+fn press(link: &IUIAutomationElement) -> Done<()> {
+    let press = |e: windows::core::Error| {
+        #[cfg(test)]
+        println!("the result could not be pressed: {e}");
+        fault(e)
+    };
+    unsafe {
+        link.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
+            .and_then(|p| p.Invoke())
+            .map_err(press)
     }
 }
 /// The name of a film without its length, which the page puts behind it: "10
@@ -556,11 +585,23 @@ mod tests {
         fn open(&self, address: &str) {
             assert!(stage::here());
             std::process::Command::new(&self.file)
-                .arg(format!("--user-data-dir={}", self.profile.display()))
-                .args(["--no-first-run", "--no-default-browser-check"])
-                .args(["--mute-audio", "--disable-sync", address])
+                .args(stage::browser(&self.file, &self.profile))
+                .arg(address)
                 .spawn()
                 .unwrap();
+        }
+        /// By what it is known to the hands.
+        fn exe(&self) -> String {
+            let stem = std::path::Path::new(&self.file).file_stem();
+            stem.unwrap().to_string_lossy().to_lowercase()
+        }
+        /// What opens a private window of it.
+        fn alone(&self) -> &'static str {
+            match self.exe().as_str() {
+                "firefox" => "-private-window",
+                "msedge" => "--inprivate",
+                _ => "--incognito",
+            }
         }
         fn window(&self, title: &str) -> App {
             let end = Instant::now() + Duration::from_secs(40);
@@ -645,7 +686,20 @@ mod tests {
                 assert!(matches!(to(To::Previous), Ok(Tab::Chosen(_))));
                 assert!(soon(app, "Gamma page"));
 
-                assert_eq!(steer(app, Steer::Back, &terms), Ok(Steered::Not));
+                // Edge has an empty page before the first one.
+                if browser.exe() == "msedge" {
+                    assert_eq!(steer(app, Steer::Back, &terms), Ok(Steered::Did));
+                }
+                // There is no page before. Firefox says yes to it all the same.
+                let none = match browser.exe().as_str() {
+                    "firefox" => Steered::Unseen,
+                    _ => Steered::Not,
+                };
+                assert_eq!(steer(app, Steer::Back, &terms), Ok(none));
+                if browser.exe() == "msedge" {
+                    assert_eq!(steer(app, Steer::Forward, &terms), Ok(Steered::Did));
+                    assert!(soon(app, "Gamma page"));
+                }
                 let view = look(app, Some("to beta"), &terms).unwrap();
                 let link = view.items.iter().find(|i| i.kind == Kind::Link).unwrap();
                 println!("the link leads to {:?}", link.leads);
@@ -704,7 +758,8 @@ mod tests {
                 assert!(name.to_lowercase().contains("bunny"), "{name}");
                 assert!(soon(app, "Bunny") || soon(app, "bunny"));
                 assert_eq!(steer(app, Steer::Back, &terms), Ok(Steered::Did));
-                assert!(soon(app, "big buck bunny"));
+                // In Firefox the page of the search keeps the name of the film.
+                assert!(browser.exe() == "firefox" || soon(app, "big buck bunny"));
                 assert_eq!(steer(app, Steer::Forward, &terms), Ok(Steered::Did));
                 // A tab that plays something looks another way.
                 browser.open("https://example.com/");

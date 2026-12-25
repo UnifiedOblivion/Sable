@@ -318,7 +318,12 @@ fn search(
             Ok(First::NoPage) => unseen(format!("{shown}, but the results didn’t load in time")),
             Ok(First::NoResult) => unseen(format!("{shown}, but found no result to open")),
             Ok(First::Stopped) => Outcome::Stopped,
-            Err(_) => unseen(format!("{shown}, but couldn’t open the first result")),
+            Err(why) => {
+                #[cfg(test)]
+                println!("the first result: {why:?}");
+                let _ = why;
+                unseen(format!("{shown}, but couldn’t open the first result"))
+            }
         }
         .into(),
     ))

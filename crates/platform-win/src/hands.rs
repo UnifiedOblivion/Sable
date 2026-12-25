@@ -448,6 +448,9 @@ pub enum Why {
     /// A password manager, a private window, an app the person closed to
     /// Sable, or Sable itself.
     Sealed,
+    /// It may be a private one: Vivaldi says that beside its address, and
+    /// shows none, as in full screen.
+    Unclear,
     Administrator,
     Terminal,
     RunBox,
@@ -503,6 +506,10 @@ impl Why {
             Self::Unarmed => "Windows actions are off.",
             Self::Gone => "That window is no longer open.",
             Self::Sealed => "Sable doesn’t read this window.",
+            Self::Unclear => {
+                "Sable can’t tell whether this is a private window. \
+                 Leave full screen or show the address bar, then try again."
+            }
             Self::Administrator => "Windows won’t let Sable control administrator windows.",
             Self::Terminal => "Sable doesn’t type into terminals.",
             Self::RunBox => "Sable doesn’t use the Run box.",
@@ -821,7 +828,8 @@ const LIMIT: Duration = Duration::from_secs(12);
 fn fault(e: windows::core::Error) -> Why {
     match e.code().0 as u32 {
         UIA_E_TIMEOUT => Why::Hangs,
-        UIA_E_ELEMENTNOTAVAILABLE => Why::Changed,
+        // Firefox says of a control that is gone that nothing is connected.
+        UIA_E_ELEMENTNOTAVAILABLE | 0x8004_01FD => Why::Changed,
         UIA_E_ELEMENTNOTENABLED => Why::Disabled,
         _ => Why::Unreadable,
     }

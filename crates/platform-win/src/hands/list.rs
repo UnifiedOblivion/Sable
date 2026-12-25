@@ -607,6 +607,9 @@ impl Hands {
         }
         match sealed::inside(&self.uia, root, &ward.exe) {
             Ok(Some(true)) => return Err(Why::Sealed),
+            // It has drawn itself and could have said it. One that is
+            // minimized gives no place for anything.
+            Ok(None) if self.woken.contains(&ward.app) && !ward.hidden => return Err(Why::Unclear),
             Err(e) if fault(e.clone()) == Why::Hangs => return Err(Why::Hangs),
             _ => {}
         }
@@ -776,9 +779,8 @@ impl Hands {
             std::thread::sleep(Duration::from_millis(25));
         }
         // Until now there was no page to ask what it is.
-        self.open_to_us(ward, root)?;
         self.woken.push(ward.app);
-        Ok(())
+        self.open_to_us(ward, root)
     }
     /// What fits the condition in a page of Chromium, in its order. It comes
     /// as one tree, a third sooner than by [`Self::each`]: that finds first
