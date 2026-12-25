@@ -4,8 +4,17 @@
 //! ask for through the pipe. Each job has a thread of its own, which waits for
 //! answers and for its turn. A minute after the last job the process ends.
 use crate::{
-    engine::Engine, guard::*, job::*, journal::has_cancels, names::*, pipe::*, plan::*, run::*,
-    sys::*, taken::*, talk::*,
+    engine::{nothing_of, Engine},
+    guard::*,
+    job::*,
+    journal::has_cancels,
+    names::*,
+    pipe::*,
+    plan::*,
+    run::*,
+    sys::*,
+    taken::*,
+    talk::*,
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -546,18 +555,13 @@ impl Worker {
                 }
                 let (told, kind) = (draft.told.clone(), draft.plan.kind);
                 let about = draft.plan.about.clone();
-                let (id, not) = match self.engine.begin(draft) {
+                let (id, plan) = match self.engine.begin(draft) {
                     Ok(it) => it,
                     Err(why) => {
                         return self.over(number, Hear::Refused(vec![(about.place(), why)]))
                     }
                 };
-                empty = Some(Report {
-                    id,
-                    kind,
-                    done: 0,
-                    rest: not,
-                });
+                empty = Some(nothing_of(id, &plan));
                 let begun = Hear::Begun(id, kind, about, told);
                 if let Some(e) = self.state().jobs.get_mut(&number) {
                     e.begun = Some(begun.clone())

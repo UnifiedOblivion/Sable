@@ -120,6 +120,13 @@ pub struct Report {
     /// with a word to it. What only has another name now (`Ended::well`) is in
     /// here and in `done`.
     pub rest: Vec<(PathBuf, Ended)>,
+    /// How many of `done` are more than a folder that was made for others, or
+    /// was removed when they had left it. What moved or went to the bin as a
+    /// whole is one of these, also when it is a folder.
+    pub files: u32,
+    /// The places in `rest` that are folders. Of what could not even be looked
+    /// at nobody knows, and it is not among them.
+    pub folders: Vec<u32>,
 }
 }
 

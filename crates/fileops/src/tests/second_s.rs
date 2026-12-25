@@ -137,8 +137,8 @@ fn e3_what_was_not_in_the_plan_is_forgotten() {
     files(&room, &[("a/1", "one"), ("b/", "")]);
     let ask = copy(&room, &["a/1", "a/not there"], "b");
     let world = World::new(&room, plain_rules(&room)).unwrap();
-    let (_, not) = world.engine.begin(world.engine.plan(9, &ask)).unwrap();
-    assert_eq!(not.len(), 1);
+    let (_, plan) = world.engine.begin(world.engine.plan(9, &ask)).unwrap();
+    assert_eq!(plan.not.len(), 1);
     drop(world);
     let (_, w) = worker(&room, rules(), 300);
     let pipe = pipe_to(&room);
@@ -236,7 +236,7 @@ fn e6_one_question_holds_up_everybody() {
     let world = World::new(&room, plain_rules(&room)).unwrap();
     let begin = |n, ask: Ask| {
         let draft = world.engine.plan(n, &ask);
-        assert_eq!(world.engine.begin(draft).unwrap().1, []);
+        assert_eq!(world.engine.begin(draft).unwrap().1.not, []);
     };
     begin(8, copy(&room, &["a/x"], "b"));
     files(&room, &[("a/x/2", "two")]);

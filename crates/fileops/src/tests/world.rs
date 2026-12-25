@@ -178,11 +178,11 @@ impl World {
         self.begin(draft, answer)
     }
     pub fn begin(&self, draft: Draft, answer: fn(&Question) -> Answer) -> Result<Report, Trouble> {
-        let (id, not) = self.engine.begin(draft)?;
-        self.not_all.fetch_or(!not.is_empty(), SeqCst);
+        let (id, plan) = self.engine.begin(draft)?;
+        self.not_all.fetch_or(!plan.not.is_empty(), SeqCst);
         let mut report = Report {
             id,
-            not,
+            not: plan.not,
             ends: vec![],
             asked: vec![],
         };

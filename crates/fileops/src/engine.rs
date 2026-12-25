@@ -41,15 +41,41 @@ fn report(job: &Job) -> Option<Report> {
     let ends = job.settled.as_ref()?;
     // Nobody has asked for that folder, and it is not there.
     let none = |i: &Item, e: &Ended| i.act == Act::Folder && e.end == End::Nothing;
-    let items = job.plan.items.iter().zip(ends);
-    let items = items.filter(|(i, e)| !e.plain() && !none(i, e));
-    let rest = items.map(|(i, e)| (i.path(&job.plan.folders), e.clone()));
+    let mut report = nothing_of(job.id, &job.plan);
+    let (mut rest, mut folders) = (vec![], vec![]);
+    for (item, end) in job.plan.items.iter().zip(ends) {
+        if end.well() {
+            report.done += 1;
+            report.files += u32::from(!matches!(item.act, Act::Folder | Act::Empty))
+        }
+        if end.plain() || none(item, end) {
+            continue;
+        }
+        if item.folder {
+            folders.push(rest.len() as u32)
+        }
+        rest.push((item.path(&job.plan.folders), end.clone()))
+    }
+    let first = rest.len() as u32;
+    folders.extend(report.folders.iter().map(|n| n + first));
+    rest.append(&mut report.rest);
     Some(Report {
-        id: job.id,
-        kind: job.plan.kind,
-        done: ends.iter().filter(|e| e.well()).count() as u32,
-        rest: rest.chain(job.plan.not.iter().cloned()).collect(),
+        rest,
+        folders,
+        ..report
     })
+}
+/// The report of a job of which nothing is done: all that did not even come
+/// into the plan.
+pub fn nothing_of(id: JobId, plan: &Plan) -> Report {
+    Report {
+        id,
+        kind: plan.kind,
+        done: 0,
+        rest: plan.not.clone(),
+        files: 0,
+        folders: plan.not_folders.clone(),
+    }
 }
 
 pub struct Engine {
@@ -99,8 +125,8 @@ impl Engine {
         all.map(|(n, job)| (n, Trouble::InJob(job))).collect()
     }
     /// Write the plan down. From here on the job is looked after, whatever
-    /// happens. What was asked for and is not in it comes back at once.
-    pub fn begin(&self, mut draft: Draft) -> Result<(JobId, Vec<(PathBuf, Ended)>), Trouble> {
+    /// happens. What was asked for and is no item comes back in it at once.
+    pub fn begin(&self, mut draft: Draft) -> Result<(JobId, Plan), Trouble> {
         if let Some(why) = draft.refused {
             return Err(why);
         }
@@ -126,7 +152,7 @@ impl Engine {
                 .begin(id, &plan)
                 .map_err(|f| Trouble::Journal(f.code))?;
         }
-        Ok((id, plan.not))
+        Ok((id, plan))
     }
     /// Carry a job on from where it is. `resumed` when it was found in the
     /// journal and this process did not begin it.

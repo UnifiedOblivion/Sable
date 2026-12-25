@@ -218,6 +218,8 @@ pub struct Plan {
     /// Asked for as well, and no item: nothing to do, not possible, or left
     /// out by the user. For the report, whoever writes it.
     pub not: Vec<(PathBuf, Ended)>,
+    /// The places in `not` that are folders.
+    pub not_folders: Vec<u32>,
 }
 }
 impl Plan {
