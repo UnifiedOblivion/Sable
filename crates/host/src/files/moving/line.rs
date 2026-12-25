@@ -72,6 +72,16 @@ fn foot(mut all: Vec<Wants>) -> ([Option<Doing>; 2], Option<u128>) {
         None => ([Some(end), None], next),
     }
 }
+/// The button that takes a job back, or does it again.
+fn turn(moving: &Moving, job: &Job) -> Option<(Step, String)> {
+    let turn = moving.jobs.board.turn_of(job)?;
+    let name = if turn.redo {
+        said_as::REDO
+    } else {
+        said_as::UNDO
+    };
+    Some((Step::Turn, name.into()))
+}
 fn line(moving: &Moving, job: &Job, at: f64) -> Doing {
     let mut d = Doing {
         number: job.number,
@@ -130,15 +140,19 @@ fn line(moving: &Moving, job: &Job, at: f64) -> Doing {
                     if asked && one.why.is_some_and(asks::may_go_on) {
                         step(Step::Again, said_as::AGAIN)
                     }
-                    d.what = match one.why {
-                        Some(why) => said_as::failed(job, one.path, why),
-                        None => format!("“{}”: {}", said_as::name(one.path), one.said),
+                    d.what = match (one.why, &one.half) {
+                        (Some(why), _) => said_as::failed(job, one.path, why),
+                        // It was called off. What became of the others is told
+                        // before what there is of this one.
+                        (None, Some(half)) => format!("{}. {half}", said_as::over(job)),
+                        (None, None) => format!("“{}”: {}", said_as::name(one.path), one.said),
                     };
                     // That the others are done, for one of many or in a folder.
                     let some = |over: &Over| matches!(over, Over::Done(r) if r.done > 0);
                     let is_all =
                         job.about.count == 1 && jobs::key(one.path) == jobs::key(&job.about.first);
-                    if !is_all && some(over) {
+                    let is_told = one.why.is_none() && one.half.is_some();
+                    if !is_all && !is_told && some(over) {
                         d.far = said_as::over(job)
                     }
                 }
@@ -157,6 +171,11 @@ fn line(moving: &Moving, job: &Job, at: f64) -> Doing {
                 let one = (left.len() == 1).then(|| left[0].path);
                 d.what = said_as::taken(job, one)
             }
+            // Where nothing failed, what is done is taken back as after any
+            // other end.
+            if left.iter().all(|l| l.why.is_none()) {
+                d.steps.extend(turn(moving, job))
+            }
             d.steps.push((Step::Close, said_as::CLOSE.into()));
             // The sheet has all of them for each file.
             let named = left.iter().any(|l| !l.path.as_os_str().is_empty());
@@ -165,14 +184,7 @@ fn line(moving: &Moving, job: &Job, at: f64) -> Doing {
         }
         State::Over(_) => {
             d.what = said_as::over(job);
-            if let Some(turn) = moving.jobs.board.turn_of(job) {
-                let name = if turn.redo {
-                    said_as::REDO
-                } else {
-                    said_as::UNDO
-                };
-                d.steps.push((Step::Turn, name.into()))
-            }
+            d.steps.extend(turn(moving, job))
         }
         _ => {
             let other = asks::in_the_way(job, &moving.jobs.board);

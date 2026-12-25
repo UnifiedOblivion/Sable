@@ -411,6 +411,7 @@ pub fn trouble(why: &Trouble) -> String {
         Trouble::Differs => {
             "The copy was not the same as the file. The file is where it was".into()
         }
+        // Whoever knows the job says after this where that is.
         Trouble::Half(name) => {
             format!("The file it came from is gone. What was copied is kept as “{name}”")
         }
@@ -473,6 +474,43 @@ pub fn note(note: &Note) -> String {
             format!("Its old folder leads somewhere else now. It is in {folder}")
         }
     })
+}
+/// What there is of a file under a name of ours, because it did not arrive
+/// whole or could not have its own.
+pub fn half(e: &Ended) -> Option<&Name> {
+    let left = |n: &Note| matches!(n, Note::Left(_));
+    match (&e.end, e.notes.iter().find(|n| left(n))) {
+        (End::Failed(Trouble::Half(name)), _) | (_, Some(Note::Left(name))) => Some(name),
+        _ => None,
+    }
+}
+/// The folder that lies in: the one the file was on its way to.
+pub fn half_is_in(job: &Job, path: &Path) -> String {
+    let about = &job.about;
+    let Some(to) = &about.to else {
+        return "where it was going".into();
+    };
+    let top = about.first.parent();
+    let deep = top.and_then(|top| path.parent()?.strip_prefix(top).ok());
+    match deep {
+        Some(deep) if deep.as_os_str().is_empty() => format!("in “{}”", name(to)),
+        // One folder was chosen, so what lay in it goes as deep again.
+        Some(deep) if about.count == 1 => {
+            let at = Path::new(to.file_name().unwrap_or(to.as_os_str())).join(deep);
+            format!("in “{}”", plain(at.to_string_lossy().into_owned()))
+        }
+        // Of several nobody can say here which one it came from.
+        _ => format!("somewhere in “{}”", name(to)),
+    }
+}
+/// The same in one sentence, for a line that also says what became of the
+/// others. None where nothing of the file is there.
+pub fn half_left(job: &Job, path: &Path, e: &Ended) -> Option<String> {
+    let (as_name, at) = (half(e)?, half_is_in(job, path));
+    Some(plain(format!(
+        "What was written of “{}” is kept {at} as “{as_name}”",
+        name(path)
+    )))
 }
 /// Over a list of questions.
 pub fn title(all: &[Question]) -> String {
@@ -580,7 +618,7 @@ pub fn failed(job: &Job, path: &Path, why: &Trouble) -> String {
         Some(Kind::NewFolder) => not_made(path),
         _ => format!("“{}” is left", name(path)),
     };
-    format!("{what}. {}", trouble(why))
+    format!("{what}. {}", reason(job, path, why))
 }
 fn not_made(path: &Path) -> String {
     match path.as_os_str().is_empty() {
@@ -588,15 +626,25 @@ fn not_made(path: &Path) -> String {
         false => format!("“{}” was not made", name(path)),
     }
 }
-/// All there is to say about one file of a report.
-pub fn ended(e: &Ended) -> String {
+/// All there is to say about one file of the report of a job.
+pub fn ended(job: &Job, path: &Path, e: &Ended) -> String {
     let end = match &e.end {
         End::Done => None,
         End::Nothing => Some("It is the same file".into()),
         End::Skipped => Some("Skipped".into()),
         End::Cancelled => Some("Cancelled".into()),
-        End::Failed(why) => Some(trouble(why)),
+        End::Failed(why) => Some(reason(job, path, why)),
     };
-    let all = end.into_iter().chain(e.notes.iter().map(note));
-    all.collect::<Vec<_>>().join(". ")
+    let notes = e.notes.iter().map(|n| match n {
+        Note::Left(_) => format!("{} {}", note(n), half_is_in(job, path)),
+        n => note(n),
+    });
+    end.into_iter().chain(notes).collect::<Vec<_>>().join(". ")
+}
+/// Why this file of a job was not done.
+fn reason(job: &Job, path: &Path, why: &Trouble) -> String {
+    match why {
+        Trouble::Half(_) => format!("{} {}", trouble(why), half_is_in(job, path)),
+        why => trouble(why),
+    }
 }

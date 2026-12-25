@@ -214,7 +214,10 @@ fn word_of<'a>(job: &'a Job, over: &'a Over) -> Option<(&'a Path, String)> {
             let mut all = job.told().map(|(_, r)| r);
             let failed = all.find(|r| matches!(r.1.end, Went::Failed(_)));
             let (path, ended) = failed.or_else(|| job.told().next().map(|(_, r)| r))?;
-            (path, words::ended(ended))
+            if let Some(half) = says::half(job, path, ended) {
+                return Some((path, half));
+            }
+            (path, words::ended(job, path, ended))
         }
         // Of a job as a whole the engine gives a reason and no file.
         Over::Refused(why) => {

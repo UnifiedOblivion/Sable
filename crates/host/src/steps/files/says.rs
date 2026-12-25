@@ -2,6 +2,7 @@
 //! `files/jobs/words.rs`, which the windows of Files have as well. One line
 //! has to name the file here, where a window shows it.
 use super::*;
+use crate::files::jobs::Ended;
 use ::files::words::{counted, items, size};
 
 /// Puts a question away. It waits behind the sign.
@@ -61,6 +62,17 @@ pub fn answer(q: &Question, many: usize, reply: Reply) -> String {
 pub fn about(path: &Path, what: &str) -> String {
     let what = what.split(". ").next().unwrap_or_default();
     plain(format!("“{}”: {what}", words::name(path)))
+}
+/// A file of which there is only what has a name of ours, and where that lies.
+/// The name comes last: the folder is what leads there.
+pub fn half(job: &Job, path: &Path, e: &Ended) -> Option<String> {
+    let (as_name, at) = (words::half(e)?, words::half_is_in(job, path));
+    let file = words::name(path);
+    Some(plain(match e.end {
+        // All of it is there, and only its own name is not.
+        Went::Failed(_) => format!("“{file}” is kept {at} as “{as_name}”"),
+        _ => format!("Part of “{file}” is {at}, as “{as_name}”"),
+    }))
 }
 /// So many are named, which is what the line has room for, and the others
 /// counted.

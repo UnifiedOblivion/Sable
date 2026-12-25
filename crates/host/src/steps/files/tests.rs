@@ -960,6 +960,35 @@ fn a_job_whose_drive_has_gone_can_be_tried_again() {
     assert_eq!(s.room.names("b").len(), 12);
     s.end()
 }
+/// It is called off instead. The half file that stays on the drive is named,
+/// with where it lies, beside what had moved by then.
+#[test]
+fn a_half_file_is_named_when_a_job_is_called_off() {
+    let mut s = Stage::new("notch-half");
+    s.slow(100);
+    let from = s.large(8);
+    let to = s.room.at("b");
+    *s.room.rules.other.lock().unwrap() = Some(to.clone());
+    let n = s.jobs().ask(Wish::Move(from, to.clone()));
+    s.until("some of it", |app| {
+        let job = app.deeds.files.job(n);
+        job.and_then(Job::share).is_some_and(|share| share > 0.3)
+    });
+    *s.room.rules.gone.lock().unwrap() = Some(to);
+    let again = Key::Offer(words::AGAIN.into());
+    s.until("the trouble", |app| app.deed_steps().key() == Some(&again));
+    s.jobs().cancel(n);
+    s.until("the end", |app| app.deed_steps().key() == Some(&Key::Undo));
+    let words = s.app.deed_steps().words();
+    for part in [
+        "moved, ",
+        " cancelled. Part of “",
+        ".txt” is in “b”, as “.sable-",
+    ] {
+        assert!(words.contains(part), "{words}")
+    }
+    s.end()
+}
 /// No window of Files is open when the stick is put in again. Windows tells
 /// the shell, and the job goes on without anybody having to say so.
 #[test]

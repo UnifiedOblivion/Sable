@@ -32,6 +32,9 @@ pub struct Left<'a> {
     /// Why it was not done. None where it was, with a word to be said.
     pub why: Option<&'a Trouble>,
     pub said: String,
+    /// A part of it is there under a name of ours, and where, in a sentence of
+    /// its own.
+    pub half: Option<String>,
 }
 pub fn troubles(job: &Job) -> Vec<Left<'_>> {
     let State::Over(over) = &job.state else {
@@ -47,7 +50,8 @@ pub fn troubles(job: &Job) -> Vec<Left<'_>> {
                     End::Failed(why) => Some(why),
                     _ => None,
                 },
-                said: said_as::ended(e),
+                said: said_as::ended(job, path, e),
+                half: said_as::half_left(job, path, e),
             })
             .collect(),
         Over::Refused(why) => why
@@ -58,6 +62,7 @@ pub fn troubles(job: &Job) -> Vec<Left<'_>> {
                 path,
                 why: Some(why),
                 said: said_as::trouble(why),
+                half: None,
             })
             .collect(),
         Over::Dropped | Over::Nobody(_) => vec![],

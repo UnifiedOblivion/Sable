@@ -182,6 +182,52 @@ fn an_old_message_hides_nothing_that_comes_after_it() {
     })
 }
 
+/// A move is called off while its drive is gone. What had moved by then is
+/// said, with the step that takes it back, and so is the half file that stays
+/// there, with its folder.
+#[test]
+fn what_moved_before_a_cancel_is_said_and_can_be_taken_back() {
+    on_stage(|| {
+        let room = Room::new("calledoff");
+        large(&room, "here/Trip/Days", 6);
+        room.file("here/x.txt", "x");
+        let stick = room.folder("Stick");
+        *room.rules.other.lock().unwrap() = Some(stick.clone());
+        open_in(&room, "here");
+        room.rules.slow.store(150, SeqCst);
+        bring(Ask::Move(vec![room.at("here/Trip")], stick.clone()));
+        let begun = |m: &mut Manager| {
+            let jobs = &m.moving.as_ref().unwrap().jobs.board.jobs;
+            jobs[0].share().is_some_and(|s| s > 0.3)
+        };
+        assert!(until(8000, begun), "{}", manager(how_it_is).unwrap());
+        *room.rules.gone.lock().unwrap() = Some(stick);
+        let halted = |m: &mut Manager| stands(m).contains(&State::Halted(Trouble::Gone));
+        assert!(until(8000, halted), "{}", manager(how_it_is).unwrap());
+        assert!(until(3000, says("Cancel")));
+        press_named("Cancel");
+        assert!(until(8000, no_jobs), "{}", manager(how_it_is).unwrap());
+        assert!(until(3000, says("Undo")), "{}", manager(how_it_is).unwrap());
+        assert!(manager(says("Close")).unwrap());
+        let line = manager(line_of).unwrap().unwrap();
+        for part in [
+            " files moved, ",
+            " cancelled. What was written of “",
+            r".bin” is kept in “Stick\Trip\Days” as “.sable-",
+        ] {
+            assert!(line.contains(part), "{line}")
+        }
+        shot("b4-called-off");
+        *room.rules.gone.lock().unwrap() = None;
+        room.rules.slow.store(0, SeqCst);
+        press_named("Undo");
+        assert!(until(8000, |m| no_jobs(m)
+            && room.names("here/Trip/Days").len() == 6));
+        leave();
+        room.end()
+    })
+}
+
 /// The Dock is at work when Ctrl+Z is pressed in a window. What was done before
 /// that stays as it is.
 #[test]

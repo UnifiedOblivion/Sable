@@ -603,7 +603,7 @@ fn what_could_not_be_done_is_told() {
         (path, ended.end.clone()),
         (&gone, End::Failed(Trouble::Missing))
     );
-    assert_eq!(words::ended(ended), "It is not here any more");
+    assert_eq!(words::ended(job, path, ended), "It is not here any more");
     // Seen, it leaves, and does not come back when it is told once more.
     let report = s.done(n);
     s.jobs.seen(n);
@@ -611,6 +611,56 @@ fn what_could_not_be_done_is_told() {
     assert!(again.is_none() && s.jobs.board.jobs.is_empty());
     drop(s.jobs);
     s.room.end()
+}
+
+/// Whoever ends a job without its drive has a half file there. It is named with
+/// the folder it lies in, as far as that is known for sure.
+#[test]
+fn a_half_file_is_named_with_its_folder() {
+    let name = Name::text(".sable-1-0.tmp").unwrap();
+    let ends = [
+        Ended {
+            end: End::Cancelled,
+            notes: vec![Note::Left(name.clone())],
+        },
+        Ended {
+            end: End::Failed(Trouble::Half(name)),
+            notes: vec![],
+        },
+    ];
+    let mut job = Job::new(1);
+    job.kind = Some(Kind::Move);
+    job.about = About {
+        first: r"C:\a\Trip".into(),
+        count: 1,
+        to: Some(r"E:\Stick".into()),
+        of: None,
+    };
+    for (count, path, at) in [
+        (1, r"C:\a\Trip", "in “Stick”"),
+        (1, r"C:\a\Trip\d1\x.bin", r"in “Stick\Trip\d1”"),
+        // It may have been chosen in a search, or lie in a folder that was.
+        (2, r"C:\a\Trip\d1\x.bin", "somewhere in “Stick”"),
+        (2, r"C:\a\x.bin", "in “Stick”"),
+        (2, r"C:\other\x.bin", "somewhere in “Stick”"),
+    ] {
+        job.about.count = count;
+        let path = Path::new(path);
+        for e in &ends {
+            let said = words::ended(&job, path, e);
+            assert!(said.ends_with(&format!("“.sable-1-0.tmp” {at}")), "{said}");
+            let half = words::half_left(&job, path, e).unwrap();
+            let file = words::name(path);
+            let wanted = format!("What was written of “{file}” is kept {at} as “.sable-1-0.tmp”");
+            assert_eq!(half, wanted)
+        }
+        let why = Trouble::Half(Name::text("x").unwrap());
+        assert!(words::failed(&job, path, &why).ends_with(at))
+    }
+    job.about.to = Some(r"E:\".into());
+    job.about.count = 1;
+    let half = words::half_left(&job, Path::new(r"C:\a\Trip\x"), &ends[0]);
+    assert!(half.unwrap().contains(r"in “E:\Trip”"));
 }
 
 /// A name may hold signs that turn the letters after them round, and then it
