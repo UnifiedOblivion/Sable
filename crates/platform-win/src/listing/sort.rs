@@ -203,6 +203,8 @@ pub fn by_name(list: &Listing) -> Vec<u32> {
             .then_with(|| keys.get(a.1 as usize).cmp(keys.get(b.1 as usize)))
             // Names that differ in capitals only need a settled order too.
             .then_with(|| list.name(a.1 as usize).cmp(list.name(b.1 as usize)))
+            // And so do files of one name that a search found in two folders.
+            .then_with(|| list.way(a.1 as usize).cmp(list.way(b.1 as usize)))
     });
     items.into_iter().map(|i| i.1).collect()
 }

@@ -613,4 +613,4 @@ fn has_path(units: &[u16], is: &impl Fn(char) -> bool) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -233,7 +233,7 @@ fn every_name_of_a_listed_drive_is_one_of_it() {
     ))
 }
 /// A junction, also to a place that is not there.
-fn junction(at: &Path, to: &Path) {
+pub(crate) fn junction(at: &Path, to: &Path) {
     use std::os::windows::io::AsRawHandle;
     use windows::Win32::{
         Foundation::HANDLE,
