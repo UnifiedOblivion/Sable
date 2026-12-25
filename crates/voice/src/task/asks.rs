@@ -245,6 +245,49 @@ fn asked(act: &Act, shown: &[Shown], scene: Scene) -> (String, &'static str) {
             (format!("Open {}?", name(&to)), "Open")
         }
         Act::Find { text, .. } => (format!("Search {app} for {}?", whole(text)), "Search"),
+        Act::Web { browser, what } => {
+            let on = browser
+                .as_deref()
+                .map_or(String::new(), |b| format!(" in {}", name(b)));
+            let site = |to: &str| name(&crate::links::title(to).unwrap_or(to.to_owned()));
+            match what {
+                Web::Show => (
+                    match browser {
+                        Some(browser) => format!("Open {}?", name(browser)),
+                        None => "Open your browser?".into(),
+                    },
+                    "Open",
+                ),
+                Web::Open(to) => {
+                    let to = crate::links::named(to).unwrap_or(to.clone());
+                    (format!("Open {}{on}?", name(&to)), "Open")
+                }
+                Web::Search {
+                    site: to,
+                    text,
+                    first,
+                } => {
+                    let to = to.as_deref().map_or("the web".into(), site);
+                    let text = whole(text);
+                    match first {
+                        true => (
+                            format!("Search {to} for {text}{on} and open the first result?"),
+                            "Search",
+                        ),
+                        false => (format!("Search {to} for {text}{on}?"), "Search"),
+                    }
+                }
+                Web::NewTab => (format!("Open a new tab{on}?"), "Open"),
+                Web::CloseTab(None) => (format!("Close this tab{on}?"), "Close"),
+                Web::CloseTab(Some(tab)) => (format!("Close the tab {}{on}?", whole(tab)), "Close"),
+                Web::Tab(tab) => (format!("Switch to the tab {}{on}?", whole(tab)), "Switch"),
+                Web::NextTab => (format!("Switch to the next tab{on}?"), "Switch"),
+                Web::PreviousTab => (format!("Switch to the previous tab{on}?"), "Switch"),
+                Web::Back => (format!("Go back a page{on}?"), "Go back"),
+                Web::Forward => (format!("Go forward a page{on}?"), "Go forward"),
+                Web::Reload => (format!("Reload the page{on}?"), "Reload"),
+            }
+        }
         Act::Photos { of } => (format!("Find photos of {}?", whole(of)), "Find"),
         Act::Songs { of } => (format!("Create a playlist of {}?", whole(of)), "Create"),
         Act::Note { text } => (format!("Save this note: {}?", whole(text)), "Save"),

@@ -8,6 +8,7 @@
 //! runs. What a browser that is not among them calls a private window is not
 //! known here, unless it uses the same words.
 use std::sync::LazyLock;
+use windows::Win32::UI::Accessibility::*;
 
 /// One word a line: its kind, the word itself, and where it is from.
 const TABLE: &str = include_str!("sealed.tsv");
@@ -254,6 +255,50 @@ const VAULT_NAMES: &[&str] = &[
 pub fn sealed_page(title: &str) -> bool {
     let title = clean(title);
     private(&title, true) || keeps(&title)
+}
+
+/// Whether the title of a browser's window says that it is a private one.
+pub fn is_private(title: &str) -> bool {
+    private(&clean(title), true)
+}
+/// The same, by what a browser says only inside of its window. Chrome has it
+/// behind the name of the view that everything stands in. Vivaldi has a sign
+/// before the address, which is called the same in every language. `None`
+/// where Vivaldi shows no address, or has drawn nothing yet that can be read.
+pub fn inside(
+    uia: &IUIAutomation,
+    root: &IUIAutomationElement,
+    exe: &str,
+) -> windows::core::Result<Option<bool>> {
+    let find = |of: &IUIAutomationElement, class: &str, part: bool, scope| unsafe {
+        let how = match part {
+            true => PropertyConditionFlags_MatchSubstring,
+            false => PropertyConditionFlags_None,
+        };
+        let class = windows::core::BSTR::from(class).into();
+        let is = uia.CreatePropertyConditionEx(UIA_ClassNamePropertyId, &class, how)?;
+        match of.FindFirst(scope, &is) {
+            Ok(el) => Ok(Some(el)),
+            // Nothing found is no element at all.
+            Err(e) if e.code().is_ok() => Ok(None),
+            Err(e) => Err(e),
+        }
+    };
+    if exe == "vivaldi" {
+        // The bar comes before the page, which can be long.
+        let bar = find(root, "toolbar-addressbar", true, TreeScope_Descendants)?;
+        let Some(bar) = bar else { return Ok(None) };
+        let sign = "UrlBar-PrivateWindowIndicator";
+        return Ok(Some(
+            find(&bar, sign, false, TreeScope_Descendants)?.is_some(),
+        ));
+    }
+    let view = find(root, "BrowserRootView", false, TreeScope_Children)?;
+    let name = match view {
+        Some(view) => unsafe { view.CurrentName()? }.to_string(),
+        None => return Ok(Some(false)),
+    };
+    Ok(Some(is_private(&name)))
 }
 
 /// By program and by title. Dictation, Ask and the hands all go by this.

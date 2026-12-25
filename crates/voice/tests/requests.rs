@@ -206,6 +206,22 @@ fn written(act: &Act, by: usize) -> String {
                 format!("url:{}", to.split_once('?').map_or(to, |(a, _)| a))
             }
         },
+        Act::Web { what, .. } => match what {
+            Web::Show => "open:default-browser".into(),
+            Web::NewTab => "new-tab".into(),
+            Web::CloseTab(None) => "close-tab".into(),
+            Web::Reload => "key:refresh".into(),
+            Web::Search { site, text, first } => {
+                let site = site.as_deref().unwrap_or("web");
+                let open = if *first { ":first" } else { "" };
+                format!(
+                    "search:{}:{}{open}",
+                    site.to_lowercase(),
+                    text.to_lowercase()
+                )
+            }
+            other => format!("{other:?}"),
+        },
         Act::Find { app, text } => format!("find:{}:{}", front(app), text.to_lowercase()),
         Act::Sable { words } => match spoken_settings::parse(words, &Default::default()) {
             Some(spoken_settings::Change::Apply(v, _)) => format!(

@@ -32,6 +32,7 @@ mod pc;
 mod players;
 mod sounds;
 mod timed;
+mod web;
 mod work;
 
 #[cfg(test)]

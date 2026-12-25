@@ -1,6 +1,8 @@
 //! One act on a worker: from its class to the outcome that was read back.
 //! Nothing here touches the window thread or Sable's own state.
-use super::{already, asks, done, inside, later, not, pc::*, players, sounds, unseen, Made, OFF};
+use super::{
+    already, asks, done, inside, later, not, pc::*, players, sounds, unseen, web, Made, OFF,
+};
 use crate::{
     desktop::{Ended, Forced, Leaving},
     media::asks::Back,
@@ -19,9 +21,9 @@ use voice::{
 };
 
 /// How often a state is looked at while an act waits for it.
-const LOOK: Duration = Duration::from_millis(25);
+pub const LOOK: Duration = Duration::from_millis(25);
 /// How long a window may take to come forward or to change its size.
-const FOLLOWS: Duration = Duration::from_millis(600);
+pub const FOLLOWS: Duration = Duration::from_millis(600);
 /// How long an app may take to show its first window. Some start for longer.
 /// Then the outcome says that it was started and not that it is there.
 pub const STARTS: Duration = match cfg!(test) {
@@ -29,7 +31,7 @@ pub const STARTS: Duration = match cfg!(test) {
     false => Duration::from_secs(8),
 };
 /// The same for a page, a folder or the browser.
-const OPENS: Duration = match cfg!(test) {
+pub const OPENS: Duration = match cfg!(test) {
     true => Duration::from_millis(200),
     false => Duration::from_secs(2),
 };
@@ -438,6 +440,7 @@ fn carry_out(here: &Here, act: &Act) -> Result<Worked, Not> {
             None => later::yet("do that"),
         },
         Act::Link { to } => link(here, to)?,
+        Act::Web { browser, what } => web::web(here, browser.as_deref(), what)?,
         Act::Photos { of } => here.pc.files(true, of, &here.stop).into(),
         Act::Songs { of } => here.pc.files(false, of, &here.stop).into(),
         Act::Look { app, find, .. } => inside::look(here, app, find.as_deref())?,
@@ -469,7 +472,7 @@ pub fn open(here: &Here, said: &str) -> Result<Worked, Not> {
     Ok(bring(here, app)?.of(&name))
 }
 /// Forward where it runs, and started where it does not.
-fn bring(here: &Here, app: &Application) -> Result<Worked, Not> {
+pub fn bring(here: &Here, app: &Application) -> Result<Worked, Not> {
     let name = &app.name;
     if let Some(window) = app.windows.first() {
         here.pc.forward(*window);
@@ -722,7 +725,7 @@ fn link(here: &Here, to: &str) -> Result<Worked, Not> {
             let host = address.trim_start_matches("https://");
             let host = host.split(['/', '?', '#']).next().unwrap_or_default();
             let name = host.trim_start_matches("www.").to_owned();
-            (address, name)
+            return web::page(here, None, &address, &name);
         }
         Some(Link::Folder(folder)) => {
             let (list, sub) = match folder {

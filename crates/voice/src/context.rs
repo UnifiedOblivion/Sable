@@ -1,6 +1,7 @@
 //! One foreground snapshot per utterance. Never persist pixels, window titles or UIA text.
 pub(crate) use platform_win::hands::sealed as blocked;
 use platform_win::{
+    hands,
     preferences::{Preferences, ScreenContextMode},
     Bitmap, MemoryDc,
 };
@@ -550,14 +551,16 @@ unsafe fn read_window(
         let _ = a2.SetConnectionTimeout(250);
         let _ = a2.SetTransactionTimeout(250);
     }
-    // Chrome says that a window is private only here, and not in its title.
-    let name = a.ElementFromHandle(hwnd).ok()?.CurrentName().ok()?;
-    if blocked(
-        exe,
-        &name.to_string(),
-        false,
-        &p.screen_context_excluded_apps,
-    ) {
+    // Some versions of Chrome say that a window is private only here, and not
+    // in its title.
+    let root = a.ElementFromHandle(hwnd).ok()?;
+    let name = root.CurrentName().ok()?.to_string();
+    if blocked(exe, &name, false, &p.screen_context_excluded_apps) {
+        return None;
+    }
+    // Others say it further inside. Where that cannot be told, nothing is
+    // read: the words do without it.
+    if hands::is_browser(exe) && hands::private_inside(&a, &root, exe).ok()? != Some(false) {
         return None;
     }
     let focus = a.GetFocusedElement().ok()?;

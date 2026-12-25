@@ -16,17 +16,17 @@ pub struct Leads {
 
 /// An address in its parts. The host is without its door, where that is the
 /// one everybody has, and without a name to sign in with.
-struct Address<'a> {
-    kind: String,
-    host: String,
+pub(super) struct Address<'a> {
+    pub kind: String,
+    pub host: String,
     /// All behind the host.
-    rest: &'a str,
+    pub rest: &'a str,
 }
-fn web(kind: &str) -> bool {
+pub(super) fn web(kind: &str) -> bool {
     matches!(kind, "http" | "https")
 }
 /// `None` for what has no host, as `mailto:` and `about:blank`.
-fn parts(address: &str) -> Option<Address<'_>> {
+pub(super) fn parts(address: &str) -> Option<Address<'_>> {
     let (kind, rest) = address.split_once("://")?;
     let kind = kind.to_ascii_lowercase();
     let end = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());

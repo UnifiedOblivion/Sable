@@ -407,6 +407,20 @@ pub const IT: &[&str] = &[
 pub const ON_SCREEN: &[&str] = &[
     "this|these|here|screen|selection|selected|dies|diese|dieser|dieses|diesen|hier|bildschirm|ceci|cette|cet|ces|ici|ecran|esto|esta|este|aqui|pantalla|questo|questa|qui|schermo|isto|tela|dit|deze|scherm|ekran|этот|эта|это|здесь|экран|bu|この|これ|这|這|이거|이것",
 ];
+/// What is closed in a browser. "Closed" is not among the words for it: "the
+/// tab I just closed" is wanted back.
+pub const TABS: &[&str] = &[
+    "tab|page|site|website|browsertab|reiter|seite|onglet|pestana|solapa|pagina|scheda|aba|guia|tabblad|karta|karte|karty|zakladka|zakladke|strona|strone|вкладк*|страниц*|sekme*|flik*|fane*|valilehti|valilehden|panel|lapot",
+    "タブ|ページ|标签*|標籤*|分頁|分页|页面|탭|페이지",
+];
+pub const CLOSES: &[&str] = &[
+    "close|closing|shut|exit|kill|get rid|schliess*|zumach*|~zu|ferme|fermer|cierra|cerrar|cierre|chiudi|chiudere|fecha|feche|fechar|sluit|sluiten|~dicht|zamkn*|закрой*|закрыть|закрий*|kapat*",
+    "stang|luk|lukk|sulje|zavri|bezar*|閉じ|关闭|关掉|關閉|關掉|닫",
+];
+/// More than one of them, and more than any act closes.
+pub const EVERY: &[&str] = &[
+    "all|every|each|both|others|except|alle|jeden|beide|anderen|ausser|tous|toutes|chaque|sauf|todas|todos|cada|menos|excepto|tutte|tutti|ogni|tranne|exceto|elke|behalve|wszystkie|kazda|oprocz|все|кроме|усі|tum|butun|alla|kaikki|vsechny|osszes|全部|所有|すべて|全て|모든",
+];
 /// "This week" is not on the screen.
 pub const TIMES: &[&str] = &[
     "week|month|year|morning|afternoon|evening|weekend|sprint|quarter|time|woche|monat|jahr|morgen|semaine|mois|annee|matin|semana|mes|ano|manana|tarde|settimana|mese|anno|maand|jaar|tydzien|недел*|месяц*|hafta|ay",
