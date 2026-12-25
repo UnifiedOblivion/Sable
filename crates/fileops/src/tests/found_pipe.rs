@@ -272,7 +272,8 @@ fn try_again_before_the_job_waits() {
     // In the last of them it is said, and after it the drive is there.
     let room = job("again-early");
     let (home, count) = (room.at("home"), AtomicU32::new(0));
-    let there = Arc::new(std::sync::OnceLock::<Arc<Lab>>::new());
+    // Weak, or the lab and its hook would keep each other, and the room.
+    let there = Arc::new(std::sync::OnceLock::<std::sync::Weak<Lab>>::new());
     let (lab, said) = (there.clone(), std::sync::Mutex::new(None));
     let hook: Hook = Box::new(move |_, call, at| {
         if !looks_for(at, call, "b") {
@@ -282,7 +283,7 @@ fn try_again_before_the_job_waits() {
         if n == looks {
             *said.lock().unwrap() = Some(says_again(&home))
         } else if n == looks + 1 {
-            lab.wait().put_back()
+            lab.wait().upgrade().expect("it is at work").put_back()
         }
     });
     let rules = Rules {
@@ -290,12 +291,12 @@ fn try_again_before_the_job_waits() {
         ..out(&room)
     };
     let (lab, w) = worker(&room, rules, 300);
-    let _ = there.set(lab);
+    let _ = there.set(Arc::downgrade(&lab));
     let window = Window::of(&room);
     window.client.past();
     let end = window.within(SOON, 9).expect("it was said to nobody");
     assert_eq!(report(end).done, 1);
-    drop(window);
+    drop((window, lab));
     w.join().unwrap().unwrap();
 }
 /// A drive fails for one file after the other. What was said before anybody
