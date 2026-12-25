@@ -139,7 +139,10 @@ fn the_one_that_was_cut_is_moved_and_the_one_that_was_copied_is_copied() {
         for path in THREE {
             let room = room("belowcut");
             found(&room);
-            manager(|m| m.moving.as_mut().unwrap().clip.listen(true));
+            // The window looks at what is new on the clipboard, and whoever
+            // pastes in that moment may find it open. Here it does so only
+            // where that is what is tried.
+            let listens = |on| manager(|m| m.moving.as_mut().unwrap().clip.listen(on));
             let puts = |letter: char| {
                 let was = platform_win::clipboard::sequence();
                 key(Key::Letter(letter), CTRL);
@@ -157,12 +160,15 @@ fn the_one_that_was_cut_is_moved_and_the_one_that_was_copied_is_copied() {
                 (path.into(), THREE.into())
             );
             std::fs::remove_file(room.at("to/same.txt")).unwrap();
+            listens(true);
             puts('X');
             comes("it is faint", |m| {
                 let f = m.windows[0].files.pane().folder.as_ref().unwrap();
                 let faint = f.rows.iter().filter(|i| f.cut.has(**i));
                 faint.map(|i| f.path_of(*i)).eq([room.at(path)])
             });
+            listens(false);
+            settle(100);
             ask(Change::Paste(room.at("to")));
             comes("it is moved", |m| no_jobs(m) && paths(m).len() == 2);
             assert_eq!(
