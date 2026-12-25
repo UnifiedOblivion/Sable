@@ -33,7 +33,7 @@ pub fn large(room: &Room, folder: &str, n: usize) -> Vec<PathBuf> {
     let file = |i| room.file(&format!("{folder}/{i}.bin"), &text);
     (0..n).map(file).collect()
 }
-fn both(m: &mut Manager) -> [String; 2] {
+pub fn both(m: &mut Manager) -> [String; 2] {
     [line_of(m), also(m)].map(Option::unwrap_or_default)
 }
 /// It was said long enough that these went well.
@@ -165,6 +165,7 @@ fn an_old_message_hides_nothing_that_comes_after_it() {
         for name in ["Undo", "Cancel", &more] {
             assert!(until(3000, says(name)), "{name}")
         }
+        shot("a7-beside-a-copy");
         later();
         assert!(until(3000, |m| left(&both(m)[1])), "{:?}", manager(both));
         press_named("Cancel");

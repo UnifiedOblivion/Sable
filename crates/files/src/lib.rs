@@ -15,6 +15,7 @@ use std::{
     },
 };
 
+mod along;
 pub mod batch;
 mod choices;
 mod chosen;
@@ -52,6 +53,7 @@ mod tile;
 mod under;
 mod well;
 pub mod words;
+pub use along::led;
 pub use batch::Batch;
 pub use choices::{Choices, Seen, Value};
 pub use chosen::Chosen;
@@ -703,6 +705,11 @@ impl Files {
     pub fn awaits(&self, ticket: u64) -> bool {
         let mut panes = self.tabs.iter().flat_map(|t| &t.panes);
         panes.any(|p| p.going.as_ref().is_some_and(|g| g.ticket == ticket))
+    }
+    /// Whether one of the panes in sight waits for the files of this folder.
+    pub fn reads(&self, path: &Path) -> bool {
+        let going = self.panes().iter().filter_map(|p| p.going.as_ref());
+        { going }.any(|g| g.path == path)
     }
     /// Something changed in a folder. The panes in sight that show it read it
     /// again, and nothing on screen changes until that is done.

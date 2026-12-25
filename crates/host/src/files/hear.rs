@@ -31,6 +31,8 @@ pub enum News {
     /// The same of many at once. Which of them and why stands in the line of
     /// the job.
     NamesBack(u64, Vec<(PathBuf, Refusal)>),
+    /// Folders that somebody stands in are somewhere else now.
+    Along(moving::Ways),
     /// The worker that changes files has said something.
     Jobs,
     /// Such a worker has started for somebody.
@@ -52,7 +54,7 @@ pub enum News {
     /// Only the guest may open this one.
     OpensInside(isize, PathBuf),
     Paste(isize, String),
-    Watching(PathBuf, Vec<Watch>),
+    Watching(PathBuf, Option<Whereabouts>, Vec<Watch>),
     /// Something changed in a folder.
     Changed(PathBuf),
     /// Windows says from now on when a type gets another icon.
@@ -79,6 +81,9 @@ pub enum News {
 /// A folder in sight, and who hears of its changes.
 pub struct Watched {
     path: PathBuf,
+    /// Which folder that was when it was read. Where this is not known, the
+    /// watch holds the folder open.
+    at: Option<Whereabouts>,
     /// Held for as long as the folder is in sight. None yet, one, or for the
     /// bin one on each drive.
     watch: Vec<Watch>,
@@ -187,6 +192,7 @@ impl Manager {
                 self.draw_all();
                 self.serve_all()
             }
+            News::Along(ways) => self.go_along(&ways),
             News::Jobs => self.take_jobs(),
             News::Worker => {
                 if let Some(moving) = &self.moving {
@@ -225,9 +231,11 @@ impl Manager {
                     self.serve(hwnd)
                 }
             }
-            News::Watching(path, watch) => {
-                // Nobody may look at it any more by now.
-                if let Some(w) = self.watched.iter_mut().find(|w| w.path == path) {
+            News::Watching(path, at, watch) => {
+                // Nobody may look at it any more by now, or it is another
+                // folder with this name.
+                let mut all = self.watched.iter_mut();
+                if let Some(w) = all.find(|w| w.path == path && w.at == at) {
                     w.watch = watch
                 }
             }
@@ -399,6 +407,8 @@ impl Manager {
     /// A folder was read just now: hear of its changes from then on.
     fn fresh(&mut self, path: PathBuf, at: Option<Whereabouts>, since: Option<i64>, took: f64) {
         let read = (now(), took);
+        // One that has come here from elsewhere is watched anew.
+        self.watched.retain(|w| w.path != path || w.at == at);
         if let Some(w) = self.watched.iter_mut().find(|w| w.path == path) {
             w.read = read;
             return;
@@ -418,6 +428,7 @@ impl Manager {
         self.work.watch(path.clone(), at, since);
         self.watched.push(Watched {
             path,
+            at,
             watch: vec![],
             read,
             due: false,
@@ -440,6 +451,9 @@ impl Manager {
             }
         }
         self.watched.retain(|w| seen.iter().any(|s| s.0 == w.path));
+        // Which folder it is comes with its files, and the watch then begins.
+        let comes = |path: &Path| self.windows.iter().any(|w| w.files.reads(path));
+        seen.retain(|(path, at)| at.is_some() || !comes(path));
         for (path, at) in seen {
             if !self.watched.iter().any(|w| w.path == path) {
                 // It was out of sight, and may have changed since then.

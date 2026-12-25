@@ -255,6 +255,13 @@ impl Job {
         let all = report.into_iter().flat_map(|r| r.rest.iter().enumerate());
         all.filter(|(i, r)| is_told(&r.1) && !self.sum.only_stays(*i))
     }
+    /// What somebody else has asked to be moved. It is known only where that is
+    /// one file or folder: of more the engine tells the first.
+    pub fn moved_one(&self) -> Option<Ask> {
+        let is = !self.own && self.kind == Some(Kind::Move) && self.about.count == 1;
+        let to = self.about.to.clone().filter(|_| is)?;
+        Some(Ask::Move(vec![self.about.first.clone()], to))
+    }
     /// The files that were not done, whyever that is.
     pub fn not_done(&self) -> impl Iterator<Item = &Path> {
         let report = match &self.state {
@@ -373,8 +380,7 @@ impl Board {
     /// the worker is asked what can be taken back, for what is known of that
     /// may be from before the job.
     pub fn turned_since(&self) -> Vec<u128> {
-        let asked = |s: &Small| matches!(s, Small::Past);
-        if self.stale || self.small.values().any(asked) {
+        if !self.is_fresh() {
             return vec![];
         }
         let turned = |j: &&Job| {
@@ -395,6 +401,17 @@ impl Board {
         };
         let jobs = self.jobs.iter().filter(turned);
         jobs.map(|j| j.number).collect()
+    }
+    /// Nobody waits for a newer word on what can be taken back.
+    fn is_fresh(&self) -> bool {
+        let asked = |s: &Small| matches!(s, Small::Past);
+        !self.stale && !self.small.values().any(asked)
+    }
+    /// Whether a job of before is taken back now. None while that is asked, or
+    /// where it is not known any more.
+    pub fn stands_undone(&self, id: JobId) -> Option<bool> {
+        let mut past = self.past.iter().flatten().filter(|_| self.is_fresh());
+        past.find(|p| p.id == id).map(|p| p.undone)
     }
     /// It was taken back, as far as that is known.
     pub fn is_undone(&self, id: JobId) -> bool {

@@ -20,6 +20,7 @@ use std::{
     ffi::{OsStr, OsString},
 };
 
+mod along;
 mod asks;
 pub mod clip;
 pub mod drag;
@@ -33,6 +34,7 @@ mod takes;
 mod tests;
 mod told;
 mod ways;
+pub use along::Ways;
 pub use asks::Found;
 use spool::Spool;
 
@@ -141,6 +143,8 @@ struct Did {
     came: Vec<PathBuf>,
     /// They are still where they were as well.
     stays: bool,
+    /// It was taken back, and whoever stood in one of them has gone back too.
+    undone: bool,
 }
 
 /// The files of each folder.
@@ -649,13 +653,21 @@ impl Manager {
             // It was looked for because of another one, which waits.
             moving.first = None
         }
-        let (mut settled, mut after_all) = (None, vec![]);
+        let (mut settled, mut led, mut after_all) = (None, None, vec![]);
         if let Over::Done(report) = over {
             let turned = matches!(kind, Some(Kind::Undo | Kind::Redo));
             if turned {
                 let of = job.about.of;
-                let known = moving.did.iter().find(|d| Some(d.0) == of);
-                settled = known.map(|d| (d.1.clone(), kind == Some(Kind::Undo)))
+                let back = kind == Some(Kind::Undo);
+                let known = moving.did.iter_mut().find(|d| Some(d.0) == of);
+                settled = known.map(|(_, did)| {
+                    did.undone = back;
+                    (did.clone(), back)
+                })
+            } else if let Some(ask) = job.moved_one() {
+                let (id, did) = (report.id, Did::of(&ask, report, &[]));
+                led = Some(did.clone());
+                moving.remember(id, did)
             } else if let Some(ask) = &mine.ask {
                 let (id, did) = (report.id, Did::of(ask, report, &mine.binned));
                 after_all = moving.has_worked(number, &did);
@@ -678,7 +690,11 @@ impl Manager {
         }
         self.settle_take(cut, spooled, settled.as_ref().map(|s| &s.0));
         if let Some((did, back)) = settled {
-            self.settle(by, &did, back, new)
+            self.settle(by, &did, back, new);
+            self.take_along(&did, back)
+        }
+        if let Some(did) = led {
+            self.take_along(&did, false)
         }
     }
     /// Choose what a job has brought, and read the folders it was about.
@@ -718,6 +734,7 @@ impl Manager {
         for number in board.turned_since() {
             self.put_away(number)
         }
+        self.turned_elsewhere();
         self.line_up(true)
     }
 

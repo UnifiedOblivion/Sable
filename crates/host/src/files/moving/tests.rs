@@ -4,6 +4,7 @@ use crate::files::jobs::room::Room;
 use ::files::{Button, Key, Mods};
 use std::sync::atomic::Ordering::SeqCst;
 
+mod along;
 pub mod apart;
 mod bin;
 mod clip;

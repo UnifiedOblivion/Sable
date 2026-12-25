@@ -295,7 +295,7 @@ impl Work {
             } else {
                 watch(&path, at, since, tell()).into_iter().collect()
             };
-            post.send(News::Watching(path, all))
+            post.send(News::Watching(path, at, all))
         })
     }
     /// What stands at the side and on the pages. A drive that does not answer

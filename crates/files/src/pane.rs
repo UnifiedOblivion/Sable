@@ -432,6 +432,29 @@ impl Pane {
             n => Some(Then::Back(n.unsigned_abs().min(self.back.len().max(1)))),
         }
     }
+    /// What it showed before its files were let go.
+    pub(crate) fn rested(&self) -> Option<&Visit> {
+        self.rest.as_ref()
+    }
+    /// Every folder it was in and can come back to.
+    pub(crate) fn visits_mut(&mut self) -> impl Iterator<Item = &mut Visit> {
+        let ways = self.back.iter_mut().chain(&mut self.forward);
+        ways.chain(&mut self.rest)
+    }
+    /// The folder it is on its way to has another path now. What is read under
+    /// the old one comes to nothing.
+    pub(crate) fn go_on_to(&mut self, path: PathBuf, now: f64) -> Vec<Want> {
+        let Some(going) = self.going.take() else {
+            return vec![];
+        };
+        let visit = Visit {
+            path,
+            ..going.visit
+        };
+        let mut wants = vec![Want::Stop(going.ticket)];
+        wants.extend(self.set_out(visit, going.then, going.view, now));
+        wants
+    }
     /// Look at the folder again. Nothing on screen changes until it is read.
     pub fn again(&mut self, now: f64) -> Vec<Want> {
         // It is being read already, and comes with what has changed.
