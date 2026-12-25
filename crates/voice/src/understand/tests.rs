@@ -1,7 +1,7 @@
 use super::*;
 use crate::apps::tests::app;
 
-fn pc() -> Apps {
+pub(super) fn pc() -> Apps {
     let all = include_str!("../../tests/request_apps.tsv")
         .lines()
         .skip(1)

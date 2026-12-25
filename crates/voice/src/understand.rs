@@ -12,13 +12,14 @@
 //! what the last act was about, and nothing from an answer.
 use crate::{
     acts::*,
-    apps::{Among, Apps, Found},
+    apps::{self, Among, Apps, Found},
     desktop::current_window,
     links, spoken_settings,
     task::{self, frame::Reader},
 };
 use platform_win::{preferences::Preferences, tune};
 
+mod browser;
 mod part;
 mod sound;
 use part::{percent, tokens, Part, Word};
@@ -92,7 +93,7 @@ pub fn understand(said: &str, cx: &Context) -> Option<Vec<Act>> {
             Act::Note { .. } | Act::Remind { .. } | Act::Find { .. } | Act::Link { .. }
         ) || matches!(
             act,
-            Act::Music { .. } | Act::Photos { .. } | Act::Songs { .. }
+            Act::Music { .. } | Act::Photos { .. } | Act::Songs { .. } | Act::Web { .. }
         )
     };
     (!turns(called) || called.is(OTHER) || acts.iter().all(quotes)).then_some(acts)
@@ -111,6 +112,11 @@ fn turn(p: Part) -> Option<usize> {
 /// What is ordered in a stretch of a request that only orders.
 fn orders_of(called: Part, cx: &Context) -> Option<Vec<Act>> {
     let whole = peeled(called)?;
+    // What is kept or taken from the last act may speak of a site as well.
+    let kept = kept(whole).or_else(|| follows(whole, cx)).is_some();
+    if let Some(acts) = (!kept).then(|| browser::acts(whole, cx)).flatten() {
+        return Some(acts);
+    }
     if let Some(act) = one(whole, cx) {
         return Some(vec![act]);
     }
@@ -318,12 +324,14 @@ impl Orders {
         // says, and so it is not the very same.
         let quits = matches!(act, Act::Quit { force: false, .. })
             && any(&|a| matches!(a, Act::Close { .. }) && same_app(a, act, cx));
-        // The words of a note may be put another way.
+        // The words of a note may be put another way, and those of a search as
+        // long as nobody else had a word in it.
         let kind = std::mem::discriminant(act);
         let words = matches!(
             act,
             Act::Note { .. } | Act::Remind { .. } | Act::Music { .. }
-        ) && any(&|a| std::mem::discriminant(a) == kind);
+        ) || !read && matches!(act, Act::Web { .. });
+        let words = words && any(&|a| std::mem::discriminant(a) == kind);
         if self.turned {
             Reader::Turned
         } else if same && (self.all || !read) || quits && !read {
@@ -392,6 +400,20 @@ fn same(ours: &Act, act: &Act, cx: &Context) -> bool {
         (Act::Link { to: a }, Act::Link { to: b }) => {
             links::find(b).is_some() && links::named(a) == links::named(b)
         }
+        (
+            Act::Web { what: a, .. },
+            Act::Web {
+                browser: None,
+                what: b,
+            },
+        ) => same_page(a, b),
+        (
+            Act::Web {
+                browser: Some(_),
+                what: a,
+            },
+            Act::Web { what: b, .. },
+        ) => same_app(ours, act, cx) && same_page(a, b),
         (Act::Timer { length: a }, Act::Timer { length: b })
         | (Act::Alarm { when: a }, Act::Alarm { when: b })
         | (Act::Note { text: a }, Act::Note { text: b })
@@ -407,6 +429,31 @@ fn same(ours: &Act, act: &Act, cx: &Context) -> bool {
             // `choose` puts a title in place of the name for music.
             ours == act || !matches!(act, Act::Music { .. }) && name(ours) == name(act)
         }
+    }
+}
+/// Whether a model's work in a browser is what was asked for. To show the
+/// results where the first was to be opened is less, and no other thing.
+fn same_page(ours: &Web, theirs: &Web) -> bool {
+    let low = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    match (ours, theirs) {
+        (
+            Web::Search {
+                site: a,
+                text: x,
+                first,
+            },
+            Web::Search {
+                site: b,
+                text: y,
+                first: opens,
+            },
+        ) => {
+            let title = |site: &Option<String>| site.as_deref().and_then(links::title);
+            title(a) == title(b) && low(x, y) && (*first || !opens)
+        }
+        (Web::Open(a), Web::Open(b)) => links::named(a) == links::named(b),
+        (Web::Tab(a), Web::Tab(b)) | (Web::CloseTab(Some(a)), Web::CloseTab(Some(b))) => low(a, b),
+        _ => ours == theirs,
     }
 }
 /// Whether an act is about the same thing as one the words order, and is
@@ -577,6 +624,14 @@ fn several(whole: Part, cx: &Context) -> Option<Vec<Act>> {
             last: last.as_ref(),
             ..*cx
         };
+        // What is looked for in a browser runs on as well.
+        if i > 0 && named.is_none() {
+            let more = peeled(whole.from(*start)).and_then(|rest| browser::acts(rest, &here));
+            if let Some(more) = more {
+                acts.extend(more);
+                return Some(acts);
+            }
+        }
         let own = named
             .take()
             .and_then(|app: String| about(part, &app, cx))
@@ -657,7 +712,9 @@ fn one(p: Part, cx: &Context) -> Option<Act> {
     if p.is(OTHER) || p.is(AGAIN) || p.is(MORE) || p.is(LESS) {
         return follows(p, cx);
     }
-    known(p, cx).or_else(|| known(p.before(&["again"])?, cx))
+    browser::act(p, cx)
+        .or_else(|| known(p, cx))
+        .or_else(|| known(p.before(&["again"])?, cx))
 }
 fn known(p: Part, cx: &Context) -> Option<Act> {
     follows(p, cx)
@@ -840,6 +897,9 @@ fn follows(p: Part, cx: &Context) -> Option<Act> {
     }
     let last = cx.last?;
     let act = last.act.as_ref();
+    if let Some(act) = act.and_then(|act| browser::follows(p, act)) {
+        return Some(act);
+    }
     if last.rest.is_some() && p.is(GO_ON) {
         return last.rest.clone();
     }
@@ -1715,7 +1775,6 @@ fn searches(p: Part, cx: &Context) -> Option<Act> {
     let into = match &whom {
         Whom::App(name) => Some(name.as_str()),
         Whom::Front => cx.front,
-        Whom::Site(_) => None,
     };
     let excluded = &cx.prefs.screen_context_excluded_apps;
     if into.is_some_and(|app| task::frame::closed(app, excluded)) {
@@ -1725,9 +1784,6 @@ fn searches(p: Part, cx: &Context) -> Option<Act> {
         });
     }
     Some(match whom {
-        Whom::Site(site) => Act::Link {
-            to: links::search(site, &text)?,
-        },
         Whom::App(name) if task::is_player(&name) => Act::Music {
             player: Some(name),
             what: kind(what).unwrap_or(Music::Words(text)),
@@ -1740,25 +1796,21 @@ fn searches(p: Part, cx: &Context) -> Option<Act> {
         Whom::Front => Act::Find { app: None, text },
     })
 }
-/// Where to search: an app by its exact name, the window in front, or a site
-/// that has a search of its own.
+/// Where to search: an app by its exact name, or the window in front. Sites
+/// are for the browser.
 enum Whom {
     App(String),
     Front,
-    Site(&'static str),
 }
 fn whom(p: Part, cx: &Context) -> Option<Whom> {
     // "Find the mistakes in this" is about a text.
     if p.is(&["this", "it", "that"]) {
         return None;
     }
-    if let Some(target) = target(p, Among::Exactly, cx) {
-        return Some(match target {
-            Target::Front => Whom::Front,
-            Target::App(name) => Whom::App(name),
-        });
-    }
-    links::searchable(&p.said()).map(Whom::Site)
+    target(p, Among::Exactly, cx).map(|target| match target {
+        Target::Front => Whom::Front,
+        Target::App(name) => Whom::App(name),
+    })
 }
 
 // ---- Settings of Windows ----

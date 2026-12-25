@@ -24,6 +24,7 @@ mod controls;
 mod inside;
 mod players;
 mod session;
+mod web;
 
 /// The pretended PC as it stands.
 #[derive(Default)]
@@ -54,6 +55,7 @@ struct Room {
     /// Players beside that one.
     others: Vec<Playing>,
     juke: players::Juke,
+    browsers: web::Browsers,
     /// Settings that were changed, by the number of the change.
     settings: Vec<(u64, &'static str, tune::Value)>,
     /// Nothing follows what is asked, as where an app hangs.
@@ -160,6 +162,9 @@ impl Stand {
 }
 impl Pc for Stand {
     fn windows(&self, apps: &mut Vec<discovery::Application>) {
+        if let Some(pc) = web::real(self) {
+            return pc.windows(apps);
+        }
         for app in apps {
             let room = self.room();
             let now = room.apps.iter().find(|a| a.id == app.id);
@@ -170,6 +175,9 @@ impl Pc for Stand {
         vec!["Discord".into(), "Spotify".into()]
     }
     fn front(&self) -> Front {
+        if let Some(pc) = web::real(self) {
+            return pc.front();
+        }
         self.room().front
     }
     fn start(&self, app: &discovery::Application) -> bool {
@@ -184,6 +192,9 @@ impl Pc for Stand {
     }
     fn forward(&self, window: Window) -> bool {
         self.note(format!("forward {}", window.0));
+        if let Some(pc) = web::real(self) {
+            return pc.forward(window);
+        }
         let mut room = self.room();
         if !room.stuck {
             room.front = Front::at(window, 0)
@@ -716,6 +727,37 @@ impl Pc for Stand {
         }
         true
     }
+    fn browser(&self) -> Option<String> {
+        web::browser(self)
+    }
+    fn browse(&self, app: &discovery::Application, what: &str) -> bool {
+        web::browse(self, app, what)
+    }
+    fn steer(
+        &self,
+        window: Window,
+        what: hands::browser::Steer,
+        terms: &Terms,
+    ) -> Result<bool, hands::Why> {
+        web::steer(self, window, what, terms)
+    }
+    fn tab(
+        &self,
+        window: Window,
+        to: &hands::browser::To,
+        terms: &Terms,
+    ) -> Result<hands::browser::Tab, hands::Why> {
+        web::tab(self, window, to, terms)
+    }
+    fn first(
+        &self,
+        window: Window,
+        address: &str,
+        mark: &str,
+        terms: &Terms,
+    ) -> Result<hands::browser::First, hands::Why> {
+        web::first(self, window, address, mark, terms)
+    }
     fn files(&self, _: bool, _: &str, _: &Stop) -> Outcome {
         self.note("files");
         done("files".into())
@@ -808,6 +850,7 @@ fn every() -> Vec<Act> {
         | Act::Page { .. }
         | Act::Power { .. }
         | Act::Link { .. }
+        | Act::Web { .. }
         | Act::Find { .. }
         | Act::Sable { .. }
         | Act::Note { .. }
@@ -857,6 +900,14 @@ fn every() -> Vec<Act> {
         },
         Act::Link {
             to: "reddit.com".into(),
+        },
+        Act::Web {
+            browser: None,
+            what: voice::acts::Web::Search {
+                site: name("reddit"),
+                text: text(),
+                first: false,
+            },
         },
         Act::Find {
             app: name("Discord"),
@@ -912,7 +963,7 @@ fn every() -> Vec<Act> {
         .map(|kind| Act::Power { kind }),
     );
     let have: std::collections::HashSet<_> = all.iter().map(kinds).collect();
-    assert_eq!(have.len(), 26);
+    assert_eq!(have.len(), 27);
     all
 }
 

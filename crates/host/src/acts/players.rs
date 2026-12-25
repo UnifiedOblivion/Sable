@@ -101,7 +101,7 @@ pub fn bare(words: &str) -> String {
 }
 /// Nothing of the window is read or pressed: the person has said so for all
 /// apps.
-fn barred(what: &str, name: &str) -> Outcome {
+pub fn barred(what: &str, name: &str) -> Outcome {
     Outcome::Not {
         says: format!(
             "“Work inside apps” is off in Settings → Ask, so Sable can’t {what} in {name}"

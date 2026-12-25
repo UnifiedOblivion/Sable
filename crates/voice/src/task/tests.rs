@@ -402,6 +402,50 @@ fn an_error_goes_back_and_the_same_one_twice_ends_the_run() {
     );
 }
 
+/// Nobody has an app called YouTube, and a model asks for one all the same.
+#[test]
+fn a_site_that_a_model_takes_for_an_app_is_searched_in_the_browser() {
+    let config = settings();
+    let run = |calls: &[(&str, &str)]| {
+        let said = "I feel like some lofi beats, YouTube has a lot of them, put some there";
+        let mut host = |_: &Act| done("It is done");
+        play(
+            &config,
+            said,
+            &simple(calls),
+            (false, false),
+            &mut host,
+            &mut nobody,
+        )
+    };
+    let search = Act::Web {
+        browser: None,
+        what: Web::Search {
+            site: Some("YouTube".into()),
+            text: "lofi beats".into(),
+            first: false,
+        },
+    };
+    let find = (
+        "find",
+        r#"{"in":"app","app":"YouTube","text":"lofi beats"}"#,
+    );
+    let (_, seen) = run(&[find]);
+    assert_eq!(seen.did, std::slice::from_ref(&search), "{:?}", seen.asked);
+    let link = Act::Link {
+        to: "YouTube".into(),
+    };
+    let (_, seen) = run(&[("app", r#"{"do":"open","app":"YouTube"}"#)]);
+    assert_eq!(seen.did, [link], "{:?}", seen.asked);
+    // To read it is no way at all, and the model hears what is one.
+    let look = ("look", r#"{"app":"YouTube","find":null}"#);
+    let web = (
+        "web",
+        r#"{"do":"search","site":"YouTube","text":"lofi beats","browser":null}"#,
+    );
+    let (_, seen) = run(&[look, web]);
+    assert_eq!(seen.did, [search], "{:?}", seen.asked);
+}
 #[test]
 fn a_stronger_model_is_offered_only_where_there_is_one() {
     let go = |config: &PipelineConfig, offer: Option<Offer>| {

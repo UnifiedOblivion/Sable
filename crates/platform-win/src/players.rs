@@ -287,7 +287,7 @@ pub fn filled(link: &str, words: &str) -> String {
     link.replacen("{}", &out, 1)
 }
 /// The program that Windows would open such a link with.
-fn opener(scheme: &str) -> Option<String> {
+pub fn opener(scheme: &str) -> Option<String> {
     let mut path = [0u16; 1024];
     let mut len = path.len() as u32;
     let found = unsafe {

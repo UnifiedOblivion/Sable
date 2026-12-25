@@ -190,7 +190,7 @@ pub fn tidy(name: &str) -> String {
     out.truncate(out.trim_end().len());
     out
 }
-fn cut(name: &str) -> String {
+pub(super) fn cut(name: &str) -> String {
     if name.chars().count() <= NAME {
         return name.to_owned();
     }

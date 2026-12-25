@@ -247,11 +247,13 @@ web pages	Go to YouTube	url:youtube.com	new
 web pages	Open youtube.com	url:youtube.com	new
 web pages	Go to reddit dot com	url:reddit.com	new
 web pages	Open Gmail	url:mail.google.com	new
-web pages	Search YouTube for lofi beats	url:youtube.com/results	new
-web pages	Search for lofi beats on YouTube	url:youtube.com/results	new
+web pages	Search YouTube for lofi beats	search:youtube:lofi beats	cmd
+web pages	Search for lofi beats on YouTube	search:youtube:lofi beats	cmd
+web pages	Open up a YouTube tab and search for lofi beats and pull it up in my current browser	search:youtube:lofi beats:first	cmd
+web pages	Play lofi beats on YouTube	search:youtube:lofi beats:first	cmd
 web pages	Google the weather in Austin	web	talk
 web pages	Look up flights to Denver	web	talk
-web pages	Open Google Maps and find a gas station	url:maps	model
+web pages	Open Google Maps and find a gas station	search:google maps:a gas station	cmd
 web pages	Open Netflix	url:netflix.com	new
 web pages	Bookmark this page	key:bookmark	new
 web pages	Refresh the page	key:refresh	new

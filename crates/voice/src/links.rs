@@ -28,53 +28,80 @@ const FOLDERS: &[(&str, Folder)] = &[
     ("desktop", Folder::Desktop),
     ("screenshots", Folder::Screenshots),
 ];
-/// A site: its names, where it opens, and where its own search begins.
+/// A site: its names, the one it is shown by first, where it opens, and where
+/// its own search begins.
 const SITES: &[(&[&str], &str, Option<&str>)] = &[
     (
-        &["youtube", "you tube"],
+        &["YouTube", "you tube"],
         "www.youtube.com",
         Some("/results?search_query="),
     ),
-    (&["google"], "www.google.com", Some("/search?q=")),
-    (&["gmail", "google mail"], "mail.google.com", None),
-    (&["google drive"], "drive.google.com", None),
-    (&["google docs"], "docs.google.com", None),
-    (&["google calendar"], "calendar.google.com", None),
+    (&["Google"], "www.google.com", Some("/search?q=")),
     (
-        &["google maps", "maps on google"],
+        &["Gmail", "google mail"],
+        "mail.google.com",
+        Some("/mail/u/0/#search/"),
+    ),
+    (
+        &["Google Drive"],
+        "drive.google.com",
+        Some("/drive/search?q="),
+    ),
+    (&["Google Docs"], "docs.google.com", None),
+    (&["Google Calendar"], "calendar.google.com", None),
+    (
+        &["Google Maps", "maps on google"],
         "www.google.com/maps",
         Some("/search/"),
     ),
-    (&["bing"], "www.bing.com", Some("/search?q=")),
+    (&["Google News"], "news.google.com", Some("/search?q=")),
+    (&["Bing"], "www.bing.com", Some("/search?q=")),
     (
-        &["duckduckgo", "duck duck go"],
+        &["DuckDuckGo", "duck duck go"],
         "duckduckgo.com",
         Some("/?q="),
     ),
     (
-        &["wikipedia"],
+        &["Wikipedia"],
         "en.wikipedia.org",
         Some("/w/index.php?search="),
     ),
-    (&["reddit"], "www.reddit.com", Some("/search/?q=")),
-    (&["github", "git hub"], "github.com", Some("/search?q=")),
-    (&["amazon"], "www.amazon.com", Some("/s?k=")),
-    (&["ebay"], "www.ebay.com", Some("/sch/i.html?_nkw=")),
-    (&["twitter", "x.com"], "x.com", Some("/search?q=")),
-    (&["netflix"], "www.netflix.com", Some("/search?q=")),
-    (&["twitch"], "www.twitch.tv", Some("/search?term=")),
-    (&["facebook"], "www.facebook.com", None),
-    (&["instagram"], "www.instagram.com", None),
-    (&["linkedin", "linked in"], "www.linkedin.com", None),
-    (&["tiktok", "tik tok"], "www.tiktok.com", Some("/search?q=")),
-    (&["pinterest"], "www.pinterest.com", None),
+    (&["Reddit"], "www.reddit.com", Some("/search/?q=")),
+    (&["GitHub", "git hub"], "github.com", Some("/search?q=")),
+    (&["Amazon"], "www.amazon.com", Some("/s?k=")),
+    (&["eBay"], "www.ebay.com", Some("/sch/i.html?_nkw=")),
+    (&["Etsy"], "www.etsy.com", Some("/search?q=")),
+    (&["Walmart"], "www.walmart.com", Some("/search?q=")),
+    (&["IMDb"], "www.imdb.com", Some("/find/?q=")),
+    (&["X", "twitter", "x.com"], "x.com", Some("/search?q=")),
+    (&["Netflix"], "www.netflix.com", Some("/search?q=")),
+    (&["Twitch"], "www.twitch.tv", Some("/search?term=")),
+    (&["Vimeo"], "vimeo.com", Some("/search?q=")),
     (
-        &["stack overflow", "stackoverflow"],
+        &["SoundCloud", "sound cloud"],
+        "soundcloud.com",
+        Some("/search?q="),
+    ),
+    (&["Facebook"], "www.facebook.com", Some("/search/top/?q=")),
+    (&["Instagram"], "www.instagram.com", None),
+    (
+        &["LinkedIn", "linked in"],
+        "www.linkedin.com",
+        Some("/search/results/all/?keywords="),
+    ),
+    (&["TikTok", "tik tok"], "www.tiktok.com", Some("/search?q=")),
+    (
+        &["Pinterest"],
+        "www.pinterest.com",
+        Some("/search/pins/?q="),
+    ),
+    (
+        &["Stack Overflow", "stackoverflow"],
         "stackoverflow.com",
         Some("/search?q="),
     ),
-    (&["hacker news"], "news.ycombinator.com", None),
-    (&["chatgpt", "chat gpt"], "chatgpt.com", None),
+    (&["Hacker News"], "news.ycombinator.com", None),
+    (&["ChatGPT", "chat gpt"], "chatgpt.com", None),
 ];
 /// Endings that make a word with a dot in it an address. A file has one too,
 /// and "notes.md" is no site.
@@ -112,7 +139,7 @@ pub fn find(said: &str) -> Option<Link> {
     if folder.is_some() {
         return None;
     }
-    if let Some(site) = SITES.iter().find(|s| s.0.contains(&plain)) {
+    if let Some(site) = site(plain) {
         return Some(Link::Web(format!("https://{}", site.1)));
     }
     address(said).map(Link::Web)
@@ -164,19 +191,80 @@ fn address(said: &str) -> Option<String> {
         && path.bytes().all(plain))
     .then(|| format!("https://{host}{path}"))
 }
-/// A site that has a search of its own, by its name.
-pub fn searchable(said: &str) -> Option<&'static str> {
-    let low = said.trim().to_lowercase();
-    let low = match low.as_str() {
-        "the web" | "the internet" | "web" | "internet" => return None,
-        other => other,
-    };
-    let site = SITES.iter().find(|s| s.0.contains(&low))?;
-    site.2.map(|_| site.0[0])
+fn site(
+    name: &str,
+) -> Option<&'static (&'static [&'static str], &'static str, Option<&'static str>)> {
+    // "X" alone is a letter, and "x" may be anything.
+    let is = |n: &&str| n.eq_ignore_ascii_case(name) && n.len() > 1;
+    SITES.iter().find(|s| s.0.iter().any(&is))
 }
-/// The address of a search on a site that `searchable` named.
-pub fn search(site: &str, text: &str) -> Option<String> {
-    let (_, host, path) = SITES.iter().find(|s| s.0[0] == site)?;
+/// The name of a site as it writes it, by what somebody called it: "YouTube"
+/// for "you tube" and for "youtube.com". Another one goes by its address.
+pub fn title(said: &str) -> Option<String> {
+    let Link::Web(address) = find(said)? else {
+        return None;
+    };
+    let host = address.trim_start_matches("https://");
+    let plain = |a: &str| {
+        a.trim_start_matches("www.")
+            .trim_end_matches('/')
+            .to_owned()
+    };
+    let known = SITES.iter().find(|s| plain(s.1) == plain(host));
+    Some(match known {
+        Some(site) => site.0[0].to_owned(),
+        None => plain(host.split(['/', '?', '#']).next().unwrap_or_default()),
+    })
+}
+/// Where the words of a search go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Search {
+    /// To the search of a site: its address, the name of the site, and what
+    /// the addresses of its results have behind the host, where that is known.
+    Site(String, String, Option<&'static str>),
+    /// To the search engine of the browser, with these words.
+    Web(String),
+}
+/// What the address of a result has behind its host. Only of sites that were
+/// tried in a real browser.
+const RESULTS: &[(&str, &str)] = &[("YouTube", "/watch?v=")];
+/// `on` is a site as somebody called it. One without a search of its own is
+/// searched by the engine, which can keep to one site.
+pub fn searching(on: Option<&str>, text: &str) -> Option<Search> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let Some(on) = on else {
+        return Some(Search::Web(text.to_owned()));
+    };
+    let Some(name) = title(on) else {
+        return Some(Search::Web(format!("{text} {}", on.trim())));
+    };
+    Some(match search(&name, text) {
+        Some(address) => {
+            let mark = RESULTS.iter().find(|r| r.0 == name).map(|r| r.1);
+            Search::Site(address, name, mark)
+        }
+        None => {
+            let address = named(on)?;
+            let host = address.trim_start_matches("https://");
+            let host = host.split(['/', '?', '#']).next().unwrap_or_default();
+            Search::Web(format!("site:{} {text}", host.trim_start_matches("www.")))
+        }
+    })
+}
+/// Whether the first result of a search there can be opened.
+pub fn opens_first(on: &str) -> bool {
+    title(on).is_some_and(|name| RESULTS.iter().any(|r| r.0 == name))
+}
+/// The search for a browser whose own engine cannot be reached.
+pub fn by_google(words: &str) -> Option<String> {
+    search("Google", words)
+}
+/// The address of a search on a site that has one of its own.
+fn search(name: &str, text: &str) -> Option<String> {
+    let (_, host, path) = site(name)?;
     let text = text.trim();
     let mut out = format!("https://{host}{}", (*path)?);
     for b in text.bytes() {
@@ -235,12 +323,45 @@ fn nothing_else_opens() {
 #[test]
 fn a_search_keeps_its_words_and_nothing_gets_out_of_it() {
     assert_eq!(
-        search("youtube", "cats & dogs").as_deref(),
+        search("YouTube", "cats & dogs").as_deref(),
         Some("https://www.youtube.com/results?search_query=cats%20%26%20dogs")
     );
-    assert_eq!(searchable("YouTube"), Some("youtube"));
-    for no in ["gmail", "the web", "Europe"] {
-        assert_eq!(searchable(no), None, "{no}");
+    for no in ["instagram", "the web", "Europe", "x"] {
+        assert_eq!(search(no, "cats"), None, "{no}");
     }
     assert_eq!(search("google", " "), None);
+}
+#[test]
+fn a_site_goes_by_its_own_name_and_is_searched_there_or_by_the_engine() {
+    for (said, is) in [
+        ("you tube", Some("YouTube")),
+        ("youtube.com", Some("YouTube")),
+        ("https://www.youtube.com/", Some("YouTube")),
+        ("twitter", Some("X")),
+        ("allrecipes.com", Some("allrecipes.com")),
+        ("my downloads", None),
+        ("nonsense", None),
+    ] {
+        assert_eq!(title(said).as_deref(), is, "{said}");
+    }
+    let web = |words: &str| Some(Search::Web(words.into()));
+    assert_eq!(
+        searching(Some("youtube"), "lofi beats"),
+        Some(Search::Site(
+            "https://www.youtube.com/results?search_query=lofi%20beats".into(),
+            "YouTube".into(),
+            Some("/watch?v="),
+        ))
+    );
+    assert_eq!(searching(None, " cake "), web("cake"));
+    assert_eq!(
+        searching(Some("allrecipes.com"), "cake"),
+        web("site:allrecipes.com cake")
+    );
+    assert_eq!(
+        searching(Some("instagram"), "cats"),
+        web("site:instagram.com cats")
+    );
+    assert_eq!(searching(Some("Zara"), "jackets"), web("jackets Zara"));
+    assert_eq!(searching(Some("youtube"), " "), None);
 }

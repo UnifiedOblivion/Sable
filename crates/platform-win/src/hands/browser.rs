@@ -165,22 +165,18 @@ impl Hands {
     /// for the cross that closes it stands at one end or the other. Without
     /// words in sight there is none. Whether the tab was seen to come.
     fn click(&self, ward: &Ward, tab: &list::Seen, terms: &Terms) -> Done<bool> {
-        let place = unsafe {
+        let (whole, words) = unsafe {
             let walker = self.uia.RawViewWalker().map_err(fault)?;
             let words = words_in(&walker, &tab.el, 4).ok_or(Why::NoWay)?;
-            words.CurrentBoundingRectangle().map_err(fault)?
+            let place = |el: &IUIAutomationElement| el.CurrentBoundingRectangle().map_err(fault);
+            (place(&tab.el)?, place(&words)?)
         };
-        if place.right - place.left < 4 || place.bottom <= place.top {
-            return Err(Why::NoWay);
-        }
+        let place = on_the_words(whole, words).ok_or(Why::NoWay)?;
         if terms.stopped() {
             return Ok(false);
         }
         let window = ward.window();
-        let mut at = POINT {
-            x: place.left + (place.right - place.left) / 3,
-            y: (place.top + place.bottom) / 2,
-        };
+        let mut at = place;
         unsafe {
             if !ScreenToClient(window, &mut at).as_bool() {
                 return Err(Why::Gone);
@@ -204,6 +200,17 @@ impl Hands {
         }
         Ok(false)
     }
+}
+/// Where a tab is clicked: at the beginning of its words. A long name runs on
+/// behind the end of its tab, where the cross that closes it lies on top of
+/// it. Nowhere, where there is no room between the two.
+fn on_the_words(tab: RECT, words: RECT) -> Option<POINT> {
+    let high = words.bottom - words.top;
+    let (left, right) = (words.left.max(tab.left), words.right.min(tab.right));
+    let x = left + (high / 2).min((right - left) / 3);
+    let clear = high > 0 && right - left >= 4 && x + 2 * high <= tab.right;
+    let y = (words.top + words.bottom) / 2;
+    (clear && (tab.top..tab.bottom).contains(&y)).then_some(POINT { x, y })
 }
 /// The first text in a control, as deep as this.
 unsafe fn words_in(
@@ -233,8 +240,8 @@ enum Which {
 /// The tab whose name has all these words in it. Of some with one name it is
 /// the first.
 fn which<'a>(names: impl Iterator<Item = &'a str>, words: &str) -> Which {
-    let words = words::fold(words);
-    let words: Vec<&str> = words.split(' ').filter(|w| !w.is_empty()).collect();
+    let said = words::fold(words);
+    let words: Vec<&str> = said.split(' ').filter(|w| !w.is_empty()).collect();
     let mut found: Vec<(usize, &str)> = vec![];
     for (at, name) in names.enumerate() {
         let low = words::fold(name);
@@ -243,10 +250,16 @@ fn which<'a>(names: impl Iterator<Item = &'a str>, words: &str) -> Which {
             found.push((at, name))
         }
     }
+    // An answer to "Which tab?" is the whole name, and that may be a part of
+    // another one.
+    let whole = |(_, name): &&(usize, &str)| words::fold(&list::cut(name)) == said;
+    if let Some((at, _)) = found.iter().find(whole) {
+        return Which::One(*at);
+    }
     match found.as_slice() {
         [] => Which::None,
         [(at, _)] => Which::One(*at),
-        many => Which::Several(many.iter().take(5).map(|(_, n)| (*n).to_owned()).collect()),
+        many => Which::Several(many.iter().take(5).map(|(_, n)| list::cut(n)).collect()),
     }
 }
 
@@ -291,11 +304,15 @@ impl Hands {
         // When the page of the search was in sight last. The tab that was
         // there before may be a page of the same site.
         let mut there: Option<Instant> = None;
+        // Why it could not be looked at the last time, if it could not.
+        let mut unread;
         let (link, name) = loop {
             if terms.stopped() {
                 return Ok(First::Stopped);
             }
-            match self.shows(&ward, terms, |page| same_search(page, address)) {
+            let shows = self.shows(&ward, terms, |page| same_search(page, address));
+            unread = shows.as_ref().err().copied();
+            match shows {
                 Ok(true) => {
                     if there.is_none() {
                         end = Instant::now() + RESULTS
@@ -317,10 +334,11 @@ impl Hands {
             // is away for a moment too.
             let left = there.is_some_and(|there| there.elapsed() > LEFT);
             if left || Instant::now() >= end {
-                return Ok(match there {
-                    Some(_) if !left => First::NoResult,
-                    _ => First::NoPage,
-                });
+                return match (there, unread) {
+                    (Some(_), _) if !left => Ok(First::NoResult),
+                    (None, Some(why)) => Err(why),
+                    _ => Ok(First::NoPage),
+                };
             }
             std::thread::sleep(LOOK);
         };
@@ -580,6 +598,31 @@ mod tests {
             assert_eq!(without_length(name), is, "{name}");
         }
     }
+    /// The places are those of a tab that was closed by this once: its name is
+    /// longer than itself.
+    #[test]
+    fn a_click_on_a_tab_stays_off_its_cross() {
+        let rect = |left, right| RECT {
+            left,
+            top: 22,
+            right,
+            bottom: 39,
+        };
+        let tab = |left, right| RECT {
+            top: 16,
+            bottom: 46,
+            ..rect(left, right)
+        };
+        let at = |tab, words| on_the_words(tab, words).map(|p| (p.x, p.y));
+        assert_eq!(at(tab(387, 568), rect(415, 816)), Some((423, 30)));
+        assert_eq!(at(tab(207, 388), rect(235, 325)), Some((243, 30)));
+        // The cross is at the other end, before the name.
+        assert_eq!(at(tab(387, 568), rect(440, 816)), Some((448, 30)));
+        // So many tabs that the cross is all there is room for.
+        assert_eq!(at(tab(387, 440), rect(415, 816)), None);
+        assert_eq!(at(tab(387, 568), rect(600, 816)), None);
+        assert_eq!(at(tab(387, 568), rect(415, 415)), None);
+    }
     #[test]
     fn an_unarmed_program_tells_a_browser_nothing() {
         let app = App { window: 1, pid: 1 };
@@ -607,6 +650,8 @@ mod tests {
             std::fs::create_dir_all(&profile).unwrap();
             Self { file, profile }
         }
+        // It ends with the desktop it is on.
+        #[allow(clippy::zombie_processes)]
         fn open(&self, address: &str) {
             assert!(stage::here());
             std::process::Command::new(&self.file)
@@ -745,6 +790,47 @@ mod tests {
                 assert_eq!(steer(app, Steer::Back, &terms), Ok(true));
                 assert!(soon(app, "big buck bunny"));
                 assert_eq!(steer(app, Steer::Forward, &terms), Ok(true));
+                // A tab that plays something looks another way.
+                browser.open("https://example.com/");
+                assert!(soon(app, "Example Domain"));
+                let to = To::Named("bunny".into());
+                let back = tab(app, &to, &terms);
+                println!("{back:?}");
+                assert!(soon(app, "Bunny"));
+                assert!(matches!(back, Ok(Tab::Chosen(_))));
+            },
+        );
+    }
+    /// The same on other sites: SABLE_SEARCHES has the address of a search
+    /// and the mark of its results in every line. Without a mark the page is
+    /// only opened, to see what it is called. Says what came of each.
+    #[test]
+    #[ignore = "a real browser and the network: set SABLE_BROWSER and SABLE_SEARCHES"]
+    fn the_first_result_of_other_sites_is_opened() {
+        stage::run(
+            "hands::browser::tests::the_first_result_of_other_sites_is_opened",
+            || {
+                let searches = std::env::var("SABLE_SEARCHES").unwrap();
+                let browser = Browser::here();
+                browser.open("https://example.com/");
+                let app = browser.window("Example Domain");
+                for line in searches.lines() {
+                    let (search, mark) = line.split_once(' ').unwrap_or((line, ""));
+                    let start = Instant::now();
+                    browser.open(&search.replace('_', " "));
+                    let came = match mark {
+                        "" => {
+                            std::thread::sleep(Duration::from_secs(4));
+                            None
+                        }
+                        mark => Some(first(app, search, mark, &Terms::free())),
+                    };
+                    println!(
+                        "{search}: {came:?} after {} ms",
+                        start.elapsed().as_millis()
+                    );
+                    println!("    it shows {}", called(app));
+                }
             },
         );
     }

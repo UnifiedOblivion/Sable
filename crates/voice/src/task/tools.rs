@@ -103,7 +103,16 @@ pub fn schemas(inside: bool) -> Vec<Value> {
             "open",
             "Open a website, a folder or a page of Windows Settings.",
             json!({"kind":one_of(&["site","folder","settings_page"]),
-                "name":json!({"type":"string","description":"As the person said it"})}),
+                "name":json!({"type":"string","description":"As the person said it"}),
+                "browser":maybe("Only if named")}),
+        ),
+        tool(
+            "web",
+            "Search a site or the web in the browser, open a video, work tabs. Opens the site by itself. YouTube is a site, no app. Not for questions.",
+            json!({"do":one_of(&["search","search_and_open_first","new_tab","close_tab","switch_tab","next_tab","previous_tab","back","forward","reload"]),
+                "site":maybe("null: the web"),
+                "text":maybe("Search words, or title of a tab"),
+                "browser":maybe("Only if named")}),
         ),
         tool(
             "find",
@@ -175,6 +184,7 @@ pub fn at_once(name: &str) -> Option<&'static str> {
         "setting" => "Changing the setting",
         "open" => "Opening",
         "find" => "Searching",
+        "web" => "Asking the browser",
         "power" | "undo" => "One moment",
         "notes" => "Writing it down",
         "look" => "Reading the window",
@@ -394,6 +404,9 @@ enum Whose {
 struct Open {
     kind: OpenKind,
     name: String,
+    // Not every model keeps to a field that may be nothing.
+    #[serde(default)]
+    browser: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -401,6 +414,31 @@ enum OpenKind {
     Site,
     Folder,
     SettingsPage,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Browse {
+    r#do: BrowseDo,
+    #[serde(default)]
+    site: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    browser: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum BrowseDo {
+    Search,
+    SearchAndOpenFirst,
+    NewTab,
+    CloseTab,
+    SwitchTab,
+    NextTab,
+    PreviousTab,
+    Back,
+    Forward,
+    Reload,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -638,12 +676,50 @@ pub fn read(name: &str, arguments: &str, words: &str) -> Result<Wish, String> {
             }
         }
         "open" => {
-            let Open { kind, name } = of(arguments)?;
+            let Open {
+                kind,
+                name,
+                browser,
+            } = of(arguments)?;
             match kind {
-                OpenKind::Site | OpenKind::Folder => Act::Link { to: place(name)? },
+                OpenKind::Site => match maybe_app(browser)? {
+                    Some(browser) => Act::Web {
+                        browser: Some(browser),
+                        what: Web::Open(place(name)?),
+                    },
+                    None => Act::Link { to: place(name)? },
+                },
+                OpenKind::Folder => Act::Link { to: place(name)? },
                 OpenKind::SettingsPage => Act::Page {
                     name: line(name, 120)?,
                 },
+            }
+        }
+        "web" => {
+            let ask: Browse = of(arguments)?;
+            let text = maybe_line(ask.text)?;
+            let search = |first| {
+                let site = maybe_line(ask.site)?.map(place).transpose()?;
+                Ok::<_, String>(Web::Search {
+                    site,
+                    text: need(text.clone(), "text")?,
+                    first,
+                })
+            };
+            Act::Web {
+                what: match ask.r#do {
+                    BrowseDo::Search => search(false)?,
+                    BrowseDo::SearchAndOpenFirst => search(true)?,
+                    BrowseDo::NewTab => Web::NewTab,
+                    BrowseDo::CloseTab => Web::CloseTab(text),
+                    BrowseDo::SwitchTab => Web::Tab(need(text, "text")?),
+                    BrowseDo::NextTab => Web::NextTab,
+                    BrowseDo::PreviousTab => Web::PreviousTab,
+                    BrowseDo::Back => Web::Back,
+                    BrowseDo::Forward => Web::Forward,
+                    BrowseDo::Reload => Web::Reload,
+                },
+                browser: maybe_app(ask.browser)?,
             }
         }
         "find" => {
@@ -766,8 +842,8 @@ mod tests {
     #[test]
     fn every_tool_is_strict_and_flat_and_there_are_few() {
         let all = schemas(true);
-        // Eleven acts, two for the inside of an app and three that end or ask.
-        assert_eq!((schemas(false).len(), all.len()), (14, 16));
+        // Twelve acts, two for the inside of an app and three that end or ask.
+        assert_eq!((schemas(false).len(), all.len()), (15, 17));
         for tool in &all {
             let f = &tool["function"];
             let name = f["name"].as_str().unwrap();
@@ -791,9 +867,10 @@ mod tests {
         }
         let text = serde_json::to_string(&schemas(false)).unwrap();
         assert!(!text.contains("force"));
-        // The first draft had 460 letters for each tool. A request is paid
-        // for and waited for by its length.
-        assert!(text.len() / 14 < 460, "{} characters", text.len());
+        // The first draft had 460 letters for each tool, and the browser has
+        // the longest list of what it can do. A request is paid for and waited
+        // for by its length.
+        assert!(text.len() < 7000, "{} characters", text.len());
         assert_eq!(text, serde_json::to_string(&schemas(false)).unwrap());
     }
 
@@ -812,6 +889,34 @@ mod tests {
                 "app",
                 r#"{"do":"close","app":null}"#,
                 Act::Close { app: None },
+            ),
+            (
+                "web",
+                r#"{"do":"search_and_open_first","site":"YouTube","text":"lofi","browser":"Vivaldi"}"#,
+                Act::Web {
+                    browser: Some("Vivaldi".into()),
+                    what: Web::Search {
+                        site: Some("YouTube".into()),
+                        text: "lofi".into(),
+                        first: true,
+                    },
+                },
+            ),
+            (
+                "web",
+                r#"{"do":"close_tab","site":null,"text":null,"browser":null}"#,
+                Act::Web {
+                    browser: None,
+                    what: Web::CloseTab(None),
+                },
+            ),
+            (
+                "open",
+                r#"{"kind":"site","name":"reddit.com","browser":"Chrome"}"#,
+                Act::Web {
+                    browser: Some("Chrome".into()),
+                    what: Web::Open("reddit.com".into()),
+                },
             ),
             (
                 "app",

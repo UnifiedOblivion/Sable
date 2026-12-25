@@ -413,6 +413,18 @@ impl Frame {
         let found = self.said.places(&words);
         found.iter().filter(|p| !p.quoted).map(|p| p.part).collect()
     }
+    /// The parts that name a site, by its address or as people call it.
+    fn site(&self, to: &str) -> About {
+        match self.address(to) {
+            Said::Whole => self.all(),
+            Said::Named => {
+                let places = self.said.places(&address::names(to));
+                let named = places.iter().filter(|p| !p.quoted);
+                About::Parts(named.map(|p| p.part).collect())
+            }
+            Said::Not => About::Unnamed,
+        }
+    }
     fn about(&self, act: &Act) -> About {
         // Without a name it is the window in front, where they named none.
         let front = |app: &Option<String>| match app {
@@ -444,15 +456,20 @@ impl Frame {
                 ..
             } if self.holds(list).is_empty() => About::Unnamed,
             Act::Media { player: app, .. } | Act::Music { player: app, .. } => player(app),
-            Act::Link { to } => match self.address(to) {
-                Said::Whole => self.all(),
-                Said::Named => {
-                    let places = self.said.places(&address::names(to));
-                    let named = places.iter().filter(|p| !p.quoted);
-                    About::Parts(named.map(|p| p.part).collect())
+            Act::Link { to } => self.site(to),
+            // The browser and the site were both said, or neither is named.
+            Act::Web { browser, what } => {
+                let site = match what {
+                    Web::Open(to) | Web::Search { site: Some(to), .. } => Some(self.site(to)),
+                    _ => None,
+                };
+                let browser = browser.as_ref().map(|b| self.app(b));
+                match (site, browser) {
+                    (Some(About::Unnamed), _) | (_, Some(About::Unnamed)) => About::Unnamed,
+                    (Some(at), _) | (None, Some(at)) => at,
+                    (None, None) => self.all(),
                 }
-                Said::Not => About::Unnamed,
-            },
+            }
             Act::Setting { name, to } => {
                 let row = tune::resolve(name, to);
                 if let Some(tune::Want::Be(tune::Value::App(app, _))) =
@@ -555,6 +572,14 @@ impl Frame {
             Act::Look { app, .. } if self.not_to_read(app) => {
                 return Verdict::Refuse(NOT_ASKED_FOR)
             }
+            Act::Web { browser, what } => {
+                if browser.as_deref().is_some_and(|b| self.private(b)) {
+                    return Verdict::Refuse(PRIVATE);
+                }
+                if matches!(what, Web::Search { text, .. } if self.secret(text)) {
+                    return Verdict::Refuse(YOURS);
+                }
+            }
             Act::Find { app, text } => {
                 // Without a name it goes to the window in front.
                 let to = app.as_deref().or(self.front.as_deref());
@@ -643,6 +668,10 @@ impl Frame {
             act,
             Act::Look { .. }
                 | Act::Find { .. }
+                | Act::Web {
+                    what: Web::Search { .. },
+                    ..
+                }
                 | Act::Photos { .. }
                 | Act::Note { .. }
                 | Act::Remind { .. }
@@ -1218,6 +1247,7 @@ fn about_any_app(done: &[Act]) -> bool {
                 | Act::Mute { .. }
                 | Act::Setting { .. }
                 | Act::Power { .. }
+                | Act::Web { .. }
                 | Act::Note { .. }
                 | Act::Timer { .. }
                 | Act::Alarm { .. }
@@ -1247,6 +1277,17 @@ fn texts(act: &Act) -> Vec<String> {
         Act::Sable { words } => words.clone(),
         Act::Page { name } => name.clone(),
         Act::Link { to } => format!("{to} {}", address::names(to).join(" ")),
+        Act::Web { what, .. } => match what {
+            Web::Open(to) => format!("{to} {}", address::names(to).join(" ")),
+            Web::Search { site, text, .. } => {
+                let names = site.as_deref().map(address::names).unwrap_or_default();
+                format!("{text} search {}", names.join(" "))
+            }
+            Web::Tab(tab) | Web::CloseTab(Some(tab)) => format!("{tab} tab"),
+            Web::NewTab | Web::CloseTab(None) | Web::NextTab | Web::PreviousTab => "tab".into(),
+            Web::Show => "browser".into(),
+            Web::Back | Web::Forward | Web::Reload => "page".into(),
+        },
         Act::Setting { name, to } => format!("{} {to}", name.replace('_', " ")),
         Act::Power { kind } => match kind {
             Power::Lock => "lock",

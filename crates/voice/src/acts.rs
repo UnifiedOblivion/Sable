@@ -65,6 +65,12 @@ pub enum Act {
     Link {
         to: String,
     },
+    /// Something in a browser: the one that is named, or else the one in front
+    /// when Ask began, or else the one Windows opens links with.
+    Web {
+        browser: Option<String>,
+        what: Web,
+    },
     /// Text for the search field of an app.
     Find {
         app: Option<String>,
@@ -191,6 +197,40 @@ pub enum Then {
     Play,
     Show,
     AddTo(String),
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Web {
+    /// The browser itself.
+    Show,
+    /// An address or a site by its name, in a tab of its own.
+    Open(String),
+    /// Words for the search of a site, or without one of the web. `first`:
+    /// the first result is opened as well.
+    Search {
+        site: Option<String>,
+        text: String,
+        first: bool,
+    },
+    NewTab,
+    /// The tab in front, or one by words of its name.
+    CloseTab(Option<String>),
+    Tab(String),
+    NextTab,
+    PreviousTab,
+    Back,
+    Forward,
+    Reload,
+}
+impl Web {
+    /// Whether the window of the browser is read or worked for it. To open a
+    /// page takes no more than its address.
+    pub fn inside(&self) -> bool {
+        !matches!(
+            self,
+            Self::Show | Self::Open(_) | Self::Search { first: false, .. } | Self::NewTab
+        )
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

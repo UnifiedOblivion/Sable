@@ -13,7 +13,7 @@ use island::Control;
 use render::Glyph;
 use serde::Serialize;
 use std::{sync::Arc, time::Instant};
-use voice::acts::{self, Act, Line, Of, Outcome, Power};
+use voice::acts::{self, Act, Line, Of, Outcome, Power, Web};
 use voice::tts::Cue;
 
 /// Seconds a finished act has the line, seconds it can be taken back, and
@@ -151,6 +151,7 @@ fn app_of(act: &Act) -> Option<&str> {
         Act::Close { app } | Act::Quit { app, .. } | Act::Place { app, .. } => app.as_deref(),
         Act::Find { app, .. } => app.as_deref(),
         Act::Media { player, .. } | Act::Music { player, .. } => player.as_deref(),
+        Act::Web { browser, .. } => browser.as_deref(),
         Act::Level { of, .. } | Act::Mute { of, .. } => match of {
             Of::App(app) => Some(app),
             _ => None,
@@ -178,6 +179,10 @@ fn sign_of(act: &Act) -> Option<Glyph> {
             Power::EmptyBin => Glyph::Trash,
         },
         Act::Link { .. } => Glyph::External,
+        Act::Web { what, .. } => match what {
+            Web::Search { .. } => Glyph::Search,
+            _ => Glyph::External,
+        },
         Act::Find { .. } | Act::Photos { .. } => Glyph::Search,
         Act::Note { .. } | Act::Notebook => Glyph::Memo,
         Act::Remind { .. } | Act::Alarm { .. } => Glyph::Alarm,

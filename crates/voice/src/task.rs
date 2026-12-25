@@ -4,9 +4,11 @@
 //! writes what came of it. What the model says it did is never shown as done.
 use crate::{
     acts::*,
+    apps::{Among, Found},
     connectors::{Kit, Reply},
     desktop::app_key,
     http::{self, AskRequest, Piece, Routed, Think, Transport, VoiceError, WebNeed},
+    links,
     pipeline::{Consenting, PipelineConfig, VoiceEvent},
     trace::{self, Stage},
     turns::{self, Clock, End, Limit, Next, TICK},
@@ -65,6 +67,9 @@ pub(crate) const NOTHING: &str = "Nothing changed on this PC";
 const PARTLY: &str = "Not everything was done";
 /// To the model, where it wants what the person said no to.
 const NOT_AGAIN: &str = "Not done. The person said no to this, and that holds for this whole request. Go on with the rest, or call finish.";
+
+/// To the model, where it wants to read a site as if that were an app.
+const A_SITE: &str = "That is a website and no app. Search it, open it or work its tab with web. Nothing has to be open for that.";
 
 /// What a model is told. It never changes from one request to the next, so
 /// that a host can keep it. What does change comes after it.
@@ -688,6 +693,13 @@ impl Run<'_> {
         {
             act = with_app(act, name);
         }
+        act = match self.on_the_web(act) {
+            Ok(act) => act,
+            Err(why) => {
+                self.doing = None;
+                return Next::Failed(why.into());
+            }
+        };
         if let Act::Cannot { wish, page } = act {
             let page = page.filter(|p| !self.frame.read() || self.frame.means(p));
             return self.cannot(Act::Cannot { wish, page });
@@ -730,7 +742,8 @@ impl Run<'_> {
             }
             return Next::Failed(why.into());
         }
-        let inside = matches!(act, Act::Look { .. } | Act::Work { .. });
+        let inside = matches!(act, Act::Look { .. } | Act::Work { .. })
+            || matches!(&act, Act::Web { what, .. } if what.inside());
         if !self.allowed(Consenting::Acts, clock)
             || inside && !self.allowed(Consenting::InsideApps, clock)
         {
@@ -769,6 +782,32 @@ impl Run<'_> {
             }
         }
         self.carry_out(act, last, clock)
+    }
+
+    /// A model now and then takes a site for an app: it searches "YouTube" or
+    /// reads its window, and nothing of that name is here. The same is done in
+    /// a browser then, or the model is told what does it.
+    fn on_the_web(&self, act: Act) -> Result<Act, &'static str> {
+        let site = |app: &str| {
+            let here = self.config.apps.find(app, Among::Installed) != Found::None;
+            (!here).then(|| links::title(app)).flatten()
+        };
+        Ok(match act {
+            Act::Open { app } if site(&app).is_some() => Act::Link { to: app },
+            Act::Find {
+                app: Some(app),
+                text,
+            } if site(&app).is_some() => Act::Web {
+                browser: None,
+                what: Web::Search {
+                    site: site(&app),
+                    text,
+                    first: false,
+                },
+            },
+            Act::Look { app, .. } if site(&app).is_some() => return Err(A_SITE),
+            act => act,
+        })
     }
 
     /// What Sable's own reader makes of an act of the model. The words are
@@ -1232,6 +1271,11 @@ fn patience(act: &Act) -> Duration {
     let writes = |s: &Step| matches!(s.work, Work::Write(_));
     match act {
         Act::Work { steps, .. } if steps.iter().any(writes) => 2 * HOST,
+        // Two pages have to come, one after the other.
+        Act::Web {
+            what: Web::Search { first: true, .. },
+            ..
+        } => 2 * HOST,
         _ => HOST,
     }
 }
@@ -1249,6 +1293,15 @@ pub(crate) fn adds_up(act: &Act) -> bool {
         } | Act::Undo
             | Act::Look { .. }
             | Act::Work { .. }
+            | Act::Web {
+                what: Web::NewTab
+                    | Web::CloseTab(None)
+                    | Web::NextTab
+                    | Web::PreviousTab
+                    | Web::Back
+                    | Web::Forward,
+                ..
+            }
     )
 }
 
@@ -1261,6 +1314,7 @@ pub fn app_of(act: &Act) -> Option<&str> {
         | Act::Place { app, .. }
         | Act::Find { app, .. } => app.as_deref(),
         Act::Media { player, .. } | Act::Music { player, .. } => player.as_deref(),
+        Act::Web { browser, .. } => browser.as_deref(),
         Act::Level {
             of: Of::App(app), ..
         }
@@ -1295,6 +1349,10 @@ fn with_app(act: Act, name: String) -> Act {
             player: Some(name),
             key,
         },
+        Act::Web { what, .. } => Act::Web {
+            browser: Some(name),
+            what,
+        },
         Act::Level { to, .. } => Act::Level {
             of: Of::App(name),
             to,
@@ -1306,12 +1364,34 @@ fn with_app(act: Act, name: String) -> Act {
         other => other,
     }
 }
+fn has_words(name: &str, said: &str) -> bool {
+    // A long title is cut, and the words may stand behind that.
+    let low = name.to_lowercase();
+    let said = said.to_lowercase();
+    name.ends_with('…') || said.split_whitespace().all(|w| low.contains(w))
+}
 /// Puts what the person chose where two things fitted.
 pub fn choose(act: Act, name: String) -> Act {
     match act {
         Act::Setting { to, .. } => Act::Setting { name, to },
         Act::Page { .. } => Act::Page { name },
         Act::Link { .. } => Act::Link { to: name },
+        // A tab that was asked about has the words in it that they said. Any
+        // other answer is one of two browsers.
+        Act::Web {
+            browser,
+            what: Web::Tab(said),
+        } if has_words(&name, &said) => Act::Web {
+            browser,
+            what: Web::Tab(name),
+        },
+        Act::Web {
+            browser,
+            what: Web::CloseTab(Some(said)),
+        } if has_words(&name, &said) => Act::Web {
+            browser,
+            what: Web::CloseTab(Some(name)),
+        },
         Act::Music { player, what, then } => match (what, then) {
             (what, Then::AddTo(_)) => Act::Music {
                 player,
@@ -1381,6 +1461,23 @@ pub fn doing(act: &Act) -> String {
         Act::Page { name } => format!("Opening {name}"),
         Act::Link { to } => format!("Opening {to}"),
         Act::Find { .. } => format!("Searching {app}"),
+        Act::Web { browser, what } => {
+            let title = |to: &str| links::title(to).unwrap_or(to.to_owned());
+            match what {
+                Web::Show => format!("Opening {}", browser.as_deref().unwrap_or("your browser")),
+                Web::Open(to) => format!("Opening {}", title(to)),
+                Web::Search {
+                    site: Some(site), ..
+                } => format!("Searching {}", title(site)),
+                Web::Search { .. } => "Searching the web".into(),
+                Web::NewTab => "Opening a new tab".into(),
+                Web::CloseTab(_) => "Closing the tab".into(),
+                Web::Tab(_) | Web::NextTab | Web::PreviousTab => "Switching tabs".into(),
+                Web::Back => "Going back".into(),
+                Web::Forward => "Going forward".into(),
+                Web::Reload => "Reloading the page".into(),
+            }
+        }
         Act::Look { .. } => format!("Reading {app}"),
         Act::Work { .. } => "Working in the window".into(),
         _ => "One moment".into(),
