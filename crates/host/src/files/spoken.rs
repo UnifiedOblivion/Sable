@@ -1273,10 +1273,7 @@ mod tests {
             let gone = Typed::Trouble(Trouble::Gone(r"C:\".into()));
             f.followed(ticket.unwrap(), gone);
             let said = told(&mut h, &mut f);
-            assert!(
-                said[0].starts_with("nowhere is not here any more"),
-                "{said:?}"
-            );
+            assert!(said[0].starts_with("nowhere was not found"), "{said:?}");
             f.leave_address();
             // And so does a question.
             let many: Vec<String> = (0..99).map(|i| format!("{i}")).collect();

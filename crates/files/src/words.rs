@@ -666,6 +666,17 @@ pub fn slow(name: &str, n: usize) -> State {
         step: "Stop",
     }
 }
+/// What was typed leads nowhere. `near` is the nearest folder that is there.
+pub fn not_found(name: &str, near: Option<&str>) -> State {
+    State {
+        title: format!("{name} was not found"),
+        more: near.map_or_else(String::new, nearest),
+        step: "Open it",
+    }
+}
+fn nearest(near: &str) -> String {
+    format!("The nearest folder that is there is {near}.")
+}
 pub fn trouble(t: &Trouble, name: &str) -> State {
     let state = |title: String, more: &str, step| State {
         title,
@@ -679,7 +690,7 @@ pub fn trouble(t: &Trouble, name: &str) -> State {
                 .map_or_else(|| above.to_string_lossy(), |n| n.to_string_lossy());
             State {
                 title: format!("{name} is not here any more"),
-                more: format!("The nearest folder that is there is {near}."),
+                more: nearest(&near),
                 step: "Open it",
             }
         }

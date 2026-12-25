@@ -258,6 +258,15 @@ impl Files {
         let Some(a) = self.address.as_mut().filter(|a| a.following == ticket) else {
             return;
         };
+        // From the open folder it leads nowhere. It may be a name that stands at
+        // the side.
+        let to = match to {
+            Typed::Program(_) | Typed::Trouble(_) => {
+                let named = self.shared.borrow().folder_called(&a.field.text);
+                named.map_or(to, Typed::Folder)
+            }
+            to => to,
+        };
         match to {
             Typed::Folder(path) => {
                 self.tabs[self.tab].pane = a.pane;
@@ -276,15 +285,24 @@ impl Files {
                 let text = a.field.text.trim();
                 let name = text.trim_end_matches('\\').rsplit('\\').next();
                 let name = name.filter(|n| !n.is_empty()).unwrap_or(text);
-                a.trouble = Some(words::trouble(&trouble, name));
                 a.choices.clear();
                 a.at = None;
-                if let Trouble::Gone(near) = trouble {
-                    a.choices.push(Choice::Folder {
-                        name: near.to_string_lossy().into_owned(),
-                        text: near.to_string_lossy().into_owned(),
-                    })
-                }
+                a.trouble = Some(match trouble {
+                    // Nobody knows whether it was ever there. That the open
+                    // folder is there everybody sees.
+                    Trouble::Gone(near) => {
+                        let pane = &self.tabs[self.tab].panes[a.pane];
+                        let here = self.shared.borrow().base(&pane.path);
+                        let near = (near != here).then(|| near.to_string_lossy().into_owned());
+                        let state = words::not_found(name, near.as_deref());
+                        a.choices.extend(near.map(|near| Choice::Folder {
+                            name: near.clone(),
+                            text: near,
+                        }));
+                        state
+                    }
+                    trouble => words::trouble(&trouble, name),
+                })
             }
         }
     }

@@ -2,7 +2,7 @@
 //! are told to it, and what it wants done is read back.
 use super::*;
 use crate::folder::tests::loaded;
-use platform_win::listing::{Drive, DriveKind, Home, Typed, Used};
+use platform_win::listing::{Called, Drive, DriveKind, Home, Typed, Used};
 mod choices;
 mod groups;
 mod icons;
@@ -338,6 +338,69 @@ fn the_path_is_written_and_followed() {
     s.key(Key::Enter, NONE);
     assert_eq!(s.f.panes().len(), 2);
     assert_eq!(s.answer(&FEW), Path::new(r"C:\Users\one\Desktop"))
+}
+/// Write this into the path and press Enter. The answer comes from outside.
+fn follow(s: &mut Stage, text: &str, to: Typed) {
+    s.key(Key::Letter('L'), CTRL);
+    s.text(text);
+    s.key(Key::Enter, NONE);
+    let Some(Want::Follow { ticket, .. }) = s.f.wants().pop() else {
+        panic!("{text} was not followed")
+    };
+    s.f.followed(ticket, to);
+    s.f.lay()
+}
+fn nowhere(near: &str) -> Typed {
+    Typed::Trouble(Trouble::Gone(near.into()))
+}
+/// A pinned folder and a drive are found by the name that stands at the side.
+#[test]
+fn a_place_is_found_by_the_name_it_has_here() {
+    let mut s = Stage::new();
+    s.show(r"C:\work", &FEW);
+    for (text, path) in [
+        ("downloads", r"C:\Users\one\Downloads"),
+        ("  System (C:) ", r"C:\"),
+        ("Desktop", r"C:\Users\one\Desktop"),
+    ] {
+        follow(&mut s, text, nowhere(r"C:\work"));
+        assert_eq!(s.answer(&FEW), Path::new(path));
+        assert!(s.f.address.is_none(), "{text}")
+    }
+    // By the name Windows has for it here, and by Sable's own.
+    let german = Called::sample(&[(Home::Downloads, "Herunterladen")], "", "", "");
+    s.f.shared.borrow_mut().called = german;
+    for text in ["herunterladen", "Downloads"] {
+        follow(&mut s, text, nowhere(r"C:\work"));
+        assert_eq!(s.answer(&FEW), Path::new(r"C:\Users\one\Downloads"));
+        s.show(r"C:\Users\one\Desktop", &FEW)
+    }
+    // What lies in the open folder comes first.
+    let own = r"C:\Users\one\Desktop\Downloads";
+    follow(&mut s, "Downloads", Typed::Folder(own.into()));
+    assert_eq!(s.answer(&FEW), Path::new(own))
+}
+/// Nobody knows whether something was ever there.
+#[test]
+fn what_is_not_there_is_not_found() {
+    let mut s = Stage::new();
+    s.show(r"C:\work", &FEW);
+    let said = |s: &Stage| {
+        let a = s.f.address.as_ref().unwrap();
+        let state = a.trouble.as_ref().unwrap();
+        let more = state.more.is_empty();
+        (state.title.clone(), more, a.choices.len())
+    };
+    follow(&mut s, r"C:\no\such", nowhere(r"C:\"));
+    assert_eq!(said(&s), ("such was not found".into(), false, 1));
+    s.key(Key::Escape, NONE);
+    // The folder that is open is no help.
+    follow(&mut s, "nothing", nowhere(r"C:\work"));
+    assert_eq!(said(&s), ("nothing was not found".into(), true, 0));
+    s.key(Key::Escape, NONE);
+    // One that was shown has been there.
+    let state = words::trouble(&Trouble::Gone(r"C:\work".into()), "Folder");
+    assert_eq!(state.title, "Folder is not here any more")
 }
 #[test]
 fn tabs_open_move_close_and_come_back() {
