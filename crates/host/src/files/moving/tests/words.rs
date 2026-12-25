@@ -178,6 +178,47 @@ fn a_line_goes_when_its_job_was_undone_elsewhere() {
         room.end()
     })
 }
+/// What could not be done was done after all. The refusal has nothing to say
+/// any more.
+#[test]
+fn a_refusal_goes_once_the_same_thing_has_worked() {
+    on_stage(|| {
+        let room = Room::new("after");
+        let a = room.file("here/a.txt", "a");
+        room.file("here/b.txt", "b");
+        open_in(&room, "here");
+        ask(Change::Recycle(vec![a.clone()]));
+        assert!(until(8000, |m| no_jobs(m) && !a.exists()));
+        room.file("here/a.txt", "newer");
+        key(Key::Letter('Z'), CTRL);
+        let refused = |m: &mut Manager| {
+            let jobs = &m.moving.as_ref().unwrap().jobs.board.jobs;
+            jobs.iter()
+                .any(|j| matches!(j.state, State::Over(Over::Refused(_))))
+        };
+        assert!(until(8000, refused));
+        std::fs::remove_file(&a).unwrap();
+        key(Key::Letter('Z'), CTRL);
+        assert!(until(8000, |m| a.exists() && is_line("Undone")(m)));
+        assert!(until(3000, |m| !refused(m)));
+        // The same for a file that somebody had open.
+        let held = hold(&room, "here/b.txt");
+        ask(Change::Recycle(vec![room.at("here/b.txt")]));
+        let left = |m: &mut Manager| line_of(m).is_some_and(|l| l.starts_with("“b.txt” is left"));
+        assert!(until(12000, left), "{}", manager(how_it_is).unwrap());
+        drop(held);
+        ask(Change::Recycle(vec![room.at("here/b.txt")]));
+        assert!(until(8000, is_line("“b.txt” moved to the Recycle Bin")));
+        later();
+        assert!(
+            until(3000, |m| line_of(m).is_none()),
+            "{:?}",
+            manager(line_of)
+        );
+        leave();
+        room.end()
+    })
+}
 /// The engine may say why without saying of what. No line has an empty name in
 /// it, and a folder that was not made is not "left".
 #[test]

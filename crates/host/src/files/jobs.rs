@@ -255,6 +255,15 @@ impl Job {
         let all = report.into_iter().flat_map(|r| r.rest.iter().enumerate());
         all.filter(|(i, r)| is_told(&r.1) && !self.sum.only_stays(*i))
     }
+    /// The files that were not done, whyever that is.
+    pub fn not_done(&self) -> impl Iterator<Item = &Path> {
+        let report = match &self.state {
+            State::Over(Over::Done(report)) => Some(report),
+            _ => None,
+        };
+        let all = report.into_iter().flat_map(|r| &r.rest);
+        all.filter(|r| r.1.end != End::Done).map(|r| &*r.0)
+    }
 }
 
 /// Something was not done with a file, or was done with a word to be said
@@ -371,6 +380,8 @@ impl Board {
         let turned = |j: &&Job| {
             // Which one it is about, and whether it says that this is undone.
             let (id, undone) = match (&j.state, j.about.of) {
+                // It was refused, and has worked after all.
+                (State::Over(Over::Refused(_)), Some(of)) => (of, j.kind != Some(Kind::Undo)),
                 // What went wrong is still to be read.
                 _ if j.has_trouble() => return false,
                 (State::Over(Over::Done(report)), _) if !j.is_turn() => (report.id, false),

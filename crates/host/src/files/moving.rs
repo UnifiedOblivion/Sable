@@ -649,7 +649,7 @@ impl Manager {
             // It was looked for because of another one, which waits.
             moving.first = None
         }
-        let mut settled = None;
+        let (mut settled, mut after_all) = (None, vec![]);
         if let Over::Done(report) = over {
             let turned = matches!(kind, Some(Kind::Undo | Kind::Redo));
             if turned {
@@ -658,6 +658,7 @@ impl Manager {
                 settled = known.map(|d| (d.1.clone(), kind == Some(Kind::Undo)))
             } else if let Some(ask) = &mine.ask {
                 let (id, did) = (report.id, Did::of(ask, report, &mine.binned));
+                after_all = moving.has_worked(number, &did);
                 settled = Some((did.clone(), false));
                 moving.remember(id, did)
             }
@@ -668,6 +669,7 @@ impl Manager {
         if boxed || plain && !trouble {
             moving.forget(number)
         }
+        after_all.into_iter().for_each(|n| self.put_away(n));
         if let Some((n, refused)) = names {
             self.post.send(match boxed {
                 true => News::Renamed(n, refused),
