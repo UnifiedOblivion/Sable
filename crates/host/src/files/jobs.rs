@@ -319,6 +319,12 @@ pub struct Board {
     known: VecDeque<u128>,
     /// What can be taken back has to be asked for once more.
     stale: bool,
+    /// Open jobs of other processes, since a worker has let this one in. It
+    /// names all that are open and those that nobody was told of. What it does
+    /// not name has ended meanwhile.
+    unnamed: Vec<u128>,
+    /// It has named all of them.
+    is_told: bool,
 }
 impl Board {
     pub fn job(&self, number: u128) -> Option<&Job> {
@@ -421,11 +427,23 @@ impl Board {
                 for job in self.jobs.iter_mut().filter(begun) {
                     job.state = State::Leaves
                 }
+                // This one names no job any more. The next one does.
+                self.unnamed.clear();
                 return Some(Said::Leaving);
             }
-            Hear::Hello(_) | Hear::Past(_) | Hear::Holders(_) | Hear::OnDrive(_) => return None,
+            Hear::Hello(_) => {
+                let open = |j: &&Job| !j.own && j.begun && !j.is_over();
+                self.unnamed = self.jobs.iter().filter(open).map(|j| j.number).collect();
+                // An answer comes after all of them were named. One that is
+                // here already is from the last worker.
+                self.is_told = false;
+                self.stale |= !self.unnamed.is_empty();
+                return None;
+            }
+            Hear::Past(_) | Hear::Holders(_) | Hear::OnDrive(_) => return None,
             _ => {}
         }
+        self.unnamed.retain(|n| *n != number);
         if self.known.contains(&number) {
             return None;
         }
@@ -444,6 +462,11 @@ impl Board {
         let job = self.job_mut(number)?;
         if job.is_over() {
             return None;
+        }
+        if job.begun && hear == Hear::Dropped {
+            // It is on record no more. Nobody can say how it ended.
+            self.forget(number);
+            return Some(Said::Over(number));
         }
         job.state = match hear {
             Hear::Queued => State::Waits,
@@ -524,6 +547,7 @@ impl Board {
         match (small, hear) {
             (Small::Past, Hear::Past(all)) => {
                 self.past = Some(all);
+                self.is_told = true;
                 Some(Said::Turns)
             }
             (Small::Past, _) => {
@@ -654,6 +678,13 @@ impl Jobs {
                 self.go_on(&mut out)
             }
             out.extend(said)
+        }
+        if std::mem::take(&mut self.board.is_told) {
+            // The engine has no question about a job. To end one that is over
+            // is answered with how it ended, and changes nothing.
+            for number in std::mem::take(&mut self.board.unnamed) {
+                self.client.cancel(number)
+            }
         }
         if std::mem::take(&mut self.board.stale) {
             self.ask_past()

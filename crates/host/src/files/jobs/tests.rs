@@ -145,6 +145,31 @@ fn steps_come_one_after_another() {
     s.room.end()
 }
 
+/// Whoever comes to a worker is told of all open jobs. Only one that was not
+/// named by then is asked for, and an answer of the worker before says nothing.
+#[test]
+fn only_a_job_that_was_not_named_has_ended() {
+    let mut b = Board::default();
+    let begun = || Hear::Begun(9, Kind::Copy, talked::About::default(), vec![]);
+    for n in [1, 2] {
+        b.hear(n, begun(), 0.);
+    }
+    b.small.insert(50, Small::Past);
+    b.hear(50, Hear::Past(vec![]), 0.);
+    b.hear(0, Hear::Hello(VERSION), 0.);
+    assert_eq!((&b.unnamed[..], b.is_told), (&[1, 2][..], false));
+    b.hear(2, begun(), 0.);
+    b.small.insert(51, Small::Past);
+    b.hear(51, Hear::Past(vec![]), 0.);
+    assert_eq!((&b.unnamed[..], b.is_told), (&[1][..], true));
+    // One that leaves names nothing, and the next one does.
+    b.hear(0, Hear::Hello(VERSION), 0.);
+    b.hear(0, Hear::Leaving, 0.);
+    assert!(b.unnamed.is_empty());
+    // It is not on record any more, so nobody says that it was cancelled.
+    assert_eq!(b.hear(1, Hear::Dropped, 0.), Some(Said::Over(1)));
+    assert!(b.job(1).is_none() && b.job(2).is_some());
+}
 /// What Undo would take back while something is copied is not that copy, so
 /// it takes back nothing.
 #[test]

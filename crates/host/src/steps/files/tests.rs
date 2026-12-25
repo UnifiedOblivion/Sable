@@ -542,6 +542,42 @@ fn a_worker_that_always_dies_is_not_started_for_ever() {
     assert_eq!(s.room.names("b").len(), 30);
     s.end()
 }
+/// A stick comes back while nobody listens here, and a window has its job done
+/// with it. Whoever joins later is told of open jobs alone, so it asks for the
+/// one it knew.
+#[test]
+fn a_job_that_ended_unheard_does_not_wait_for_ever() {
+    let mut s = Stage::new("notch-unheard");
+    s.slow(60);
+    let from = s.large(12);
+    let to = s.room.at("b");
+    let mut window = Other::new(&s.room);
+    let n = window.jobs.ask(Wish::Copy(from, to.clone(), false));
+    window.until(|b| b.job(n).is_some_and(|j| j.begun));
+    s.jobs().join();
+    s.until("some of it", |app| {
+        let job = app.deeds.files.job(n);
+        job.and_then(Job::share).is_some_and(|share| share > 0.1)
+    });
+    *s.room.rules.gone.lock().unwrap() = Some(to);
+    s.until("the sign", |app| {
+        app.island().errand == Some(Errand::FilesAsk)
+    });
+    window.until(|b| b.job(n).is_some_and(Job::is_halted));
+    // Nobody holds a worker for that.
+    s.room.is_quiet();
+    *s.room.rules.gone.lock().unwrap() = None;
+    s.slow(0);
+    window.jobs.again();
+    window.until(|b| b.job(n).is_some_and(Job::is_over));
+    window.jobs.seen(n);
+    // Only now does the ring come through.
+    s.jobs().join();
+    s.until("no sign", |app| app.island().errand.is_none());
+    s.says("12 items copied");
+    drop(window);
+    s.end()
+}
 /// Ask has the line whenever it needs it. The question comes back when Ask is
 /// done, and nothing of either is lost.
 #[test]
