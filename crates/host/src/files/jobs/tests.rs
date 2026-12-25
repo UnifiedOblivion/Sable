@@ -277,6 +277,8 @@ fn an_end_counts_no_folder_and_says_what_is_done_in_part() {
             kind,
             done,
             rest,
+            files: done,
+            folders: vec![],
         };
         b.hear(1, Hear::Ended(report), 0.);
         let job = b.job(1).unwrap();
