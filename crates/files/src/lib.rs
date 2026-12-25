@@ -212,6 +212,11 @@ pub enum Want {
     Open(Vec<PathBuf>),
     /// Start a program where a folder is.
     Start(&'static str, PathBuf),
+    /// The same for one that somebody has written the name of, by its path.
+    Run(PathBuf, PathBuf),
+    /// Show a page of the web in the browser. Somebody has written its
+    /// address.
+    Page(String),
     Copy(String),
     /// The text to paste into the field that is written in.
     Paste,

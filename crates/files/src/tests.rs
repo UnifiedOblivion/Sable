@@ -380,6 +380,47 @@ fn a_place_is_found_by_the_name_it_has_here() {
     follow(&mut s, "Downloads", Typed::Folder(own.into()));
     assert_eq!(s.answer(&FEW), Path::new(own))
 }
+/// The name of a program starts it where the window is, and an address opens
+/// in the browser. Only for whoever has written it and pressed Enter.
+#[test]
+fn a_program_and_a_page_start_for_whoever_writes_their_name() {
+    let mut s = Stage::new();
+    s.show(r"C:\work", &FEW);
+    let program = |name: &str| Typed::Program(format!(r"C:\Windows\{name}.exe").into());
+    let here = || PathBuf::from(r"C:\work");
+    follow(&mut s, "notepad", program("notepad"));
+    let wants = s.f.wants();
+    let run =
+        |w: &Want| matches!(w, Want::Run(p, at) if p.ends_with("notepad.exe") && *at == here());
+    assert!(matches!(&wants[..], [w] if run(w)));
+    assert!(s.f.address.is_none());
+    // The terminal wants to be told where it is.
+    follow(&mut s, "WT", program("WT"));
+    let wants = s.f.wants();
+    assert!(matches!(&wants[..], [Want::Start("wt", at)] if *at == here()));
+    let page = "https://example.com";
+    follow(&mut s, page, Typed::Page(page.into()));
+    assert!(matches!(&s.f.wants()[..], [Want::Page(p)] if p == page));
+    // A folder of the list that is gone by then starts nothing, whatever it
+    // was called.
+    for to in [program("notepad"), Typed::Page(page.into())] {
+        s.key(Key::Letter('L'), CTRL);
+        s.text("no");
+        let Some(Want::Complete { ticket, .. }) = s.f.wants().pop() else {
+            panic!("nothing was looked up")
+        };
+        s.f.completed(ticket, vec!["notepad".into()]);
+        s.key(Key::Down, NONE);
+        s.key(Key::Enter, NONE);
+        let Some(Want::Follow { ticket, .. }) = s.f.wants().pop() else {
+            panic!("the folder was not followed")
+        };
+        s.f.followed(ticket, to);
+        assert!(s.f.wants().is_empty());
+        assert!(s.f.address.as_ref().unwrap().trouble.is_some());
+        s.key(Key::Escape, NONE);
+    }
+}
 /// Nobody knows whether something was ever there.
 #[test]
 fn what_is_not_there_is_not_found() {

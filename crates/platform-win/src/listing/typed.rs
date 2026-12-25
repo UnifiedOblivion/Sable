@@ -21,8 +21,11 @@ pub enum Typed {
     Folder(PathBuf),
     /// A file: its folder is shown with the file chosen.
     File(PathBuf, OsString),
-    /// One of the programs that open where they are called from.
-    Program(&'static str),
+    /// Nothing here has this name, and Windows starts this program by it. It is
+    /// for whoever wrote the text to say that it may start.
+    Program(PathBuf),
+    /// The same for a page of the web, which opens in the browser.
+    Page(String),
     Trouble(Trouble),
 }
 /// The path that text means, without a look at whether it is there.
@@ -132,11 +135,6 @@ pub fn follow_typed(text: &str, here: &Path) -> Typed {
         return Typed::Folder(place.path());
     }
     let here = &*base(here);
-    for program in ["cmd", "wt", "powershell", "pwsh"] {
-        if plain.eq_ignore_ascii_case(program) && !here.join(plain).exists() {
-            return Typed::Program(program);
-        }
-    }
     let place = plain
         .get(..6)
         .is_some_and(|p| p.eq_ignore_ascii_case("shell:"))
@@ -164,7 +162,15 @@ pub fn follow_typed(text: &str, here: &Path) -> Typed {
     };
     match (path.parent(), path.file_name()) {
         (Some(folder), Some(name)) if found != u32::MAX => Typed::File(folder.into(), name.into()),
-        _ => Typed::Trouble(Trouble::of(if code == 0 { 3 } else { code }, &path)),
+        _ => match Trouble::of(if code == 0 { 3 } else { code }, &path) {
+            Trouble::Gone(near) => {
+                let page = page_called(plain).map(Typed::Page);
+                let program = || program_called(plain).map(Typed::Program);
+                let gone = Typed::Trouble(Trouble::Gone(near));
+                page.or_else(program).unwrap_or(gone)
+            }
+            trouble => Typed::Trouble(trouble),
+        },
     }
 }
 /// A place by the shell's own name for it, where that is a folder on a drive.
@@ -269,7 +275,24 @@ mod tests {
             follow_typed(r"inner\none\such", &dir),
             Typed::Trouble(Trouble::Gone(dir.join("inner")))
         );
-        assert_eq!(follow_typed(" CMD ", &dir), Typed::Program("cmd"));
+        // A program and a page, where nothing here has that name. A file here
+        // that only begins with it is neither, and is not started.
+        dir.file("notepad.exe", 1);
+        for name in [" CMD ", "notepad"] {
+            let Typed::Program(at) = follow_typed(name, &dir) else {
+                panic!("{name} was not found")
+            };
+            assert!(!at.starts_with(&*dir), "{at:?}")
+        }
+        std::fs::create_dir(dir.join("control")).unwrap();
+        assert_eq!(
+            follow_typed("control", &dir),
+            Typed::Folder(dir.join("control"))
+        );
+        let file = Typed::File(dir.to_path_buf(), "notepad.exe".into());
+        assert_eq!(follow_typed("notepad.exe", &dir), file);
+        let page = "https://example.com/a?b";
+        assert_eq!(follow_typed(page, &dir), Typed::Page(page.into()));
         assert_eq!(follow_typed(r"D:\", &dir), Typed::Trouble(Trouble::KeptOut));
         let Typed::Folder(windows) = follow_typed("shell:windows", &dir) else {
             panic!("the shell's own name was not followed")
