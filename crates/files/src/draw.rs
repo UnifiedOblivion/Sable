@@ -430,8 +430,15 @@ impl Files {
         }
         let (text, loud) = self.status();
         let ink = if loud { WHITE } else { s.quiet() };
+        // What a search could not look into may take all the room there is.
+        let long = || c.renderer().line_width(&text, 12., TABULAR) > (end - x).min(400.);
         if loud {
             c.line_of(line(&text, x, y, end - x, 12., ink));
+        } else if long() {
+            c.line_of(Line {
+                weight: TABULAR,
+                ..line(&text, x, y, end - x, 12., ink)
+            });
         } else {
             marks::figure(c, s, &text, x, y, false);
         }
@@ -456,7 +463,14 @@ impl Files {
         let Some(f) = pane.folder.as_ref().filter(|_| !pane.is_slow(self.now)) else {
             return String::new();
         };
-        if f.chosen.count() > 0 {
+        let below = pane.reached().filter(|_| !f.filter.trim().is_empty());
+        if let Some((reached, stopped)) = below {
+            let all = match f.chosen.count() {
+                0 => words::found(f.count()),
+                n => words::selected(n, f.count(), f.chosen.bytes()),
+            };
+            words::search(all, pane.looks_below(), reached, stopped)
+        } else if f.chosen.count() > 0 {
             words::selected(f.chosen.count(), f.count(), f.chosen.bytes())
         } else if !f.filter.trim().is_empty() {
             words::shown(f.count(), f.all)

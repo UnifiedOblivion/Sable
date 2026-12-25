@@ -2,7 +2,10 @@
 //! that is known of a file. Nothing here owns a string of its own, so a
 //! million files are a handful of blocks of some fifty bytes a file.
 use super::Binned;
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 pub const FOLDER: u8 = 1;
 pub const HIDDEN: u8 = 2;
@@ -39,6 +42,26 @@ pub struct Listing {
     last: (u64, u16),
     /// For each file, where this is the bin. Empty for every folder.
     pub(super) binned: Vec<Binned>,
+    /// Where each file lies, where this is what a search has found. None for
+    /// every folder that was read.
+    within: Option<Box<Within>>,
+}
+/// Files of several folders, all of them below one. Each folder is written
+/// down once, as the way to it from there.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Within {
+    /// The folder of each file.
+    of: Vec<u32>,
+    ways: Vec<u8>,
+    /// Where each way ends.
+    end: Vec<u32>,
+}
+impl Within {
+    fn way(&self, folder: u32) -> &[u8] {
+        let to = self.end[folder as usize] as usize;
+        let from = folder.checked_sub(1).map_or(0, |f| self.end[f as usize]);
+        &self.ways[from as usize..to]
+    }
 }
 impl Default for Listing {
     fn default() -> Self {
@@ -54,12 +77,13 @@ impl Default for Listing {
             known: HashMap::new(),
             last: (0, 0),
             binned: vec![],
+            within: None,
         }
     }
 }
 
 /// Append UTF-16 as UTF-8. Runs of plain letters go eight at a time.
-fn narrow(src: &[u16], out: &mut Vec<u8>) {
+pub(super) fn narrow(src: &[u16], out: &mut Vec<u8>) {
     out.reserve(src.len() * 3 + 16);
     let mut i = 0;
     #[cfg(target_arch = "x86_64")]
@@ -193,9 +217,88 @@ impl Listing {
     pub fn all_names(&self) -> (&[u8], &[u32]) {
         (&self.names, &self.start)
     }
-    /// The entry with this name.
+    /// The entry with this name. Among what a search has found, only one that
+    /// lies in the folder itself, and in none below it.
     pub fn find(&self, name: &[u8]) -> Option<usize> {
-        (0..self.len()).find(|i| self.name(*i) == name)
+        self.find_at(b"", name)
+    }
+    /// The entry with this name in the folder that this way leads to.
+    pub fn find_at(&self, way: &[u8], name: &[u8]) -> Option<usize> {
+        (0..self.len()).find(|i| self.name(*i) == name && self.way(*i) == way)
+    }
+
+    /// What a search has found, before it has found anything.
+    pub fn of_search() -> Self {
+        Self {
+            within: Some(Box::default()),
+            ..Self::default()
+        }
+    }
+    /// Its files lie in several folders.
+    pub fn is_search(&self) -> bool {
+        self.within.is_some()
+    }
+    /// The way to the folder an entry lies in, from the one that was looked
+    /// through. Nothing where it is that folder itself, as in every listing
+    /// that is one folder.
+    pub fn way(&self, i: usize) -> &[u8] {
+        self.within.as_ref().map_or(b"", |w| w.way(w.of[i]))
+    }
+    /// The number of the folder an entry lies in. Two entries lie in one
+    /// folder where it is the same.
+    pub fn folder(&self, i: usize) -> u32 {
+        self.within.as_ref().map_or(0, |w| w.of[i])
+    }
+    /// The folder an entry lies in, by the path of the one that was read or
+    /// looked through.
+    pub fn folder_in(&self, top: &Path, i: usize) -> PathBuf {
+        match self.way(i) {
+            [] => top.into(),
+            way => {
+                let mut wide = vec![];
+                widen(way, &mut wide);
+                let way: std::ffi::OsString = std::os::windows::ffi::OsStringExt::from_wide(&wide);
+                top.join(way)
+            }
+        }
+    }
+    /// The path of an entry. This is the one place that puts a folder and a
+    /// name in it together: a name alone does not say which file is meant.
+    pub fn path_in(&self, top: &Path, i: usize) -> PathBuf {
+        self.folder_in(top, i).join(self.part(i))
+    }
+    /// One more folder of a search. Each is added once.
+    pub(crate) fn add_folder(&mut self, way: &[u8]) -> u32 {
+        let within = self.within.get_or_insert_default();
+        within.ways.extend(way);
+        within.end.push(within.ways.len() as u32);
+        within.end.len() as u32 - 1
+    }
+    /// An entry of another listing, as one that lies in this folder.
+    pub(crate) fn take(&mut self, other: &Self, i: usize, folder: u32) {
+        let from = self.names.len();
+        self.names.extend(other.name(i));
+        let kind = match other.is(i, FOLDER) {
+            true => 0,
+            false => self.kind_of(from),
+        };
+        self.start.push(self.names.len() as u32);
+        self.size.push(other.size[i]);
+        self.time.push(other.time[i]);
+        self.id.push(other.id[i]);
+        self.kind.push(kind);
+        self.flags.push(other.flags[i]);
+        self.within.get_or_insert_default().of.push(folder)
+    }
+    /// Empty it, and keep the room for the next folder.
+    pub(crate) fn clear(&mut self) {
+        self.names.clear();
+        self.start.truncate(1);
+        self.size.clear();
+        self.time.clear();
+        self.id.clear();
+        self.kind.clear();
+        self.flags.clear()
     }
     fn kind_of(&mut self, from: usize) -> u16 {
         let name = &self.names[from..];
@@ -257,7 +360,30 @@ impl Listing {
         self.time.shrink_to_fit();
         self.id.shrink_to_fit();
         self.kind.shrink_to_fit();
-        self.flags.shrink_to_fit()
+        self.flags.shrink_to_fit();
+        if let Some(w) = &mut self.within {
+            w.of.shrink_to_fit();
+            w.ways.shrink_to_fit();
+            w.end.shrink_to_fit()
+        }
+    }
+    /// What a search might have found, made by hand: each file with the way
+    /// to its folder before it.
+    pub fn sample_below<'a>(
+        files: impl IntoIterator<Item = (&'a str, &'a str, u64, i64, u32)>,
+    ) -> Self {
+        let mut all = Self::of_search();
+        let mut folders: HashMap<&str, u32> = HashMap::new();
+        for (way, name, size, time, attributes) in files {
+            let folder = match folders.get(way) {
+                Some(folder) => *folder,
+                None => all.add_folder(way.as_bytes()),
+            };
+            folders.insert(way, folder);
+            let one = Self::sample([(name, size, time, attributes)]);
+            all.take(&one, 0, folder)
+        }
+        all
     }
     /// A listing made by hand, for tests and pictures.
     pub fn sample<'a>(files: impl IntoIterator<Item = (&'a str, u64, i64, u32)>) -> Self {
@@ -285,9 +411,16 @@ impl Listing {
     /// Where entries of `old` are in this one: by the number the drive knows
     /// them by, or by name where a program wrote a new file in place of the
     /// old one. A file that was renamed is still the same file.
+    ///
+    /// What a search has found goes by its folder and its name. A number is
+    /// not enough there: one file may have a name in each of two folders.
     pub fn follow(&self, old: &Self, wanted: &[u32]) -> Vec<Option<u32>> {
         let mut found = vec![None; wanted.len()];
         if wanted.is_empty() {
+            return found;
+        }
+        if self.is_search() || old.is_search() {
+            self.follow_places(old, wanted, &mut found);
             return found;
         }
         let mut by_id: HashMap<u64, usize, Plain> = HashMap::default();
@@ -317,9 +450,32 @@ impl Listing {
         }
         found
     }
+    fn follow_places(&self, old: &Self, wanted: &[u32], found: &mut [Option<u32>]) {
+        let mut missing: HashMap<(&[u8], &[u8]), usize> = HashMap::new();
+        for (slot, &i) in wanted.iter().enumerate() {
+            let at = i as usize;
+            let place = (old.way(at), old.name(at));
+            // A search that goes on adds to what it has found, so nearly all
+            // of them are where they were.
+            if at < self.len() && (self.way(at), self.name(at)) == place {
+                found[slot] = Some(i)
+            } else {
+                missing.insert(place, slot);
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        for i in 0..self.len() {
+            if let Some(slot) = missing.get(&(self.way(i), self.name(i))) {
+                found[*slot] = Some(i as u32)
+            }
+        }
+    }
     /// Nothing in it differs from another reading of the same folder.
     pub fn same(&self, other: &Self) -> bool {
         self.names == other.names
+            && self.within == other.within
             && self.start == other.start
             && self.size == other.size
             && self.time == other.time
@@ -379,7 +535,7 @@ impl std::hash::BuildHasher for Plain {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{super::by_name, *};
 
     fn found(attributes: u32, id: u64) -> Found {
         Found {
@@ -442,6 +598,63 @@ mod tests {
             );
             assert_eq!(list.flags[0], state, "{attributes:x}")
         }
+    }
+    /// Three files with one name, and one of them with the number of another:
+    /// a file may have a name in each of two folders.
+    #[test]
+    fn what_a_search_has_found_goes_by_its_folder_and_its_name() {
+        let top = Path::new(r"C:\top");
+        let row = |way, name| (way, name, 1, 2, 0);
+        let old = Listing::sample_below([
+            row("", "same.txt"),
+            row("a", "same.txt"),
+            row(r"a\ä b", "same.txt"),
+            row("a", "other.txt"),
+        ]);
+        let paths = |list: &Listing| -> Vec<PathBuf> {
+            (0..list.len()).map(|i| list.path_in(top, i)).collect()
+        };
+        let wanted = [
+            r"C:\top\same.txt",
+            r"C:\top\a\same.txt",
+            r"C:\top\a\ä b\same.txt",
+            r"C:\top\a\other.txt",
+        ];
+        assert_eq!(paths(&old), wanted.map(PathBuf::from));
+        assert_eq!(old.folder_in(top, 0), top);
+        assert!(old.is_search() && old.id(0) == old.id(1));
+        assert_eq!(
+            (old.folder(1), old.folder(0)),
+            (old.folder(3), old.folder(0))
+        );
+        assert_ne!(old.folder(1), old.folder(2));
+        // By a name alone it is the one in the folder itself, or none.
+        assert_eq!(old.find(b"same.txt"), Some(0));
+        assert_eq!(old.find(b"other.txt"), None);
+        assert_eq!(old.find_at(b"a", b"same.txt"), Some(1));
+        // The search goes on, or another one finds them in another order.
+        let more = Listing::sample_below([
+            row("", "same.txt"),
+            row("a", "same.txt"),
+            row(r"a\ä b", "same.txt"),
+            row("a", "other.txt"),
+            row("b", "same.txt"),
+        ]);
+        let all = [0, 1, 2, 3];
+        assert_eq!(more.follow(&old, &all), all.map(Some));
+        let other = Listing::sample_below([
+            row("b", "same.txt"),
+            row(r"a\ä b", "same.txt"),
+            row("", "same.txt"),
+        ]);
+        assert_eq!(other.follow(&old, &all), [Some(2), None, Some(1), None]);
+        assert!(!other.same(&old) && !more.same(&old) && old.same(&old.clone()));
+        // A folder is followed into a search of it.
+        let folder = Listing::sample([("other.txt", 1, 2, 0), ("same.txt", 1, 2, 0)]);
+        assert_eq!(old.follow(&folder, &[0, 1]), [None, Some(0)]);
+        assert_eq!(folder.path_in(top, 1), old.path_in(top, 0));
+        // Of one name, the order of the folders settles which comes first.
+        assert_eq!(by_name(&other), [2, 1, 0])
     }
     #[test]
     fn a_file_is_followed_through_a_rename_and_a_rewrite() {

@@ -208,9 +208,8 @@ impl Manager {
     pub fn let_go(&mut self, i: usize) {
         self.menu_owner_goes(self.windows[i].hwnd);
         let w = self.windows.remove(i);
-        let panes = w.files.tabs.iter().flat_map(|t| &t.panes);
-        for going in panes.filter_map(|p| p.going.as_ref()) {
-            self.work.stop(going.ticket)
+        for ticket in w.files.tickets() {
+            self.work.stop(ticket)
         }
         // Whoever waits for it need not wait until their time is over.
         w.asked.iter().for_each(|a| a.refuse());
@@ -262,6 +261,28 @@ impl Manager {
                 };
                 drop(shared);
                 self.work.read(ticket, path, sort, view)
+            }
+            Want::Below {
+                ticket,
+                path,
+                text,
+                sort,
+            } => {
+                if !f.awaits(ticket) {
+                    return;
+                }
+                let shared = self.shared.borrow();
+                let of = work::Hunt {
+                    ticket,
+                    hands: shared.hands(&path),
+                    choices: shared.choices,
+                    px: f.icon_px(),
+                    path,
+                    text,
+                    sort,
+                };
+                drop(shared);
+                self.work.below(of)
             }
             Want::Stop(ticket) => self.work.stop(ticket),
             Want::Order {

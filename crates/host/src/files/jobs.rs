@@ -157,6 +157,10 @@ pub struct Job {
     pace: Pace,
     /// Something was done since it began to wait.
     passed: bool,
+    /// All that was named lies on one drive, as far as the paths say it.
+    together: bool,
+    /// It writes files, and does not only give them another name or place.
+    writes: bool,
     /// What its report comes to, once it is over.
     sum: Sum,
 }
@@ -174,6 +178,8 @@ impl Job {
             round: 0,
             pace: Pace::default(),
             passed: false,
+            together: false,
+            writes: false,
             sum: Sum::default(),
         }
     }
@@ -432,11 +438,12 @@ impl Board {
     pub fn asking(&self) -> impl Iterator<Item = &Job> {
         self.jobs.iter().filter(|j| !j.questions().is_empty())
     }
-    fn asked(&mut self, number: u128, kind: Kind, about: About) {
+    fn asked(&mut self, number: u128, kind: Kind, about: About, together: bool) {
         self.jobs.push(Job {
             own: true,
             kind: Some(kind),
             about,
+            together,
             ..Job::new(number)
         })
     }
@@ -578,6 +585,7 @@ impl Board {
                 };
                 job.pace.take(&far, now);
                 job.begun = true;
+                job.writes |= p.all_bytes > 0;
                 State::Works(far)
             }
             Hear::Halted(why) => {
@@ -805,9 +813,17 @@ impl Jobs {
             Ask::Restore(_) => Kind::Restore,
             Ask::EmptyBin(_) => Kind::EmptyBin,
         };
+        let together = match &ask {
+            Ask::Copy(from, ..) | Ask::Move(from, _) => {
+                let drive =
+                    |p: &PathBuf| p.components().next().map(|c| key(c.as_os_str().as_ref()));
+                from.windows(2).all(|w| drive(&w[0]) == drive(&w[1]))
+            }
+            _ => false,
+        };
         let about = talked::About::of(&ask).into();
         let number = self.client.ask(ask);
-        self.board.asked(number, kind, about);
+        self.board.asked(number, kind, about, together);
         number
     }
     /// Answers to what a job asks, by the number of each question. What is
@@ -865,7 +881,7 @@ impl Jobs {
             to: None,
             of: Some(turn.id),
         };
-        self.board.asked(number, kind, about);
+        self.board.asked(number, kind, about, false);
         number
     }
     /// Who has this file open. Comes back as [`Said::Holders`].
@@ -882,8 +898,22 @@ impl Jobs {
         self.board.small.insert(number, Small::OnDrive);
         number
     }
+    /// The same job without these files: somebody knows of them already.
+    pub fn leave_out(&mut self, number: u128, which: impl Fn(&(PathBuf, Ended)) -> bool) {
+        self.correct(number, |report| {
+            let folders: HashSet<u32> = report.folders.drain(..).collect();
+            let all = std::mem::take(&mut report.rest).into_iter().enumerate();
+            for (i, it) in all.filter(|(_, it)| !which(it)) {
+                if folders.contains(&(i as u32)) {
+                    report.folders.push(report.rest.len() as u32)
+                }
+                report.rest.push(it)
+            }
+        })
+    }
     /// How a job ended, in the words of whoever asked for it: the engine does
-    /// not know why it was given an answer, or what somebody knows already.
+    /// not know why it was given an answer. None of `rest` may go here, for
+    /// `folders` counts in it: see [`Jobs::leave_out`].
     pub fn correct(&mut self, number: u128, with: impl FnOnce(&mut Report)) {
         let Some(job) = self.board.job_mut(number) else {
             return;

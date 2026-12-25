@@ -98,7 +98,10 @@ impl Files {
     /// The open folder, once it is there.
     fn open_folder(&self) -> Option<On> {
         let f = self.pane().folder.as_ref()?;
-        Some(On::Folder(f.path.clone()))
+        Some(match f.list.is_search() {
+            true => On::Found(f.path.clone()),
+            false => On::Folder(f.path.clone()),
+        })
     }
     fn at_spot(&self, spot: Spot) -> Option<On> {
         match spot {
@@ -158,6 +161,10 @@ impl Files {
                 None => return false,
             }
         };
+        let into = matches!(what, Do::Act(Act::Paste | Act::NewFolder));
+        if into && self.can.change && self.takes_nothing() {
+            return true;
+        }
         let on = match &what {
             Do::Act(Act::Paste | Act::NewFolder) => self.open_folder(),
             Do::Act(_) => self.picked(),
@@ -212,6 +219,9 @@ impl Files {
                     let to = Whole::Out(Box::new(tab), 120., 80.);
                     self.want(Want::Window(to))
                 }
+            }
+            Do::Act(Act::Paste | Act::NewFolder) if matches!(on, On::Found(_)) => {
+                self.takes_nothing();
             }
             Do::Act(act) => {
                 let change = match act {

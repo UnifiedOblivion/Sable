@@ -175,10 +175,84 @@ impl Drop for Open {
     }
 }
 pub(super) fn open(path: &Path) -> std::result::Result<Open, Trouble> {
+    open_named(path).map(|(folder, _)| folder)
+}
+/// The same, with the name Windows has for it once every link on the way is
+/// followed. Nothing where a drive has no such answer.
+pub(super) fn open_named(path: &Path) -> std::result::Result<(Open, Vec<u16>), Trouble> {
     waits::may();
     if out_of_reach(path) {
         return Err(Trouble::KeptOut);
     }
+    let folder = open_as(path, FILE_FLAG_BACKUP_SEMANTICS)?;
+    let real = real_name(&folder);
+    // A link on another drive may lead to one that is left alone.
+    if kept_out(Path::new(&std::ffi::OsString::from_wide(&real))) {
+        return Err(Trouble::KeptOut);
+    }
+    Ok((folder, real))
+}
+/// A folder below one that is read already, for whoever goes through all of
+/// them. None where it is not what its own folder said it is: it has become a
+/// link, or its content lies in a cloud now. `real` is the name it has if no
+/// folder on the way has become a link either.
+pub(super) fn open_below(
+    path: &Path,
+    real: Option<&[u16]>,
+) -> std::result::Result<Option<Open>, Trouble> {
+    waits::may();
+    let reach = match real {
+        Some(_) => kept_out(path),
+        None => out_of_reach(path),
+    };
+    if reach {
+        return Err(Trouble::KeptOut);
+    }
+    // The link itself is opened and not what is behind it, and nothing comes
+    // down from a cloud for it.
+    let how = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL;
+    let folder = open_as(path, how)?;
+    let mut is = FILE_ATTRIBUTE_TAG_INFO::default();
+    let known = unsafe {
+        GetFileInformationByHandleEx(
+            folder.0,
+            FileAttributeTagInfo,
+            (&raw mut is).cast(),
+            size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32,
+        )
+    };
+    let marks = Found {
+        size: 0,
+        time: 0,
+        born: 0,
+        attributes: is.FileAttributes,
+        id: 0,
+        tag: is.ReparseTag,
+    };
+    if known.is_ok() && marks.flags() & (LINK | AWAY) != 0 {
+        return Ok(None);
+    }
+    let Some(real) = real else {
+        return Ok(Some(folder));
+    };
+    match real_name(&folder) {
+        name if name == real => Ok(Some(folder)),
+        name if name.is_empty() => Err(Trouble::last(path)),
+        _ => Ok(None),
+    }
+}
+fn real_name(folder: &Open) -> Vec<u16> {
+    let mut name = [0u16; 8];
+    let len = unsafe { GetFinalPathNameByHandleW(folder.0, &mut name, FILE_NAME_NORMALIZED) };
+    if len == 0 {
+        return vec![];
+    }
+    let mut full = vec![0u16; len as usize + 1];
+    let len = unsafe { GetFinalPathNameByHandleW(folder.0, &mut full, FILE_NAME_NORMALIZED) };
+    full.truncate(len as usize);
+    full
+}
+fn open_as(path: &Path, how: FILE_FLAGS_AND_ATTRIBUTES) -> std::result::Result<Open, Trouble> {
     let name = verbatim(path);
     let handle = unsafe {
         CreateFileW(
@@ -187,7 +261,7 @@ pub(super) fn open(path: &Path) -> std::result::Result<Open, Trouble> {
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             None,
             OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS,
+            how,
             None,
         )
     };
@@ -206,17 +280,6 @@ pub(super) fn open(path: &Path) -> std::result::Result<Open, Trouble> {
     };
     if known.is_ok() && basic.FileAttributes & 0x10 == 0 {
         return Err(Trouble::NotFolder);
-    }
-    // A link on another drive may lead to one that is left alone.
-    let mut name = [0u16; 8];
-    let len = unsafe { GetFinalPathNameByHandleW(handle.0, &mut name, FILE_NAME_NORMALIZED) };
-    if len > 0 {
-        let mut full = vec![0u16; len as usize + 1];
-        let len = unsafe { GetFinalPathNameByHandleW(handle.0, &mut full, FILE_NAME_NORMALIZED) };
-        full.truncate(len as usize);
-        if kept_out(Path::new(&std::ffi::OsString::from_wide(&full))) {
-            return Err(Trouble::KeptOut);
-        }
     }
     Ok(handle)
 }

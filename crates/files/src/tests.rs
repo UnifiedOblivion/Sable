@@ -3,6 +3,7 @@
 use super::*;
 use crate::folder::tests::loaded;
 use platform_win::listing::{Called, Drive, DriveKind, Home, Typed, Used};
+pub(crate) mod below;
 mod choices;
 mod groups;
 mod icons;
@@ -278,8 +279,9 @@ fn a_filter_is_typed_and_left_again() {
     assert_eq!((s.names().len(), s.chosen().len()), (4, 1));
     s.key(Key::Letter('F'), CTRL);
     s.text("nothing has this");
-    assert_eq!(s.f.state(0).unwrap().step, words::CLEAR_FILTER);
-    s.press(Spot::Step(0));
+    // What the list offers then is told in `tests/below.rs`.
+    assert_eq!(s.f.state(0).unwrap().step, words::LOOK_BELOW);
+    s.press(Spot::ClearFilter(0));
     assert_eq!(s.names().len(), 4)
 }
 #[test]
@@ -1132,6 +1134,7 @@ fn lies_apart(pages: bool) {
                         s,
                         Spot::CloseTab(_)
                             | Spot::ClearFilter(_)
+                            | Spot::Below(_)
                             | Spot::Eject(_)
                             | Spot::Out(..)
                             | Spot::Crumb(..)

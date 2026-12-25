@@ -49,6 +49,10 @@ pub struct Rules {
     pub turn: AtomicBool,
     /// The drive below this folder was pulled out.
     pub gone: Mutex<Option<PathBuf>>,
+    /// This folder of the room is another drive.
+    pub other: Mutex<Option<PathBuf>>,
+    /// Nobody may open this folder.
+    pub closed: Mutex<Option<PathBuf>>,
     /// These have the file open, whoever asks.
     pub held: Mutex<Vec<Holder>>,
     /// The worker is a process of its own, which can be ended by force.
@@ -285,8 +289,21 @@ impl Pretend {
 }
 impl Sys for Pretend {
     fn folder(&self, at: &Path, will: Will) -> Res<Folder> {
-        let folder = self.real.folder(at, will)?;
+        let mut folder = self.real.folder(at, will)?;
         self.there(&folder, Call::Folder)?;
+        let dos = plain(&folder.dos);
+        if self.rules.closed.lock().unwrap().as_ref() == Some(&dos) {
+            return Err(Fault::new(Call::Folder, 5));
+        }
+        let other = self.rules.other.lock().unwrap();
+        if other.as_ref().is_some_and(|o| dos.starts_with(o)) {
+            let id = VolumeId { guid: 2, serial: 2 };
+            folder.volume = Arc::new(Volume {
+                id,
+                ..(*folder.volume).clone()
+            });
+            folder.stamp.volume = id
+        }
         Ok(folder)
     }
     fn open(&self, at: &Folder, name: &Name, how: How) -> Res<File> {

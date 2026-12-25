@@ -1,7 +1,10 @@
 //! One pane: the folder it shows, the one it is on its way to, and where it
 //! has been. The old folder stays in sight until the new one is whole.
 use crate::{
-    shown::Drift, ticket, Choices, Field, Folder, Grid, Loaded, Page, Room, Shape, View, Want,
+    below::{Below, Names, Sought},
+    grid::LINE,
+    shown::Drift,
+    ticket, Choices, Field, Folder, Grid, Loaded, Page, Room, Shape, View, Want,
 };
 use platform_win::listing::{arranged, By, Groups, Head, Listing, Moment, Sort, Trouble};
 use std::{
@@ -74,6 +77,8 @@ pub struct Visit {
     pub(crate) folded: Vec<Head>,
     /// How a place that is no folder was left.
     pub(crate) page: Option<Page>,
+    /// It was looked below it as well, for this.
+    pub(crate) below: Option<Sought>,
 }
 /// More names than this are not remembered with a folder.
 const NAMES: usize = 1000;
@@ -163,6 +168,9 @@ pub struct Pane {
     rest: Option<Visit>,
     /// What a job that is over has done to its folder.
     pub(crate) expected: Option<crate::expect::Expected>,
+    /// The filter goes on into the folders below. Then `folder` is what was
+    /// found in all of them, once there is a word to look for.
+    pub(crate) below: Option<Below>,
 }
 impl Default for Pane {
     fn default() -> Self {
@@ -194,17 +202,24 @@ impl Pane {
             slide: None,
             rest: None,
             expected: None,
+            below: None,
         }
     }
     /// The same folder in another pane, which reads it for itself.
     pub fn twin(&self) -> Self {
+        let mut rest = self.visit();
+        if rest.below.take().is_some() {
+            // As a filter, a search is that of its own pane, and nothing is
+            // looked through that nobody asked for.
+            rest.top = 0.
+        }
         Self {
             path: self.path.clone(),
             back: self.back.clone(),
             forward: self.forward.clone(),
             columns: self.columns.clone(),
             shape: self.shape,
-            rest: Some(self.visit()),
+            rest: Some(rest),
             ..Self::new()
         }
     }
@@ -217,7 +232,29 @@ impl Pane {
         }
     }
     pub(crate) fn grid(&self, room: Room) -> Grid {
-        self.shape.grid(room)
+        let mut g = self.shape.grid(room);
+        if self.is_found() && !g.is_list() {
+            // Under its name stands the folder a file was found in.
+            g.high += LINE
+        }
+        g
+    }
+    /// Its files are others from here on, which stand so. How the ones before
+    /// stood says nothing about them.
+    pub(crate) fn stands(&mut self, g: Grid) {
+        self.grid = Some(g)
+    }
+    /// How its files stood in the last picture, and how wide their icons were
+    /// in pixels.
+    pub(crate) fn grid_now(&self) -> Option<Grid> {
+        self.grid
+    }
+    pub(crate) fn icons_px(&self) -> u32 {
+        self.px
+    }
+    /// The order that was asked for is that of other files.
+    pub(crate) fn forget_order(&mut self) {
+        self.order = None
     }
     /// The files are about to be put in their places. Where those are others
     /// than before, what was looked at stays in sight.
@@ -271,6 +308,10 @@ impl Pane {
         f.unfold_for(&found);
         let shown = |i: &u32| f.row_of(*i).is_some();
         if !f.filter.is_empty() && !found.iter().all(shown) {
+            if self.below.is_some() {
+                // They are looked for by other words. The folder has them.
+                return false;
+            }
             self.filter = Field::default();
             f.set_filter("")
         }
@@ -286,6 +327,13 @@ impl Pane {
     pub(crate) fn bound_to(&self, ticket: u64) -> Option<(Shape, &Visit)> {
         let going = self.going.as_ref().filter(|g| g.ticket == ticket)?;
         Some((going.view.shape, &going.visit))
+    }
+    /// What is to be looked for below the folder that is on its way, and what
+    /// was chosen of it.
+    pub(crate) fn seeks(&self) -> Option<(Sought, Names)> {
+        let g = self.going.as_ref().filter(|_| self.is_awaited())?;
+        let chosen = (g.visit.chosen.clone(), g.visit.cursor.clone());
+        Some((g.visit.below.clone()?, chosen))
     }
     /// Somebody waits for the folder. A second look at one that is in sight
     /// keeps nobody waiting.
@@ -304,7 +352,9 @@ impl Pane {
     }
     /// When it has to be drawn again although nothing happens.
     pub(crate) fn wake_at(&self, now: f64) -> Option<f64> {
-        (self.is_awaited() && !self.is_slow(now)).then(|| self.wait_ends())
+        let waits = (self.is_awaited() && !self.is_slow(now)).then(|| self.wait_ends());
+        let all = waits.into_iter().chain(self.below_wakes(now));
+        all.min_by(f64::total_cmp)
     }
     fn visit(&self) -> Visit {
         if let Some(rest) = &self.rest {
@@ -313,13 +363,11 @@ impl Pane {
         let mut visit = Visit {
             path: self.path.clone(),
             page: self.page.clone(),
+            below: self.to_seek(),
             ..Default::default()
         };
         if let Some(f) = &self.folder {
-            let name = |i: u32| match f.called.get(&i) {
-                Some(called) => called.name.clone().into(),
-                None => f.list.part(i as usize),
-            };
+            let name = |i: u32| f.known_as(i);
             visit.top = f.top;
             visit.folded = f.folded.clone();
             visit.cursor = f.cursor.map(name);
@@ -330,9 +378,10 @@ impl Pane {
         visit
     }
     /// Let the files go. The pane reads them again when it is next seen.
-    pub(crate) fn let_go(&mut self) -> Option<Want> {
+    pub(crate) fn let_go(&mut self) -> Vec<Want> {
         let going = self.going.take();
-        let stop = going.as_ref().map(|g| Want::Stop(g.ticket));
+        let mut stop: Vec<Want> = self.end_below().into_iter().collect();
+        stop.extend(going.as_ref().map(|g| Want::Stop(g.ticket)));
         self.rest = Some(match going {
             Some(g) if g.then != Then::Again => {
                 self.path = g.path;
@@ -341,6 +390,7 @@ impl Pane {
             _ => self.visit(),
         });
         self.folder = None;
+        self.below = None;
         self.page = None;
         self.trouble = None;
         self.partly = false;
@@ -359,6 +409,10 @@ impl Pane {
         let mut wants = vec![];
         if let Some(old) = self.going.take() {
             wants.push(Want::Stop(old.ticket))
+        }
+        if then != Then::Again {
+            // Whoever goes elsewhere looks for nothing here.
+            wants.extend(self.end_below())
         }
         if let Some(page) = Page::of(&visit) {
             // Nothing is read for it, so it is there already.
@@ -491,9 +545,13 @@ impl Pane {
     /// found again, which may be in the rest.
     pub(crate) fn begin(&mut self, some: Loaded, choices: Choices, room: Room) -> Option<Want> {
         let going = self.going.as_ref()?;
+        if going.then == Then::Again && self.is_found() {
+            return None;
+        }
         let shown = self.folder.as_ref().map_or(0, |f| f.list.len());
         let v = &going.visit;
         let from_the_top = v.top == 0. && v.cursor.is_none() && v.chosen.is_empty();
+        let from_the_top = from_the_top && v.below.is_none();
         let takes = if self.reads_on() && going.then == Then::Again {
             some.list.len() > shown
         } else {
@@ -522,15 +580,18 @@ impl Pane {
         room: Room,
     ) -> Option<Want> {
         let going = self.going.take()?;
+        self.partly = false;
+        if going.then == Then::Again && self.is_found() {
+            return self.here_again(answer, room);
+        }
         let sort = self.sort();
         self.order = None;
-        self.partly = false;
         if going.then == Then::Again && self.folder.is_some() {
             match answer {
                 Ok(new) => {
                     let g = self.grid(room);
                     let f = self.folder.as_mut().expect("it was there");
-                    f.follow(new, &g);
+                    f.follow(new, &g, None);
                     f.top = f.top.clamp(0., f.most(&g, room.high));
                     if std::mem::take(&mut f.renamed) {
                         // It may stand elsewhere with its new name.
@@ -586,7 +647,9 @@ impl Pane {
     /// It is somewhere else now. Where it was goes on the way back or forward.
     fn land(&mut self, then: Then, path: PathBuf, view: View) {
         let was = self.visit();
-        let elsewhere = was.path != path;
+        // From what was found below a folder, the folder itself is another
+        // place, and there is a way back.
+        let elsewhere = was.path != path || was.below.is_some();
         let push = |all: &mut Vec<Visit>| {
             if !was.path.as_os_str().is_empty() {
                 all.push(was);
@@ -618,6 +681,7 @@ impl Pane {
         self.shape = view.shape;
         self.grid = None;
         self.filter = Field::default();
+        self.below = None;
         self.glide = None;
         self.slide = None
     }

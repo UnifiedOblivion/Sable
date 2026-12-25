@@ -282,13 +282,20 @@ pub fn over(job: &Job) -> String {
         (_, named) if sum.whole => Some(sum.done.min(named)),
         _ => (sum.each && sum.done + sum.not == named).then_some(sum.done),
     };
-    let mut out = match (sum.done, known) {
-        (0, _) => String::new(),
-        (_, Some(done)) => did(job, done),
-        (_, None) => in_part(job),
+    // Of a folder of which only a part is done, the files in it are counted.
+    let files = job.files().filter(|_| known.is_none());
+    let mut out = match (sum.done, known, files) {
+        (0, ..) => String::new(),
+        (_, Some(done), _) => did(job, done),
+        (.., Some(files)) => done_to(job.kind, &self::files(files.done)),
+        _ => in_part(job),
     };
-    let ended = match known {
-        None if sum.done > 0 => "the rest cancelled".into(),
+    let ended = match (known, files) {
+        // Where no file is left, it is a folder that is still to be emptied.
+        (None, Some(files)) if files.cancelled > 0 => {
+            format!("{} cancelled", counted(files.cancelled))
+        }
+        (None, _) if sum.done > 0 => "the rest cancelled".into(),
         _ => format!("{} cancelled", counted(sum.cancelled)),
     };
     for (n, text) in [
@@ -306,8 +313,14 @@ pub fn over(job: &Job) -> String {
         false => out,
     }
 }
-/// Some of it is done and some is not, and how many files that is nobody has
-/// said: the engine counts the folders among them.
+fn files(n: usize) -> String {
+    match n {
+        1 => "1 file".into(),
+        n => format!("{} files", counted(n)),
+    }
+}
+/// Some of it is done and some is not, and how many files that is nobody knows:
+/// a folder that goes as a whole counts as one of them.
 fn in_part(job: &Job) -> String {
     let did = match job.kind {
         Some(Kind::Copy) => "copied",
@@ -333,6 +346,12 @@ fn did(job: &Job, done: usize) -> String {
         _ => items(done),
     };
     match job.kind {
+        Some(Kind::EmptyBin) => format!("{} deleted for good", items(done)),
+        kind => done_to(kind, &what),
+    }
+}
+fn done_to(kind: Option<Kind>, what: &str) -> String {
+    match kind {
         Some(Kind::Copy) => format!("{what} copied"),
         Some(Kind::Move) => format!("{what} moved"),
         Some(Kind::Rename) => format!("{what} renamed"),
@@ -340,7 +359,7 @@ fn did(job: &Job, done: usize) -> String {
         Some(Kind::Recycle) => format!("{what} moved to the Recycle Bin"),
         Some(Kind::Delete) => format!("{what} deleted"),
         Some(Kind::Restore) => format!("{what} restored"),
-        Some(Kind::EmptyBin) => format!("{} deleted for good", items(done)),
+        Some(Kind::EmptyBin) => format!("{what} deleted for good"),
         Some(Kind::Undo) => "Undone".into(),
         Some(Kind::Redo) => "Done again".into(),
         None => "Done".into(),

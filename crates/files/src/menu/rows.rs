@@ -199,6 +199,11 @@ fn of_files(p: &Picked, can: Can) -> Vec<Row> {
     } else {
         words::COPY_PATHS
     };
+    let reveal = only_if(
+        p.is_found() && !p.scattered,
+        Row::new(Do::Deed(Deed::Reveal), words::REVEAL, Glyph::Folder, ""),
+    );
+    let open = open.into_iter().chain(reveal).collect();
     groups([
         open,
         [
@@ -236,7 +241,10 @@ fn of_files(p: &Picked, can: Can) -> Vec<Row> {
         .into_iter()
         .flatten()
         .collect(),
-        only_if(guest, whole()).into_iter().collect(),
+        // Windows' menu is always that of one folder.
+        only_if(guest && !p.scattered, whole())
+            .into_iter()
+            .collect(),
     ])
 }
 fn terminal() -> Row {
@@ -308,13 +316,26 @@ pub(super) fn own(files: &Files, on: &On) -> Vec<Row> {
         On::Files(p) => of_files(p, can),
         On::Binned(p) => of_binned(p, can),
         On::Folder(_) if on.place() == Some(Place::Bin) => of_bin(can),
-        On::Folder(_) => of_folder(files, can),
+        On::Folder(_) => of_folder(files, can, false),
+        On::Found(_) => of_folder(files, can, true),
         On::Place(_) => of_place(on.place(), can),
         On::Tab(i, _) => of_tab(files, *i, on.place().is_none()),
         On::Dropped(_, verbs) => of_dropped(verbs),
     }
 }
-fn of_folder(files: &Files, can: Can) -> Vec<Row> {
+/// `found` where it is no folder, but what was found below one. Nothing can be
+/// put there, and the rows for that say so.
+fn of_folder(files: &Files, can: Can, found: bool) -> Vec<Row> {
+    let into = |act, glyph| match found {
+        true => Row {
+            stand: Stand::Off,
+            keys: "",
+            aside: words::NOT_FOUND.into(),
+            ..Row::act(act, glyph)
+        },
+        false => Row::act(act, glyph),
+    };
+    let guest = can.guest && !found;
     let hidden = Row {
         trail: Trail::Check(files.choices().hidden),
         ..Row::new(
@@ -331,8 +352,8 @@ fn of_folder(files: &Files, can: Can) -> Vec<Row> {
             refresh(),
         ],
         [
-            only_if(can.change && can.paste, Row::act(Act::Paste, Glyph::Paste)),
-            only_if(can.change, Row::act(Act::NewFolder, Glyph::Folder)),
+            only_if(can.change && can.paste, into(Act::Paste, Glyph::Paste)),
+            only_if(can.change, into(Act::NewFolder, Glyph::Folder)),
             only_if(files.can(Deed::Undo), turn(files, false)),
             only_if(files.can(Deed::Redo), turn(files, true)),
         ]
@@ -347,7 +368,7 @@ fn of_folder(files: &Files, can: Can) -> Vec<Row> {
         .into_iter()
         .flatten()
         .collect(),
-        only_if(can.guest, whole()).into_iter().collect(),
+        only_if(guest, whole()).into_iter().collect(),
     ])
 }
 /// A step back, or forward again. It says what that is about.

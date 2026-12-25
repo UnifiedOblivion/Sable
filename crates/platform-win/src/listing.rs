@@ -6,6 +6,7 @@
 //! none of it may run on a thread that owns a window. See [`waits`].
 use super::*;
 
+mod below;
 mod bin;
 mod eject;
 mod entries;
@@ -23,6 +24,7 @@ mod sort;
 mod typed;
 pub mod waits;
 mod watch;
+pub use below::*;
 pub use bin::*;
 pub use eject::*;
 pub use entries::*;

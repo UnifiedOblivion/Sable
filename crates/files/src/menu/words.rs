@@ -18,6 +18,10 @@ pub const SHARE: &str = "Share";
 pub const TERMINAL: &str = "Open in terminal";
 pub const PROPERTIES: &str = "Properties";
 pub const MORE: &str = "More options";
+/// For what was found in a folder below: go to the folder it lies in.
+pub const REVEAL: &str = "Show in its folder";
+/// Beside what cannot be done among the files of several folders.
+pub const NOT_FOUND: &str = "not in a search";
 pub const SORT: &str = "Sort by";
 pub const HIDDEN: &str = "Show hidden files";
 pub const REFRESH: &str = "Refresh";

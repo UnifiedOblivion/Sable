@@ -53,6 +53,8 @@ pub enum Spot {
     Path(usize),
     Filter(usize),
     ClearFilter(usize),
+    /// How far the filter reaches: this folder, or those below it as well.
+    Below(usize),
     /// The button with the ways to show a folder.
     View,
     Split,
@@ -323,7 +325,18 @@ impl Files {
             let tools = if last { right - 3. * TOOL } else { end };
             let short = tools - from < 356.;
             let open = !pane.filter.text.is_empty()
+                || pane.is_below()
                 || i == self.at_pane() && self.part == crate::Part::Filter;
+            // How far the filter reaches. Where there is room it is a word.
+            let below = self.looks_further(i).filter(|_| open).map(|_| {
+                let wide = |word| r.line_width(word, SMALL, 0) + 14.;
+                let word = wide(words::THIS_FOLDER).max(wide(words::AND_BELOW));
+                if tools - from < 440. {
+                    22.
+                } else {
+                    word
+                }
+            });
             // At rest it is as wide as its word, and opens to be written in.
             let wide = match (short, open) {
                 (true, false) => 30.,
@@ -331,6 +344,7 @@ impl Files {
                 (_, true) => 180.,
                 _ => 28. + r.line_width(words::FILTER, TEXT, 0) + 10.,
             };
+            let wide = wide + below.map_or(0., |b| b + 2.);
             let filter = Rect::new(tools - wide - 2., y, wide, 28.);
             let path = Rect::new(from, y, (filter.x - 4. - from).max(0.), 28.);
             // Without columns the files have all of the sheet.
@@ -346,9 +360,16 @@ impl Files {
             };
             self.lay_crumbs(l, &mut p, i, r);
             l.add(Spot::Filter(i), filter, words::FILTER);
+            let mut free = filter.right() - 4.;
             if !pane.filter.text.is_empty() {
-                let at = Rect::new(filter.right() - 24., y + 4., 20., 20.);
-                l.add(Spot::ClearFilter(i), at, words::CLEAR_FILTER)
+                free -= 20.;
+                let at = Rect::new(free, y + 4., 20., 20.);
+                l.add(Spot::ClearFilter(i), at, words::CLEAR_FILTER);
+                free -= 2.
+            }
+            if let Some(wide) = below {
+                let at = Rect::new(free - wide, y + 4., wide, 20.);
+                l.add(Spot::Below(i), at, words::BELOW)
             }
             l.panes.push(p);
             x = end + GAP
