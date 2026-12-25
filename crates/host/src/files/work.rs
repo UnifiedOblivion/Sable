@@ -187,6 +187,17 @@ impl Work {
     }
     /// Start the programs of files, one after another.
     pub fn open(&self, hwnd: HWND, paths: Vec<PathBuf>) {
+        #[cfg(test)]
+        {
+            let _ = hwnd;
+            println!("OPENS {paths:?}");
+            return;
+        }
+        #[cfg(not(test))]
+        self.open_really(hwnd, paths)
+    }
+    #[cfg_attr(test, allow(dead_code))]
+    fn open_really(&self, hwnd: HWND, paths: Vec<PathBuf>) {
         let (post, hwnd) = (self.post.clone(), hwnd.0 as isize);
         away("open", move || {
             for path in paths {
@@ -202,6 +213,17 @@ impl Work {
     }
     /// Start a program where a folder is. Not every PC has the terminal.
     pub fn start(&self, hwnd: HWND, program: &'static str, folder: PathBuf) {
+        #[cfg(test)]
+        {
+            let _ = hwnd;
+            println!("STARTS {program} in {folder:?}");
+            return;
+        }
+        #[cfg(not(test))]
+        self.start_really(hwnd, program, folder)
+    }
+    #[cfg_attr(test, allow(dead_code))]
+    fn start_really(&self, hwnd: HWND, program: &'static str, folder: PathBuf) {
         let (post, hwnd) = (self.post.clone(), hwnd.0 as isize);
         away("start", move || {
             let words = (program == "wt").then_some("-d .");
