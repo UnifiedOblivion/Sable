@@ -237,6 +237,7 @@ pub fn web(here: &Here, said: Option<&str>, what: &Web) -> Result<Worked, Not> {
             Some(browser) => Ok(bring(here, &browser.app)?.of(&browser.app.name)),
             None => none(),
         },
+        Web::WhichTab => Ok(not("Go to the tab you mean and say “close this tab”").into()),
         what => {
             let Some(browser) = browser(here, said, true)? else {
                 // A tab of a site can still be opened where nothing is.
@@ -438,7 +439,9 @@ fn tabs(here: &Here, browser: Browser, what: &Web) -> Result<Worked, Not> {
             let no = format!("{name} didn’t reload the page");
             told(steer(window, Steer::Reload), "Reloaded the page", no)
         }
-        Web::Show | Web::Open(_) | Web::Search { .. } => unreachable!("done before"),
+        Web::Show | Web::Open(_) | Web::Search { .. } | Web::WhichTab => {
+            unreachable!("done before")
+        }
     })
 }
 /// The tab that somebody means, in all windows of a browser.

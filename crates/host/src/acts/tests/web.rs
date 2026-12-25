@@ -569,21 +569,52 @@ fn close_it_leaves_other_tabs_alone() {
     from(&mut app, &stand, CHROME);
     let cats = search(Some("youtube"), "cats", false);
     ask(&mut app, &[on(None, cats)]);
-    let last = app.acts.last().unwrap();
     from(&mut app, &stand, VIVALDI);
+    let came = close_it(&mut app, &stand, "Vivaldi");
+    assert_eq!(came, yes("Couldn’t find a tab called “YouTube”", ""));
+}
+/// Says "close it", with this in front.
+fn close_it(app: &mut App, stand: &Stand, front: &str) -> (String, String) {
+    let last = app.acts.last();
     let prefs = Preferences::default();
     let apps = voice::apps::Apps::new(app.bar.inventory.apps.clone(), &[]);
     let cx = voice::understand::Context {
         apps: &apps,
         prefs: &prefs,
-        front: Some("Vivaldi"),
-        last: Some(&last),
+        front: Some(front),
+        last: last.as_ref(),
     };
     let acts = voice::understand::understand("close it", &cx).unwrap();
     stand.log();
-    let came = ask(&mut app, &acts);
-    assert_eq!(says(&came[0]), "Couldn’t find a tab called “YouTube”");
-    assert!(stand.log().is_empty());
+    let came = ask(app, &acts).remove(0);
+    (says(&came).to_owned(), stand.log().join(", "))
+}
+/// After a new tab this once took the window, with all the tabs in it.
+#[test]
+fn close_it_after_a_step_in_a_browser_takes_one_tab_at_most() {
+    for what in [Web::NewTab, Web::NextTab, Web::Back, Web::Reload] {
+        let (stand, mut app) = pc();
+        from(&mut app, &stand, VIVALDI);
+        ask(&mut app, &[on(None, what.clone())]);
+        let (says, did) = close_it(&mut app, &stand, "Vivaldi");
+        assert!(says.starts_with("Closed “"), "{what:?} {says}");
+        assert!(
+            did.starts_with("close ") && did.ends_with(" in 21"),
+            "{did}"
+        );
+        // From elsewhere nobody knows which tab they mean by now.
+        ask(&mut app, &[on(None, what.clone())]);
+        from(&mut app, &stand, (1, 7));
+        let told = "Go to the tab you mean and say “close this tab”";
+        assert_eq!(close_it(&mut app, &stand, "Notepad"), yes(told, ""));
+    }
+    let (stand, mut app) = pc();
+    from(&mut app, &stand, VIVALDI);
+    ask(&mut app, &[on(None, Web::Tab("news".into()))]);
+    from(&mut app, &stand, CHROME);
+    let (says, did) = close_it(&mut app, &stand, "Google Chrome");
+    assert_eq!(says, "Closed “News”");
+    assert!(did.ends_with("close News in 21"), "{did}");
 }
 /// Which program it is cannot be told before it runs.
 #[test]
@@ -670,17 +701,23 @@ fn a_real_browser_does_what_it_is_told() {
             }
             std::thread::sleep(Duration::from_secs(2));
             let prefs = Preferences::default();
+            let before = std::cell::RefCell::new(None);
             let tell = |said: &str| {
                 let here = inside::inside_of(&stand);
                 let acts = {
+                    let last = before.borrow();
                     let cx = voice::understand::Context {
                         apps: here.known(),
                         prefs: &prefs,
                         front: Some(name),
-                        last: None,
+                        last: last.as_ref(),
                     };
                     voice::understand::understand(said, &cx).expect(said)
                 };
+                *before.borrow_mut() = Some(voice::understand::Last {
+                    app: Some(name.into()),
+                    ..voice::understand::Last::of(&acts[0])
+                });
                 let start = Instant::now();
                 let came = work::work(&here, &acts[0]);
                 println!(
@@ -719,6 +756,14 @@ fn a_real_browser_does_what_it_is_told() {
             // Not the one with what a search engine has of it.
             let gone = tell(&format!("Close the bunny YouTube tab {last}"));
             assert_eq!(says(&gone), "Closed “big buck bunny - YouTube”");
+            // "It" is the new tab, and the window with the others stays.
+            let new = tell(&format!("Open a new tab {last}"));
+            assert_eq!(says(&new), "Opened a new tab");
+            let gone = tell("Close it");
+            assert!(says(&gone).starts_with("Closed “"), "{gone:?}");
+            let mut all = stand.room().apps.clone();
+            stand.windows(&mut all);
+            assert!(window(&all).is_some());
         },
     );
 }

@@ -52,6 +52,7 @@ fn closed(said: &str, name: Option<&str>, times: usize) -> (usize, Vec<String>) 
 }
 #[test]
 fn no_tab_is_closed_unasked_that_nobody_wanted_closed() {
+    let mut wrong = vec![];
     for (said, name) in [
         ("olen väsynyt", None),
         ("I'm so tired", None),
@@ -68,13 +69,43 @@ fn no_tab_is_closed_unasked_that_nobody_wanted_closed() {
             Some("Inbox"),
         ),
         ("schließ mal den Tab mit dem Rezept", Some("Posteingang")),
+        // They say which one, and the model has no way to.
+        ("close the other tab", None),
+        ("close the second tab", None),
+        ("close the last tab", None),
+        ("close the next tab", None),
+        ("close the tab on the right", None),
+        ("close the tab next to this one", None),
+        ("close tab 3", None),
+        ("close the tab with the recipe", None),
+        ("mach den anderen Tab zu", None),
+        ("mach den zweiten Tab zu", None),
+        ("schließ den Tab rechts daneben", None),
+        ("ferme le deuxième onglet", None),
+        ("cierra la pestaña siguiente", None),
+        ("закрой соседнюю вкладку", None),
+        ("右のタブを閉じて", None),
+        ("このタブの隣のタブを閉じて", None),
+        // It shares a small word with theirs, and no other.
+        ("close the tab with the recipe", Some("The Guardian")),
+        ("close the tab with the recipe", Some("New tab")),
+        ("please close the tab with my recipe", Some("My Drive")),
+        ("schließ den Tab mit dem Rezept", Some("Karten mit dem Rad")),
+        // What is to be closed there is no tab.
+        ("don't close this page, just close Notepad", None),
+        ("close Notepad and go to the YouTube tab", None),
+        ("close Discord and tell me what this page says", None),
     ] {
         let (closed, asked) = closed(said, name, 1);
-        assert!(closed == 0 || !asked.is_empty(), "{said}");
+        if closed > 0 && asked.is_empty() {
+            wrong.push((said, name))
+        }
     }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
 #[test]
 fn a_tab_that_is_to_go_goes_without_a_question() {
+    let mut wrong = vec![];
     for (said, name) in [
         ("would you be so kind and close this tab", None),
         ("mach mal bitte diesen Tab zu", None),
@@ -83,9 +114,70 @@ fn a_tab_that_is_to_go_goes_without_a_question() {
         ("cierra esta pestaña", None),
         ("закрой эту вкладку", None),
         ("このタブを閉じて", None),
+        ("이 탭 닫아 줘", None),
+        ("could you close the tab for me", None),
+        ("mach den aktuellen Tab zu", None),
         ("mach den YouTube-Tab zu", Some("YouTube")),
+        ("mach den YouTube-Tab zu", Some("YouTube tab")),
+        ("schließ den Tab mit dem Rezept", Some("Rezept")),
+        ("ferme l'onglet de Wikipédia", Some("Wikipedia")),
     ] {
-        assert_eq!(closed(said, name, 1), (1, vec![]), "{said}");
+        let came = closed(said, name, 1);
+        if came != (1, vec![]) {
+            wrong.push((said, name, came))
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+/// A page is what somebody has before them in a browser. "Close it" may not
+/// take the window with all the other ones, unless they say so.
+#[test]
+fn a_browser_goes_only_by_its_name_or_as_a_window() {
+    let run = |said: &str, last: bool, act: &str| {
+        let mut config = config();
+        if last {
+            config.last = Some(crate::understand::Last {
+                act: Some(Act::Web {
+                    browser: Some("Google Chrome".into()),
+                    what: Web::NewTab,
+                }),
+                app: Some("Google Chrome".into()),
+                ..Default::default()
+            });
+        }
+        let calls = vec![call("app", act), call("finish", r#"{"outcome":"done"}"#)];
+        let (_, seen) = play(
+            &config,
+            said,
+            &Model::list(calls),
+            (false, false),
+            &mut |_| done("It is done"),
+            &mut |_| Some(0),
+        );
+        let ends = |a: &&Act| matches!(a, Act::Close { .. } | Act::Quit { .. });
+        (seen.did.iter().filter(ends).count(), seen.asked.len())
+    };
+    let front = r#"{"do":"close","app":null}"#;
+    let named = r#"{"do":"close","app":"Google Chrome"}"#;
+    let quit = r#"{"do":"quit","app":"Google Chrome"}"#;
+    for (said, last) in [
+        ("mach das bitte wieder zu", true),
+        ("ferme ça", true),
+        ("schließ es", true),
+        ("schließ das hier", false),
+        ("ferme ceci", false),
+    ] {
+        for act in [front, named, quit] {
+            let (did, asked) = run(said, last, act);
+            assert!(did == 0 || asked > 0, "{said} {act}");
+        }
+    }
+    for (said, act) in [
+        ("schließ dieses Fenster", front),
+        ("mach Chrome zu", named),
+        ("ferme Chrome", named),
+    ] {
+        assert_eq!(run(said, true, act), (1, 0), "{said}");
     }
 }
 /// A small model says the same thing again in place of ending.

@@ -301,7 +301,8 @@ pub(crate) fn run(
         &p.screen_context_excluded_apps,
     )
     .among(config.apps.keys())
-    .in_front(config.front.as_deref());
+    .in_front(config.front.as_deref())
+    .with_tabs(|app| crate::understand::is_browser(app, &config.apps));
     // What a service writes about its tools is not the person's, and neither
     // is an earlier answer that something foreign went into. Both are in the
     // request from the start.
@@ -1470,7 +1471,7 @@ pub fn doing(act: &Act) -> String {
                 } => format!("Searching {}", title(site)),
                 Web::Search { .. } => "Searching the web".into(),
                 Web::NewTab => "Opening a new tab".into(),
-                Web::CloseTab(_) => "Closing the tab".into(),
+                Web::CloseTab(_) | Web::WhichTab => "Closing the tab".into(),
                 Web::Tab(_) | Web::NextTab | Web::PreviousTab => "Switching tabs".into(),
                 Web::Back => "Going back".into(),
                 Web::Forward => "Going forward".into(),
