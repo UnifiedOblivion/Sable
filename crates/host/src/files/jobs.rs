@@ -753,6 +753,14 @@ impl Jobs {
     pub fn again(&self) {
         self.client.resume()
     }
+    /// Windows has told of a drive. A job that waits for one is tried at once,
+    /// without anybody having to say so. Costs nothing where none waits.
+    pub fn a_drive_came(&self) {
+        let waits = |j: &Job| j.state == State::Halted(Trouble::Gone) && !j.stopping;
+        if self.board.jobs.iter().any(waits) {
+            self.again()
+        }
+    }
     /// One step back, or forward again. Always the last thing that was done,
     /// whoever did it, so the worker is asked for that first. False while
     /// something newer is still being done.

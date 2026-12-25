@@ -960,6 +960,48 @@ fn a_job_whose_drive_has_gone_can_be_tried_again() {
     assert_eq!(s.room.names("b").len(), 12);
     s.end()
 }
+/// No window of Files is open when the stick is put in again. Windows tells
+/// the shell, and the job goes on without anybody having to say so.
+#[test]
+fn a_stick_that_comes_back_is_enough() {
+    let mut s = Stage::new("notch-stick");
+    s.slow(60);
+    let from = s.large(12);
+    let to = s.room.at("b");
+    let n = s.copy(from, "b");
+    s.until("some of it", |app| {
+        let job = app.deeds.files.job(n);
+        job.and_then(Job::share).is_some_and(|share| share > 0.1)
+    });
+    *s.room.rules.gone.lock().unwrap() = Some(to);
+    s.until("the trouble", |app| {
+        app.island().errand == Some(Errand::FilesAsk)
+    });
+    // The worker has nothing to do meanwhile.
+    s.room.is_quiet();
+    *s.room.rules.gone.lock().unwrap() = None;
+    s.slow(0);
+    let (before, hwnd) = (s.room.rules.started.load(SeqCst), s.app.search.hwnd());
+    let tell = |what: u32| unsafe {
+        SendMessageW(hwnd, WM_DEVICECHANGE, Some(WPARAM(what as usize)), None);
+    };
+    // Another one that goes is nothing to it.
+    tell(DBT_DEVICEREMOVECOMPLETE);
+    s.app.deed_tick(now());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.room.rules.started.load(SeqCst), before);
+    tell(DBT_DEVICEARRIVAL);
+    s.says("12 items copied");
+    assert_eq!(s.room.names("b").len(), 12);
+    // Nobody is woken for one that no job waits for.
+    s.room.is_quiet();
+    let before = s.room.rules.started.load(SeqCst);
+    tell(DBT_DEVICEARRIVAL);
+    s.app.deed_tick(now());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.room.rules.started.load(SeqCst), before);
+    s.end()
+}
 /// Behind a full-screen app and beside a voice nothing about a file is said.
 #[test]
 fn a_file_waits_behind_a_film() {

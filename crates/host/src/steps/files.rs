@@ -413,6 +413,9 @@ impl App {
 
     /// Take up what the jobs have said, and say what is due.
     pub(super) fn files_tick(&mut self, t: f64) {
+        if let (true, Some(jobs)) = (crate::native::drive_came(), &self.deeds.files.jobs) {
+            jobs.a_drive_came()
+        }
         if self.deeds.files.woken.swap(false, SeqCst) {
             if let Some(jobs) = self.files_jobs() {
                 jobs.join()
