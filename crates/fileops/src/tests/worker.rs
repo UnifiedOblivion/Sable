@@ -7,13 +7,13 @@ use super::{
         World,
     },
 };
-use crate::{client::*, job::*, lab::*, plan::*, sys::*, talk::*, work};
+use crate::{client::*, job::*, lab::*, pipe::Server, plan::*, sys::*, talk::*, work};
 use std::{
     cell::RefCell,
     fs, io,
     path::PathBuf,
     sync::{
-        atomic::{AtomicU32, Ordering::*},
+        atomic::{AtomicBool, AtomicU32, Ordering::*},
         mpsc::*,
         Arc,
     },
@@ -21,26 +21,49 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SOON: Duration = Duration::from_secs(20);
+/// Longer than anything takes that comes at all.
+pub const SOON: Duration = Duration::from_secs(20);
 pub fn rules() -> Rules {
     Rules {
         threads: 2,
         ..Rules::default()
     }
 }
+/// A worker of a test. A window of a test does not start another one, so this
+/// one stays for it, however long the PC takes from one word to the next. Only
+/// when the test says so does it go after `idle` with nothing to do.
+pub struct Works {
+    thread: JoinHandle<io::Result<work::Left>>,
+    may_go: Arc<AtomicBool>,
+}
+impl Works {
+    pub fn may_go(&self) {
+        self.may_go.store(true, SeqCst)
+    }
+    pub fn join(self) -> std::thread::Result<io::Result<work::Left>> {
+        self.may_go();
+        self.thread.join()
+    }
+    pub fn is_finished(&self) -> bool {
+        self.thread.is_finished()
+    }
+}
 /// A worker on a thread of this process.
-pub fn worker(
-    room: &Room,
-    rules: Rules,
-    idle: u64,
-) -> (Arc<Lab>, JoinHandle<io::Result<work::Left>>) {
+pub fn worker(room: &Room, rules: Rules, idle: u64) -> (Arc<Lab>, Works) {
     let _ = fs::create_dir(room.at("home"));
     let lab = Lab::new(room.path(), rules);
     let (sys, home) = (lab.clone(), room.at("home"));
-    (
-        lab,
-        std::thread::spawn(move || work::run(sys, &home, Duration::from_millis(idle))),
-    )
+    let may_go = Arc::new(AtomicBool::new(false));
+    let may = may_go.clone();
+    let thread = std::thread::spawn(move || {
+        let idle = Duration::from_millis(idle);
+        let stays = || if may.load(SeqCst) { idle } else { SOON };
+        // It looks as often as one that goes after that time.
+        let looks = (idle.as_millis() as u32 / 4).clamp(10, 1000);
+        let accept = |server: &mut Server, _| server.accept(looks);
+        work::run_with(sys, &home, stays, accept, |_| {})
+    });
+    (lab, Works { thread, may_go })
 }
 /// A window that writes down what it hears.
 pub struct Window {
@@ -361,7 +384,7 @@ fn a_number_is_accepted_once() {
     w.join().unwrap().unwrap();
     assert_eq!(shown(&tree(&room.at("b"))), ["1=one"]);
 }
-fn connect(room: &Room) -> crate::pipe::Pipe {
+pub fn connect(room: &Room) -> crate::pipe::Pipe {
     let until = Instant::now() + SOON;
     loop {
         match crate::pipe::Pipe::connect(&crate::pipe::name(&room.at("home"))) {
@@ -471,7 +494,7 @@ fn a_worker_that_is_asked_to_leave() {
         let (lab, home) = (Lab::new(at.path(), slow(&at)), at.at("home"));
         let to = to.lock().unwrap().clone();
         let w = std::thread::spawn(move || {
-            let idle = Duration::from_millis(400);
+            let idle = || Duration::from_millis(400);
             let asked = |l| to.send(l).unwrap();
             work::run_with(lab, &home, idle, crate::pipe::Server::accept, asked)
         });
@@ -538,6 +561,7 @@ fn a_worker_that_dies() {
                 ..two_drives(&at)
             };
             let (lab, w) = worker(&at, rules, 400);
+            w.may_go();
             to.lock().unwrap().send((lab, w)).unwrap();
             Ok(())
         })

@@ -15,11 +15,19 @@ use std::{
 };
 
 const SOON: Duration = Duration::from_secs(10);
-/// Everything a window hears until it is quiet.
+/// Everything a window hears that has just come, however long the worker takes
+/// to come up, and what follows until it is quiet.
 fn all_of(window: &Window) -> Vec<(u128, Hear)> {
-    std::iter::from_fn(|| window.any(Duration::from_millis(300))).collect()
+    // Its answer comes after all that a window is told when it comes.
+    let last = window.client.past();
+    let next = || Some(window.any(SOON).expect("an answer")).filter(|h| h.0 != last);
+    let mut all: Vec<_> = std::iter::from_fn(next).collect();
+    all.extend(std::iter::from_fn(|| {
+        window.any(Duration::from_millis(300))
+    }));
+    all
 }
-/// A worker stays long enough for that.
+/// How long a worker stays when its windows have gone.
 const STAYS: u64 = 1000;
 fn until(what: &str, is: impl Fn() -> bool) {
     let begun = Instant::now();
@@ -419,8 +427,7 @@ fn the_program_waits_for_its_worker() {
     std::thread::sleep(Duration::from_millis(100));
     assert!(!crate::work::make_way(&home, Duration::from_millis(100)));
     assert!(crate::work::make_way(&home, SOON));
-    let said: Vec<_> = std::iter::from_fn(|| window.any(Duration::from_millis(50))).collect();
-    assert!(said.contains(&(0, Hear::Leaving)), "{said:?}");
+    while window.any(SOON).expect("it says that it leaves") != (0, Hear::Leaving) {}
     assert_eq!(w.join().unwrap().unwrap(), crate::work::Left::Asked);
     assert!(journal::has_open_jobs(&home), "it was in the middle");
     // The window still waits, and hears the end from the next one.
@@ -587,12 +594,16 @@ fn every_window_hears_what_a_job_is_about() {
     assert!(matches!(one.next(n), Hear::Begun(..)));
     let late = Window::of(&room);
     late.client.resume();
-    std::thread::sleep(Duration::from_millis(200));
+    for window in [&other, &late] {
+        let mut all = vec![];
+        while matches!(abouts(&all, n), (begun, goes_on) if begun.is_empty() || goes_on.is_empty())
+        {
+            all.push(window.any(SOON).expect("it hears of it"))
+        }
+        is_told(&all)
+    }
     crate::work::make_way(&room.at("home"), SOON);
     w.join().unwrap().unwrap();
-    for window in [&other, &late] {
-        is_told(&all_of(window))
-    }
     drop((one, other, late));
 
     let (_, w) = worker(&room, slow(&room), STAYS);

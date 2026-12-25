@@ -2,7 +2,7 @@
 //! worker has to go away at one certain moment, a pretended one is at the
 //! other end of the pipe: it reads and says what the test wants.
 use super::{
-    worker::{report, rules, worker, Window},
+    worker::{report, rules, worker, Window, SOON},
     world::{files, plain_rules, replace, seen, shown, two_drives, World},
 };
 use crate::{
@@ -23,6 +23,7 @@ use std::{
     time::Duration,
 };
 
+/// How long nothing has to come, where nothing is to come.
 const QUIET: Duration = Duration::from_millis(400);
 /// A worker that does nothing by itself.
 struct Pretended(Server);
@@ -31,20 +32,25 @@ impl Pretended {
         let _ = fs::create_dir(room.at("home"));
         Self(Server::new(&pipe::name(&room.at("home"))).unwrap())
     }
-    /// The next window, if one comes soon.
+    fn within(&mut self, time: Duration) -> Option<Arc<Pipe>> {
+        let came = self.0.accept(time.as_millis() as u32);
+        came.ok().flatten().map(Arc::new)
+    }
+    /// The next window, which has to come, however busy the PC is.
     fn come(&mut self) -> Option<Arc<Pipe>> {
-        self.0
-            .accept(QUIET.as_millis() as u32)
-            .ok()
-            .flatten()
-            .map(Arc::new)
+        self.within(SOON)
+    }
+    /// One that should not come.
+    fn soon(&mut self) -> Option<Arc<Pipe>> {
+        self.within(QUIET)
     }
 }
 fn hears(pipe: &Pipe) -> (u128, Say) {
     let (n, say) = unframe::<Say>(|into| pipe.read(into)).unwrap();
     (n, say.unwrap())
 }
-/// Everything that comes until it is quiet.
+/// Everything that comes until it is quiet. A window that has come has
+/// something to say.
 fn all_of(pipe: &Arc<Pipe>) -> Vec<(u128, Say)> {
     let (to, from) = std::sync::mpsc::channel();
     let reads = pipe.clone();
@@ -53,7 +59,7 @@ fn all_of(pipe: &Arc<Pipe>) -> Vec<(u128, Say)> {
             let _ = to.send((n, say));
         }
     });
-    let mut out = vec![];
+    let mut out: Vec<_> = from.recv_timeout(SOON).into_iter().collect();
     while let Ok(it) = from.recv_timeout(QUIET) {
         out.push(it)
     }
@@ -156,7 +162,7 @@ fn w7_a_cancelled_request_stays_cancelled() {
     assert_eq!(hears(&pipe), (n, Say::Cancel));
     pipe.close();
     drop(pipe);
-    let again = worker.come().map(|p| all_of(&p)).unwrap_or_default();
+    let again = worker.soon().map(|p| all_of(&p)).unwrap_or_default();
     assert!(again.iter().all(|s| s.1 == Say::Cancel), "{again:?}");
     // A real one knows nothing of that number, and says so.
     drop(worker);
@@ -187,7 +193,7 @@ fn w10_a_job_that_waits_for_its_drive() {
     assert_eq!(window.next(n), Hear::Halted(Trouble::Gone));
     pipe.close();
     drop(pipe);
-    assert!(worker.come().is_none(), "nothing is asked, so nobody comes");
+    assert!(worker.soon().is_none(), "nothing is asked, so nobody comes");
     // The drive is back.
     window.client.resume();
     let pipe = worker.come().unwrap();
@@ -292,7 +298,7 @@ fn w18_an_error_in_accept_does_not_end_the_worker() {
             1..=5 => Err(io::Error::from_raw_os_error(1450)),
             _ => server.accept(ms),
         };
-        work::run_with(lab, &home, QUIET, accept, |_| {})
+        work::run_with(lab, &home, || QUIET, accept, |_| {})
     });
     let window = Window::of(&room);
     let n = window

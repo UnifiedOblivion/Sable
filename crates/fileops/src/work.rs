@@ -959,7 +959,7 @@ pub fn main(data: &Path, when_asked: impl FnOnce(Leave)) -> io::Result<()> {
     let home = home(data);
     std::fs::create_dir_all(&home)?;
     let sys = Arc::new(crate::Real::new(guard));
-    run_with(sys, &home, IDLE, Server::accept, when_asked).map(|_| ())
+    run_with(sys, &home, || IDLE, Server::accept, when_asked).map(|_| ())
 }
 
 /// What became of a worker.
@@ -975,14 +975,15 @@ pub enum Left {
 /// Be the worker, until there has been nothing to do for `idle`. Blocks. The
 /// folder `home` has to be there; it holds the lock and the journal.
 pub fn run(sys: Arc<dyn Sys>, home: &Path, idle: Duration) -> io::Result<Left> {
-    run_with(sys, home, idle, Server::accept, |_| {})
+    run_with(sys, home, || idle, Server::accept, |_| {})
 }
 /// With the way in which windows are let in, for a test where that fails, and
-/// with a way to hear that the program has to end.
+/// with a way to hear that the program has to end. `idle` is asked each time:
+/// the worker of a test stays for as long as the test needs it.
 pub(crate) fn run_with(
     sys: Arc<dyn Sys>,
     home: &Path,
-    idle: Duration,
+    idle: impl Fn() -> Duration,
     accept: impl Fn(&mut Server, u32) -> io::Result<Option<Pipe>>,
     when_asked: impl FnOnce(Leave),
 ) -> io::Result<Left> {
@@ -1025,7 +1026,7 @@ pub(crate) fn run_with(
         worker.start(job.plan.number, What::Repair(job.id))
     }
     loop {
-        match accept(&mut server, (idle.as_millis() as u32 / 4).clamp(10, 1000)) {
+        match accept(&mut server, (idle().as_millis() as u32 / 4).clamp(10, 1000)) {
             Ok(Some(pipe)) => worker.welcome(pipe),
             Ok(None) => {}
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {}
@@ -1036,7 +1037,7 @@ pub(crate) fn run_with(
         if has_cancels(home) {
             worker.take_cancels()
         }
-        if worker.may_end(idle) {
+        if worker.may_end(idle()) {
             let asked = worker.leaving.load(Relaxed);
             return Ok(if asked { Left::Asked } else { Left::Idle });
         }
