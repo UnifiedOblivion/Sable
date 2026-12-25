@@ -773,7 +773,7 @@ fn what_is_looked_at_stays_where_it_is() {
     s.f.lay();
     let (path, down) = (s.paths()[60].clone(), 60. * 28. - s.top());
     s.found(ticket, &all, false);
-    assert_eq!(s.picked_paths(), [path.clone()]);
+    assert_eq!(s.picked_paths(), std::slice::from_ref(&path));
     let row = s.paths().iter().position(|p| *p == path).unwrap();
     assert_eq!((row, row as f64 * 28. - s.top()), (120, down));
     // The one under the pointer, whatever is chosen elsewhere.

@@ -38,6 +38,8 @@ pub(crate) struct Sought {
     pub text: String,
     pub down: f64,
 }
+/// The names of what was chosen, and of the file the keyboard was on.
+pub(crate) type Names = (Vec<OsString>, Option<OsString>);
 /// The files that were chosen when somebody went away from a search. They are
 /// chosen again as they are found, unless something else was done meanwhile.
 struct Seek {
@@ -157,7 +159,7 @@ impl Pane {
     pub(crate) fn look_again_for(
         &mut self,
         sought: &Sought,
-        (chosen, cursor): (Vec<OsString>, Option<OsString>),
+        (chosen, cursor): Names,
         acts: u64,
         now: f64,
     ) -> Vec<Want> {

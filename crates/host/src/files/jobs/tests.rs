@@ -186,7 +186,8 @@ fn an_end_counts_no_folder_and_says_what_is_done_in_part() {
     let missing = || end(End::Failed(Trouble::Missing), &[]);
     // What is done, with the folders and without. A `/` ends a folder.
     type Rest = Vec<(&'static str, Ended)>;
-    let all: [(Kind, usize, [u32; 2], Rest, &str, usize); 18] = [
+    type Case = (Kind, usize, [u32; 2], Rest, &'static str, usize);
+    let all: [Case; 18] = [
         (Kind::Move, 1, [7, 5], vec![], "“Trip” moved", 0),
         (Kind::Move, 3, [7, 5], vec![], "3 items moved", 0),
         // A flat list, of which each one is known.

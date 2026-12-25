@@ -1,7 +1,7 @@
 //! One pane: the folder it shows, the one it is on its way to, and where it
 //! has been. The old folder stays in sight until the new one is whole.
 use crate::{
-    below::{Below, Sought},
+    below::{Below, Names, Sought},
     grid::LINE,
     shown::Drift,
     ticket, Choices, Field, Folder, Grid, Loaded, Page, Room, Shape, View, Want,
@@ -330,7 +330,7 @@ impl Pane {
     }
     /// What is to be looked for below the folder that is on its way, and what
     /// was chosen of it.
-    pub(crate) fn seeks(&self) -> Option<(Sought, (Vec<OsString>, Option<OsString>))> {
+    pub(crate) fn seeks(&self) -> Option<(Sought, Names)> {
         let g = self.going.as_ref().filter(|_| self.is_awaited())?;
         let chosen = (g.visit.chosen.clone(), g.visit.cursor.clone());
         Some((g.visit.below.clone()?, chosen))
