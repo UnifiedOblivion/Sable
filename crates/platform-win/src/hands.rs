@@ -36,7 +36,7 @@ pub use leads::Leads;
 use list::Held;
 #[doc(hidden)]
 pub use list::Offers;
-pub use sealed::{browser as is_browser, sealed};
+pub use sealed::{browser as is_browser, inside as private_inside, sealed};
 use serde::{Deserialize, Serialize};
 #[doc(hidden)]
 pub use shows::Looks;

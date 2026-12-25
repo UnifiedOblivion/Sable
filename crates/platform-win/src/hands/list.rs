@@ -553,8 +553,8 @@ impl Hands {
     pub(super) fn root(&self, ward: &Ward, terms: &Terms) -> Done<IUIAutomationElement> {
         let (root, name) = self.patient(ward, || unsafe {
             let root = self.uia.ElementFromHandle(ward.window())?;
-            // Chrome says that a window is private only here, not in its
-            // title.
+            // Some versions of Chrome say that a window is private only here,
+            // and not in its title.
             let name = root.CurrentName()?.to_string();
             Ok((root, name))
         })?;
@@ -599,11 +599,16 @@ impl Hands {
         all.push((ward.app, bar.is_ok()));
         bar.is_ok()
     }
-    /// What no title says in every language: that the page in a browser is
-    /// the one with the passwords or the cards.
+    /// What no title says: that the window is private, or in every language
+    /// that the page in it is the one with the passwords or the cards.
     fn open_to_us(&self, ward: &Ward, root: &IUIAutomationElement) -> Done<()> {
         if !self.browses(ward, root) {
             return Ok(());
+        }
+        match sealed::inside(&self.uia, root, &ward.exe) {
+            Ok(Some(true)) => return Err(Why::Sealed),
+            Err(e) if fault(e.clone()) == Why::Hangs => return Err(Why::Hangs),
+            _ => {}
         }
         match self.addresses(root, ward.hidden) {
             Ok(all) if all.iter().any(|a| sealed::page(a)) => Err(Why::Sealed),
