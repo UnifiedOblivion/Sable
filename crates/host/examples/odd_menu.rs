@@ -16,7 +16,9 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::{CreateBitmap, HBITMAP},
-        System::{Com::*, Ole::ReleaseStgMedium, Registry::HKEY},
+        System::{
+            Com::*, Diagnostics::Debug::*, JobObjects::*, Ole::ReleaseStgMedium, Registry::HKEY,
+        },
         UI::{Shell::Common::*, Shell::PropertiesSystem::*, Shell::*, WindowsAndMessaging::*},
     },
 };
@@ -54,8 +56,11 @@ enum Manner {
     Command,
     /// Runs out of its stack, which no handler for faults hears of.
     Overflows,
+    /// Changes the error mode of the whole process, as Windows does by
+    /// accident, and crashes.
+    Loud = 17,
 }
-const ALL: [Manner; 15] = [
+const ALL: [Manner; 16] = [
     Manner::Good,
     Manner::HangsWhenLoaded,
     Manner::HangsWhenAsked,
@@ -71,6 +76,7 @@ const ALL: [Manner; 15] = [
     Manner::Many,
     Manner::Command,
     Manner::Overflows,
+    Manner::Loud,
 ];
 fn hang() -> ! {
     loop {
@@ -78,7 +84,33 @@ fn hang() -> ! {
     }
 }
 fn crash() {
+    or_a_box();
     unsafe { std::ptr::null_mut::<u8>().add(8).write_volatile(1) }
+}
+fn crash_loudly() {
+    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS) };
+    crash()
+}
+/// Windows shows its box about a crash to whoever uses this PC, also where the
+/// process is on a desktop that nobody sees. So nothing in here crashes unless
+/// the process is in a job that keeps the box away. Any other is ended, and
+/// the test finds out by the note.
+fn or_a_box() {
+    let mut how = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    let told = unsafe {
+        QueryInformationJobObject(
+            None,
+            JobObjectExtendedLimitInformation,
+            (&raw mut how).cast(),
+            size_of_val(&how) as u32,
+            None,
+        )
+    };
+    let flags = how.BasicLimitInformation.LimitFlags;
+    if told.is_err() || !flags.contains(JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION) {
+        note("a box");
+        std::process::exit(3)
+    }
 }
 #[inline(never)]
 #[allow(unconditional_recursion)]
@@ -120,6 +152,7 @@ impl IThumbnailProvider_Impl for Odd_Impl {
         match self.0 {
             Manner::HangsWhenAsked => hang(),
             Manner::CrashesWhenAsked => crash(),
+            Manner::Loud => crash_loudly(),
             Manner::Refuses => return Err(E_FAIL.into()),
             _ => {}
         }
@@ -192,7 +225,9 @@ impl IContextMenu_Impl for Odd_Impl {
                 Manner::HangsWhenAsked => hang(),
                 Manner::CrashesWhenAsked => crash(),
                 Manner::Exits => std::process::exit(3),
+                Manner::Loud => crash_loudly(),
                 Manner::Overflows => {
+                    or_a_box();
                     std::hint::black_box(deeper(0));
                 }
                 Manner::Slow => std::thread::sleep(std::time::Duration::from_millis(700)),

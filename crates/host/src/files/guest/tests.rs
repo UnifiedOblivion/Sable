@@ -27,6 +27,7 @@ use windows::{
     },
 };
 
+mod boxes;
 pub mod errands;
 mod places;
 mod stays;
@@ -120,6 +121,7 @@ const COMMAND: u8 = 14;
 const OVERFLOWS: u8 = 15;
 /// Its library is a file that `stays` holds, and none of ours.
 const AWAY: u8 = 16;
+const LOUD: u8 = 17;
 
 fn class(manner: u8) -> u128 {
     FAMILY | u128::from(manner)
@@ -240,7 +242,7 @@ impl Odd {
         self
     }
     fn clear() {
-        for n in 1..=AWAY {
+        for n in 1..=LOUD {
             remove(&format!(r"CLSID\{}", known::braces(class(n))))
         }
         remove(PROGID);

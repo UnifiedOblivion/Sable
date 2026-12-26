@@ -21,7 +21,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use windows::Win32::System::{Diagnostics::Debug::*, Threading::*};
+use windows::Win32::System::Threading::*;
 
 /// How long Files may take to answer the first call.
 const COMES: Duration = Duration::from_secs(10);
@@ -314,11 +314,6 @@ pub fn role() -> crate::AnyResult<()> {
 }
 /// `name` is the pipe that Files waits at.
 pub fn run(name: &str) -> crate::AnyResult<()> {
-    unsafe {
-        // Windows shows no box about it when an extension crashes. Files
-        // names it instead.
-        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-    }
     end::begins();
     let pipe = pipe::Pipe::connect(name, Instant::now() + COMES)?;
     let (files, told) = (pipe.other, pipe::End::new()?);
