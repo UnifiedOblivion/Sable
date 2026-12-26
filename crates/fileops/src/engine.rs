@@ -6,6 +6,7 @@ use crate::{
     journal::{both, written, Journal, KEPT},
     names::*,
     plan::*,
+    prove,
     run::*,
     sys::*,
     taken::needed,
@@ -208,8 +209,8 @@ impl Engine {
         self.take_in(id, answers, false)
     }
     fn take_in(&self, id: JobId, answers: &[(u32, Answer)], by_user: bool) -> Result<(), Trouble> {
-        let questions = match self.waiting.lock().unwrap().get(&id) {
-            Some((_, questions)) => questions.clone(),
+        let (sofar, questions) = match self.waiting.lock().unwrap().get(&id) {
+            Some(waits) => waits.clone(),
             None => return Ok(()),
         };
         let Some(job) = self.journal.lock().unwrap().job(id).cloned() else {
@@ -242,6 +243,15 @@ impl Engine {
                         Err(f) if f.why() == Why::Missing => Ok(None),
                         Err(f) => Err(f),
                     };
+                    // One without a lasting number is known by its content.
+                    let shown = sofar.shown(*n as usize);
+                    let is_shown = |l: &Look| {
+                        let now = || prove::shown(&*self.sys, &at, &to.name, l).ok();
+                        shown.is_some_and(|s| {
+                            l.stamp.unchanged(&s)
+                                && (s.id != 0 || now().is_some_and(|n| n.hash == s.hash))
+                        })
+                    };
                     match (answer, there(&to.name)?, &q.clash) {
                         (Answer::Both, ..) => {
                             let free = (2..)
@@ -250,12 +260,11 @@ impl Engine {
                             Change::Name(free.expect("some number is free"))
                         }
                         // Yes was said to this file, not to one that came since.
-                        (_, Some((l, name)), Clash::Taken(size, written, _, undo))
-                            if (l.stamp.size == *size && l.written == *written)
-                                || !takes(&*self.sys, Step::SameOld) =>
+                        (_, Some((l, name)), Clash::Taken(.., undo))
+                            if is_shown(&l) || !takes(&*self.sys, Step::SameOld) =>
                         {
                             let old = Old {
-                                stamp: l.stamp,
+                                stamp: shown.filter(|_| l.stamp.id == 0).unwrap_or(l.stamp),
                                 goes: if *undo { Goes::Bin } else { Goes::Aside },
                             };
                             Change::Replace(old, name)

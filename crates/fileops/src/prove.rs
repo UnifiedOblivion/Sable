@@ -127,6 +127,31 @@ impl Hash {
 pub fn hash(sys: &dyn Sys, file: &File) -> Res<[u8; 32]> {
     hash_until(sys, file, &|_| true)
 }
+/// The stamp of what somebody is shown and asked about. Where a file has no
+/// lasting ID, only its content tells it from another one later, and so it is
+/// read. A folder has none, and a link is what it leads to.
+pub fn shown(sys: &dyn Sys, at: &Folder, name: &Name, look: &Look) -> Res<Stamp> {
+    if look.stamp.id != 0 || look.directory() || look.link() {
+        return Ok(look.stamp);
+    }
+    let file = sys.open(at, name, How::Read)?;
+    let hash = Some(hash(sys, &file)?);
+    Ok(Stamp {
+        hash,
+        ..file.stamp()
+    })
+}
+/// Whether an open file is still the one that was shown. One without a lasting
+/// ID is read once more, if it was read then.
+pub fn is_still(sys: &dyn Sys, file: &File, was: &Stamp) -> Res<bool> {
+    if !file.stamp().unchanged(was) {
+        return Ok(false);
+    }
+    match was.hash {
+        Some(is) if was.id == 0 => Ok(hash(sys, file)? == is),
+        _ => Ok(true),
+    }
+}
 fn hash_until(sys: &dyn Sys, file: &File, told: Told) -> Res<[u8; 32]> {
     let mut hash = Hash::new()?;
     let (mut part, mut at) = (vec![0; PART], 0);

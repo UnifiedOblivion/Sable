@@ -185,6 +185,8 @@ pub struct Sofar {
     unseen: Vec<bool>,
     /// The old files of these are out of the bin again.
     back: Vec<bool>,
+    /// What had the name when the user was asked about it.
+    shown: Vec<Option<Stamp>>,
 }
 impl Sofar {
     fn new(count: usize) -> Self {
@@ -195,7 +197,11 @@ impl Sofar {
             keep: vec![false; count],
             unseen: vec![false; count],
             back: vec![false; count],
+            shown: vec![None; count],
         }
+    }
+    pub fn shown(&self, n: usize) -> Option<Stamp> {
+        *self.shown.get(n)?
     }
     /// An item gets another name, and this is to be said about it. What was
     /// said about the last one is over. Returns all there is by now.
@@ -1135,6 +1141,8 @@ impl<'a> Run<'a> {
             self.unless_gone(&fault.into())?
         }
         let there = there.ok().flatten().unwrap_or_default();
+        // Yes will be for this very file.
+        self.sofar.shown[n] = prove::shown(self.sys, at, name, &there).ok();
         let folder = there.directory() || self.item(n).folder;
         let room = room.unwrap_or(BinRoom { on: false, free: 0 });
         let undo = room.on && room.free >= there.stamp.size && fits_bin(&at.dos.join(name.os()));
