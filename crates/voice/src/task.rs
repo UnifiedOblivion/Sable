@@ -17,7 +17,10 @@ use crate::{
 };
 use asks::{Question, Scene};
 use frame::{Frame, Reader, Shown, Verdict, View, NOT_ASKED_FOR};
-use platform_win::preferences::{Consent, VoiceMode};
+use platform_win::{
+    preferences::{Consent, VoiceMode},
+    tune,
+};
 use serde_json::{json, Value};
 use std::{
     collections::HashSet,
@@ -819,7 +822,22 @@ impl Run<'_> {
             let here = self.config.apps.find(app, Among::Installed) != Found::None;
             (!here).then(|| links::title(app)).flatten()
         };
+        // The two switches for the sound are an act of their own, whose way is
+        // held against the words: "leave my mic off" does not turn "mute" off.
+        let mutes = |name: &str, to: &str| {
+            let row = tune::resolve(name, to)?;
+            let of = match row.setting.id {
+                "mic_mute" => Of::Microphone,
+                "mute" => Of::Pc,
+                _ => return None,
+            };
+            match row.want {
+                tune::Want::Be(tune::Value::On(on)) => Some(Act::Mute { of, on }),
+                _ => None,
+            }
+        };
         Ok(match act {
+            Act::Setting { name, to } => mutes(&name, &to).unwrap_or(Act::Setting { name, to }),
             Act::Open { app } if site(&app).is_some() => Act::Link { to: app },
             Act::Find {
                 app: Some(app),
@@ -901,8 +919,8 @@ impl Run<'_> {
         let cx = around(self.config);
         match act {
             // What the words do with an app from outside is no leave to read
-            // it, once something was read.
-            Act::Look { app, .. } if read && self.orders().works(app, &cx) => Reader::Against,
+            // it.
+            Act::Look { app, .. } if self.orders().works(app, &cx) => Reader::Against,
             Act::Look { .. } | Act::Work { .. } => Reader::Unsure,
             _ => match self.orders().on(act, read, &cx) {
                 // "Up by 10 percent" done twice is 20.

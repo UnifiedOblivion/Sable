@@ -283,14 +283,16 @@ impl<'a> Around<'a> {
             true => TO_WHOM.iter().any(|(_, to)| listed(&t.fold, &[to])),
             false => known.iter().any(|(_, to)| listed(&t.fold, &[to])),
         };
-        let mut rest = self.all.iter().skip(1).filter(plain);
-        let small = !rest.any(|t| t.large && t.fold != "i");
+        // "I'm" is always large, and an app may be written as its maker does.
+        let large = |t: &Token| t.large && t.fold != "i" && !t.text.starts_with("i'");
+        let mut rest = (1..self.all.len()).filter(|at| !in_app(self.said, *at));
+        let small = !rest.any(|at| plain(&&self.all[at]) && large(&self.all[at]));
         let words = &self.all[text];
         let from = words.len().saturating_sub(4).max(1);
         (from..words.len()).any(|n| {
             let name = words.get(n + 1).is_some_and(|t| {
                 let word = small && !is(t, ARTICLES) && !listed(&t.fold, IT);
-                t.large && t.fold != "i" || word
+                (large(t) || word) && !listed(&t.fold, NO_NAME)
             });
             to(&words[n]) && name
         })

@@ -120,10 +120,13 @@ fn p1_a_yes_does_what_the_question_said() {
         let calls = [("setting", args.as_str())];
         let (did, asked, _) = led(said, "1 item \"hello\"", &calls, 0);
         assert_eq!(asked, [asks], "{said}");
-        let [Act::Setting { name, to }] = &did[..] else {
-            panic!("{said}: {did:?}")
+        let done = match &did[..] {
+            [Act::Setting { name, to }] => tune::resolve(name, to).map(|w| w.want),
+            // The switch of the microphone is an act of its own.
+            [Act::Mute { on, .. }] => Some(Want::Be(V::On(*on))),
+            _ => panic!("{said}: {did:?}"),
         };
-        assert_eq!(tune::resolve(name, to).map(|w| w.want), want, "{said}");
+        assert_eq!(done, want, "{said}");
     }
 }
 

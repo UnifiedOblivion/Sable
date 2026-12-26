@@ -61,7 +61,7 @@ pub struct Part {
     /// "Maybe quit Steam".
     pub perhaps: bool,
     /// It ends with a question mark, and is no "could you".
-    mark: bool,
+    pub mark: bool,
 }
 impl Part {
     /// Nothing but "hello" and "please".
@@ -317,8 +317,8 @@ impl Request {
         before.take_while(article).count()
     }
     /// "Cierra esta pestaña en Vivaldi": that word is "and" in Dutch and "in"
-    /// in Spanish and French. Where nothing but an app stands behind it, and
-    /// none before, it says where.
+    /// in Spanish and French. Behind a verb of those it says where, and else
+    /// where nothing but an app stands behind it and none before.
     fn tie_places(&mut self) {
         let one_of = |t: &Token, lists: &[&[&str]]| lists.iter().any(|l| is(&t.fold, l));
         for k in (0..self.apps.len()).rev() {
@@ -333,11 +333,14 @@ impl Request {
                 continue;
             };
             let both = one_of(word, &[JOINS]) && one_of(word, &[INSIDE]) && word.after.is_none();
+            if quoted || part == 0 || !both || self.parts[part].from != from {
+                continue;
+            }
             let mut rest = self.tokens[to..self.parts[part].to].iter();
-            let alone =
-                self.parts[part].from == from && rest.all(|t| one_of(t, &[FILLERS, COURTESY]));
-            let listed = |part: usize| self.apps.iter().any(|a| a.part == part);
-            if quoted || part == 0 || !both || !alone || listed(part - 1) {
+            let alone = rest.all(|t| one_of(t, &[FILLERS, COURTESY]))
+                && !self.apps.iter().any(|a| a.part == part - 1);
+            let mut before = self.tokens[self.parts[part - 1].from..from].iter();
+            if !alone && !before.any(|t| t.quote == 0 && one_of(t, &[EN_IS_IN])) {
                 continue;
             }
             self.parts[part - 1].to = self.parts[part].to;

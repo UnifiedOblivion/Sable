@@ -861,13 +861,21 @@ fn nothing_grows_faster_than_the_text() {
     let mut slowest = (std::time::Duration::ZERO, "");
     for word in words {
         let said = &word.repeat(LONGEST / word.len());
-        for does in ["quit Discord", "site paypal.com", "level pc 30"] {
+        for (does, read) in [
+            ("quit Discord", true),
+            ("quit Discord", false),
+            ("site paypal.com", true),
+            ("site paypal.com", false),
+            ("look Discord", false),
+            ("look Slack", false),
+            ("level pc 30", true),
+        ] {
             let act = act(does);
             // The best of three, since the PC does other things as well.
             let took = (0..3)
                 .map(|_| {
                     let from = std::time::Instant::now();
-                    verdict(&apps, said, &act, true);
+                    verdict(&apps, said, &act, read);
                     from.elapsed()
                 })
                 .min()

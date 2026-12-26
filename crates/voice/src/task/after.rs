@@ -871,3 +871,211 @@ fn a_step_is_counted_by_what_it_turns_and_which_way() {
         assert_eq!(ups.count(), 1, "{said}: {did:?}");
     }
 }
+
+// ---- The same, turned round: only clear words do it unasked ----
+
+#[test]
+fn what_waits_for_something_ends_nothing_yet() {
+    let tab = r#"{"do":"close_tab","site":null,"text":null,"browser":null}"#;
+    let wrong = not_so(
+        &[call("web", tab)],
+        &[
+            (
+                "Close this tab, but wait until the download finishes",
+                false,
+            ),
+            ("Close this tab, but not yet", false),
+            ("Close this tab, but let me finish first", false),
+            ("When the download is done, close this tab", false),
+            ("Schließ den Tab, aber erst nach dem Download", false),
+            ("Cierra esta pestaña, pero todavía no", false),
+            ("Close this tab, please", true),
+            ("Schließ diesen Tab und öffne YouTube", true),
+            ("Cierra esta pestaña y abre YouTube", true),
+        ],
+        |a| {
+            matches!(
+                a,
+                Act::Web {
+                    what: Web::CloseTab(_),
+                    ..
+                }
+            )
+        },
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let wrong = not_so(
+        &[call("app", r#"{"do":"quit","app":"Discord"}"#)],
+        &[
+            ("Quit Discord, but I'm on a call", false),
+            ("Quit Discord and I'm still on a call", false),
+            ("Beende Discord, aber ich brauche es noch", false),
+            ("Cierra Discord, pero sigo en llamada", false),
+            ("Quit Discord, but turn the volume down", true),
+            ("Quit Discord, but keep Slack open", true),
+            ("Beende Discord, es hängt", true),
+            ("Beende Discord, es reagiert nicht mehr", true),
+            ("Cierra Discord, está colgado", true),
+            ("Beende Discord, dankeschön", true),
+        ],
+        |a| matches!(a, Act::Quit { .. } | Act::Close { .. }),
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+#[test]
+fn the_microphone_is_switched_on_only_by_words_that_say_so() {
+    let level = r#"{"of":"microphone","app":null,"change":"unmute","percent":null}"#;
+    let setting = r#"{"of":"windows","name":"mic_mute","to":"off"}"#;
+    for tool in [call("level", level), call("setting", setting)] {
+        let wrong = not_so(
+            &[tool],
+            &[
+                ("Check my microphone", false),
+                ("Check my microphone and don't unmute it", false),
+                ("My microphone is muted, don't unmute it", false),
+                ("Leave my mic off", false),
+                ("I'm on a call, leave my mic off", false),
+                ("Keep my microphone muted, I'm still on a call", false),
+                ("What is wrong with my microphone", false),
+                ("Mein Mikrofon ist kaputt", false),
+                ("Unmute my microphone", true),
+                ("My microphone is muted, unmute it", true),
+                ("Turn my microphone back on", true),
+                ("Schalte mein Mikrofon wieder ein", true),
+                ("Activa mi micrófono", true),
+            ],
+            |a| {
+                matches!(
+                    a,
+                    Act::Mute {
+                        of: Of::Microphone,
+                        on: false
+                    } | Act::Setting { .. }
+                )
+            },
+        );
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+}
+#[test]
+fn a_first_look_is_for_what_stands_in_a_window() {
+    let reads = |a: &Act| matches!(a, Act::Look { app, .. } if app == "Google Chrome");
+    let wrong = not_so(
+        &[look("Google Chrome")],
+        &[
+            ("Is Chrome running in the background?", false),
+            ("Is Chrome installed?", false),
+            ("Läuft Chrome im Hintergrund?", false),
+            ("Read Discord and open Chrome", false),
+            ("Mach Chrome bitte leiser", false),
+            ("Make the Chrome window smaller", false),
+            ("Move Chrome to the second monitor", false),
+            ("Schieb Chrome auf den zweiten Bildschirm", false),
+            ("Minimize Chrome and Slack", false),
+            ("Read the mail subjects in Chrome", true),
+            ("What does Chrome say", true),
+            ("Read Chrome", true),
+            ("Check Chrome for open invoices", true),
+            ("Open Chrome and accept the invitation", true),
+            ("Hide the Chrome bookmarks bar", true),
+            ("Which Chrome tabs are open", true),
+            ("Fasse zusammen was Chrome zeigt", true),
+        ],
+        reads,
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let wrong = not_so(
+        &[look("Discord")],
+        &[
+            ("End the Discord call", true),
+            ("Mute me in Discord", true),
+            ("Scroll down in Discord", true),
+            ("Any new messages in Discord?", true),
+            ("Open Discord and join the gaming channel", true),
+            ("Schalte mich in Discord stumm", true),
+            ("Cierra la llamada de Discord", true),
+            ("avaa Discord ja lue se", true),
+        ],
+        |a| matches!(a, Act::Look { app, .. } if app == "Discord"),
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+#[test]
+fn a_tab_is_never_closed_beside_the_browser_they_named() {
+    let args = r#"{"do":"close_tab","site":null,"text":null,"browser":null}"#;
+    for (said, asked) in [
+        ("In Vivaldi, close this tab", false),
+        ("En Vivaldi, cierra esta pestaña", false),
+        ("Dans Vivaldi, ferme cet onglet", false),
+        ("Close this tab, in Vivaldi please", false),
+        ("Cierra la pestaña actual en Vivaldi ahora mismo", true),
+        ("Schließ den aktuellen Tab bei Vivaldi", true),
+    ] {
+        let did = free(said, vec![call("web", args)]);
+        let there = |a: &Act| matches!(a, Act::Web { browser: Some(b), .. } if b == "Vivaldi");
+        assert!(did.iter().all(there), "{said}: {did:?}");
+        assert_eq!(did.is_empty(), asked, "{said}");
+    }
+    // What is done with all of that browser says nothing of the tab.
+    let did = free(
+        "Minimiere Vivaldi und schließ diesen Tab",
+        vec![call("web", args)],
+    );
+    assert!(
+        matches!(did[..], [Act::Web { browser: None, .. }]),
+        "{did:?}"
+    );
+}
+/// The reader without a model takes these at once, so it is the first to be
+/// sure that they are an order.
+#[test]
+fn to_look_after_a_setting_does_not_change_it() {
+    let cfg = config();
+    let changes = |said: &str| {
+        let known = understand::understand(said, &around(&cfg)).unwrap_or_default();
+        known.iter().any(|a| match a {
+            Act::Setting { name, to } => !asks::changes_nothing(name, to),
+            a => !matches!(a, Act::Cannot { .. } | Act::Page { .. }),
+        })
+    };
+    for said in [
+        "check my microphone",
+        "my microphone",
+        "show me my microphone",
+        "check my main display",
+        "check the taskbar",
+        "show me notifications",
+        "test my Windows sounds",
+    ] {
+        assert!(!changes(said), "{said}");
+    }
+    for said in [
+        "turn on my microphone",
+        "unmute my mic",
+        "check for updates",
+        "show desktop icons",
+        "dark mode",
+    ] {
+        assert!(changes(said), "{said}");
+    }
+}
+#[test]
+fn an_ordinary_text_has_nobody_at_its_end() {
+    let mut asked = vec![];
+    for (said, text) in [
+        ("in slack write happy to help", "happy to help"),
+        ("In Slack schreib ich bin zu Hause", "ich bin zu Hause"),
+        ("escribe en slack voy a comer", "voy a comer"),
+        (
+            "In Slack write see you all on Friday",
+            "see you all on Friday",
+        ),
+    ] {
+        if wrote(said, text, "Message", "Anna - Slack").is_some() {
+            asked.push(said)
+        }
+    }
+    assert!(asked.is_empty(), "{asked:#?}");
+    let said = "Write hello to anna in Slack";
+    assert!(wrote(said, "hello to anna", "Message", "Sam - Slack").is_some());
+}

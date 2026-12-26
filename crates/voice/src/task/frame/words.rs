@@ -381,11 +381,73 @@ pub const POLITE: &[&str] = &[
 /// What a "please" or a "thank you" of more than one word is made of, beside
 /// [`FILLERS`]: "por favor", "s'il te plaît", "vielen Dank".
 pub const COURTESY: &[&str] = &[
-    "you|very|much|a|lot|cheers|vielen|dank|besten|sehr|sil|te|vous|plait|beaucoup|por|per|favor|favore|muchas|mille|mil|muito|heel|erg|je|wel|bardzo|большое",
+    "you|very|much|a|lot|cheers|thx|dankeschon|vielen|dank|besten|sehr|sil|te|vous|plait|beaucoup|por|per|favor|favore|muchas|mille|mil|muito|heel|erg|je|wel|bardzo|большое",
 ];
 /// It was not meant.
 pub const JOKES: &[&str] = &[
     "joking|joke|kidding|kid|spass|scherz|witz|rigole|blague|plaisante|plaisantais|broma|bromeo|bromeaba|scherzo|scherzavo|scherzando|brincadeira|brincando|grapje|zart|zartuje|zartowalem|шучу|шутка|пошутил|saka",
+];
+/// Behind a "no" these correct what stands before, and hold nothing up: "close
+/// Steam, no wait, Discord".
+pub const WAITS: &[&str] = &["wait|warte|wart|attends|espera|aspetta|wacht|подожди|зачекай"];
+/// It is not to be done yet, or only once something is so.
+pub const HOLD: &[&str] = &[
+    "when|once|until|till|wait|yet|later|before|after|unless|if|as soon as|hold on|not now",
+    "wenn|sobald|nachdem|bevor|bis|warte|wart|erst|spater|falls|solange|quand|des que|lorsque|apres|avant|attends|jusqu*|pas encore|plus tard",
+    "cuando|despues de|antes|espera|hasta|todavia|aun|mas tarde|en cuanto|quando|dopo che|dopo il|dopo la|prima|aspetta|finche|appena|piu tardi|depois de|depois que|espere|ate|ainda|assim que|mais tarde",
+    "wanneer|zodra|nadat|voordat|wacht|totdat|straks|kiedy|gdy|zanim|czekaj|poczekaj|dopoki|jeszcze|jesli|pozniej|когда|после|пока|подожди|если|позже|еще|ещё|коли|після|поки|зачекай|якщо",
+    "bekle|henuz|kun|odota|vasta|nar|vanta|innan|vent|pockej|dokud|jakmile|amikor|varj|miutan",
+    "まで|あとで|後で|待って|たら|まだ|等|之后|之後|以后|以後|的时候|如果|나중에|기다려|까지|면 |아직",
+];
+/// Takes back a part of what stands before it, or puts a condition on it.
+pub const BUT: &[&str] = &[
+    "but|though|although|aber|doch|sondern|mais|pero|sino|aunque|ma|pero|mas|porem|maar|ale|lecz|но|але|однако|ama|fakat|men|mutta|avsak",
+];
+/// Who speaks of themselves: "and I'm still on a call" is no other thing to
+/// do.
+pub const SELF: &[&str] = &[
+    "i|im|ive|id|ill|we|were|weve|my|ich|wir|mein|meine|je|jai|jen|jy|mon|ma|yo|estoy|sigo|tengo|necesito|mi|io|sto|ho|eu|estou|tenho|preciso|meu|minha|ik|mijn|ja|jestem|mam|moj|я|мне|мой|мы|ben|benim|jag|jeg|min|mina|minun|olen",
+];
+/// Why something is ended: it does not work any more.
+pub const BROKEN: &[&str] = &[
+    "frozen|froze|freezing|stuck|hanging|hangs|hung|crashed|crashing|unresponsive|hangt|eingefroren|abgesturzt|spinnt|langsam|plante|bloque|fige|figee|lent|colgado|colgada|congelado|bloqueado|lento|bloccato|bloccata|travado|travou|vastgelopen|traag|zawiesil*|завис*|тормозит|dondu|takilan|フリーズ|固まっ|卡住|卡死|死机|멈췄|멈춰",
+];
+/// The same with a "not" in it.
+pub const DEAD: &[&str] = &[
+    "not responding|not working|isnt working|isnt responding|doesnt respond|doesnt work|reagiert nicht|reagiert nicht mehr|geht nicht|geht nicht mehr|funktioniert nicht|ne repond plus|ne repond pas|ne marche plus|no responde|no funciona|non risponde|non funziona|nao responde|nao funciona|reageert niet|werkt niet|nie odpowiada|nie dziala|не отвечает|не работает|yanit vermiyor|calismiyor",
+];
+/// Asks whether, behind "check" and "tell me".
+pub const WHETHER: &[&str] = &["if|whether|ob|si|se|czy|ли|чи|onko|jestli|hogy"];
+/// What stands in a window, and not how it is.
+pub const CONTENT: &[&str] = &[
+    "say|says|said|show|shows|showing|unread|new|news|latest|message|messages|mail|mails|email|emails|written|writes|wrote|text|chat|notification|notifications|tab|tabs|page|pages|onglets|pestanas|schede|abas|tabbladen",
+    "sagt|steht|stehen|zeigt|neue|neues|neuen|neueste*|ungelesen*|nachricht*|geschrieben|dit|affiche|nouveau*|nouvel*|dernier*|courriel*|nuevo*|nueva*|mensaje*|dice|correo*|nuov*|messaggi*|mensage*|novo*|nova*|diz",
+    "bericht*|nieuw*|zegt|wiadomosc*|nowe|nowa|nowych|pisze|нов*|сообщени*|пишет|написа*|непрочитан*|повідомлен*|mesaj*|yeni|yaziyor|書いて|新し|メッセージ|メール|写|新消息|消息|邮件|메시지|새 |메일",
+];
+/// Moves and sizes a window, and where to.
+pub const MOVES: &[&str] = &[
+    "make|move|bring|put|place|send|resize|focus|smaller|bigger|larger|wider|narrower|taller|front|back|background|foreground|center|centre|middle|corner|side|top|bottom|edge|half|full|monitor|display|desktop",
+    "nach|zum|zur|ins|vor|schieb*|beweg*|bringe|hol|hole|setz|setze|leg|lege|vorne|hinten|vordergrund|hintergrund|kleiner|grosser|breiter|mitte|ecke|seite|deplace|amene|mets|devant|arriere|plan|petit*|grand*|ecran",
+    "mueve|trae|pon|frente|delante|segundo|fondo|grande|pequen*|pantalla|sposta|porta|metti|davanti|sfondo|schermo|mova|traga|coloque|frente|tela|verplaats|zet|voorgrond|achtergrond|scherm|przesun|przenies|ekran*|przod|перемести|передвинь|экран*",
+];
+/// Turns the sound of an app, and by what.
+pub const SOUND: &[&str] = &[
+    "turn|set|volume|sound|audio|mach|mache|stell|stelle|dreh|drehe|schalt|schalte|lautstarke|ton|pon|sube|volumen|sonido|son|suono|som|geluid|dzwiek|glosnosc|звук|громкость|ses|ljud|lyd",
+];
+/// "For a moment": how long.
+pub const A_WHILE: &[&str] = &[
+    "moment|while|bit|second|minute|for|kurz|augenblick|weile|momento|instant|rato|segundo|attimo|chwil*|секунд*|минут*",
+];
+/// Behind the "to" of a text, and nobody's name: "happy to help".
+pub const NO_NAME: &[&str] = &[
+    "help|hear|see|be|go|do|get|have|know|say|work|works|home|lunch|bed|sleep|meet|talk|come|leave|join|make|take|eat|dinner|school|finish|start|try|chat|think|you|us|me|them|him|her|everyone|everybody|all|both|friday|monday|tuesday|wednesday|thursday|saturday|sunday|tomorrow|today|tonight|next",
+    "hause|dir|euch|mir|uns|spat|allen|alle|morgen|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|viel|dich|mich|ihm|ihr",
+    "casa|comer|cenar|dormir|ver|ir|salir|trabajar|hacer|todos|todas|ti|mi|clase|manana|demain|plus|tout|tous|bientot|toi|midi|table|partir|faire|manger|dopo|domani|presto|tutti|tutte|voce|amanha|mim",
+    "iedereen|jou|mij|morgen|huis|domu|jutra|pracy|dig|alla|jer|alle",
+];
+/// Verbs of the languages in which "en" is "in" and never "and".
+pub const EN_IS_IN: &[&str] = &[
+    "cierra|cerrar|cierre|abre|abrir|abra|busca|buscar|lee|pon|recarga|ve|ferme|fermer|fermez|ouvre|ouvrir|cherche|lis|mets|recharge|va",
 ];
 /// Not sure that it is to be done.
 pub const PERHAPS: &[&str] = &["maybe"];
@@ -585,7 +647,7 @@ pub const PLACES: &[&str] = &[
 /// How an app is, which is known without a look into its window: "check if
 /// Chrome is running".
 pub const STATE: &[&str] = &[
-    "running|open|closed|minimized|minimised|maximized|started|lauft|offen|geoffnet|geschlossen|minimiert|gestartet|ouvert|ferme|lance|abierto|abierta|cerrado|ejecutando|aperto|aperta|chiuso|aberto|aberta|fechado|geopend|gesloten|otwarty|открыт*|запущен*|acik",
+    "running|open|closed|minimized|minimised|maximized|started|lauft|offen|geoffnet|geschlossen|minimiert|gestartet|ouvert|ferme|lance|abierto|abierta|cerrado|ejecut*|installed|installiert|instalado|aperto|aperta|chiuso|aberto|aberta|fechado|geopend|gesloten|otwarty|открыт*|запущен*|acik",
 ];
 /// "Is", where it stands at the end: "ob Chrome offen ist".
 pub const BE: &[&str] = &["is|ist|est|es|esta|e|jest|now|gerade"];

@@ -2065,6 +2065,29 @@ fn setting(p: Part, cx: &Context) -> Option<Act> {
     match &best.want {
         // "My computer is slow" tells how it is. Nothing starts from that.
         tune::Want::Be(tune::Value::Do) if p.has(&["is", "are"]) => return None,
+        // The table takes its bare name for "not muted". Others hear what it
+        // hears, so "check my microphone" switches nothing on.
+        tune::Want::Be(tune::Value::On(muted)) if name == "mic_mute" => {
+            let says = match muted {
+                true => &["mute", "muted", "off", "disable", "silence", "deactivate"][..],
+                false => &["unmute", "unmuted", "on", "enable", "activate"][..],
+            };
+            if !p.has(says) {
+                return None;
+            }
+        }
+        // To check how something is does not change it, but for "check for
+        // updates". Nor does it to be shown it, or to name it: "my display".
+        tune::Want::Be(_)
+            if p.after(&["check", "test"]).is_some() && !p.has(&["update", "updates"]) =>
+        {
+            return None
+        }
+        tune::Want::Be(want)
+            if *want != tune::Value::Do && p.after(&["show me", "my"]).is_some() =>
+        {
+            return None
+        }
         // The table takes any word for the name of the app.
         tune::Want::Be(tune::Value::App(app, _)) => {
             let named = tokens(app);
