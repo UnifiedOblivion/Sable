@@ -660,6 +660,8 @@ pub(crate) fn title(h: HWND) -> String {
         String::from_utf16_lossy(&text[..n])
     }
 }
+/// The window in which a WinUI app shows a menu that is open.
+pub(crate) const POPUP: &str = "Microsoft.UI.Content.PopupWindowSiteBridge";
 pub(crate) fn class(h: HWND) -> String {
     let mut text = [0u16; 256];
     let n = unsafe { GetClassNameW(h, &mut text) }.max(0) as usize;

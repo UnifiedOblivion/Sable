@@ -14,7 +14,7 @@
 //            [touch=search|menu|page] [moves] [menulate=1200] [asklate=900]
 //            [hang=search|menu|add] [die=search|add] [button=Try_It_Free]
 //            [says=Play_“{}”] [love=Suggest_Less] [less] [idle] [blank]
-//            [grows=60]
+//            [grows=60] [shelf]
 //
 // What these do that is not plain: `middle` has a song far down in a list
 // that is long, `moves` goes on to the next song while a playlist is read,
@@ -23,10 +23,14 @@
 // plays, `less` puts another switch beside it, and `idle` does nothing for the
 // button of a page. `blank` has a last row in a playlist with a button and no
 // words, and with `grows` a list gets so many more songs each time its end is
-// in sight. "_" stands for a space.
+// in sight. `shelf` is Apple Music as it was in December 2026: a song that was
+// found has a title, an artist and a mark, and no length. A menu has a window
+// of its own, stays after a press, and does not open while the player is
+// minimized. "_" stands for a space.
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -102,6 +106,72 @@ class Question : ContentControl
         protected override string GetClassNameCore() { return "ContentDialog"; }
     }
     protected override AutomationPeer OnCreateAutomationPeer() { return new Peer(this); }
+}
+
+// The list at the side and a bar for a message. They call themselves a window
+// too, and ask nothing.
+class Side : ContentControl
+{
+    public string Kind = "SplitViewPane";
+    class Peer : FrameworkElementAutomationPeer
+    {
+        public Peer(FrameworkElement e) : base(e) { }
+        protected override AutomationControlType GetAutomationControlTypeCore()
+        {
+            return AutomationControlType.Window;
+        }
+        protected override string GetClassNameCore() { return ((Side)Owner).Kind; }
+    }
+    protected override AutomationPeer OnCreateAutomationPeer() { return new Peer(this); }
+}
+
+// The window that WinUI gives a menu. Only an Escape sent to the part of it
+// that takes keys closes the menu.
+class MenuWindow
+{
+    delegate IntPtr Answers(IntPtr window, uint what, IntPtr w, IntPtr l);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct Class
+    {
+        public uint Style;
+        public Answers Answers;
+        public int Extra, More;
+        public IntPtr Instance, Icon, Cursor, Back;
+        public string Menu, Name;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern ushort RegisterClassW(ref Class of);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    static extern IntPtr CreateWindowExW(uint ex, string kind, string title, uint style,
+        int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr with);
+    [DllImport("user32.dll")]
+    static extern IntPtr DefWindowProcW(IntPtr window, uint what, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")]
+    static extern bool DestroyWindow(IntPtr window);
+    const string Outer = "Microsoft.UI.Content.PopupWindowSiteBridge";
+    const string Inner = "InputSiteWindowClass";
+    static Action escape;
+    static Answers plain = DefWindowProcW, keys = Keys;
+    static IntPtr Keys(IntPtr window, uint what, IntPtr w, IntPtr l)
+    {
+        if (what == 0x100 && (int)w == 0x1B && escape != null) escape();
+        return DefWindowProcW(window, what, w, l);
+    }
+    IntPtr window;
+    public MenuWindow(IntPtr owner, Action close)
+    {
+        escape = close;
+        var outer = new Class { Answers = plain, Name = Outer };
+        var inner = new Class { Answers = keys, Name = Inner };
+        RegisterClassW(ref outer);
+        RegisterClassW(ref inner);
+        // Visible, without a frame, and never the active one.
+        window = CreateWindowExW(0x08000000, Outer, "PopupHost", 0x90000000,
+            0, 0, 8, 8, owner, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        CreateWindowExW(0, Inner, "", 0x50000000,
+            0, 0, 8, 8, window, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+    }
+    public void Gone() { DestroyWindow(window); }
 }
 
 class Player : Window
@@ -184,6 +254,11 @@ class Player : Window
     void Show(ContextMenu menu, UIElement at)
     {
         Fails("menu");
+        if (Has("shelf") && WindowState == WindowState.Minimized)
+        {
+            Say("no menu");
+            return;
+        }
         if (!Has("menulate")) { Up(menu, at); return; }
         After(Number("menulate", 1200), delegate { Up(menu, at); });
     }
@@ -191,14 +266,18 @@ class Player : Window
     {
         menu.PlacementTarget = at;
         menu.Placement = PlacementMode.Bottom;
+        var own = !Has("shelf") ? null : new MenuWindow(
+            new WindowInteropHelper(this).Handle, delegate { menu.IsOpen = false; });
         menu.Closed += delegate
         {
             dismiss.Visibility = Visibility.Collapsed;
             if (open == menu) open = null;
+            if (own != null) own.Gone();
             Say("menu closed");
         };
         open = menu;
-        dismiss.Visibility = Visibility.Visible;
+        if (own == null) dismiss.Visibility = Visibility.Visible;
+        else menu.StaysOpen = true;
         menu.IsOpen = true;
         Say("menu open");
         if (Touch("menu")) After(60, delegate { menu.IsOpen = false; });
@@ -209,9 +288,10 @@ class Player : Window
         entry.Click += delegate
         {
             // A menu of this kind stays when no pointer has pressed it.
-            if (open != null) open.IsOpen = false;
+            if (open != null && !Has("shelf")) open.IsOpen = false;
             if (what != null) what();
         };
+        entry.StaysOpenOnClick = Has("shelf");
         return entry;
     }
     void Add(Song song, List list)
@@ -300,7 +380,9 @@ class Player : Window
     UIElement RowOf(Song song, List of)
     {
         var name = shifted ? "Somewhere Else" : song.Title;
-        var line = (StackPanel)Line(name, song.By, song.Album, song.Length);
+        var shelf = Has("shelf") && of == null;
+        var line = (StackPanel)(shelf ? Line(name, song.By)
+            : Line(name, song.By, song.Album, song.Length));
         // The pictures on the buttons are signs of a font.
         var start = Called(new Button { Content = "\uE768" }, "");
         start.Click += delegate { Say("the small button"); };
@@ -318,7 +400,8 @@ class Player : Window
             Show(menu, more);
         };
         line.Children.Add(more);
-        return line;
+        if (!shelf) return line;
+        return Id(new UserControl { Content = line }, "TrackLockupShelfContent");
     }
     ListBox Songs(string name, string under, List<Song> songs, List of)
     {
@@ -607,9 +690,12 @@ class Player : Window
         var bar = Bar();
         DockPanel.SetDock(bar, Dock.Top);
         DockPanel.SetDock(top, Dock.Top);
-        DockPanel.SetDock(side, Dock.Left);
+        var pane = Id(new Side { Content = side }, "PaneRoot");
+        DockPanel.SetDock(pane, Dock.Left);
         DockPanel.SetDock(queue, Dock.Right);
-        foreach (UIElement part in new UIElement[] { bar, top, side, queue, page })
+        var news = new Side { Kind = "Microsoft.UI.Xaml.Controls.InfoBar", Height = 4 };
+        DockPanel.SetDock(news, Dock.Top);
+        foreach (UIElement part in new UIElement[] { bar, top, news, pane, queue, page })
             whole.Children.Add(part);
         page.Content = new TextBlock { Text = Word("Listen Now", "Jetzt hören") };
         root.Children.Add(whole);

@@ -295,6 +295,40 @@ fn a_song_is_found_and_played_by_its_own_entry() {
         },
     )
 }
+/// As Apple Music was in December 2026: see `shelf` in `player.cs`.
+#[test]
+fn a_song_without_a_length_plays_from_a_minimized_window_and_leaves_no_menu() {
+    stage::run(
+        "hands::player::tests::a_song_without_a_length_plays_from_a_minimized_window_and_leaves_no_menu",
+        || {
+            let app = stage::App::player(&["shelf"]);
+            let window = HWND(app.window as _);
+            let small = || unsafe { IsIconic(window) }.as_bool();
+            let menus = || {
+                let mut all = work::windows_of(app.pid);
+                all.retain(|w| class(HWND(*w as _)) == POPUP);
+                all.len()
+            };
+            let asks = |asks| Ok(Said::There { ready: true, asks });
+            for minimized in [false, true] {
+                if minimized {
+                    let _ = unsafe { ShowWindow(window, SW_SHOWMINNOACTIVE) };
+                }
+                assert_eq!(does(&app, Order::Look), asks(false));
+                let found = search(&app, "blue harbour", "Blue Harbour");
+                let song = at(&found, &HARBOUR[..2]);
+                assert!(found[song].song() && found[song].length.is_none());
+                app.said();
+                assert_eq!(does(&app, Order::Play(song)), Ok(Said::Done));
+                assert_eq!(menus(), 0);
+                let played = "playing Blue Harbour | The Lanterns | Night Ferries | menu";
+                assert_eq!(deeds(&app), [played]);
+                assert_eq!(small(), minimized);
+                assert_eq!(does(&app, Order::Asks), asks(false));
+            }
+        },
+    )
+}
 #[test]
 fn an_album_opens_as_a_page_and_plays_whole() {
     stage::run(

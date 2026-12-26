@@ -868,6 +868,10 @@ pub fn running(apps: &mut Vec<Application>) -> usize {
         if pid == state.own_pid || GetWindowTextLengthW(h) <= 0 {
             return BOOL(1);
         }
+        // An open menu of a WinUI app is a window with a title of its own.
+        if hands::class(h) == hands::POPUP {
+            return BOOL(1);
+        }
         let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
         if style & WS_EX_TOOLWINDOW.0 != 0 {
             return BOOL(1);

@@ -53,11 +53,15 @@ pub struct Parts {
     pub playlist: &'static str,
     /// Begins the id of the list of what comes next. Its rows are no results.
     pub queue: &'static str,
+    /// Stands in a row that is a song where the row tells no length.
+    pub song: &'static str,
     /// The big button of a page that plays all of it.
     pub page: &'static [&'static str],
     /// The last button of a row opens a menu with all that can be done with
     /// that song. In an unknown player it could do anything.
     pub menus: bool,
+    /// Its menus open only while the window is not minimized.
+    pub awake: bool,
     /// Lies behind an open menu and closes it.
     pub away: &'static str,
     /// Takes a song out of a playlist, in the menu of its row there. Without
@@ -78,8 +82,10 @@ const UNKNOWN: Parts = Parts {
     go: "",
     playlist: "",
     queue: "",
+    song: "",
     page: &[],
     menus: false,
+    awake: false,
     away: "",
     remove: "",
 };
@@ -148,8 +154,10 @@ pub static PLAYERS: &[Player] = &[
             go: "QueryButton",
             playlist: "IKIND:ePlaylist",
             queue: "PlayQueueListView",
+            song: "TrackLockupShelfContent",
             page: &["PlayButtonElement", "PlayButton"],
             menus: true,
+            awake: true,
             away: "Light Dismiss",
             remove: "",
         },

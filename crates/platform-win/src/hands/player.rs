@@ -24,8 +24,8 @@ use super::{list, words, *};
 use crate::players::{Parts, Repeat};
 use std::{cell::Cell, collections::VecDeque, time::Instant};
 use windows::{
-    core::{Result as Told, BSTR},
-    Win32::System::Variant::VARIANT,
+    core::{w, Result as Told, BSTR},
+    Win32::{System::Variant::VARIANT, UI::Input::KeyboardAndMouse::VK_ESCAPE},
 };
 
 pub(super) mod says;
@@ -44,6 +44,14 @@ pub fn any_song() -> Still {
 const FOLLOWS: Duration = Duration::from_millis(1500);
 const MENU: Duration = Duration::from_millis(3000);
 const SUBMENU: Duration = Duration::from_millis(800);
+/// How long a window that was minimized needs to take a press.
+const AWAKE: Duration = Duration::from_millis(150);
+/// A menu that was told to close.
+const DISMISSED: Duration = Duration::from_millis(300);
+/// What calls itself a window or a dialog in WinUI, Apple Music's too, and
+/// asks nothing: the list at the side, and the bars for a message, which are
+/// there without one as well.
+const NO_QUESTION: [&str; 2] = ["SplitViewPane", "Microsoft.UI.Xaml.Controls.InfoBar"];
 /// A menu that has not come in its time can still come. For so long it is
 /// waited for, to close it.
 const LATE_MENU: Duration = Duration::from_millis(1500);
@@ -93,6 +101,8 @@ pub struct Row {
     pub cells: Vec<String>,
     /// In seconds, where the row tells one.
     pub length: Option<u32>,
+    /// The player marks it as a song (`Parts::song`).
+    pub listed: bool,
 }
 impl Row {
     fn names(&self) -> &[String] {
@@ -112,7 +122,7 @@ impl Row {
     }
     /// Whether it is a song, and no album, artist or heading.
     pub fn song(&self) -> bool {
-        self.length.is_some() || self.names().len() > 2
+        self.length.is_some() || self.listed || self.names().len() > 2
     }
 }
 #[derive(Clone, Debug, PartialEq)]
@@ -339,6 +349,8 @@ struct Room<'a> {
     others: RefCell<Vec<Vec<i32>>>,
     /// The button whose menu Sable has opened, and until when that can come.
     opened: RefCell<Option<(El, Instant)>>,
+    /// The window was minimized, and Sable has shown it.
+    woken: Cell<bool>,
     /// The player is gone or stuck. What was not found then is not missing.
     lost: Cell<Option<Why>>,
 }
@@ -459,6 +471,7 @@ fn row(el: &El) -> Option<Row> {
     (!cells.is_empty()).then_some(Row {
         cells,
         length: last,
+        listed: false,
     })
 }
 fn buttons(row: &El) -> Vec<El> {
@@ -692,8 +705,13 @@ impl Room<'_> {
         let dialog = || -> Told<Vec<El>> {
             let is = self.when(UIA_IsDialogPropertyId, true.into())?;
             let window = self.kind(UIA_WindowControlTypeId)?;
-            let either = unsafe { self.hands.uia.CreateOrCondition(&is, &window) }?;
-            Ok(self.all(&self.root, &either, &self.one))
+            let uia = &self.hands.uia;
+            let mut asks = unsafe { uia.CreateOrCondition(&is, &window)? };
+            for class in NO_QUESTION {
+                let is = self.when(UIA_ClassNamePropertyId, BSTR::from(class).into())?;
+                asks = unsafe { uia.CreateAndCondition(&asks, &uia.CreateNotCondition(&is)?)? };
+            }
+            Ok(self.all(&self.root, &asks, &self.one))
         };
         let seen = |el: &El| unsafe { el.CachedIsOffscreen() }.is_ok_and(|b| !b.as_bool());
         dialog().is_ok_and(|all| all.iter().any(|el| self.ward.hidden || seen(el)))
@@ -941,8 +959,29 @@ impl Room<'_> {
         });
         new.unwrap_or(Ok(vec![]))
     }
+    /// Shows a minimized window for as long as the order takes, if its menus
+    /// need that. The person's own window stays in front.
+    fn wake(&self) {
+        let window = self.ward.window();
+        let small = || unsafe { IsIconic(window) }.as_bool();
+        if !self.parts.awake || !small() {
+            return;
+        }
+        self.woken.set(true);
+        let _ = unsafe { ShowWindowAsync(window, SW_SHOWNOACTIVATE) };
+        self.until(SUBMENU, || (!small()).then_some(()));
+        std::thread::sleep(AWAKE)
+    }
+    /// Minimizes it again, unless the person has gone to it by now.
+    fn rest(&self) {
+        let window = self.ward.window();
+        if self.woken.take() && unsafe { GetForegroundWindow() } != window {
+            let _ = unsafe { ShowWindowAsync(window, SW_SHOWMINNOACTIVE) };
+        }
+    }
     /// Opens the menu of a button. `None` where none came.
     fn menu(&self, button: &El) -> Done<Option<Vec<Entry>>> {
+        self.wake();
         let before = self.entries();
         let numbers = before.iter().map(|e| e.number.clone());
         self.others.borrow_mut().extend(numbers);
@@ -986,20 +1025,31 @@ impl Room<'_> {
             self.close(&button)
         }
     }
-    /// Closes what is open, without a key: by what lies behind the menu, else
-    /// by its button.
+    /// Closes what is open, without the keyboard: by what lies behind the
+    /// menu, else by the menu's own window, else by its button.
     fn close(&self, button: &El) {
         *self.opened.borrow_mut() = None;
         if self.entries().is_empty() {
             return;
         }
-        if let Some(away) = self.first(&self.root, self.parts.away) {
-            let _ = self.press(&away);
+        let shut = |limit| {
+            self.at_last(limit, || self.entries().is_empty().then_some(()))
+                .is_some()
+        };
+        match self.first(&self.root, self.parts.away) {
+            Some(away) => {
+                let _ = self.press(&away);
+            }
+            // One for the menu, and one for each that it has opened.
+            None => {
+                for _ in 0..3 {
+                    if self.dismiss() && shut(DISMISSED) {
+                        return;
+                    }
+                }
+            }
         }
-        if self
-            .at_last(SUBMENU, || self.entries().is_empty().then_some(()))
-            .is_some()
-        {
+        if shut(SUBMENU) {
             return;
         }
         let pattern = unsafe {
@@ -1011,6 +1061,28 @@ impl Room<'_> {
         if let Ok(p) = pattern {
             let _ = unsafe { p.Collapse() };
         }
+    }
+    /// Escape, given to the windows of the app's open menus and to nothing
+    /// else. The keyboard and the window in front stay as they are.
+    fn dismiss(&self) -> bool {
+        let mut any = false;
+        for window in work::windows_of(self.ward.app.pid) {
+            let menu = HWND(window as _);
+            if class(menu) != POPUP {
+                continue;
+            }
+            unsafe {
+                let Ok(takes) = FindWindowExW(Some(menu), None, w!("InputSiteWindowClass"), None)
+                else {
+                    continue;
+                };
+                let key = WPARAM(VK_ESCAPE.0 as usize);
+                let down = PostMessageW(Some(takes), WM_KEYDOWN, key, LPARAM(0x0001_0001));
+                let up = PostMessageW(Some(takes), WM_KEYUP, key, LPARAM(0xC001_0001));
+                any |= down.is_ok() && up.is_ok()
+            }
+        }
+        any
     }
     /// The button of a row that opens its menu.
     fn more(&self, row: &El) -> Option<El> {
@@ -1353,7 +1425,12 @@ impl Room<'_> {
         // that takes longer than all the rest.
         let all = all.into_iter().take_while(|_| !self.terms.stopped());
         let all = all.filter_map(|el| self.whole(el));
-        let rows = all.filter_map(|el| Some((row(&el)?, el)));
+        let rows = all.filter_map(|el| {
+            let mut row = row(&el)?;
+            let marked = |p: &El| id(p) == self.parts.song;
+            row.listed = !self.parts.song.is_empty() && inside(&el).iter().any(marked);
+            Some((row, el))
+        });
         (rows.collect(), own.is_some())
     }
     /// The rows of a list as parts of the window, without what is in them.
@@ -1741,7 +1818,9 @@ impl Room<'_> {
         let (was, el) = shown.rows.get(at).ok_or(Why::Changed)?;
         let now = self.whole(el).ok_or(Why::Changed)?;
         match row(&now) {
-            Some(now) if now == *was => Ok((was, el.clone())),
+            Some(now) if (&now.cells, now.length) == (&was.cells, was.length) => {
+                Ok((was, el.clone()))
+            }
             _ => Err(Why::Changed),
         }
     }
@@ -2162,6 +2241,7 @@ impl Hands {
             still,
             others: Default::default(),
             opened: Default::default(),
+            woken: Default::default(),
             lost: Default::default(),
         };
         let done = room.order(&mut shown, order);
@@ -2185,6 +2265,7 @@ impl Hands {
             },
         };
         room.tidy();
+        room.rest();
         self.player = shown;
         done
     }
