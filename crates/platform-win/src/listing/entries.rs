@@ -408,6 +408,13 @@ impl Listing {
         }
         list
     }
+    /// A listing made by hand whose files have these numbers, for tests. Nought
+    /// is a drive that gives none.
+    pub fn numbered(mut self, ids: &[u64]) -> Self {
+        assert_eq!(self.id.len(), ids.len());
+        self.id = ids.to_vec();
+        self
+    }
     /// Where entries of `old` are in this one: by the number the drive knows
     /// them by, or by name where a program wrote a new file in place of the
     /// old one. A file that was renamed is still the same file.
