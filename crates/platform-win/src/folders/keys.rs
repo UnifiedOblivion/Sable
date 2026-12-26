@@ -56,7 +56,8 @@ pub fn listen(
     mut repair: impl FnMut() -> bool,
 ) -> Over {
     let hear = |class: Class| root.hear(&format!(r"Classes\{}", class.key())).ok();
-    let mut ears: Vec<_> = Class::ALL.map(|class| (class, hear(class))).into();
+    let all = || Vec::from(Class::ALL.map(|class| (class, hear(class))));
+    let mut ears = all();
     // The next that comes. What has changed is heard again from then on.
     let mut next = |wait: u32| {
         ears.retain(|(_, ear)| ear.is_some());
@@ -70,6 +71,14 @@ pub fn listen(
             First::Other(i) => {
                 let (class, ear) = &mut ears[i];
                 *ear = hear(*class)
+            }
+            // Something is wrong with one of them. So all are made again, but
+            // not over and over at once.
+            First::Failed => {
+                if end.comes_within(pace.refused.as_millis() as u32) {
+                    return First::End;
+                }
+                ears = all()
             }
             First::End | First::Nobody => {}
         }
