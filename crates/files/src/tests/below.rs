@@ -8,10 +8,10 @@ use crate::{
     words, Found,
 };
 use platform_win::listing::{Place, Reached, Trouble};
+mod fourth;
 mod review;
 mod second;
 mod third;
-mod fourth;
 
 const HERE: &str = r"C:\work";
 const DIR: u32 = 0x10;
