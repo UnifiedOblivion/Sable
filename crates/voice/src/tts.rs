@@ -39,6 +39,11 @@ fn windows_speech(text: &str, p: &Preferences) -> Result<SynthesizedPcm, String>
     if trimmed.is_empty() {
         return Err("Nothing to speak".into());
     }
+    // The engine of Windows ends the whole process now and then where two of
+    // them speak at once (`MSTTSEngine_OneCore.dll`, fail fast). A question
+    // that cuts off the last answer would do that.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let ro_ok = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
     let res = synthesize_inner(trimmed, p);
     if ro_ok {
