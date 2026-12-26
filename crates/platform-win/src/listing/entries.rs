@@ -430,16 +430,25 @@ impl Listing {
             self.follow_places(old, wanted, &mut found);
             return found;
         }
-        let mut by_id: HashMap<u64, usize, Plain> = HashMap::default();
+        // For each number the one that is wanted, how often the old list has
+        // it, and how often this one. One file may have two names in a folder,
+        // and then its number does not say which of the two is meant.
+        let mut by_id: HashMap<u64, (usize, u32, u32), Plain> = HashMap::default();
         for (slot, i) in wanted.iter().enumerate() {
             let id = old.id[*i as usize];
             if id != 0 {
-                by_id.insert(id, slot);
+                by_id.insert(id, (slot, 0, 0));
+            }
+        }
+        for id in &old.id {
+            if let Some((_, was, _)) = by_id.get_mut(id) {
+                *was += 1
             }
         }
         for (i, id) in self.id.iter().enumerate() {
-            if let Some(slot) = by_id.get(id) {
-                found[*slot] = Some(i as u32)
+            if let Some((slot, was, is)) = by_id.get_mut(id) {
+                *is += 1;
+                found[*slot] = (*was == 1 && *is == 1).then_some(i as u32)
             }
         }
         let mut by_name: HashMap<&[u8], usize> = HashMap::new();

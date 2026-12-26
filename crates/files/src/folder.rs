@@ -396,14 +396,16 @@ impl Folder {
         // has another name now.
         let renewed = std::mem::take(&mut self.renewed);
         let mut by_name: HashMap<&[u8], Option<u32>> = HashMap::new();
-        let its_name = |i: u32| match called.get(&i) {
-            Some(c) => c.name.clone().into_bytes(),
-            None => old.name(i as usize).to_vec(),
+        // The name each has, and the one it had: that counts until the folder
+        // has the new one.
+        let its_names = |i: u32| {
+            let was = old.name(i as usize).to_vec();
+            let is = called.get(&i).map(|c| c.name.clone().into_bytes());
+            (i, [is.unwrap_or_else(|| was.clone()), was])
         };
-        let renewed: HashMap<u32, Vec<u8>> =
-            renewed.into_iter().map(|i| (i, its_name(i))).collect();
+        let renewed: HashMap<u32, [Vec<u8>; 2]> = renewed.into_iter().map(its_names).collect();
         if !renewed.is_empty() {
-            by_name.extend(renewed.values().map(|name| (&name[..], None)));
+            by_name.extend(renewed.values().flatten().map(|name| (&name[..], None)));
             for at in 0..self.list.len() {
                 if let Some(slot) = by_name.get_mut(self.list.name(at)) {
                     *slot = Some(at as u32)
@@ -460,8 +462,8 @@ impl Folder {
                 }
             } else if !named.is_empty() || !renewed.is_empty() {
                 for (i, to) in wanted.iter().zip(&mut found) {
-                    if let Some(name) = renewed.get(i) {
-                        *to = by_name[&name[..]];
+                    if let Some([is, was]) = renewed.get(i) {
+                        *to = by_name[&is[..]].or(by_name[&was[..]]);
                         continue;
                     }
                     let named = named.get(i).copied();

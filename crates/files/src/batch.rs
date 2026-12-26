@@ -93,6 +93,9 @@ struct Old {
 pub struct Batch {
     pub(crate) sheet: Sheet,
     list: Arc<Listing>,
+    /// The next reading goes by the names, as in the folder itself
+    /// ([`Folder::renewed`]).
+    by_name: bool,
     /// In the order they are shown.
     of: Vec<Old>,
     pub fields: [Field; 4],
@@ -258,7 +261,8 @@ impl Batch {
         if Arc::ptr_eq(&self.list, &f.list) {
             return;
         }
-        let now = if f.list.is_search() || self.list.is_search() {
+        let by_name = std::mem::take(&mut self.by_name);
+        let now = if by_name || f.list.is_search() || self.list.is_search() {
             // By the name each has now: the old one of a file that was
             // renamed may be that of another.
             let mut slots: HashMap<PathBuf, usize> = HashMap::new();
@@ -319,6 +323,7 @@ impl Files {
         let mut batch = Batch {
             sheet,
             list: f.list.clone(),
+            by_name: !f.renewed.is_empty(),
             of: all.into_iter().map(old).collect(),
             fields: [field("*"), field("1"), field(""), field("")],
             at: NAME,

@@ -521,7 +521,7 @@ impl Pane {
     /// it began before them, and is not waited for.
     pub(crate) fn again_from_now(&mut self, now: f64) -> Vec<Want> {
         let older = self.going.as_ref().is_some_and(|g| g.then == Then::Again);
-        match older && !self.partly {
+        match older {
             true => self.set_out(self.visit(), Then::Again, self.view(), now),
             false => self.again(now),
         }
