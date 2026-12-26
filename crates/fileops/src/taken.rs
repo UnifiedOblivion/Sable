@@ -155,7 +155,8 @@ fn needs<'a>(job: &'a Job, n: usize, tell: &mut impl FnMut(Need<'a>)) {
         if named {
             tell(Need::Named(to, whole))
         }
-        if s.stray || (s.safe.is_some() && !placed) {
+        // A folder is in its place once it is on record as made.
+        if s.stray || (s.safe.is_some() && !placed && s.made.is_none()) {
             tell(Need::Ours(to, temporary(job.id, n)))
         }
         if s.aside && !job.cleared {

@@ -1332,13 +1332,7 @@ impl<'a> Run<'a> {
                     }
                 }
                 Act::Folder if self.job.state[n].making && self.job.state[n].made.is_none() => {
-                    let to = self.to(n);
-                    if let Ok(above) = self.folder(to.folder, Will::Change)? {
-                        let there = self.there(&above, &to.name).ok().flatten();
-                        if let Some(l) = there.filter(Look::folder) {
-                            made.push((n as u32, l.stamp))
-                        }
-                    }
+                    made.extend(self.folder_again(n)?.map(|stamp| (n as u32, stamp)))
                 }
                 Act::Folder | Act::Empty => {}
             }
@@ -1929,30 +1923,33 @@ impl<'a> Run<'a> {
         let all: Vec<_> = self.left(&[Act::Folder]).into_iter().filter(new).collect();
         self.make(all)
     }
+    /// All that lie in no other new one, then what lies in those, and so on: a
+    /// folder has its own name before anything is made in it.
     fn make(&mut self, all: Vec<usize>) -> Go {
-        if all.is_empty() || self.stopping()? {
-            return Ok(());
-        }
-        // Said before they are made. After a cut, one that is there is ours.
-        let mut free = vec![];
-        for n in &all {
-            let to = self.to(*n);
-            let there = match self.folder(to.folder, Will::Change)? {
-                Ok(above) => self.there(&above, &to.name).map(|l| l.is_some()),
-                Err(f) if f.why() == Why::Missing => Ok(false),
-                Err(f) => Err(f),
+        let mut rest = all;
+        while !rest.is_empty() && !self.stopping()? && !self.fails() {
+            let above = |n: &usize| {
+                let to = self.to(*n);
+                let place = &self.job.plan.folders[to.folder as usize].place;
+                (place.clone(), place.join(to.name.os()))
             };
-            if there == Ok(false) {
-                free.push(*n as u32)
+            let new: HashSet<PathBuf> = rest.iter().map(|n| above(n).1).collect();
+            let (inner, outer): (Vec<_>, Vec<_>) =
+                rest.into_iter().partition(|n| new.contains(&above(n).0));
+            for part in outer.chunks(1000) {
+                self.make_these(part)?
             }
+            rest = inner
         }
-        self.put(vec![Record::Making(free)])?;
-        let mut made = vec![];
-        for n in all {
+        Ok(())
+    }
+    /// Each is made under a name that only this job knows, its number goes on
+    /// record, and then it gets its own name. So whatever has that name after a
+    /// cut is ours only if it has this number.
+    fn make_these(&mut self, all: &[usize]) -> Go {
+        let mut free = vec![];
+        for n in all.iter().copied() {
             let to = self.to(n);
-            if self.stopping()? || self.fails() {
-                break;
-            }
             let above = match self.folder(to.folder, Will::Change)? {
                 Ok(f) => f,
                 Err(_) => {
@@ -1960,28 +1957,81 @@ impl<'a> Run<'a> {
                     continue;
                 }
             };
-            match self.sys.make_folder(&above, &to.name) {
-                Ok(()) => match self.there(&above, &to.name) {
-                    Ok(Some(l)) => {
-                        self.saw(n, &Ok(()));
-                        made.push((n as u32, l.stamp))
-                    }
-                    Ok(None) => self.fail(n, Trouble::Missing),
-                    Err(f) => self.fail(n, f),
-                },
+            match self.there(&above, &to.name) {
+                Ok(None) => free.push((n, above, to.name)),
                 // Another folder came first. It is used, and it is not ours.
-                Err(f)
-                    if f.why() == Why::Taken
-                        && self
-                            .there(&above, &to.name)
-                            .is_ok_and(|l| l.is_some_and(|l| l.folder())) => {}
+                Ok(Some(l)) if l.folder() => {}
+                Ok(Some(_)) => self.fail(n, Trouble::Taken),
                 Err(f) => self.fail(n, f),
+            }
+        }
+        let making = free.iter().map(|f| f.0 as u32).collect();
+        self.put(vec![Record::Making(making)])?;
+        let mut new = vec![];
+        for (n, above, name) in free {
+            if self.stopping()? || self.fails() {
+                break;
+            }
+            let temp = temporary(self.job.id, n);
+            let made = self.sys.make_folder(&above, &temp);
+            match made.and_then(|()| self.sys.open(&above, &temp, How::Rename)) {
+                Ok(folder) => new.push((n, above, name, folder)),
+                Err(f) => {
+                    self.drop_folder(n, &above)?;
+                    self.fail(n, f)
+                }
+            }
+        }
+        if new.is_empty() {
+            return Ok(());
+        }
+        let safe = new.iter().map(|it| (it.0 as u32, it.3.stamp()));
+        self.put(vec![Record::Safe(safe.collect())])?;
+        let mut made = vec![];
+        for (n, above, name, folder) in new {
+            let Err(f) = self.sys.rename(&folder, &above, &name) else {
+                self.saw(n, &Ok(()));
+                made.push((n as u32, folder.stamp()));
+                continue;
+            };
+            drop(folder);
+            self.drop_folder(n, &above)?;
+            // Again another one came first.
+            let is_folder = |l: Option<Look>| l.is_some_and(|l| l.folder());
+            let used = f.why() == Why::Taken && self.there(&above, &name).is_ok_and(is_folder);
+            if !used {
+                self.fail(n, f)
             }
         }
         if !made.is_empty() {
             self.flush_all(Step::FlushMade)?;
         }
         self.put(vec![Record::Made(made)])
+    }
+    /// A new folder of ours that did not get its name goes. When it cannot go
+    /// now, the job is looked after until it could.
+    fn drop_folder(&mut self, n: usize, above: &Folder) -> Go {
+        if let Err(f) = self.remove_temp(n, above) {
+            self.unless_gone(&f.into())?;
+            self.put(vec![Record::Stray(vec![n as u32])])?
+        }
+        Ok(())
+    }
+    /// After a cut: the folder that this item has made, if it has its name. One
+    /// that only is to be made is no proof that whatever is there is ours, and
+    /// without a number nobody can say. What has no name yet goes, and is made
+    /// again.
+    fn folder_again(&mut self, n: usize) -> Go<Option<Stamp>> {
+        let (to, safe) = (self.to(n), self.job.state[n].safe);
+        let Ok(above) = self.folder(to.folder, Will::Change)? else {
+            return Ok(None);
+        };
+        let there = self.there(&above, &to.name).ok().flatten();
+        let ours = there.filter(|l| l.folder() && safe.is_some_and(|s| l.stamp.same_file(&s)));
+        if ours.is_none() {
+            self.drop_folder(n, &above)?
+        }
+        Ok(ours.map(|l| l.stamp))
     }
     /// Streams, attributes and dates, when everything is inside.
     fn dress_folders(&mut self) -> Go {
@@ -2583,8 +2633,9 @@ impl<'a> Run<'a> {
     /// somebody else's has that name: it stays, and the name is not free.
     fn remove_temp(&self, n: usize, at: &Folder) -> Res<bool> {
         let (name, safe) = (temporary(self.job.id, n), self.safe_temp(n));
+        // Read before it goes, where only its content can tell.
         let how = match safe {
-            Some(s) if s.id == 0 => How::Take,
+            Some(s) if s.id == 0 && s.hash.is_some() => How::Take,
             _ => How::Remove,
         };
         let file = match self.patiently(|| self.sys.open(at, &name, how)) {
