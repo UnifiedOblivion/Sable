@@ -612,6 +612,8 @@ impl Pane {
             }
             return None;
         }
+        // It may have been looked below the old one while this was on its way.
+        let stop = self.end_below();
         self.land(going.then, going.path, going.view);
         self.page = None;
         match answer {
@@ -642,7 +644,7 @@ impl Pane {
                 self.trouble = Some(trouble)
             }
         }
-        None
+        stop
     }
     /// It is somewhere else now. Where it was goes on the way back or forward.
     fn land(&mut self, then: Then, path: PathBuf, view: View) {

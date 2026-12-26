@@ -368,7 +368,7 @@ pub struct Files {
     ledger: Option<ledger::Ledger>,
     /// A file whose name was pressed once more, and when its box comes up
     /// unless that is the first half of a double click.
-    slow: Option<(u32, f64)>,
+    slow: Option<(PathBuf, f64)>,
     /// How far apart the two presses of a double click may be, in seconds.
     pub double: f64,
     /// Since when the window has the keyboard.
