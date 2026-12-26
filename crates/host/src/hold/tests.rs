@@ -341,9 +341,11 @@ fn it_goes_where_the_window_goes() {
         let pass = line.take(window, "App").unwrap();
         let mut took = vec![];
         for n in 0..40i32 {
+            // All of them on a screen of 1024 by 768, as GitHub's machines
+            // have. The line ends where the screen does.
             let (x, y) = (60 + n * 11 % 300, 60 + n * 7 % 200);
             // Every fourth is a change of size as well.
-            let (w, h) = (640 + (n / 4) * 9, 560 + (n / 4) * 5);
+            let (w, h) = (480 + (n / 4) * 9, 400 + (n / 4) * 5);
             let moved = Instant::now();
             unsafe {
                 SetWindowPos(window, None, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER).unwrap()
