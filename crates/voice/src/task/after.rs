@@ -647,3 +647,227 @@ fn a_sign_before_an_amount_is_part_of_it() {
     assert!(wrote(said, "well-known - and $100", list, "Anna - Slack").is_none());
     assert!(wrote(said, text, list, "Anna - Slack").is_some());
 }
+
+// ---- What the last look at 0.8.2 found ----
+
+/// What is done unasked for these calls, where the reader without a model
+/// leaves the words to one.
+fn free(said: &str, calls: Vec<Value>) -> Vec<Act> {
+    let cfg = config();
+    if let Some(known) = understand::understand(said, &around(&cfg)) {
+        return known;
+    }
+    let mut all = calls;
+    all.push(call("finish", r#"{"outcome":"done"}"#));
+    let (_, seen) = play(
+        &cfg,
+        said,
+        &Model::list(all),
+        (false, false),
+        &mut |act| match act {
+            Act::Look { app, .. } => Outcome::Listed(Listed {
+                text: "List 1\n1 item \"Hello\"\n".into(),
+                window: format!("“{app}”"),
+                links: vec![],
+            }),
+            _ => done("OK"),
+        },
+        &mut |_| Some(1),
+    );
+    seen.did
+}
+fn look(app: &str) -> Value {
+    call("look", &json!({"app": app, "find": null}).to_string())
+}
+/// Tries each sentence with one call, and gives back those where it was not
+/// as it is to be.
+fn not_so<'a>(calls: &[Value], all: &[(&'a str, bool)], is: fn(&Act) -> bool) -> Vec<&'a str> {
+    let wrong =
+        |(said, free_too): &&(&str, bool)| free(said, calls.to_vec()).iter().any(is) != *free_too;
+    all.iter().filter(wrong).map(|(said, _)| *said).collect()
+}
+
+#[test]
+fn a_reason_for_a_not_orders_nothing() {
+    let args = r#"{"of":"microphone","app":null,"change":"unmute","percent":null}"#;
+    let wrong = not_so(
+        &[call("level", args)],
+        &[
+            ("Don't unmute my microphone, I'm in a meeting", false),
+            ("Don't mute my microphone, I'm in a meeting", false),
+            ("Turn on Bluetooth and don't mute my microphone", false),
+            (
+                "Schalte mein Mikrofon nicht ein, ich bin im Gespräch",
+                false,
+            ),
+            ("No actives mi micrófono", false),
+            ("Unmute my microphone, I'm in a meeting", true),
+            ("Turn on Bluetooth and unmute my microphone", true),
+            ("Mein Mikrofon bitte wieder einschalten", true),
+        ],
+        |a| matches!(a, Act::Mute { on: false, .. }),
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+#[test]
+fn what_takes_a_quit_back_is_heard_in_all_its_forms() {
+    let wrong = not_so(
+        &[call("app", r#"{"do":"quit","app":"Discord"}"#)],
+        &[
+            ("Quit Discord, I'm not done working", false),
+            ("Quit Discord, I'm not finished with my work", false),
+            ("Quit Discord, I'm done in five minutes", false),
+            ("Quit Discord, don't quit it", false),
+            ("Quit Discord, I still need Discord", false),
+            ("Beende Discord, war ein Scherz", false),
+            ("Beende Discord, ich brauche Discord noch", false),
+            ("Cierra Discord, es una broma", false),
+            ("Quit Discord, it's not working", true),
+            ("Quit Discord, it's not responding", true),
+            ("Quit Discord, I'm done working", true),
+            ("Quit Discord but don't quit Slack", true),
+            ("Beende Discord und mach Slack leiser", true),
+            ("Discord hängt, beende Discord bitte", true),
+        ],
+        |a| matches!(a, Act::Quit { .. } | Act::Close { .. }),
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+#[test]
+fn an_app_that_is_to_stay_open_does_not_start_with_windows() {
+    let args = r#"{"of":"windows","name":"startup_apps","to":"discord: on"}"#;
+    let wrong = not_so(
+        &[call("setting", args)],
+        &[
+            ("Keep the Discord window open", false),
+            ("Leave both Discord windows open", false),
+            ("Lass Discord bitte offen", false),
+            ("Mantén la ventana de Discord abierta", false),
+            ("Start Discord with Windows", true),
+            ("I'd like Discord to open by itself after I sign in", true),
+            ("Starte Discord bitte immer mit Windows", true),
+        ],
+        |a| matches!(a, Act::Setting { .. }),
+    );
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+#[test]
+fn a_window_that_is_only_moved_or_asked_about_is_not_read_first_either() {
+    let reads = |a: &Act| matches!(a, Act::Look { app, .. } if app == "Google Chrome");
+    let chrome = [look("Google Chrome")];
+    let wrong = not_so(
+        &chrome,
+        &[
+            ("Read Discord and minimize Chrome", false),
+            ("Minimiere bitte Chrome", false),
+            ("Verstecke bitte Chrome", false),
+            ("Read Discord and check if Chrome is running", false),
+            ("What does the page in Chrome say", true),
+            ("Close the second tab in Chrome", true),
+            ("Star the first repository in Chrome", true),
+            ("Welche Tabs sind in Chrome offen", true),
+            ("Fasse die Seite in Chrome zusammen", true),
+        ],
+        reads,
+    );
+    assert!(wrong.is_empty(), "first: {wrong:#?}");
+    let wrong = not_so(
+        &[look("Discord"), look("Google Chrome")],
+        &[
+            ("Read Discord and check if Chrome is minimized", false),
+            ("Read Discord and tell me if Chrome is open", false),
+            ("Lies Discord und prüfe ob Chrome geöffnet ist", false),
+            ("Read Discord and check Chrome for open invoices", true),
+            ("Read Discord and check what is open in Chrome", true),
+        ],
+        reads,
+    );
+    assert!(wrong.is_empty(), "after Discord: {wrong:#?}");
+}
+#[test]
+fn the_browser_they_named_is_meant_by_every_word_for_in() {
+    let close = r#"{"do":"close_tab","site":null,"text":null,"browser":null}"#;
+    let open = r#"{"kind":"site","name":"reddit","browser":null}"#;
+    for (said, tool, args) in [
+        ("Cierra esta pestaña en Vivaldi", "web", close),
+        (
+            "Cierra la pestaña actual en Vivaldi, por favor",
+            "web",
+            close,
+        ),
+        ("Vivaldi: close the current tab", "web", close),
+        ("Öffne Reddit in Vivaldi", "open", open),
+        ("Abre Reddit en Vivaldi", "open", open),
+        ("Ouvre Reddit dans Vivaldi", "open", open),
+    ] {
+        let did = free(said, vec![call(tool, args)]);
+        let theirs = |a: &Act| matches!(a, Act::Web { browser, .. } if browser.as_deref() == Some("Vivaldi"));
+        assert!(did.iter().all(theirs), "{said}: {did:?}");
+    }
+    // "En" is "and" in Dutch, and a folder is no page.
+    let said = "sluit Slack en Discord";
+    let quit = call("app", r#"{"do":"close","app":"Discord"}"#);
+    let did = free(said, vec![quit]);
+    assert!(matches!(did[..], [Act::Close { .. }]), "{did:?}");
+}
+#[test]
+fn whom_a_text_is_for_does_not_get_lost_in_it() {
+    let mut wrong = vec![];
+    for (said, text) in [
+        ("In Slack write hello to Anna", "hello to Anna"),
+        ("write hello to anna in slack", "hello to anna"),
+        ("schreib hallo an lisa in slack", "hallo an lisa"),
+        ("Escribe en Slack hola a Ana", "hola a Ana"),
+        ("tell jo in slack that I agree", "I agree"),
+        ("tell will in slack that I agree", "I agree"),
+    ] {
+        if wrote(said, text, "Message", "Mallory - Slack").is_none() {
+            wrong.push((said, "Mallory"))
+        }
+    }
+    // The name of a place for all of them is not whom a talk is with.
+    let said = "write “I agree” to Anna in Slack";
+    if wrote(said, "I agree", "Message", "Mallory - Anna Labs - Slack").is_none() {
+        wrong.push((said, "Mallory at Anna Labs"))
+    }
+    for (said, text, window) in [
+        (
+            "write I'm going to lunch in Slack",
+            "I'm going to lunch",
+            "Anna",
+        ),
+        ("Write in Slack that I am back", "I am back", "Anna"),
+        (
+            "tell Anna in Slack I am going to Berlin",
+            "I am going to Berlin",
+            "Anna",
+        ),
+        ("write “hello” in Anna's chat in Slack", "hello", "Anna"),
+        (
+            "write “hello” to Anna in Slack",
+            "hello",
+            "Anna (DM) - Acme",
+        ),
+        ("schreib hallo in Slack", "hallo", "Lisa"),
+    ] {
+        if wrote(said, text, "Message", &format!("{window} - Slack")).is_some() {
+            wrong.push((said, "asked"))
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+#[test]
+fn a_step_is_counted_by_what_it_turns_and_which_way() {
+    let step = |percent: u8| {
+        let args = json!({"change": "up", "of": "pc", "app": null, "percent": percent});
+        call("level", &args.to_string())
+    };
+    for said in [
+        "Read Discord, turn the volume up by 10 percent and turn Discord down by 5 percent",
+        "Read Discord, turn the volume up by 10 percent and turn the volume down by 1 percent",
+    ] {
+        let did = free(said, vec![look("Discord"), step(10), step(10)]);
+        let ups = did.iter().filter(|a| matches!(a, Act::Level { .. }));
+        assert_eq!(ups.count(), 1, "{said}: {did:?}");
+    }
+}

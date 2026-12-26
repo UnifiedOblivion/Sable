@@ -129,11 +129,20 @@ fn word(c: Option<&char>) -> bool {
     c.is_some_and(|c| c.is_alphanumeric())
 }
 /// Whether a number begins here, with the sign of a currency or without:
-/// "$100", ".5".
+/// "$100", ".5". With the sign of a currency there may be a space on both
+/// sides of it: "- $ 100".
 fn amount(text: &[char]) -> bool {
     let sign = |c: &&char| currency(**c) || **c == '.';
-    let signs = text.iter().take_while(sign).count();
-    signs < 3 && text.get(signs).is_some_and(|c| c.is_numeric())
+    let gap = |text: &[char]| usize::from(text.first().is_some_and(|c| c.is_whitespace()));
+    let from = &text[gap(text)..];
+    let signs = from.iter().take_while(sign).count();
+    let number = |text: &[char]| text.first().is_some_and(|c| c.is_numeric());
+    let priced = signs > 0 && from[..signs].iter().any(|c| currency(*c));
+    signs < 3
+        && match priced {
+            true => number(&from[signs + gap(&from[signs..])..]),
+            false => gap(text) == 0 && number(&from[signs..]),
+        }
 }
 /// The number of the quote each letter stands in: 0 outside of one. The signs
 /// themselves are `None`.
@@ -290,6 +299,7 @@ impl Request {
         request.cut();
         if let Some(apps) = apps {
             request.look_for(apps);
+            request.tie_places();
             request.part_nots()
         }
         for n in 0..request.parts.len() {
@@ -305,6 +315,37 @@ impl Request {
         let before = self.tokens[..at].iter().rev();
         let article = |t: &&Token| patterns(ARTICLES).any(|a| a == t.fold);
         before.take_while(article).count()
+    }
+    /// "Cierra esta pestaña en Vivaldi": that word is "and" in Dutch and "in"
+    /// in Spanish and French. Where nothing but an app stands behind it, and
+    /// none before, it says where.
+    fn tie_places(&mut self) {
+        let one_of = |t: &Token, lists: &[&[&str]]| lists.iter().any(|l| is(&t.fold, l));
+        for k in (0..self.apps.len()).rev() {
+            let Place {
+                from,
+                to,
+                part,
+                quoted,
+                ..
+            } = self.apps[k];
+            let Some(word) = from.checked_sub(1).map(|at| &self.tokens[at]) else {
+                continue;
+            };
+            let both = one_of(word, &[JOINS]) && one_of(word, &[INSIDE]) && word.after.is_none();
+            let mut rest = self.tokens[to..self.parts[part].to].iter();
+            let alone =
+                self.parts[part].from == from && rest.all(|t| one_of(t, &[FILLERS, COURTESY]));
+            let listed = |part: usize| self.apps.iter().any(|a| a.part == part);
+            if quoted || part == 0 || !both || !alone || listed(part - 1) {
+                continue;
+            }
+            self.parts[part - 1].to = self.parts[part].to;
+            self.parts.remove(part);
+            for app in self.apps.iter_mut().filter(|a| a.part >= part) {
+                app.part -= 1
+            }
+        }
     }
     /// "Close Steam not Discord" is two things. Where the "not" stands behind
     /// its name, as in Turkish, nothing is ordered before it.

@@ -774,7 +774,8 @@ fn reason(p: Part, acts: &[Act]) -> bool {
     const FAILS: &[&str] = &["responding", "respond", "working", "work", "moving", "stop"];
     let begins = &["it's", "it is", "because", "since", "i'm", "i am", "it"];
     let back = &[
-        "still", "using", "but", "joking", "kidding", "yet", "until", "almost",
+        "still", "using", "but", "joking", "kidding", "yet", "until", "almost", "nearly", "soon",
+        "later", "minute", "minutes", "hour", "hours",
     ];
     // Whoever is on a call wants it quiet. The call may be what would end.
     const BUSY: &[&str] = &[
@@ -790,9 +791,11 @@ fn reason(p: Part, acts: &[Act]) -> bool {
         "sleeping",
         "busy",
     ];
+    // "I'm not done working" says that they are at it, and not that it fails.
+    const THEIRS: &[&str] = &["i'm", "i am", "i", "we", "we're", "my", "done", "finished"];
     let ends = |a: &Act| matches!(a, Act::Close { .. } | Act::Quit { .. } | Act::Power { .. });
     let why = match p.has(NOT) {
-        true => p.has(FAILS),
+        true => p.has(FAILS) && !p.has(THEIRS),
         false => p.has(WHY) || p.has(BUSY) && !acts.iter().any(ends),
     };
     p.after(begins).is_some() && why && !p.has(back)

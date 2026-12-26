@@ -464,6 +464,18 @@ impl Frame {
             | Act::Mute {
                 of: Of::App(app), ..
             } => self.app(app),
+            // "I'm in a meeting" says nothing of it, and "turn on Bluetooth"
+            // is about something else.
+            Act::Level {
+                of: Of::Microphone, ..
+            }
+            | Act::Mute {
+                of: Of::Microphone, ..
+            } if self.says(MICROPHONE) => {
+                let parts = self.said.parts.iter().enumerate();
+                let about = parts.filter(|(_, p)| p.says(MICROPHONE)).map(|(n, _)| n);
+                About::Parts(about.collect())
+            }
             Act::Music {
                 then: Then::AddTo(list),
                 ..
@@ -615,7 +627,9 @@ impl Frame {
         }
         if self.read {
             self.after(act, reader)
-        } else if act.class() != Class::Ask && self.taken_back(act) {
+        } else if act.class() != Class::Ask && self.taken_back(act)
+            || matches!(act, Act::Look { app, .. } if self.stays_outside(app, reader))
+        {
             Verdict::Ask(vec![])
         } else if reader == Reader::Same || act.class() == Class::Ask || self.before(act, reader) {
             // The host asks about all of that class, with the exact target.
@@ -644,15 +658,20 @@ impl Frame {
         let About::Parts(of) = self.about(act) else {
             return false;
         };
-        let next = of.iter().max().map_or(0, |n| n + 1);
+        let next = of.iter().min().map_or(0, |n| n + 1);
         let does = [SEEKS, CLOSES, QUITS, ON, OFF, UP, DOWN, MUTE, UNMUTE];
         let polite = |w: &String| [FILLERS, COURTESY].iter().any(|l| is(w, l));
         self.said.parts.iter().enumerate().skip(next).any(|(n, p)| {
-            let joined = p.joined && !p.says(JOKES);
-            let other = joined || p.turned || p.asks || p.writes || p.seeks;
-            !p.words.iter().all(polite) && !other && !does.iter().any(|l| p.says(l)) && {
-                self.apps_in(n).next().is_none()
+            let (its, named) = (of.contains(&n), self.apps_in(n).next().is_some());
+            // "Quit Discord, don't quit it."
+            let ends = [CLOSES, QUITS].iter().any(|l| p.says(l));
+            if p.says(JOKES) || p.no && ends && (its || !named) {
+                return true;
             }
+            let other = p.joined || p.turned || p.asks || p.writes || p.seeks;
+            // "I still need Discord" names it and orders nothing.
+            let known = named && !its || other || does.iter().any(|l| p.says(l));
+            !known && !p.words.iter().all(polite)
         })
     }
     /// Whether they said that this app is not to be read: "don't read
@@ -803,12 +822,15 @@ impl Frame {
             _ => parts[n].says(TABS),
         };
         let mut found: Vec<String> = Vec::new();
-        for a in self.said.apps.iter().filter(|a| !a.quoted && a.from > 0) {
+        for a in self.said.apps.iter().filter(|a| !a.quoted) {
             let tokens = &self.said.tokens;
             let words: Vec<&str> = tokens[a.from..a.to].iter().map(|t| &*t.fold).collect();
             let name = words.join(" ");
-            let inside = is(&tokens[a.from - 1].fold, INSIDE);
-            if inside && !parts[a.part].out() && of_it(a.part) && self.is_browser(&name) {
+            let inside = a.from > 0 && is(&tokens[a.from - 1].fold, INSIDE);
+            let its = inside && !parts[a.part].out() && of_it(a.part);
+            // "Vivaldi: close the current tab."
+            let head = (a.from, a.part, a.to) == (0, 0, parts[0].to) && parts.len() > 1;
+            if (its || head && of_it(1)) && self.is_browser(&name) {
                 found.push(name)
             }
         }
@@ -920,6 +942,14 @@ impl Frame {
                 return false;
             }
         }
+        // "Keep Discord open" is no word about what starts with Windows, and
+        // that would stay so for good.
+        if let Act::Setting { name, to } = act {
+            let row = tune::resolve(name, to).filter(|r| r.setting.id.starts_with("startup_"));
+            if row.is_some() && !parts.iter().any(|n| self.said.parts[*n].says(STARTS)) {
+                return false;
+            }
+        }
         // "Put it on the left, no, on the right" is one thing.
         for n in parts
             .clone()
@@ -948,13 +978,17 @@ impl Frame {
                 | Act::Notebook
         );
         let (mut orders, mut same, mut opposite) = (false, false, false);
+        let mut left_alone = false;
         for n in parts {
             let p = &self.said.parts[n];
             let way = Self::way(act, p).map(|(does, says)| does == says);
             let ordered = if p.no {
                 // "Not so loud" asks for something. "Never turn off the wifi"
-                // and "don't mute me" only say what is to be left alone.
-                way == Some(true) && matches!(act, Act::Level { .. })
+                // and "don't mute me" only say what is to be left alone, and
+                // no reason behind that asks for it: "I'm in a meeting".
+                let level = matches!(act, Act::Level { .. });
+                left_alone |= way.is_some() && !level;
+                way == Some(true) && level
             } else if p.turned {
                 // Where the reader does not know the language the same word may
                 // say "not": "chiudi Discord non Steam". Only what does no
@@ -974,7 +1008,7 @@ impl Frame {
             opposite |= (ordered || p.taken) && way == Some(false)
         }
         let open = matches!(reader, Reader::Unsure | Reader::Turned);
-        orders && (same || !opposite) && open && self.numbers(act)
+        orders && (same || !opposite) && !left_alone && open && self.numbers(act)
     }
     fn tried_like(&self, act: &Act) -> bool {
         let kind = std::mem::discriminant(act);
@@ -1084,9 +1118,11 @@ impl Frame {
             let named: usize = self.apps_in(n).map(|a| a.to - a.from).sum();
             named > 0 && named == parts[n].to - parts[n].from
         };
+        let places = self.said.places(&Self::app_names(app));
         let looks_at = |n: usize| {
             let first = (0..=n).rev().find(|k| !bare(*k)).unwrap_or(n);
-            !parts[n].out() && looks(&parts[first])
+            let state = places.iter().any(|a| a.part == n && self.asks_how_it_is(a));
+            !parts[n].out() && looks(&parts[first]) && !state && !parts[n].says(PLACES)
         };
         let (named, points) = self.places(app);
         if named.iter().chain(&points).any(|n| looks_at(*n)) {
@@ -1105,12 +1141,8 @@ impl Frame {
         }
         // "Star the first mail in Outlook": what is done there no list knows.
         // A tab is worked without a look, and so is a window.
-        let places = self.said.places(&Self::app_names(app));
         let inside = |a: &At| {
             let p = &parts[a.part];
-            let before = self.said.tokens[p.from..a.from].iter().rev();
-            let mut before = before.skip_while(|t| is(&t.fold, ARTICLES));
-            let into = |t: &Token| is(&t.fold, INSIDE) || is(&t.fold, ON_IT);
             // "Slackissa", "Slack'te", "Slackで".
             let words = &self.said.tokens[a.from..(a.to + 2).min(p.to)];
             let glued = words.iter().skip(1).take_while(|t| t.glued);
@@ -1127,10 +1159,46 @@ impl Frame {
             let around = [TABS, WINDOWS, UP, DOWN];
             !a.quoted
                 && !p.out()
-                && (before.next().is_some_and(into) || Self::app_names(app).iter().any(ending))
+                && (self.stands_inside(a) || Self::app_names(app).iter().any(ending))
                 && !around.iter().any(|l| p.says(l))
         };
         reader != Reader::Against && places.iter().any(inside)
+    }
+    /// "In Slack", "on the Slack".
+    fn stands_inside(&self, a: &At) -> bool {
+        let from = self.said.parts[a.part].from;
+        let mut before = self.said.tokens[from..a.from].iter().rev();
+        let word = before.find(|t| !is(&t.fold, ARTICLES));
+        word.is_some_and(|t| is(&t.fold, INSIDE) || is(&t.fold, ON_IT))
+    }
+    /// "If Chrome is running", "ob Chrome noch offen ist": that is known from
+    /// outside of its window.
+    fn asks_how_it_is(&self, a: &At) -> bool {
+        let words = &self.said.tokens[a.to..self.said.parts[a.part].to];
+        let small = |t: &&Token| is(&t.fold, BE) || is(&t.fold, FILLERS);
+        let last = words.iter().rfind(|t| !small(t));
+        // "Is Chrome open" has nothing before the word, and "check Outlook
+        // for what is open" more than a name has.
+        let few = words.iter().filter(|t| !small(t)).count() <= 2;
+        few && last.is_some_and(|t| is(&t.fold, STATE)) && !self.stands_inside(a)
+    }
+    /// Whether all that they want with an app is done from outside of its
+    /// window: "minimize Chrome". Then nothing in it is read unasked, not
+    /// even first.
+    fn stays_outside(&self, app: &str, reader: Reader) -> bool {
+        let parts = &self.said.parts;
+        let places = self.said.places(&Self::app_names(app));
+        let mut named = places.iter().filter(|a| !a.quoted && !parts[a.part].out());
+        let outside = |a: &At| {
+            let p = &parts[a.part];
+            // Beside another app it is not sure what is for which. And which
+            // tab is "the second" may have to be looked up.
+            let sure = self.apps_in(a.part).count() == 1 && !p.says(TABS);
+            let does = [PLACES, CLOSES, QUITS].iter().any(|l| p.says(l));
+            sure && does || self.asks_how_it_is(a)
+        };
+        let only = named.clone().next().is_some() && named.all(outside);
+        only && !self.wanted_inside(app, reader)
     }
 
     /// Whether an act that names no app, like a restart, can be in the words

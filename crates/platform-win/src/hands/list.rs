@@ -456,9 +456,10 @@ pub(super) fn draws_a_browser(address: &str) -> bool {
 }
 /// Whether one of the pages that a browser shows is one that nobody reads, by
 /// its address: "Settings" is what Firefox calls the one with the passwords.
-/// `None` where it shows no page yet.
+/// `None` where it shows no page yet, or none that says where it is.
 pub fn sealed_inside(uia: &IUIAutomation, root: &IUIAutomationElement) -> Told<Option<bool>> {
-    let all = addresses(uia, root, false)?;
+    let mut all = addresses(uia, root, false)?;
+    all.retain(|a| !a.trim().is_empty());
     Ok((!all.is_empty()).then(|| all.iter().any(|a| sealed::page(a))))
 }
 /// See [`Hands::addresses`].

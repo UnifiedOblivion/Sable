@@ -541,13 +541,60 @@ pub const EARLIER: &[&str] = &[
 
 /// Stands between who is written to and what.
 pub const MARKS: &[&str] = &["that|saying|dass|que|che|dat|ze|что|att|diye|と|说|說"];
-/// What to do with a text, in languages where a name never gets an ending:
-/// there "Daniela" is somebody else than "Daniel".
-pub const NO_CASES: &[&str] = &[
-    "write|tell|say|send|message|text|dm|ping|notify|reply|respond|answer|post|type|put|let|draft|compose|ask",
-    "schreib*|sag|sage|schick*|sende|antworte|tippe|lass|frag|frage",
-    "ecris|dis|envoie|reponds|tape|mets|demande|escribe|di|dile|envia|manda|responde|pon|scrivi|invia|rispondi|metti",
-    "escreve|escreva|diz|diga|mande|envie|responda|schrijf|zeg|stuur|antwoord|zet|vraag|skriv|skicka|svara|svar",
+/// What to do with a text, in languages that give a name an ending: "Annie"
+/// and "Annalle" are Anna there. Everywhere else "Daniela" is somebody else
+/// than "Daniel".
+pub const CASES: &[&str] = &[
+    "napisz|powiedz|przekaz|wyslij|odpisz|odpowiedz|napis|napiste|posli|rekni|odepis|odpovez|povedz|napisi|posalji|poslji|reci|odgovori",
+    "напиши|напишите|скажи|отправь|ответь|передай|сообщи|надішли|відправ|відповідай|кажи|изпрати",
+    "yaz|gonder|soyle|ilet|cevapla|kirjoita|laheta|viesti|viestita|kerro|vastaa|sano|kirjuta|saada|utle|vasta",
+    "irj|kuldj|mondd|valaszolj|uzend|rasyk|parasyk|siusk|pasakyk|raksti|nosuti|pasaki|scrie|trimite|spune|raspunde",
+];
+/// The person comes right behind these: "tell Jo". What stands there is one,
+/// even if it is a small word elsewhere.
+pub const TELLS: &[&str] = &[
+    "tell|let|ask|message|text|dm|ping|notify|sag|sage|frag|frage|dis|demande|dile|dimmi|zeg|vraag|powiedz|скажи",
+];
+/// Before whom a text is for, by the verbs of the language it says that in.
+/// "I ate an apple" has the German word for it, and "a casa" is no person.
+pub const TO_WHOM: &[(&str, &str)] = &[
+    (
+        "write|tell|say|send|message|text|dm|post|type|put|reply|respond|answer|draft|compose",
+        "to",
+    ),
+    (
+        "schreib*|sag|sage|schick*|sende|antworte|tippe|poste",
+        "an|zu",
+    ),
+    (
+        "ecris|dis|envoie|reponds|tape|mets|escribe|di|envia|manda|responde|pon|scrivi|invia|rispondi|metti|escreve|escreva|diz|diga|mande|envie|responda",
+        "a|au|al|ad|alla|para|ao",
+    ),
+    ("schrijf|zeg|stuur|antwoord|typ|zet", "aan"),
+    ("skriv|skicka|svara|svar", "till|til"),
+    ("napisz|wyslij|napis|posli|napisi|posalji", "do"),
+];
+/// What a microphone is called.
+pub const MICROPHONE: &[&str] = &[
+    "mic|mike|microphone|mikrofon*|mikro|micro|microfono|microfone|microfoon|микрофон*|мікрофон*|マイク|麦克风|麥克風|话筒|마이크",
+];
+/// Moves the window of an app about, and reads nothing in it.
+pub const PLACES: &[&str] = &[
+    "minimi*|maximi*|massimizza|reduis|reduire|agrandis|riduci|ingrandisci|verklein*|vergrot*|vergrosser*|hide|snap|fullscreen|versteck*|cache|oculta|esconde|nascondi|verberg*|ukryj|сверн*|разверн*|згорн*|kucult*|buyut*|最小化|最大化|최소화|최대화",
+];
+/// How an app is, which is known without a look into its window: "check if
+/// Chrome is running".
+pub const STATE: &[&str] = &[
+    "running|open|closed|minimized|minimised|maximized|started|lauft|offen|geoffnet|geschlossen|minimiert|gestartet|ouvert|ferme|lance|abierto|abierta|cerrado|ejecutando|aperto|aperta|chiuso|aberto|aberta|fechado|geopend|gesloten|otwarty|открыт*|запущен*|acik",
+];
+/// "Is", where it stands at the end: "ob Chrome offen ist".
+pub const BE: &[&str] = &["is|ist|est|es|esta|e|jest|now|gerade"];
+/// Says that something starts together with Windows, and not only that it is
+/// to stay open.
+pub const STARTS: &[&str] = &[
+    "startup|start up|autostart*|auto start|boot|boots|booting|login|logon|log in|sign in|with windows|windows starts|windows start|with the pc|with my pc|with my computer|with the computer|my pc starts|my computer starts|by itself|by themselves|on its own|starts automatically|start automatically|starting automatically|open automatically|opens automatically|opening automatically|launch automatically",
+    "mit windows|mit dem pc|mit dem computer|avec windows|avec lordinateur|con windows|com windows|com o windows|met windows|z windows|z systemem|с windows|с виндовс|windowsla|windows ile|hochfahr*|anmeld*|systemstart|automatisch start*|automatisch starten|automatisch offnen|von selbst|demarrage|ouverture de session|arranque|inicio|iniciar sesion|avvio|accensione|inicializacao|opstart*|aanmeld*|uruchamian*|logowani*|автозапуск*|автозагрузк*|acilis*",
+    "スタートアップ|自動起動|自启|自啟|开机|開機|시작 프로그램|자동 시작|부팅",
 ];
 /// "In Slack", "to Anna".
 pub const TOWARDS: &[&str] = &[
@@ -581,6 +628,11 @@ pub const SMALL: [&[&str]; 11] = [
 pub const CLEARS: &[&str] = &[
     "clear|empty|erase|wipe|delete|remove|leere|leeren|losch*|entfern*|efface*|vide|vider|supprime*|borra*|vacia*|limpia*|elimina*|cancella*|svuota*|apaga*|limpa*|exclui*|wis|leeg*|verwijder*|wyczysc*|usun*|очист*|удали*|сотри*|temizle*|sil",
     "消して|消去|削除|クリア|清空|清除|删除|刪除|지워|지우|삭제|비워",
+];
+/// A field for a text to somebody. A search that stands at the end of its name
+/// is where that goes: "Message #search".
+pub const LETTER: &[&str] = &[
+    "message|msg|reply|comment|nachricht|antwort|kommentar|mensaje|messaggio|mensagem|bericht|wiadomosc|сообщение|повідомлення|mesaj|meddelande|besked|melding|zprava|uzenet",
 ];
 /// A field to search with. What is written there is told to nobody.
 pub const SEARCHES: &[&str] = &[

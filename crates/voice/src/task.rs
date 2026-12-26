@@ -840,12 +840,15 @@ impl Run<'_> {
     /// A model now and then leaves out the browser that they named, and the
     /// host would take the one in front. It is put back here.
     fn in_their_browser(&mut self, act: Act) -> Result<Act, &'static str> {
-        let Act::Web {
-            browser: None,
-            what,
-        } = act
-        else {
-            return Ok(act);
+        let site = |to: &str| matches!(links::find(to), Some(links::Link::Web(_)));
+        let what = match &act {
+            Act::Web {
+                browser: None,
+                what,
+            } => what.clone(),
+            // The same page by the other tool, which has no word for where.
+            Act::Link { to } if site(to) => Web::Open(to.clone()),
+            _ => return Ok(act),
         };
         let browser = match self.orders().browser_for(&what) {
             Some(browser) => Some(browser.to_owned()),
@@ -858,7 +861,13 @@ impl Run<'_> {
                 all.into_iter().next()
             }
         };
-        Ok(Act::Web { browser, what })
+        Ok(match browser {
+            Some(browser) => Act::Web {
+                browser: Some(browser),
+                what,
+            },
+            None => act,
+        })
     }
     /// Whether two acts close one tab, however a model writes its name and
     /// that of its browser. Without one it is the browser in front.
@@ -902,17 +911,34 @@ impl Run<'_> {
             },
         }
     }
-    /// Whether a level was turned as often as they said to already.
+    /// Whether a level was turned that way as often as they said to already.
     fn is_a_step_more(&mut self, act: &Act) -> bool {
-        let step = |act: &&Act| {
-            let to = match act {
-                Act::Level { to, .. } => Some(to),
-                _ => None,
+        // What is turned, whether up, and by how much.
+        let step = |run: &Self, act: &Act| {
+            let Act::Level { of, to } = act else {
+                return None;
             };
-            matches!(to, Some(Level::By(_) | Level::Of(_)))
+            let of = match of {
+                Of::App(app) => Of::App(run.named(app)),
+                of => of.clone(),
+            };
+            match *to {
+                Level::By(n) => Some((of, n > 0, n)),
+                Level::Of(n) => Some((of, n > 100, 0)),
+                _ => None,
+            }
         };
-        let done = self.seen.iter().filter(step).count();
-        step(&act) && done >= self.orders().acts().iter().filter(step).count()
+        let Some(this) = step(self, act) else {
+            return false;
+        };
+        let done: Vec<_> = self.seen.iter().filter_map(|a| step(self, a)).collect();
+        let said = self.orders().acts().to_vec();
+        let said: Vec<_> = said.iter().filter_map(|a| step(self, a)).collect();
+        // "A little louder" has no number, and then any small one is meant.
+        let exact = said.contains(&this);
+        let like =
+            |a: &&(Of, bool, i8)| a.0 == this.0 && a.1 == this.1 && (!exact || a.2 == this.2);
+        done.iter().filter(like).count() >= said.iter().filter(like).count()
     }
     fn orders(&mut self) -> &Orders {
         let (words, cx) = (self.words, around(self.config));

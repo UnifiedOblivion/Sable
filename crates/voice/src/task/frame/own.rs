@@ -22,12 +22,14 @@ pub struct Goes<'a> {
     pub search: bool,
 }
 /// Whether a field is there to search with. "Message to the search team" has
-/// the word as well, so it has to stand at one end, as the hands have it.
+/// the word as well, so it has to stand at one end, as the hands have it, and
+/// in "Message #search" that is the name of a channel.
 pub fn search_box(name: &str) -> bool {
     let words = fold(name);
     let searches = |w: Option<&String>| w.is_some_and(|w| listed(w, SEARCHES));
+    let letter = name.contains(['#', '@']) || words.iter().any(|w| listed(w, LETTER));
     searches(words.first())
-        || words.len() <= 4 && searches(words.last())
+        || words.len() <= 4 && !letter && searches(words.last())
         || spaceless(name) && any(name, SEARCHES)
 }
 
@@ -86,8 +88,11 @@ pub fn is_theirs(said: &Request, own: usize, text: &str, to: &Goes) -> bool {
         let clause = head.last().is_some_and(|t| is(t, MARKS));
         !who && (same(text, &wanted) || clause && turned(text, &wanted))
             && text[0].quote == 0
-            && begins(said, head, shown, to)
-                .is_some_and(|who| ends(said, all, from, end, who, shown))
+            && begins(said, head, shown, to).is_some_and(|who| {
+                // "In Slack write hello to Anna": that may be all of it.
+                let whole = who > 0 || to.search || !around.says_whom(from..end);
+                whole && ends(said, all, from, end, who, shown)
+            })
             && goes_there(said, all, from, end, to)
             && around.sends(from..end, to)
             && !(end < all.len() && around.ends_with_a_name(from..end))
@@ -107,8 +112,7 @@ fn in_field(token: &Token, to: &Goes, cases: bool) -> bool {
 }
 /// Whether a name may have an ending in the language of a request.
 fn has_cases(all: &[Token]) -> bool {
-    !all.iter()
-        .any(|t| t.quote == 0 && listed(&t.fold, NO_CASES))
+    all.iter().any(|t| t.quote == 0 && listed(&t.fold, CASES))
 }
 
 /// What stands around a text, and which of it the place shows.
@@ -124,8 +128,14 @@ impl<'a> Around<'a> {
     fn of(said: &'a Request, all: &'a [Token], to: &Goes) -> Self {
         let app = fold(to.app);
         let field: Vec<String> = telling(to.field).collect();
-        let window = telling(to.window).filter(|w| !app.contains(w));
-        let window: Vec<String> = window.collect();
+        // Whom a talk is with stands first in a title. What comes behind it is
+        // the place for all of them: "Mallory - Anna Labs - Slack".
+        let title = to.window.replace(['–', '—', '|'], "-");
+        let mut titles = title.split(" - ").map(|title| {
+            let words = telling(title).filter(|w| !app.contains(w));
+            words.collect::<Vec<String>>()
+        });
+        let window = titles.find(|words| !words.is_empty()).unwrap_or_default();
         let cases = has_cases(all);
         let shown = all.iter().map(|t| {
             // A title has all kinds of words. A small one is a name where it
@@ -207,6 +217,7 @@ impl<'a> Around<'a> {
     fn whom(&self, stretch: Range<usize>, text: &Range<usize>) -> Option<usize> {
         let start = stretch.start;
         let (mut who, mut open, mut verb) = (0, false, false);
+        let mut tells = false;
         let mut script = String::new();
         for at in stretch {
             // "Search for “x”": behind that word stands the text itself.
@@ -215,7 +226,13 @@ impl<'a> Around<'a> {
                 continue;
             }
             let t = &self.all[at];
-            let small = || SMALL.iter().any(|l| listed(&t.fold, l));
+            // "Tell jo": a person, whatever that word is elsewhere.
+            let told = std::mem::replace(&mut tells, listed(&t.fold, TELLS));
+            let known = |l: &&[&str]| listed(&t.fold, l);
+            let small = || match told {
+                true => [TOWARDS, ARTICLES, MARKS].iter().any(known),
+                false => SMALL.iter().any(known),
+            };
             if spaceless(&t.fold) {
                 if !t.glued {
                     script.push(' ')
@@ -252,6 +269,31 @@ impl<'a> Around<'a> {
             }
         }
         (!open && (who > 0 || !verb)).then_some(who)
+    }
+    /// Whether a text may end with whom it is for: "hello to Anna". Where all
+    /// of a request is in small letters, any word can be a name.
+    fn says_whom(&self, text: Range<usize>) -> bool {
+        let plain = |t: &&Token| t.quote == 0;
+        let verb = |verbs: &str| {
+            let mut all = self.all.iter().filter(plain);
+            all.any(|t| listed(&t.fold, &[verbs]))
+        };
+        let known: Vec<_> = TO_WHOM.iter().filter(|(verbs, _)| verb(verbs)).collect();
+        let to = |t: &Token| match known.is_empty() {
+            true => TO_WHOM.iter().any(|(_, to)| listed(&t.fold, &[to])),
+            false => known.iter().any(|(_, to)| listed(&t.fold, &[to])),
+        };
+        let mut rest = self.all.iter().skip(1).filter(plain);
+        let small = !rest.any(|t| t.large && t.fold != "i");
+        let words = &self.all[text];
+        let from = words.len().saturating_sub(4).max(1);
+        (from..words.len()).any(|n| {
+            let name = words.get(n + 1).is_some_and(|t| {
+                let word = small && !is(t, ARTICLES) && !listed(&t.fold, IT);
+                t.large && t.fold != "i" || word
+            });
+            to(&words[n]) && name
+        })
     }
     /// Whether a text that stands before its place may have the name in it of
     /// whom it is for: "hello to Anna" in "write hello to Anna in Slack". A
