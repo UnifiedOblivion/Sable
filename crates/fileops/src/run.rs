@@ -1462,11 +1462,15 @@ impl<'a> Run<'a> {
         };
         let safe = self.job.state[n].safe;
         let temp_name = temporary(self.job.id, n);
-        let temp = match self.there(&target, &temp_name) {
-            Ok(Some(l)) if safe.is_some_and(|s| l.stamp.unchanged(&s)) => recover::Temp::Whole,
-            Ok(Some(_)) => recover::Temp::Half,
-            Ok(None) => recover::Temp::None,
+        let temp = match self.temp_is(n, &target) {
+            Ok(temp) => temp,
             Err(f) => return self.not_seen(n, f),
+        };
+        // Its number says that it is ours, or its content where it has none.
+        let is_ours = |l: &Look, s: Stamp| match s.id {
+            0 if l.stamp.unchanged(&s) => prove::is(self.sys, &target, &to.name, &s),
+            0 => Ok(false),
+            _ => Ok(l.stamp.unchanged(&s) || l.stamp.same_file(&s)),
         };
         // Where it went decides what may be answered from here on.
         if self.job.state[n].to_bin {
@@ -1480,22 +1484,32 @@ impl<'a> Run<'a> {
             // Without IDs it may look like ours. It never began to give way.
             Ok(Some(l)) if l.stamp.id == 0 && !known.forward && is_old(&l) => recover::Final::Old,
             // While the temporary file is there, this is not it.
-            Ok(Some(l))
-                if temp != recover::Temp::Whole
-                    && safe.is_some_and(|s| l.stamp.unchanged(&s) || l.stamp.same_file(&s)) =>
-            {
-                recover::Final::Ours
+            Ok(Some(l)) => {
+                let ours = match safe.filter(|_| temp != recover::Temp::Whole) {
+                    Some(s) => is_ours(&l, s),
+                    None => Ok(false),
+                };
+                match ours {
+                    Ok(true) => recover::Final::Ours,
+                    Ok(false) if is_old(&l) => recover::Final::Old,
+                    Ok(false) => recover::Final::Other,
+                    Err(f) => return self.not_seen(n, f.at_target()),
+                }
             }
-            Ok(Some(l)) if is_old(&l) => recover::Final::Old,
-            Ok(Some(_)) => recover::Final::Other,
             Err(f) => return self.not_seen(n, f),
         };
         match recover::new_file(known, temp, source, at) {
             recover::Step::Copy => {
                 // The source is there. What was begun of it is not a file.
-                self.job.state[n].safe = None;
-                if let Err(f) = self.remove_temp(&target, &temp_name) {
-                    self.came_to_nothing(n, f.into())?
+                match (self.remove_temp(n, &target), safe, self.job.was(n)) {
+                    // On record as well: what is written now is not that file,
+                    // and has to be known as ours after another cut.
+                    (Ok(true), Some(_), Some(was)) => {
+                        self.put(vec![Record::Again(vec![(n as u32, was)])])?
+                    }
+                    (Ok(true), ..) => {}
+                    (Ok(false), ..) => self.came_to_nothing(n, Trouble::Taken)?,
+                    (Err(f), ..) => self.came_to_nothing(n, f.into())?,
                 }
             }
             // The ordinary way goes on from a whole temporary file, sends the
@@ -2508,12 +2522,62 @@ impl<'a> Run<'a> {
         self.names_back(&part, inside)?;
         Ok(full)
     }
-    /// Remove a temporary file of this item, if there is one.
-    fn remove_temp(&self, at: &Folder, name: &Name) -> Res<()> {
-        match self.patiently(|| self.sys.open(at, name, How::Remove)) {
-            Ok(f) => self.sys.remove(f, None),
-            Err(f) if f.why() == Why::Missing => Ok(()),
-            Err(f) => Err(f.at_target()),
+    /// The file on record that has the temporary name, unless this run has
+    /// begun to write another one there.
+    fn safe_temp(&self, n: usize) -> Option<Stamp> {
+        let begun = self.begun.lock().unwrap().contains(&n);
+        self.job.state[n].safe.filter(|_| !begun)
+    }
+    /// What this item has under its temporary name. Somebody can have moved it
+    /// away and put another file there: that one is not ours, and does not
+    /// count. Before one is on record nobody else knows of that name.
+    fn temp_is(&self, n: usize, at: &Folder) -> Res<recover::Temp> {
+        let name = temporary(self.job.id, n);
+        let (there, safe) = (self.there(at, &name)?, self.safe_temp(n));
+        Ok(match (there, safe) {
+            (None, _) => recover::Temp::None,
+            (Some(_), None) => recover::Temp::Half,
+            (Some(l), Some(s)) if l.stamp.unchanged(&s) => {
+                // Without a number only the content says that it is this one.
+                match prove::is(self.sys, at, &name, &s).map_err(Fault::at_target)? {
+                    true => recover::Temp::Whole,
+                    false => recover::Temp::None,
+                }
+            }
+            (Some(l), Some(s)) if l.stamp.same_file(&s) => recover::Temp::Half,
+            _ => recover::Temp::None,
+        })
+    }
+    /// Remove a temporary file of this item, if there is one. False when
+    /// somebody else's has that name: it stays, and the name is not free.
+    fn remove_temp(&self, n: usize, at: &Folder) -> Res<bool> {
+        let (name, safe) = (temporary(self.job.id, n), self.safe_temp(n));
+        let how = match safe {
+            Some(s) if s.id == 0 => How::Take,
+            _ => How::Remove,
+        };
+        let file = match self.patiently(|| self.sys.open(at, &name, how)) {
+            Ok(f) => f,
+            Err(f) if f.why() == Why::Missing => return Ok(true),
+            Err(f) => return Err(f.at_target()),
+        };
+        let ours = match safe {
+            Some(s) if s.id == 0 => {
+                prove::is_still(self.sys, &file, &s).map_err(Fault::at_target)?
+            }
+            Some(s) => file.stamp().same_file(&s),
+            None => true,
+        };
+        if ours {
+            self.sys.remove(file, None)?
+        }
+        Ok(ours)
+    }
+    /// The same before something is written there.
+    fn clear_temp(&self, n: usize, at: &Folder) -> Result<(), Trouble> {
+        match self.remove_temp(n, at)? {
+            true => Ok(()),
+            false => Err(Trouble::Taken),
         }
     }
     /// What was written of this item goes. When it cannot go now, that is put
@@ -2524,7 +2588,7 @@ impl<'a> Run<'a> {
             return Ok(());
         }
         let gone = match self.folder(self.to(n).folder, Will::Change)? {
-            Ok(at) => self.remove_temp(&at, &temporary(self.job.id, n)),
+            Ok(at) => self.remove_temp(n, &at).map(drop),
             Err(f) if f.why() == Why::Missing => Ok(()),
             Err(f) => Err(f),
         };
@@ -2576,13 +2640,13 @@ impl<'a> Run<'a> {
             return Ok(false);
         }
         let there = match self.folder(self.to(n).folder, Will::Change)? {
-            Ok(at) => self.there(&at, &temporary(self.job.id, n)),
+            Ok(at) => self.temp_is(n, &at),
             // Without a record, nothing says that there ever was one.
-            Err(_) if self.job.state[n].safe.is_none() => Ok(None),
-            Err(f) if f.why() == Why::Missing => Ok(None),
+            Err(_) if self.job.state[n].safe.is_none() => Ok(recover::Temp::None),
+            Err(f) if f.why() == Why::Missing => Ok(recover::Temp::None),
             Err(f) => Err(f),
         };
-        Ok(!matches!(there, Ok(None)))
+        Ok(!matches!(there, Ok(recover::Temp::None)))
     }
     /// The source is gone, and what was written of it, whole or not, is all
     /// there is.
@@ -2751,7 +2815,7 @@ impl<'a> Run<'a> {
                 (None, Some(s)) => {
                     let from = self.from(*n);
                     let r = self.source(*n, s, target, &notes).and_then(|h| {
-                        self.remove_temp(target, &temps[n])?;
+                        self.clear_temp(*n, target)?;
                         Ok(h)
                     });
                     match r {
@@ -2972,7 +3036,7 @@ impl<'a> Run<'a> {
         let (held, again) = self.source(n, source, target, notes)?;
         if self.item(n).link {
             let data = self.sys.link_data(&held.file)?;
-            self.remove_temp(target, &temp)?;
+            self.clear_temp(n, target)?;
             let made = self
                 .sys
                 .make_link(target, &temp, held.file.look.directory(), &data);
@@ -2999,7 +3063,7 @@ impl<'a> Run<'a> {
         let mut r = copy((source, &from.name), (target, &temp));
         if r.is_err_and(|f| f.why() == Why::Taken) {
             // Half of it from before. The source is in our hand.
-            self.remove_temp(target, &temp)?;
+            self.clear_temp(n, target)?;
             r = copy((source, &from.name), (target, &temp));
         }
         r?;
@@ -3600,7 +3664,7 @@ impl<'a> Run<'a> {
                 continue;
             }
             let at = self.folder(self.to(n).folder, Will::Change)?;
-            let gone = at.and_then(|at| self.remove_temp(&at, &temporary(self.job.id, n)));
+            let gone = at.and_then(|at| self.remove_temp(n, &at));
             left |= gone.is_err_and(|f| f.why() != Why::Missing)
         }
         for n in 0..self.job.state.len() {
