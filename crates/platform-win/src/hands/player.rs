@@ -350,7 +350,8 @@ struct Room<'a> {
     /// The button whose menu Sable has opened, and until when that can come.
     opened: RefCell<Option<(El, Instant)>>,
     /// The window was minimized, and Sable has shown it.
-    woken: Cell<bool>,
+    /// How it stood before that.
+    woken: Cell<Option<WINDOWPLACEMENT>>,
     /// The player is gone or stuck. What was not found then is not missing.
     lost: Cell<Option<Why>>,
 }
@@ -714,7 +715,8 @@ impl Room<'_> {
             Ok(self.all(&self.root, &asks, &self.one))
         };
         let seen = |el: &El| unsafe { el.CachedIsOffscreen() }.is_ok_and(|b| !b.as_bool());
-        dialog().is_ok_and(|all| all.iter().any(|el| self.ward.hidden || seen(el)))
+        let hidden = self.ward.hidden && self.woken.get().is_none();
+        dialog().is_ok_and(|all| all.iter().any(|el| hidden || seen(el)))
     }
 
     // ---- The bar ----
@@ -967,16 +969,30 @@ impl Room<'_> {
         if !self.parts.awake || !small() {
             return;
         }
-        self.woken.set(true);
+        let mut place = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetWindowPlacement(window, &mut place) }.is_err() {
+            return;
+        }
+        self.woken.set(Some(place));
         let _ = unsafe { ShowWindowAsync(window, SW_SHOWNOACTIVATE) };
-        self.until(SUBMENU, || (!small()).then_some(()));
-        std::thread::sleep(AWAKE)
+        if self.until(SUBMENU, || (!small()).then_some(())).is_some() {
+            std::thread::sleep(AWAKE)
+        }
     }
-    /// Minimizes it again, unless the person has gone to it by now.
+    /// Minimizes it again, unless the person has gone to it by now. It keeps
+    /// its place, and whether it comes back over the whole screen.
     fn rest(&self) {
         let window = self.ward.window();
-        if self.woken.take() && unsafe { GetForegroundWindow() } != window {
-            let _ = unsafe { ShowWindowAsync(window, SW_SHOWMINNOACTIVE) };
+        let Some(mut place) = self.woken.take() else {
+            return;
+        };
+        if unsafe { GetForegroundWindow() } != window {
+            place.showCmd = SW_SHOWMINNOACTIVE.0 as u32;
+            place.flags |= WPF_ASYNCWINDOWPLACEMENT;
+            let _ = unsafe { SetWindowPlacement(window, &place) };
         }
     }
     /// Opens the menu of a button. `None` where none came.
@@ -1036,17 +1052,15 @@ impl Room<'_> {
             self.at_last(limit, || self.entries().is_empty().then_some(()))
                 .is_some()
         };
-        match self.first(&self.root, self.parts.away) {
-            Some(away) => {
-                let _ = self.press(&away);
+        if let Some(away) = self.first(&self.root, self.parts.away) {
+            if self.press(&away).is_ok() && shut(SUBMENU) {
+                return;
             }
-            // One for the menu, and one for each that it has opened.
-            None => {
-                for _ in 0..3 {
-                    if self.dismiss() && shut(DISMISSED) {
-                        return;
-                    }
-                }
+        }
+        // One for the menu, and one for each that it has opened.
+        for _ in 0..3 {
+            if self.dismiss() && shut(DISMISSED) {
+                return;
             }
         }
         if shut(SUBMENU) {
@@ -2265,7 +2279,10 @@ impl Hands {
             },
         };
         room.tidy();
-        room.rest();
+        // What it asks is for the person to see.
+        if !matches!(done, Ok(Said::Asks)) {
+            room.rest()
+        }
         self.player = shown;
         done
     }

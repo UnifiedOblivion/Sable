@@ -310,10 +310,22 @@ fn a_song_without_a_length_plays_from_a_minimized_window_and_leaves_no_menu() {
                 all.len()
             };
             let asks = |asks| Ok(Said::There { ready: true, asks });
+            let place = || unsafe {
+                let mut place = WINDOWPLACEMENT {
+                    length: size_of::<WINDOWPLACEMENT>() as u32,
+                    ..Default::default()
+                };
+                GetWindowPlacement(window, &mut place).unwrap();
+                (place.flags, place.rcNormalPosition)
+            };
             for minimized in [false, true] {
                 if minimized {
+                    // From over the whole screen, where it goes back to.
+                    let _ = unsafe { ShowWindow(window, SW_SHOWMAXIMIZED) };
                     let _ = unsafe { ShowWindow(window, SW_SHOWMINNOACTIVE) };
+                    assert_eq!(place().0, WPF_RESTORETOMAXIMIZED);
                 }
+                let before = place();
                 assert_eq!(does(&app, Order::Look), asks(false));
                 let found = search(&app, "blue harbour", "Blue Harbour");
                 let song = at(&found, &HARBOUR[..2]);
@@ -323,7 +335,7 @@ fn a_song_without_a_length_plays_from_a_minimized_window_and_leaves_no_menu() {
                 assert_eq!(menus(), 0);
                 let played = "playing Blue Harbour | The Lanterns | Night Ferries | menu";
                 assert_eq!(deeds(&app), [played]);
-                assert_eq!(small(), minimized);
+                assert_eq!((small(), place()), (minimized, before));
                 assert_eq!(does(&app, Order::Asks), asks(false));
             }
         },
