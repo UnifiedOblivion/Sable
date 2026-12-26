@@ -37,6 +37,52 @@ fn led(
     (did, seen.asked, record)
 }
 
+/// The reviews of 0.8.2: what the built-in reader leaves alone, because it was
+/// taken back or was not to be done, is not done by a model either.
+#[test]
+fn a_model_does_not_do_what_was_taken_back() {
+    let quit = ("app", r#"{"do":"quit","app":"Discord"}"#);
+    let wifi = |to: &str| format!(r#"{{"of":"windows","name":"wifi","to":"{to}"}}"#);
+    let (on, off) = (wifi("on"), wifi("off"));
+    let unmute = (
+        "level",
+        r#"{"of":"microphone","app":null,"change":"unmute","percent":null}"#,
+    );
+    let run = |said: &str, (tool, args): (&str, &str)| {
+        let model = Model::list(vec![call(tool, args), call("finish", DONE)]);
+        let ran = play(
+            &config(),
+            said,
+            &model,
+            (false, false),
+            &mut |_| done("OK"),
+            &mut |_| Some(1),
+        );
+        (ran.1.did.len(), ran.1.asked.len())
+    };
+    for (said, call) in [
+        ("quit Discord, just joking", quit),
+        ("quit Discord, I'm joking", quit),
+        ("quit Discord, I'm still on a call", quit),
+        ("beende Discord, war nur Spaß", quit),
+        ("ferme Discord, je rigole", quit),
+        ("“quit Discord”", quit),
+        ("never turn off Wi-Fi", ("setting", on.as_str())),
+        ("schalte das WLAN nie aus", ("setting", on.as_str())),
+        ("don't mute my microphone", unmute),
+        ("schalte mein Mikrofon nicht stumm", unmute),
+    ] {
+        assert_eq!(run(said, call), (0, 1), "{said}");
+    }
+    for (said, call) in [
+        ("could you quit Discord for me, thanks", quit),
+        ("beende Discord, danke", quit),
+        ("schalte das WLAN aus", ("setting", off.as_str())),
+        ("could you unmute my microphone for me", unmute),
+    ] {
+        assert_eq!(run(said, call), (1, 0), "{said}");
+    }
+}
 /// What they are asked is what a yes then does, whatever a text made the model
 /// call it: "unmute microphone" set to "on" turns the mute off.
 #[test]

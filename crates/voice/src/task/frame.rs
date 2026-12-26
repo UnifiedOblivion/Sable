@@ -615,6 +615,8 @@ impl Frame {
         }
         if self.read {
             self.after(act, reader)
+        } else if act.class() != Class::Ask && self.taken_back(act) {
+            Verdict::Ask(vec![])
         } else if reader == Reader::Same || act.class() == Class::Ask || self.before(act, reader) {
             // The host asks about all of that class, with the exact target.
             Verdict::Do
@@ -623,6 +625,33 @@ impl Frame {
         }
     }
 
+    /// Whether something stands behind the words that end an app or a tab, and
+    /// nobody knows what it says: "quit Discord, just joking", and "schließ
+    /// Discord, war nur Spaß". It can take them back. What names an app, asks,
+    /// has a verb of its own or follows an "and" is another thing to do.
+    fn taken_back(&self, act: &Act) -> bool {
+        let tab = matches!(
+            act,
+            Act::Web {
+                what: Web::CloseTab(_),
+                ..
+            }
+        );
+        if !tab && !matches!(act, Act::Close { .. } | Act::Quit { .. }) {
+            return false;
+        }
+        let About::Parts(of) = self.about(act) else {
+            return false;
+        };
+        let next = of.iter().max().map_or(0, |n| n + 1);
+        let does = [SEEKS, CLOSES, QUITS, ON, OFF, UP, DOWN, MUTE, UNMUTE];
+        self.said.parts.iter().enumerate().skip(next).any(|(n, p)| {
+            let other = p.joined || p.turned || p.asks || p.writes || p.seeks;
+            !p.empty() && !other && !does.iter().any(|l| p.says(l)) && {
+                self.apps_in(n).next().is_none()
+            }
+        })
+    }
     /// Whether they said that this app is not to be read: "don't read
     /// Outlook", or "read Discord, not Outlook". That holds for the whole run.
     fn not_to_read(&self, app: &str) -> bool {
@@ -896,7 +925,9 @@ impl Frame {
             let p = &self.said.parts[n];
             let way = Self::way(act, p).map(|(does, says)| does == says);
             let ordered = if p.no {
-                way == Some(true)
+                // "Not so loud" asks for something. "Never turn off the wifi"
+                // and "don't mute me" only say what is to be left alone.
+                way == Some(true) && matches!(act, Act::Level { .. })
             } else if p.turned {
                 // Where the reader does not know the language the same word may
                 // say "not": "chiudi Discord non Steam". Only what does no
