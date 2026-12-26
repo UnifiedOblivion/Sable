@@ -740,6 +740,8 @@ fn a_not_never_turns_a_setting_the_other_way() {
         "Never restart my PC",
         "Turn on Bluetooth and don't mute my microphone",
         "Don't let Discord mute my microphone",
+        "Don't turn off Slack notifications",
+        "Never stop Discord from starting automatically",
     ] {
         assert_eq!(hear(said), None, "{said}");
     }
@@ -754,8 +756,13 @@ fn a_not_never_turns_a_setting_the_other_way() {
             set("taskbar_combine", "never"),
         ),
         ("Turn on do not disturb", set("do_not_disturb", "on")),
+        ("Do not disturb on", set("do_not_disturb", "on")),
         (
             "Don't let Discord start with Windows",
+            set("startup_apps", "discord: off"),
+        ),
+        (
+            "Don't start Discord with Windows",
             set("startup_apps", "discord: off"),
         ),
     ] {

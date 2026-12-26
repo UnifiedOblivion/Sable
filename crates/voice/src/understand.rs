@@ -2017,11 +2017,10 @@ fn setting(p: Part, cx: &Context) -> Option<Act> {
         return None;
     }
     // What must not be done is not done, and nobody asked for its opposite:
-    // "don't mute my microphone". That an app is not to start by itself is
-    // said that way.
-    let stops = p.after(&["don't let", "dont let", "do not let", "never let"]);
-    let apps = matches!(best.want, tune::Want::Be(tune::Value::App(..))) && stops.is_some();
-    if found.iter().any(|f| f.denied) && !apps {
+    // "don't mute my microphone". That an app is not to start by itself, or to
+    // send no more news, is said that way.
+    let ends = matches!(best.want, tune::Want::Be(tune::Value::App(_, false)));
+    if found.iter().any(|f| f.denied) && !ends {
         return None;
     }
     let (mut name, to) = best.said();
