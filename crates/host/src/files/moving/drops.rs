@@ -3,29 +3,30 @@
 //! That program waits for our answer, and may remove what it had as soon as
 //! it has one: many write a file to a folder of their own for the drag alone.
 //! So nothing is answered before every file is copied, or held open so that
-//! nobody can take it away. A program that knows the way to be told later
-//! goes on at once. No answer ever says that files were moved by it: we move
-//! them ourselves, and it has nothing to remove.
+//! nobody can take it away. As long as files are only held, the answer is that
+//! nothing was done. A program that knows the way to be told later goes on at
+//! once. No answer ever says that files were moved by it: we move them
+//! ourselves, and it has nothing to remove.
 use super::{
     clip::{Got, Pasted},
-    drag::{Brought, Landed},
+    drag::{may, mods, Brought, Landed},
     spool::Fault,
     *,
 };
-use ::files::Verb;
-use platform_win::exchange::{Offer, Ole, Sent, COPY, NONE};
+use ::files::{words, Cargo, Mods, Not, Verb};
+use platform_win::exchange::{Hand, Offer, Ole, Sent, COPY, NONE};
 use std::{
     fs::File,
     os::windows::fs::OpenOptionsExt,
     sync::{
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
         Mutex, Weak,
     },
 };
 use windows::Win32::Storage::FileSystem::*;
 
 /// With more files than this none is held, and the program waits until they
-/// are copied.
+/// are copied. So it does for files that lie in the folder for temporary ones.
 const HOLDS: usize = if cfg!(test) { 4 } else { 1000 };
 
 /// What another program keeps for us, for as long as a job of ours needs it.
@@ -33,16 +34,30 @@ const HOLDS: usize = if cfg!(test) { 4 } else { 1000 };
 pub struct Kept {
     /// It is told when all of it was read.
     later: Option<Sent>,
-    /// What its answer says we have done.
+    /// What it is told where all of it went well.
     effect: u32,
     /// Something of it was not done.
     failed: Arc<AtomicBool>,
     /// Nobody can write to these or remove them.
     held: Mutex<Vec<File>>,
+    /// The program does nothing else until it has its answer.
+    waits: AtomicBool,
 }
 impl Kept {
     pub fn failed(&self) {
         self.failed.store(true, Relaxed)
+    }
+    pub fn stands_still(&self) -> bool {
+        self.waits.load(Relaxed)
+    }
+}
+/// So many programs are just being told how it ended.
+static TOLD: AtomicUsize = AtomicUsize::new(0);
+/// Before this process ends they have heard it, but for one that hangs.
+pub fn are_told() {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
+    while TOLD.load(Relaxed) > 0 && std::time::Instant::now() < end {
+        std::thread::sleep(std::time::Duration::from_millis(5))
     }
 }
 impl Drop for Kept {
@@ -51,8 +66,18 @@ impl Drop for Kept {
             return;
         };
         let (well, effect) = (!self.failed.load(Relaxed), self.effect);
+        TOLD.fetch_add(1, Relaxed);
+        /// Also where no thread can be made for it.
+        struct IsTold;
+        impl Drop for IsTold {
+            fn drop(&mut self) {
+                TOLD.fetch_sub(1, Relaxed);
+            }
+        }
+        let is_told = IsTold;
         // It may take its time to hear that.
         work::away("drop", move || {
+            let _is_told = is_told;
             if let Ok(offer) = sent.offer() {
                 offer.is_read(well, if well { effect } else { NONE })
             }
@@ -62,7 +87,7 @@ impl Drop for Kept {
 
 /// Take it, and stay until the program may do with it what it likes. Returns
 /// what it is told.
-pub fn take(offer: &Offer, brought: Brought, landed: Landed) -> u32 {
+pub fn take(offer: &Offer, brought: Brought, mut landed: Landed, hand: Hand) -> u32 {
     /// Another one may be let go here again.
     struct Taking;
     impl Drop for Taking {
@@ -72,8 +97,24 @@ pub fn take(offer: &Offer, brought: Brought, landed: Landed) -> u32 {
     }
     let _taking = Taking;
     manager(|m| m.moving.as_mut().map(|m| m.drags.takes = true));
-    let verb = if brought.cargo.asks && landed.verb != Verb::Bin {
-        manager(|m| m.ask_drop(&landed, &brought.cargo, None));
+    let (mut cargo, mut files) = (brought.cargo, None);
+    // Not where it has only promised some: those are written to the spool.
+    if brought.files.is_some() || offer.has_files() && !offer.has_promised() {
+        let Some(named) = named_now(offer, &landed) else {
+            return NONE;
+        };
+        cargo = Rc::new(Cargo::new(&named, may(hand), cargo.asks));
+        match verb_now(&cargo, &landed.to, landed.verb, mods(hand)) {
+            Ok(verb) => landed.verb = verb,
+            Err(why) => {
+                manager(|m| m.is_refused(&landed, why));
+                return NONE;
+            }
+        }
+        files = Some(named)
+    }
+    let verb = if cargo.asks && landed.verb != Verb::Bin {
+        manager(|m| m.ask_drop(&landed, &cargo, None));
         meanwhile(|| manager(|m| m.is_asking_drop()) != Some(true));
         match manager(|m| m.drop_answer()).flatten() {
             Some(verb) => verb,
@@ -82,9 +123,103 @@ pub fn take(offer: &Offer, brought: Brought, landed: Landed) -> u32 {
     } else {
         landed.verb
     };
-    match brought.files {
-        Some(files) => take_files(offer, files.to_vec(), landed, verb),
+    match files {
+        Some(files) => take_files(offer, files, landed, verb),
         None => take_promised(offer, landed),
+    }
+}
+/// What the program calls its files now that they are let go. An archive
+/// program unpacks them for this question, and has named only a folder of its
+/// own before. That takes its time, so the windows go on meanwhile, and
+/// whoever does not want to wait says so in the line or closes the window.
+/// None where nothing came, which the line says.
+fn named_now(offer: &Offer, landed: &Landed) -> Option<Vec<PathBuf>> {
+    let sent = offer.send();
+    let window = HWND(landed.window as _);
+    let begun = manager(|m| {
+        let by = m.by(window);
+        let (number, _) = m.begin_take(by)?;
+        let temp = m.moving.as_ref()?.drags.temp();
+        Some((number, temp, m.post.clone()))
+    });
+    let (number, temp, post) = begun.flatten()?;
+    let (tell, told) = mpsc::channel();
+    work::away("names", move || {
+        let _ole = Ole::begin();
+        let files = sent.and_then(|s| s.offer()).ok().and_then(|o| o.files());
+        let _ = tell.send(files.filter(|f| !is_left_empty(f, &temp)));
+        post.send(News::Jobs)
+    });
+    let is_wanted = |m: &mut Manager| m.is_taking(number) && m.at(window).is_some();
+    let mut named = None;
+    meanwhile(|| {
+        named = told.try_recv().ok();
+        named.is_some() || manager(is_wanted) != Some(true)
+    });
+    manager(|m| match named {
+        Some(None) => m.pasted(Pasted {
+            number,
+            to: landed.to.clone(),
+            seq: None,
+            got: Got::Lost(Fault::Broke),
+        }),
+        _ => drop(m.step_of_take(number)),
+    });
+    named.flatten()
+}
+/// The folder a file lies in, as Windows itself calls it: with long names, and
+/// without a link on the way.
+fn real_folder(file: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(file.parent()?).ok()
+}
+/// One of them lies below the folder for temporary files, whatever its path
+/// says. Where nobody can tell, it is taken to be so. None of them is on a
+/// drive that is left alone, and where that folder is, it is not looked at.
+pub(super) fn is_any_in(files: &[PathBuf], temp: &Path) -> bool {
+    if platform_win::listing::out_of_reach(temp) {
+        return false;
+    }
+    let Ok(temp) = std::fs::canonicalize(temp) else {
+        return true;
+    };
+    // Most lie in one folder, and it is asked for once.
+    let mut known = HashSet::new();
+    let new = files.iter().filter(|f| known.insert(f.parent()));
+    new.map(|f| real_folder(f))
+        .any(|at| at.is_none_or(|at| at.starts_with(&temp)))
+}
+/// All it names is what it has made for itself, with nothing in it: a folder
+/// right in the one for temporary files. One that lies in an archive is
+/// unpacked into such a folder.
+fn is_left_empty(files: &[PathBuf], temp: &Path) -> bool {
+    let is_far = platform_win::listing::out_of_reach;
+    let is_empty = |f: &PathBuf| {
+        !is_far(f) && std::fs::read_dir(f).is_ok_and(|mut inner| inner.next().is_none())
+    };
+    let real = (!is_far(temp)).then(|| std::fs::canonicalize(temp).ok());
+    let Some(temp) = real.flatten() else {
+        return false;
+    };
+    let is_own = |f: &PathBuf| real_folder(f).is_some_and(|at| at == temp);
+    files.iter().all(|f| is_empty(f) && is_own(f))
+}
+/// What becomes of files that were named only when they were let go. While they
+/// were dragged something else was `shown`, of whatever stood for them then. So
+/// they go by the rule once more, but none leaves its place that was not shown
+/// to.
+pub(super) fn verb_now(
+    cargo: &Cargo,
+    to: &Path,
+    shown: Verb,
+    m: Mods,
+) -> std::result::Result<Verb, Not> {
+    match cargo.verb(to, m)? {
+        Verb::Move if shown != Verb::Move && !cargo.asks => match cargo.may.copy {
+            true => Ok(Verb::Copy),
+            false => Err(Not::Allowed),
+        },
+        Verb::Bin if shown != Verb::Bin => Err(Not::Allowed),
+        verb => Ok(verb),
     }
 }
 /// Go on with everything until something is so. The other program waits all
@@ -115,32 +250,37 @@ fn take_files(offer: &Offer, files: Vec<PathBuf>, landed: Landed, verb: Verb) ->
         effect,
         failed: failed.clone(),
         held: Mutex::default(),
+        waits: AtomicBool::new(!later),
     });
     let left = Arc::downgrade(&kept);
     let hold = (!later && verb == Verb::Copy).then(|| files.clone());
-    let post = manager(|m| {
+    let ways = manager(|m| {
         kept.failed.store(false, Relaxed);
         let by = m.by(HWND(landed.window as _));
         m.drop_files(by, files, landed.to, verb, Some(kept));
         m.line_up(true);
-        m.post.clone()
+        Some((m.post.clone(), m.moving.as_ref()?.drags.temp()))
     });
     if later {
         return effect;
     }
-    let is_held = Arc::new(AtomicBool::new(false));
-    if let (Some(files), Some(post)) = (hold, post) {
-        let (left, is_held) = (left.clone(), is_held.clone());
+    if let (Some(files), Some((post, temp))) = (hold, ways.flatten()) {
+        let left = left.clone();
         work::away("hold", move || {
-            if hold_all(&files, &left) {
-                is_held.store(true, Relaxed);
+            if hold_all(&files, &temp, &left) {
                 // Whoever waits for that sleeps.
                 post.send(News::Jobs)
             }
         })
     }
-    meanwhile(|| left.strong_count() == 0 || is_held.load(Relaxed));
-    if failed.load(Relaxed) {
+    // However long that is: a job that is held up has its line in the window,
+    // and both of its steps bring this to an end.
+    let waits = || left.upgrade().is_some_and(|k| k.stands_still());
+    meanwhile(|| !waits());
+    // Nobody knows what will come of its files before the job is over: they are
+    // only held, or this process ends. A program that heard of a copy could
+    // remove them once they are let go, also where the job has failed.
+    if left.strong_count() > 0 || failed.load(Relaxed) {
         NONE
     } else {
         effect
@@ -148,11 +288,16 @@ fn take_files(offer: &Offer, files: Vec<PathBuf>, landed: Landed, verb: Verb) ->
 }
 /// Hold every one of these files, and what lies in the folders. False where
 /// that cannot be: then none is held.
-fn hold_all(files: &[PathBuf], kept: &Weak<Kept>) -> bool {
+fn hold_all(files: &[PathBuf], temp: &Path, kept: &Weak<Kept>) -> bool {
     let mut held = vec![];
     let mut all: Vec<PathBuf> = files.into();
     // The engine says no to those. Nobody opens them before it does.
     if all.iter().any(|p| platform_win::listing::out_of_reach(p)) {
+        return false;
+    }
+    // An archive program removes what it has unpacked there right after our
+    // answer, and only once. What was held then would stay there for good.
+    if is_any_in(files, temp) {
         return false;
     }
     while let Some(path) = all.pop() {
@@ -186,6 +331,7 @@ fn hold_all(files: &[PathBuf], kept: &Weak<Kept>) -> bool {
         return false;
     };
     *kept.held.lock().unwrap_or_else(|e| e.into_inner()) = held;
+    kept.waits.store(false, Relaxed);
     true
 }
 /// Files that are not written yet, a picture or a text. They are here, whole
@@ -241,6 +387,17 @@ fn take_promised(offer: &Offer, landed: Landed) -> u32 {
 }
 
 impl Manager {
+    /// Nothing is done with what was let go there, for the reason that would
+    /// have stood beside the pointer.
+    fn is_refused(&mut self, landed: &Landed, why: Not) {
+        let why = match why {
+            Not::Itself => words::INTO_ITSELF,
+            Not::Allowed | Not::Found => words::NOT_LET,
+            // They are there already.
+            Not::Quietly => return,
+        };
+        self.note(HWND(landed.window as _), why.into())
+    }
     /// Do with files what was wanted with a drop, or chosen after it.
     pub(super) fn drop_files(
         &mut self,

@@ -161,6 +161,15 @@ impl Shared {
             _ => false,
         }
     }
+    /// How many folders there may be gone through at once. A server and what
+    /// can be pulled out get one hand, and so does a drive nobody knows yet.
+    pub fn hands(&self, path: &Path) -> usize {
+        let on = |d: &&Drive| path.starts_with(&d.root);
+        match self.drives.iter().find(on) {
+            Some(d) if d.kind == DriveKind::Fixed && !d.comes_out => 4,
+            _ => 1,
+        }
+    }
     /// Files there are looked into without being asked.
     pub fn may_look(&self, path: &Path) -> bool {
         self.choices.network || !self.is_far(path)
@@ -193,6 +202,19 @@ impl Shared {
             names.iter().any(|n| n.to_lowercase() == text)
         };
         Place::ALL.into_iter().find(named)
+    }
+    /// The pinned folder or the drive that stands at the side by this name. One
+    /// that Windows gives everyone is known by Sable's own word as well.
+    pub fn folder_called(&self, text: &str) -> Option<PathBuf> {
+        let text = text.trim().to_lowercase();
+        let is = |name: &str| name.to_lowercase() == text;
+        let pinned = |p: &&Pin| {
+            let own = p.home.map(words::home);
+            is(&self.name_of(&p.path)) || own.is_some_and(is)
+        };
+        let drive = |d: &&Drive| is(&words::drive(&d.label, d.letter));
+        let pin = self.pins.iter().find(pinned).map(|p| p.path.clone());
+        pin.or_else(|| self.drives.iter().find(drive).map(|d| d.root.clone()))
     }
     /// The type of a folder, in the words Windows has for the other types.
     pub fn folder(&self) -> &str {
@@ -293,6 +315,11 @@ fn what_lies_on_another_pc_is_known_by_its_path() {
         assert_eq!(shared.is_far(Path::new(path)), far, "{path}");
         assert!(shared.may_look(Path::new(path)))
     }
+    let hands = [r"C:\a", r"N:\a", r"\\server\share\a", r"E:\a"];
+    let hands = hands.map(|path| shared.hands(Path::new(path)));
+    assert_eq!(hands, [4, 1, 1, 1]);
+    shared.drives[0].comes_out = true;
+    assert_eq!(shared.hands(Path::new(r"C:\a")), 1);
     shared.choices.network = false;
     assert!(shared.may_look(Path::new(r"C:\a")));
     assert!(!shared.may_look(Path::new(r"\\server\share\a")))

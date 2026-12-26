@@ -29,7 +29,10 @@ pub enum Say {
     Answer = 4 (round: u64, answers: Vec<(u32, Answer)>),
     /// End it. What was not answered yet is forgotten.
     Cancel = 5,
-    /// Try jobs again that wait for their drive or for the journal.
+    /// Try jobs again that wait for their drive or for the journal, but for one
+    /// whose drive fails for file after file. The answer is `Hello` with this
+    /// number. A worker that is just going gives none, and the next one has to
+    /// hear it.
     Resume = 6,
     Past = 7,
     /// Who has this file open.
@@ -46,6 +49,9 @@ pub enum Say {
     Seen = 12 (id: JobId),
     /// The program is to be replaced or removed: see `work::make_way`.
     Leave = 13,
+    /// The user has pressed "Try again" for this job. As `Resume`, and with the
+    /// same answer, but this job goes on whatever it waits for.
+    Again = 14 (job: u128),
 }
 }
 wire! {
@@ -55,7 +61,8 @@ wire! {
 /// the last thing that was said about it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Hear {
-    /// First of all, with the newest version it speaks.
+    /// First of all, with the newest version it speaks. Also the answer to
+    /// `Resume`, with its number, which only the client hears.
     Hello = 1 (version: u16),
     /// Another job uses the same files. This one comes after it.
     Queued = 2,
@@ -120,6 +127,13 @@ pub struct Report {
     /// with a word to it. What only has another name now (`Ended::well`) is in
     /// here and in `done`.
     pub rest: Vec<(PathBuf, Ended)>,
+    /// How many of `done` are more than a folder that was made for others, or
+    /// was removed when they had left it. What moved or went to the bin as a
+    /// whole is one of these, also when it is a folder.
+    pub files: u32,
+    /// The places in `rest` that are folders. Of what could not even be looked
+    /// at nobody knows, and it is not among them.
+    pub folders: Vec<u32>,
 }
 }
 

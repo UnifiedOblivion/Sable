@@ -6,16 +6,17 @@ use super::{
     *,
 };
 use platform_win::exchange::{COPY, MOVE, NONE};
+use std::sync::atomic::AtomicUsize;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_DOWN, VK_ESCAPE, VK_RETURN};
 
 /// The hand of another program.
-struct Hand {
-    other: Other,
+pub struct Hand {
+    pub other: Other,
     _shown: Shown,
 }
 impl Hand {
     /// `what` is as in [`apart::drags::run`], after the first word.
-    fn new(what: &str, files: &[PathBuf]) -> Self {
+    pub fn new(what: &str, files: &[PathBuf]) -> Self {
         let target = |m: &mut Manager| m.windows[0].door.as_ref().unwrap().target.clone();
         let _shown = Shown::new(&manager(target).unwrap());
         let mut other = Other::new(&format!("drags {what}"), files);
@@ -27,22 +28,22 @@ impl Hand {
         self.other.tell(&format!("{what} {} {} {keys}", at.x, at.y))
     }
     /// Over the window with it. What a drop would do there.
-    fn over(&mut self, at: At, keys: u32) -> u32 {
+    pub fn over(&mut self, at: At, keys: u32) -> u32 {
         self.tell("over", at, keys);
         self.other.answers("over ").parse().unwrap()
     }
     /// It is let go there, and nobody waits for what comes of that.
-    fn drops(&mut self, at: At) {
+    pub fn drops(&mut self, at: At) {
         self.tell("drop", at, 0)
     }
     /// What the program was told in the end.
-    fn done(&self) -> u32 {
+    pub fn done(&self) -> u32 {
         self.other.answers("drop ").parse().unwrap()
     }
 }
 /// Try this again and again until it has worked, also while a drop has the
 /// thread.
-fn soon(work: impl FnMut() -> bool + 'static) {
+pub fn soon(work: impl FnMut() -> bool + 'static) {
     type Work = Box<dyn FnMut() -> bool>;
     thread_local!(static WORK: RefCell<Option<Work>> = const { RefCell::new(None) });
     unsafe extern "system" fn rings(_: HWND, _: u32, clock: usize, _: u32) {
@@ -63,12 +64,12 @@ fn soon(work: impl FnMut() -> bool + 'static) {
 fn press(vk: VIRTUAL_KEY) {
     manager(|m| m.menu_event(frame::Event::Key(vk, false)));
 }
-fn comes(is: impl FnMut(&mut Manager) -> bool) {
+pub fn comes(is: impl FnMut(&mut Manager) -> bool) {
     let there = until(12_000, is);
     assert!(there, "{}", manager(how_it_is).unwrap())
 }
 /// A room with files of another program, and a window on the folder beside.
-fn begin(what: &str, names: &[&str]) -> (Arc<Room>, Vec<PathBuf>, HWND) {
+pub fn begin(what: &str, names: &[&str]) -> (Arc<Room>, Vec<PathBuf>, HWND) {
     let room = Room::new(what);
     room.file("here/x.txt", "x");
     let file = |n: &&str| room.file(&format!("mail/{n}"), n);
@@ -76,14 +77,14 @@ fn begin(what: &str, names: &[&str]) -> (Arc<Room>, Vec<PathBuf>, HWND) {
     let hwnd = open_in(&room, "here");
     (room, files, hwnd)
 }
-fn end(room: &Room) {
+pub fn end(room: &Room) {
     leave();
     room.end()
 }
 
 /// Many programs write a file for the drag alone and remove it with the
-/// answer. Few files are held until they are copied, and with more of them
-/// the program is told only then.
+/// answer. Few files are held until they are copied, and the program goes on
+/// without hearing that they were. With more of them it is told only then.
 #[test]
 fn a_program_that_removes_its_files_at_once_takes_none_away() {
     apart(|| {
@@ -95,9 +96,10 @@ fn a_program_that_removes_its_files_at_once_takes_none_away() {
             hand.drops(At::Blank);
             assert_eq!(hand.other.answers("Performed DropEffect"), "0");
             let removed = hand.other.answers("removed");
-            assert_eq!(hand.done(), COPY);
             // Two are held, and copied after the answer.
-            assert_eq!(removed, (names.len() > 2).to_string());
+            let all = names.len() > 2;
+            assert_eq!(hand.done(), if all { COPY } else { NONE });
+            assert_eq!(removed, all.to_string());
             comes(|m| no_jobs(m) && chosen(m) == names);
             for name in names {
                 assert_eq!(room.read(&format!("here/{name}")), *name)
@@ -262,8 +264,10 @@ fn the_right_button_asks_while_the_program_waits() {
             press(VK_RETURN);
             true
         });
+        // So that the file is only held when the program hears of it.
+        room.rules.slow.store(300, SeqCst);
         hand.drops(At::Blank);
-        assert_eq!(hand.done(), COPY);
+        assert_eq!(hand.done(), NONE);
         comes(|m| no_jobs(m) && chosen(m) == ["a.txt"]);
         assert!(room.at("mail/a.txt").exists());
         end(&room)
@@ -282,15 +286,17 @@ fn no_code_of_others_comes_with_what_is_moved() {
         assert!(until(5000, |_| platform_win::exchange::holds()));
         key(Key::Letter('V'), CTRL);
         comes(|m| no_jobs(m) && chosen(m) == ["x (2).txt"]);
-        for (what, files) in [
-            ("copies", files),
-            ("promises", vec!["letter.eml>words".into()]),
-            ("words", vec!["Some words".into()]),
+        // So that these are only held when the program hears of them.
+        room.rules.slow.store(300, SeqCst);
+        for (what, files, told) in [
+            ("copies", files, NONE),
+            ("promises", vec!["letter.eml>words".into()], COPY),
+            ("words", vec!["Some words".into()], COPY),
         ] {
             let mut hand = Hand::new(what, &files);
             assert_eq!(hand.over(At::Blank, LEFT), COPY);
             hand.drops(At::Blank);
-            assert_eq!(hand.done(), COPY);
+            assert_eq!(hand.done(), told);
             comes(no_jobs);
             settle(300);
             key(Key::Escape, PLAIN)
@@ -330,6 +336,286 @@ fn a_window_that_is_closed_meanwhile_does_not_break_a_drop() {
         assert_eq!(manager(|m| m.windows.len()), Some(0));
         assert_eq!(room.names("here"), ["a", "b", "c", "d", "e", "x.txt"]);
         end(&room)
+    })
+}
+
+const SIX: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+/// A room with these, each so large that they arrive one after another.
+fn six(what: &str) -> (Arc<Room>, Vec<PathBuf>, HWND) {
+    let (room, _, hwnd) = begin(what, &[]);
+    let text = "x".repeat((1 << 20) + 1);
+    let file = |n: &&str| room.file(&format!("mail/{n}"), &text);
+    let files = SIX.iter().map(file).collect();
+    (room, files, hwnd)
+}
+fn is_held_up(m: &mut Manager) -> bool {
+    let jobs = &m.moving.as_ref().unwrap().jobs.board.jobs;
+    jobs.iter().any(Job::is_halted)
+}
+fn came(room: &Room) -> bool {
+    SIX.iter().any(|n| room.at("here").join(n).exists())
+}
+pub fn close(window: isize) {
+    let hwnd = HWND(window as _);
+    unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap() }
+}
+fn line_has(text: &str) -> impl Fn(&mut Manager) -> bool + '_ {
+    move |m| line_of(m).is_some_and(|l| l.contains(text))
+}
+/// Another program lets six files go, and the drive they go to is pulled out
+/// after the first. From then on this is tried until it has worked.
+fn held_up(
+    what: &str,
+    how: &str,
+    mut then: impl FnMut(&Room, isize) -> bool + 'static,
+) -> (Arc<Room>, Hand) {
+    let (room, files, hwnd) = six(what);
+    room.rules.slow.store(150, SeqCst);
+    let mut hand = Hand::new(how, &files);
+    hand.over(At::Blank, LEFT);
+    let (own, window, mut out) = (room.clone(), hwnd.0 as isize, false);
+    soon(move || {
+        if out {
+            return manager(is_held_up) == Some(true) && then(&own, window);
+        }
+        out = came(&own);
+        if out {
+            *own.rules.gone.lock().unwrap() = Some(own.at("here"))
+        }
+        false
+    });
+    hand.drops(At::Blank);
+    (room, hand)
+}
+
+/// A drive that goes in the middle ends no drop. The program may remove what
+/// has not arrived as soon as it has an answer, so it gets none before
+/// somebody has said what is to become of it.
+#[test]
+fn a_program_waits_while_its_drop_is_held_up() {
+    apart(|| {
+        for (step, told) in [("Try again", COPY), ("Cancel", NONE)] {
+            let (mut looks, left) = (0, Arc::new(AtomicUsize::new(0)));
+            let there = left.clone();
+            let (room, hand) = held_up("heldup", "copies once", move |room, _| {
+                looks += 1;
+                if looks < 25 || manager(says(step)) != Some(true) {
+                    return false;
+                }
+                there.store(room.names("mail").len(), SeqCst);
+                room.rules.gone.lock().unwrap().take();
+                press_named(step);
+                true
+            });
+            assert_eq!(hand.other.answers("Performed DropEffect"), "0");
+            assert_eq!(hand.done(), told, "{step}");
+            assert_eq!(left.load(SeqCst), 6, "it had an answer before");
+            comes(no_jobs);
+            if told == COPY {
+                assert_eq!(room.names("here"), [&SIX[..], &["x.txt"]].concat())
+            }
+            end(&room)
+        }
+    })
+}
+
+/// Without its window nobody can say what becomes of such a drop. The program
+/// hears that nothing was done, so it has nothing to remove.
+#[test]
+fn a_program_that_waits_is_let_go_with_the_window() {
+    apart(|| {
+        let shut = |_: &Room, window| {
+            close(window);
+            true
+        };
+        let (room, hand) = held_up("letgo", "copies", shut);
+        assert_eq!(hand.done(), NONE);
+        assert_eq!(manager(|m| m.windows.len()), Some(0));
+        assert_eq!(room.names("mail"), SIX);
+        // Its window would be found by the next one.
+        drop(hand);
+        end(&room);
+        // One that goes on beside it has heard nothing yet.
+        let (room, hand) = held_up("letgo", "copies later", |_, _| true);
+        assert_eq!(hand.done(), COPY);
+        comes(is_held_up);
+        settle(500);
+        assert_eq!(hand.other.heard("read"), None);
+        close(manager(|m| m.windows[0].hwnd.0 as isize).unwrap());
+        assert_eq!(hand.other.answers("read"), "false 0");
+        end(&room)
+    })
+}
+
+/// The job of the drop asks nothing itself. It stands behind one that does, and
+/// so it comes to no end either once the window is gone.
+#[test]
+fn a_program_behind_a_job_that_asks_is_let_go_too() {
+    apart(|| {
+        let (room, files, hwnd) = six("behind");
+        let to = room.folder("to");
+        *room.rules.other.lock().unwrap() = Some(to.clone());
+        room.rules.slow.store(100, SeqCst);
+        bring(Ask::Move(files.clone(), to));
+        comes(|_| room.at("to/a").exists());
+        // Somebody takes a name in the middle. One that has begun and asks
+        // lets nobody else have its files.
+        room.file("to/f", "another one");
+        comes(asked);
+        // The sheet goes, and the line at the foot stays.
+        key(Key::Escape, PLAIN);
+        comes(|m| !asked(m) && says("Decide")(m));
+        let mut hand = Hand::new("copies", &files);
+        hand.over(At::Blank, LEFT);
+        let window = hwnd.0 as isize;
+        soon(move || {
+            let waits = |m: &mut Manager| {
+                let jobs = &m.moving.as_ref().unwrap().jobs.board.jobs;
+                jobs.iter().any(|j| j.state == State::Waits)
+            };
+            let waits = manager(waits) == Some(true);
+            if waits {
+                close(window)
+            }
+            waits
+        });
+        hand.drops(At::Blank);
+        assert_eq!(hand.done(), NONE);
+        assert_eq!(manager(|m| m.windows.len()), Some(0));
+        assert_eq!(room.names("mail"), ["f"]);
+        end(&room)
+    })
+}
+
+/// It is looked whether the files are there before they are tried again. Who
+/// presses twice meanwhile has asked for it once.
+#[test]
+fn a_file_that_is_tried_again_twice_comes_once() {
+    on_stage(|| {
+        let (room, files, _) = six("twice");
+        *room.rules.broken.lock().unwrap() = Some(("a", 1117));
+        // So that more than one stays in the list.
+        std::fs::remove_file(&files[1]).unwrap();
+        let number = manager(|m| {
+            let by = m.by(m.windows[0].hwnd);
+            let mine = Mine {
+                by,
+                brought: true,
+                ..Default::default()
+            };
+            let to = room.at("here");
+            let moving = m.moving.as_mut().unwrap();
+            moving.begin(Ask::Copy(files, to, false), mine)
+        });
+        comes(|m| no_jobs(m) && says("Show")(m));
+        *room.rules.broken.lock().unwrap() = None;
+        manager(|m| {
+            let by = m.by(m.windows[0].hwnd);
+            let job = m.moving.as_ref().unwrap().jobs.board.job(number.unwrap());
+            let all = asks::troubles(job.unwrap());
+            let id = all.iter().find(|t| t.path.ends_with("a")).unwrap().id;
+            m.again(by, number.unwrap(), Some(id));
+            m.again(by, number.unwrap(), Some(id))
+        });
+        comes(|m| {
+            assert!(m
+                .moving
+                .as_ref()
+                .unwrap()
+                .jobs
+                .board
+                .asking()
+                .next()
+                .is_none());
+            no_jobs(m) && room.at("here/a").exists()
+        });
+        settle(500);
+        assert_eq!(
+            manager(|m| m.moving.as_ref().unwrap().jobs.board.asking().count()),
+            Some(0)
+        );
+        end(&room)
+    })
+}
+
+/// Files has to end in the middle, and the worker goes on alone. No program
+/// hears that its files were copied, for nobody knows that yet.
+#[test]
+fn no_program_is_told_of_a_copy_that_is_not_done() {
+    apart(|| {
+        let (room, files, _) = six("ends");
+        room.rules.slow.store(200, SeqCst);
+        let mut hand = Hand::new("copies", &files);
+        hand.over(At::Blank, LEFT);
+        let own = room.clone();
+        soon(move || {
+            let runs = came(&own);
+            if runs {
+                unsafe { PostQuitMessage(0) }
+            }
+            runs
+        });
+        hand.drops(At::Blank);
+        assert_eq!(hand.done(), NONE);
+        comes(no_jobs);
+        drop(hand);
+        end(&room);
+        let (room, files, _) = six("ends");
+        room.rules.slow.store(200, SeqCst);
+        let mut hand = Hand::new("copies later", &files);
+        hand.over(At::Blank, LEFT);
+        hand.drops(At::Blank);
+        assert_eq!(hand.done(), COPY);
+        comes(|_| came(&room));
+        manager(|m| m.moving.as_mut().unwrap().leave());
+        assert_eq!(hand.other.answers("read"), "false 0");
+        comes(no_jobs);
+        end(&room)
+    })
+}
+
+/// To try again is offered only where that can work. What the other program
+/// has taken away is said to be gone.
+#[test]
+fn files_that_were_taken_away_are_not_tried_again() {
+    apart(|| {
+        // While it is held up.
+        let (room, hand) = held_up("taken", "copies later", |_, _| true);
+        assert_eq!(hand.done(), COPY);
+        comes(|m| is_held_up(m) && says("Try again")(m));
+        for name in SIX {
+            std::fs::remove_file(room.at("mail").join(name)).unwrap()
+        }
+        room.rules.gone.lock().unwrap().take();
+        press_named("Try again");
+        comes(line_has("not there any more"));
+        comes(|m| says("Cancel")(m) && !says("Try again")(m));
+        press_named("Cancel");
+        comes(no_jobs);
+        assert_eq!(hand.other.answers("read"), "false 0");
+        drop(hand);
+        end(&room);
+        // And where it could not even begin.
+        for names in [&SIX[..], &["a"]] {
+            let (room, _, _) = begin("taken", &[]);
+            let closed = room.folder("here/Closed");
+            comes(|m| shown(m).0.len() == 2);
+            let file = |n: &&str| room.file(&format!("mail/{n}"), n);
+            let files: Vec<_> = names.iter().map(file).collect();
+            *room.rules.closed.lock().unwrap() = Some(closed);
+            let mut hand = Hand::new("copies later", &files);
+            hand.over(At::Row("Closed"), LEFT);
+            hand.drops(At::Row("Closed"));
+            assert_eq!(hand.done(), COPY);
+            assert_eq!(hand.other.answers("read"), "false 0");
+            comes(says("Try again"));
+            for file in &files {
+                std::fs::remove_file(file).unwrap()
+            }
+            comes(line_has("not there any more"));
+            comes(|m| says("Close")(m) && !says("Try again")(m));
+            end(&room)
+        }
     })
 }
 

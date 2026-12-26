@@ -11,7 +11,7 @@ impl Deed {
         matches!(self, Self::Restore | Self::EmptyBin)
     }
     /// Those that can be found behind `>`, in the order they are listed.
-    pub(crate) const LISTED: [Self; 59] = [
+    pub(crate) const LISTED: [Self; 61] = [
         Self::Undo,
         Self::Redo,
         Self::Restore,
@@ -27,6 +27,8 @@ impl Deed {
         Self::Terminal,
         Self::CopyPath,
         Self::Filter,
+        Self::Below,
+        Self::Reveal,
         Self::Refresh,
         Self::Hidden,
         Self::LOOKS[0],
@@ -140,6 +142,7 @@ impl Files {
     /// A key went down. `again` says it is held.
     pub fn key(&mut self, key: Key, m: Mods, again: bool) {
         self.by_keys = true;
+        self.points = false;
         self.note = None;
         self.slow = None;
         self.acted();
@@ -189,6 +192,7 @@ impl Files {
         if c.is_control() {
             return;
         }
+        self.points = false;
         let text = &mut [0; 4];
         if self.listed().is_some() {
             return self.find_choice(c);
@@ -212,8 +216,17 @@ impl Files {
     }
     fn filter_key(&mut self, key: Key, m: Mods) -> bool {
         match key {
+            Key::Escape if self.pane().is_below() => {
+                // The search goes first, and the filter stays.
+                self.leave_below();
+                return true;
+            }
             Key::Escape => {
                 self.clear_filter();
+                return true;
+            }
+            Key::Enter if !m.ctrl && !m.alt && self.offers_below() => {
+                self.turn_below();
                 return true;
             }
             Key::Tab if m.shift && !m.ctrl && !m.alt => {
@@ -241,16 +254,35 @@ impl Files {
         }
         self.well_key(key, m)
     }
+    /// The keyboard writes in the filter from now on.
+    pub(crate) fn begin_filter(&mut self) {
+        self.leave_address();
+        self.part = Part::Filter;
+        self.pane_mut().filter.all()
+    }
+    /// Nothing here matches, and the step below is what the empty list offers.
+    pub(crate) fn offers_below(&self) -> bool {
+        let p = self.pane();
+        let empty = p.folder.as_ref().is_some_and(|f| f.is_empty());
+        let word = !p.filter.text.trim().is_empty();
+        empty && word && !p.is_below() && p.may_look_below()
+    }
     pub(crate) fn refilter(&mut self) {
-        let (g, high) = (self.grid(self.at_pane()), self.room(self.at_pane()).high);
+        let room = self.room(self.at_pane());
+        let (g, now) = (self.grid(self.at_pane()), self.now);
         let pane = self.pane_mut();
         pane.slide = None;
         if let Some(f) = &mut pane.folder {
             f.set_filter(&pane.filter.text);
-            f.top = f.top.min(f.most(&g, high))
+            f.top = f.top.min(f.most(&g, room.high))
         }
+        let wants = pane.seek_other(now, room);
+        self.wants.extend(wants)
     }
     pub(crate) fn clear_filter(&mut self) {
+        if self.pane().is_below() {
+            self.leave_below()
+        }
         self.pane_mut().filter = Default::default();
         self.part = Part::List;
         self.refilter();
@@ -321,10 +353,13 @@ impl Files {
             _ => {}
         }
     }
-    /// Escape: first the filter goes, then the choice.
+    /// Escape: first the search below goes, then the filter, then the choice.
     fn step_back(&mut self) {
         if self.pane().is_slow(self.now) {
             return self.stop();
+        }
+        if self.pane().is_below() {
+            return self.leave_below();
         }
         if !self.pane().filter.text.is_empty() {
             return self.clear_filter();
@@ -361,6 +396,8 @@ impl Files {
                 let path = p.path.clone();
                 self.show(&path, vec![])
             }
+            None if self.offers_below() => self.turn_below(),
+            None if p.looks_below() => self.leave_below(),
             None if !p.filter.text.is_empty() => self.clear_filter(),
             None if Place::of(&p.path).is_some() => self.act(Deed::Go(Place::Home)),
             None => self.go_up(),
@@ -387,6 +424,14 @@ impl Files {
         if !f.is_empty() {
             return None;
         }
+        let word = f.filter.trim();
+        if p.looks_below() && !word.is_empty() {
+            // Most searches have found something before anybody could read it.
+            return p.looks_long(self.now).then(|| words::looking(word));
+        }
+        if let Some((reached, stopped)) = p.reached().filter(|_| !word.is_empty()) {
+            return Some(words::none_below(word, reached, stopped));
+        }
         Some(if f.filter.trim().is_empty() && f.is_bin() {
             words::empty_bin()
         } else if f.filter.trim().is_empty() {
@@ -398,7 +443,7 @@ impl Files {
             };
             words::empty(f.how_many(with) - f.all, f.list.len() - f.how_many(with))
         } else {
-            words::no_match(&f.filter)
+            words::no_match(&f.filter, p.may_look_below())
         })
     }
 
@@ -473,11 +518,18 @@ impl Files {
             }
             Deed::EditPath => self.write_path(None),
             Deed::Commands => self.write_path(Some(">")),
-            Deed::Filter => {
-                self.leave_address();
-                self.part = Part::Filter;
-                self.pane_mut().filter.all()
+            // Pressed once more where it is written, it goes on below.
+            Deed::Filter
+                if self.part == Part::Filter
+                    && self.address.is_none()
+                    && self.pane().may_look_below()
+                    && !self.pane().is_below() =>
+            {
+                self.turn_below()
             }
+            Deed::Filter => self.begin_filter(),
+            Deed::Below => self.turn_below(),
+            Deed::Reveal => self.reveal_found(),
             Deed::SelectAll => self.choose(|f| f.choose_all()),
             Deed::SelectNone => self.choose(|f| f.chosen.clear()),
             Deed::Invert => self.choose(|f| f.invert()),
@@ -589,7 +641,15 @@ impl Files {
             let path = self.pane().path.clone();
             return self.show(&path, vec![]);
         }
-        let wants = self.pane_mut().again(now);
+        let pane = self.pane_mut();
+        let wants = match pane.is_below() && !pane.filter.text.trim().is_empty() {
+            // The folder itself is read when somebody comes back to it.
+            true => {
+                pane.is_stale();
+                pane.look_anew(now)
+            }
+            false => pane.again(now),
+        };
         self.wants.extend(wants)
     }
     fn copy_path(&mut self) {
@@ -678,11 +738,12 @@ impl Files {
             (Part::Bar, Spot::Forward) => self.can(Deed::Forward),
             (Part::Bar, Spot::Up) => self.can(Deed::Up),
             (Part::Bar, Spot::Crumb(i, _) | Spot::Inside(i, _)) => i == pane,
+            (Part::Bar, Spot::Below(i)) => i == pane,
             (Part::Bar, Spot::View | Spot::Split | Spot::Preview) => true,
             (Part::Side, Spot::Pin(_) | Spot::Place(_) | Spot::Drive(_)) => true,
             (Part::Side, Spot::Eject(_) | Spot::Fold) => true,
             (Part::Header, Spot::Column(i, _)) => i == pane,
-            (Part::Foot, Spot::Doing(_)) => true,
+            (Part::Foot, Spot::Doing(_) | Spot::Also(_)) => true,
             (Part::Look, Spot::LookAt(over, Press::Fetch)) => over == self.peeks(),
             (Part::Look, Spot::ClosePeek) => true,
             _ => false,

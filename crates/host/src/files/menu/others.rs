@@ -50,14 +50,16 @@ fn target(on: &On) -> Option<Target> {
         return None;
     }
     match on {
+        // Nobody is asked about files of several folders at once: a menu of
+        // Windows is always that of one.
         On::Files(p) => Some(Target::Items {
             folder: p.folder.clone(),
-            names: p.names(),
+            names: p.names()?,
             folders: p.folders as u32,
         }),
         On::Folder(path) => Some(Target::Space(path.clone())),
         On::Place(path) => Some(Target::one(path, true)),
-        On::Binned(_) | On::Tab(..) | On::Dropped(..) => None,
+        On::Binned(_) | On::Found(_) | On::Tab(..) | On::Dropped(..) => None,
     }
 }
 /// Things of one kind get the same entries, or nearly.
@@ -72,6 +74,7 @@ fn kind(on: &On) -> String {
         On::Place(path) if is_drive(path) => "drive".into(),
         On::Place(_) => "folder".into(),
         On::Folder(_) | On::Tab(..) => "space".into(),
+        On::Found(_) => "found".into(),
         On::Binned(_) => "bin".into(),
         On::Dropped(..) => "drop".into(),
     }
@@ -89,7 +92,11 @@ impl Others {
     }
     /// Whether Windows has a menu for this, and somebody to show it.
     pub fn shows(&self, on: &On) -> bool {
-        let own = matches!(on, On::Tab(..) | On::Dropped(..));
+        let own = match on {
+            On::Files(p) => p.scattered,
+            On::Found(_) | On::Tab(..) | On::Dropped(..) => true,
+            _ => false,
+        };
         self.guest.is_some() && !own && on.place().is_none()
     }
     /// It is started in the first quiet moment after a window has opened.

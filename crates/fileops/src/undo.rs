@@ -9,6 +9,7 @@ use crate::{
     names::Name,
     plan::{fits_bin, Draft, Sum},
     prove,
+    run::tell_apart,
     sys::*,
     taken::{above, below, key},
 };
@@ -275,12 +276,13 @@ pub fn turned(
         draft.push(new, None);
     }
     if draft.plan.items.is_empty() && bad.is_empty() {
-        bad.push((PathBuf::new(), Trouble::Missing))
+        bad.push((first.plan.what(), Trouble::Missing))
     }
     let within = within(&draft.plan);
     let (not, no_bin) = refusals(sys, &draft, &within);
     bad.extend(not);
     if !bad.is_empty() {
+        tell_apart(sys, bad.iter_mut().map(|(path, why)| (&**path, why)));
         return Err(bad);
     }
     // One answer for a folder and all that is in it.

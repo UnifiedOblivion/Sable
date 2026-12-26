@@ -6,12 +6,14 @@
 //! none of it may run on a thread that owns a window. See [`waits`].
 use super::*;
 
+mod below;
 mod bin;
 mod eject;
 mod entries;
 mod groups;
 mod kinds;
 mod moment;
+mod names;
 mod newest;
 mod open;
 mod others;
@@ -22,12 +24,14 @@ mod sort;
 mod typed;
 pub mod waits;
 mod watch;
+pub use below::*;
 pub use bin::*;
 pub use eject::*;
 pub use entries::*;
 pub use groups::*;
 pub use kinds::*;
 pub use moment::*;
+pub use names::*;
 pub use newest::*;
 pub use open::*;
 pub use others::*;

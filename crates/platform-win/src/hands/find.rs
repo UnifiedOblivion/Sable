@@ -137,7 +137,8 @@ impl Hands {
         }
         best.map(|(_, s)| s)
     }
-    fn in_a_page(&self, root: &IUIAutomationElement, s: &Seen) -> bool {
+    /// Whether a control is part of what a browser shows, and not of itself.
+    pub(super) fn in_a_page(&self, root: &IUIAutomationElement, s: &Seen) -> bool {
         const UP: usize = 60;
         unsafe {
             let Ok(walker) = self.uia.RawViewWalker() else {
@@ -150,7 +151,7 @@ impl Hands {
                 };
                 at = up;
                 if at.CurrentControlType() == Ok(UIA_DocumentControlTypeId) {
-                    return true;
+                    return !list::draws_a_browser(&list::address(&at));
                 }
                 let top = self.uia.CompareElements(&at, root);
                 if top.is_ok_and(|b| b.as_bool()) {
@@ -277,7 +278,10 @@ impl Hands {
         }
     }
 }
-/// The field for addresses of Chromium's browsers and of Firefox.
+/// The field for addresses of Chromium's browsers, of Vivaldi and of Firefox.
 fn address_bar(s: &Seen) -> bool {
-    s.class.contains("Omnibox") || s.id.contains("urlbar") || s.id.contains("searchbar")
+    s.class.contains("Omnibox")
+        || s.class.contains("UrlBar-")
+        || s.id.contains("urlbar")
+        || s.id.contains("searchbar")
 }

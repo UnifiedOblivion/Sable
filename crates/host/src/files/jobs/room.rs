@@ -9,6 +9,7 @@ use platform_win::listing;
 use std::{
     any::Any,
     path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicBool, AtomicU32, Ordering::SeqCst},
         Arc, Mutex, PoisonError,
@@ -39,6 +40,8 @@ fn temp() -> PathBuf {
 pub struct Rules {
     /// Each file takes this many milliseconds more to copy.
     pub slow: AtomicU32,
+    /// And in that time it cannot be broken off.
+    pub firm: AtomicBool,
     /// The worker stays this many milliseconds longer with nothing to do. A
     /// very long question is not heard before all of it is there.
     pub stays: AtomicU32,
@@ -48,8 +51,37 @@ pub struct Rules {
     pub turn: AtomicBool,
     /// The drive below this folder was pulled out.
     pub gone: Mutex<Option<PathBuf>>,
+    /// This folder of the room is another drive.
+    pub other: Mutex<Option<PathBuf>>,
+    /// Nobody may open this folder.
+    pub closed: Mutex<Option<PathBuf>>,
+    /// The file of this name cannot be copied, or none where that is `*`, and
+    /// what Windows says of that.
+    pub broken: Mutex<Option<(&'static str, u32)>>,
     /// These have the file open, whoever asks.
     pub held: Mutex<Vec<Holder>>,
+    /// The worker is a process of its own, which can be ended by force.
+    pub apart: AtomicBool,
+    children: Mutex<Vec<Child>>,
+    /// One that is started dies at once.
+    pub dies: AtomicBool,
+    /// So many were started.
+    pub started: AtomicU32,
+}
+const PLACE: &str = "SABLE_FILES_ROOM";
+const SLOW: &str = "SABLE_FILES_ROOM_SLOW";
+/// The worker of a room as a process. A test starts it and nobody else.
+#[test]
+#[ignore = "Is started by other tests"]
+fn worker_apart() {
+    let Some(path) = std::env::var_os(PLACE) else {
+        return;
+    };
+    let slow = std::env::var(SLOW).unwrap().parse().unwrap();
+    let rules = Arc::new(Rules::default());
+    rules.slow.store(slow, SeqCst);
+    let (sys, home) = Room::pretend(Path::new(&path), &rules).unwrap();
+    work::run(sys, &home, Duration::from_millis(400)).unwrap();
 }
 pub struct Room {
     path: PathBuf,
@@ -124,12 +156,14 @@ impl Room {
     pub fn start(self: &Arc<Self>) -> impl Fn() -> std::io::Result<()> + Send + Sync + 'static {
         let room = self.clone();
         move || {
-            let sys = Arc::new(Pretend {
-                real: Real::new(Guard::only(&room.path).map_err(|_| std::io::ErrorKind::NotFound)?),
-                bin: room.bin(),
-                rules: room.rules.clone(),
-            });
-            let home = room.home();
+            room.rules.started.fetch_add(1, SeqCst);
+            if room.rules.dies.load(SeqCst) {
+                return Ok(());
+            }
+            if room.rules.apart.load(SeqCst) {
+                return room.start_apart();
+            }
+            let (sys, home) = Self::pretend(&room.path, &room.rules)?;
             let idle = Duration::from_millis(400 + u64::from(room.rules.stays.load(SeqCst)));
             let worker = std::thread::spawn(move || {
                 work::run(sys, &home, idle).unwrap();
@@ -139,8 +173,45 @@ impl Room {
             Ok(())
         }
     }
+    fn pretend(path: &Path, rules: &Arc<Rules>) -> std::io::Result<(Arc<Pretend>, PathBuf)> {
+        let guard = Guard::only(path).map_err(|_| std::io::ErrorKind::NotFound)?;
+        let sys = Arc::new(Pretend {
+            real: Real::new(guard),
+            bin: path.join("$Recycle.Bin").join(PERSON),
+            rules: rules.clone(),
+        });
+        Ok((sys, path.join("home")))
+    }
+    fn start_apart(&self) -> std::io::Result<()> {
+        // The name of the test without that of the program.
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let worker = Command::new(std::env::current_exe()?)
+            .args([&format!("{module}::worker_apart"), "--exact", "--ignored"])
+            .env(PLACE, &self.path)
+            .env(SLOW, self.rules.slow.load(SeqCst).to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        self.children().push(worker);
+        Ok(())
+    }
+    fn children(&self) -> std::sync::MutexGuard<'_, Vec<Child>> {
+        let children = self.rules.children.lock();
+        children.unwrap_or_else(PoisonError::into_inner)
+    }
+    /// End the workers that are processes, as Windows does it when one falls.
+    pub fn end_workers(&self) {
+        for mut worker in self.children().drain(..) {
+            let _ = worker.kill();
+            worker.wait().unwrap();
+        }
+    }
     /// Wait until no worker is left, which takes a moment after the last job.
     pub fn is_quiet(&self) {
+        for mut worker in self.children().drain(..) {
+            worker.wait().unwrap();
+        }
         loop {
             let next = self.workers.lock().unwrap().pop();
             match next {
@@ -223,9 +294,31 @@ impl Pretend {
 }
 impl Sys for Pretend {
     fn folder(&self, at: &Path, will: Will) -> Res<Folder> {
-        let folder = self.real.folder(at, will)?;
+        let mut folder = self.real.folder(at, will)?;
         self.there(&folder, Call::Folder)?;
+        let dos = plain(&folder.dos);
+        if self.rules.closed.lock().unwrap().as_ref() == Some(&dos) {
+            return Err(Fault::new(Call::Folder, 5));
+        }
+        let other = self.rules.other.lock().unwrap();
+        if other.as_ref().is_some_and(|o| dos.starts_with(o)) {
+            let id = VolumeId { guid: 2, serial: 2 };
+            folder.volume = Arc::new(Volume {
+                id,
+                ..(*folder.volume).clone()
+            });
+            folder.stamp.volume = id
+        }
         Ok(folder)
+    }
+    /// A drive of the room is a folder in it, so the root of the real one
+    /// cannot answer for it. What is asked about does.
+    fn is_there(&self, at: &Path, volume: &VolumeId) -> Res<bool> {
+        match self.folder(at, Will::Read) {
+            // This folder went, and not its drive.
+            Err(f) if f.why() == Why::Missing => Ok(true),
+            at => at.map(|at| at.volume.id == *volume),
+        }
     }
     fn open(&self, at: &Folder, name: &Name, how: How) -> Res<File> {
         self.there(at, Call::Open)?;
@@ -264,12 +357,16 @@ impl Sys for Pretend {
     fn copy(&self, from: (&Folder, &Name), to: (&Folder, &Name), told: Told) -> Res<()> {
         let slow = self.rules.slow.load(SeqCst);
         for _ in 0..slow.div_ceil(5) {
-            if !told(0) {
+            if !told(0) && !self.rules.firm.load(SeqCst) {
                 return Err(Fault::new(Call::Copy, 1235));
             }
             std::thread::sleep(Duration::from_millis(5))
         }
         self.there(to.0, Call::Copy)?;
+        let broken = *self.rules.broken.lock().unwrap();
+        if let Some((_, code)) = broken.filter(|b| b.0 == "*" || from.1.os() == b.0) {
+            return Err(Fault::new(Call::Copy, code));
+        }
         self.real.copy(from, to, told)
     }
     fn make_folder(&self, at: &Folder, name: &Name) -> Res<()> {

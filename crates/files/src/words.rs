@@ -3,8 +3,8 @@ use crate::{menu::Refusal, names::Bad, Deed, Shape, Verb};
 use platform_win::{
     insides::Summary,
     listing::{
-        Age, By, Drive, DriveKind, Ejected, Head, Home, Listing, Moment, Place, Trouble, ALWAYS,
-        AWAY, HERE,
+        Age, By, Drive, DriveKind, Ejected, Head, Home, Listing, Moment, Place, Reached, Trouble,
+        ALWAYS, AWAY, HERE,
     },
 };
 use std::{borrow::Cow, fmt::Write};
@@ -366,6 +366,9 @@ pub fn deed(deed: Deed) -> (&'static str, &'static str) {
         Deed::EditPath => ("Edit the path", "Ctrl+L"),
         Deed::Commands => ("Commands", "Ctrl+Shift+P"),
         Deed::Filter => ("Filter this folder", "Ctrl+F"),
+        // Its key is that of the filter, pressed there once more.
+        Deed::Below => ("Filter the folders below as well, or no longer", ""),
+        Deed::Reveal => ("Show what was found in its folder", ""),
         Deed::SelectAll => ("Select all", "Ctrl+A"),
         Deed::SelectNone => ("Select nothing", ""),
         Deed::Invert => ("Invert the selection", ""),
@@ -652,10 +655,102 @@ pub fn empty_bin() -> State {
         step: GO_HOME,
     }
 }
-pub fn no_match(filter: &str) -> State {
+/// `below` where the folders below can be looked through as well.
+pub fn no_match(filter: &str, below: bool) -> State {
     State {
         title: format!("Nothing here matches “{filter}”"),
         more: String::new(),
+        step: match below {
+            true => LOOK_BELOW,
+            false => CLEAR_FILTER,
+        },
+    }
+}
+/// The step from the filter into the folders below, as the empty list offers
+/// it.
+pub const LOOK_BELOW: &str = "Look in the folders below";
+/// The control at the end of the filter: how far it reaches.
+pub const THIS_FOLDER: &str = "This folder";
+pub const AND_BELOW: &str = "And below";
+/// What a screen reader calls that control, which is on or off.
+pub const BELOW: &str = "Look in the folders below as well";
+/// A page or the bin was to be looked below.
+pub const NOTHING_BELOW: &str = "There are no folders below this to look in";
+/// Something was to be shown in its folder that is in it already.
+pub const NOT_FOUND_BELOW: &str = "This is for files that were found in the folders below";
+pub const SEVERAL_FOLDERS: &str = "These lie in several folders";
+/// Paste and a new folder have no place among what was found.
+pub const NO_PLACE: &str = "These files lie in several folders. Open one of them first";
+/// The same for files that are dragged there.
+pub const NO_DROP: &str = "Not into a search";
+/// Behind the name of a file that was found in a folder below: the way there.
+/// The folders stand in their order whichever way their letters go, and no
+/// sign in one of their names turns the rest round.
+pub fn found_in(way: &str) -> String {
+    let (way, _) = crate::tile::told(way.into());
+    format!("in {}", way.replace('\\', "\u{200e} › \u{200e}"))
+}
+#[test]
+fn a_way_is_told_in_the_order_of_its_folders() {
+    let plain = |way: &str| found_in(way).replace('\u{200e}', "");
+    assert_eq!(plain(r"Photos\2024"), "in Photos › 2024");
+    assert_eq!(plain("a\u{202e}b"), "in ab");
+    assert_eq!(found_in("Old"), "in Old")
+}
+/// What a screen reader calls the list of what was found.
+pub fn found_below(folder: &str) -> String {
+    format!("Found in {folder} and below")
+}
+pub fn found(n: usize) -> String {
+    format!("{} found", counted(n))
+}
+/// The line about a search: how much there is, whether it still looks, and
+/// what it could not look into.
+pub fn search(found: String, looks: bool, reached: Reached, stopped: bool) -> String {
+    let mut all = found;
+    if looks {
+        all.push_str(", still looking")
+    } else if stopped {
+        all.push_str(", stopped. F5 looks again")
+    }
+    let folders = |n: u32| match n {
+        1 => "1 folder".into(),
+        n => format!("{} folders", counted(n as usize)),
+    };
+    let more = [
+        reached
+            .full
+            .then(|| "There are more. Type more letters".into()),
+        (reached.shut > 0).then(|| format!("{} could not be opened", folders(reached.shut))),
+        (reached.away > 0).then(|| match reached.away {
+            1 => "1 folder is only online".into(),
+            n => format!("{} are only online", folders(n)),
+        }),
+    ];
+    for part in more.into_iter().flatten() {
+        let part: String = part;
+        all.push_str(". ");
+        all.push_str(&part)
+    }
+    all
+}
+/// Nothing was found yet, and it takes its time.
+pub fn looking(filter: &str) -> State {
+    State {
+        title: format!("Looking for “{filter}”"),
+        more: "In this folder and those below".into(),
+        step: "Stop",
+    }
+}
+/// Nothing was found, and it is over.
+pub fn none_below(filter: &str, reached: Reached, stopped: bool) -> State {
+    let more = search(String::new(), false, reached, stopped);
+    State {
+        title: format!("Nothing here or below matches “{filter}”"),
+        more: match more.trim_start_matches([',', '.', ' ']) {
+            "stopped. F5 looks again" => "It was stopped. F5 looks again".into(),
+            more => more.into(),
+        },
         step: CLEAR_FILTER,
     }
 }
@@ -665,6 +760,17 @@ pub fn slow(name: &str, n: usize) -> State {
         more: if n == 0 { String::new() } else { reading(n) },
         step: "Stop",
     }
+}
+/// What was typed leads nowhere. `near` is the nearest folder that is there.
+pub fn not_found(name: &str, near: Option<&str>) -> State {
+    State {
+        title: format!("{name} was not found"),
+        more: near.map_or_else(String::new, nearest),
+        step: "Open it",
+    }
+}
+fn nearest(near: &str) -> String {
+    format!("The nearest folder that is there is {near}.")
 }
 pub fn trouble(t: &Trouble, name: &str) -> State {
     let state = |title: String, more: &str, step| State {
@@ -679,7 +785,7 @@ pub fn trouble(t: &Trouble, name: &str) -> State {
                 .map_or_else(|| above.to_string_lossy(), |n| n.to_string_lossy());
             State {
                 title: format!("{name} is not here any more"),
-                more: format!("The nearest folder that is there is {near}."),
+                more: nearest(&near),
                 step: "Open it",
             }
         }

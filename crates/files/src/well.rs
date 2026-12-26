@@ -3,7 +3,7 @@
 //! method do the same in each of them.
 use crate::{
     batch, field::Did, layout::INSET, layout::TEXT, names, rename::PAD, words, Field, Files, Key,
-    Layout, Mods, Part, Rect, Want,
+    Layout, Mods, Part, Rect, Spot, Want,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,8 +196,13 @@ impl Files {
             let Some((from, at)) = self.text_of(well, &self.layout) else {
                 continue;
             };
-            // In the filter stands the button that clears it.
-            let aside = if well == Well::Filter { 28. } else { 0. };
+            // In the filter stand the button that clears it, and the one that
+            // says how far it reaches.
+            let below = self.control(Spot::Below(self.at_pane())).map(|c| c.at.w);
+            let aside = match well {
+                Well::Filter => 28. + below.map_or(0., |w| w + 2.),
+                _ => 0.,
+            };
             let room = at.right() - from - aside - 8.;
             let Some(field) = self.field_mut(well) else {
                 continue;

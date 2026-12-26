@@ -1,6 +1,8 @@
 //! What a request comes to: every file one by one, what is in the way, and
 //! what only the user can decide. Nothing on a disk is changed here.
-use crate::{bin, guard::Will, job::*, names::*, prove, sys::*, taken::key, wire::wire};
+use crate::{
+    bin, guard::Will, job::*, names::*, prove, run::tell_apart, sys::*, taken::key, wire::wire,
+};
 use std::{
     collections::{hash_map::Entry, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -52,6 +54,13 @@ impl About {
             Ask::NewFolder(at, name) => some(&[at.join(name.os())], None),
             Ask::Recycle(what) | Ask::Delete(what) | Ask::Restore(what) => some(what, None),
             Ask::EmptyBin(drive) => some(drive.as_slice(), None),
+        }
+    }
+    /// Where the first of them was to be, for a job of which nothing is done.
+    pub fn place(&self) -> PathBuf {
+        match (&self.to, self.first.file_name()) {
+            (Some(to), Some(name)) => to.join(name),
+            _ => self.first.clone(),
         }
     }
 }
@@ -191,6 +200,18 @@ pub fn make(sys: &dyn Sys, number: u128, ask: &Ask) -> Draft {
     if let Err(f) = r {
         draft.refused = Some(f.into())
     }
+    // A request that is refused as a whole is so for either of its drives.
+    let about = &draft.plan.about;
+    let of = [Some(&about.first), about.to.as_ref()];
+    for path in of.into_iter().flatten() {
+        tell_apart(sys, draft.refused.iter_mut().map(|why| (&**path, why)))
+    }
+    let ended = draft.ended.iter_mut();
+    let failed = ended.filter_map(|(path, e)| match &mut e.end {
+        End::Failed(why) => Some((&**path, why)),
+        _ => None,
+    });
+    tell_apart(sys, failed);
     draft
 }
 
@@ -207,6 +228,7 @@ impl Draft {
                 items: vec![],
                 of: None,
                 not: vec![],
+                not_folders: vec![],
             },
             questions: vec![],
             about: vec![],
@@ -262,15 +284,18 @@ impl Draft {
                     .ok()
             })
             .flatten();
+        // A drive that cannot be asked now would say no to every name there is.
+        // Should this one be taken, it is a late clash.
+        let is_free = |f: &Fault| f.why() == Why::Missing || f.why().away() || f.is_the_drive();
         for n in 2.. {
             let name = at.name.again(n, folder);
             let keys = [name.fold(), name.units().to_vec()];
+            let there =
+                |f: &Folder| !matches!(sys.open(f, &name, How::Look), Err(f) if is_free(&f));
             let taken = keys
                 .into_iter()
                 .any(|k| self.names.contains_key(&(at.folder, k)))
-                || open.as_ref().is_some_and(
-                    |f| !matches!(sys.open(f, &name, How::Look), Err(f) if f.why() == Why::Missing),
-                );
+                || open.as_ref().is_some_and(there);
             if !taken || n > 100_000 {
                 return name;
             }
@@ -373,6 +398,7 @@ impl Draft {
             Err(f) => {
                 // All of it or nothing: a folder that is left holds what it held.
                 maker.draft.dropped[first..].fill(Drop::Quiet);
+                maker.draft.next_is(maker.draft.plan.items[n].folder);
                 maker.end(shown, End::Failed(f.into()))
             }
         }
@@ -393,7 +419,14 @@ impl Draft {
             end: End::Failed(why),
             notes: vec![],
         };
+        self.next_is(self.plan.items[n].folder);
         self.ended.push((path, ended))
+    }
+    /// What is told of next and is no item: a folder, or not.
+    fn next_is(&mut self, folder: bool) {
+        if folder {
+            self.plan.not_folders.push(self.ended.len() as u32)
+        }
     }
     /// What an item is about, for the user.
     pub(crate) fn path(&self, n: usize) -> PathBuf {
@@ -430,6 +463,7 @@ impl Draft {
                     end: End::Skipped,
                     notes: vec![],
                 };
+                self.next_is(self.plan.items[n].folder);
                 self.ended.push((self.path(n), skipped))
             }
         }
@@ -462,6 +496,11 @@ impl Maker<'_> {
     }
     fn fail(&mut self, path: PathBuf, why: impl Into<Trouble>) {
         self.end(path, End::Failed(why.into()))
+    }
+    /// Before `end` and `fail`, wherever it is known what that is.
+    fn on(&mut self, look: &Look) -> &mut Self {
+        self.draft.next_is(look.folder());
+        self
     }
     fn place(&mut self, folder: &Folder) -> u32 {
         if let Some(n) = self.index.get(&folder.place) {
@@ -550,7 +589,7 @@ impl Maker<'_> {
                 .entry((it.1.folder.place.clone(), it.2.fold()))
                 .or_insert((it.1.folder.clone(), vec![]));
             if self.is_one_of(&it.1.folder, &it.2, same) {
-                nothing.push(it.0)
+                nothing.push(it)
             } else {
                 same.push(it.2.clone());
                 out.push(it)
@@ -568,12 +607,12 @@ impl Maker<'_> {
                 })
             };
             let (inside, rest): (Vec<_>, Vec<_>) = out.into_iter().partition(|it| within(&it.1));
-            nothing.extend(inside.into_iter().map(|it| it.0));
+            nothing.extend(inside);
             out = rest
         }
-        nothing
-            .into_iter()
-            .for_each(|path| self.end(path, End::Nothing));
+        for (path, .., look) in nothing {
+            self.on(&look).end(path, End::Nothing)
+        }
         out
     }
 
@@ -599,11 +638,11 @@ impl Maker<'_> {
         let will = if self.moving { Will::Take } else { Will::Read };
         for (path, src, name, look) in self.tops(from, will, self.moving) {
             if look.folder() && starts_with(&dst.place, &src.folder.place.join(name.os())) {
-                self.fail(path, Trouble::Itself)
+                self.on(&look).fail(path, Trouble::Itself)
             } else if asking {
                 self.whole(&src, &name, look, &dst)
             } else if let Err(f) = self.bring(&src, &name, look, &dst, &name, None) {
-                self.fail(path, f)
+                self.on(&look).fail(path, f)
             }
         }
         // What was named is what goes directly into this folder.
@@ -727,7 +766,7 @@ impl Maker<'_> {
             return Ok(());
         }
         if !dst.volume.lasting_ids() && Name::new(new.units()).is_err() {
-            self.fail(shown, Trouble::BadName);
+            self.on(&look).fail(shown, Trouble::BadName);
             return Ok(());
         }
         let there = self.there(dst, new)?;
@@ -749,7 +788,7 @@ impl Maker<'_> {
             );
             (there, twin) = (None, None);
         } else if itself {
-            self.end(shown, End::Nothing);
+            self.on(&look).end(shown, End::Nothing);
             return Ok(());
         }
         let was = Some(look.stamp);
@@ -808,7 +847,7 @@ impl Maker<'_> {
             let (below, need) = match below {
                 Some(below) => (below, need),
                 None if within && by_windows && other_name => {
-                    self.fail(shown, Trouble::Name);
+                    self.on(&look).fail(shown, Trouble::Name);
                     return Ok(());
                 }
                 None if within => {
@@ -986,7 +1025,8 @@ impl Maker<'_> {
             };
             let r = look.and_then(|look| self.bring(&src, &e.name, look, dst, &e.name, need));
             if let Err(f) = r {
-                self.fail(plain(&src.folder.dos.join(e.name.os())), f)
+                let shown = plain(&src.folder.dos.join(e.name.os()));
+                self.on(&e.look).fail(shown, f)
             }
         }
         Ok(())
@@ -999,10 +1039,10 @@ impl Maker<'_> {
             ..Sum::default()
         };
         match sum.add(self.sys, &src.folder, name, look) {
-            Err(f) => return self.fail(shown, f),
+            Err(f) => return self.on(&look).fail(shown, f),
             // It would follow links, and take one name for another.
             Ok(()) if sum.links || sum.names => {
-                return self.fail(
+                return self.on(&look).fail(
                     shown,
                     if sum.links {
                         Trouble::Link
@@ -1015,7 +1055,7 @@ impl Maker<'_> {
         }
         let there = match self.there(dst, name) {
             Ok(there) => there,
-            Err(f) => return self.fail(shown, f),
+            Err(f) => return self.on(&look).fail(shown, f),
         };
         let within = self.moving && src.folder.volume.id == dst.volume.id;
         let act = match (within, self.moving) {
@@ -1057,7 +1097,9 @@ impl Maker<'_> {
                     Err(why)
                 }
             }) {
-                Ok((_, name, _)) if name == *new => self.end(path.clone(), End::Nothing),
+                Ok((_, name, look)) if name == *new => {
+                    self.on(&look).end(path.clone(), End::Nothing)
+                }
                 Ok((src, name, look)) => all.push((path, src, name, look, new)),
                 Err(why) => self.fail(path.clone(), why),
             }
@@ -1078,7 +1120,7 @@ impl Maker<'_> {
             let there = match self.there(&dst, new) {
                 Ok(there) => there.filter(|_| !given.contains(&(src.n, src.folder.key(new)))),
                 Err(f) => {
-                    self.fail(path.clone(), f);
+                    self.on(&look).fail(path.clone(), f);
                     continue;
                 }
             };
@@ -1090,7 +1132,7 @@ impl Maker<'_> {
             };
             let other = |n: &Name| shell_reads_another(&dst.shown.join(n.os()));
             if writer != Writer::Ours && (other(&name) || other(new)) {
-                self.fail(path.clone(), Trouble::Name);
+                self.on(&look).fail(path.clone(), Trouble::Name);
                 continue;
             }
             let twin = self.draft.names.get(&(dst.n, dst.key(new))).copied();
@@ -1126,8 +1168,10 @@ impl Maker<'_> {
             folder: n,
             name: name.clone(),
         };
-        if !matches!(self.sys.open(&folder, name, How::Look), Err(f) if f.why() == Why::Missing) {
-            to.name = self.draft.free(self.sys, &to, true);
+        match self.sys.open(&folder, name, How::Look) {
+            Err(f) if f.why() == Why::Missing => {}
+            Err(f) if f.why().away() || f.is_the_drive() => return Err(f),
+            _ => to.name = self.draft.free(self.sys, &to, true),
         }
         self.draft.push(
             Item {
@@ -1155,7 +1199,7 @@ impl Maker<'_> {
                     }
                     Err(f) => {
                         self.draft.dropped[first..].fill(Drop::Quiet);
-                        self.fail(path, f)
+                        self.on(&look).fail(path, f)
                     }
                 }
                 continue;
@@ -1166,7 +1210,7 @@ impl Maker<'_> {
                 None => self.sys.bin(&src.folder)?,
             };
             if let Err(f) = sum.add(self.sys, &src.folder, &name, look) {
-                self.fail(path, f);
+                self.on(&look).fail(path, f);
                 continue;
             }
             need.entry(src.folder.volume.id).or_insert((0, room)).0 += sum.size;
@@ -1288,7 +1332,7 @@ impl Maker<'_> {
             };
             match from {
                 Ok(from) => all.push((from, src, name, look)),
-                Err(why) => self.fail(path, why),
+                Err(why) => self.on(&look).fail(path, why),
             }
         }
         for (_, ended) in &mut self.draft.ended {
@@ -1303,7 +1347,7 @@ impl Maker<'_> {
         all.sort_by_key(|it| it.0.components().count());
         for (from, src, name, look) in all {
             if let Err(why) = self.comes_back(&from, &src, &name, look) {
-                self.fail(from, why)
+                self.on(&look).fail(from, why)
             }
         }
         self.can_be_undone()
@@ -1463,13 +1507,14 @@ impl Maker<'_> {
                     // It is one of those the user means, and it stays. Where it
                     // was, nobody can say just now.
                     Err(why) => {
-                        self.fail(plain(&src.folder.dos.join(e.name.os())), why);
+                        let shown = plain(&src.folder.dos.join(e.name.os()));
+                        self.on(&e.look).fail(shown, why);
                         continue;
                     }
                 };
                 match self.one_for_good(&src, &e, &from) {
                     Ok(top) => tops.push(top),
-                    Err(f) => self.fail(from, f),
+                    Err(f) => self.on(&e.look).fail(from, f),
                 }
             }
         }

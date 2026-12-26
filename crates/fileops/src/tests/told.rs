@@ -6,7 +6,7 @@ use super::{
     worker::{report, rules, worker, Window},
     world::*,
 };
-use crate::{job::*, journal, lab::*, plan::*, run::*, sys::*, talk::*};
+use crate::{engine::nothing_of, job::*, journal, lab::*, plan::*, run::*, sys::*, talk::*};
 use platform_win::turn::Turn;
 use std::{
     io,
@@ -15,11 +15,19 @@ use std::{
 };
 
 const SOON: Duration = Duration::from_secs(10);
-/// Everything a window hears until it is quiet.
+/// Everything a window hears that has just come, however long the worker takes
+/// to come up, and what follows until it is quiet.
 fn all_of(window: &Window) -> Vec<(u128, Hear)> {
-    std::iter::from_fn(|| window.any(Duration::from_millis(300))).collect()
+    // Its answer comes after all that a window is told when it comes.
+    let last = window.client.past();
+    let next = || Some(window.any(SOON).expect("an answer")).filter(|h| h.0 != last);
+    let mut all: Vec<_> = std::iter::from_fn(next).collect();
+    all.extend(std::iter::from_fn(|| {
+        window.any(Duration::from_millis(300))
+    }));
+    all
 }
-/// A worker stays long enough for that.
+/// How long a worker stays when its windows have gone.
 const STAYS: u64 = 1000;
 fn until(what: &str, is: impl Fn() -> bool) {
     let begun = Instant::now();
@@ -229,6 +237,69 @@ fn the_report_says_which_name_it_got() {
     assert_eq!(said.rest[0].1.notes, [Note::Named(name("1 (2)"))]);
     assert_eq!((said.done, said.rest.len()), (1, 1));
 }
+/// Of folders with several files, ended at every moment: how many files came,
+/// and which of the rest are folders. A folder that was left out in the plan is
+/// one of these too, and what is not there at all is none.
+#[test]
+fn the_report_tells_files_from_folders() {
+    // Small files come in one batch, all or none. A large one parts it.
+    let large = "2".repeat((1 << 20) + 1);
+    let all = [
+        ("a/d/1", "one"),
+        ("a/d/2", &large),
+        ("a/d/e/3", "three"),
+        ("a/d/e/4", "four"),
+        ("a/d/f/", ""),
+        ("a/g/5", "five"),
+        ("b/g", "a file"),
+    ];
+    let skip = |q: &Question| match q.answers.contains(&Answer::Skip) {
+        true => Answer::Skip,
+        false => both(q),
+    };
+    // The places of the folders, by their names.
+    let folders = |r: &crate::talk::Report| {
+        let one =
+            |at: &std::path::Path| "defg".contains(&*at.file_name().unwrap().to_string_lossy());
+        let all = r.rest.iter().enumerate().filter(|(_, it)| one(&it.0));
+        all.map(|(n, _)| n as u32).collect::<Vec<_>>()
+    };
+    for ask in [copy, moved] {
+        let run = |cancel| {
+            let (room, mut w) = world("parts", &all, two_drives);
+            w.cancel = cancel;
+            let ask = ask(&room, &["a/not", "a/g", "a/d"], "b");
+            let id = w.job(&ask, skip).unwrap().id;
+            let came = tree(&room.at("b/d"));
+            let came = came.values().filter(|c| !c.is_empty()).count();
+            let said = w.engine.report(id).unwrap();
+            assert_eq!(said.files, came as u32, "{cancel:?}: {said:?}");
+            assert_eq!(said.folders, folders(&said), "{cancel:?}: {said:?}");
+            assert!(said.done >= said.files && said.folders.len() < said.rest.len());
+            (said, w.lab.count())
+        };
+        let (whole, n) = run(None);
+        assert_eq!((whole.files, whole.rest.len()), (4, 2), "{whole:?}");
+        assert!(whole.done > 4 && whole.folders.len() == 1, "{whole:?}");
+        let cut: Vec<_> = (1..=n).step_by(3).map(|n| run(Some(n)).0).collect();
+        // Some files had come and some had not, beside a folder that was made;
+        // and there were folders that had not come.
+        let half = |r: &crate::talk::Report| (1..4).contains(&r.files) && r.done > r.files;
+        assert!(cut.iter().any(half), "{cut:?}");
+        assert!(cut.iter().any(|r| r.folders.len() > 1), "{cut:?}");
+    }
+    // Nothing is left to be done: there is no job, and the report is the same.
+    let (room, w) = world("parts-none", &all, two_drives);
+    let mut draft = w.engine.plan(1, &copy(&room, &["a/not", "a/g"], "b"));
+    let skips: Vec<_> = draft.questions.iter().map(|q| (q.id, skip(q))).collect();
+    draft.answer(&*w.lab, &skips);
+    let (id, plan) = w.engine.begin(draft).unwrap();
+    let said = nothing_of(id, &plan);
+    assert!(w.engine.report(id).is_none() && plan.items.is_empty());
+    assert_eq!((said.done, said.files, said.rest.len()), (0, 0, 2));
+    assert_eq!(said.folders, folders(&said), "{said:?}");
+    assert_eq!(said.folders.len(), 1);
+}
 /// S13 and S5: a job that is over and seen, and only has something to clear
 /// away on a drive that is not there, is not told as one that is at work.
 #[test]
@@ -356,8 +427,7 @@ fn the_program_waits_for_its_worker() {
     std::thread::sleep(Duration::from_millis(100));
     assert!(!crate::work::make_way(&home, Duration::from_millis(100)));
     assert!(crate::work::make_way(&home, SOON));
-    let said: Vec<_> = std::iter::from_fn(|| window.any(Duration::from_millis(50))).collect();
-    assert!(said.contains(&(0, Hear::Leaving)), "{said:?}");
+    while window.any(SOON).expect("it says that it leaves") != (0, Hear::Leaving) {}
     assert_eq!(w.join().unwrap().unwrap(), crate::work::Left::Asked);
     assert!(journal::has_open_jobs(&home), "it was in the middle");
     // The window still waits, and hears the end from the next one.
@@ -366,6 +436,52 @@ fn the_program_waits_for_its_worker() {
     drop(window);
     w.join().unwrap().unwrap();
     clean(&room).unwrap()
+}
+
+/// B-3: a window whose job has stopped for an update starts nobody before that
+/// had its time, or the next worker would often have the lock first. When none
+/// comes, or when one gives up, the job goes on by itself. Each time that takes
+/// one more worker than before, and no other.
+#[test]
+fn a_window_leaves_an_update_its_time() {
+    for comes in [true, false] {
+        let room = Room::new("its-time");
+        let (home, ask) = (room.at("home"), many(&room));
+        // The last one is the first.
+        let labs: Vec<_> = [two_drives, two_drives, two_drives, slow]
+            .map(|rules| Lab::new(room.path(), rules(&room)))
+            .into();
+        let other = labs[0].clone();
+        let (labs, workers) = (Mutex::new(labs), Arc::new(Mutex::new(vec![])));
+        let (all, at) = (workers.clone(), home.clone());
+        let started = move || {
+            let lab = labs.lock().unwrap().pop().expect("far too many");
+            let at = at.clone();
+            let work = move || crate::work::run(lab, &at, Duration::from_millis(300));
+            all.lock().unwrap().push(std::thread::spawn(work));
+            Ok(())
+        };
+        let count = || workers.lock().unwrap().len();
+        let window = Window::new(&room, started);
+        let n = window.client.ask(ask);
+        assert!(matches!(window.next(n), Hear::Begun(..)));
+        assert!(crate::work::make_way(&home, SOON));
+        // An update that is as late as none ever is.
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(count(), 1, "somebody was started for the job");
+        assert!(journal::has_open_jobs(&home), "it was in the middle");
+        if comes {
+            let lock = crate::work::lock(&*other, &home);
+            drop(lock.expect("nobody else has it"))
+        }
+        let end = window.within(2 * SOON, n).expect("the job goes on");
+        assert_eq!((report(end).done, count()), (60, 2));
+        drop(window);
+        for w in workers.lock().unwrap().drain(..) {
+            w.join().unwrap().unwrap();
+        }
+        clean(&room).unwrap()
+    }
 }
 
 /// Windows' own engine does something for somebody else of Sable. The job comes
@@ -524,12 +640,16 @@ fn every_window_hears_what_a_job_is_about() {
     assert!(matches!(one.next(n), Hear::Begun(..)));
     let late = Window::of(&room);
     late.client.resume();
-    std::thread::sleep(Duration::from_millis(200));
+    for window in [&other, &late] {
+        let mut all = vec![];
+        while matches!(abouts(&all, n), (begun, goes_on) if begun.is_empty() || goes_on.is_empty())
+        {
+            all.push(window.any(SOON).expect("it hears of it"))
+        }
+        is_told(&all)
+    }
     crate::work::make_way(&room.at("home"), SOON);
     w.join().unwrap().unwrap();
-    for window in [&other, &late] {
-        is_told(&all_of(window))
-    }
     drop((one, other, late));
 
     let (_, w) = worker(&room, slow(&room), STAYS);

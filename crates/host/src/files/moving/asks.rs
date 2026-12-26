@@ -32,26 +32,28 @@ pub struct Left<'a> {
     /// Why it was not done. None where it was, with a word to be said.
     pub why: Option<&'a Trouble>,
     pub said: String,
+    /// A part of it is there under a name of ours, and where, in a sentence of
+    /// its own.
+    pub half: Option<String>,
 }
 pub fn troubles(job: &Job) -> Vec<Left<'_>> {
     let State::Over(over) = &job.state else {
         return vec![];
     };
     match over {
-        Over::Done(report) => {
-            let all = report.rest.iter().enumerate();
-            all.filter(|(_, r)| jobs::is_told(&r.1))
-                .map(|(i, (path, e))| Left {
-                    id: i as u32,
-                    path,
-                    why: match &e.end {
-                        End::Failed(why) => Some(why),
-                        _ => None,
-                    },
-                    said: said_as::ended(e),
-                })
-                .collect()
-        }
+        Over::Done(_) => job
+            .told()
+            .map(|(i, (path, e))| Left {
+                id: i as u32,
+                path,
+                why: match &e.end {
+                    End::Failed(why) => Some(why),
+                    _ => None,
+                },
+                said: said_as::ended(job, path, e),
+                half: said_as::half_left(job, path, e),
+            })
+            .collect(),
         Over::Refused(why) => why
             .iter()
             .enumerate()
@@ -60,6 +62,7 @@ pub fn troubles(job: &Job) -> Vec<Left<'_>> {
                 path,
                 why: Some(why),
                 said: said_as::trouble(why),
+                half: None,
             })
             .collect(),
         Over::Dropped | Over::Nobody(_) => vec![],
@@ -80,6 +83,7 @@ pub fn may_go_on(why: &Trouble) -> bool {
             | Trouble::Differs
             | Trouble::Left
             | Trouble::Other(_)
+            | Trouble::Broken(..)
             | Trouble::Journal(_)
             | Trouble::Needed
             | Trouble::Unknown
@@ -355,14 +359,18 @@ impl Manager {
             .filter(|t| !mine.handled.contains(&t.id))
             .map(|t| {
                 let mut acts: Vec<_> = go_to(&holders(t.why)).into_iter().collect();
-                if can_ask && t.why.is_some_and(may_go_on) {
+                let gone = mine.taken || mine.gone.contains(&t.id);
+                if can_ask && !gone && t.why.is_some_and(may_go_on) {
                     again += 1;
                     acts.push((Act::Step(Step::Again), said_as::AGAIN.into()))
                 }
                 Row {
                     id: t.id,
                     name: said_as::name(t.path),
-                    more: t.said,
+                    more: match gone {
+                        true => said_as::TAKEN_ONE.into(),
+                        false => t.said,
+                    },
                     acts: kinds.of(acts),
                     two: None,
                 }

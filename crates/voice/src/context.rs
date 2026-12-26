@@ -1,6 +1,7 @@
 //! One foreground snapshot per utterance. Never persist pixels, window titles or UIA text.
 pub(crate) use platform_win::hands::sealed as blocked;
 use platform_win::{
+    hands,
     preferences::{Preferences, ScreenContextMode},
     Bitmap, MemoryDc,
 };
@@ -550,15 +551,35 @@ unsafe fn read_window(
         let _ = a2.SetConnectionTimeout(250);
         let _ = a2.SetTransactionTimeout(250);
     }
-    // Chrome says that a window is private only here, and not in its title.
-    let name = a.ElementFromHandle(hwnd).ok()?.CurrentName().ok()?;
-    if blocked(
-        exe,
-        &name.to_string(),
-        false,
-        &p.screen_context_excluded_apps,
-    ) {
+    // Some versions of Chrome say that a window is private only here, and not
+    // in its title.
+    let root = a.ElementFromHandle(hwnd).ok()?;
+    let name = root.CurrentName().ok()?.to_string();
+    if blocked(exe, &name, false, &p.screen_context_excluded_apps) {
         return None;
+    }
+    // Others say it further inside. That it shows passwords or cards stands in
+    // the address of the page: Firefox calls that page "Settings". Where one
+    // of the two cannot be told, nothing is read: the words do without it.
+    // Browsers make what can be read only when they are asked for the first
+    // time: Chrome in a tenth of a second, Vivaldi in up to half of one.
+    if hands::is_browser(exe) {
+        let end = Instant::now() + Duration::from_millis(600);
+        let open = loop {
+            let private = hands::private_inside(&a, &root, exe).ok()?;
+            let sealed = hands::sealed_inside(&a, &root).ok()?;
+            if private == Some(true) || sealed == Some(true) {
+                return None;
+            }
+            let told = private.is_some() && sealed.is_some();
+            if told || Instant::now() >= end {
+                break told;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        if !open {
+            return None;
+        }
     }
     let focus = a.GetFocusedElement().ok()?;
     let safe = || {

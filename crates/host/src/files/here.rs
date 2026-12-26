@@ -24,11 +24,7 @@ use std::{
 /// Whether folders open with this very program, as far as Sable's own note in
 /// the registry says.
 pub fn held_here() -> bool {
-    let Standing::Held { exe, .. } = take::standing() else {
-        return false;
-    };
-    let me = std::env::current_exe().unwrap_or_default();
-    exe.as_os_str().eq_ignore_ascii_case(me)
+    matches!(take::standing(), Standing::Held { exe, .. } if take::is_me(&exe))
 }
 /// From when it is made until it is dropped, folders can be opened here.
 pub struct Here {

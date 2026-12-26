@@ -35,6 +35,8 @@ pub fn alone(step: Step) -> Option<Scenario> {
         Step::Record(21) => a_temporary_file_that_stays,
         Step::Record(22) => in_use_and_cut,
         Step::Record(24) => put_back_by_hand,
+        Step::Record(27) => a_bad_file_and_a_cut,
+        Step::Record(28) => a_drive_that_is_let_alone,
         Step::FlushBack => an_old_file_under_another_name,
         Step::FlushJournal | Step::FlushSwap => a_list_and_a_power_cut,
         Step::FlushAgain => a_stick_after_a_cut,
@@ -561,6 +563,83 @@ fn put_back_by_hand(without: Option<Step>) -> Result<(), String> {
     is(over && read(&room, "b/1").as_deref() == Some("old"), || {
         format!("asked again: {r:?}")
     })
+}
+/// A drive fails for file after file, and the process ends while the job waits.
+/// The next worker knows that nobody has said yet to go on. When somebody has,
+/// and that one is cut, the one after it looks after the job as always.
+fn a_drive_that_is_let_alone(without: Option<Step>) -> Result<(), String> {
+    let names: Vec<_> = (0..20).map(|n| format!("a/{n:02}")).collect();
+    let mut all: Vec<_> = names.iter().map(|n| (n.as_str(), "bad")).collect();
+    all.push(("b/", ""));
+    let rules = |r: &Room| Rules {
+        always: vec![(Call::Copy, r"\a\".into(), 1117)],
+        without,
+        ..two_drives(r)
+    };
+    let (room, w) = world("let-alone", &all, rules);
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let id = begin(&w, &copy(&room, &names, "b"), replace);
+    let r = w.engine.run(id, &Unwatched, false);
+    is(r == Outcome::Halted(Trouble::Failing), || format!("{r:?}"))?;
+    drop(w);
+    let waits = |w: &World| w.engine.job(id).unwrap().fails;
+    let w = World::new(&room, rules(&room)).unwrap();
+    is(waits(&w), || "nobody knows that it waits".into())?;
+    let calls = w.lab.count();
+    drop(w);
+    let w = World::new(
+        &room,
+        Rules {
+            // Some calls later it is at work again.
+            stop: Some(Stop::After(calls + 12)),
+            ..rules(&room)
+        },
+    );
+    let w = w.unwrap();
+    w.engine.run(id, &Unwatched, true);
+    drop(w);
+    let w = World::new(&room, rules(&room)).unwrap();
+    is(!waits(&w), || {
+        "it was cut, and nobody looks after it".into()
+    })
+}
+/// The drive cannot read one file, and then the process ends. The next one says
+/// so of that file, and does not read it once more.
+fn a_bad_file_and_a_cut(without: Option<Step>) -> Result<(), String> {
+    let all = [("a/1", "one"), ("a/2", "two"), ("b/", "")];
+    let rules = |r: &Room| Rules {
+        always: vec![(Call::Copy, r"a\1".into(), 1117)],
+        ..two_drives(r)
+    };
+    let tries = |w: &World| {
+        let of = |l: &&Line| l.call == Call::Copy && l.at.ends_with("1");
+        w.lab.log().iter().filter(of).count()
+    };
+    let (room, w) = world("bad-cut", &all, rules);
+    let _ = w.job(&copy(&room, &["a/1", "a/2"], "b"), replace);
+    // Right after the other file has its name: from there on it is on record.
+    let log = w.lab.log();
+    let named = log.iter().filter(|l| l.call == Call::Rename);
+    let n = named.map(|l| l.n).max().unwrap();
+    let (room, w) = world("bad-cut", &all, |r| Rules {
+        stop: Some(Stop::After(n)),
+        without,
+        ..rules(r)
+    });
+    let _ = w.job(&copy(&room, &["a/1", "a/2"], "b"), replace);
+    is(tries(&w) == 1, || "it was not read".into())?;
+    drop(w);
+    let w = World::new(&room, rules(&room)).unwrap();
+    let id = w.engine.open_jobs()[0];
+    let r = w.engine.run(id, &Unwatched, true);
+    let Outcome::Settled(ends) = &r else {
+        return Err(format!("it waits: {r:?}"));
+    };
+    let bad = End::Failed(Trouble::Broken(Side::Either, 1117));
+    is(ends[0].end == bad && ends[1].end == End::Done, || {
+        format!("{ends:?}")
+    })?;
+    is(tries(&w) == 0, || "it was read once more".into())
 }
 /// The drive goes when an old file has made way and the new one has no name
 /// yet. The user ends the job, and then the drive is back.

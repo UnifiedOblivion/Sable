@@ -69,14 +69,10 @@ impl Manager {
             moving.told.unknown = !known
         }
     }
-    /// Windows has told of its drives. A job that waits for one is tried at
-    /// once, without anybody having to say so.
+    /// Windows has told of its drives.
     pub fn try_for_drives(&mut self) {
-        let waits = |j: &Job| matches!(j.state, State::Halted(Trouble::Gone)) && !j.stopping;
         if let Some(moving) = &self.moving {
-            if moving.jobs.board.jobs.iter().any(waits) {
-                moving.jobs.again()
-            }
+            moving.jobs.a_drive_came()
         }
     }
     /// Something was pressed in one of these lines, or below its sheet. False

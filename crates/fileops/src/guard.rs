@@ -8,7 +8,10 @@ use crate::{names::*, sys::VolumeId};
 use std::{
     os::windows::fs::MetadataExt,
     path::{Component, Path, PathBuf},
-    sync::RwLock,
+    sync::{
+        atomic::{AtomicU64, Ordering::*},
+        RwLock,
+    },
 };
 use windows::{
     core::{HSTRING, PCWSTR},
@@ -43,9 +46,65 @@ pub struct Guard(Kind);
 #[derive(Debug)]
 enum Kind {
     /// One folder a test has just made, in both of its forms.
-    Only { dos: PathBuf, guid: PathBuf },
+    Only {
+        dos: PathBuf,
+        guid: PathBuf,
+        #[cfg(test)]
+        drives: RwLock<Vec<Pretended>>,
+    },
     /// The user's files, but for the drives that may never be changed.
-    Owner { never: RwLock<Vec<VolumeId>> },
+    Owner {
+        never: RwLock<Vec<VolumeId>>,
+        /// How often that list was set.
+        told: AtomicU64,
+    },
+}
+/// A folder of a test that stands for a drive, and whether Sable leaves that
+/// alone. The longest path that fits is the drive something is on.
+#[cfg(test)]
+#[derive(Clone, Debug)]
+pub struct Pretended {
+    pub at: PathBuf,
+    pub alone: Option<Alone>,
+}
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Alone {
+    /// It is not even read.
+    Whole,
+    /// It is only never changed.
+    Changes,
+}
+
+/// What goes with an open folder, and with the files that are opened in it: by
+/// this the guard is asked again before every single step. The user can put a
+/// drive into the list while a job holds its folders open, and from then on
+/// nothing more may happen there.
+#[derive(Debug)]
+pub struct Pass {
+    /// That of the drive itself. It says as much as the paths do, and it is
+    /// asked for every step of every file.
+    letter: Option<char>,
+    place: PathBuf,
+    dos: PathBuf,
+    volume: VolumeId,
+    /// For which `told` the list was looked through last, twice that number,
+    /// and one more when this drive was in it.
+    never: AtomicU64,
+}
+impl Pass {
+    /// `letter` when that of `dos` is the one of the drive, and not of another
+    /// one in which it is mounted.
+    pub fn new(place: &Path, dos: &Path, volume: VolumeId, letter: bool) -> Self {
+        let own = platform_win::apart::letter_of(dos);
+        Self {
+            letter: own.filter(|_| letter),
+            place: place.into(),
+            dos: dos.into(),
+            volume,
+            never: AtomicU64::new(0),
+        }
+    }
 }
 
 /// Folder and drive of an open handle, by letter and by volume.
@@ -142,7 +201,12 @@ impl Guard {
         let (temp, _) = both(&std::env::temp_dir())?;
         let (dos, guid) = both(dir)?;
         match below(&dos, &temp) {
-            Some(rest) if !rest.is_empty() && dos.is_dir() => Ok(Self(Kind::Only { dos, guid })),
+            Some(rest) if !rest.is_empty() && dos.is_dir() => Ok(Self(Kind::Only {
+                dos,
+                guid,
+                #[cfg(test)]
+                drives: RwLock::default(),
+            })),
             _ => Err(No::Outside),
         }
     }
@@ -151,12 +215,70 @@ impl Guard {
     pub fn owner(never: Vec<VolumeId>) -> Self {
         Self(Kind::Owner {
             never: RwLock::new(never),
+            told: AtomicU64::new(1),
         })
     }
-    /// The user has changed the list of drives that are never changed.
+    /// The user has changed the list of drives that are never changed. It holds
+    /// from the next step of every job.
     pub fn set_never(&self, drives: Vec<VolumeId>) {
-        if let Kind::Owner { never } = &self.0 {
-            *never.write().unwrap() = drives
+        if let Kind::Owner { never, told } = &self.0 {
+            *never.write().unwrap() = drives;
+            told.fetch_add(1, Release);
+        }
+    }
+    /// Whether the next step may still be done on the drive of an open folder
+    /// or file. Asked so often that it has to cost nothing: no path is looked
+    /// at, and no disk, as long as nothing has changed.
+    pub fn still(&self, pass: &Pass, changes: bool) -> bool {
+        #[cfg(test)]
+        if self.is_pretended_alone(&pass.dos, changes) {
+            return false;
+        }
+        let alone = match pass.letter {
+            Some(letter) => platform_win::apart::is(letter),
+            None => left_alone(&pass.dos) || left_alone(&pass.place),
+        };
+        !alone && !(changes && self.is_never(pass))
+    }
+    fn is_never(&self, pass: &Pass) -> bool {
+        let Kind::Owner { never, told } = &self.0 else {
+            return false;
+        };
+        let told = told.load(Acquire);
+        let known = pass.never.load(Relaxed);
+        if known >> 1 == told {
+            return known & 1 == 1;
+        }
+        let is = |v: &VolumeId| v.either(&pass.volume);
+        let is = never.read().unwrap().iter().any(is);
+        pass.never.store(told << 1 | u64::from(is), Relaxed);
+        is
+    }
+    /// The drives of a test. They count like the real ones.
+    #[cfg(test)]
+    pub fn pretend(&self, all: Vec<Pretended>) {
+        if let Kind::Only { drives, .. } = &self.0 {
+            *drives.write().unwrap() = all
+        }
+    }
+    #[cfg(test)]
+    fn is_pretended_alone(&self, path: &Path, changes: bool) -> bool {
+        let Kind::Only { dos, guid, drives } = &self.0 else {
+            return false;
+        };
+        let drives = drives.read().unwrap();
+        if drives.is_empty() {
+            return false;
+        }
+        let rest = below(path, dos).or_else(|| below(path, guid));
+        let Some(rest) = rest else { return false };
+        let path = plain(&rest.into_iter().fold(dos.clone(), |at, part| at.join(part)));
+        let on = drives.iter().filter(|d| path.starts_with(&d.at));
+        let on = on.max_by_key(|d| d.at.as_os_str().len());
+        match on.and_then(|d| d.alone) {
+            Some(Alone::Whole) => true,
+            Some(Alone::Changes) => changes,
+            None => false,
         }
     }
     /// By the text, before anything is opened.
@@ -168,8 +290,12 @@ impl Guard {
             return Err(No::Drive);
         }
         let path = verbatim(path).ok_or(No::Path)?;
+        #[cfg(test)]
+        if self.is_pretended_alone(&path, will != Will::Read) {
+            return Err(No::Drive);
+        }
         match &self.0 {
-            Kind::Only { dos, guid } => inside(&path, dos, guid, 0),
+            Kind::Only { dos, guid, .. } => inside(&path, dos, guid, 0),
             Kind::Owner { .. } if will != Will::Read && !platform_win::hardware::armed() => {
                 Err(No::Unarmed)
             }
@@ -181,12 +307,16 @@ impl Guard {
         if left_alone(dos) || left_alone(place) {
             return Err(No::Drive);
         }
+        #[cfg(test)]
+        if self.is_pretended_alone(dos, will != Will::Read) {
+            return Err(No::Drive);
+        }
         match &self.0 {
-            Kind::Only { dos: d, guid } => (below(place, guid).is_some()
+            Kind::Only { dos: d, guid, .. } => (below(place, guid).is_some()
                 || below(dos, d).is_some())
             .then_some(())
             .ok_or(No::Outside),
-            Kind::Owner { never }
+            Kind::Owner { never, .. }
                 if will != Will::Read && never.read().unwrap().iter().any(|v| v.either(volume)) =>
             {
                 Err(No::Never)
@@ -201,7 +331,11 @@ impl Guard {
         if left_alone(place) {
             return Err(No::Drive);
         }
-        let Kind::Only { dos, guid } = &self.0 else {
+        #[cfg(test)]
+        if self.is_pretended_alone(place, false) {
+            return Err(No::Drive);
+        }
+        let Kind::Only { dos, guid, .. } = &self.0 else {
             return Ok(());
         };
         let from = crate::bin::came_from(place).ok_or(No::Outside)?;
@@ -351,5 +485,32 @@ mod tests {
         }
         let other = VolumeId { guid: 1, serial: 2 };
         assert_eq!(guard.after(users, users, &other, Will::Change), Ok(()));
+    }
+    /// What is open is asked about again, and hears of a new list at once.
+    #[test]
+    fn a_list_holds_for_what_is_open() {
+        let guard = Guard::owner(vec![]);
+        let users = Path::new(r"C:\Users");
+        let place = Path::new(r"\\?\Volume{0}\Users");
+        let other = VolumeId { guid: 1, serial: 2 };
+        // With a letter of its own, or mounted in a folder of another one.
+        for letter in [true, false] {
+            let pass = |v| Pass::new(place, users, v, letter);
+            let (open, beside) = (pass(V), pass(other));
+            for (list, may) in [(vec![], true), (vec![V], false), (vec![], true)] {
+                guard.set_never(list);
+                for _ in 0..2 {
+                    assert_eq!(guard.still(&open, true), may);
+                    // It may still be read, and the others may be changed.
+                    assert!(guard.still(&open, false) && guard.still(&beside, true));
+                }
+            }
+        }
+        // Left alone altogether. Only its name is asked for, never the drive.
+        let failing = Path::new(r"D:\x");
+        for letter in [true, false] {
+            let pass = Pass::new(failing, failing, other, letter);
+            assert!(!guard.still(&pass, false) && !guard.still(&pass, true));
+        }
     }
 }

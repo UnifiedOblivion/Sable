@@ -302,7 +302,7 @@ impl App {
         // All of it, while this Sable was closed. Then its start does nothing,
         // and nobody else says why the switch is off.
         let taken = matches!(&standing, Standing::Resting { exe: own, taken: true, .. }
-            if own.as_os_str().eq_ignore_ascii_case(&exe));
+            if files::take::is_me(own));
         let since = taken.then(|| trouble(End::Taken, &standing)).flatten();
         let who = [
             (Class::Folder, "Folders"),

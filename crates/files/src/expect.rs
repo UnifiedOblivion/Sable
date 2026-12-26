@@ -2,9 +2,9 @@
 //! brought are chosen and in sight, where files have gone the next one is
 //! chosen, and files that were cut stand there faded. Whoever has gone on to
 //! something else meanwhile keeps what they have chosen.
-use crate::{names, Chosen, Files, Folder, Pane, Room, Shared};
+use crate::{names, Chosen, Field, Files, Folder, Pane, Part, Room, Shared};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     path::{Path, PathBuf},
 };
@@ -52,7 +52,20 @@ impl Pane {
     pub(crate) fn mark_cut(&mut self, shared: &Shared) {
         let Some(f) = &mut self.folder else { return };
         let mut cut = Chosen::default();
-        if let Some(names) = shared.cut.get(&f.path) {
+        if f.list.is_search() && !shared.cut.is_empty() {
+            // Each folder of what was found is asked about once.
+            let mut known = HashMap::new();
+            for i in 0..f.list.len() as u32 {
+                let at = i as usize;
+                let names = known
+                    .entry(f.list.folder(at))
+                    .or_insert_with(|| shared.cut.get(&f.list.folder_in(&f.path, at)));
+                let is = |name: &OsString| name.as_encoded_bytes() == f.called_now(i);
+                if names.is_some_and(|names| names.iter().any(is)) {
+                    cut.set(&f.list, i, true)
+                }
+            }
+        } else if let Some(names) = shared.cut.get(&f.path) {
             for i in f.named_so(names) {
                 cut.set(&f.list, i, true)
             }
@@ -86,6 +99,11 @@ impl Pane {
                 }
                 named = found.first().copied().filter(|_| *new);
                 f.unfold_for(&found);
+                if f.hides(&found) {
+                    // Whoever has just made a file wants to see it.
+                    self.filter = Field::default();
+                    f.set_filter("")
+                }
                 f.chosen.clear();
                 for i in &found {
                     f.chosen.set(&f.list, *i, true)
@@ -136,6 +154,10 @@ impl Files {
         let Some(entry) = entry.filter(|_| self.pane().path == folder && self.can.rename) else {
             return;
         };
+        if self.part == Part::Filter && self.pane().filter.text.is_empty() {
+            // It was there until the file came, and has nothing to say now.
+            self.part = Part::List
+        }
         let order = self.pane().folder.as_ref().map(|f| f.rows.clone());
         if let Some(order) = order.filter(|_| !self.is_written_in()) {
             self.name(entry, order)
@@ -153,6 +175,11 @@ impl Files {
         for (i, pane) in self.panes_mut().iter_mut().enumerate() {
             // Where the same folder is in both panes, one of them is enough.
             if pane.path != folder || two && i != here && pane.expected.is_some() {
+                continue;
+            }
+            // What a search has found hears of it by whole paths: a name says
+            // nothing there (`Files::settled`).
+            if pane.is_found() {
                 continue;
             }
             pane.expected = Some(Expected {

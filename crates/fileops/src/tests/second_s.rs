@@ -3,7 +3,7 @@
 //! took out are in `alone`.
 use super::{
     found::{begin, copy, moved, read, world},
-    worker::{rules, worker, Window},
+    worker::{rules, worker, Window, SOON},
     world::*,
 };
 use crate::{job::*, journal, lab::*, pipe, plan::*, run::*, sys::*, talk::*};
@@ -137,8 +137,8 @@ fn e3_what_was_not_in_the_plan_is_forgotten() {
     files(&room, &[("a/1", "one"), ("b/", "")]);
     let ask = copy(&room, &["a/1", "a/not there"], "b");
     let world = World::new(&room, plain_rules(&room)).unwrap();
-    let (_, not) = world.engine.begin(world.engine.plan(9, &ask)).unwrap();
-    assert_eq!(not.len(), 1);
+    let (_, plan) = world.engine.begin(world.engine.plan(9, &ask)).unwrap();
+    assert_eq!(plan.not.len(), 1);
     drop(world);
     let (_, w) = worker(&room, rules(), 300);
     let pipe = pipe_to(&room);
@@ -208,10 +208,11 @@ fn e5_an_end_that_nobody_hears() {
     let (lab, w) = worker(&room, rules(), 1000);
     quiet(&lab);
     let window = Window::of(&room);
+    // Its answer comes after all that a window is told when it comes.
     let n = window.client.past();
-    let mut heard = vec![];
-    while let Some(h) = window.any(Duration::from_millis(500)) {
-        heard.push(h)
+    let mut heard: Vec<(u128, Hear)> = vec![];
+    while heard.last().is_none_or(|h| h.0 != n) {
+        heard.push(window.any(SOON).expect("an answer"))
     }
     drop(window);
     w.join().unwrap().unwrap();
@@ -236,7 +237,7 @@ fn e6_one_question_holds_up_everybody() {
     let world = World::new(&room, plain_rules(&room)).unwrap();
     let begin = |n, ask: Ask| {
         let draft = world.engine.plan(n, &ask);
-        assert_eq!(world.engine.begin(draft).unwrap().1, []);
+        assert_eq!(world.engine.begin(draft).unwrap().1.not, []);
     };
     begin(8, copy(&room, &["a/x"], "b"));
     files(&room, &[("a/x/2", "two")]);
@@ -249,6 +250,7 @@ fn e6_one_question_holds_up_everybody() {
     let n = window.client.ask(copy(&room, &["c/3"], "d"));
     let r = window.within(Duration::from_secs(4), n);
     drop(window);
+    w.may_go();
     // Nobody is there any more, and it has been idle for four times its time.
     std::thread::sleep(Duration::from_secs(3));
     let ended = w.is_finished();
@@ -389,9 +391,10 @@ fn e4b_a_parked_file_that_nobody_hears_of() {
     quiet(&lab);
     let window = Window::of(&room);
     let n = window.client.ask(copy(&room, &["c/3"], "d"));
-    let mut heard = vec![];
-    while let Some(h) = window.any(Duration::from_millis(700)) {
-        heard.push(h)
+    let mut heard: Vec<(u128, Hear)> = vec![];
+    let over = |h: &(u128, Hear)| h.0 == n && matches!(h.1, Hear::Ended(_));
+    while !heard.last().is_some_and(over) {
+        heard.push(window.any(SOON).expect("it comes to its end"))
     }
     drop(window);
     w.join().unwrap().unwrap();
@@ -466,7 +469,7 @@ fn e11b_no_worker_while_it_leaves() {
     let (to, leave) = std::sync::mpsc::channel();
     let home = room.at("home");
     let w = std::thread::spawn(move || {
-        let idle = Duration::from_millis(400);
+        let idle = || Duration::from_millis(400);
         crate::work::run_with(lab, &home, idle, pipe::Server::accept, |l| {
             to.send(l).unwrap()
         })

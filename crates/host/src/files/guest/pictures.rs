@@ -31,7 +31,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use windows::Win32::System::{Diagnostics::Debug::*, Threading::*};
+use windows::Win32::System::Threading::*;
 
 /// A file has this long. A film on a disk that has to wake up needs some of
 /// it.
@@ -315,13 +315,9 @@ pub fn role() -> crate::AnyResult<()> {
     run(&name)
 }
 pub fn run(name: &str) -> crate::AnyResult<()> {
-    unsafe {
-        // Whatever falls in here falls without a box.
-        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-        // The list that is looked at goes first.
-        let _ = SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
-    }
     end::begins();
+    // The list that is looked at goes first.
+    let _ = unsafe { SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS) };
     let pipe = Pipe::connect(name, Instant::now() + Duration::from_secs(10))?;
     let pipe = std::sync::Arc::new(pipe);
     let (to, files) = mpsc::channel::<(What, PathBuf)>();

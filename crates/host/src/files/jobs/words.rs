@@ -21,6 +21,10 @@ pub const CLOSE: &str = "Close";
 pub const NEW_FOLDER: &str = "New folder";
 /// What the sheet about the bin has as a name.
 pub const BIN: &str = "Recycle Bin";
+/// So many others wait to be read or answered. It shows the next of them.
+pub fn more(n: usize) -> String {
+    format!("{} more", counted(n))
+}
 /// Leads to the job that is in the way of this one.
 pub const OTHER: &str = "Show that job";
 /// Nobody goes on with a job that has begun.
@@ -58,6 +62,8 @@ pub fn strange(n: usize) -> String {
 }
 /// Leads to where a file is.
 pub const WHERE: &str = "Show in its folder";
+/// Leads to files that a step back could not bring out of the bin.
+pub const IN_BIN: &str = "Show in the Recycle Bin";
 /// Brings the program to the front that has a file open.
 pub fn go_to(program: &str) -> String {
     plain(format!("Go to {program}"))
@@ -226,49 +232,113 @@ fn questions(n: usize) -> String {
         n => format!("{} files need an answer", counted(n)),
     }
 }
+/// That a job was refused as a whole. A step back also says which file is
+/// why, and how many more there are: the others were not brought back either.
+pub fn nothing(job: &Job) -> String {
+    let nothing = match job.kind {
+        Some(Kind::Undo) => "Nothing was undone",
+        Some(Kind::Redo) => "Nothing was done again",
+        Some(Kind::NewFolder) => return not_made(&job.about.first),
+        _ => return "Nothing was changed".into(),
+    };
+    let State::Over(Over::Refused(why)) = &job.state else {
+        return nothing.into();
+    };
+    // Not every reason is about a file.
+    let mut files = why.iter().filter(|w| !w.0.as_os_str().is_empty());
+    let Some(first) = files.next().map(|w| name(&w.0)) else {
+        return nothing.into();
+    };
+    match files.count() {
+        0 => format!("{nothing} because of “{first}”"),
+        more => format!("{nothing} because of “{first}” and {} more", counted(more)),
+    }
+}
 /// How it ended, in one line. Nothing is called done that is not.
 pub fn over(job: &Job) -> String {
-    let report = match &job.state {
-        State::Over(Over::Done(report)) => report,
+    match &job.state {
+        State::Over(Over::Done(_)) => {}
         State::Over(Over::Refused(why)) => {
-            let first = why.first().map(|w| trouble(&w.1));
-            let first = first.unwrap_or_else(|| "Nothing was changed".into());
-            return format!("Nothing was changed. {first}");
+            let nothing = nothing(job);
+            return match why.first() {
+                Some((_, why)) => format!("{nothing}. {}", trouble(why)),
+                None => nothing,
+            };
         }
         State::Over(Over::Dropped) => return "Cancelled. Nothing was changed".into(),
         State::Over(Over::Nobody(_)) => {
             return "Sable can’t change files just now. Try again in a moment".into()
         }
         _ => return String::new(),
-    };
-    let count = |is: fn(&End) -> bool| report.rest.iter().filter(|r| is(&r.1.end)).count();
-    let failed = count(|e| matches!(e, End::Failed(_)));
-    let ended = count(|e| *e == End::Cancelled);
-    // Those with only another name are counted by the engine already.
-    let more = report.rest.iter().filter(|r| r.1.end == End::Done);
-    let done = report.done as usize + more.filter(|r| !r.1.well()).count();
+    }
+    let (sum, named) = (&job.sum, job.about.count);
     // The engine also counts what lies in a folder, and folders it has made
-    // on the way. Where all of it went well, that many were chosen.
-    let whole = report.rest.iter().all(|r| r.1.end == End::Done);
-    let done = match (job.about.count, whole) {
-        (0, _) | (_, false) => done,
-        (named, true) => done.min(named),
+    // on the way. Where all of it went well, that many were chosen. And where
+    // nobody has chosen a folder, each of them is known.
+    let known = match (job.kind, named) {
+        (Some(Kind::EmptyBin), _) => Some(sum.done),
+        (Some(Kind::Undo | Kind::Redo), _) if !sum.whole => None,
+        (_, 0) if sum.whole => Some(sum.done),
+        (_, named) if sum.whole => Some(sum.done.min(named)),
+        _ => (sum.each && sum.done + sum.not == named).then_some(sum.done),
     };
-    let mut out = match (done, failed, ended) {
-        (0, 0, 0) => return "Nothing to do".into(),
+    // Of a folder of which only a part is done, the files in it are counted.
+    let files = job.files().filter(|_| known.is_none());
+    let mut out = match (sum.done, known, files) {
         (0, ..) => String::new(),
-        _ => did(job, done),
+        (_, Some(done), _) => did(job, done),
+        (.., Some(files)) => done_to(job.kind, &self::files(files.done)),
+        _ => in_part(job),
+    };
+    let ended = match (known, files) {
+        // Where no file is left, it is a folder that is still to be emptied.
+        (None, Some(files)) if files.cancelled > 0 => {
+            format!("{} cancelled", counted(files.cancelled))
+        }
+        (None, _) if sum.done > 0 => "the rest cancelled".into(),
+        _ => format!("{} cancelled", counted(sum.cancelled)),
     };
     for (n, text) in [
-        (failed, format!("{} not", counted(failed))),
-        (ended, format!("{} cancelled", counted(ended))),
+        (sum.failed, format!("{} not", counted(sum.failed))),
+        (sum.skipped, format!("{} skipped", counted(sum.skipped))),
+        (sum.cancelled, ended),
     ] {
         if n > 0 {
             out.push_str(if out.is_empty() { "" } else { ", " });
             out.push_str(&text)
         }
     }
-    out
+    match out.is_empty() {
+        true => "Nothing to do".into(),
+        false => out,
+    }
+}
+fn files(n: usize) -> String {
+    match n {
+        1 => "1 file".into(),
+        n => format!("{} files", counted(n)),
+    }
+}
+/// Some of it is done and some is not, and how many files that is nobody knows:
+/// a folder that goes as a whole counts as one of them.
+fn in_part(job: &Job) -> String {
+    let did = match job.kind {
+        Some(Kind::Copy) => "copied",
+        Some(Kind::Move) => "moved",
+        Some(Kind::Rename) => "renamed",
+        Some(Kind::NewFolder) => "made",
+        Some(Kind::Recycle) => "moved to the Recycle Bin",
+        Some(Kind::Delete) => "deleted",
+        Some(Kind::Restore) => "restored",
+        Some(Kind::EmptyBin) => "deleted for good",
+        Some(Kind::Undo) => return "Undone in part".into(),
+        Some(Kind::Redo) => return "Done again in part".into(),
+        None => return "Done in part".into(),
+    };
+    match job.about.count {
+        1 => format!("{} {did} in part", what(&job.about)),
+        _ => format!("Some of it {did}"),
+    }
 }
 fn did(job: &Job, done: usize) -> String {
     let what = match job.about.count {
@@ -276,6 +346,12 @@ fn did(job: &Job, done: usize) -> String {
         _ => items(done),
     };
     match job.kind {
+        Some(Kind::EmptyBin) => format!("{} deleted for good", items(done)),
+        kind => done_to(kind, &what),
+    }
+}
+fn done_to(kind: Option<Kind>, what: &str) -> String {
+    match kind {
         Some(Kind::Copy) => format!("{what} copied"),
         Some(Kind::Move) => format!("{what} moved"),
         Some(Kind::Rename) => format!("{what} renamed"),
@@ -283,7 +359,7 @@ fn did(job: &Job, done: usize) -> String {
         Some(Kind::Recycle) => format!("{what} moved to the Recycle Bin"),
         Some(Kind::Delete) => format!("{what} deleted"),
         Some(Kind::Restore) => format!("{what} restored"),
-        Some(Kind::EmptyBin) => format!("{} deleted for good", items(done)),
+        Some(Kind::EmptyBin) => format!("{what} deleted for good"),
         Some(Kind::Undo) => "Undone".into(),
         Some(Kind::Redo) => "Done again".into(),
         None => "Done".into(),
@@ -335,6 +411,7 @@ pub fn trouble(why: &Trouble) -> String {
         Trouble::Differs => {
             "The copy was not the same as the file. The file is where it was".into()
         }
+        // Whoever knows the job says after this where that is.
         Trouble::Half(name) => {
             format!("The file it came from is gone. What was copied is kept as “{name}”")
         }
@@ -356,6 +433,21 @@ pub fn trouble(why: &Trouble) -> String {
             "Another job that is not done needs this file. Let it finish, or cancel it".into()
         }
         Trouble::NoNote => "Windows kept no note of where it was. You can move it out".into(),
+        Trouble::Broken(side, code) => {
+            use fileops::job::Side;
+            let what = match side {
+                Side::Read => "The drive could not read this file",
+                Side::Write => "The drive could not write this file",
+                // In the middle of a copy Windows does not say which of the
+                // two it was.
+                Side::Either => "A drive could not read or write this file",
+            };
+            format!("{what}. Windows gives error {code}")
+        }
+        Trouble::Failing => {
+            "The drive has trouble with one file after another. Look at it before you try again"
+                .into()
+        }
     })
 }
 /// Said about a file that was done.
@@ -366,7 +458,7 @@ pub fn note(note: &Note) -> String {
         Note::Mark => "The mark that it came from the internet was left out".into(),
         Note::Streams => "Something kept with the file did not fit on the drive".into(),
         Note::Binned => "It went to the Recycle Bin".into(),
-        Note::Stays(why) => format!("The file is still where it was. {}", trouble(why)),
+        Note::Stays(why) => format!("It is still where it was. {}", trouble(why)),
         Note::OldNamed(name) => format!("The old file is now called “{name}”"),
         Note::OldAside(name) => format!("The old file is in the folder “{name}”"),
         Note::Named(name) => format!("It is called “{name}”, for its name was taken"),
@@ -382,6 +474,43 @@ pub fn note(note: &Note) -> String {
             format!("Its old folder leads somewhere else now. It is in {folder}")
         }
     })
+}
+/// What there is of a file under a name of ours, because it did not arrive
+/// whole or could not have its own.
+pub fn half(e: &Ended) -> Option<&Name> {
+    let left = |n: &Note| matches!(n, Note::Left(_));
+    match (&e.end, e.notes.iter().find(|n| left(n))) {
+        (End::Failed(Trouble::Half(name)), _) | (_, Some(Note::Left(name))) => Some(name),
+        _ => None,
+    }
+}
+/// The folder that lies in: the one the file was on its way to.
+pub fn half_is_in(job: &Job, path: &Path) -> String {
+    let about = &job.about;
+    let Some(to) = &about.to else {
+        return "where it was going".into();
+    };
+    let top = about.first.parent();
+    let deep = top.and_then(|top| path.parent()?.strip_prefix(top).ok());
+    match deep {
+        Some(deep) if deep.as_os_str().is_empty() => format!("in “{}”", name(to)),
+        // One folder was chosen, so what lay in it goes as deep again.
+        Some(deep) if about.count == 1 => {
+            let at = Path::new(to.file_name().unwrap_or(to.as_os_str())).join(deep);
+            format!("in “{}”", plain(at.to_string_lossy().into_owned()))
+        }
+        // Of several nobody can say here which one it came from.
+        _ => format!("somewhere in “{}”", name(to)),
+    }
+}
+/// The same in one sentence, for a line that also says what became of the
+/// others. None where nothing of the file is there.
+pub fn half_left(job: &Job, path: &Path, e: &Ended) -> Option<String> {
+    let (as_name, at) = (half(e)?, half_is_in(job, path));
+    Some(plain(format!(
+        "What was written of “{}” is kept {at} as “{as_name}”",
+        name(path)
+    )))
 }
 /// Over a list of questions.
 pub fn title(all: &[Question]) -> String {
@@ -465,19 +594,57 @@ pub fn answer(clash: &Clash, answer: Answer) -> &'static str {
         (Answer::Yes, _) => "Go on without it",
     }
 }
-/// The one file that was not done, and why, for the line at the foot.
-pub fn failed(path: &Path, why: &Trouble) -> String {
-    format!("“{}” is left. {}", name(path), trouble(why))
+/// Files of another program that are not where they were, so nobody can try
+/// again. Said instead of the reason, which would tell the person to do so.
+const TAKEN: &str = "The files that are left are not there any more. The program they came from may have removed them";
+pub const TAKEN_ONE: &str =
+    "It is not there any more. The program it came from may have removed it";
+/// The same for the line of a job. `one` is the only file that is left of it.
+pub fn taken(job: &Job, one: Option<&Path>) -> String {
+    let what = match (&job.state, one) {
+        (State::Over(_), Some(one)) => return format!("“{}” is left. {TAKEN_ONE}", name(one)),
+        (State::Over(Over::Refused(_)), _) => nothing(job),
+        (State::Over(_), _) => over(job),
+        _ => doing(job),
+    };
+    format!("{what}. {TAKEN}")
 }
-/// All there is to say about one file of a report.
-pub fn ended(e: &Ended) -> String {
+/// The one file that was not done, and why, for the line at the foot. Where
+/// nobody has said which one it was, it is said of the job.
+pub fn failed(job: &Job, path: &Path, why: &Trouble) -> String {
+    let what = match job.kind {
+        _ if path.as_os_str().is_empty() => return over(job),
+        // It never was there.
+        Some(Kind::NewFolder) => not_made(path),
+        _ => format!("“{}” is left", name(path)),
+    };
+    format!("{what}. {}", reason(job, path, why))
+}
+fn not_made(path: &Path) -> String {
+    match path.as_os_str().is_empty() {
+        true => "The folder was not made".into(),
+        false => format!("“{}” was not made", name(path)),
+    }
+}
+/// All there is to say about one file of the report of a job.
+pub fn ended(job: &Job, path: &Path, e: &Ended) -> String {
     let end = match &e.end {
         End::Done => None,
         End::Nothing => Some("It is the same file".into()),
         End::Skipped => Some("Skipped".into()),
         End::Cancelled => Some("Cancelled".into()),
-        End::Failed(why) => Some(trouble(why)),
+        End::Failed(why) => Some(reason(job, path, why)),
     };
-    let all = end.into_iter().chain(e.notes.iter().map(note));
-    all.collect::<Vec<_>>().join(". ")
+    let notes = e.notes.iter().map(|n| match n {
+        Note::Left(_) => format!("{} {}", note(n), half_is_in(job, path)),
+        n => note(n),
+    });
+    end.into_iter().chain(notes).collect::<Vec<_>>().join(". ")
+}
+/// Why this file of a job was not done.
+fn reason(job: &Job, path: &Path, why: &Trouble) -> String {
+    match why {
+        Trouble::Half(_) => format!("{} {}", trouble(why), half_is_in(job, path)),
+        why => trouble(why),
+    }
 }

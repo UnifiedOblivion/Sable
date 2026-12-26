@@ -11,10 +11,15 @@ use super::{
     News, Post,
 };
 use files::{Choices, First, Loaded, Ordered};
-use platform_win::{apart, clipboard, listing::*, storage, Apartment};
+use platform_win::{
+    apart, clipboard,
+    listing::{self, *},
+    storage, Apartment,
+};
 use render::{Image, Preferences};
 use std::{
     collections::HashMap,
+    ffi::OsString,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -22,7 +27,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HWND};
 
 /// A folder that is ready waits this long at most for its first icons.
 pub const ICONS: Duration = Duration::from_millis(60);
@@ -41,6 +46,24 @@ const SHELL: Duration = Duration::from_millis(200);
 /// Before the process ends it is waited for no longer than this.
 const READS: Duration = Duration::from_secs(3);
 
+/// More files than this are not looked for. Nobody reads as many, and each
+/// takes about as much memory as one in a folder.
+const MOST: usize = 100_000;
+/// Between two parts of what a search has found, at least.
+const BETWEEN: Duration = Duration::from_millis(60);
+
+/// What is looked for in a folder and in all below it.
+pub struct Hunt {
+    pub ticket: u64,
+    pub path: PathBuf,
+    /// The words of the filter.
+    pub text: String,
+    pub sort: Sort,
+    pub choices: Choices,
+    /// Of an icon, in pixels.
+    pub px: u32,
+    pub hands: usize,
+}
 /// What will be seen of a folder first, by what the user has chosen.
 #[derive(Clone, Debug)]
 pub struct View {
@@ -69,6 +92,9 @@ pub struct Work {
     typed: Arc<AtomicUsize>,
     /// How many threads read what is pinned.
     reading: Arc<AtomicUsize>,
+    /// How many parts searches have told. Each that still goes on has it too.
+    #[cfg(test)]
+    pub hunts: Arc<AtomicUsize>,
     keeping: Arc<Mutex<Option<Vec<u8>>>>,
     /// Held by whoever writes that.
     writes: Arc<Mutex<()>>,
@@ -105,6 +131,8 @@ impl Work {
             stops: HashMap::new(),
             typed: Default::default(),
             reading: Default::default(),
+            #[cfg(test)]
+            hunts: Default::default(),
             keeping: Default::default(),
             writes: Default::default(),
             held: false,
@@ -142,6 +170,80 @@ impl Work {
             if !stop.load(Ordering::Relaxed) {
                 post.send(News::Loaded(ticket, Box::new(answer)))
             }
+        })
+    }
+    /// Look for files in a folder and in all below it. What is found goes to
+    /// the window in parts: the next one once the last was in a picture, and
+    /// not before it has rested as long as eight of them take.
+    pub fn below(&mut self, of: Hunt) {
+        let stop = Arc::new(AtomicBool::new(false));
+        self.stops.insert(of.ticket, stop.clone());
+        let post = self.post.clone();
+        #[cfg(test)]
+        let hunts = self.hunts.clone();
+        away("below", move || {
+            #[cfg(test)]
+            let _goes_on = hunts.clone();
+            let Hunt {
+                ticket,
+                path,
+                text,
+                sort,
+                ..
+            } = of;
+            let laid = |list: Listing| {
+                let names = Arc::new(by_name(&list));
+                let (order, groups) = in_order(&list, &names, sort, of.px);
+                Loaded {
+                    path: path.clone(),
+                    list: Arc::new(list),
+                    names,
+                    order,
+                    groups,
+                    sort,
+                    at: None,
+                    free: None,
+                }
+            };
+            let mut held = Arc::new(());
+            let mut next = Instant::now() + BETWEEN;
+            let mut tell = |list: &Listing, reached: Reached| {
+                let began = Instant::now();
+                if began < next || Arc::strong_count(&held) > 1 {
+                    return false;
+                }
+                held = Arc::new(());
+                let found = ::files::Found {
+                    loaded: laid(list.clone()),
+                    reached,
+                    end: false,
+                    held: held.clone(),
+                };
+                post.send(News::Below(ticket, Box::new(Ok(found))));
+                next = Instant::now() + BETWEEN.max(began.elapsed() * 8);
+                #[cfg(test)]
+                hunts.fetch_add(1, Ordering::Relaxed);
+                true
+            };
+            let seen = of.choices.seen();
+            let below = Below {
+                top: &path,
+                hands: of.hands,
+                most: MOST,
+                seen: &|list, i| seen.shows(|mark| list.is(i, mark)),
+                wanted: &|list| ::files::matches(list, &text),
+            };
+            let all = listing::below(&below, &stop, &mut tell);
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let all = all.map(|(list, reached)| ::files::Found {
+                loaded: laid(list),
+                reached,
+                end: true,
+                held: Arc::new(()),
+            });
+            post.send(News::Below(ticket, Box::new(all)))
         })
     }
     pub fn stop(&mut self, ticket: u64) {
@@ -187,12 +289,23 @@ impl Work {
     }
     /// Start the programs of files, one after another.
     pub fn open(&self, hwnd: HWND, paths: Vec<PathBuf>) {
+        if cfg!(test) {
+            println!("OPENS {paths:?}");
+            // Only the tour that looks for the code of others goes on. Its
+            // file is of the tests' own type, which their own library opens.
+            if std::env::var_os("SABLE_TOUR").is_none() {
+                return;
+            }
+        }
         let (post, hwnd) = (self.post.clone(), hwnd.0 as isize);
         away("open", move || {
             for path in paths {
                 if opens_inside(&path) {
                     // Another maker's library would come into this process.
                     post.send(News::OpensInside(hwnd, path));
+                    continue;
+                }
+                if cfg!(test) {
                     continue;
                 }
                 let done = open_file(&path);
@@ -202,14 +315,48 @@ impl Work {
     }
     /// Start a program where a folder is. Not every PC has the terminal.
     pub fn start(&self, hwnd: HWND, program: &'static str, folder: PathBuf) {
+        #[cfg(test)]
+        {
+            let _ = hwnd;
+            println!("STARTS {program} in {folder:?}")
+        }
+        #[cfg(not(test))]
+        self.start_really(hwnd, program, folder)
+    }
+    #[cfg_attr(test, allow(dead_code))]
+    fn start_really(&self, hwnd: HWND, program: &'static str, folder: PathBuf) {
         let (post, hwnd) = (self.post.clone(), hwnd.0 as isize);
         away("start", move || {
+            // Never one that only lies in that folder under this name.
+            let start = |name: &str, words| match program_called(name) {
+                Some(path) => start_in(path.as_os_str(), words, &folder),
+                None => Opened::Failed(ERROR_FILE_NOT_FOUND.0),
+            };
             let words = (program == "wt").then_some("-d .");
-            let mut done = start_in(program, words, &folder);
+            let mut done = start(program, words);
             if program == "wt" && matches!(done, Opened::Failed(_)) {
-                done = start_in("powershell", None, &folder)
+                done = start("powershell", None)
             }
             post.send(News::Opened(hwnd, program.into(), done))
+        })
+    }
+    /// Start what somebody has written into the path box: a program, by its
+    /// path, or a page of the web.
+    pub fn run(&self, hwnd: HWND, what: OsString, folder: PathBuf) {
+        #[cfg(test)]
+        {
+            let _ = hwnd;
+            println!("RUNS {what:?} in {folder:?}")
+        }
+        #[cfg(not(test))]
+        self.run_really(hwnd, what, folder)
+    }
+    #[cfg_attr(test, allow(dead_code))]
+    fn run_really(&self, hwnd: HWND, what: OsString, folder: PathBuf) {
+        let (post, hwnd) = (self.post.clone(), hwnd.0 as isize);
+        away("start", move || {
+            let done = start_in(&what, None, &folder);
+            post.send(News::Opened(hwnd, what.into(), done))
         })
     }
     pub fn copy(&self, hwnd: HWND, text: String) {
@@ -247,7 +394,7 @@ impl Work {
             } else {
                 watch(&path, at, since, tell()).into_iter().collect()
             };
-            post.send(News::Watching(path, all))
+            post.send(News::Watching(path, at, all))
         })
     }
     /// What stands at the side and on the pages. A drive that does not answer
@@ -541,7 +688,7 @@ fn first_icons(l: &Loaded, v: &View, icons: &Arc<Icons>) -> (Vec<(Box<str>, Kind
         }
         if v.may_look && has_own_icon(ending) && !l.list.is(i, AWAY) {
             let binned = l.list.binned(i).map(|b| b.place.clone());
-            let path = binned.unwrap_or_else(|| l.path.join(l.list.part(i)));
+            let path = binned.unwrap_or_else(|| l.list.path_in(&l.path, i));
             wait += usize::from(icons.own(&l.list, entry, path, px, &send, &mut own))
         }
     }

@@ -5,7 +5,7 @@ use super::{
 };
 use platform_win::now;
 use std::{
-    sync::mpsc,
+    sync::{atomic::Ordering::SeqCst, mpsc},
     time::{Duration, Instant},
 };
 
@@ -145,6 +145,334 @@ fn steps_come_one_after_another() {
     s.room.end()
 }
 
+/// Whoever comes to a worker is told of all open jobs. Only one that was not
+/// named by then is asked for, and an answer of the worker before says nothing.
+#[test]
+fn only_a_job_that_was_not_named_has_ended() {
+    let mut b = Board::default();
+    let begun = || Hear::Begun(9, Kind::Copy, talked::About::default(), vec![]);
+    for n in [1, 2] {
+        b.hear(n, begun(), 0.);
+    }
+    b.small.insert(50, Small::Past);
+    b.hear(50, Hear::Past(vec![]), 0.);
+    b.hear(0, Hear::Hello(VERSION), 0.);
+    assert_eq!((&b.unnamed[..], b.is_told), (&[1, 2][..], false));
+    b.hear(2, begun(), 0.);
+    b.small.insert(51, Small::Past);
+    b.hear(51, Hear::Past(vec![]), 0.);
+    assert_eq!((&b.unnamed[..], b.is_told), (&[1][..], true));
+    // One that leaves names nothing, and the next one does.
+    b.hear(0, Hear::Hello(VERSION), 0.);
+    b.hear(0, Hear::Leaving, 0.);
+    assert!(b.unnamed.is_empty());
+    // It is not on record any more, so nobody says that it was cancelled.
+    assert_eq!(b.hear(1, Hear::Dropped, 0.), Some(Said::Over(1)));
+    assert!(b.job(1).is_none() && b.job(2).is_some());
+}
+/// The engine counts folders and what lies in them alike. Nothing is called
+/// done of which only a part is, no folder is counted as a file, and one that
+/// stands there for a file in it has no trouble of its own.
+#[test]
+fn an_end_counts_no_folder_and_says_what_is_done_in_part() {
+    let end = |end, notes: &[Note]| Ended {
+        end,
+        notes: notes.to_vec(),
+    };
+    let busy = || end(End::Failed(Trouble::Busy(vec![])), &[]);
+    let stays = || end(End::Done, &[Note::Stays(Trouble::NotEmpty)]);
+    let full = || end(End::Failed(Trouble::NotEmpty), &[]);
+    let (skipped, ended) = (|| end(End::Skipped, &[]), || end(End::Cancelled, &[]));
+    let missing = || end(End::Failed(Trouble::Missing), &[]);
+    // What is done, with the folders and without. A `/` ends a folder.
+    type Rest = Vec<(&'static str, Ended)>;
+    type Case = (Kind, usize, [u32; 2], Rest, &'static str, usize);
+    let all: [Case; 18] = [
+        (Kind::Move, 1, [7, 5], vec![], "“Trip” moved", 0),
+        (Kind::Move, 3, [7, 5], vec![], "3 items moved", 0),
+        // A flat list, of which each one is known.
+        (
+            Kind::Copy,
+            4,
+            [1, 1],
+            vec![("a", busy()), ("b", skipped()), ("c", ended())],
+            "1 item copied, 1 not, 1 skipped, 1 cancelled",
+            1,
+        ),
+        (Kind::Copy, 1, [0, 0], vec![("Trip/", busy())], "1 not", 1),
+        (
+            Kind::Copy,
+            1,
+            [0, 0],
+            vec![("Trip/", skipped())],
+            "1 skipped",
+            0,
+        ),
+        // Something in a folder was left. On one drive another folder in it may
+        // have gone as a whole.
+        (
+            Kind::Move,
+            1,
+            [4, 3],
+            vec![("Trip/", stays()), ("Trip/a", busy())],
+            "“Trip” moved in part, 1 not",
+            1,
+        ),
+        (
+            Kind::Move,
+            1,
+            [0, 0],
+            vec![("Trip/", stays()), ("Trip/a", skipped())],
+            "1 skipped",
+            0,
+        ),
+        (
+            Kind::Move,
+            2,
+            [4, 3],
+            vec![
+                ("Trip/", stays()),
+                ("Trip/sea/", stays()),
+                ("Trip/sea/a", skipped()),
+            ],
+            "Some of it moved, 1 skipped",
+            0,
+        ),
+        (
+            Kind::Delete,
+            1,
+            [4, 3],
+            vec![("Trip/", full()), ("Trip/a", busy())],
+            "3 files deleted, 1 not",
+            1,
+        ),
+        // Somebody has put something in meanwhile.
+        (
+            Kind::Move,
+            1,
+            [4, 3],
+            vec![("Trip/", stays())],
+            "“Trip” moved",
+            1,
+        ),
+        (
+            Kind::Copy,
+            1,
+            [5, 4],
+            vec![("Trip/d/", ended()), ("Trip/d/a", ended())],
+            "4 files copied, 1 cancelled",
+            0,
+        ),
+        // Only folders are there by now, or only folders are missing.
+        (
+            Kind::Copy,
+            1,
+            [2, 0],
+            vec![("Trip/a", ended())],
+            "“Trip” copied in part, the rest cancelled",
+            0,
+        ),
+        (
+            Kind::Copy,
+            1,
+            [2, 1],
+            vec![("Trip/d/", ended())],
+            "1 file copied, the rest cancelled",
+            0,
+        ),
+        // Nobody knows what is in a folder that was not opened, or whether what
+        // was named and is not there was one.
+        (
+            Kind::Copy,
+            1,
+            [5, 4],
+            vec![("Trip/d/", missing())],
+            "“Trip” copied in part, 1 not",
+            1,
+        ),
+        (
+            Kind::Copy,
+            2,
+            [5, 4],
+            vec![("a", missing())],
+            "Some of it copied, 1 not",
+            1,
+        ),
+        // It has a word to it, and is one more that is done.
+        (
+            Kind::Copy,
+            1,
+            [3, 2],
+            vec![
+                ("Trip/a", end(End::Done, &[Note::InUse])),
+                ("Trip/b", busy()),
+            ],
+            "3 files copied, 1 not",
+            2,
+        ),
+        (
+            Kind::EmptyBin,
+            0,
+            [9, 7],
+            vec![("Trip/", busy())],
+            "9 items deleted for good, 1 not",
+            1,
+        ),
+        (
+            Kind::Undo,
+            3,
+            [2, 2],
+            vec![("a", busy())],
+            "Undone in part, 1 not",
+            1,
+        ),
+    ];
+    for (i, (kind, count, [done, files], rest, says, told)) in all.into_iter().enumerate() {
+        let mut b = Board::default();
+        let about = talked::About {
+            first: r"C:\from\Trip".into(),
+            count: count as u32,
+            to: None,
+        };
+        b.hear(1, Hear::Begun(9, kind, about, vec![]), 0.);
+        let from = Path::new(r"C:\from");
+        let folders = rest.iter().enumerate().filter(|(_, r)| r.0.ends_with('/'));
+        let folders = folders.map(|(i, _)| i as u32).collect();
+        let path = |p: &str| from.join(p.trim_end_matches('/'));
+        let rest = rest.into_iter().map(|(p, e)| (path(p), e)).collect();
+        let report = Report {
+            id: 9,
+            kind,
+            done,
+            rest,
+            files,
+            folders,
+        };
+        b.hear(1, Hear::Ended(report), 0.);
+        let job = b.job(1).unwrap();
+        assert_eq!(
+            (over(job).as_str(), job.told().count()),
+            (says, told),
+            "{i}"
+        )
+    }
+}
+/// So many files lie in this folder and below it.
+fn files_in(room: &Room, at: &str) -> usize {
+    fn count(at: &Path) -> usize {
+        let all = std::fs::read_dir(at).into_iter().flatten().flatten();
+        all.map(|e| match e.file_type().unwrap().is_dir() {
+            true => count(&e.path()),
+            false => 1,
+        })
+        .sum()
+    }
+    count(&room.at(at))
+}
+/// `a/trip` with twelve files in three folders, and one with nothing in it.
+fn trip(room: &Room, text: &str) -> PathBuf {
+    for i in 0..12 {
+        room.file(&format!("a/trip/d{}/{i}.bin", i % 3), text);
+    }
+    room.folder("a/trip/empty");
+    room.folder("b");
+    room.at("a/trip")
+}
+/// What is said is what lies there, by the reports of the real worker: for a
+/// copy, and for a move to another drive.
+#[test]
+fn half_of_a_folder_is_told_in_files() {
+    for moves in [false, true] {
+        let mut s = Stage::new("half");
+        let trip = trip(&s.room, &"x".repeat((1 << 20) + 1));
+        let to = s.room.at("b");
+        *s.room.rules.other.lock().unwrap() = Some(to.clone());
+        s.room.rules.slow.store(60, SeqCst);
+        let ask = match moves {
+            true => Ask::Move(vec![trip], to),
+            false => Ask::Copy(vec![trip], to, false),
+        };
+        let n = s.jobs.ask(ask);
+        s.until("some of it", |b, _| {
+            b.job(n).unwrap().share().is_some_and(|s| s > 0.3)
+        });
+        s.jobs.cancel(n);
+        let report = s.done(n);
+        let (left, came) = (files_in(&s.room, "a"), files_in(&s.room, "b"));
+        assert!(came > 1 && came < 12, "{came}");
+        assert_eq!(left, if moves { 12 - came } else { 12 });
+        assert!(report.done > report.files, "folders were made: {report:?}");
+        let did = if moves { "moved" } else { "copied" };
+        let job = s.jobs.board.job(n).unwrap();
+        let says = format!("{came} files {did}, {} cancelled", 12 - came);
+        assert_eq!(over(job), says, "{report:?}");
+        drop(s.jobs);
+        s.room.end()
+    }
+}
+/// The same where something is left, each time with what the worker reports.
+#[test]
+fn only_what_is_a_file_is_told_as_one() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let hold = |path: PathBuf| {
+        let mut how = std::fs::OpenOptions::new();
+        how.read(true).share_mode(0).open(path).unwrap()
+    };
+    // The folder goes to another drive, or stays on its own.
+    let stage = |other: bool| {
+        let s = Stage::new("left");
+        let trip = trip(&s.room, "x");
+        let to = s.room.at("b");
+        if other {
+            *s.room.rules.other.lock().unwrap() = Some(to.clone())
+        }
+        (s, trip, to)
+    };
+    let ends = |mut s: Stage, n: u128, says: &str, came: usize| {
+        let report = s.done(n);
+        let job = s.jobs.board.job(n).unwrap();
+        assert_eq!(over(job), says, "{report:?}");
+        assert_eq!(files_in(&s.room, "b"), came, "{says}");
+        drop(s.jobs);
+        s.room.end()
+    };
+    // Somebody has one of the files open.
+    for (moves, did) in [(false, "copied"), (true, "moved")] {
+        let (mut s, trip, to) = stage(true);
+        let held = hold(trip.join("d1/4.bin"));
+        let n = s.jobs.ask(match moves {
+            true => Ask::Move(vec![trip], to),
+            false => Ask::Copy(vec![trip], to, false),
+        });
+        ends(s, n, &format!("11 files {did}, 1 not"), 11);
+        drop(held)
+    }
+    // A folder that nobody may open has files, and nobody knows how many.
+    let (mut s, trip, to) = stage(true);
+    *s.room.rules.closed.lock().unwrap() = Some(trip.join("d1"));
+    let n = s.jobs.ask(Ask::Copy(vec![trip], to, false));
+    ends(s, n, "“trip” copied in part, 1 not", 8);
+    // What was named and is not there may have been a folder.
+    let (mut s, trip, to) = stage(true);
+    let gone = trip.with_file_name("gone");
+    let n = s.jobs.ask(Ask::Copy(vec![trip, gone], to, false));
+    ends(s, n, "Some of it copied, 1 not", 12);
+    // On its drive a folder goes as a whole: two of these three did.
+    let (mut s, trip, to) = stage(false);
+    s.room.file("b/trip/d0/3.bin", "old, longer");
+    let n = s.jobs.ask(Ask::Move(vec![trip], to));
+    let q = s.asked(n);
+    s.jobs.answer(n, vec![(q[0].id, Answer::Skip)]);
+    ends(s, n, "“trip” moved in part, 1 skipped", 12);
+    // Deleted for good, one by one.
+    let (mut s, trip, _) = stage(false);
+    let held = hold(trip.join("d1/4.bin"));
+    let n = s.jobs.ask(Ask::Delete(vec![trip]));
+    let q = s.asked(n);
+    s.jobs.answer(n, vec![(q[0].id, Answer::Yes)]);
+    ends(s, n, "11 files deleted, 1 not", 0);
+    drop(held)
+}
 /// What Undo would take back while something is copied is not that copy, so
 /// it takes back nothing.
 #[test]
@@ -199,7 +527,7 @@ fn a_question_is_answered_by_its_number() {
     let report = s.done(n);
     assert_eq!(report.done, 2);
     let job = s.jobs.board.job(n).unwrap();
-    assert_eq!(over(job), "2 items moved");
+    assert_eq!(over(job), "2 items moved, 1 skipped");
     assert!(!job.has_trouble(), "the user has left it out");
     assert_eq!(s.room.names("b"), ["0 (2).txt", "0.txt", "1.txt", "2.txt"]);
     assert_eq!(
@@ -275,7 +603,7 @@ fn what_could_not_be_done_is_told() {
         (path, ended.end.clone()),
         (&gone, End::Failed(Trouble::Missing))
     );
-    assert_eq!(words::ended(ended), "It is not here any more");
+    assert_eq!(words::ended(job, path, ended), "It is not here any more");
     // Seen, it leaves, and does not come back when it is told once more.
     let report = s.done(n);
     s.jobs.seen(n);
@@ -283,6 +611,56 @@ fn what_could_not_be_done_is_told() {
     assert!(again.is_none() && s.jobs.board.jobs.is_empty());
     drop(s.jobs);
     s.room.end()
+}
+
+/// Whoever ends a job without its drive has a half file there. It is named with
+/// the folder it lies in, as far as that is known for sure.
+#[test]
+fn a_half_file_is_named_with_its_folder() {
+    let name = Name::text(".sable-1-0.tmp").unwrap();
+    let ends = [
+        Ended {
+            end: End::Cancelled,
+            notes: vec![Note::Left(name.clone())],
+        },
+        Ended {
+            end: End::Failed(Trouble::Half(name)),
+            notes: vec![],
+        },
+    ];
+    let mut job = Job::new(1);
+    job.kind = Some(Kind::Move);
+    job.about = About {
+        first: r"C:\a\Trip".into(),
+        count: 1,
+        to: Some(r"E:\Stick".into()),
+        of: None,
+    };
+    for (count, path, at) in [
+        (1, r"C:\a\Trip", "in “Stick”"),
+        (1, r"C:\a\Trip\d1\x.bin", r"in “Stick\Trip\d1”"),
+        // It may have been chosen in a search, or lie in a folder that was.
+        (2, r"C:\a\Trip\d1\x.bin", "somewhere in “Stick”"),
+        (2, r"C:\a\x.bin", "in “Stick”"),
+        (2, r"C:\other\x.bin", "somewhere in “Stick”"),
+    ] {
+        job.about.count = count;
+        let path = Path::new(path);
+        for e in &ends {
+            let said = words::ended(&job, path, e);
+            assert!(said.ends_with(&format!("“.sable-1-0.tmp” {at}")), "{said}");
+            let half = words::half_left(&job, path, e).unwrap();
+            let file = words::name(path);
+            let wanted = format!("What was written of “{file}” is kept {at} as “.sable-1-0.tmp”");
+            assert_eq!(half, wanted)
+        }
+        let why = Trouble::Half(Name::text("x").unwrap());
+        assert!(words::failed(&job, path, &why).ends_with(at))
+    }
+    job.about.to = Some(r"E:\".into());
+    job.about.count = 1;
+    let half = words::half_left(&job, Path::new(r"C:\a\Trip\x"), &ends[0]);
+    assert!(half.unwrap().contains(r"in “E:\Trip”"));
 }
 
 /// A name may hold signs that turn the letters after them round, and then it
@@ -310,7 +688,7 @@ fn no_name_turns_the_words_round() {
         doing(&job),
         words::behind(&job),
         turn(&turned),
-        words::failed(bad, &Trouble::Half(name())),
+        words::failed(&job, bad, &Trouble::Half(name())),
         words::trouble(&Trouble::Busy(vec![holder])),
         words::note(&Note::OldNamed(name())),
         words::note(&Note::Elsewhere(bad.join("x"))),
@@ -394,8 +772,8 @@ fn a_job_outlives_its_worker() {
         to: Some(r"C:\b".into()),
     };
     let begun = || Hear::Begun(3, Kind::Copy, about.clone(), vec![]);
-    b.asked(7, Kind::Copy, About::default());
-    b.asked(8, Kind::Move, About::default());
+    b.asked(7, Kind::Copy, About::default(), true);
+    b.asked(8, Kind::Move, About::default(), true);
     let far = |b: &Board, n| how_far(b.job(n).unwrap(), 0.);
     b.hear(7, begun(), 0.);
     assert_eq!(b.hear(7, Hear::Waits(Some(8)), 0.), Some(Said::Job(7)));

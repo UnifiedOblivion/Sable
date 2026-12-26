@@ -518,6 +518,9 @@ impl Hands {
     /// The question a step needs, if it needs one and has no yes to just
     /// this. `work` is what the step comes to with this control.
     fn asks(&self, q: &Question, s: &Seen, work: &Work, terms: &Terms) -> Done<Option<Worked>> {
+        if self.strip && *work == Work::Choose && s.kind == Kind::Tab {
+            return Ok(None);
+        }
         let window = list::tidy(&title(q.ward.window()));
         // Nobody hears of what is searched for, and a level is no word.
         let words = match work {

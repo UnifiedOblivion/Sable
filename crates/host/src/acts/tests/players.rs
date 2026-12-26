@@ -92,6 +92,7 @@ pub fn row(title: &str, by: &str) -> Row {
     Row {
         cells: [title, by, "Some Album", "3:05"].map(str::to_owned).into(),
         length: Some(185),
+        ..Row::default()
     }
 }
 /// An album or an artist.
@@ -99,7 +100,7 @@ fn card(title: &str, by: &str) -> Row {
     let cells = [title, by].into_iter().filter(|c| !c.is_empty());
     Row {
         cells: cells.map(str::to_owned).collect(),
-        length: None,
+        ..Row::default()
     }
 }
 fn kind(order: &Order) -> (&'static str, String) {

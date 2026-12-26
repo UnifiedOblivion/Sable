@@ -16,6 +16,11 @@ use std::{
 const COMES_UP: Duration = Duration::from_secs(10);
 /// A worker that goes away this often in a row is not asked again.
 const BREAKS: u32 = 3;
+/// How long nobody is started after a worker that was asked to leave. Whoever
+/// asked it wants the lock, looks for it many times a second, and another
+/// worker would often have it first. It is far more than an update needs, also
+/// on a busy PC. When none comes, or one gives up, the job goes on after that.
+const MAKES_WAY: Duration = Duration::from_secs(5);
 
 type Heard = Box<dyn Fn(u128, Hear) + Send + Sync>;
 type Start = Box<dyn Fn() -> io::Result<()> + Send + Sync>;
@@ -38,6 +43,15 @@ struct State {
     /// In the order they were asked. When a worker goes away, the next one is
     /// asked again, in the same order and with the same numbers.
     open: Vec<Sent>,
+    /// What was said to a worker that may not have heard it. One that is just
+    /// going lets a window in and never listens. Then the next one hears this.
+    /// "Try again" is in here until it is answered, and all else that is not in
+    /// `open` until this worker has said a word.
+    unheard: Vec<(u128, Say)>,
+    /// This worker has said something.
+    greeted: bool,
+    /// When the last worker went, if it went because it was asked to.
+    left: Option<Instant>,
     pipe: Option<Arc<Pipe>>,
     closed: bool,
     /// The thread that talks has ended.
@@ -187,9 +201,15 @@ impl Client {
     }
     /// A drive has come back: try again what waits for it. Also starts a
     /// worker and hears all there is to hear, for a window that has just come
-    /// and for which `journal::has_news`.
+    /// and for which `journal::has_news`. A job whose drive fails for file
+    /// after file is let alone.
     pub fn resume(&self) {
         self.send(Say::Resume);
+    }
+    /// The user has pressed "Try again" for this job. It goes on whatever it
+    /// waits for, and what else waits for a drive is tried as well.
+    pub fn again(&self, number: u128) {
+        self.send(Say::Again(number));
     }
     pub fn seen_lost(&self) {
         self.send(Say::SeenLost);
@@ -226,10 +246,15 @@ fn unique() -> u128 {
 }
 /// The worker answers this one, so it is asked again when the worker goes.
 fn has_an_answer(say: &Say) -> bool {
-    !matches!(
+    let has_none = matches!(
         say,
-        Say::Answer(..) | Say::Cancel | Say::Resume | Say::SeenLost | Say::Seen(_) | Say::Leave
-    )
+        Say::Answer(..) | Say::Cancel | Say::SeenLost | Say::Seen(_) | Say::Leave
+    );
+    !has_none && !is_try_again(say)
+}
+/// It is said until a worker has heard it, and no window waits for that.
+fn is_try_again(say: &Say) -> bool {
+    matches!(say, Say::Resume | Say::Again(_))
 }
 fn is_the_last_word(hear: &Hear) -> bool {
     !matches!(
@@ -307,7 +332,11 @@ impl Inner {
             };
             let mut state = self.state.lock().unwrap();
             state.pipe = None;
-            state.queue.retain(|(_, s)| !matches!(s, Say::Answer(..)));
+            state.greeted = false;
+            let first = std::mem::take(&mut state.unheard).into_iter();
+            let then = std::mem::take(&mut state.queue).into_iter();
+            let then = then.filter(|(_, s)| !matches!(s, Say::Answer(..)));
+            state.queue = first.chain(then).collect();
             drop(state);
             self.leave_word()
         }
@@ -355,12 +384,20 @@ impl Inner {
                     waits: false,
                 })
             }
+            // What has an answer is in `open`, and so is what was ended. What has
+            // none was only of use to that worker, but for these.
+            let again = is_try_again(&say);
+            let keep = again || matches!(say, Say::SeenLost | Say::Seen(_));
+            if keep && (!state.greeted || again) {
+                state.unheard.push((number, say.clone()))
+            }
             drop(state);
             if pipe.write(&frame(number, &say)).is_err() {
-                // What has an answer is in `open`, and so is what was ended.
-                // What has none was only of use to that worker, but for these.
-                if matches!(say, Say::Resume | Say::SeenLost | Say::Seen(_)) {
-                    self.state.lock().unwrap().queue.push_front((number, say))
+                // Whatever that worker has said, it did not hear this.
+                if keep {
+                    let mut state = self.state.lock().unwrap();
+                    state.unheard.retain(|u| u.0 != number);
+                    state.queue.push_front((number, say))
                 }
                 return;
             }
@@ -369,14 +406,23 @@ impl Inner {
     /// The thread that reads. True when something came to its end, or as far as
     /// it can come now.
     fn listen(&self, pipe: &Pipe) -> bool {
-        let mut good = false;
+        let (mut good, mut leaves) = (false, false);
         while let Ok((number, hear)) = unframe::<Hear>(|into| pipe.read(into)) {
             // Something of a newer worker that this window cannot know.
             let Some(hear) = hear else { continue };
+            // It has heard "try again", and that is all this says.
+            let answers = number != 0 && matches!(hear, Hear::Hello(_));
             {
                 let mut state = self.state.lock().unwrap();
+                // It stays for a while, and listens. But its time may end
+                // before it has come to what is said later.
+                state.greeted = true;
+                let open = |(n, say): &(u128, Say)| is_try_again(say) && *n != number;
+                state.unheard.retain(open);
+                good |= answers;
                 let waits = matches!(hear, Hear::Halted(_));
-                good |= waits || hear == Hear::Leaving;
+                leaves |= hear == Hear::Leaving;
+                good |= waits || leaves;
                 if is_the_last_word(&hear) {
                     good = true;
                     state.open.retain(|s| s.number != number)
@@ -384,14 +430,20 @@ impl Inner {
                     s.waits = waits
                 }
             }
-            (self.heard)(number, hear)
+            if !answers {
+                (self.heard)(number, hear)
+            }
         }
-        self.state.lock().unwrap().pipe = None;
+        let mut state = self.state.lock().unwrap();
+        state.pipe = None;
+        state.left = leaves.then(Instant::now);
+        drop(state);
         self.news.notify_all();
         good
     }
     fn connect(&self) -> io::Result<Pipe> {
-        let begun = Instant::now();
+        let left = self.state.lock().unwrap().left;
+        let mut begun = Instant::now();
         let mut started = None;
         loop {
             match Pipe::connect(&self.name) {
@@ -404,8 +456,11 @@ impl Inner {
             if self.state.lock().unwrap().closed {
                 return Err(io::ErrorKind::Interrupted.into());
             }
+            if left.is_some_and(|l| l.elapsed() < MAKES_WAY) {
+                // Whoever comes up meanwhile is asked, and has its whole time.
+                begun = Instant::now()
             // One that was ending may have been in the way of the first.
-            if started.is_none_or(|s: Instant| s.elapsed() > Duration::from_secs(4)) {
+            } else if started.is_none_or(|s: Instant| s.elapsed() > Duration::from_secs(4)) {
                 (self.start)()?;
                 started = Some(Instant::now())
             }

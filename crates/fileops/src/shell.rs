@@ -6,7 +6,10 @@
 //! each item is what counts, not the one of the whole.
 use crate::{
     names::*,
-    sys::{Arrived, Binned, Call, Fault, Folder, May, Order, Res, ToldOfAll, NO_ANSWER, NO_BIN},
+    sys::{
+        Arrived, Binned, Call, Fault, Folder, May, Order, Res, Still, ToldOfAll, IN_A_ROW,
+        NO_ANSWER, NO_BIN, REFUSED, UNTRIED,
+    },
 };
 use platform_win::turn::Turn;
 use std::{
@@ -67,12 +70,55 @@ struct Task {
     shared: Arc<Shared>,
     answer: Sender<Vec<Option<Said>>>,
 }
-#[derive(Default)]
 struct Shared {
     done: AtomicU64,
     /// How many items have an answer.
     said: AtomicU32,
     stop: AtomicBool,
+    /// Asked before every item, and in the middle of a large one.
+    still: Still,
+    /// It has said no.
+    refused: AtomicBool,
+    /// Counted on from one queue to the next.
+    row: Arc<InARow>,
+}
+/// Orders that failed one after the other, because the drive could not read or
+/// write what they are about.
+#[derive(Default)]
+pub struct InARow(AtomicU32);
+impl InARow {
+    pub fn saw(&self, code: Option<u32>) {
+        match code.map(|code| Fault::new(Call::Shell, code)) {
+            None => self.0.store(0, Relaxed),
+            Some(f) if f.is_the_drive() => {
+                self.0.fetch_add(1, Relaxed);
+            }
+            Some(_) => {}
+        }
+    }
+    /// Nothing more is begun.
+    pub fn over(&self) -> bool {
+        self.0.load(Relaxed) >= IN_A_ROW
+    }
+}
+impl Shared {
+    fn new(still: Still, row: Arc<InARow>) -> Arc<Self> {
+        Arc::new(Self {
+            done: AtomicU64::new(0),
+            said: AtomicU32::new(0),
+            stop: AtomicBool::new(false),
+            still,
+            refused: AtomicBool::new(false),
+            row,
+        })
+    }
+    /// Once it was refused, this queue is over.
+    fn goes_on(&self) -> bool {
+        if !(self.still)() {
+            self.refused.store(true, Relaxed)
+        }
+        !self.refused.load(Relaxed)
+    }
 }
 
 /// An apartment for this thread, in a COM that stays up as long as the process.
@@ -108,12 +154,15 @@ impl Shell {
         to
     }
     /// One result for each order. `seen` opens what the bin's report names.
+    /// From the moment that `still` says no, no item is begun, and all without
+    /// an answer have been refused.
     pub fn run(
         &self,
         orders: &[Order],
         asking: bool,
         told: ToldOfAll,
         may: May,
+        still: Still,
         seen: &dyn Fn(&Folder, &Path) -> Option<Binned>,
     ) -> Vec<Res<Arrived>> {
         let fault = |code| Fault::new(Call::Shell, code);
@@ -175,27 +224,49 @@ impl Shell {
         let mut again = items;
         // A refusal ends the queue, so the rest is queued again, as long as
         // each round brings at least one answer.
+        let row = Arc::<InARow>::default();
         while !again.is_empty() {
+            if row.over() {
+                for (n, _) in &again {
+                    results[*n] = Some(Err(fault(UNTRIED)))
+                }
+                break;
+            }
             // One kind at a time: the flags are for all of a queue.
             let kind = again[0].1.kind;
             let (now, later): (Vec<_>, Vec<_>) = again.into_iter().partition(|i| i.1.kind == kind);
             // Nobody waits for a copy. Whoever can still say no is asked while
             // this waits, and once more when nothing is in the way any more.
-            let turn = (kind != Kind::Copy).then(|| Turn::take(|| may(true)));
-            if matches!(turn, Some(None)) || !may(false) {
+            let shared = Shared::new(still.clone(), row.clone());
+            let waits = || shared.goes_on() && may(true);
+            let turn = (kind != Kind::Copy).then(|| Turn::take(waits));
+            if matches!(turn, Some(None)) || !shared.goes_on() || !may(false) {
+                let why = if shared.goes_on() {
+                    ERROR_CANCELLED.0
+                } else {
+                    REFUSED
+                };
                 for (n, _) in now.iter().chain(&later) {
-                    results[*n] = Some(Err(fault(ERROR_CANCELLED.0)))
+                    results[*n] = Some(Err(fault(why)))
                 }
                 break;
             }
             let before = results.iter().flatten().count() as u32;
             let told = |bytes, said| told(bytes, before + said);
-            let (said, stopped) =
-                self.once(now.iter().map(|i| i.1.clone()).collect(), asking, &told);
+            let all = now.iter().map(|i| i.1.clone()).collect();
+            let (said, stopped) = self.once(all, asking, shared.clone(), &told);
+            let refused = shared.refused.load(Relaxed);
+            // Those were not begun, and the one it stopped at was not done.
+            let untried = row.over();
             again = later;
             let stuck = stopped || said.iter().all(Option::is_none);
             for ((n, item), said) in now.into_iter().zip(said) {
                 results[n] = match said {
+                    // Whoever breaks off is told so for the item it was at.
+                    None if refused => Some(Err(fault(REFUSED))),
+                    Some((hr, _)) if refused && is_broken_off(hr) => Some(Err(fault(REFUSED))),
+                    None if untried => Some(Err(fault(UNTRIED))),
+                    Some((hr, _)) if untried && is_broken_off(hr) => Some(Err(fault(UNTRIED))),
                     Some((hr, _)) if hr.is_err() => Some(Err(fault(hr.0 as u32))),
                     Some((_, at)) => {
                         Some(arrived(&orders[n], at, seen).ok_or(fault(ERROR_FILE_NOT_FOUND.0)))
@@ -215,10 +286,15 @@ impl Shell {
             .collect()
     }
     /// The answers, and whether the user stopped it.
-    fn once(&self, items: Vec<Item>, asking: bool, told: ToldOfAll) -> (Vec<Option<Said>>, bool) {
+    fn once(
+        &self,
+        items: Vec<Item>,
+        asking: bool,
+        shared: Arc<Shared>,
+        told: ToldOfAll,
+    ) -> (Vec<Option<Said>>, bool) {
         let count = items.len();
         let thread = self.0.lock().unwrap().pop().unwrap_or_else(Self::thread);
-        let shared = Arc::new(Shared::default());
         let (answer, wait) = channel();
         let sent = thread.send(Task {
             items,
@@ -244,6 +320,11 @@ impl Shell {
             }
         }
     }
+}
+/// What Windows says about an item that did not go on because we said no.
+fn is_broken_off(hr: HRESULT) -> bool {
+    let all = [E_ABORT, COPYENGINE_E_USER_CANCELLED, COPYENGINE_E_CANCELLED];
+    all.contains(&hr) || hr == ERROR_CANCELLED.to_hresult()
 }
 fn arrived(
     order: &Order,
@@ -285,6 +366,7 @@ impl Log {
             if let Some(said) = self.said.get_mut(n) {
                 *said = Some((hr, new));
                 self.shared.said.fetch_add(1, Relaxed);
+                self.shared.row.saw(hr.is_err().then_some(hr.0 as u32));
             }
         }
     }
@@ -297,6 +379,15 @@ impl Sink {
         self.0.borrow_mut().say(item, hr, new);
         Ok(())
     }
+    /// The last moment before an item is touched. A no ends the whole queue.
+    fn pre(&self) -> Result<()> {
+        let shared = self.0.borrow().shared.clone();
+        if shared.goes_on() && !shared.row.over() {
+            Ok(())
+        } else {
+            Err(E_ABORT.into())
+        }
+    }
 }
 type R<'a> = Ref<'a, IShellItem>;
 impl IFileOperationProgressSink_Impl for Sink_Impl {
@@ -307,19 +398,19 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         Ok(())
     }
     fn PreRenameItem(&self, _: u32, _: R, _: &PCWSTR) -> Result<()> {
-        Ok(())
+        self.pre()
     }
     fn PostRenameItem(&self, _: u32, i: R, _: &PCWSTR, hr: HRESULT, new: R) -> Result<()> {
         self.post(&i, hr, &new)
     }
     fn PreMoveItem(&self, _: u32, _: R, _: R, _: &PCWSTR) -> Result<()> {
-        Ok(())
+        self.pre()
     }
     fn PostMoveItem(&self, _: u32, i: R, _: R, _: &PCWSTR, hr: HRESULT, new: R) -> Result<()> {
         self.post(&i, hr, &new)
     }
     fn PreCopyItem(&self, _: u32, _: R, _: R, _: &PCWSTR) -> Result<()> {
-        Ok(())
+        self.pre()
     }
     fn PostCopyItem(&self, _: u32, i: R, _: R, _: &PCWSTR, hr: HRESULT, new: R) -> Result<()> {
         self.post(&i, hr, &new)
@@ -331,7 +422,7 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
             self.0.borrow_mut().say(&i, HRESULT(NO_BIN as i32), None);
             return Err(E_ABORT.into());
         }
-        Ok(())
+        self.pre()
     }
     fn PostDeleteItem(&self, _: u32, i: R, hr: HRESULT, new: R) -> Result<()> {
         self.post(&i, hr, &new)
@@ -408,7 +499,7 @@ impl IOperationsProgressDialog_Impl for Unseen_Impl {
         Ok(())
     }
     fn GetOperationStatus(&self) -> Result<PDOPSTATUS> {
-        Ok(if self.0.stop.load(Relaxed) {
+        Ok(if self.0.stop.load(Relaxed) || !self.0.goes_on() {
             PDOPS_CANCELLED
         } else {
             PDOPS_RUNNING
@@ -508,7 +599,8 @@ pub fn by_another_program(from: &Path, name: &str) {
         to: None,
         name: name.encode_utf16().collect(),
     };
-    let said = perform(&[item], false, &Arc::default());
+    let shared = Shared::new(Arc::new(|| true), Arc::default());
+    let said = perform(&[item], false, &shared);
     assert!(
         matches!(&said[..], [Some((hr, _))] if hr.is_ok()),
         "{said:?}"
@@ -532,7 +624,7 @@ mod tests {
         let log = Rc::new(RefCell::new(Log {
             wait: HashMap::from([(Log::key(&at), vec![0])]),
             said: vec![None],
-            shared: Arc::default(),
+            shared: Shared::new(Arc::new(|| true), Arc::default()),
         }));
         let sink: IFileOperationProgressSink = Sink(log.clone()).into();
         let item: IShellItem =
@@ -543,5 +635,41 @@ mod tests {
         assert!(ask(TSF_NORMAL.0).is_err());
         let said = log.take_said();
         assert_eq!(said, [Some((HRESULT(NO_BIN as i32), None))]);
+    }
+    /// B-2: so many in a row that the drive could not read or write, and
+    /// Windows' engine hears no before the next one. One that went well, or
+    /// that somebody has open, is not one of a row.
+    #[test]
+    fn no_more_is_begun_on_a_drive_that_fails_for_one_after_the_other() {
+        let many = 2 * IN_A_ROW as usize;
+        let room = Room::new("sink-row");
+        let paths: Vec<_> = (0..many).map(|n| room.at(&n.to_string())).collect();
+        paths.iter().for_each(|p| std::fs::write(p, b"x").unwrap());
+        let _own = apartment();
+        let keys = paths.iter().enumerate();
+        let log = Rc::new(RefCell::new(Log {
+            wait: keys.map(|(n, p)| (Log::key(p), vec![n])).collect(),
+            said: vec![None; many],
+            shared: Shared::new(Arc::new(|| true), Arc::default()),
+        }));
+        let sink: IFileOperationProgressSink = Sink(log.clone()).into();
+        let bad = ERROR_IO_DEVICE.to_hresult();
+        let busy = ERROR_SHARING_VIOLATION.to_hresult();
+        let mut said = [bad, busy, S_OK].into_iter().chain([bad; 7]);
+        let mut begun = 0;
+        for path in &paths {
+            let item: IShellItem =
+                unsafe { SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None) }
+                    .unwrap();
+            let flags = TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32;
+            if unsafe { sink.PreDeleteItem(flags, &item) }.is_err() {
+                break;
+            }
+            begun += 1;
+            let hr = said.next().unwrap_or(bad);
+            unsafe { sink.PostDeleteItem(flags, &item, hr, None) }.unwrap()
+        }
+        // One, one that is busy, one that went well, and then a row.
+        assert_eq!(begun, 3 + IN_A_ROW);
     }
 }

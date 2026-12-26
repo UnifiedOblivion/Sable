@@ -179,7 +179,7 @@ fn the_keyboard_opens_it_where_it_is() {
     s.click(s.row(3, false), NONE);
     s.key(Key::F(10), SHIFT);
     let w = wish(&mut s);
-    assert!(w.keys && matches!(&w.on, On::Files(p) if p.names() == ["b.txt"]));
+    assert!(w.keys && matches!(&w.on, On::Files(p) if p.names().unwrap() == ["b.txt"]));
     // Under the row, not over it.
     assert_eq!((w.at.y, w.at.h), (s.f.place(0, 3).y, 28.));
     let m = Menu::new(&s.f, w, None);

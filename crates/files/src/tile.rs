@@ -17,6 +17,9 @@ pub struct Tile {
     /// of the two is.
     pub split: usize,
     pub wide: [f32; 2],
+    /// How wide the folder is written in which it was found, in a line of its
+    /// own under the name. Nought where there is none.
+    pub way: f32,
 }
 /// The size of the letters below a picture.
 const SIZE: f32 = 12.;
@@ -70,6 +73,13 @@ pub(crate) fn tag_line(text: &str) -> Line<'_> {
         ..line(text, 200.)
     }
 }
+/// The folder a file was found in. Both ends of the way say something.
+pub(crate) fn way_line(text: &str, w: f32) -> Line<'_> {
+    Line {
+        size: TAG,
+        ..line(text, w)
+    }
+}
 /// Where a name goes on in a second line, in bytes: behind a word, before an
 /// ending, or else where the first line is full.
 fn split(r: &Renderer, name: &str, w: f32) -> usize {
@@ -117,15 +127,25 @@ impl Tile {
         if let Some(tag) = tag {
             wide[1] = r.width_of(&tag_line(&tag)) + 12.
         }
-        let w = wide[0].max(wide[1]);
-        let high = if wide[1] > 0. { 2. * LINE } else { LINE };
+        let way = f.found_in(entry);
+        let way = way.map_or(0., |way| r.width_of(&way_line(&way, room)));
+        let w = wide[0].max(wide[1]).max(way);
+        let lines = 1. + f32::from(wide[1] > 0.) + f32::from(way > 0.);
+        let high = lines * LINE;
         Self {
             at,
             picture,
             words: Rect::new(at.x + (at.w - w) / 2., picture.foot() + BETWEEN, w, high),
             split,
             wide,
+            way,
         }
+    }
+    /// Where the line with its folder begins, and the middle of its height.
+    pub(crate) fn way_at(&self) -> (f32, f32) {
+        let line = if self.wide[1] > 0. { 2.5 } else { 1.5 };
+        let x = self.at.x + (self.at.w - self.way) / 2.;
+        (x, self.words.y + line * LINE)
     }
     /// How wide a name may be in a place.
     pub(crate) fn room(at: Rect) -> f32 {

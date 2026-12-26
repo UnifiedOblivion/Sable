@@ -41,15 +41,41 @@ fn report(job: &Job) -> Option<Report> {
     let ends = job.settled.as_ref()?;
     // Nobody has asked for that folder, and it is not there.
     let none = |i: &Item, e: &Ended| i.act == Act::Folder && e.end == End::Nothing;
-    let items = job.plan.items.iter().zip(ends);
-    let items = items.filter(|(i, e)| !e.plain() && !none(i, e));
-    let rest = items.map(|(i, e)| (i.path(&job.plan.folders), e.clone()));
+    let mut report = nothing_of(job.id, &job.plan);
+    let (mut rest, mut folders) = (vec![], vec![]);
+    for (item, end) in job.plan.items.iter().zip(ends) {
+        if end.well() {
+            report.done += 1;
+            report.files += u32::from(!matches!(item.act, Act::Folder | Act::Empty))
+        }
+        if end.plain() || none(item, end) {
+            continue;
+        }
+        if item.folder {
+            folders.push(rest.len() as u32)
+        }
+        rest.push((item.path(&job.plan.folders), end.clone()))
+    }
+    let first = rest.len() as u32;
+    folders.extend(report.folders.iter().map(|n| n + first));
+    rest.append(&mut report.rest);
     Some(Report {
-        id: job.id,
-        kind: job.plan.kind,
-        done: ends.iter().filter(|e| e.well()).count() as u32,
-        rest: rest.chain(job.plan.not.iter().cloned()).collect(),
+        rest,
+        folders,
+        ..report
     })
+}
+/// The report of a job of which nothing is done: all that did not even come
+/// into the plan.
+pub fn nothing_of(id: JobId, plan: &Plan) -> Report {
+    Report {
+        id,
+        kind: plan.kind,
+        done: 0,
+        rest: plan.not.clone(),
+        files: 0,
+        folders: plan.not_folders.clone(),
+    }
 }
 
 pub struct Engine {
@@ -58,6 +84,9 @@ pub struct Engine {
     /// Jobs that wait for the user: what is known beyond the journal, and
     /// what was asked.
     waiting: Mutex<HashMap<JobId, (Sofar, Vec<Question>)>>,
+    /// The same of jobs whose drive has trouble. All that was in hand came to
+    /// its end, so whoever says "try again" goes on from there.
+    paused: Mutex<HashMap<JobId, Sofar>>,
 }
 impl Engine {
     pub fn open(sys: Arc<dyn Sys>, home: &Path) -> Res<Self> {
@@ -67,6 +96,7 @@ impl Engine {
             sys,
             journal: Mutex::new(journal),
             waiting: Mutex::default(),
+            paused: Mutex::default(),
         })
     }
     /// Drives that the user has said must never be changed. Nothing when that
@@ -99,8 +129,8 @@ impl Engine {
         all.map(|(n, job)| (n, Trouble::InJob(job))).collect()
     }
     /// Write the plan down. From here on the job is looked after, whatever
-    /// happens. What was asked for and is not in it comes back at once.
-    pub fn begin(&self, mut draft: Draft) -> Result<(JobId, Vec<(PathBuf, Ended)>), Trouble> {
+    /// happens. What was asked for and is no item comes back in it at once.
+    pub fn begin(&self, mut draft: Draft) -> Result<(JobId, Plan), Trouble> {
         if let Some(why) = draft.refused {
             return Err(why);
         }
@@ -126,7 +156,7 @@ impl Engine {
                 .begin(id, &plan)
                 .map_err(|f| Trouble::Journal(f.code))?;
         }
-        Ok((id, plan.not))
+        Ok((id, plan))
     }
     /// Carry a job on from where it is. `resumed` when it was found in the
     /// journal and this process did not begin it.
@@ -138,18 +168,29 @@ impl Engine {
         if let Err(f) = self.journal.lock().unwrap().whole_again() {
             return Outcome::Halted(Trouble::Journal(f.code));
         }
-        let sofar = self.waiting.lock().unwrap().remove(&id).map(|w| w.0);
-        // After a stop in the middle the disk has to be asked again.
+        // After a stop in the middle the disk has to be asked again. One that
+        // was paused has not stopped in the middle of anything.
+        let (sofar, resumed) = match self.paused.lock().unwrap().remove(&id) {
+            Some(sofar) => (Some(sofar), false),
+            None => {
+                let waited = self.waiting.lock().unwrap().remove(&id);
+                (waited.map(|w| w.0), resumed)
+            }
+        };
         let Some(run) = Run::new(&*self.sys, &self.journal, watch, id, sofar, resumed) else {
             // Nothing was left to do.
             return Outcome::Settled(vec![]);
         };
         let (outcome, sofar) = run.go();
-        if let Outcome::Waiting(questions) = &outcome {
-            self.waiting
-                .lock()
-                .unwrap()
-                .insert(id, (sofar, questions.clone()));
+        match (&outcome, sofar) {
+            (Outcome::Waiting(questions), Some(sofar)) => {
+                let it = (sofar, questions.clone());
+                self.waiting.lock().unwrap().insert(id, it);
+            }
+            (Outcome::Halted(_), Some(sofar)) => {
+                self.paused.lock().unwrap().insert(id, sofar);
+            }
+            _ => {}
         }
         if matches!(outcome, Outcome::Settled(_)) {
             // Room for the next ones. If it fails, the old one still holds.
@@ -357,12 +398,11 @@ impl Engine {
         let past = |j: &Job| {
             let last: Vec<_> = undo::last(&journal.jobs, j).into_iter().flatten().collect();
             let undone = !last.is_empty() && last.iter().all(|l| undo::is_back(l.0));
-            let first = j.plan.items.first();
             Past {
                 id: j.id,
                 kind: j.plan.kind,
                 time: j.plan.time,
-                what: first.map(|i| i.path(&j.plan.folders)).unwrap_or_default(),
+                what: j.plan.what(),
                 count: j.plan.items.len() as u32,
                 undone,
                 can: !last.is_empty()
@@ -388,7 +428,6 @@ impl Engine {
         self.turn(number, id, Kind::Redo)
     }
     fn turn(&self, number: u128, id: JobId, kind: Kind) -> Result<Draft, Vec<(PathBuf, Trouble)>> {
-        let not = |why| Err(vec![(PathBuf::new(), why)]);
         // The disk is asked for each of its files, and nobody waits for that.
         let about: Vec<Job> = {
             let journal = self.journal.lock().unwrap();
@@ -397,7 +436,11 @@ impl Engine {
                 .cloned()
                 .collect()
         };
-        match about.iter().find(|j| j.id == id) {
+        let first = about.iter().find(|j| j.id == id);
+        // Only a job that nobody knows any more has nothing to be named by.
+        let what = first.map(|j| j.plan.what()).unwrap_or_default();
+        let not = |why| Err(vec![(what, why)]);
+        match first {
             // One that is halted, say, still has some of it in hand.
             _ if about.iter().any(|j| j.settled.is_none()) => not(Trouble::Busy(vec![])),
             // Not even a folder that had nothing in it.

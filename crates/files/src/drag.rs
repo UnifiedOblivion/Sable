@@ -72,6 +72,8 @@ pub enum Not {
     Itself,
     /// Whoever drags them does not let us.
     Allowed,
+    /// What a search has found lies in several folders, and is none itself.
+    Found,
 }
 impl Cargo {
     /// `files` lie on a drive. There are none where a program only promises
@@ -232,7 +234,12 @@ impl Files {
         let Some(mut drag) = self.drag.take() else {
             return;
         };
-        let (spot, to) = self.takes_at(drag.at).unzip();
+        let takes = self.takes_at(drag.at);
+        let found = match takes {
+            Some((Spot::Blank(i), _)) => self.panes()[i].is_found(),
+            _ => false,
+        };
+        let (spot, to) = takes.filter(|_| !found).unzip();
         if spot != drag.spot {
             (drag.spot, drag.since) = (spot, self.now)
         }
@@ -245,6 +252,7 @@ impl Files {
         }
         drag.verb = match &to {
             Some(to) => drag.cargo.verb(to, drag.m),
+            None if found => Err(Not::Found),
             None => Err(Not::Quietly),
         };
         self.over = spot.filter(|s| !matches!(s, Spot::Blank(_)));
@@ -368,6 +376,7 @@ impl Files {
             }
             Err(Not::Itself) => Some((words::INTO_ITSELF, String::new())),
             Err(Not::Allowed) => Some((words::NOT_LET, String::new())),
+            Err(Not::Found) => Some((words::NO_DROP, String::new())),
             Err(Not::Quietly) => None,
         }
     }

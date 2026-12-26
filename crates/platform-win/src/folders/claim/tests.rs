@@ -502,9 +502,9 @@ fn a_lost_copy_does_not_keep_folders() {
     let me = |exe: &Path| exe == Path::new(EXE);
     let other = |exe: &Path| !me(exe);
     assert!(starts_any(&own.0, &me) && !starts_any(&own.0, &other));
-    strip(&own.0, &other).unwrap();
+    strip(&own.0, &world(), &other).unwrap();
     assert_eq!(state(&own), held);
-    strip(&own.0, &me).unwrap();
+    strip(&own.0, &world(), &me).unwrap();
     assert!(!starts_any(&own.0, &|_| true));
     assert_eq!(still_starts(EXE, &ask), None);
     for class in ["Directory", "Drive"] {
@@ -519,10 +519,35 @@ fn a_lost_copy_does_not_keep_folders() {
     own.remove("Sable");
     own.remove(r"Classes\Drive\shell\open");
     own.put(r"Classes\Drive\shell\open", &command(RIVAL));
-    strip(&own.0, &me).unwrap();
+    strip(&own.0, &world(), &me).unwrap();
     let shell = own.0.read(r"Classes\Drive\shell").unwrap();
     assert_eq!(shell.text("").as_deref(), Some("open"));
     assert_eq!(shell.keys, [("open".to_string(), command(RIVAL))]);
+}
+/// A newer program names code of its own and leaves Sable's command beside
+/// it. It keeps folders when Sable is closed or gives them back, and nothing
+/// of Sable's is left there. Code that is gone opens nothing, so that goes.
+#[test]
+fn who_took_folders_by_code_keeps_them() {
+    let at = r"Classes\Directory\shell\open\command";
+    let code = |id: &str| Node::default().with(string(CODE, id));
+    let ends: [fn(&Pen) -> Step; 2] = [rests, back];
+    for (end, id) in ends.iter().flat_map(|end| {
+        let ids = [CODE_OF_RIVAL, "{dead}"];
+        ids.map(|id| (end, id))
+    }) {
+        let own = Own::new();
+        takes(&own.0).unwrap();
+        own.put(at, &code(id));
+        assert!(own.0.read(at).unwrap().text("").is_some(), "Sable's");
+        end(&own.0).unwrap();
+        strip(&own.0, &world(), &|exe| exe == Path::new(EXE)).unwrap();
+        let left = (id == CODE_OF_RIVAL).then(|| code(id));
+        assert_eq!(own.0.read(at), left, "{id}");
+        let ask = |class: &str, verb: &str, what| written(&own.0, class, verb, what);
+        assert_eq!(still_starts(EXE, &ask), None, "{id}");
+        assert!(!starts_any(&own.0, &|_| true), "{id}");
+    }
 }
 
 /// A Sable that is not running, and one that starts again.
@@ -745,7 +770,7 @@ fn a_cut_without_a_note_leaves_no_verb_behind() {
         next_start(&own);
         let held = matches!(standing(&own), Standing::Held { .. });
         if !held {
-            strip(&own.0, &|_| true).unwrap()
+            strip(&own.0, &world(), &|_| true).unwrap()
         }
         for class in ALL {
             assert_eq!(starts(&own, *class), held, "{at}: {class:?}");
@@ -968,7 +993,7 @@ fn folders_open_at_every_stop() {
         own.remove("Sable");
         assert_eq!(step(&|| takes(&own.0)), ours);
         own.remove("Sable");
-        step(&|| strip(&own.0, &|_| true));
+        step(&|| strip(&own.0, &world, &|_| true));
         own.0.after(None);
         unsafe {
             let _ = RegOverridePredefKey(HKEY_CLASSES_ROOT, None);

@@ -307,6 +307,7 @@ mod tests {
             items,
             of: None,
             not: vec![],
+            not_folders: vec![],
         }
     }
     fn item(act: Act, from: Option<At>, to: Option<At>) -> Item {

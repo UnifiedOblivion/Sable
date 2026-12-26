@@ -15,7 +15,9 @@ use std::{
     },
 };
 
+mod along;
 pub mod batch;
+mod below;
 mod choices;
 mod chosen;
 mod doing;
@@ -52,7 +54,9 @@ mod tile;
 mod under;
 mod well;
 pub mod words;
+pub use along::led;
 pub use batch::Batch;
+pub use below::Found;
 pub use choices::{Choices, Seen, Value};
 pub use chosen::Chosen;
 pub use doing::{Doing, Step};
@@ -60,7 +64,7 @@ pub use drag::{Cargo, May, Not, Verb};
 pub use draw::Skin;
 pub use expect::Cut;
 pub use field::Field;
-pub use folder::{Folder, Loaded};
+pub use folder::{matches, Folder, Loaded};
 pub use grid::{Grid, Room, Shape};
 pub use groups::{Heading, GROUPS};
 pub use layout::{Control, Layout, PaneLayout, Rect, Spot, CAPTION, TITLE};
@@ -125,6 +129,10 @@ pub enum Deed {
     EditPath,
     Commands,
     Filter,
+    /// The filter goes on into the folders below, or no longer.
+    Below,
+    /// Show a file that was found there in its folder.
+    Reveal,
     SelectAll,
     SelectNone,
     Invert,
@@ -185,6 +193,14 @@ pub enum Want {
         path: PathBuf,
         sort: Sort,
     },
+    /// Look for files in a folder and in all below it, by the words of a
+    /// filter. What is found is told by [`Files::found`], again and again.
+    Below {
+        ticket: u64,
+        path: PathBuf,
+        text: String,
+        sort: Sort,
+    },
     /// Nobody waits for a ticket any more.
     Stop(u64),
     /// A page came up: ask anew for the pinned folders, the drives and what
@@ -212,6 +228,11 @@ pub enum Want {
     Open(Vec<PathBuf>),
     /// Start a program where a folder is.
     Start(&'static str, PathBuf),
+    /// The same for one that somebody has written the name of, by its path.
+    Run(PathBuf, PathBuf),
+    /// Show a page of the web in the browser. Somebody has written its
+    /// address.
+    Page(String),
     Copy(String),
     /// The text to paste into the field that is written in.
     Paste,
@@ -328,6 +349,8 @@ pub struct Files {
     pub place: usize,
     /// The keyboard was used last, so its place is shown.
     pub by_keys: bool,
+    /// The pointer has moved since the last key, so what it is on is meant.
+    points: bool,
     pub active: bool,
     pub maximized: bool,
     pub over: Option<Spot>,
@@ -359,8 +382,9 @@ pub struct Files {
     asking: Option<Vec<PathBuf>>,
     /// Files that are dragged over it.
     drag: Option<drag::Over>,
-    /// The job in the line at the foot.
+    /// The job in the line at the foot, and what stands before it.
     doing: Option<Doing>,
+    also: Option<Doing>,
     /// What a step back would take back, and a step forward do again, as the
     /// menu says it. None while nobody has asked what was done last.
     pub turns: Option<[Option<String>; 2]>,
@@ -401,6 +425,7 @@ impl Files {
             part: Part::List,
             place: 0,
             by_keys: false,
+            points: false,
             active: true,
             maximized: false,
             over: None,
@@ -420,6 +445,7 @@ impl Files {
             asking: None,
             drag: None,
             doing: None,
+            also: None,
             turns: None,
             acts: 0,
             layout: Layout::default(),
@@ -436,6 +462,10 @@ impl Files {
     }
     pub(crate) fn want(&mut self, want: Want) {
         self.wants.push(want)
+    }
+    /// A picture may want something too: another search, once the keys rest.
+    pub fn has_wants(&self) -> bool {
+        !self.wants.is_empty()
     }
     pub fn pane(&self) -> &Pane {
         let tab = &self.tabs[self.tab];
@@ -517,10 +547,15 @@ impl Files {
             return false;
         };
         // A filter that was there before the files goes on.
-        let order = pane.arrive(answer, choices, room);
+        let sought = pane.seeks();
+        let mut wants: Vec<Want> = pane.arrive(answer, choices, room).into_iter().collect();
+        if let Some((sought, chosen)) = sought.filter(|_| pane.folder.is_some()) {
+            // It was looked below it as well when somebody went away.
+            wants.extend(pane.look_again_for(&sought, chosen, acts, now))
+        }
         pane.mark_cut(&shared.borrow());
         let (named, folder) = (pane.meet(acts, now, room), pane.path.clone());
-        self.wants.extend(order);
+        self.wants.extend(wants);
         self.begin_name(named, &folder);
         true
     }
@@ -551,7 +586,7 @@ impl Files {
         let choices = self.choices();
         self.row = choices.row;
         let (room, shared) = (self.room(0), self.shared.clone());
-        let mut wants = vec![];
+        let (now, mut wants) = (self.now, vec![]);
         for pane in self.every_pane() {
             pane.slide = None;
             let view = {
@@ -559,7 +594,12 @@ impl Files {
                 views.is_plain(&pane.path).then(|| views.of(&pane.path))
             };
             let Some(f) = &mut pane.folder else { continue };
+            let seen = f.choices.seen();
             f.choose_other(choices);
+            if pane.is_below() && seen != choices.seen() {
+                // Folders that are hidden were not entered, or are not to be.
+                wants.extend(pane.look_anew(now))
+            }
             if let Some(view) = view {
                 pane.shape = view.shape;
                 let sort = pane.sort();
@@ -694,8 +734,12 @@ impl Files {
     }
     /// Whether one of its panes waits for the answer to a ticket.
     pub fn awaits(&self, ticket: u64) -> bool {
-        let mut panes = self.tabs.iter().flat_map(|t| &t.panes);
-        panes.any(|p| p.going.as_ref().is_some_and(|g| g.ticket == ticket))
+        self.tickets().contains(&ticket)
+    }
+    /// Whether one of the panes in sight waits for the files of this folder.
+    pub fn reads(&self, path: &Path) -> bool {
+        let going = self.panes().iter().filter_map(|p| p.going.as_ref());
+        { going }.any(|g| g.path == path)
     }
     /// Something changed in a folder. The panes in sight that show it read it
     /// again, and nothing on screen changes until that is done.
@@ -703,7 +747,11 @@ impl Files {
         let now = self.now;
         let mut wants = vec![];
         for pane in self.panes_mut().iter_mut().filter(|p| p.path == path) {
-            wants.extend(pane.again(now))
+            match pane.is_found() {
+                // It is read when somebody comes back to it.
+                true => pane.is_stale(),
+                false => wants.extend(pane.again(now)),
+            }
         }
         self.wants.extend(wants)
     }
@@ -714,9 +762,16 @@ impl Files {
     /// Stop reading on a drive that is asked to go, and say whom to tell. What
     /// was there before stays in sight.
     pub fn stop_on(&mut self, root: &Path) -> Vec<u64> {
-        let reads = |p: &&mut Pane| p.going.as_ref().is_some_and(|g| g.path.starts_with(root));
-        let panes = self.every_pane().filter(reads);
-        let wants: Vec<Want> = panes.flat_map(|p| p.stop()).collect();
+        let mut wants: Vec<Want> = vec![];
+        for p in self.every_pane() {
+            if p.path.starts_with(root) {
+                wants.extend(p.end_below())
+            }
+            let reads = p.going.as_ref();
+            if reads.is_some_and(|g| g.path.starts_with(root)) {
+                wants.extend(p.stop())
+            }
+        }
         let ticket = |w: Want| match w {
             Want::Stop(ticket) => Some(ticket),
             _ => None,

@@ -8,6 +8,7 @@
 //! runs. What a browser that is not among them calls a private window is not
 //! known here, unless it uses the same words.
 use std::sync::LazyLock;
+use windows::Win32::UI::Accessibility::*;
 
 /// One word a line: its kind, the word itself, and where it is from.
 const TABLE: &str = include_str!("sealed.tsv");
@@ -220,7 +221,10 @@ fn private(title: &str, browser: bool) -> bool {
 /// Whether a title is that of a browser's own page for passwords or cards.
 fn keeps(title: &str) -> bool {
     parts(title).any(|part| {
+        // At one end of it: "How online banking works" is a page to read.
+        let banks = |b: &&str| part.starts_with(b) || part.ends_with(b);
         WORDS.pages.contains(&part)
+            || BANKING.iter().any(banks)
             || VAULT_NAMES.contains(&part)
             || WORDS.managers.iter().any(|m| {
                 part == *m
@@ -229,6 +233,45 @@ fn keeps(title: &str) -> bool {
             })
     })
 }
+/// What the pages of a bank call themselves for whoever has an account there.
+/// "Bank" and "account" alone are on far too many others. It is no promise:
+/// many banks say none of this.
+const BANKING: &[&str] = &[
+    "online banking",
+    "online-banking",
+    "onlinebanking",
+    "internet banking",
+    "internet-banking",
+    "internetbanking",
+    "mobile banking",
+    "net banking",
+    "netbanking",
+    "e-banking",
+    "ebanking",
+    "home banking",
+    "homebanking",
+    "banca online",
+    "banca en línea",
+    "banca electrónica",
+    "banque en ligne",
+    "banque à distance",
+    "internetbankieren",
+    "internet bankieren",
+    "bankowość internetowa",
+    "bankowość elektroniczna",
+    "internet bankacılığı",
+    "internetbanken",
+    "nettbank",
+    "netbank",
+    "verkkopankki",
+    "интернет-банк",
+    "онлайн-банк",
+    "网上银行",
+    "網上銀行",
+    "インターネットバンキング",
+    "ネットバンキング",
+    "인터넷뱅킹",
+];
 /// What a password app calls its own page in a browser, and the small window
 /// of its extension.
 const VAULT_NAMES: &[&str] = &[
@@ -254,6 +297,56 @@ const VAULT_NAMES: &[&str] = &[
 pub fn sealed_page(title: &str) -> bool {
     let title = clean(title);
     private(&title, true) || keeps(&title)
+}
+
+/// Whether the title of a browser's window says that it is a private one.
+pub fn is_private(title: &str) -> bool {
+    private(&clean(title), true)
+}
+/// The same, by what a browser says only inside of its window. Chrome has it
+/// behind the name of the view that everything stands in. Vivaldi has a sign
+/// before the address, which is called the same in every language. `None`
+/// where Vivaldi shows no address, as in full screen, or has drawn nothing yet
+/// that can be read.
+pub fn inside(
+    uia: &IUIAutomation,
+    root: &IUIAutomationElement,
+    exe: &str,
+) -> windows::core::Result<Option<bool>> {
+    let find = |of: &IUIAutomationElement, class: &str, part: bool, scope| unsafe {
+        let how = match part {
+            true => PropertyConditionFlags_MatchSubstring,
+            false => PropertyConditionFlags_None,
+        };
+        let class = windows::core::BSTR::from(class).into();
+        let is = uia.CreatePropertyConditionEx(UIA_ClassNamePropertyId, &class, how)?;
+        match of.FindFirst(scope, &is) {
+            Ok(el) => Ok(Some(el)),
+            // Nothing found is no element at all.
+            Err(e) if e.code().is_ok() => Ok(None),
+            Err(e) => Err(e),
+        }
+    };
+    if exe == "vivaldi" {
+        // The bar comes before the page, which can be long.
+        let bar = find(root, "toolbar-addressbar", true, TreeScope_Descendants)?;
+        let Some(bar) = bar else { return Ok(None) };
+        let sign = "UrlBar-PrivateWindowIndicator";
+        if find(&bar, sign, false, TreeScope_Descendants)?.is_some() {
+            return Ok(Some(true));
+        }
+        // In full screen, and where it is turned off, the bar is still there
+        // without the sign, and takes no room.
+        let place = unsafe { bar.CurrentBoundingRectangle()? };
+        let seen = place.right > place.left && place.bottom > place.top;
+        return Ok(seen.then_some(false));
+    }
+    let view = find(root, "BrowserRootView", false, TreeScope_Children)?;
+    let name = match view {
+        Some(view) => unsafe { view.CurrentName()? }.to_string(),
+        None => return Ok(Some(false)),
+    };
+    Ok(Some(is_private(&name)))
 }
 
 /// By program and by title. Dictation, Ask and the hands all go by this.
@@ -282,24 +375,52 @@ pub fn sealed(exe: &str, title: &str, password: bool, excluded: &[String]) -> bo
     let (title, browser) = (clean(title), browser(stem));
     private(&title, browser) || browser && keeps(&title)
 }
-/// Where passwords and cards are kept on the web, by host and the start of the
-/// path.
+/// Where passwords, cards and the accounts of some large banks are on the web,
+/// by host and the start of the path.
 const VAULTS: &[&str] = &[
     "account.microsoft.com/billing",
     "app.dashlane.com",
     "app.enpass.io",
     "app.nordpass.com",
+    "connect.secure.wellsfargo.com",
     "icloud.com/passwords",
     "lastpass.com/vault",
     "lastpass.eu/vault",
+    "myaccounts.capitalone.com",
+    "online.citi.com",
     "online.roboform.com",
     "pass.proton.me",
     "passwords.google.com",
     "pay.google.com",
+    "paypal.com/myaccount",
+    "secure.bankofamerica.com",
+    "secure.chase.com",
     "vault.bitwarden.com",
     "vault.bitwarden.eu",
     "wallet.google.com",
 ];
+/// The same for an account at a bank, by how banks call the place for it.
+fn bank(host: &str, path: &str) -> bool {
+    const CALLED: [&str; 8] = [
+        "onlinebank",
+        "online-bank",
+        "internetbank",
+        "netbank",
+        "net-bank",
+        "nettbank",
+        "homebank",
+        "mobilebank",
+    ];
+    const BEGINS: [&str; 5] = ["ebank", "e-bank", "ibank", "banking", "webbank"];
+    let mut labels = host.split('.');
+    host.ends_with(".bank")
+        || labels.any(|l| {
+            CALLED.iter().any(|c| l.contains(c)) || BEGINS.iter().any(|b| l.starts_with(b))
+        })
+        || path
+            .split(['/', '?', '#'])
+            .any(|p| CALLED.iter().chain(&BEGINS[..2]).any(|c| p.starts_with(c)))
+}
 /// The same on whatever host of theirs: every company has one of its own, and
 /// every country.
 fn vault(host: &str, path: &str) -> bool {
@@ -338,6 +459,7 @@ pub fn page(address: &str) -> bool {
         let host = host.trim_end_matches('.').trim_start_matches("www.");
         let rest = format!("{host}{path}");
         return vault(host, path)
+            || bank(host, path)
             || VAULTS.iter().any(|v| {
                 rest.strip_prefix(v)
                     .is_some_and(|after| after.is_empty() || after.starts_with(['/', '?', '#']))
@@ -584,6 +706,47 @@ mod tests {
             "https://account.microsoft.com/devices",
             "https://example.org/vault",
             "https://example.org/#/settings",
+        ] {
+            assert!(!page(address), "{address}");
+        }
+    }
+    #[test]
+    fn an_account_at_a_bank_is_sealed_and_a_page_about_banks_is_not() {
+        for title in [
+            "Online Banking - Checking account - Google Chrome",
+            "Sign in to Online Banking | First Example Bank - Google Chrome",
+            "Online-Banking Anmeldung - Sparkasse Beispiel - Google Chrome",
+            "Banque en ligne - Banque Exemple - Google Chrome",
+        ] {
+            assert!(sealed("chrome", title, false, NONE), "{title}");
+            assert!(!sealed("notepad", title, false, NONE), "{title}");
+        }
+        for title in [
+            "Your Account - Amazon - Google Chrome",
+            "World Bank Open Data - Google Chrome",
+            "Power bank 20000 mAh - Google Chrome",
+            "How online banking works, explained - Google Chrome",
+            "Account settings - GitHub - Google Chrome",
+        ] {
+            assert!(!sealed("chrome", title, false, NONE), "{title}");
+        }
+        for address in [
+            "https://onlinebanking.example.com/accounts",
+            "https://banking.example.de/portal",
+            "https://www.example.com/online-banking/accounts",
+            "https://accounts.example.bank/",
+            "https://secure.chase.com/web/auth/dashboard",
+            "https://www.paypal.com/myaccount/summary",
+        ] {
+            assert!(page(address), "{address}");
+        }
+        for address in [
+            "https://www.worldbank.org/en/home",
+            "https://www.foodbank.org/",
+            "https://github.com/settings/billing",
+            "https://www.thebank.example/news",
+            "https://en.wikipedia.org/wiki/Online_banking",
+            "https://www.amazon.com/power-bank/s?k=bank",
         ] {
             assert!(!page(address), "{address}");
         }

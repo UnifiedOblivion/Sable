@@ -2,7 +2,7 @@
 //! shows nothing, and nobody's keyboard or pointer is touched.
 use super::super::tests::{line, shell, stood, wait, Com};
 use super::*;
-use crate::files::jobs::{room::Room, Ask as Wish, Name};
+use crate::files::jobs::{self, room::Room, Ask as Wish, Name};
 use std::time::Duration;
 
 /// A shell that uses Files, with the jobs of this room.
@@ -470,6 +470,141 @@ fn a_shell_that_starts_in_the_middle_of_a_job_goes_on_with_it() {
     assert_eq!(s.room.names("b").len(), 12);
     s.end()
 }
+/// A job of a window that is closed by now, some of it done, and its worker is
+/// a process that can be ended.
+fn left_by_a_window(what: &str) -> (Stage, u128) {
+    let mut s = Stage::new(what);
+    s.room.rules.apart.store(true, SeqCst);
+    s.slow(60);
+    let from = s.large(30);
+    let mut window = Other::new(&s.room);
+    let to = s.room.at("b");
+    let n = window.jobs.ask(Wish::Copy(from, to, false));
+    window.until(|b| b.job(n).is_some_and(|j| j.begun));
+    // As when its worker rings.
+    s.jobs().join();
+    s.until("some of it", |app| {
+        let job = app.deeds.files.job(n);
+        job.and_then(Job::share).is_some_and(|share| share > 0.1)
+    });
+    s.until("the sign", |app| {
+        matches!(app.island().errand, Some(Errand::Files(_)))
+    });
+    drop(window);
+    (s, n)
+}
+/// Its worker dies after the window was closed. The shell notices, and has
+/// another one go on with it.
+#[test]
+fn a_worker_that_dies_is_followed_by_another_one() {
+    let (mut s, n) = left_by_a_window("notch-dies");
+    s.app.island_click(Control::Jobs).unwrap();
+    assert!(s.app.deed_steps().shows());
+    s.room.rules.dies.store(true, SeqCst);
+    s.room.end_workers();
+    // Nothing is said to go on while nothing does.
+    s.until("no sign", |app| app.island().errand.is_none());
+    assert!(!s.app.deed_steps().shows());
+    assert!(!s.job(n).unwrap().is_over());
+    s.room.rules.dies.store(false, SeqCst);
+    s.until("the end", |app| {
+        app.deed_steps().words() == "30 items copied"
+    });
+    assert_eq!(s.room.names("b").len(), 30);
+    assert_eq!(s.errand(), None);
+    s.end()
+}
+/// One that dies again and again is started three times and no more. The Notch
+/// says so, and one press tries it once more.
+#[test]
+fn a_worker_that_always_dies_is_not_started_for_ever() {
+    let (mut s, n) = left_by_a_window("notch-dies-again");
+    s.room.rules.dies.store(true, SeqCst);
+    s.room.end_workers();
+    // It was started for the third time a moment ago.
+    let t = now();
+    s.app
+        .deeds
+        .files
+        .alive
+        .has_started(&[t - 300., t - 200., t - 1.]);
+    let before = s.room.rules.started.load(SeqCst);
+    let again = Key::Offer(words::AGAIN.into());
+    s.until("that nobody does", |app| {
+        app.deed_steps().key() == Some(&again)
+    });
+    assert_eq!(s.errand(), Some(Errand::FilesAsk));
+    assert_eq!(s.job(n).unwrap().state, Stands::Alone);
+    assert_eq!(s.room.rules.started.load(SeqCst), before);
+    s.room.rules.dies.store(false, SeqCst);
+    s.app.deed_press(Control::Offer);
+    s.says("30 items copied");
+    assert_eq!(s.room.names("b").len(), 30);
+    s.end()
+}
+/// A drive fails for one file after the other, and the job waits. Whoever joins
+/// asks nothing more of that drive. The button of the Notch does.
+#[test]
+fn only_the_button_goes_on_with_a_drive_that_fails() {
+    let mut s = Stage::new("notch-fails");
+    let file = |i| s.room.file(&format!("a/{i}.txt"), "x");
+    let from = (0..20).map(file).collect();
+    s.room.folder("b");
+    *s.room.rules.broken.lock().unwrap() = Some(("*", 1117));
+    let n = s.copy(from, "b");
+    let again = Key::Offer(words::AGAIN.into());
+    s.until("the button", |app| app.deed_steps().key() == Some(&again));
+    let failing = Stands::Halted(fileops::job::Trouble::Failing);
+    assert_eq!(s.job(n).unwrap().state, failing);
+    // From here on every file that is tried is copied.
+    *s.room.rules.broken.lock().unwrap() = None;
+    s.jobs().join();
+    wait(&mut s.app, 0.5);
+    assert_eq!(s.room.names("b"), [""; 0]);
+    s.app.deed_press(Control::Offer);
+    s.until("the end", |app| {
+        app.deeds.files.job(n).is_some_and(Job::is_over)
+    });
+    // Four are read at once, so up to three more than eight had failed.
+    assert!((9..=12).contains(&s.room.names("b").len()));
+    s.end()
+}
+/// A stick comes back while nobody listens here, and a window has its job done
+/// with it. Whoever joins later is told of open jobs alone, so it asks for the
+/// one it knew.
+#[test]
+fn a_job_that_ended_unheard_does_not_wait_for_ever() {
+    let mut s = Stage::new("notch-unheard");
+    s.slow(60);
+    let from = s.large(12);
+    let to = s.room.at("b");
+    let mut window = Other::new(&s.room);
+    let n = window.jobs.ask(Wish::Copy(from, to.clone(), false));
+    window.until(|b| b.job(n).is_some_and(|j| j.begun));
+    s.jobs().join();
+    s.until("some of it", |app| {
+        let job = app.deeds.files.job(n);
+        job.and_then(Job::share).is_some_and(|share| share > 0.1)
+    });
+    *s.room.rules.gone.lock().unwrap() = Some(to);
+    s.until("the sign", |app| {
+        app.island().errand == Some(Errand::FilesAsk)
+    });
+    window.until(|b| b.job(n).is_some_and(Job::is_halted));
+    // Nobody holds a worker for that.
+    s.room.is_quiet();
+    *s.room.rules.gone.lock().unwrap() = None;
+    s.slow(0);
+    window.jobs.again(n);
+    window.until(|b| b.job(n).is_some_and(Job::is_over));
+    window.jobs.seen(n);
+    // Only now does the ring come through.
+    s.jobs().join();
+    s.until("no sign", |app| app.island().errand.is_none());
+    s.says("12 items copied");
+    drop(window);
+    s.end()
+}
 /// Ask has the line whenever it needs it. The question comes back when Ask is
 /// done, and nothing of either is lost.
 #[test]
@@ -589,9 +724,9 @@ fn a_window_that_goes_leaves_it_to_the_notch() {
 }
 /// The page in the menu of the bin's tile, with so much in the bin as far as
 /// the Dock knows.
-fn bin_page(s: &mut Stage, items: u64) {
+fn bin_page(s: &mut Stage, items: u64, bytes: u64) {
     use crate::menu::{Item, Menu};
-    s.app.items.bin = recycle::Bin { items, bytes: 1 };
+    s.app.items.bin = recycle::Bin { items, bytes };
     s.app.bin_opens();
     let rows: Vec<Item> = crate::menu::confirm_empty_items(&s.app.bin_holds());
     s.app.popup = Some(Menu::new(rows, Some(0), 0))
@@ -616,7 +751,7 @@ fn the_bin_loses_what_the_page_has_said() {
     let mut s = Stage::new("notch-bin");
     thrown(&mut s, &["1.txt", "2.txt"]);
     assert_eq!(s.room.in_bin().len(), 2);
-    bin_page(&mut s, 3);
+    bin_page(&mut s, 3, 1);
     assert_eq!(page_says(&s.app), "Empty 3 items");
     s.until("the engine has counted", |app| {
         page_says(app) == "Empty 2 items, 10 B"
@@ -650,7 +785,7 @@ fn a_page_that_is_closed_empties_nothing() {
     s.app.handover.pretends = true;
     thrown(&mut s, &["1.txt"]);
     for counted in [true, false] {
-        bin_page(&mut s, 1);
+        bin_page(&mut s, 1, 1);
         if counted {
             s.until("the engine has counted", |app| {
                 page_says(app) == "Empty 1 item, 5 B"
@@ -667,14 +802,15 @@ fn a_page_that_is_closed_empties_nothing() {
     s.end()
 }
 /// Somebody is quicker than the engine. Where the Dock knew how many there
-/// are, that is a yes to them, and otherwise the Notch asks with the right
-/// figures.
+/// are and how large, that is a yes to them, and otherwise the Notch asks with
+/// the right figures.
 #[test]
 fn a_quick_yes_is_to_what_was_said() {
     let mut s = Stage::new("notch-quick");
-    for (said, asks) in [(2, false), (1, true)] {
+    // As many as before may be others by now.
+    for (said, bytes, asks) in [(2, 10, false), (1, 10, true), (2, 900, true)] {
         thrown(&mut s, &["1.txt", "2.txt"]);
-        bin_page(&mut s, said);
+        bin_page(&mut s, said, bytes);
         s.app.popup = None;
         s.app.empty_bin();
         if asks {
@@ -849,6 +985,118 @@ fn a_job_whose_drive_has_gone_can_be_tried_again() {
     s.app.deed_press(Control::Offer);
     s.says("12 items copied");
     assert_eq!(s.room.names("b").len(), 12);
+    s.end()
+}
+/// It is called off instead. The half file that stays on the drive is named,
+/// with where it lies, beside what had moved by then.
+#[test]
+fn a_half_file_is_named_when_a_job_is_called_off() {
+    let mut s = Stage::new("notch-half");
+    s.slow(100);
+    let from = s.large(8);
+    let to = s.room.at("b");
+    *s.room.rules.other.lock().unwrap() = Some(to.clone());
+    let n = s.jobs().ask(Wish::Move(from, to.clone()));
+    s.until("some of it", |app| {
+        let job = app.deeds.files.job(n);
+        job.and_then(Job::share).is_some_and(|share| share > 0.3)
+    });
+    *s.room.rules.gone.lock().unwrap() = Some(to);
+    let again = Key::Offer(words::AGAIN.into());
+    s.until("the trouble", |app| app.deed_steps().key() == Some(&again));
+    s.jobs().cancel(n);
+    s.until("the end", |app| app.deed_steps().key() == Some(&Key::Undo));
+    let words = s.app.deed_steps().words();
+    for part in [
+        "moved, ",
+        " cancelled. Part of “",
+        ".txt” is in “b”, as “.sable-",
+    ] {
+        assert!(words.contains(part), "{words}")
+    }
+    s.end()
+}
+/// Files are dropped on the Dock's bin while a job is held up. One that the
+/// job needs stays where it is, and that is said at once. What did go is said
+/// too, with the step that takes it back, and then the job calls again.
+#[test]
+fn what_the_bin_did_is_said_while_a_job_is_held_up() {
+    let mut s = Stage::new("notch-needed");
+    s.slow(60);
+    let from = s.large(12);
+    let to = s.room.at("b");
+    let n = s.copy(from.clone(), "b");
+    s.until("some of it", |app| {
+        let job = app.deeds.files.job(n);
+        job.and_then(Job::share).is_some_and(|share| share > 0.1)
+    });
+    *s.room.rules.gone.lock().unwrap() = Some(to);
+    let again = Key::Offer(words::AGAIN.into());
+    let held = |app: &App| app.deed_steps().key() == Some(&again);
+    s.until("the trouble", held);
+    let free = s.room.file("c/free.txt", "free");
+    s.app.recycle(vec![from[11].clone()]);
+    s.app.recycle(vec![free.clone()]);
+    s.until("why it stays", |app| {
+        let words = app.deed_steps().words();
+        words.contains("“11.txt”: Another job that is not done needs this file")
+    });
+    let read = s.app.deeds.files.later.contains(&n);
+    assert!(!read, "it did not wait until the job was read");
+    s.until("that the other one went", |app| {
+        app.deeds.files.ends.len() == 1 || app.deed_steps().key() == Some(&Key::Undo)
+    });
+    // It is said once the first was read, however long that takes.
+    wait(&mut s.app, BACK as f64 + 0.1);
+    s.says("“free.txt” moved to the Recycle Bin");
+    assert_eq!(s.app.deed_steps().key(), Some(&Key::Undo));
+    assert_eq!(s.room.in_bin(), [free]);
+    assert!(from[11].exists());
+    wait(&mut s.app, TOLD + 0.1);
+    stood(&mut s.app, BACK + 0.1);
+    s.until("the job again", held);
+    s.end()
+}
+/// No window of Files is open when the stick is put in again. Windows tells
+/// the shell, and the job goes on without anybody having to say so.
+#[test]
+fn a_stick_that_comes_back_is_enough() {
+    let mut s = Stage::new("notch-stick");
+    s.slow(60);
+    let from = s.large(12);
+    let to = s.room.at("b");
+    let n = s.copy(from, "b");
+    s.until("some of it", |app| {
+        let job = app.deeds.files.job(n);
+        job.and_then(Job::share).is_some_and(|share| share > 0.1)
+    });
+    *s.room.rules.gone.lock().unwrap() = Some(to);
+    s.until("the trouble", |app| {
+        app.island().errand == Some(Errand::FilesAsk)
+    });
+    // The worker has nothing to do meanwhile.
+    s.room.is_quiet();
+    *s.room.rules.gone.lock().unwrap() = None;
+    s.slow(0);
+    let (before, hwnd) = (s.room.rules.started.load(SeqCst), s.app.search.hwnd());
+    let tell = |what: u32| unsafe {
+        SendMessageW(hwnd, WM_DEVICECHANGE, Some(WPARAM(what as usize)), None);
+    };
+    // Another one that goes is nothing to it.
+    tell(DBT_DEVICEREMOVECOMPLETE);
+    s.app.deed_tick(now());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.room.rules.started.load(SeqCst), before);
+    tell(DBT_DEVICEARRIVAL);
+    s.says("12 items copied");
+    assert_eq!(s.room.names("b").len(), 12);
+    // Nobody is woken for one that no job waits for.
+    s.room.is_quiet();
+    let before = s.room.rules.started.load(SeqCst);
+    tell(DBT_DEVICEARRIVAL);
+    s.app.deed_tick(now());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(s.room.rules.started.load(SeqCst), before);
     s.end()
 }
 /// Behind a full-screen app and beside a voice nothing about a file is said.

@@ -943,8 +943,14 @@ fn the_run_box_is_known() {
 }
 #[test]
 fn a_program_above_sable_is_an_administrators() {
-    // The kernel's own process tells nobody what it is.
-    assert_eq!(image(4), Err(Why::Administrator));
+    // The kernel's own process tells nobody what it is. An administrator, as
+    // on GitHub's machines, gets as far as asking.
+    let admin = unsafe { windows::Win32::UI::Shell::IsUserAnAdmin() }.as_bool();
+    let why = match admin {
+        true => Why::Unreadable,
+        false => Why::Administrator,
+    };
+    assert_eq!(image(4), Err(why));
     assert!(image(std::process::id()).is_ok());
 }
 #[test]

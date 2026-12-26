@@ -18,7 +18,7 @@ use std::{
 const HEAD: &[u8; 16] = b"Sable Files log\n";
 const MARK: u32 = 0x5ab1_e0f5;
 /// Goes up with every change to the form of a plan or a record.
-const VERSION: u16 = 2;
+const VERSION: u16 = 3;
 /// Mark, length, checksum, version, job.
 const FRAME: usize = 4 + 4 + 4 + 2 + 16;
 /// The number of what is not about a job.
@@ -371,7 +371,7 @@ pub struct Journal {
 impl Journal {
     /// Only for whoever holds the lock.
     pub fn open(sys: Arc<dyn Sys>, home: &Path) -> Res<Self> {
-        let home = sys.folder(home, crate::guard::Will::Change)?;
+        let home = sys.folder(home, crate::guard::Will::Change)?.ours();
         let mut journal = Self {
             sys,
             home,
@@ -749,6 +749,7 @@ mod tests {
             items: (0..n).map(item).collect(),
             of: None,
             not: vec![],
+            not_folders: vec![],
         }
     }
     fn stamp(id: u128) -> Stamp {
@@ -1058,7 +1059,7 @@ mod tests {
         // Record 1 in a list of one: number, kind, then what has gone from it.
         let body = wire::bytes(&vec![Record::Plan(Box::new(new.clone()))]);
         let about = wire::bytes(&new.about);
-        let not = wire::bytes(&new.not);
+        let not = [wire::bytes(&new.not), wire::bytes(&new.not_folders)].concat();
         let head = wire::bytes(&new.number).len() + wire::bytes(&new.kind).len();
         let at = body.len() - wire::bytes(&new).len() + head;
         assert_eq!(body[at..at + about.len()], about[..]);

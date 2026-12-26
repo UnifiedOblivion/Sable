@@ -489,6 +489,23 @@ pub struct Promised {
     /// When it was written, in the ticks of Windows.
     pub written: Option<i64>,
 }
+/// Ask again for as long as somebody else has the clipboard, which is a moment
+/// as a rule. After a third of a second it is given up.
+fn patiently<T>(
+    mut ask: impl FnMut() -> Result<T>,
+    is_held: impl Fn(&windows::core::Error) -> bool,
+) -> Result<T> {
+    let mut tries = 0;
+    loop {
+        match ask() {
+            Err(e) if tries < 20 && is_held(&e) => {
+                std::thread::sleep(std::time::Duration::from_millis(15))
+            }
+            done => return done,
+        }
+        tries += 1
+    }
+}
 /// What a program has on the clipboard, or drags.
 #[derive(Clone)]
 pub struct Offer(IDataObject);
@@ -498,23 +515,21 @@ impl Offer {
     }
     /// The calling thread has to be one for windows, and to have begun OLE.
     pub fn clipboard() -> Result<Self> {
-        let mut tries = 0;
-        loop {
-            match unsafe { OleGetClipboard() } {
-                Ok(data) => return Ok(Self(data)),
-                Err(e) if tries == 20 => return Err(e),
-                Err(_) => std::thread::sleep(std::time::Duration::from_millis(15)),
-            }
-            tries += 1
-        }
+        patiently(|| unsafe { OleGetClipboard() }, |_| true).map(Self)
+    }
+    /// What there is of this kind. For each of them Windows opens the
+    /// clipboard anew, and cannot while somebody else looks at it: a window of
+    /// ours does so too, whenever something was copied.
+    fn data(&self, wanted: &FORMATETC) -> Result<STGMEDIUM> {
+        let is_held = |e: &windows::core::Error| e.code() == CLIPBRD_E_CANT_OPEN;
+        patiently(|| unsafe { self.0.GetData(wanted) }, is_held)
     }
     fn has(&self, kind: u16, tymed: i32) -> bool {
         unsafe { self.0.QueryGetData(&format(kind, -1, tymed)) == S_OK }
     }
     fn bytes(&self, kind: u16) -> Option<Vec<u8>> {
         unsafe {
-            let wanted = format(kind, -1, TYMED_HGLOBAL.0);
-            let mut medium = self.0.GetData(&wanted).ok()?;
+            let mut medium = self.data(&format(kind, -1, TYMED_HGLOBAL.0)).ok()?;
             let bytes =
                 (medium.tymed == TYMED_HGLOBAL.0 as u32).then(|| bytes_of(medium.u.hGlobal));
             ReleaseStgMedium(&mut medium);
@@ -574,7 +589,7 @@ impl Offer {
     ) -> std::io::Result<bool> {
         let any = TYMED_ISTREAM.0 | TYMED_HGLOBAL.0 | TYMED_ISTORAGE.0;
         unsafe {
-            let data = |part| self.0.GetData(&format(formats().contents, part, any));
+            let data = |part| self.data(&format(formats().contents, part, any));
             // Some that have only one do not count it.
             let medium = data(i as i32).or_else(|e| if i == 0 { data(-1) } else { Err(e) });
             let mut medium = medium.map_err(std::io::Error::from)?;

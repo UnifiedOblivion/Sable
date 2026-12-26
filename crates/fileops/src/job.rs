@@ -218,7 +218,16 @@ pub struct Plan {
     /// Asked for as well, and no item: nothing to do, not possible, or left
     /// out by the user. For the report, whoever writes it.
     pub not: Vec<(PathBuf, Ended)>,
+    /// The places in `not` that are folders.
+    pub not_folders: Vec<u32>,
 }
+}
+impl Plan {
+    /// The first thing it is about, for the user.
+    pub fn what(&self) -> PathBuf {
+        let first = self.items.first();
+        first.map(|i| i.path(&self.folders)).unwrap_or_default()
+    }
 }
 wire! {
 /// Something only the user can decide.
@@ -366,7 +375,40 @@ pub enum Trouble {
     /// Windows' note about it is not in the bin or says nothing, so nobody
     /// knows where it was.
     NoNote = 31,
+    /// Its drive is there and could not read or write it. This is Windows'
+    /// number for that.
+    Broken = 32 (side: Side, code: u32),
+    /// The drive fails like that for one file after the other. The job waits
+    /// until the user has seen to it.
+    Failing = 33,
 }
+}
+wire! {
+/// Where a file could not be read or written. A person looks at another drive
+/// for each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// On the drive it is on.
+    Read = 1,
+    /// On the drive it goes to, or while something of it was changed.
+    Write = 2,
+    /// Windows' engine does not say.
+    Either = 3,
+}
+}
+impl From<&Fault> for Side {
+    fn from(f: &Fault) -> Self {
+        match (f.code, f.call) {
+            _ if f.target => Self::Write,
+            // "Cannot write to the device", and the one a copy went to.
+            (29 | 0x8027_0026, _) => Self::Write,
+            (30 | 0x8027_0025, _) => Self::Read,
+            (_, Call::Copy | Call::Shell) => Self::Either,
+            (_, Call::Folder | Call::Open | Call::Look | Call::List | Call::Read)
+            | (_, Call::Streams | Call::LinkData | Call::ById) => Self::Read,
+            _ => Self::Write,
+        }
+    }
 }
 impl Trouble {
     /// Windows' number for it, for a question about what stands in the way.
@@ -374,22 +416,26 @@ impl Trouble {
         match self {
             Self::Busy(_) => 32,
             Self::Full => 112,
-            Self::Other(code) => *code,
+            Self::Other(code) | Self::Broken(_, code) => *code,
             _ => 5,
         }
     }
 }
+/// That a drive has gone is never said by a number alone: a bad place on one
+/// that is there has the same. Whoever looks and does not find it says so.
 impl From<Fault> for Trouble {
     fn from(f: Fault) -> Self {
         match f.why() {
             Why::Other if f.code == NO_ANSWER => Self::Unknown,
             Why::Other if f.code == CHANGED => Self::Changed,
+            Why::Other if f.code == UNTRIED => Self::Failing,
             Why::Missing => Self::Missing,
             Why::Taken => Self::Taken,
             Why::Busy => Self::Busy(vec![]),
             Why::Denied => Self::Denied,
             Why::Full => Self::Full,
-            Why::Gone => Self::Gone,
+            Why::Gone if f.code == AWAY => Self::Gone,
+            Why::Gone | Why::Broken => Self::Broken(Side::from(&f), f.code),
             Why::NotEmpty => Self::NotEmpty,
             Why::Refused => Self::Never,
             Why::NoBin => Self::NoBin,
@@ -518,6 +564,12 @@ pub enum Record {
     Seen = 25,
     /// Jobs of another version that the user has heard of. Not about a job.
     Told = 26 (jobs: Vec<JobId>),
+    /// A drive could not read or write these copies, and that is how they have
+    /// ended. No later worker asks the drive for them once more by itself.
+    Broken = 27 (items: Vec<(u32, Trouble)>),
+    /// It waits because its drive fails for one file after the other, and all
+    /// that was done is on the disk. Or it does not any more.
+    Fails = 28 (is: bool),
 }
 }
 
@@ -549,6 +601,8 @@ pub struct State {
     pub notes: Vec<Note>,
     /// The name was free just before this job took it: a folder there is ours.
     pub making: bool,
+    /// Its drive could not read or write it.
+    pub broken: Option<Trouble>,
 }
 /// One job as the journal knows it.
 #[derive(Clone, Debug)]
@@ -561,6 +615,9 @@ pub struct Job {
     pub cleared: bool,
     /// The user has seen how it ended.
     pub seen: bool,
+    /// Its drive fails for one file after the other. No worker asks more of it
+    /// before the user says so.
+    pub fails: bool,
 }
 impl Job {
     pub fn new(id: JobId, plan: Plan) -> Self {
@@ -572,6 +629,7 @@ impl Job {
             settled: None,
             cleared: false,
             seen: false,
+            fails: false,
         }
     }
     /// Take in one record. False when it cannot be about this job.
@@ -608,6 +666,7 @@ impl Job {
             Record::Noted(i) => each!(i, |s, notes| s.notes = notes),
             Record::Making(i) => each!(alone(i), |s, ()| s.making = true),
             Record::NotGone(i) => each!(alone(i), |s, ()| (s.to_bin, s.bin) = (false, None)),
+            Record::Broken(i) => each!(i, |s, why| s.broken = Some(why)),
             Record::Waiting(i) => each!(i, |s, clash| s.waiting = Some(clash)),
             Record::Again(i) => each!(i, |s, stamp| {
                 s.again = Some(stamp);
@@ -663,6 +722,7 @@ impl Job {
             }
             Record::Cleared => self.cleared = true,
             Record::Seen => self.seen = true,
+            Record::Fails(is) => self.fails = is,
         }
         fits
     }

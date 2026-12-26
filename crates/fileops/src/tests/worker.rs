@@ -1,15 +1,19 @@
 //! The worker and its windows, over the real pipe: T16, one lock, the number
 //! that is accepted once, and what happens when either side goes.
-use super::world::{
-    both, clean, contents, files, name, nothing_lost, replace, seen, shown, tree, two_drives, World,
+use super::{
+    found::copy,
+    world::{
+        both, clean, contents, files, name, nothing_lost, replace, seen, shown, tree, two_drives,
+        World,
+    },
 };
-use crate::{client::*, job::*, lab::*, plan::*, sys::*, talk::*, work};
+use crate::{client::*, job::*, lab::*, pipe::Server, plan::*, sys::*, talk::*, work};
 use std::{
     cell::RefCell,
     fs, io,
     path::PathBuf,
     sync::{
-        atomic::{AtomicU32, Ordering::*},
+        atomic::{AtomicBool, AtomicU32, Ordering::*},
         mpsc::*,
         Arc,
     },
@@ -17,26 +21,49 @@ use std::{
     time::{Duration, Instant},
 };
 
-const SOON: Duration = Duration::from_secs(20);
+/// Longer than anything takes that comes at all.
+pub const SOON: Duration = Duration::from_secs(20);
 pub fn rules() -> Rules {
     Rules {
         threads: 2,
         ..Rules::default()
     }
 }
+/// A worker of a test. A window of a test does not start another one, so this
+/// one stays for it, however long the PC takes from one word to the next. Only
+/// when the test says so does it go after `idle` with nothing to do.
+pub struct Works {
+    thread: JoinHandle<io::Result<work::Left>>,
+    may_go: Arc<AtomicBool>,
+}
+impl Works {
+    pub fn may_go(&self) {
+        self.may_go.store(true, SeqCst)
+    }
+    pub fn join(self) -> std::thread::Result<io::Result<work::Left>> {
+        self.may_go();
+        self.thread.join()
+    }
+    pub fn is_finished(&self) -> bool {
+        self.thread.is_finished()
+    }
+}
 /// A worker on a thread of this process.
-pub fn worker(
-    room: &Room,
-    rules: Rules,
-    idle: u64,
-) -> (Arc<Lab>, JoinHandle<io::Result<work::Left>>) {
+pub fn worker(room: &Room, rules: Rules, idle: u64) -> (Arc<Lab>, Works) {
     let _ = fs::create_dir(room.at("home"));
     let lab = Lab::new(room.path(), rules);
     let (sys, home) = (lab.clone(), room.at("home"));
-    (
-        lab,
-        std::thread::spawn(move || work::run(sys, &home, Duration::from_millis(idle))),
-    )
+    let may_go = Arc::new(AtomicBool::new(false));
+    let may = may_go.clone();
+    let thread = std::thread::spawn(move || {
+        let idle = Duration::from_millis(idle);
+        let stays = || if may.load(SeqCst) { idle } else { SOON };
+        // It looks as often as one that goes after that time.
+        let looks = (idle.as_millis() as u32 / 4).clamp(10, 1000);
+        let accept = |server: &mut Server, _| server.accept(looks);
+        work::run_with(sys, &home, stays, accept, |_| {})
+    });
+    (lab, Works { thread, may_go })
 }
 /// A window that writes down what it hears.
 pub struct Window {
@@ -198,6 +225,40 @@ fn a_job_a_question_and_undo_over_the_pipe() {
         "the lock is free again"
     );
 }
+/// Nothing of it is done, and the window hears of what: by where it was to be.
+#[test]
+fn a_refusal_names_the_thing() {
+    let room = Room::new("refusal");
+    files(&room, &[("a/1", "one"), ("shut/", ""), ("b/", "")]);
+    let b = Volume {
+        read_only: true,
+        ..drive(2, Fs::Ntfs)
+    };
+    let rules = Rules {
+        protected: vec![room.at("shut")],
+        volumes: vec![(room.at("b"), b)],
+        ..rules()
+    };
+    let (_lab, w) = worker(&room, rules, 300);
+    let window = Window::of(&room);
+    let refused = |number, path: &str, why| {
+        let hear = window.end(number, replace);
+        assert_eq!(hear, Hear::Refused(vec![(room.at(path), why)]))
+    };
+    let ask = |ask| window.client.ask(ask);
+    let shut = Ask::NewFolder(room.at("shut"), name("new"));
+    refused(ask(shut), r"shut\new", Trouble::Denied);
+    let nowhere = Ask::NewFolder(room.at("none"), name("new"));
+    refused(ask(nowhere), r"none\new", Trouble::Missing);
+    refused(ask(copy(&room, &["a/1"], "b")), r"b\1", Trouble::Denied);
+    // Taken back already.
+    let made = Ask::NewFolder(room.at("a"), name("new"));
+    let id = report(window.end(ask(made), replace)).id;
+    report(window.end(window.client.undo(id), replace));
+    refused(window.client.undo(id), r"a\new", Trouble::Missing);
+    drop(window);
+    w.join().unwrap().unwrap();
+}
 /// T16: two windows, the Shelf and the Dock, with the same files at once.
 #[test]
 fn t16_the_same_files_from_everywhere() {
@@ -323,7 +384,7 @@ fn a_number_is_accepted_once() {
     w.join().unwrap().unwrap();
     assert_eq!(shown(&tree(&room.at("b"))), ["1=one"]);
 }
-fn connect(room: &Room) -> crate::pipe::Pipe {
+pub fn connect(room: &Room) -> crate::pipe::Pipe {
     let until = Instant::now() + SOON;
     loop {
         match crate::pipe::Pipe::connect(&crate::pipe::name(&room.at("home"))) {
@@ -433,7 +494,7 @@ fn a_worker_that_is_asked_to_leave() {
         let (lab, home) = (Lab::new(at.path(), slow(&at)), at.at("home"));
         let to = to.lock().unwrap().clone();
         let w = std::thread::spawn(move || {
-            let idle = Duration::from_millis(400);
+            let idle = || Duration::from_millis(400);
             let asked = |l| to.send(l).unwrap();
             work::run_with(lab, &home, idle, crate::pipe::Server::accept, asked)
         });
@@ -500,6 +561,7 @@ fn a_worker_that_dies() {
                 ..two_drives(&at)
             };
             let (lab, w) = worker(&at, rules, 400);
+            w.may_go();
             to.lock().unwrap().send((lab, w)).unwrap();
             Ok(())
         })

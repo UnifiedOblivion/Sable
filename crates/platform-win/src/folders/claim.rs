@@ -574,7 +574,7 @@ pub fn take(
     // never Sable's own. That is also how a copy that has moved goes on.
     // Without a note there is nothing to give back, and the verbs only go.
     give_back_only(pen, world)?;
-    strip(pen, &|_| true)?;
+    strip(pen, world, &|_| true)?;
     let slot = |(class, spot): (Class, Spot)| Slot {
         was: spot.look(pen),
         ours: ours(class, &spot, claim.exe),
@@ -668,14 +668,28 @@ pub fn starts_any(root: &Root, of: &dyn Fn(&Path) -> bool) -> bool {
 /// there after folders were given back. That is so where somebody has removed
 /// the copy of what was before. Nobody is put back then, so Windows itself
 /// answers.
-pub fn strip(pen: &Pen, of: &dyn Fn(&Path) -> bool) -> Step {
+///
+/// Somebody may have named code of its own beside Sable's command. Windows
+/// asks that code, so the verb is theirs, and only the command goes.
+pub fn strip(pen: &Pen, world: &World, of: &dyn Fn(&Path) -> bool) -> Step {
     let all: Vec<_> = spots(&Class::ALL).into_iter().map(|s| s.1).collect();
-    let ours: Vec<_> = all
+    let command = |spot: &Spot| format!(r"{}\command", spot.at());
+    let by_code = |spot: &&Spot| {
+        let code = pen.read(&command(spot)).and_then(|node| node.text(CODE));
+        code.is_some_and(|id| !id.trim().is_empty() && (world.class)(id.trim()))
+    };
+    let (theirs, ours): (Vec<_>, Vec<_>) = all
         .iter()
         .filter(|s| s.sable(pen).is_some_and(|exe| of(&exe)))
-        .collect();
+        .partition(by_code);
+    for spot in &theirs {
+        pen.unset(&command(spot), "")?
+    }
     if ours.is_empty() {
-        return Ok(());
+        return match theirs.is_empty() {
+            true => Ok(()),
+            false => pen.flush("Classes"),
+        };
     }
     // First what a double click means, where that is the verb that goes.
     let chosen = |spot: &&Spot| {
@@ -751,7 +765,14 @@ fn taken_since(root: &Root, node: &Node, world: &World) -> Vec<Class> {
         (!as_left && spot.is_somebodys(root, &now, world)).then(|| spot.class())?
     };
     let now = node.keys.iter().filter_map(|(_, key)| taken(key));
-    each_once(lost_in(node).into_iter().chain(now))
+    let mut all = each_once(lost_in(node).into_iter().chain(now));
+    // Who has all of these is the file manager of this PC. Sable does not come
+    // back for This PC and the bin alone.
+    let manages = [Class::Folder, Class::Drive, Class::WinE];
+    if manages.iter().all(|class| all.contains(class)) {
+        all = Class::ALL.into()
+    }
+    all
 }
 impl Spot {
     /// Whether there is a program behind this. For a choice that is the one

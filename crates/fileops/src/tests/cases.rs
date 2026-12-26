@@ -1,6 +1,6 @@
 //! T1, T2, T4 to T8, T12 and T19: one situation each, and what must come of
 //! it.
-use super::world::*;
+use super::{found::begin, world::*};
 use crate::{engine::Engine, guard::*, job::*, lab::*, names::*, plan::*, run::*, sys::*};
 use std::{
     fs,
@@ -390,6 +390,39 @@ fn t2_a_file_that_is_copied_and_replaced() {
         let read = |s: &str| fs::read_to_string(room.at(s)).unwrap();
         assert!(read("a/d/d/o") == inner && read("a/d/o") == inner);
         assert!(read("a/o") == outer, "a copy of what replaced it");
+    }
+}
+/// The same, and the user is asked about the copy: it would not be encrypted.
+/// As long as they have not said, nothing has that file but itself.
+#[test]
+fn t2_a_file_that_is_asked_about_is_not_replaced() {
+    for answer in [Answer::Yes, Answer::Skip] {
+        let room = Room::new("t2-asked");
+        files(&room, &[("a/d/d/O", "inner"), ("a/d/o", "outer")]);
+        let rules = Rules {
+            marks: vec![(room.at("a/d/o"), 0x4000, 0)],
+            ..no_bin(&room)
+        };
+        let w = World::new(&room, rules).unwrap();
+        let ask = Ask::Copy(
+            vec![room.at("a/d/d"), room.at("a/d/o")],
+            room.at("a"),
+            false,
+        );
+        let id = begin(&w, &ask, replace);
+        let Outcome::Waiting(q) = w.engine.run(id, &Unwatched, false) else {
+            panic!("nothing is asked")
+        };
+        assert_eq!((q.len(), &q[0].clash), (1, &Clash::Encryption));
+        let read = |s: &str| fs::read_to_string(room.at(s)).ok();
+        assert_eq!(read("a/d/o").as_deref(), Some("outer"));
+        w.engine.answer(id, &[(q[0].id, answer)]).unwrap();
+        let r = w.engine.run(id, &Unwatched, false);
+        assert!(matches!(r, Outcome::Settled(_)), "{r:?}");
+        let copied = (answer == Answer::Yes).then_some("outer");
+        assert_eq!(read("a/o").as_deref(), copied);
+        assert_eq!(read("a/d/o").as_deref(), Some("inner"));
+        clean(&room).unwrap()
     }
 }
 /// The new file goes when the old one is in the bin already. Nothing is

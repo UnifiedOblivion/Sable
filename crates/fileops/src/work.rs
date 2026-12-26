@@ -4,8 +4,17 @@
 //! ask for through the pipe. Each job has a thread of its own, which waits for
 //! answers and for its turn. A minute after the last job the process ends.
 use crate::{
-    engine::Engine, guard::*, job::*, journal::has_cancels, names::*, pipe::*, plan::*, run::*,
-    sys::*, taken::*, talk::*,
+    engine::{nothing_of, Engine},
+    guard::*,
+    job::*,
+    journal::has_cancels,
+    names::*,
+    pipe::*,
+    plan::*,
+    run::*,
+    sys::*,
+    taken::*,
+    talk::*,
 };
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -236,6 +245,9 @@ struct Entry {
     round: u64,
     answers: Option<Vec<(u32, Answer)>>,
     again: bool,
+    /// It waits because its drive fails for one file after the other. Then only
+    /// the button of this job is a reason to go on.
+    fails: bool,
     cancel: Arc<AtomicBool>,
     /// Its questions were answered once for a user who ended it.
     left_out: bool,
@@ -254,6 +266,7 @@ impl Entry {
             round: 0,
             answers: None,
             again: false,
+            fails: false,
             cancel: Arc::default(),
             left_out: false,
             said: None,
@@ -270,6 +283,7 @@ impl Entry {
             )),
             unlooked: true,
             silent: job.settled.is_some(),
+            fails: job.fails && !job.cancelled,
             ..Self::new(None)
         }
     }
@@ -546,18 +560,13 @@ impl Worker {
                 }
                 let (told, kind) = (draft.told.clone(), draft.plan.kind);
                 let about = draft.plan.about.clone();
-                let (id, not) = match self.engine.begin(draft) {
+                let (id, plan) = match self.engine.begin(draft) {
                     Ok(it) => it,
                     Err(why) => {
-                        return self.over(number, Hear::Refused(vec![(PathBuf::new(), why)]))
+                        return self.over(number, Hear::Refused(vec![(about.place(), why)]))
                     }
                 };
-                empty = Some(Report {
-                    id,
-                    kind,
-                    done: 0,
-                    rest: not,
-                });
+                empty = Some(nothing_of(id, &plan));
                 let begun = Hear::Begun(id, kind, about, told);
                 if let Some(e) = self.state().jobs.get_mut(&number) {
                     e.begun = Some(begun.clone())
@@ -566,9 +575,18 @@ impl Worker {
                 (id, Some(turn), false)
             }
         };
+        // One of before that is let alone waits here as well. All it has done
+        // is on the disk, so nothing has to be looked after.
+        let mut waits = self.state().jobs[&number].fails;
         while turn.is_some() {
             let (cancel, about) = {
-                let e = &self.state().jobs[&number];
+                let mut state = self.state();
+                let e = state.jobs.get_mut(&number).expect("it is still here");
+                // Whoever says so from here on is heard when this try is over,
+                // however soon that is.
+                if !waits {
+                    (e.again, e.fails) = (false, false)
+                }
                 (e.cancel.clone(), e.about())
             };
             let watch = Watcher {
@@ -580,7 +598,11 @@ impl Worker {
                 told: AtomicU64::new(0),
                 behind: Mutex::default(),
             };
-            let outcome = self.engine.run(id, &watch, resumed);
+            let outcome = if std::mem::take(&mut waits) {
+                Outcome::Halted(Trouble::Failing)
+            } else {
+                self.engine.run(id, &watch, resumed)
+            };
             drop(turn);
             self.looked_at(&mut self.state(), number);
             match outcome {
@@ -613,6 +635,9 @@ impl Worker {
                     // one. The stamps still say whether a file is the one it
                     // was, when this job goes on.
                     self.let_go(number);
+                    if why == Trouble::Failing {
+                        self.is_let_alone(number)
+                    }
                     self.say(number, Hear::Halted(why));
                     if !self.wait_again(number) {
                         return;
@@ -623,11 +648,29 @@ impl Worker {
             turn = self.turn(number, &claim, true)
         }
     }
-    /// Block until somebody says that it is worth another try.
+    /// From here on only the button goes on with this job. What was said before
+    /// anybody could know that its drive fails was said about something else.
+    /// That the user has ended the job counts.
+    fn is_let_alone(&self, number: u128) {
+        if let Some(e) = self.state().jobs.get_mut(&number) {
+            if !std::mem::replace(&mut e.fails, true) {
+                e.again &= e.cancel.load(Relaxed)
+            }
+        }
+    }
+    /// What waits is tried again. A job whose drive fails for one file after
+    /// the other only when this was said about that one.
+    fn try_again(state: &mut State, button: Option<u128>) {
+        for (number, e) in &mut state.jobs {
+            e.again |= !e.fails || Some(*number) == button
+        }
+    }
+    /// Block until somebody says that it is worth another try, or has said so
+    /// since the last one began.
     fn wait_again(&self, number: u128) -> bool {
         let mut state = self.state();
         let e = state.jobs.get_mut(&number).expect("it is still here");
-        (e.phase, e.again) = (Phase::Halted, false);
+        e.phase = Phase::Halted;
         loop {
             if state.closing {
                 return false;
@@ -726,7 +769,18 @@ impl Worker {
                     window.tell(number, &said.unwrap_or(Hear::Dropped))
                 }
             }
-            Say::Resume => self.state().jobs.values_mut().for_each(|e| e.again = true),
+            Say::Resume | Say::Again(_) => {
+                let button = match say {
+                    Say::Again(job) => Some(job),
+                    _ => None,
+                };
+                let mut state = self.state();
+                // Without an answer the window says it to the next worker.
+                if !state.closing {
+                    Self::try_again(&mut state, button);
+                    window.tell(number, &Hear::Hello(VERSION))
+                }
+            }
             Say::Past => window.tell(number, &Hear::Past(self.engine.past())),
             // Should one of these fail, it is told once more.
             Say::SeenLost => {
@@ -743,8 +797,7 @@ impl Worker {
                 let failed = drives.and_then(|d| self.engine.set_never(d).err());
                 if new && failed.is_none() {
                     // Jobs may have waited for that.
-                    let mut state = self.state();
-                    state.jobs.values_mut().for_each(|e| e.again = true)
+                    Self::try_again(&mut self.state(), None)
                 }
                 // A last word: the window asks once more if the user wants to.
                 window.tell(
@@ -856,6 +909,9 @@ impl Worker {
                         .for_each(|hear| window.tell(*number, hear))
                 }
             }
+            // Somebody is here again. Else a worker whose time is just over
+            // would hang up before the window has heard anything.
+            state.last = Some(Instant::now());
             state.windows.insert(id, window.clone());
         }
         // After that, or one that ends just now would be missed. So it may come
@@ -955,7 +1011,7 @@ pub fn main(data: &Path, when_asked: impl FnOnce(Leave)) -> io::Result<()> {
     let home = home(data);
     std::fs::create_dir_all(&home)?;
     let sys = Arc::new(crate::Real::new(guard));
-    run_with(sys, &home, IDLE, Server::accept, when_asked).map(|_| ())
+    run_with(sys, &home, || IDLE, Server::accept, when_asked).map(|_| ())
 }
 
 /// What became of a worker.
@@ -971,14 +1027,15 @@ pub enum Left {
 /// Be the worker, until there has been nothing to do for `idle`. Blocks. The
 /// folder `home` has to be there; it holds the lock and the journal.
 pub fn run(sys: Arc<dyn Sys>, home: &Path, idle: Duration) -> io::Result<Left> {
-    run_with(sys, home, idle, Server::accept, |_| {})
+    run_with(sys, home, || idle, Server::accept, |_| {})
 }
 /// With the way in which windows are let in, for a test where that fails, and
-/// with a way to hear that the program has to end.
+/// with a way to hear that the program has to end. `idle` is asked each time:
+/// the worker of a test stays for as long as the test needs it.
 pub(crate) fn run_with(
     sys: Arc<dyn Sys>,
     home: &Path,
-    idle: Duration,
+    idle: impl Fn() -> Duration,
     accept: impl Fn(&mut Server, u32) -> io::Result<Option<Pipe>>,
     when_asked: impl FnOnce(Leave),
 ) -> io::Result<Left> {
@@ -1021,7 +1078,7 @@ pub(crate) fn run_with(
         worker.start(job.plan.number, What::Repair(job.id))
     }
     loop {
-        match accept(&mut server, (idle.as_millis() as u32 / 4).clamp(10, 1000)) {
+        match accept(&mut server, (idle().as_millis() as u32 / 4).clamp(10, 1000)) {
             Ok(Some(pipe)) => worker.welcome(pipe),
             Ok(None) => {}
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {}
@@ -1032,7 +1089,7 @@ pub(crate) fn run_with(
         if has_cancels(home) {
             worker.take_cancels()
         }
-        if worker.may_end(idle) {
+        if worker.may_end(idle()) {
             let asked = worker.leaving.load(Relaxed);
             return Ok(if asked { Left::Asked } else { Left::Idle });
         }

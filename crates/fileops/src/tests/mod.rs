@@ -1,6 +1,7 @@
 //! What the parts do together. The names T1 to T21 are those of `safety.md`.
 mod alone;
 mod bin;
+mod broken;
 mod cases;
 mod changes;
 mod found;
@@ -8,6 +9,7 @@ mod found_pipe;
 mod kills;
 mod kinds;
 mod listed;
+mod listed_steps;
 mod measure;
 mod order;
 mod power;

@@ -10,7 +10,12 @@ use crate::{
 use platform_win::listing::*;
 use render::Image;
 use std::{
-    borrow::Cow, cell::RefCell, collections::HashMap, ffi::OsString, path::PathBuf, sync::Arc,
+    borrow::Cow,
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    ffi::{OsStr, OsString},
+    path::{Path, PathBuf},
+    sync::Arc,
 };
 
 /// A folder that a worker has read, sorted and found the first icons for.
@@ -28,8 +33,10 @@ pub struct Loaded {
     /// Bytes free where it is.
     pub free: Option<u64>,
 }
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Folder {
+    /// Where it is. For what a search has found, the folder that was looked
+    /// through: where each file lies, [`path_of`](Self::path_of) says.
     pub path: PathBuf,
     pub list: Arc<Listing>,
     pub names: Arc<Vec<u32>>,
@@ -72,9 +79,18 @@ pub struct Folder {
     pub(crate) naming: Option<Naming>,
     /// Names that were given and that no reading of the folder has shown yet.
     pub(crate) called: HashMap<u32, Called>,
+    /// Files that got another name behind this filter. Whether it matches or
+    /// not, they stay until the filter is another one.
+    pub(crate) stays: Chosen,
     /// The file under the keyboard has another name, and may go elsewhere
     /// with it. It is to stay in sight.
     pub(crate) renamed: bool,
+    /// What a search has found and is there no more. With true that was so
+    /// before the search began that goes on now, which is to say it anew.
+    pub(crate) gone: HashMap<u32, bool>,
+    /// Which search has found this, by its ticket. In another one a file may
+    /// have another number. Nought is a folder that was read.
+    pub search: u64,
 }
 /// How a rectangle of rows changes what was chosen before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -116,16 +132,21 @@ impl Folder {
         let n = self.list.len();
         let seen = self.choices.seen();
         self.all = self.how_many(seen);
-        if self.filter.trim().is_empty() && self.all == n {
+        if self.filter.trim().is_empty() && self.all == n && self.gone.is_empty() {
             self.rows = self.order.clone();
             return;
         }
         // All names are gone through as they lie, which takes half the time.
         let mut kept = matching(&self.list, n, |i| i, &self.filter);
+        self.stays.each().for_each(|i| kept[i as usize] = true);
         if self.all < n {
             for (i, kept) in kept.iter_mut().enumerate() {
                 *kept &= seen.takes(&self.list, i)
             }
+        }
+        for i in self.gone.keys().map(|i| *i as usize) {
+            kept[i] = false;
+            self.all -= usize::from(seen.takes(&self.list, i))
         }
         self.rows = Arc::new(those(&self.order, |i| kept[i as usize]))
     }
@@ -148,15 +169,27 @@ impl Folder {
         self.cursor.and_then(|c| self.row_of(c))
     }
     /// The path of a file in it, as a person knows it: one in the bin goes by
-    /// where it was.
+    /// where it was. It comes from here and from nowhere else: of what a
+    /// search has found, each may lie in another folder.
     pub fn path_of(&self, entry: u32) -> PathBuf {
+        let i = entry as usize;
         if let Some(called) = self.called.get(&entry) {
-            return self.path.join(&called.name);
+            return self.list.folder_in(&self.path, i).join(&called.name);
         }
-        match self.list.binned(entry as usize) {
+        match self.list.binned(i) {
             Some(binned) => binned.from.clone(),
-            None => self.path.join(self.list.part(entry as usize)),
+            None => self.list.path_in(&self.path, i),
         }
+    }
+    /// The name a file is found by again: with the way to it before it, where
+    /// it was found in a folder below.
+    pub(crate) fn known_as(&self, entry: u32) -> OsString {
+        let i = entry as usize;
+        let name = match self.called.get(&entry) {
+            Some(called) => called.name.clone().into(),
+            None => self.list.part(i),
+        };
+        self.list.folder_in(Path::new(""), i).join(name).into()
     }
     /// The whole name of a file, as it can be read.
     pub fn shown(&self, entry: u32) -> Cow<'_, str> {
@@ -227,6 +260,7 @@ impl Folder {
         // One letter more finds nothing that was not found before. A pattern
         // may: it is for the whole of a name.
         let old = std::mem::replace(&mut self.filter, filter.into());
+        self.stays.clear();
         let on = !old.trim().is_empty() && filter.starts_with(&old) && self.folded.is_empty();
         if on && !filter.contains(['*', '?']) {
             self.narrow()
@@ -234,6 +268,19 @@ impl Folder {
             self.arrange()
         }
         self.only_visible()
+    }
+    /// The filter keeps one of these out of sight.
+    pub(crate) fn hides(&self, files: &[u32]) -> bool {
+        if self.filter.is_empty() {
+            return false;
+        }
+        let seen = self.choices.seen();
+        let mut out: HashSet<u32> = files.iter().copied().collect();
+        out.retain(|i| seen.takes(&self.list, *i as usize));
+        for i in self.rows.iter() {
+            out.remove(i);
+        }
+        !out.is_empty()
     }
     /// Other files are to be shown, or their names in another way.
     pub fn choose_other(&mut self, choices: Choices) {
@@ -255,20 +302,38 @@ impl Folder {
         }
         self.on_head = self.head_again(self.head_on())
     }
-    /// Files that were given a name, by where that name is now.
-    fn named(&self, called: &HashMap<u32, Called>) -> HashMap<u32, u32> {
+    /// Files of another listing that were given a name since, by where that
+    /// name is now, in the same folder.
+    fn named(&self, old: &Listing, called: &HashMap<u32, Called>) -> HashMap<u32, u32> {
         if called.is_empty() {
             return HashMap::new();
         }
-        let names = called.iter().map(|(i, c)| (c.name.as_bytes(), *i));
-        let names: HashMap<&[u8], u32> = names.collect();
-        let is = |at: u32| Some((*names.get(self.list.name(at as usize))?, at));
+        let names = called.iter();
+        let names = names.map(|(i, c)| ((old.way(*i as usize), c.name.as_bytes()), *i));
+        let names: HashMap<(&[u8], &[u8]), u32> = names.collect();
+        let is = |at: u32| {
+            let i = at as usize;
+            Some((*names.get(&(self.list.way(i), self.list.name(i)))?, at))
+        };
         (0..self.list.len() as u32).filter_map(is).collect()
     }
+    /// A search begins anew. What was learned of its files before is said by
+    /// what it finds. What is learned from now on it may have passed already.
+    pub(crate) fn looks_anew(&mut self) {
+        self.called.values_mut().for_each(|c| c.before = true);
+        self.gone.values_mut().for_each(|before| *before = true)
+    }
+    /// The first of what that search has found is about to come.
+    pub(crate) fn forget_before(&mut self) {
+        self.called.retain(|_, c| !(c.done && c.before));
+        self.gone.retain(|_, before| !*before)
+    }
     /// The same folder, read again. Every file keeps what it was: chosen,
-    /// cut, under the keyboard. The row at the top stays where it is.
-    pub fn follow(&mut self, new: Loaded, g: &Grid) {
-        let first = self.seen(g, 0.).start;
+    /// cut, under the keyboard. The row at the top stays where it is, or the
+    /// one that is to be held, wherever others come between.
+    pub fn follow(&mut self, new: Loaded, g: &Grid, hold: Option<u32>) {
+        let hold = hold.and_then(|h| self.row_of(h));
+        let first = hold.unwrap_or_else(|| self.seen(g, 0.).start);
         let rest = match self.rows.len() {
             0 => 0.,
             n => self.top - self.place(g, first.min(n - 1)).1,
@@ -284,15 +349,17 @@ impl Folder {
         self.groups = new.groups;
         self.sort = new.sort;
         let mut called = std::mem::take(&mut self.called);
-        let named = self.named(&called);
+        let named = self.named(&old, &called);
+        let search = self.list.is_search() || old.is_search();
         let map = |wanted: &[u32]| {
             let mut found = self.list.follow(&old, wanted);
             if !named.is_empty() {
                 for (i, to) in wanted.iter().zip(&mut found) {
                     let named = named.get(i).copied();
                     // A drive that gives its files no numbers has only their
-                    // names to know them by.
+                    // names to know them by, and so has a search.
                     *to = match old.id(*i as usize) {
+                        _ if search => named.or(*to),
                         0 => named.or(*to),
                         _ => to.or(named),
                     }
@@ -310,6 +377,7 @@ impl Folder {
         };
         over(&mut self.chosen);
         over(&mut self.cut);
+        over(&mut self.stays);
         // Where the keyboard was, or the next file below that is still there.
         let near = |i: u32| {
             let row = above.iter().position(|r| *r == i)?;
@@ -325,15 +393,23 @@ impl Folder {
         let (cursor, anchor) = (self.cursor, self.anchor);
         self.cursor = cursor.and_then(near);
         self.anchor = anchor.and_then(near);
-        let top = above.get(first).copied().filter(|_| self.top > 0.);
+        let top = above.get(first).copied();
+        let top = top.filter(|_| self.top > 0. || hold.is_some());
         let top = top.and_then(near);
         self.icons = moved(&mut self.icons, map);
         self.pictures = moved(&mut self.pictures, map);
         self.called = moved(&mut called, map);
-        // One that is not done yet still has its old name on the disk.
+        self.gone = match search {
+            true => moved(&mut self.gone, map),
+            // The folder has just been read, and says itself what is there.
+            false => HashMap::new(),
+        };
+        // One that is not done yet still has its old name on the disk. A
+        // search may have passed it before it got the new one.
         let list = &self.list;
         let differs = |i: u32, c: &Called| list.name(i as usize) != c.name.as_bytes();
-        self.called.retain(|i, c| !c.done && differs(*i, c));
+        self.called
+            .retain(|i, c| (search || !c.done) && differs(*i, c));
         self.naming = self.naming.take().and_then(|n| n.follow(map));
         self.check_pictures();
         self.arrange();
@@ -426,27 +502,56 @@ impl Folder {
         }
     }
     /// Files by their names: as they are, or as Windows takes them, in any
-    /// capitals.
+    /// capitals. In the bin also by the whole path where they were, and of two
+    /// from one place the one that was thrown away last. What a search has
+    /// found in a folder below has the way to it before its name; a name by
+    /// itself is one in the folder that was looked through.
     pub fn find_names(&self, names: &[OsString]) -> Vec<Option<u32>> {
+        if self.is_bin() && names.iter().any(|n| Path::new(n).has_root()) {
+            return self.find_places(names);
+        }
+        let split = |name: &OsString| {
+            let name = name.to_string_lossy().into_owned();
+            match name.rsplit_once('\\') {
+                Some((way, name)) => (way.to_owned(), name.to_owned()),
+                None => (String::new(), name),
+            }
+        };
+        let names: Vec<(String, String)> = names.iter().map(split).collect();
         let mut found: Vec<Option<u32>> = names
             .iter()
-            .map(|n| self.list.find(n.to_string_lossy().as_bytes()))
+            .map(|(way, name)| self.list.find_at(way.as_bytes(), name.as_bytes()))
             .map(|i| i.map(|i| i as u32))
             .collect();
-        let low = |name: &str| name.to_lowercase();
-        let missing: HashMap<String, usize> = (0..names.len())
+        let low = |(way, name): (&str, &str)| (way.to_lowercase(), name.to_lowercase());
+        let missing: HashMap<(String, String), usize> = (0..names.len())
             .filter(|at| found[*at].is_none())
-            .map(|at| (low(&names[at].to_string_lossy()), at))
+            .map(|at| (low((&names[at].0, &names[at].1)), at))
             .collect();
         // The whole folder is gone through once, however many there are.
         if !missing.is_empty() {
             for i in 0..self.list.len() {
-                if let Some(at) = missing.get(&low(&self.list.shown(i))) {
+                let way = String::from_utf8_lossy(self.list.way(i));
+                if let Some(at) = missing.get(&low((&way, &self.list.shown(i)))) {
                     found[*at].get_or_insert(i as u32);
                 }
             }
         }
         found
+    }
+    fn find_places(&self, places: &[OsString]) -> Vec<Option<u32>> {
+        let low = |path: &OsStr| path.to_string_lossy().to_lowercase();
+        let mut last: HashMap<String, u32> = HashMap::new();
+        for i in 0..self.list.len() {
+            let Some(b) = self.list.binned(i) else {
+                continue;
+            };
+            let last = last.entry(low(b.from.as_os_str())).or_insert(i as u32);
+            if self.list.time(*last as usize) < self.list.time(i) {
+                *last = i as u32
+            }
+        }
+        places.iter().map(|p| last.get(&low(p)).copied()).collect()
     }
     pub fn choose_names(&mut self, names: &[OsString]) {
         self.chosen.clear();
@@ -495,6 +600,14 @@ fn those(all: &[u32], mut kept: impl FnMut(u32) -> bool) -> Vec<u32> {
     rows.truncate(n);
     rows.shrink_to_fit();
     rows
+}
+/// What a filter leaves of a listing, for whoever looks through many of them:
+/// by the rules of the filter itself, and with no other hands than its own.
+pub fn matches(list: &Listing, filter: &str) -> Vec<bool> {
+    const PART: usize = 10_000;
+    let parts = (0..list.len()).step_by(PART);
+    let part = |from: usize| matching(list, PART.min(list.len() - from), |i| from + i, filter);
+    parts.flat_map(part).collect()
 }
 /// Whether each of `n` files matches a filter: every word of it somewhere in
 /// the name, or a pattern with `*` and `?` for the whole of it. `at` says
@@ -703,7 +816,9 @@ pub mod tests {
         }
     }
     pub fn loaded(files: &[(&str, u64, i64, u32)], sort: Sort) -> Loaded {
-        let list = Listing::sample(files.iter().copied());
+        laid(Listing::sample(files.iter().copied()), sort)
+    }
+    pub fn laid(list: Listing, sort: Sort) -> Loaded {
         let names = by_name(&list);
         let (order, groups) = in_order(&list, &names, sort);
         Loaded {
@@ -808,7 +923,8 @@ pub mod tests {
         now.remove(3);
         now.push(("a new one", 1, 1, 0));
         let new = loaded(&now, Sort::default());
-        f.follow(new, &crate::Shape::Details.grid(crate::grid::tests::ROWS));
+        let rows = crate::Shape::Details.grid(crate::grid::tests::ROWS);
+        f.follow(new, &rows, None);
         assert_eq!(picked(&f), ["file 40"]);
         // `file 38` is still the first in sight, five units past the edge.
         let first = f.entry((f.top / 28.) as usize).unwrap() as usize;

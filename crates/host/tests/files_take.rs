@@ -256,12 +256,14 @@ fn folders_are_taken_and_given_back_by_the_program_itself() {
     assert_eq!(pc.opens(), Some(line));
     let shell = pc.read(r"Classes\Directory\shell").unwrap();
     assert_eq!(shell.text("").as_deref(), Some("open"));
-    // Files cannot show these two yet.
-    for id in [
-        "{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
-        "{645FF040-5081-101B-9F08-00AA002F954E}",
+    // This PC and the bin, by names that `--open` reads.
+    for (id, name) in [
+        ("{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "MyComputerFolder"),
+        ("{645FF040-5081-101B-9F08-00AA002F954E}", "RecycleBinFolder"),
     ] {
-        assert!(pc.read(&format!(r"Classes\CLSID\{id}")).is_none());
+        let at = format!(r"Classes\CLSID\{id}\shell\open\command");
+        let line = format!("\"{}\" --open \"shell:{name}\"", sable.display());
+        assert_eq!(pc.read(&at).and_then(|node| node.text("")), Some(line));
     }
     assert!(pc.has_way_back());
     let held = pc.classes();
@@ -364,6 +366,31 @@ fn a_sable_that_was_moved_goes_on_where_it_is() {
     }
     assert_eq!(pc.run(&sable, &["--give-back"]), DONE);
     assert_eq!(pc.classes(), before);
+}
+/// Sable was started through a junction and takes folders. Its uninstaller
+/// knows the plain path, and it is the same program.
+#[test]
+fn a_sable_is_known_by_every_path_to_it() {
+    let pc = Pc::new();
+    pc.rival();
+    let (before, sable) = (pc.classes(), pc.exe());
+    let junction = pc.folder.join("Other way");
+    let made = Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .args([&junction, sable.parent().unwrap()])
+        .stdout(Stdio::null())
+        .status();
+    assert!(made.unwrap().success());
+    let other = junction.join("sable.exe");
+    let ends: [&[&str]; 2] = [&["--give-back"], &["--give-back", "for-now"]];
+    for args in ends {
+        assert_eq!(pc.run(&other, &["--take-folders"]), DONE);
+        assert!(pc.opens().is_some_and(|line| line.contains("Other way")));
+        assert_eq!(pc.run(&sable, args), DONE);
+        assert_eq!(pc.classes(), before, "{args:?}");
+    }
+    // It goes by itself, and nothing behind it.
+    fs::remove_dir(&junction).unwrap();
 }
 /// A cleaner removes `HKCU\Software\Sable`, the note, and leaves the verbs.
 #[test]

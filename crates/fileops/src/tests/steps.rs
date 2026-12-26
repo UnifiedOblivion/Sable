@@ -53,6 +53,7 @@ pub fn steps() -> Vec<Step> {
     // Those of the first record, a plan, of the two that are not about a job,
     // and of a report that was seen have tests of their own.
     all.extend((2..=24).filter(|n| ![18, 20].contains(n)).map(Record));
+    all.extend([Record(27), Record(28)]);
     all
 }
 /// Red in none of the ways below, and why that is so.

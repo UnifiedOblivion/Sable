@@ -21,6 +21,7 @@ pub(crate) const NOTE: f32 = 12.;
 const NOTE_WIDE: f32 = 380.;
 
 /// A name that is being written.
+#[derive(Clone)]
 pub struct Naming {
     pub(crate) entry: u32,
     pub field: Field,
@@ -38,13 +39,16 @@ pub struct Naming {
     step: u8,
 }
 /// A name that was given, and the change it was given with.
+#[derive(Clone)]
 pub(crate) struct Called {
     pub name: String,
     /// The path it had before.
-    from: PathBuf,
-    number: u64,
+    pub from: PathBuf,
+    pub number: u64,
     /// The file has it by now.
     pub done: bool,
+    /// A search that goes on now began after it was given.
+    pub before: bool,
 }
 impl Naming {
     /// The same file in another reading of its folder. None when it is gone.
@@ -65,8 +69,9 @@ impl Naming {
     }
 }
 impl Folder {
-    /// Another file here has this name. Windows takes capitals and small
-    /// letters for the same.
+    /// Another file in the same folder has this name. Windows takes capitals
+    /// and small letters for the same. Of a folder that was only searched not
+    /// all are known here, and whoever gives the name looks again.
     fn is_taken(&self, name: &str, but: u32) -> bool {
         let plain = name.is_ascii();
         let is = |other: &[u8]| match (plain, other.is_ascii()) {
@@ -76,7 +81,12 @@ impl Folder {
             _ => false,
         };
         let mut all = 0..self.list.len() as u32;
-        all.any(|i| i != but && is(self.called_now(i)))
+        all.any(|i| i != but && self.is_beside(i, but) && is(self.called_now(i)))
+    }
+    /// Both lie in one folder, and the first is still there.
+    fn is_beside(&self, i: u32, other: u32) -> bool {
+        self.list.folder(i as usize) == self.list.folder(other as usize)
+            && !self.gone.contains_key(&i)
     }
     /// The name a file has now, as it lies in the list or was given since.
     pub(crate) fn called_now(&self, entry: u32) -> &[u8] {
@@ -96,11 +106,14 @@ impl Folder {
         let pairs = from.iter().cloned();
         let pairs = pairs.zip(names.iter().map(|n| n.1.clone())).collect();
         for ((entry, name), from) in names.into_iter().zip(from) {
+            // It would be gone from under the eyes of whoever has named it.
+            self.stays.set(&self.list, entry, true);
             let called = Called {
                 name,
                 from,
                 number,
                 done: false,
+                before: false,
             };
             self.called.insert(entry, called);
         }
@@ -275,9 +288,44 @@ impl Files {
             self.name(next, order)
         }
     }
+    /// What came of a change of names, where somebody else says which files have
+    /// not got theirs, and why: these are called as before.
+    pub fn names_back(&mut self, number: u64, refused: &[(PathBuf, Refusal)]) {
+        self.take_names(number, refused);
+    }
     /// What came of a change of names: the files that have not got theirs. A
     /// single one gets its box back, with what was written in it.
     pub fn renamed(&mut self, number: u64, refused: &[(PathBuf, Refusal)]) {
+        let (all, of, lost) = self.take_names(number, refused);
+        let Some((entry, name, why)) = lost.first() else {
+            return;
+        };
+        let why = words::refused(*why, name);
+        let here = self.pane().folder.as_ref();
+        let here = here.filter(|f| all == 1 && Some(&f.path) == of.as_ref());
+        let Some(f) = here else {
+            self.note = Some(words::not_all_renamed(lost.len(), all));
+            return;
+        };
+        if self.gives_names() || self.address.is_some() || f.row_of(*entry).is_none() {
+            // Somebody is at another one by now, or it is there no more.
+            self.note = Some(words::not_renamed(&f.shown(*entry), &why));
+            return;
+        }
+        let order = f.rows.clone();
+        self.name(*entry, order);
+        if let Some(n) = self.naming_mut() {
+            n.put(name.clone());
+            n.note = Some(why)
+        }
+    }
+    /// How many names were asked for, as far as they are not seen yet, and
+    /// which files have not got theirs, with that name.
+    fn take_names(
+        &mut self,
+        number: u64,
+        refused: &[(PathBuf, Refusal)],
+    ) -> (usize, Option<PathBuf>, Vec<(u32, String, Refusal)>) {
         let mut lost: Vec<(u32, String, Refusal)> = vec![];
         let (mut all, mut of) = (0, None);
         let refused: HashMap<&PathBuf, Refusal> = refused.iter().map(|r| (&r.0, r.1)).collect();
@@ -295,27 +343,7 @@ impl Files {
                 }
             }
         }
-        let Some((entry, name, why)) = lost.first() else {
-            return;
-        };
-        let why = words::refused(*why, name);
-        let here = self.pane().folder.as_ref();
-        let here = here.filter(|f| all == 1 && Some(&f.path) == of.as_ref());
-        let Some(f) = here else {
-            self.note = Some(words::not_all_renamed(lost.len(), all));
-            return;
-        };
-        if self.gives_names() || self.address.is_some() {
-            // Somebody is at another one by now.
-            self.note = Some(words::not_renamed(&f.shown(*entry), &why));
-            return;
-        }
-        let order = f.rows.clone();
-        self.name(*entry, order);
-        if let Some(n) = self.naming_mut() {
-            n.put(name.clone());
-            n.note = Some(why)
-        }
+        (all, of, lost)
     }
 
     /// The box, while its file is in sight.

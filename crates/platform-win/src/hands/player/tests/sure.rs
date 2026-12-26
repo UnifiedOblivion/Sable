@@ -215,7 +215,13 @@ fn a_song_is_played_in_languages_that_write_otherwise() {
                 let found = search(&app, "blue harbour", "Blue Harbour");
                 let song = at(&found, &HARBOUR);
                 app.said();
-                let said = with_the_list(&app, Order::Play(song));
+                let mut said = with_the_list(&app, Order::Play(song));
+                // On one slow core a menu can take longer than Sable waits
+                // for it. That is told rightly, and this is about the words.
+                if matches!(said, Err(Why::Hangs) | Ok(Said::Lost(Lost::Menu))) {
+                    println!("{says}: {said:?}, once more");
+                    said = with_the_list(&app, Order::Play(song))
+                }
                 assert_eq!(said, Ok(Said::Done), "{says}");
                 follows(&app, "playing Blue Harbour | The Lanterns");
             }

@@ -13,6 +13,7 @@ use platform_win::{
     discovery::{self, Application},
     hands::{
         self,
+        browser::{Closed, First, Steer, Steered, Tab, To},
         player::{Order, Said, Still},
         Terms, View,
     },
@@ -239,6 +240,33 @@ pub trait Pc: Send + Sync {
     fn page(&self, address: &str) -> bool;
     /// An `https` address or a folder.
     fn open(&self, what: &str) -> bool;
+    /// The program that Windows opens links with, as its file.
+    fn browser(&self) -> Option<String>;
+    /// Hands a browser an address, or words for its search engine.
+    fn browse(&self, app: &Application, what: &str) -> bool;
+    /// Whether a window of a browser is a private one. `inside`: Sable may
+    /// read it.
+    fn private(&self, window: Window, inside: bool, terms: &Terms) -> Result<bool, hands::Why>;
+    /// Tells the window of a browser one thing.
+    fn steer(&self, window: Window, what: Steer, terms: &Terms) -> Result<Steered, hands::Why>;
+    /// What its tabs are called.
+    fn tabs(&self, window: Window, terms: &Terms) -> Result<Vec<String>, hands::Why>;
+    fn tab(&self, window: Window, to: &To, terms: &Terms) -> Result<Tab, hands::Why>;
+    /// Closes the tab in front, or the one with this name.
+    fn close_tab(
+        &self,
+        window: Window,
+        name: Option<&str>,
+        terms: &Terms,
+    ) -> Result<Closed, hands::Why>;
+    /// Opens the first result of the search that was opened there just now.
+    fn first(
+        &self,
+        window: Window,
+        address: &str,
+        mark: &str,
+        terms: &Terms,
+    ) -> Result<First, hands::Why>;
     fn files(&self, pictures: bool, of: &str, stop: &Stop) -> Outcome;
 }
 
@@ -508,6 +536,42 @@ impl Pc for Windows {
     }
     fn open(&self, what: &str) -> bool {
         hardware::armed() && by_shell(|| native::launch(what, ""))
+    }
+    fn browser(&self) -> Option<String> {
+        players::opener("https")
+    }
+    fn browse(&self, app: &Application, what: &str) -> bool {
+        hardware::armed() && by_shell(|| app.invoke(true, what))
+    }
+    // The hands ask by themselves whether they are armed.
+    fn private(&self, window: Window, inside: bool, terms: &Terms) -> Result<bool, hands::Why> {
+        hands::browser::is_private(app_at(window), inside, terms)
+    }
+    fn steer(&self, window: Window, what: Steer, terms: &Terms) -> Result<Steered, hands::Why> {
+        hands::browser::steer(app_at(window), what, terms)
+    }
+    fn tabs(&self, window: Window, terms: &Terms) -> Result<Vec<String>, hands::Why> {
+        hands::browser::names(app_at(window), terms)
+    }
+    fn close_tab(
+        &self,
+        window: Window,
+        name: Option<&str>,
+        terms: &Terms,
+    ) -> Result<Closed, hands::Why> {
+        hands::browser::close(app_at(window), name, terms)
+    }
+    fn tab(&self, window: Window, to: &To, terms: &Terms) -> Result<Tab, hands::Why> {
+        hands::browser::tab(app_at(window), to, terms)
+    }
+    fn first(
+        &self,
+        window: Window,
+        address: &str,
+        mark: &str,
+        terms: &Terms,
+    ) -> Result<First, hands::Why> {
+        hands::browser::first(app_at(window), address, mark, terms)
     }
     fn files(&self, pictures: bool, of: &str, stop: &Stop) -> Outcome {
         if !hardware::armed() {

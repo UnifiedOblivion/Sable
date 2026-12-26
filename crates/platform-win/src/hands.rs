@@ -14,7 +14,9 @@
 //! Three doors
 //! lead to a control, and each only to one that was read: [`look`] and
 //! [`find`] give a numbered list, [`work`] works a number of it. Where only
-//! real keys help, [`work`] says so and [`type_in`] does it.
+//! real keys help, [`work`] says so and [`type_in`] does it. A browser has a
+//! door of its own: [`browser`].
+pub mod browser;
 mod classic;
 mod find;
 mod harmless;
@@ -31,10 +33,11 @@ mod words;
 mod work;
 use crate::{insert, Process};
 pub use leads::Leads;
+pub use list::sealed_inside;
 use list::Held;
 #[doc(hidden)]
 pub use list::Offers;
-pub use sealed::sealed;
+pub use sealed::{browser as is_browser, inside as private_inside, sealed};
 use serde::{Deserialize, Serialize};
 #[doc(hidden)]
 pub use shows::Looks;
@@ -446,6 +449,9 @@ pub enum Why {
     /// A password manager, a private window, an app the person closed to
     /// Sable, or Sable itself.
     Sealed,
+    /// It may be a private one: Vivaldi says that beside its address, and
+    /// shows none, as in full screen.
+    Unclear,
     Administrator,
     Terminal,
     RunBox,
@@ -501,6 +507,10 @@ impl Why {
             Self::Unarmed => "Windows actions are off.",
             Self::Gone => "That window is no longer open.",
             Self::Sealed => "Sable doesn’t read this window.",
+            Self::Unclear => {
+                "Sable can’t tell whether this is a private window. \
+                 Leave full screen or show the address bar, then try again."
+            }
             Self::Administrator => "Windows won’t let Sable control administrator windows.",
             Self::Terminal => "Sable doesn’t type into terminals.",
             Self::RunBox => "Sable doesn’t use the Run box.",
@@ -651,6 +661,8 @@ pub(crate) fn title(h: HWND) -> String {
         String::from_utf16_lossy(&text[..n])
     }
 }
+/// The window in which a WinUI app shows a menu that is open.
+pub(crate) const POPUP: &str = "Microsoft.UI.Content.PopupWindowSiteBridge";
 pub(crate) fn class(h: HWND) -> String {
     let mut text = [0u16; 256];
     let n = unsafe { GetClassNameW(h, &mut text) }.max(0) as usize;
@@ -719,6 +731,10 @@ pub fn closed(exe: &str, class: &str, title: &str, excluded: &[String]) -> Optio
 }
 /// Everything that is looked at before a window is touched, each time it is.
 fn ward(app: App, excluded: &[String]) -> Done<Ward> {
+    ward_unless(app, |exe, class, title| closed(exe, class, title, excluded))
+}
+/// The same with another rule for what is closed to Sable.
+fn ward_unless(app: App, closed: impl Fn(&str, &str, &str) -> Option<Why>) -> Done<Ward> {
     if !may() {
         return Err(Why::Unarmed);
     }
@@ -746,7 +762,7 @@ fn ward(app: App, excluded: &[String]) -> Done<Ward> {
         .file_stem()
         .map(|s| s.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    if let Some(why) = closed(&exe, &class, &title(h), excluded) {
+    if let Some(why) = closed(&exe, &class, &title(h)) {
         return Err(why);
     }
     if runs_programs(h, &class) {
@@ -819,7 +835,8 @@ const LIMIT: Duration = Duration::from_secs(12);
 fn fault(e: windows::core::Error) -> Why {
     match e.code().0 as u32 {
         UIA_E_TIMEOUT => Why::Hangs,
-        UIA_E_ELEMENTNOTAVAILABLE => Why::Changed,
+        // Firefox says of a control that is gone that nothing is connected.
+        UIA_E_ELEMENTNOTAVAILABLE | 0x8004_01FD => Why::Changed,
         UIA_E_ELEMENTNOTENABLED => Why::Disabled,
         _ => Why::Unreadable,
     }
@@ -844,6 +861,9 @@ struct Hands {
     /// What was worked in a window nobody sees, and not seen to change: it
     /// waits until the window can be seen.
     unsure: Vec<(App, Kind, String, String)>,
+    /// What is worked is a tab of the browser itself. It is called as its page
+    /// is, "Buy milk" too, and to show a tab does nothing on its page.
+    strip: bool,
     ways: ways::Ways,
     languages: Vec<String>,
 }
@@ -873,6 +893,7 @@ impl Hands {
                 woken: Vec::new(),
                 browsers: Default::default(),
                 unsure: Vec::new(),
+                strip: false,
                 ways: ways::Ways::load(file),
                 languages: languages(),
             })

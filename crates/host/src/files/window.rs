@@ -679,9 +679,10 @@ impl Manager {
         self.find_icons();
         self.drawn_for_access(i);
         let f = &self.windows[i].files;
-        if f.is_looked_into() || f.is_dragged_over() {
+        if f.is_looked_into() || f.is_dragged_over() || f.has_wants() {
             // A page of it came into sight, or it has other room. Or a folder
-            // has opened under what is dragged.
+            // has opened under what is dragged. Or the keys have rested, and
+            // other words are looked for.
             self.serve(self.windows[i].hwnd)
         }
         if drawn.is_err() && self.engine.lost() {
@@ -965,7 +966,7 @@ pub fn role() -> AnyResult<()> {
     if let Some(mut m) = MANAGER.take() {
         m.serving = None;
         if let Some(moving) = &mut m.moving {
-            moving.clip.leave()
+            moving.leave()
         }
         m.work.finish()
     }

@@ -562,22 +562,38 @@ fn one_apart(a: &str, b: &str) -> bool {
 pub fn named(name: &str) -> bool {
     name.chars().any(char::is_alphanumeric)
 }
-/// A field whose old words are only a search that is over.
-pub fn searches(name: &str) -> bool {
-    let name = fold(name);
-    COMMON[0]
-        .1
-        .iter()
-        .any(|(_, n)| n.iter().any(|n| says(&name, &fold(n))))
-}
-
 /// Whether a field is there to search with, by its name or by what the
 /// programmers call it. "Message to the search team" has the word as well, so
-/// it has to stand at one end: "Search in Mail", "In Bibliothek suchen".
+/// it has to stand at one end: "Search in Mail", "In Bibliothek suchen". In
+/// "Message #search" that is the name of a channel.
 pub fn search_box(name: &str, id: &str) -> bool {
+    const LETTER: &[&str] = &[
+        "message",
+        "msg",
+        "reply",
+        "comment",
+        "nachricht",
+        "antwort",
+        "kommentar",
+        "mensaje",
+        "messaggio",
+        "mensagem",
+        "bericht",
+        "wiadomosc",
+        "сообщение",
+        "повідомлення",
+        "mesaj",
+        "meddelande",
+        "besked",
+        "melding",
+        "zprava",
+        "uzenet",
+    ];
     let ends = |text: &str| {
+        let letter = text.contains(['#', '@']);
         let text = fold(text);
-        let few = text.split(' ').count() <= 4;
+        let letter = letter || text.split(' ').any(|w| LETTER.contains(&w));
+        let few = text.split(' ').count() <= 4 && !letter;
         COMMON[0].1.iter().flat_map(|(_, n)| *n).any(|n| {
             let word = fold(n);
             let whole = |rest: &str| runs_together(&word) || rest.is_empty();
@@ -710,7 +726,8 @@ fn writes(about: About) -> Care {
         // A picker people can type into is a field with a list to it: who a
         // mail goes to, in many programs.
         _ if !named(about.name) => Care::Ask(Risk::Unnamed),
-        _ if about.full && !searches(about.name) => Care::Ask(Risk::Replaces),
+        // Words there are only a search that is over.
+        _ if about.full && !search_box(about.name, about.id) => Care::Ask(Risk::Replaces),
         _ => Care::Free,
     }
 }
@@ -941,6 +958,10 @@ mod tests {
     fn words_that_are_there_are_asked_about() {
         assert_eq!(write("Message", "", "", false), Care::Free);
         assert_eq!(write("Message", "", "", true), Care::Ask(Risk::Replaces));
+        // It has the word in it, and is no search.
+        let team = "Message to the search team";
+        assert_eq!(write(team, "", "", false), Care::Free);
+        assert_eq!(write(team, "", "", true), Care::Ask(Risk::Replaces));
         // To write into it sends nothing.
         assert_eq!(write("Send a message", "", "", false), Care::Free);
         // An old search is over.
@@ -1010,6 +1031,8 @@ mod tests {
             "Research notes",
             "Finder of lost things",
             "Notes on the job I search",
+            "Message #search",
+            "Message to Search",
             "Your name",
             "",
         ] {

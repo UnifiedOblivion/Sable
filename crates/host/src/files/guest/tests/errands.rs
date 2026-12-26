@@ -3,7 +3,7 @@
 //! Windows' choice of programs, its share window, and its question for an
 //! administrator.
 use super::{
-    super::{errands::parcel, talk::Task},
+    super::{cell::Lists, errands::parcel, talk::Task},
     whole::there,
     *,
 };
@@ -12,7 +12,13 @@ use windows::{
     core::{Interface, BOOL},
     ApplicationModel::DataTransfer::StandardDataFormats,
     Storage::StorageFile,
-    Win32::UI::WindowsAndMessaging::*,
+    Win32::{
+        System::Com::CoTaskMemFree,
+        UI::{
+            Shell::{IShellItemArray, SHCreateShellItemArrayFromDataObject, SIGDN_FILESYSPATH},
+            WindowsAndMessaging::*,
+        },
+    },
 };
 
 /// The windows with a title that can be seen on the hidden desktop.
@@ -160,4 +166,49 @@ fn what_is_shared_is_a_parcel_of_files() {
     assert_eq!(paths.collect::<Vec<_>>(), s.files(2).paths());
     // One that is gone is told, and nothing is shown.
     assert!(parcel(&Target::one(&s.dir.join("gone.txt"), false)).is_err())
+}
+/// Files a search has found in several folders, of which some have one name.
+/// Windows is told of each of them, and not of its namesake.
+#[test]
+fn files_of_several_folders_are_given_to_windows_as_themselves() {
+    let s = Stage::new(&[]);
+    let _apartment = platform_win::Apartment::enter();
+    let far = s.dir.join("Photos").join("2024");
+    std::fs::create_dir_all(&far).unwrap();
+    let files = [
+        s.dir.join("same.txt"),
+        s.dir.join("Photos").join("same.txt"),
+        far.join("same.txt"),
+        far.join("other.txt"),
+    ];
+    for file in &files {
+        std::fs::write(file, "x").unwrap()
+    }
+    let paths = |all: IShellItemArray| -> Vec<PathBuf> {
+        let one = |i: u32| unsafe {
+            let name = all.GetItemAt(i).unwrap().GetDisplayName(SIGDN_FILESYSPATH);
+            let name = name.unwrap();
+            let path = PathBuf::from(name.to_string().unwrap());
+            CoTaskMemFree(Some(name.0 as _));
+            path
+        };
+        (0..unsafe { all.GetCount() }.unwrap()).map(one).collect()
+    };
+    // Without the one in the folder that is above the others, too.
+    for these in [&files[..], &files[1..], &files[2..]] {
+        let on = Target::these(these).unwrap();
+        let lists = Lists::of(&on).unwrap();
+        assert_eq!(paths(lists.array().unwrap()), these);
+        // Its own window of properties takes them in this shape.
+        let data = lists.data().unwrap();
+        let data = unsafe { SHCreateShellItemArrayFromDataObject(&data) };
+        assert_eq!(paths(data.unwrap()), these);
+        let shared = parcel(&on).unwrap().GetView().unwrap();
+        let shared = shared.GetStorageItemsAsync().unwrap().join().unwrap();
+        let shared = shared.into_iter().map(|i| {
+            let file: StorageFile = i.cast().unwrap();
+            PathBuf::from(file.Path().unwrap().to_os_string())
+        });
+        assert_eq!(shared.collect::<Vec<_>>(), these)
+    }
 }

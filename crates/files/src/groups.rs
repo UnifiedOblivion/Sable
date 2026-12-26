@@ -22,7 +22,7 @@ pub(crate) struct Span {
 }
 /// How many lines of files stand above each group in a grid that is so many
 /// files wide, and how many there are in all.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Lines {
     across: usize,
     above: Vec<usize>,

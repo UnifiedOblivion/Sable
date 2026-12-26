@@ -50,6 +50,49 @@ pub fn here() -> bool {
     std::env::var(HERE).is_ok_and(|name| name.starts_with("sable-test-") && name == desktop())
 }
 
+/// What a browser is started with to be nobody's: a profile of its own, which
+/// is made here, no sound, and no questions about a first start or about being
+/// the usual one.
+pub fn browser(file: &str, profile: &std::path::Path) -> Vec<String> {
+    std::fs::create_dir_all(profile).unwrap();
+    if !file.contains("firefox") {
+        return [
+            &format!("--user-data-dir={}", profile.display()),
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--mute-audio",
+            "--disable-sync",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+    }
+    // Firefox takes the rest from a file of the profile.
+    let prefs = [
+        ("app.update.auto", "false"),
+        ("app.update.background.enabled", "false"),
+        ("browser.aboutwelcome.enabled", "false"),
+        ("browser.preonboarding.enabled", "false"),
+        ("browser.sessionstore.resume_from_crash", "false"),
+        ("browser.shell.checkDefaultBrowser", "false"),
+        ("browser.startup.homepage_override.mstone", "\"ignore\""),
+        // Without this one a first start puts it among what starts with
+        // Windows, by a trial that Mozilla turns on from outside.
+        (
+            "browser.startup.windowsLaunchOnLogin.alreadyApplied",
+            "true",
+        ),
+        ("browser.startup.windowsLaunchOnLogin.enabled", "false"),
+        ("datareporting.policy.dataSubmissionEnabled", "false"),
+        ("media.volume_scale", "\"0.0\""),
+        ("termsofuse.bypassNotification", "true"),
+        ("toolkit.telemetry.reportingpolicy.firstRun", "false"),
+    ];
+    let line = |(name, to): (&str, &str)| format!("user_pref(\"{name}\", {to});\n");
+    let all: String = prefs.into_iter().map(line).collect();
+    std::fs::write(profile.join("user.js"), all).unwrap();
+    vec!["-profile".into(), profile.display().to_string()]
+}
+
 /// Runs a test on a desktop of its own. `name` is its full path, as
 /// `cargo test` prints it. Every program it starts ends with it.
 pub fn run(name: &str, test: impl FnOnce()) {
