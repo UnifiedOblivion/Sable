@@ -63,6 +63,7 @@ fn a_model_does_not_do_what_was_taken_back() {
     for (said, call) in [
         ("quit Discord, just joking", quit),
         ("quit Discord, I'm joking", quit),
+        ("quit Discord and I'm joking", quit),
         ("quit Discord, I'm still on a call", quit),
         ("beende Discord, war nur Spaß", quit),
         ("ferme Discord, je rigole", quit),
@@ -77,6 +78,9 @@ fn a_model_does_not_do_what_was_taken_back() {
     for (said, call) in [
         ("could you quit Discord for me, thanks", quit),
         ("beende Discord, danke", quit),
+        ("beende Discord, vielen Dank", quit),
+        ("cierra Discord del todo, por favor", quit),
+        ("quitte Discord, s'il te plaît", quit),
         ("schalte das WLAN aus", ("setting", off.as_str())),
         ("could you unmute my microphone for me", unmute),
     ] {

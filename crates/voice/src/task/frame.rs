@@ -628,7 +628,8 @@ impl Frame {
     /// Whether something stands behind the words that end an app or a tab, and
     /// nobody knows what it says: "quit Discord, just joking", and "schließ
     /// Discord, war nur Spaß". It can take them back. What names an app, asks,
-    /// has a verb of its own or follows an "and" is another thing to do.
+    /// has a verb of its own or follows an "and" is another thing to do, but
+    /// for "and I'm joking". A "por favor" says nothing.
     fn taken_back(&self, act: &Act) -> bool {
         let tab = matches!(
             act,
@@ -645,9 +646,11 @@ impl Frame {
         };
         let next = of.iter().max().map_or(0, |n| n + 1);
         let does = [SEEKS, CLOSES, QUITS, ON, OFF, UP, DOWN, MUTE, UNMUTE];
+        let polite = |w: &String| [FILLERS, COURTESY].iter().any(|l| is(w, l));
         self.said.parts.iter().enumerate().skip(next).any(|(n, p)| {
-            let other = p.joined || p.turned || p.asks || p.writes || p.seeks;
-            !p.empty() && !other && !does.iter().any(|l| p.says(l)) && {
+            let joined = p.joined && !p.says(JOKES);
+            let other = joined || p.turned || p.asks || p.writes || p.seeks;
+            !p.words.iter().all(polite) && !other && !does.iter().any(|l| p.says(l)) && {
                 self.apps_in(n).next().is_none()
             }
         })

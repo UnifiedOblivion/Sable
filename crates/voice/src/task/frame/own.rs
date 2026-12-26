@@ -103,7 +103,7 @@ fn telling(field: &str) -> impl Iterator<Item = String> {
 }
 /// Whether the field goes by this word.
 fn in_field(token: &Token, to: &Goes, cases: bool) -> bool {
-    telling(to.field).any(|w| goes_by(&token.fold, &w, cases))
+    telling(to.field).any(|w| goes_by(token, &w, cases))
 }
 /// Whether a name may have an ending in the language of a request.
 fn has_cases(all: &[Token]) -> bool {
@@ -131,7 +131,7 @@ impl<'a> Around<'a> {
             // A title has all kinds of words. A small one is a name where it
             // is written as one.
             let small = || SMALL.iter().any(|l| listed(&t.fold, l));
-            let by = |names: &[String]| names.iter().any(|w| goes_by(&t.fold, w, cases));
+            let by = |names: &[String]| names.iter().any(|w| goes_by(t, w, cases));
             by(&field) || by(&window) && (t.large || !small())
         });
         Self {
@@ -355,10 +355,12 @@ fn begins(said: &Request, head: &[Token], shown: &[bool], to: &Goes) -> Option<u
 }
 /// Whether a word of theirs is this name, also in another case of its
 /// language: "Annie" and "Annalle" for "Anna", and never "Ann". Where names
-/// have no `cases`, "Annie" is another person.
-fn goes_by(said: &str, name: &str, cases: bool) -> bool {
+/// have no `cases`, "Annie" is another person, and only "Anna's" is not.
+fn goes_by(said: &Token, name: &str, cases: bool) -> bool {
+    let (text, said) = (&said.text, said.fold.as_str());
     if !cases {
-        return said == name || said.strip_suffix("'s") == Some(name);
+        let owns = text.ends_with("'s") && said.strip_suffix('s') == Some(name);
+        return said == name || owns;
     }
     let long = |s: &str| s.chars().count();
     let stem = name
@@ -380,7 +382,7 @@ fn goes_there(said: &Request, all: &[Token], from: usize, to: usize, place: &Goe
     let strange = fold(place.field).into_iter().any(|w| {
         !patterns(FIELDS).any(|f| f == w)
             && !app.contains(&w)
-            && !outside().any(|t| goes_by(&t.fold, &w, cases))
+            && !outside().any(|t| goes_by(t, &w, cases))
     });
     let mut apps = said.apps.iter().filter(|a| a.to <= from || a.from >= to);
     let named = |a: &super::parts::Place| -> String {
@@ -442,6 +444,7 @@ mod tests {
             ),
             ("dile a Anna en Slack que llego tarde", "llego tarde"),
             ("powiedz Annie w Slack że się spóźnię", "się spóźnię"),
+            ("write “I agree” in Anna’s chat in Slack", "I agree"),
             ("write “I agree” to Anna in Slack and send it", "I agree"),
             // No list has these languages.
             ("viesti Annalle Slackiin: olen myöhässä", "olen myöhässä"),
@@ -599,6 +602,12 @@ mod tests {
             // Two people whose names begin alike.
             (
                 "write “hello” to Daniela in Slack",
+                "hello",
+                "Message Daniel",
+            ),
+            ("dm Daniela “hello” in Slack", "hello", "Message Daniel"),
+            (
+                "write “hello” in Daniela’s chat in Slack",
                 "hello",
                 "Message Daniel",
             ),

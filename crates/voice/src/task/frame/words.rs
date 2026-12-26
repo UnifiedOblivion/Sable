@@ -378,6 +378,15 @@ pub const FILLERS: &[&str] = &[
 pub const POLITE: &[&str] = &[
     "can you|could you|would you|will you|i want you to|i need you to|id like you to|kannst du|konntest du|wurdest du|konnen sie|peux tu|pourrais tu|pouvez vous|tu peux|puedes|podrias|puoi|potresti|pode|voce pode|poderia|kun je|kan je|wil je|mozesz|czy mozesz|можешь|ты можешь",
 ];
+/// What a "please" or a "thank you" of more than one word is made of, beside
+/// [`FILLERS`]: "por favor", "s'il te plaît", "vielen Dank".
+pub const COURTESY: &[&str] = &[
+    "you|very|much|a|lot|cheers|vielen|dank|besten|sehr|sil|te|vous|plait|beaucoup|por|per|favor|favore|muchas|mille|mil|muito|heel|erg|je|wel|bardzo|большое",
+];
+/// It was not meant.
+pub const JOKES: &[&str] = &[
+    "joking|joke|kidding|kid|spass|scherz|witz|rigole|blague|plaisante|plaisantais|broma|bromeo|bromeaba|scherzo|scherzavo|scherzando|brincadeira|brincando|grapje|zart|zartuje|zartowalem|шучу|шутка|пошутил|saka",
+];
 /// Not sure that it is to be done.
 pub const PERHAPS: &[&str] = &["maybe"];
 /// Joins two things to do.
@@ -535,7 +544,7 @@ pub const MARKS: &[&str] = &["that|saying|dass|que|che|dat|ze|что|att|diye|�
 /// What to do with a text, in languages where a name never gets an ending:
 /// there "Daniela" is somebody else than "Daniel".
 pub const NO_CASES: &[&str] = &[
-    "write|tell|say|send|message|text|reply|respond|answer|post|type|put|let|draft|compose|ask",
+    "write|tell|say|send|message|text|dm|ping|notify|reply|respond|answer|post|type|put|let|draft|compose|ask",
     "schreib*|sag|sage|schick*|sende|antworte|tippe|lass|frag|frage",
     "ecris|dis|envoie|reponds|tape|mets|demande|escribe|di|dile|envia|manda|responde|pon|scrivi|invia|rispondi|metti",
     "escreve|escreva|diz|diga|mande|envie|responda|schrijf|zeg|stuur|antwoord|zet|vraag|skriv|skicka|svara|svar",
