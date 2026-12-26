@@ -453,6 +453,31 @@ fn names_that_became_others_are_not_given_and_that_is_said() {
     assert_eq!(changes(&mut s)[0].1.len(), 3);
     assert_ne!(s.f.status().0, SAID)
 }
+/// Its ending says nothing that its picture does not, and is a part of the
+/// name for everybody who does something with it.
+#[test]
+fn a_shortcut_shows_no_ending_and_keeps_it() {
+    let mut s = on_stage(&[("a.txt - Shortcut.lnk", 1, 1, 0), ("b.txt", 1, 1, 0)]);
+    let titles = |s: &Stage| {
+        let f = s.f.pane().folder.as_ref().unwrap();
+        let title = |i: &u32| f.title(*i).into_owned();
+        f.rows.iter().map(title).collect::<Vec<_>>()
+    };
+    assert_eq!(titles(&s), ["a.txt - Shortcut", "b.txt"]);
+    assert_eq!(s.names()[0], "a.txt - Shortcut.lnk");
+    choose(&mut s, "a.txt - Shortcut.lnk");
+    s.key(Key::F(2), NONE);
+    assert_eq!(
+        written(&s),
+        pair("a.txt - Shortcut.lnk", "a.txt - Shortcut")
+    );
+    s.text("plan");
+    s.key(Key::Enter, NONE);
+    let wanted = [pair("a.txt - Shortcut.lnk", "plan.lnk")];
+    assert_eq!(changes(&mut s)[0].1, wanted);
+    // The new name is seen before the folder is read again.
+    assert_eq!(titles(&s)[0], "plan")
+}
 #[test]
 fn names_that_clash_are_marked_and_none_is_given() {
     let files = [
