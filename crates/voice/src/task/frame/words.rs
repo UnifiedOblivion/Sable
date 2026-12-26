@@ -532,6 +532,14 @@ pub const EARLIER: &[&str] = &[
 
 /// Stands between who is written to and what.
 pub const MARKS: &[&str] = &["that|saying|dass|que|che|dat|ze|что|att|diye|と|说|說"];
+/// What to do with a text, in languages where a name never gets an ending:
+/// there "Daniela" is somebody else than "Daniel".
+pub const NO_CASES: &[&str] = &[
+    "write|tell|say|send|message|text|reply|respond|answer|post|type|put|let|draft|compose|ask",
+    "schreib*|sag|sage|schick*|sende|antworte|tippe|lass|frag|frage",
+    "ecris|dis|envoie|reponds|tape|mets|demande|escribe|di|dile|envia|manda|responde|pon|scrivi|invia|rispondi|metti",
+    "escreve|escreva|diz|diga|mande|envie|responda|schrijf|zeg|stuur|antwoord|zet|vraag|skriv|skicka|svara|svar",
+];
 /// "In Slack", "to Anna".
 pub const TOWARDS: &[&str] = &[
     "in|on|at|of|via|over|using|with|to|for|into|auf|bei|uber|mit|per|an|fur|zu|dans|sur|avec|en|a|au|aux|pour|por|con|al|para|su|nel|tramite|em|no|na|ao|pelo|op|aan|voor|w|we|przez|do|dla|в|на|через|для|к|у|i|pa",

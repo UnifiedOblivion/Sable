@@ -70,10 +70,11 @@ pub fn is_theirs(said: &Request, own: usize, text: &str, to: &Goes) -> bool {
         return goes_there(said, all, at, end, to) && around.sends(at..end, to);
     }
     // It goes to the end, or to where they say whom and where it is for.
+    let cases = has_cases(all);
     let place = all.iter().enumerate().rev().take_while(|(at, t)| {
         // The title of a window has words of all kinds. There only a name says
         // where a text ends.
-        let name = shown[*at] && (t.large || in_field(t, to));
+        let name = shown[*at] && (t.large || in_field(t, to, cases));
         is(t, TOWARDS) || is(t, ARTICLES) || in_app(said, *at) || name
     });
     let least = (all.len() - place.count()).max(wanted.len());
@@ -101,8 +102,13 @@ fn telling(field: &str) -> impl Iterator<Item = String> {
     fold(field).into_iter().filter(known)
 }
 /// Whether the field goes by this word.
-fn in_field(token: &Token, to: &Goes) -> bool {
-    telling(to.field).any(|w| goes_by(&token.fold, &w))
+fn in_field(token: &Token, to: &Goes, cases: bool) -> bool {
+    telling(to.field).any(|w| goes_by(&token.fold, &w, cases))
+}
+/// Whether a name may have an ending in the language of a request.
+fn has_cases(all: &[Token]) -> bool {
+    !all.iter()
+        .any(|t| t.quote == 0 && listed(&t.fold, NO_CASES))
 }
 
 /// What stands around a text, and which of it the place shows.
@@ -120,12 +126,13 @@ impl<'a> Around<'a> {
         let field: Vec<String> = telling(to.field).collect();
         let window = telling(to.window).filter(|w| !app.contains(w));
         let window: Vec<String> = window.collect();
+        let cases = has_cases(all);
         let shown = all.iter().map(|t| {
             // A title has all kinds of words. A small one is a name where it
             // is written as one.
             let small = || SMALL.iter().any(|l| listed(&t.fold, l));
-            field.iter().any(|w| goes_by(&t.fold, w))
-                || window.iter().any(|w| goes_by(&t.fold, w)) && (t.large || !small())
+            let by = |names: &[String]| names.iter().any(|w| goes_by(&t.fold, w, cases));
+            by(&field) || by(&window) && (t.large || !small())
         });
         Self {
             said,
@@ -347,8 +354,12 @@ fn begins(said: &Request, head: &[Token], shown: &[bool], to: &Goes) -> Option<u
     (others < 3 && (!place || to.search || colon || with && others > 0)).then_some(others)
 }
 /// Whether a word of theirs is this name, also in another case of its
-/// language: "Annie" and "Annalle" for "Anna", and never "Ann".
-fn goes_by(said: &str, name: &str) -> bool {
+/// language: "Annie" and "Annalle" for "Anna", and never "Ann". Where names
+/// have no `cases`, "Annie" is another person.
+fn goes_by(said: &str, name: &str, cases: bool) -> bool {
+    if !cases {
+        return said == name || said.strip_suffix("'s") == Some(name);
+    }
     let long = |s: &str| s.chars().count();
     let stem = name
         .strip_suffix(['a', 'e', 'o', 'i', 'а', 'я', 'е'])
@@ -362,13 +373,14 @@ fn goes_by(said: &str, name: &str) -> bool {
 /// Whether the place goes by nothing they did not say: "Message to Mallory"
 /// where they said Anna, or another app than the one they named.
 fn goes_there(said: &Request, all: &[Token], from: usize, to: usize, place: &Goes) -> bool {
+    let cases = has_cases(all);
     let outside = || all[..from].iter().chain(&all[to..]);
     let here = app_key(&fold(place.app).concat());
     let app: Vec<String> = fold(place.app);
     let strange = fold(place.field).into_iter().any(|w| {
         !patterns(FIELDS).any(|f| f == w)
             && !app.contains(&w)
-            && !outside().any(|t| goes_by(&t.fold, &w))
+            && !outside().any(|t| goes_by(&t.fold, &w, cases))
     });
     let mut apps = said.apps.iter().filter(|a| a.to <= from || a.from >= to);
     let named = |a: &super::parts::Place| -> String {
@@ -584,6 +596,27 @@ mod tests {
                 "Message Anna",
             ),
             ("search Slack for “layoff list”", "layoff list", "Message"),
+            // Two people whose names begin alike.
+            (
+                "write “hello” to Daniela in Slack",
+                "hello",
+                "Message Daniel",
+            ),
+            (
+                "tell Maria in Slack that I agree",
+                "I agree",
+                "Message Mario",
+            ),
+            (
+                "schreib Martina in Slack: ich komme",
+                "ich komme",
+                "Nachricht an Martin",
+            ),
+            (
+                "escribe “hola” a Paula en Slack",
+                "hola",
+                "Mensaje para Paul",
+            ),
         ] {
             assert!(!theirs(said, text, field), "{said} -> {text} [{field}]");
         }
