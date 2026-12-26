@@ -77,7 +77,8 @@ fn a_step_back_that_was_refused_says_that_nothing_came_back() {
         room.file("here/b.txt", "newer");
         room.file("here/c.txt", "newer");
         key(Key::Letter('Z'), CTRL);
-        let refused = "Nothing was undone because of “c.txt” and 1 more. That name is already taken";
+        let refused =
+            "Nothing was undone because of “c.txt” and 1 more. That name is already taken";
         let there = until(8000, |m| line_of(m).as_deref() == Some(refused));
         assert!(there, "{}", manager(how_it_is).unwrap());
         assert_eq!(room.in_bin(), thrown);

@@ -199,7 +199,14 @@ fn an_end_counts_no_folder_and_says_what_is_done_in_part() {
             "1 item copied, 1 failed, 1 skipped, 1 cancelled",
             1,
         ),
-        (Kind::Copy, 1, [0, 0], vec![("Trip/", busy())], "1 failed", 1),
+        (
+            Kind::Copy,
+            1,
+            [0, 0],
+            vec![("Trip/", busy())],
+            "1 failed",
+            1,
+        ),
         (
             Kind::Copy,
             1,

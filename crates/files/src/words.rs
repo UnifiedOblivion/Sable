@@ -748,7 +748,9 @@ pub fn none_below(filter: &str, reached: Reached, stopped: bool) -> State {
     State {
         title: format!("No matches for “{filter}” here or in subfolders"),
         more: match more.trim_start_matches([',', '.', ' ']) {
-            "stopped. Press F5 to search again" => "Search stopped. Press F5 to search again".into(),
+            "stopped. Press F5 to search again" => {
+                "Search stopped. Press F5 to search again".into()
+            }
             more => more.into(),
         },
         step: CLEAR_FILTER,

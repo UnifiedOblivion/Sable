@@ -328,7 +328,7 @@ fn many_files_are_asked_about_together() {
     from.push(s.room.file("a/five", "new"));
     let n = s.copy(from, "b");
     s.asks();
-    assert_eq!(s.app.deed_steps().words(), "5 names are taken already");
+    assert_eq!(s.app.deed_steps().words(), "5 names are already taken");
     assert_eq!(s.answers(), ["Keep both", "Skip all", "Replace all"]);
     s.app.deed_press(Control::Answer(2));
     // Nothing goes to the engine before the last one is answered.
@@ -816,7 +816,7 @@ fn a_quick_yes_is_to_what_was_said() {
         if asks {
             s.asks();
             let words = s.app.deed_steps().words();
-            assert_eq!(words, "Delete 2 items for good? 10 B");
+            assert_eq!(words, "Delete 2 items permanently? 10 B");
             assert_eq!(s.answers(), ["Skip", "Empty Recycle Bin"]);
             assert_eq!(s.room.in_bin().len(), 2);
             s.app.deed_press(Control::Answer(1))
@@ -1010,7 +1010,7 @@ fn a_half_file_is_named_when_a_job_is_called_off() {
     for part in [
         "moved, ",
         " cancelled. Part of “",
-        ".txt” is in “b”, as “.sable-",
+        ".txt” is saved in “b” as “.sable-",
     ] {
         assert!(words.contains(part), "{words}")
     }
@@ -1194,5 +1194,8 @@ fn no_name_turns_the_letters_of_a_line_round() {
     assert_eq!(about, "“billfdp.exe”: Gone");
     // Where it cannot be taken back the button says so.
     let gone = q(Clash::Taken(1, 1, false, false));
-    assert_eq!(says::answer(&gone, 1, Reply::Replace), "Replace for good");
+    assert_eq!(
+        says::answer(&gone, 1, Reply::Replace),
+        "Replace permanently"
+    );
 }

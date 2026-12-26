@@ -41,10 +41,7 @@ pub const NEVER: &str = "Leave alone";
 pub const NO_DRIVE: &str = "Couldn’t read a drive. Reconnect it and choose again";
 /// Files that a damaged record still named: over their list, and beside each.
 pub fn lost(n: usize) -> String {
-    format!(
-        "Sable’s record of a change was damaged. Check {}",
-        items(n)
-    )
+    format!("Sable’s record of a change was damaged. Check {}", items(n))
 }
 pub const LOST: &str = "This was being changed. Check that it looks right";
 pub const LOST_RECORD: &str =
@@ -424,7 +421,9 @@ pub fn trouble(why: &Trouble) -> String {
             format!("Sable couldn’t save its record of this. Windows returned error {code}")
         }
         Trouble::NotInBin => "It’s no longer in the Recycle Bin".into(),
-        Trouble::NoBin => "The Recycle Bin can’t take it. It can only be deleted permanently".into(),
+        Trouble::NoBin => {
+            "The Recycle Bin can’t take it. It can only be deleted permanently".into()
+        }
         Trouble::Unclear => "More than one file matched, so nothing was changed".into(),
         Trouble::Needed => "The file it was going to replace couldn’t be copied first".into(),
         Trouble::Unknown => "Windows didn’t report what happened to it. It’s still there".into(),
@@ -565,13 +564,16 @@ pub fn asks(q: &Question, there: Option<&str>) -> String {
         }
         // Done again, a file gives way that is not the one that comes.
         (Clash::NoBin, _) if q.to.is_some() => {
-            format!("“{into}” already has a file with this name. It can only be deleted permanently")
+            format!(
+                "“{into}” already has a file with this name. It can only be deleted permanently"
+            )
         }
         (Clash::NoBin, _) => "It can only be deleted permanently".into(),
         (Clash::Forever, _) => "This can’t be undone".into(),
-        (Clash::Streams(names), _) => {
-            plain(format!("“{into}” can’t keep {} from this file", names.join(", ")))
-        }
+        (Clash::Streams(names), _) => plain(format!(
+            "“{into}” can’t keep {} from this file",
+            names.join(", ")
+        )),
         (Clash::Stuck(32 | 33), _) => "Another app is using it".into(),
         (Clash::Stuck(code), _) => format!("Windows returned error {code}"),
         (Clash::Encryption, _) => {
@@ -603,9 +605,9 @@ pub fn answer(clash: &Clash, answer: Answer) -> &'static str {
 }
 /// Files of another program that are not where they were, so nobody can try
 /// again. Said instead of the reason, which would tell the person to do so.
-const TAKEN: &str = "The remaining files are no longer there. The app they came from may have removed them";
-pub const TAKEN_ONE: &str =
-    "It’s no longer there. The app it came from may have removed it";
+const TAKEN: &str =
+    "The remaining files are no longer there. The app they came from may have removed them";
+pub const TAKEN_ONE: &str = "It’s no longer there. The app it came from may have removed it";
 /// The same for the line of a job. `one` is the only file that is left of it.
 pub fn taken(job: &Job, one: Option<&Path>) -> String {
     let what = match (&job.state, one) {
