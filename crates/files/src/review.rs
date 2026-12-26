@@ -183,6 +183,7 @@ pub(crate) fn stage(scale: f32) -> Stage {
         "svg",
         "gitattributes",
         "gitignore",
+        "lnk",
     ];
     // In the program a worker asks. Here nobody waits.
     let kinds = std::thread::spawn(move || {
@@ -487,6 +488,7 @@ fn hard() -> Vec<(&'static str, u64, i64, u32)> {
             0,
         ),
         ("x", 0, 1, DIR),
+        ("Budget 2026.xlsx - Shortcut.lnk", 1_240, 1, 0),
     ]);
     // Some in a cloud.
     for (i, f) in all.iter_mut().enumerate().skip(9) {

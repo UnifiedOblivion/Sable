@@ -2,6 +2,7 @@
 //! picture, so nothing can be left behind from the one before.
 use super::{line, marks, Skin};
 use crate::{
+    choices::LINK,
     layout::{state_y, BAR_ROOM, HEAD, INSET, SMALL, TEXT},
     tile::{tag, tag_line, told},
     Files, Folder, PaneLayout, Part, Rect, Spot,
@@ -345,7 +346,10 @@ impl Files {
             let own = f.icons.get(&entry).and_then(Option::as_ref);
             let kind = || shared.kinds.of(ending, self.icon_px())?.icon.as_ref();
             if let Some(icon) = own.or_else(kind) {
-                marks::icon(c, icon, (from, top), size, alpha)
+                marks::icon(c, icon, (from, top), size, alpha);
+                if ending == LINK {
+                    marks::arrow(c, (from, top), size, alpha)
+                }
             }
         }
         let (name, hides) = told(f.title(entry));

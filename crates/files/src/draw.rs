@@ -534,6 +534,43 @@ impl Files {
 
 /// A flat fill says what is chosen in two of the styles, so it has to be seen
 /// over any desktop, and what is written on it read.
+/// Its name does not say that it is one, so its icon has to. Beside a file that
+/// is the same in all else, the arrow is all that differs.
+#[test]
+fn a_shortcut_has_an_arrow_over_its_icon() {
+    use platform_win::listing::Kind;
+    use render::Image;
+    let (skin, _) = crate::review::skin(&crate::review::LOOKS[0]);
+    let seen = |ending: &str, shape: crate::Shape| {
+        let mut s = crate::tests::Stage::new();
+        for px in [s.f.icon_px(), s.f.px_of(crate::Shape::Icons(48))] {
+            let icon = Image {
+                width: px,
+                height: px,
+                pixels: vec![120; (px * px * 4) as usize],
+            };
+            let kind = Kind {
+                words: "One".into(),
+                icon: Some(std::sync::Arc::new(icon)),
+            };
+            let mut shared = s.f.shared.borrow_mut();
+            shared.kinds.add(px, vec![(ending.into(), kind)])
+        }
+        s.f.decide(|c| c.endings = false);
+        s.show(r"C:\work", &[(&format!("a.{ending}"), 1, 1, 0)]);
+        s.f.act(crate::Deed::Look(shape));
+        s.f.lay();
+        let (r, (w, h)) = (s.f.renderer.clone(), s.f.size);
+        let image = r.snapshot(w, h, 1., |c| s.f.draw(c, &skin)).unwrap();
+        image.pixels
+    };
+    for (shape, wide) in [(crate::Shape::Details, 9), (crate::Shape::Icons(48), 20)] {
+        let (link, file) = (seen("lnk", shape), seen("txt", shape));
+        let (link, file) = (link.as_chunks::<4>().0, file.as_chunks::<4>().0);
+        let other = link.iter().zip(file).filter(|(a, b)| a != b).count();
+        assert!((wide * wide / 2..=wide * wide).contains(&other), "{other}")
+    }
+}
 #[test]
 fn a_chosen_row_stands_out_and_is_read() {
     use render::accent::{contrast, over};
