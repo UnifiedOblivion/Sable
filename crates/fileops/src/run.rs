@@ -1247,7 +1247,14 @@ impl<'a> Run<'a> {
                     .or(to.clone())
                     .unwrap_or_default(),
                 to,
-                answers: clash.answers(gone).iter().filter(can).copied().collect(),
+                answers: {
+                    // What could not be recognized as the file that was shown
+                    // would only be asked about again.
+                    let known = self.sofar.shown[n].is_some();
+                    let fits = |a: &&Answer| **a != Answer::Replace || known;
+                    let all = clash.answers(gone).iter();
+                    all.filter(can).filter(fits).copied().collect()
+                },
                 clash,
             })
         };
@@ -3424,10 +3431,13 @@ impl<'a> Run<'a> {
                     }
                     // The bin does not take it. It can only be set aside, and
                     // that cannot be undone, so it is asked again.
-                    Err(f) if f.why() == Why::NoBin => self.wait_for(
-                        *n,
-                        Clash::Taken(old.stamp.size, old.stamp.written, false, false),
-                    )?,
+                    Err(f) if f.why() == Why::NoBin => {
+                        self.sofar.shown[*n] = Some(old.stamp);
+                        self.wait_for(
+                            *n,
+                            Clash::Taken(old.stamp.size, old.stamp.written, false, false),
+                        )?
+                    }
                     Err(f) => self.stuck(*n, f, at)?,
                 }
             }

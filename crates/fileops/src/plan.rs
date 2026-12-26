@@ -1124,11 +1124,20 @@ impl Maker<'_> {
                 .as_ref()
                 .and_then(|f| self.sys.name(&self.sys.open(f, name, How::Look).ok()?).ok())
                 .filter(|k| k != name);
-            self.draft.there.insert(n, (t.stamp, known.clone()));
+            // Yes will be for this very file. Without a lasting number it is
+            // read for that, before anybody is asked.
+            let shown = |f: &Arc<Folder>| prove::shown(self.sys, f, name, &t).ok();
+            let is = dst.folder.as_ref().and_then(shown);
+            let stamp = is.unwrap_or(t.stamp);
+            self.draft.there.insert(n, (stamp, known.clone()));
             // A folder and a file never replace each other.
             let folder = t.directory() || self.draft.plan.items[n].folder;
             self.draft
                 .ask(n, Clash::Taken(t.stamp.size, t.written, folder, true));
+            // One that cannot be read could not be recognized again.
+            if let (None, Some(q)) = (is, self.draft.questions.last_mut()) {
+                q.answers.retain(|a| *a != Answer::Replace)
+            }
             // The user hears which file would go: `LETTER~1.TXT` may be the
             // short name of another one.
             if let (Some(known), Some(q)) = (known, self.draft.questions.last_mut()) {
