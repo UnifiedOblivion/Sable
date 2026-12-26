@@ -156,6 +156,10 @@ fn named_now(offer: &Offer, landed: &Landed) -> Option<Vec<PathBuf>> {
         named = told.try_recv().ok();
         named.is_some() || manager(is_wanted) != Some(true)
     });
+    if manager(is_wanted) != Some(true) {
+        // Somebody has said no in the very turn in which they came.
+        named = None
+    }
     manager(|m| match named {
         Some(None) => m.pasted(Pasted {
             number,
