@@ -695,11 +695,16 @@ impl Frame {
             if !p.says(HOLD) || p.turned && p.words.first().is_some_and(|w| is(w, WAITS)) {
                 return false;
             }
-            // "And tell me when my meeting starts" waits with the telling.
-            let first = starts(&p.words, HOLD).is_none();
+            // "And tell me when my meeting starts" waits with the telling. That
+            // stands before the "when": "only after I hang up" tells nothing.
+            let at = (0..p.words.len()).find(|n| starts(&p.words[*n..], HOLD).is_some());
+            let ahead = &p.words[..at.unwrap_or(0)];
+            let text = format!(" {} ", ahead.join(" "));
+            let tells = [READS, READS_IT, WRITES, REMINDS];
+            let mut orders = does.iter().chain(&tells);
             let its = of.contains(&n) && (!tab || ends(p));
-            let another = n >= next && !its && first && !but(p) && !self.speaks_of_self(p);
-            !another || !verb(p) && !p.says(REMINDS)
+            let another = n >= next && !its && !but(p) && !self.speaks_of_self(p);
+            !another || !orders.any(|l| says(ahead, &text, l))
         };
         // "Luego" and "después" are "then", and at the end or before a "de"
         // they are "later" and "after".
