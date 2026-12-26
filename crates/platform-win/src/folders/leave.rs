@@ -78,7 +78,10 @@ fn ways(leaves: Leaves) -> Vec<Start> {
             }
             (around, false) => vec![folder(&around), last()],
         },
-        Leaves::Text(text) if whole(text) && is_place(text) => vec![verb(text, None), last()],
+        // The watch reads This PC as Home, so the mark has to say the same.
+        Leaves::Text(text) if whole(text) && is_place(text) => {
+            vec![verb(text, rules::place(text, 0, None)), last()]
+        }
         Leaves::Home => vec![verb(HOME, Some(rules::Place::Home)), last()],
         // Nothing with a `"` in it is a path. The rest of it could be a switch.
         _ => vec![last()],
@@ -531,9 +534,17 @@ mod tests {
         // Paths come here as paths, and nothing is asked of the drive.
         for (leaves, verb, is) in [
             (Leaves::Folder(Path::new("D:\\")), "opennewwindow", "D:\\"),
-            (Leaves::Folder(Path::new("D:\\Work")), "opennewwindow", "D:\\Work"),
+            (
+                Leaves::Folder(Path::new("D:\\Work")),
+                "opennewwindow",
+                "D:\\Work",
+            ),
             (Leaves::Folder(Path::new("E:\\")), "opennewwindow", "E:\\"),
-            (Leaves::File(Path::new("D:\\Work\\a.txt")), "", "D:\\Work\\a.txt"),
+            (
+                Leaves::File(Path::new("D:\\Work\\a.txt")),
+                "",
+                "D:\\Work\\a.txt",
+            ),
         ] {
             let first = &ways(leaves)[0];
             println!("{leaves:?}: {} {} {}", first.verb, first.what, first.args);
