@@ -150,7 +150,7 @@ fn a_name_is_dropped_or_kept_with_what_is_done_next() {
     letters(&mut s, "c.png");
     s.click(there, NONE);
     assert!(!s.f.is_naming() && changes(&mut s).is_empty());
-    assert!(s.f.status().0.starts_with("“y.txt” was not renamed"));
+    assert!(s.f.status().0.starts_with("Couldn’t rename “y.txt”"));
     // The window loses the keyboard, and has it again: nothing is lost.
     s.key(Key::F(2), NONE);
     s.text("long");
@@ -255,7 +255,7 @@ fn a_file_that_cannot_have_its_name_gets_its_box_back() {
     let number = changes(&mut s)[0].0;
     s.f.renamed(number, &[(path("a.txt"), Refusal::Denied)]);
     assert_eq!(written(&s).0, "b.txt");
-    assert!(s.f.status().0.starts_with("“a.txt” was not renamed"));
+    assert!(s.f.status().0.starts_with("Couldn’t rename “a.txt”"));
     assert_eq!(seen(&s)[1], "a.txt");
     s.key(Key::Escape, NONE);
     // A second name that is refused leaves the first one.
