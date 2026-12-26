@@ -422,6 +422,43 @@ impl Draft {
         self.next_is(self.plan.items[n].folder);
         self.ended.push((path, ended))
     }
+    /// Leave out all of these, and then whatever was to replace a file that one
+    /// of them was to copy or to move. Without a bin it would be gone for good,
+    /// and nobody has it yet. A run does the same where a copy fails.
+    pub(crate) fn leave_out_all(&mut self, all: Vec<(usize, Trouble)>) {
+        let mut out: HashSet<usize> = all.iter().map(|(n, _)| *n).collect();
+        all.into_iter().for_each(|(n, why)| self.leave_out(n, why));
+        let key = |at: &At| (at.folder, at.name.fold());
+        loop {
+            let count = out.len();
+            // What lies in a folder goes with it.
+            for n in 0..self.needs.len() {
+                if self.needs[n].is_some_and(|m| out.contains(&m)) {
+                    out.insert(n);
+                }
+            }
+            let items = &self.plan.items;
+            let stay: HashSet<_> = out
+                .iter()
+                .filter_map(|n| items[*n].from.as_ref())
+                .map(key)
+                .collect();
+            let replaces = |n: &usize| {
+                let to = items[*n].to.as_ref().filter(|_| items[*n].old.is_some());
+                to.is_some_and(|to| stay.contains(&key(to)))
+            };
+            let more: Vec<_> = (0..items.len())
+                .filter(|n| !out.contains(n) && replaces(n))
+                .collect();
+            for n in more {
+                self.leave_out(n, Trouble::Needed);
+                out.insert(n);
+            }
+            if out.len() == count {
+                return;
+            }
+        }
+    }
     /// What is told of next and is no item: a folder, or not.
     fn next_is(&mut self, folder: bool) {
         if folder {

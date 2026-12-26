@@ -141,13 +141,12 @@ impl Engine {
             draft.questions.is_empty(),
             "a plan with open questions is not one yet"
         );
-        for (n, why) in self.needed(&mut draft) {
-            // Taken back is a job as a whole or not at all.
-            if draft.plan.of.is_some() {
-                return Err(why);
-            }
-            draft.leave_out(n, why)
+        let needed = self.needed(&mut draft);
+        // Taken back is a job as a whole or not at all.
+        if let (true, Some((_, why))) = (draft.plan.of.is_some(), needed.first()) {
+            return Err(why.clone());
         }
+        draft.leave_out_all(needed);
         let (id, plan) = draft.ready();
         if !plan.items.is_empty() {
             self.journal
