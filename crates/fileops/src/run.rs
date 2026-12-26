@@ -187,6 +187,8 @@ pub struct Sofar {
     back: Vec<bool>,
     /// What had the name when the user was asked about it.
     shown: Vec<Option<Stamp>>,
+    /// Folders that were there after a cut, and may be somebody else's.
+    found: Vec<bool>,
 }
 impl Sofar {
     fn new(count: usize) -> Self {
@@ -198,6 +200,7 @@ impl Sofar {
             unseen: vec![false; count],
             back: vec![false; count],
             shown: vec![None; count],
+            found: vec![false; count],
         }
     }
     pub fn shown(&self, n: usize) -> Option<Stamp> {
@@ -1238,7 +1241,6 @@ impl<'a> Run<'a> {
         if self.resumed {
             self.flush_drives(Step::FlushFirst, 0..self.job.plan.items.len())?
         }
-        let mut made = vec![];
         for n in 0..self.job.plan.items.len() {
             let unseen = std::mem::take(&mut self.sofar.unseen[n]);
             if self.sofar.ends[n].is_some() || !(self.resumed || unseen) {
@@ -1306,15 +1308,18 @@ impl<'a> Run<'a> {
                     let to = self.to(n);
                     if let Ok(above) = self.folder(to.folder, Will::Change)? {
                         let there = self.there(&above, &to.name).ok().flatten();
+                        // That it was to be made is no proof that this job has
+                        // made it. It gets what belongs to it, and that is not
+                        // put on record, so nobody ever takes it away again.
                         if let Some(l) = there.filter(Look::folder) {
-                            made.push((n as u32, l.stamp))
+                            self.job.state[n].made = Some(l.stamp);
+                            self.sofar.found[n] = true
                         }
                     }
                 }
                 Act::Folder | Act::Empty => {}
             }
         }
-        self.put(vec![Record::Made(made)])?;
         self.unpin();
         if self.resumed {
             let all = self.would_ask();
@@ -1948,7 +1953,8 @@ impl<'a> Run<'a> {
             let restores = self.job.plan.kind == Kind::Restore;
             if self.job.cancelled || restores {
                 // One that this job made and put nothing into goes again.
-                let back = match self.job.state[n].made {
+                let ours = self.job.state[n].made.filter(|_| !self.sofar.found[n]);
+                let back = match ours {
                     None => self.job.cancelled,
                     Some(made) => {
                         self.unpin();
