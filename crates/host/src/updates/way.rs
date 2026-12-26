@@ -6,6 +6,7 @@
 //! starts. A window of Files whose job has stopped leaves some seconds for
 //! that, and any other one asks for such a process at once.
 use fileops::{
+    guard::Will,
     sys::Sys,
     work::{self, Lock},
 };
@@ -28,6 +29,12 @@ pub struct Free(#[allow(dead_code)] Lock);
 /// lock cannot be had although nobody seems to have it.
 pub fn clear(sys: &dyn Sys, home: &Path, stop: &AtomicBool, waits: impl FnOnce()) -> Option<Free> {
     let (mut waits, mut tries) = (Some(waits), 0);
+    // Whoever changes files for the first time makes this folder, and that may
+    // be just now. The lock lies in it, so it has to be there before.
+    let may = |above| sys.folder(above, Will::Change).is_ok();
+    if !home.exists() && home.parent().is_some_and(may) {
+        let _ = std::fs::create_dir(home);
+    }
     while !stop.load(SeqCst) {
         if !work::make_way(home, SOON) {
             if let Some(waits) = waits.take() {
@@ -103,6 +110,39 @@ mod tests {
         room.end();
         assert!(state["busy"] == false && state["waits"] == false);
         assert_eq!(state["error"], crate::updates::NO_TURN);
+    }
+    /// Nobody has changed files here so far, so there is no folder for the
+    /// lock. The first who does may come up at any moment all the same.
+    #[test]
+    fn a_folder_that_is_missing_does_not_lead_past_the_lock() {
+        use windows::Win32::System::Com::*;
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
+        let room = Room::new("way-none");
+        let data = room.folder("data");
+        let home = work::home(&data);
+        let mut app = crate::App::new(false).unwrap();
+        // There is no release to them, so nothing is ever put in place.
+        app.updates.bytes = Some(vec![]);
+        app.install_update(sys(&room), Some(data));
+        let asks = app.updates.rx.is_some();
+        let end = Instant::now() + Duration::from_secs(30);
+        while app.updates.rx.is_some() && Instant::now() < end {
+            app.update_ready();
+            std::thread::sleep(Duration::from_millis(5))
+        }
+        let state = app.updates.state();
+        drop(app);
+        unsafe { CoUninitialize() }
+        let _ = std::fs::remove_dir_all(&home);
+        let free = clear(&sys(&room), &home, &false.into(), || {});
+        std::fs::create_dir_all(&home).unwrap();
+        let second = work::lock(&sys(&room), &home);
+        let alone = free.is_some() && second.is_none();
+        drop((free, second));
+        room.end();
+        assert!(asks, "it went on without asking for the turn");
+        assert!(state["error"].is_null(), "{state}");
+        assert!(alone)
     }
 
     /// More than are copied side by side.

@@ -651,20 +651,24 @@ impl App {
                 if self.updates.bytes.is_none() {
                     return;
                 }
-                // Where files were never changed there is nobody to ask.
-                let home = platform_win::storage::data_dir().map(|d| fileops::work::home(&d));
-                match home.filter(|h| h.exists() && !self.is_in_the_middle()) {
-                    Some(home) => {
-                        let sys = fileops::Real::new(Guard::owner(vec![]));
-                        self.updates.make_way(sys, home)
-                    }
-                    None => self.restart_updated(None),
-                }
+                let sys = fileops::Real::new(Guard::owner(vec![]));
+                self.install_update(sys, platform_win::storage::data_dir())
             }
             _ => return,
         }
         self.sync_errand();
         self.ui.dirty = true;
+    }
+    /// Restart into the new version, once nobody changes files. `data` is
+    /// where Sable keeps its own.
+    fn install_update(&mut self, sys: impl Sys + 'static, data: Option<PathBuf>) {
+        // Without a place for its data nobody can change files. That nobody has
+        // so far says nothing: the first may come up at any moment.
+        let home = data.map(|d| fileops::work::home(&d));
+        match home.filter(|_| !self.is_in_the_middle()) {
+            Some(home) => self.updates.make_way(sys, home),
+            None => self.restart_updated(None),
+        }
     }
     pub fn update_ready(&mut self) {
         let u = &mut self.updates;
