@@ -675,6 +675,9 @@ impl Frame {
         let parts = &self.said.parts;
         let names = Self::app_names(app);
         let own = self.said.places(&names);
+        // "Close Chrome Slack Discord" names three to close.
+        let apps = self.said.apps.iter().filter(|a| !a.quoted);
+        let known: Vec<At> = own.iter().chain(apps).cloned().collect();
         let closes = |p: &Part| !p.out() && (p.says(CLOSES) || p.says(QUITS));
         let named = |n: usize| self.apps_in(n).next().is_some();
         // "Close Discord and Chrome": the one word is for both.
@@ -687,7 +690,7 @@ impl Frame {
         let all_of_it = parts.iter().enumerate().any(|(n, p)| {
             let its = own.iter().any(|a| a.part == n && !a.quoted);
             let from = self.behind_a_wish(p, &[CLOSES, QUITS]);
-            let whole = |lists: &[&[&str]]| self.says_only(from..p.to, &names, &own, lists);
+            let whole = |lists: &[&[&str]]| self.says_only(from..p.to, &names, &known, lists);
             if p.out() || self.no_order(p) {
                 false
             } else if !closes(p) {
@@ -741,7 +744,7 @@ impl Frame {
         let may = p.words.len() > 1 && p.words.iter().zip(MAY).all(|(w, l)| is(w, l));
         let offers = tokens.windows(2).any(|two| {
             let [a, b] = [&two[0].fold, &two[1].fold];
-            is(a, WANTS) && b == "me" || a == "will" && is(b, CLOSES)
+            is(a, WANTS) && b == "me" || a == "i" && b == "should" || a == "will" && is(b, CLOSES)
         });
         may || offers || has("shut") && has("up") || has("get") && !has("rid") || p.says(CLOSED)
     }

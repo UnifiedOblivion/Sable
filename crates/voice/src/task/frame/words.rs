@@ -452,8 +452,9 @@ pub const BESIDE_IT: &[&str] = &[
 ];
 /// What somebody wants, where it stands before the word for it: "I'd like to
 /// close this tab", and not "close the tab I like".
-pub const WANTS: &[&str] =
-    &["want|need|like|id|mochte|veux|voudrais|quiero|voglio|quero|wil|chce|хочу"];
+pub const WANTS: &[&str] = &[
+    "want|need|like|id|think|should|better|mochte|veux|voudrais|quiero|voglio|quero|wil|chce|хочу",
+];
 /// Asks whether it can be done, in the first two words.
 pub const MAY: [&[&str]; 2] = [
     &["can|could|should|would|will|may|kann|darf|soll|sollte|puis|kan|mag|moet"],
