@@ -273,7 +273,14 @@ fn the_report_tells_files_from_folders() {
             let came = tree(&room.at("b/d"));
             let came = came.values().filter(|c| !c.is_empty()).count();
             let said = w.engine.report(id).unwrap();
-            assert_eq!(said.files, came as u32, "{cancel:?}: {said:?}");
+            // One that came with a word to it, as when its source stays after
+            // a Cancel, is in `rest`, and whoever shows this counts it there.
+            let word = |(n, e): (usize, &Ended)| {
+                e.end == End::Done && !e.well() && !said.folders.contains(&(n as u32))
+            };
+            let words = said.rest.iter().map(|it| &it.1).enumerate();
+            let words = words.filter(|it| word(*it)).count();
+            assert_eq!(said.files as usize + words, came, "{cancel:?}: {said:?}");
             assert_eq!(said.folders, folders(&said), "{cancel:?}: {said:?}");
             assert!(said.done >= said.files && said.folders.len() < said.rest.len());
             (said, w.lab.count())

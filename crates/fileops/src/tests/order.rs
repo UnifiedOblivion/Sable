@@ -235,7 +235,10 @@ impl Reader {
             Call::MakeFolder => {
                 let at = key(&l.at);
                 let planned = self.any(|_, i, s, p| {
-                    let ours = i.act == Act::Folder && p.to.as_ref() == Some(&at) && s.making;
+                    // Under its own name only on a drive without lasting
+                    // numbers. That it is so elsewhere, `round26` holds.
+                    let named = [&p.temp, &p.to].iter().any(|p| p.as_ref() == Some(&at));
+                    let ours = i.act == Act::Folder && named && s.making;
                     ours || p.home.as_ref() == Some(&at)
                 });
                 if !planned {

@@ -251,7 +251,8 @@ impl Read {
                     let name = job.old_name(n).unwrap_or(to.name.clone());
                     out.extend(path(to, aside(job.id)).map(|p| p.join(name.os())))
                 }
-                if s.safe.is_some() && s.placed.is_none() && job.settled.is_none() {
+                let named = s.placed.is_some() || s.made.is_some();
+                if s.safe.is_some() && !named && job.settled.is_none() {
                     out.extend(path(to, temporary(job.id, n)))
                 }
             }

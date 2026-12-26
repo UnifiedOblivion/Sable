@@ -6,6 +6,7 @@ use crate::{
     journal::{both, written, Journal, KEPT},
     names::*,
     plan::*,
+    prove,
     run::*,
     sys::*,
     taken::needed,
@@ -14,7 +15,7 @@ use crate::{
     wire::wire,
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -87,6 +88,9 @@ pub struct Engine {
     /// The same of jobs whose drive has trouble. All that was in hand came to
     /// its end, so whoever says "try again" goes on from there.
     paused: Mutex<HashMap<JobId, Sofar>>,
+    /// Jobs whose files have left the bin, which nobody can take back any more,
+    /// and the user has heard that. The step before them is the next one.
+    spent: Mutex<HashSet<JobId>>,
 }
 impl Engine {
     pub fn open(sys: Arc<dyn Sys>, home: &Path) -> Res<Self> {
@@ -97,6 +101,7 @@ impl Engine {
             journal: Mutex::new(journal),
             waiting: Mutex::default(),
             paused: Mutex::default(),
+            spent: Mutex::default(),
         })
     }
     /// Drives that the user has said must never be changed. Nothing when that
@@ -141,13 +146,12 @@ impl Engine {
             draft.questions.is_empty(),
             "a plan with open questions is not one yet"
         );
-        for (n, why) in self.needed(&mut draft) {
-            // Taken back is a job as a whole or not at all.
-            if draft.plan.of.is_some() {
-                return Err(why);
-            }
-            draft.leave_out(n, why)
+        let needed = self.needed(&mut draft);
+        // Taken back is a job as a whole or not at all.
+        if let (true, Some((_, why))) = (draft.plan.of.is_some(), needed.first()) {
+            return Err(why.clone());
         }
+        draft.leave_out_all(&*self.sys, needed);
         let (id, plan) = draft.ready();
         if !plan.items.is_empty() {
             self.journal
@@ -209,8 +213,8 @@ impl Engine {
         self.take_in(id, answers, false)
     }
     fn take_in(&self, id: JobId, answers: &[(u32, Answer)], by_user: bool) -> Result<(), Trouble> {
-        let questions = match self.waiting.lock().unwrap().get(&id) {
-            Some((_, questions)) => questions.clone(),
+        let (sofar, questions) = match self.waiting.lock().unwrap().get(&id) {
+            Some(waits) => waits.clone(),
             None => return Ok(()),
         };
         let Some(job) = self.journal.lock().unwrap().job(id).cloned() else {
@@ -243,6 +247,15 @@ impl Engine {
                         Err(f) if f.why() == Why::Missing => Ok(None),
                         Err(f) => Err(f),
                     };
+                    // One without a lasting number is known by its content.
+                    let shown = sofar.shown(*n as usize);
+                    let is_shown = |l: &Look| {
+                        let now = || prove::shown(&*self.sys, &at, &to.name, l).ok();
+                        shown.is_some_and(|s| {
+                            l.stamp.unchanged(&s)
+                                && (s.id != 0 || now().is_some_and(|n| n.hash == s.hash))
+                        })
+                    };
                     match (answer, there(&to.name)?, &q.clash) {
                         (Answer::Both, ..) => {
                             let free = (2..)
@@ -251,12 +264,11 @@ impl Engine {
                             Change::Name(free.expect("some number is free"))
                         }
                         // Yes was said to this file, not to one that came since.
-                        (_, Some((l, name)), Clash::Taken(size, written, _, undo))
-                            if (l.stamp.size == *size && l.written == *written)
-                                || !takes(&*self.sys, Step::SameOld) =>
+                        (_, Some((l, name)), Clash::Taken(.., undo))
+                            if is_shown(&l) || !takes(&*self.sys, Step::SameOld) =>
                         {
                             let old = Old {
-                                stamp: l.stamp,
+                                stamp: shown.filter(|_| l.stamp.id == 0).unwrap_or(l.stamp),
                                 goes: if *undo { Goes::Bin } else { Goes::Aside },
                             };
                             Change::Replace(old, name)
@@ -406,6 +418,7 @@ impl Engine {
                 count: j.plan.items.len() as u32,
                 undone,
                 can: !last.is_empty()
+                    && !self.spent.lock().unwrap().contains(&j.id)
                     && j.plan.kind != Kind::EmptyBin
                     && j.plan.items.iter().all(back),
             }
@@ -427,7 +440,22 @@ impl Engine {
     pub fn redo(&self, number: u128, id: JobId) -> Result<Draft, Vec<(PathBuf, Trouble)>> {
         self.turn(number, id, Kind::Redo)
     }
+    /// Everything else that is in the way can go away again, and the same step
+    /// can be tried once more. What has left the bin never comes back to it.
     fn turn(&self, number: u128, id: JobId, kind: Kind) -> Result<Draft, Vec<(PathBuf, Trouble)>> {
+        let r = self.turned(number, id, kind);
+        let gone = |bad: &Vec<(PathBuf, Trouble)>| bad.iter().any(|b| b.1 == Trouble::NotInBin);
+        if r.as_ref().is_err_and(gone) {
+            self.spent.lock().unwrap().insert(id);
+        }
+        r
+    }
+    fn turned(
+        &self,
+        number: u128,
+        id: JobId,
+        kind: Kind,
+    ) -> Result<Draft, Vec<(PathBuf, Trouble)>> {
         // The disk is asked for each of its files, and nobody waits for that.
         let about: Vec<Job> = {
             let journal = self.journal.lock().unwrap();
