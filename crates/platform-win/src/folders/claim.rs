@@ -650,21 +650,25 @@ pub fn mend(pen: &Pen, world: &World) -> Step {
     pen.flush("Classes")?;
     pen.flush("Sable")
 }
-/// Whether a verb that Sable has taken is there and starts nothing, so that
+/// The verbs that Sable has taken and that are there and start nothing, so that
 /// Windows finds nobody for a double click. Never where the verb is somebody
 /// else's by now, and never while folders are being taken or given back.
 /// Where the whole verb is gone, Windows itself answers.
-pub fn starts_nothing(root: &Root, world: &World) -> bool {
-    let Some(kept) = Kept::read(root).filter(|kept| kept.whole && kept.held && !kept.leaving)
-    else {
-        return false;
-    };
-    let dead = |slot: &Slot| {
+pub fn dead_verbs(root: &Root, world: &World) -> Vec<String> {
+    let kept = Kept::read(root).filter(|kept| kept.whole && kept.held && !kept.leaving);
+    let dead = |kept: &Kept, slot: &Slot| {
         let there = slot.spot.verb.as_ref().and_then(|_| slot.spot.look(root));
         there.is_some_and(|verb| !world.answers(&slot.spot.text(), &verb))
             && kept.whose(root, slot) == Whose::Between
     };
-    kept.slots.iter().any(dead)
+    kept.map_or(vec![], |kept| {
+        let all = kept.slots.iter().filter(|slot| dead(&kept, slot));
+        all.map(|slot| slot.spot.text()).collect()
+    })
+}
+/// Whether there is any of those.
+pub fn starts_nothing(root: &Root, world: &World) -> bool {
+    !dead_verbs(root, world).is_empty()
 }
 /// Give folders back to whoever had them.
 pub fn give_back(pen: &Pen, world: &World) -> Step {

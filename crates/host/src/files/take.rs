@@ -12,7 +12,7 @@ use platform_win::{
         ask_windows,
         claim::{self, Claim, Class, Standing, World},
         is_built_in,
-        keys::{listen, Pace},
+        keys::{listen, Over, Pace},
         registry::{Fault, Pen, Root},
     },
     pipe::{self, elevated},
@@ -24,10 +24,7 @@ use std::{
     os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
     process::Command,
-    sync::{
-        atomic::{AtomicBool, Ordering::SeqCst},
-        Arc,
-    },
+    sync::{Arc, OnceLock},
 };
 use windows::{
     core::HSTRING,
@@ -471,35 +468,42 @@ pub fn needs_again() -> bool {
 /// this Sable has folders.
 pub struct Listening {
     end: pipe::End,
-    gave_up: Arc<AtomicBool>,
+    over: Arc<OnceLock<Over>>,
 }
 impl Listening {
     /// `tell` is called where it is given up.
     pub fn new(tell: impl FnOnce() + Send + 'static) -> Option<Self> {
-        let (root, end) = (Root::of_this_run()?, pipe::End::new().ok()?);
-        let gave_up = Arc::new(AtomicBool::new(false));
-        let (ends, gives_up) = (end.clone(), gave_up.clone());
+        let mend = || carry_out(Wish::Mend);
+        Self::over(Root::of_this_run()?, Pace::REAL, mend, tell)
+    }
+    fn over(
+        root: Root,
+        pace: Pace,
+        mend: impl Fn() -> End + Send + 'static,
+        tell: impl FnOnce() + Send + 'static,
+    ) -> Option<Self> {
+        let (end, over) = (pipe::End::new().ok()?, Arc::<OnceLock<_>>::default());
+        let (ends, is_over) = (end.clone(), over.clone());
         std::thread::Builder::new()
             .name("folders heard".into())
             .stack_size(128 << 10)
             .spawn(move || {
                 let dead = || {
                     let _turn = Turn::wait(&root);
-                    claim::starts_nothing(&root, &World::real())
+                    claim::dead_verbs(&root, &World::real())
                 };
-                let mend = || {
-                    carry_out(Wish::Mend);
-                };
-                if listen(&root, &ends, &Pace::REAL, dead, mend) {
-                    gives_up.store(true, SeqCst);
+                let why = listen(&root, &ends, &pace, dead, || mend() == End::Done);
+                if why != Over::Told {
+                    let _ = is_over.set(why);
                     tell()
                 }
             })
             .ok()?;
-        Some(Self { end, gave_up })
+        Some(Self { end, over })
     }
-    pub fn gave_up(&self) -> bool {
-        self.gave_up.load(SeqCst)
+    /// Why it was given up, once it was.
+    pub fn gave_up(&self) -> Option<Over> {
+        self.over.get().copied()
     }
 }
 impl Drop for Listening {
@@ -514,8 +518,101 @@ pub fn standing() -> Standing {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+    use platform_win::folders::registry::TEST_ROOT;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering::SeqCst},
+        time::Duration,
+    };
+    use windows::{
+        core::w,
+        Win32::System::Registry::{RegDeleteKeyW, RegDeleteTreeW, HKEY_CURRENT_USER},
+    };
+
+    /// Folders that this very test has, in a key of its own.
+    pub struct Held {
+        name: String,
+        /// How often a process has put it right, and has ended.
+        mended: Arc<AtomicUsize>,
+    }
+    impl Default for Held {
+        fn default() -> Self {
+            let id = windows::core::GUID::new().unwrap().to_u128();
+            let held = Self {
+                name: format!("{id:032x}"),
+                mended: Default::default(),
+            };
+            let me = std::env::current_exe().unwrap();
+            let claim = Claim {
+                exe: me.to_str().unwrap(),
+                copy: &copy_of(&me),
+                classes: CLASSES,
+            };
+            let pen = held.root().pen().unwrap();
+            claim::take(&pen, &claim, &[], &World::real(), &mut |_| Ok(())).unwrap();
+            held
+        }
+    }
+    impl Held {
+        pub const COMMAND: &str = r"Classes\Directory\shell\open\command";
+        fn root(&self) -> Root {
+            Root::test(&self.name).unwrap()
+        }
+        pub fn mended(&self) -> usize {
+            self.mended.load(SeqCst)
+        }
+        pub fn has(&self, at: &str) -> bool {
+            self.root().has(at)
+        }
+        /// As an uninstaller does.
+        pub fn loses(&self, at: &str) {
+            let at = HSTRING::from(self.root().path(at));
+            let gone = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &at) };
+            gone.ok().unwrap()
+        }
+        /// What a running Sable has, but that a process of this test stands in
+        /// for `sable.exe`. Where it is not `let_in` Windows refuses it.
+        pub fn heard(&self, let_in: bool, tell: impl FnOnce() + Send + 'static) -> Listening {
+            let (name, mended) = (self.name.clone(), self.mended.clone());
+            let mend = move || {
+                let ran = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "--ignored", "files::take::tests::mends"])
+                    .env(TEST_ROOT, if let_in { &name } else { "no name" })
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+                match ran.unwrap().success() {
+                    true => {
+                        mended.fetch_add(1, SeqCst);
+                        End::Done
+                    }
+                    false => End::Failed,
+                }
+            };
+            let pace = Pace {
+                quiet: Duration::from_millis(100),
+                refused: Duration::from_millis(100),
+                ..Pace::REAL
+            };
+            Listening::over(self.root(), pace, mend, tell).unwrap()
+        }
+    }
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.loses("");
+            unsafe {
+                let _ = RegDeleteKeyW(HKEY_CURRENT_USER, w!(r"Software\SableTest"));
+            }
+        }
+    }
+    /// The process that `Held::heard` starts.
+    #[test]
+    #[ignore = "Started by another test"]
+    fn mends() {
+        assert!(std::env::var_os(TEST_ROOT).is_some());
+        assert_eq!(with_pen(|work| work.mend()), End::Done);
+    }
     #[test]
     fn a_code_says_how_it_went() {
         let all = [

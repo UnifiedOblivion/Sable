@@ -4,6 +4,7 @@ use super::files::take::{carry_out, End, Listening, Wish};
 use super::*;
 use platform_win::folders::{
     claim::{who, Class, Standing},
+    keys::Over,
     Watch,
 };
 use std::path::Path;
@@ -100,6 +101,14 @@ impl<W> Handover<W> {
     }
 }
 impl Handover {
+    /// What to say where verbs of Sable's that start nothing are not put right
+    /// any more.
+    fn given_up(&self) -> Option<&'static str> {
+        match self.listening.as_ref()?.gave_up()? {
+            Over::Refused => Some(NOT_ALLOWED),
+            Over::Undone | Over::Told => Some(UNDONE),
+        }
+    }
     /// A window of some program has appeared.
     pub fn appeared(&self, window: isize) {
         if let Some(watch) = &self.watch {
@@ -243,13 +252,8 @@ impl App {
     /// That has ended, one way or the other.
     pub fn folders_changed(&mut self) {
         let Some(work) = self.handover.work.take_if(|work| work.is_finished()) else {
-            if self
-                .handover
-                .listening
-                .as_ref()
-                .is_some_and(Listening::gave_up)
-            {
-                self.handover.trouble = Some(UNDONE);
+            if let Some(why) = self.handover.given_up() {
+                self.handover.trouble = Some(why);
                 self.folders_shown_again()
             }
             return;
@@ -257,7 +261,7 @@ impl App {
         let end = work.join().unwrap_or(End::Failed);
         self.handover.trouble = trouble(end, &files::take::standing());
         // Somebody has asked for it, so it is tried again from here on.
-        self.handover.listening.take_if(|it| it.gave_up());
+        self.handover.listening.take_if(|it| it.gave_up().is_some());
         self.sync_handover();
         self.folders_shown_again()
     }
@@ -351,6 +355,9 @@ impl App {
 /// Another program undoes it again and again.
 const UNDONE: &str =
     "Another app keeps changing how folders open. Some may not open until you choose Repair.";
+/// Windows does not let Sable put it right.
+const NOT_ALLOWED: &str =
+    "Windows didn’t let Sable repair how folders open. Some may not open until you choose Repair.";
 /// What to say of it, where that is needed. `now` is how folders stand since.
 fn trouble(end: End, now: &Standing) -> Option<&'static str> {
     match end {
@@ -384,6 +391,48 @@ fn a_change_that_stopped_halfway_is_not_called_undone() {
         assert!(!says(&halfway), "{end:?}");
     }
     assert_eq!(trouble(End::Done, &halfway), None);
+}
+/// From a key that an uninstaller clears to the process that puts it right, and
+/// from giving up to the message for the thread of the shell and its words.
+#[test]
+fn an_uninstaller_is_heard_and_what_came_of_it_is_said() {
+    use super::files::take::tests::Held;
+    use std::time::{Duration, Instant};
+    let shell = unsafe { GetCurrentThreadId() };
+    let tell = move || unsafe {
+        let _ = PostThreadMessageW(shell, FOLDERS, WPARAM(0), LPARAM(0));
+    };
+    let told = || unsafe {
+        let mut msg = MSG::default();
+        PeekMessageW(&mut msg, None, FOLDERS, FOLDERS, PM_REMOVE).as_bool()
+    };
+    let within = |what: &str, so: &dyn Fn() -> bool| {
+        let from = Instant::now();
+        while !so() {
+            assert!(from.elapsed() < Duration::from_secs(20), "{what}");
+            std::thread::sleep(Duration::from_millis(10))
+        }
+    };
+    told();
+    let held = Held::default();
+    let mut handover: Handover = Handover {
+        listening: Some(held.heard(true, tell)),
+        ..Default::default()
+    };
+    for n in 1..=3 {
+        held.loses(Held::COMMAND);
+        within("a process puts it right", &|| held.mended() == n);
+        assert!(held.has(Held::COMMAND));
+        assert!(!told() && handover.given_up().is_none());
+    }
+    held.loses(Held::COMMAND);
+    within("it is told that it was given up", &told);
+    assert_eq!(handover.given_up(), Some(UNDONE));
+    // Windows refuses instead.
+    handover.listening = Some(held.heard(false, tell));
+    within("it is told again", &told);
+    assert_eq!(handover.given_up(), Some(NOT_ALLOWED));
+    assert!(!held.has(Held::COMMAND));
 }
 /// With a watch that only counts, so that no window of this PC is touched.
 #[test]

@@ -242,6 +242,8 @@ pub enum First {
     Other(usize),
     /// The time was over.
     Nobody,
+    /// Windows cannot wait for these.
+    Failed,
 }
 /// Ends the wait for the next connection, from any thread and for good.
 #[derive(Clone)]
@@ -267,8 +269,8 @@ impl End {
         match first.0.checked_sub(WAIT_OBJECT_0.0).map(|i| i as usize) {
             _ if first == WAIT_TIMEOUT => First::Nobody,
             Some(i) if (1..all.len()).contains(&i) => First::Other(i - 1),
-            // Also where Windows cannot wait: then nobody waits on.
-            _ => First::End,
+            Some(0) => First::End,
+            _ => First::Failed,
         }
     }
     /// Sleep until a process has ended. True when this end was first.
@@ -391,6 +393,16 @@ mod tests {
     }
     fn server(name: &str) -> io::Result<Server> {
         Server::new(name, End::new().unwrap())
+    }
+    /// A wait that fails is not the end that somebody has asked for.
+    #[test]
+    fn what_cannot_be_waited_for_is_no_end() {
+        let end = End::new().unwrap();
+        let none = HANDLE(0x7fff_fff0 as _);
+        assert_eq!(end.or_one_of(&[none], 0), First::Failed);
+        assert_eq!(end.or_one_of(&[], 0), First::Nobody);
+        end.end();
+        assert_eq!(end.or_one_of(&[], 0), First::End);
     }
     #[test]
     fn one_asks_and_the_other_answers() {

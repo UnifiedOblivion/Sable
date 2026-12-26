@@ -18,31 +18,46 @@ pub struct Pace {
     pub quiet: Duration,
     /// One that never is quiet is not waited for any longer than this.
     pub longest: Duration,
-    /// It is put right as often as this, in this time. Who still undoes it
-    /// then means it, or cannot help it.
+    /// One verb is put right as often as this, in this time. Who still undoes
+    /// it then means it, or cannot help it. Another verb that dies for the
+    /// first time is no such thing: an uninstaller may take its time.
     pub tries: (usize, Duration),
+    /// After Windows has refused, before it is asked again. The second time it
+    /// is twice as long.
+    pub refused: Duration,
 }
 impl Pace {
     pub const REAL: Self = Self {
         quiet: Duration::from_secs(2),
         longest: Duration::from_secs(60),
         tries: (3, Duration::from_secs(3600)),
+        refused: Duration::from_secs(60),
     };
+}
+/// Why nobody listens any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Over {
+    Told,
+    /// Somebody undoes it again and again.
+    Undone,
+    /// Windows does not let it be put right.
+    Refused,
 }
 
 /// Put it right each time a verb of Sable's starts nothing any more, until the
-/// end. `dead` says whether that is so. It is asked at the beginning and after
-/// every change, once nobody writes. True when it was given up, because it did
-/// not last.
+/// end, or until it has to be given up. `dead` names the verbs that start
+/// nothing. It is asked at the beginning and after every change, once nobody
+/// writes. `repair` says whether Windows let it be done.
 pub fn listen(
     root: &Root,
     end: &End,
     pace: &Pace,
-    dead: impl Fn() -> bool,
-    mut repair: impl FnMut(),
-) -> bool {
+    dead: impl Fn() -> Vec<String>,
+    mut repair: impl FnMut() -> bool,
+) -> Over {
     let hear = |class: Class| root.hear(&format!(r"Classes\{}", class.key())).ok();
-    let mut ears: Vec<_> = Class::ALL.map(|class| (class, hear(class))).into();
+    let all = || Vec::from(Class::ALL.map(|class| (class, hear(class))));
+    let mut ears = all();
     // The next that comes. What has changed is heard again from then on.
     let mut next = |wait: u32| {
         ears.retain(|(_, ear)| ear.is_some());
@@ -52,35 +67,64 @@ pub fn listen(
             .map(Ear::event)
             .collect();
         let first = end.or_one_of(&events, wait);
-        if let First::Other(i) = first {
-            let (class, ear) = &mut ears[i];
-            *ear = hear(*class)
+        match first {
+            First::Other(i) => {
+                let (class, ear) = &mut ears[i];
+                *ear = hear(*class)
+            }
+            // Something is wrong with one of them. So all are made again, but
+            // not over and over at once.
+            First::Failed => {
+                if end.comes_within(pace.refused.as_millis() as u32) {
+                    return First::End;
+                }
+                ears = all()
+            }
+            First::End | First::Nobody => {}
         }
         first
     };
     let quiet = pace.quiet.as_millis() as u32;
-    let mut tries: Vec<Instant> = vec![];
+    let (most, within) = pace.tries;
+    // Each verb that was put right, and when.
+    let mut tries: Vec<(String, Instant)> = vec![];
+    let mut refused = 0;
     loop {
         let from = Instant::now();
         loop {
             match next(quiet) {
-                First::End => return false,
+                First::End => return Over::Told,
                 First::Other(_) if from.elapsed() < pace.longest => {}
                 _ => break,
             }
         }
-        if dead() {
-            tries.retain(|at| at.elapsed() < pace.tries.1);
-            if tries.len() == pace.tries.0 {
-                return true;
+        let dead = dead();
+        if dead.is_empty() {
+            refused = 0;
+            if next(INFINITE) == First::End {
+                return Over::Told;
             }
-            tries.push(Instant::now());
-            repair();
-            // Whether it lasts is looked at in the same way.
             continue;
         }
-        if next(INFINITE) == First::End {
-            return false;
+        tries.retain(|(_, at)| at.elapsed() < within);
+        let often = |verb: &String| tries.iter().filter(|(v, _)| v == verb).count() >= most;
+        if dead.iter().any(often) {
+            return Over::Undone;
         }
+        if repair() {
+            refused = 0;
+            let now = Instant::now();
+            tries.extend(dead.into_iter().map(|verb| (verb, now)))
+        } else {
+            refused += 1;
+            if refused == most {
+                return Over::Refused;
+            }
+            // What changes meanwhile is heard afterwards.
+            if end.comes_within((pace.refused * refused as u32).as_millis() as u32) {
+                return Over::Told;
+            }
+        }
+        // Whether it lasts is looked at in the same way.
     }
 }

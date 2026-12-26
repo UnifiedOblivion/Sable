@@ -1243,28 +1243,40 @@ struct Running {
     end: crate::pipe::End,
     looks: Arc<AtomicUsize>,
     repairs: Arc<AtomicUsize>,
-    thread: std::thread::JoinHandle<bool>,
+    /// Windows lets nothing be written, as often as this.
+    refuses: Arc<AtomicUsize>,
+    thread: std::thread::JoinHandle<keys::Over>,
 }
 const TRIES: usize = 3;
+const REFUSED: Duration = Duration::from_millis(700);
 impl Running {
     fn start(own: &Own) -> Self {
         let end = crate::pipe::End::new().unwrap();
         let (looks, repairs) = <(Arc<AtomicUsize>, Arc<AtomicUsize>)>::default();
         let (ends, looked, repaired) = (end.clone(), looks.clone(), repairs.clone());
+        let refuses = Arc::new(AtomicUsize::new(0));
+        let refused = refuses.clone();
         let root = Root::clone(&own.0);
         let thread = std::thread::spawn(move || {
             let pace = keys::Pace {
                 quiet: Duration::from_millis(250),
                 longest: Duration::from_secs(5),
                 tries: (TRIES, Duration::from_secs(600)),
+                refused: REFUSED,
             };
             let dead = || {
                 looked.fetch_add(1, SeqCst);
-                starts_nothing(&root, &world())
+                dead_verbs(&root, &world())
             };
             let repair = || {
+                let left = refused.load(SeqCst);
+                if left > 0 {
+                    refused.store(left - 1, SeqCst);
+                    return false;
+                }
                 mend(&root.pen().unwrap(), &world()).unwrap();
                 repaired.fetch_add(1, SeqCst);
+                true
             };
             keys::listen(&root, &ends, &pace, dead, repair)
         });
@@ -1272,6 +1284,7 @@ impl Running {
             end,
             looks,
             repairs,
+            refuses,
             thread,
         };
         own.has_looked(0);
@@ -1290,6 +1303,9 @@ impl Running {
     }
     /// Whether it had given up.
     fn ends(self) -> bool {
+        self.over() != keys::Over::Told
+    }
+    fn over(self) -> keys::Over {
         self.end.end();
         self.thread.join().unwrap()
     }
@@ -1394,5 +1410,72 @@ fn a_running_sable_does_not_fight() {
     within("it gives up", || sable.thread.is_finished());
     assert_eq!(sable.repairs(), TRIES);
     assert!(!own.0.has(at));
-    assert!(sable.ends());
+    assert_eq!(sable.over(), keys::Over::Undone);
+}
+/// Windows refuses the write. That is nobody's doing, and it is not asked
+/// again at once.
+#[test]
+fn a_running_sable_that_may_not_write_blames_nobody() {
+    let own = Own::new();
+    takes(&own.0).unwrap();
+    let at = r"Classes\Directory\shell\open\command";
+    // Not for a moment only.
+    let sable = Running::start(&own);
+    sable.refuses.store(usize::MAX, SeqCst);
+    let from = Instant::now();
+    own.remove(at);
+    within("it gives up", || sable.thread.is_finished());
+    // Never less, however busy the PC is.
+    assert!(from.elapsed() >= REFUSED * 3, "all tries were gone at once");
+    assert_eq!(sable.over(), keys::Over::Refused);
+    // For a moment: then it is put right, and that was no fight.
+    let sable = Running::start(&own);
+    // Not once the key is there: what comes after that is written still.
+    within("it is put right", || sable.repairs() == 1);
+    for n in 2..=TRIES {
+        sable.refuses.store(TRIES - 1, SeqCst);
+        own.remove(at);
+        within("it is put right again", || sable.repairs() == n);
+    }
+    assert_eq!(sable.over(), keys::Over::Told);
+}
+/// Prover C: one verb starts nothing, and a program that works has another one.
+/// Putting the first right leaves the other alone.
+#[test]
+fn proof_c_a_repair_beside_a_program_that_works() {
+    let own = Own::new();
+    takes(&own.0).unwrap();
+    let sable = Running::start(&own);
+    let newer = format!("\"{RIVAL}\" \"%1\"");
+    let at = r"Classes\Directory\shell\open\command";
+    own.put(at, &Node::default().with(string("", &newer)));
+    own.remove(r"Classes\Drive\shell\open\command");
+    within("it is put right", || sable.repairs() == 1);
+    assert!(own.0.has(r"Classes\Drive\shell\open\command"));
+    let has = own.0.read(at).and_then(|node| node.text(""));
+    assert_eq!(has.as_deref(), Some(&newer[..]));
+    assert!(!sable.ends());
+}
+/// Prover C: one uninstaller that rests between the classes it clears uses up
+/// all the tries, and the last of them stays dead.
+#[test]
+fn proof_c_a_slow_uninstaller_is_no_fight() {
+    let own = Own::new();
+    takes(&own.0).unwrap();
+    let sable = Running::start(&own);
+    for (n, at) in [
+        r"Classes\Directory\shell\open\command",
+        r"Classes\Directory\shell\explore\command",
+        r"Classes\Drive\shell\open\command",
+        r"Classes\Drive\shell\explore\command",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        own.remove(at);
+        within("it is put right or given up", || {
+            sable.repairs() == n + 1 || sable.thread.is_finished()
+        });
+    }
+    assert!(!sable.ends(), "it gave up on one uninstaller");
 }

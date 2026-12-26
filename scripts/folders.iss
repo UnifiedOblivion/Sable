@@ -42,6 +42,12 @@ type
 
 function CreateEvent(Attributes: Integer; Manual, Initial: BOOL; Name: String): THandle;
   external 'CreateEventW@kernel32.dll stdcall';
+function CreateFile(Name: String; Access, Share: DWORD; Attributes: Integer; How, Flags: DWORD; Like: THandle): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+function GetFinalPathNameByHandle(Handle: THandle; Name: String; Size, Flags: DWORD): DWORD;
+  external 'GetFinalPathNameByHandleW@kernel32.dll stdcall';
+function DeviceIoControl(Handle: THandle; What: DWORD; Input, InputSize: DWORD; Output: String; OutputSize: DWORD; var Size: DWORD; Later: DWORD): BOOL;
+  external 'DeviceIoControl@kernel32.dll stdcall';
 function SetEvent(Event: THandle): BOOL;
   external 'SetEvent@kernel32.dll stdcall';
 function ResetEvent(Event: THandle): BOOL;
@@ -77,6 +83,100 @@ end;
 function SableKey(const At: String): String;
 begin
   Result := 'Software\{#Under}' + At;
+end;
+
+// The folder itself, and not where it leads. Shared with everyone,
+// OPEN_EXISTING, and FILE_FLAG_BACKUP_SEMANTICS, which a folder needs.
+function OpenFolder(const Folder: String; const Flags: DWORD): THandle;
+begin
+  Result := CreateFile(Folder, 0, 7, 0, 3, $02000000 or Flags, 0);
+end;
+
+// Where a junction, or a link to a folder, leads: by what is written in it.
+// Empty for every other folder. Inno Setup has Windows forbid it to go through
+// one that a person has made (RedirectionGuard), and that stays so. To read
+// one is allowed.
+function LeadsTo(const Folder: String): String;
+var
+  Handle: THandle;
+  Size: DWORD;
+  Data: String;
+  Text: Integer;
+begin
+  Result := '';
+  // FILE_FLAG_OPEN_REPARSE_POINT
+  Handle := OpenFolder(Folder, $00200000);
+  if Handle = THandle(-1) then
+    exit;
+  // As much as there can be. Two bytes are one letter here.
+  SetLength(Data, 8192);
+  // FSCTL_GET_REPARSE_POINT
+  if DeviceIoControl(Handle, $900A8, 0, 0, Data, 16384, Size, 0) then
+    if (Size > 20) and (Ord(Data[2]) = $A000) then
+    begin
+      Text := 0;
+      // IO_REPARSE_TAG_MOUNT_POINT and IO_REPARSE_TAG_SYMLINK
+      case Ord(Data[1]) of
+        $3: Text := 9;
+        $C: Text := 11;
+      end;
+      if Text > 0 then
+        Result := Copy(Data, Text + Ord(Data[5]) div 2, Ord(Data[6]) div 2);
+      // Another one leads to a drive without a letter, or from where it is.
+      if (Copy(Result, 1, 4) = '\??\') and (Copy(Result, 6, 2) = ':\') then
+        Result := RemoveBackslash(Copy(Result, 5, Length(Result)))
+      else
+        Result := '';
+    end;
+  CloseHandle(Handle);
+end;
+
+// A path past every junction, every letter made with "subst" and every short
+// name. It goes by the folders, which are there for a while after the program
+// is gone. Where Windows does not answer, the path stays as it is.
+function Resolved(const Exe: String): String;
+var
+  Folder: THandle;
+  Size: DWORD;
+  Name, Target: String;
+  Stop, Links: Integer;
+begin
+  Result := Exe;
+  Links := 0;
+  // One folder after the other, from the one behind "C:\" on.
+  Stop := 4;
+  while Stop <= Length(Result) do
+  begin
+    if Result[Stop] = '\' then
+    begin
+      Target := LeadsTo(Copy(Result, 1, Stop - 1));
+      // Two that lead to each other would never end.
+      if (Target <> '') and (Links < 32) then
+      begin
+        Result := Target + Copy(Result, Stop, Length(Result));
+        Links := Links + 1;
+        Stop := 3;
+      end;
+    end;
+    Stop := Stop + 1;
+  end;
+  Folder := OpenFolder(ExtractFileDir(Result), 0);
+  if Folder = THandle(-1) then
+    exit;
+  SetLength(Name, 2048);
+  Size := GetFinalPathNameByHandle(Folder, Name, 2048, 0);
+  if (Size > 0) and (Size < 2048) then
+    Result := AddBackslash(Copy(Name, 1, Size)) + ExtractFileName(Result);
+  CloseHandle(Folder);
+end;
+
+// Whether a path leads to this copy of Sable, however it is written.
+function IsThisSable(const Exe: String): Boolean;
+begin
+  Result := CompareText(Exe, SableExe) = 0;
+  // Sable takes folders only on a drive of this PC, so no server is asked.
+  if not Result and (Copy(Exe, 2, 2) = ':\') and (CompareText(ExtractFileName(Exe), 'sable.exe') = 0) then
+    Result := CompareText(Resolved(Exe), Resolved(SableExe)) = 0;
 end;
 
 // A program that runs cannot be opened for writing. One that has just ended
@@ -243,9 +343,14 @@ end;
 function StartsSable(const Shell, Verb: String): Boolean;
 var
   Command: String;
+  Exe: Integer;
 begin
-  Result := RegQueryStringValue(HKCU, Shell + '\' + Verb + '\command', '', Command) and
-    (Pos(Lowercase('"' + SableExe + '" --open'), Lowercase(Command)) = 1);
+  Result := False;
+  if not RegQueryStringValue(HKCU, Shell + '\' + Verb + '\command', '', Command) then
+    exit;
+  Exe := Pos('" --open', Lowercase(Command));
+  if (Exe > 2) and (Command[1] = '"') then
+    Result := IsThisSable(Copy(Command, 2, Exe - 2));
 end;
 
 function SableOpensFolders: Boolean;
@@ -270,7 +375,7 @@ function IsKeptFor(const At: String): Boolean;
 var
   Exe: String;
 begin
-  Result := RegQueryStringValue(HKCU, SableKey(At), 'Exe', Exe) and (CompareText(Exe, SableExe) = 0);
+  Result := RegQueryStringValue(HKCU, SableKey(At), 'Exe', Exe) and IsThisSable(Exe);
 end;
 
 // Folders are this copy's, or will be again when it starts.
@@ -362,9 +467,8 @@ var
   Answer: Integer;
 begin
   Answer := Done;
-  // Sable itself is asked, whatever the registry says here. It may have been
-  // started by another path to the same file, through a junction for one, and
-  // only it can tell that those are the same.
+  // Sable itself is asked, whatever the registry says here. It knows its own
+  // file by any path that leads there.
   if SableHasFolders or (FileExists(SableExe) and KnowsFolders) then
     Answer := AskSable('--give-back');
   // Where Windows refused, what was there before is still written down, and
