@@ -83,3 +83,32 @@ fn the_choice_goes_back_to_the_folder_with_its_file() {
         room.end()
     })
 }
+/// Second look: every number goes up by one, F5, one is chosen, and Escape
+/// and Delete are pressed one right after the other.
+#[test]
+fn escape_and_delete_in_one_breath() {
+    on_stage(|| {
+        let room = Room::new("belowbreath");
+        for i in 1..4 {
+            room.file(&format!("here/s {i}.txt"), &format!("file {i}"));
+        }
+        find(&room, "s");
+        let at = |i: u32| room.at("here").join(format!("s {i}.txt"));
+        for i in [3, 2, 1] {
+            std::fs::rename(at(i), at(i + 1)).unwrap()
+        }
+        look_again();
+        choose_at(&room, "here/s 3.txt");
+        act(|f| {
+            f.key(Key::Escape, PLAIN, false);
+            f.key(Key::Delete, PLAIN, false)
+        });
+        settle(300);
+        comes("the bin", no_jobs);
+        let gone = room.in_bin();
+        println!("in the bin: {gone:?}");
+        assert!(gone.is_empty() || gone == [at(3)], "{gone:?}");
+        leave();
+        room.end()
+    })
+}

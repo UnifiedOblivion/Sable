@@ -5,15 +5,15 @@
 use super::*;
 use crate::menu::Refusal;
 
-const A: &str = r"C:\work\Old\a s.txt";
-const B: &str = r"C:\work\Old\b s.txt";
-const C: &str = r"C:\work\Old\c s.txt";
+pub(super) const A: &str = r"C:\work\Old\a s.txt";
+pub(super) const B: &str = r"C:\work\Old\b s.txt";
+pub(super) const C: &str = r"C:\work\Old\c s.txt";
 /// Files of one folder below, by their names.
-fn old<'a>(names: &[&'a str]) -> Vec<Far<'a>> {
+pub(super) fn old<'a>(names: &[&'a str]) -> Vec<Far<'a>> {
     names.iter().map(|n| ("Old", *n, 1, 9, 0)).collect()
 }
 /// A folder that is looked through for `s`, and these were found so far.
-fn looks(found: &[Far], end: bool) -> (Stage, u64) {
+pub(super) fn looks(found: &[Far], end: bool) -> (Stage, u64) {
     let mut s = Stage::new();
     s.f.motion = false;
     s.f.can = crate::menu::Can {
@@ -32,7 +32,7 @@ fn looks(found: &[Far], end: bool) -> (Stage, u64) {
     s.f.lay();
     (s, ticket)
 }
-fn choose(s: &mut Stage, path: &str) {
+pub(super) fn choose(s: &mut Stage, path: &str) {
     let row = s.paths().iter().position(|p| p == Path::new(path));
     let row = row.unwrap_or_else(|| panic!("no {path} in {:?}", s.paths()));
     s.f.reach_row(0, row, Reach::Only);
@@ -41,7 +41,7 @@ fn choose(s: &mut Stage, path: &str) {
     assert_eq!(s.picked_paths(), [PathBuf::from(path)])
 }
 /// Write another name for it. The number of the change.
-fn begin_name(s: &mut Stage, path: &str, name: &str) -> u64 {
+pub(super) fn begin_name(s: &mut Stage, path: &str, name: &str) -> u64 {
     choose(s, path);
     s.key(Key::F(2), NONE);
     s.key(Key::Letter('A'), CTRL);
@@ -55,16 +55,16 @@ fn begin_name(s: &mut Stage, path: &str, name: &str) -> u64 {
         other => panic!("{other:?}"),
     }
 }
-fn give_name(s: &mut Stage, path: &str, name: &str) {
+pub(super) fn give_name(s: &mut Stage, path: &str, name: &str) {
     let number = begin_name(s, path, name);
     s.f.renamed(number, &[]);
     s.f.lay()
 }
-fn look_again(s: &mut Stage) -> u64 {
+pub(super) fn look_again(s: &mut Stage) -> u64 {
     s.key(Key::F(5), NONE);
     s.sought().0.expect("it looks again").0
 }
-fn thrown_away(s: &mut Stage) -> Vec<PathBuf> {
+pub(super) fn thrown_away(s: &mut Stage) -> Vec<PathBuf> {
     s.key(Key::Delete, NONE);
     let all = s.f.wants().into_iter().filter_map(|w| match w {
         Want::Change(Change::Recycle(paths)) => Some(paths),
@@ -72,7 +72,7 @@ fn thrown_away(s: &mut Stage) -> Vec<PathBuf> {
     });
     all.flatten().collect()
 }
-fn sorted(mut all: Vec<PathBuf>) -> Vec<PathBuf> {
+pub(super) fn sorted(mut all: Vec<PathBuf>) -> Vec<PathBuf> {
     all.sort();
     all
 }
