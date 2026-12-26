@@ -1572,18 +1572,10 @@ impl<'a> Run<'a> {
             let same = !takes(sys, Step::ProofAgain) || self.proven(n, &held, target, &to.name)?;
             same.then_some((held, new)).ok_or(Trouble::Differs)
         };
-        // Somebody has ended the job, before the cut or since. It has arrived,
-        // and what it was made from stays as well.
-        let proof = match self.job.cancelled || self.watch.stop() {
-            true => Err(Trouble::Left),
-            false => proven(),
-        };
+        let proof = proven();
+        self.leaving()?;
         match proof {
-            Err(why) => {
-                self.leaving()?;
-                self.note(n, Note::Stays(why))
-            }
-            Ok(_) if self.stopping()? => self.note(n, Note::Stays(Trouble::Left)),
+            Err(why) => self.note(n, Note::Stays(why)),
             Ok((held, _new)) => {
                 self.put(vec![
                     Record::Proven(vec![n as u32]),
@@ -2500,22 +2492,16 @@ impl<'a> Run<'a> {
         // 6. Only now a source goes, through the handle it was read by.
         let ends = each(self.sys.threads(), placed, |w| {
             let carry = self.item(w.n).act == Act::Carry;
-            let left = w.held.filter(|_| carry).and_then(|h| {
-                // Asked before every single one: what has arrived stays, and
-                // so does what it was made from.
-                if self.watch.stop() {
-                    return Some(Trouble::Left);
-                }
-                self.sys.remove(h.file, Some(&h.all)).err().map(Into::into)
-            });
+            let left = w
+                .held
+                .filter(|_| carry)
+                .and_then(|h| self.sys.remove(h.file, Some(&h.all)).err());
             (w.n, left)
         });
         for (n, left) in ends {
-            if let Some(why) = left {
-                if why != Trouble::Left {
-                    self.saw(n, &Err::<(), _>(why.clone()));
-                }
-                self.note(n, Note::Stays(why))
+            if let Some(f) = left {
+                self.saw(n, &Err::<(), _>(f.into()));
+                self.note(n, Note::Stays(f.into()))
             }
             self.end(n, End::Done)
         }
