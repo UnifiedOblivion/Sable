@@ -430,26 +430,29 @@ pub fn go_out() -> bool {
         link: true,
     };
     let cargo = Rc::new(Cargo::new(&files, may, begun.right));
-    // What whoever takes them says. Only with both words for a move they are
-    // left to us, and then once.
-    let (performed, ended) = (Rc::new(Cell::new(NONE)), Rc::new(Cell::new(false)));
+    // What whoever takes them says: with the end of the drag, beside it, and
+    // where it went on reading, with the end of that. Only where every word is
+    // for a move they are left to us, and then once.
+    let words = Rc::new(Heard::default());
     let post = manager(|m| m.post.clone());
     let left = {
-        let (performed, ended, given) = (performed.clone(), ended.clone(), clip::given(&files));
-        move |returned: u32| {
-            if ended.replace(true) || returned != MOVE || performed.get() != MOVE {
-                return;
-            }
-            if let Some(post) = post.clone() {
-                clip::left_to_us(post, given.clone())
+        let (words, given) = (words.clone(), clip::given(&files));
+        move || {
+            if words.is_moved() {
+                if let Some(post) = post.clone() {
+                    clip::left_to_us(post, given.clone())
+                }
             }
         }
     };
     let left = Rc::new(left);
-    let hears = left.clone();
+    let (hears, heard) = (left.clone(), words.clone());
     let object = exchange::give(exchange::list_of(&files), None, move |said| match said {
-        Told::Performed(effect) => performed.set(effect),
-        Told::Read(effect) => hears(effect),
+        Told::Performed(effect) => heard.performed.set(effect),
+        Told::Read(effect) => {
+            heard.read.set(Some(effect));
+            hears()
+        }
         Told::Pasted(_) => {}
     });
     let began = manager(|m| {
@@ -481,12 +484,40 @@ pub fn go_out() -> bool {
         if let Some(own) = own {
             if let Some(landed) = own.landed.clone() {
                 m.land(&own, &landed)
-            } else if !exchange::is_being_read(&object) {
-                left(returned)
+            } else {
+                words.returned.set(Some(returned));
+                if !exchange::is_being_read(&object) {
+                    left()
+                }
             }
         }
     });
     true
+}
+/// What another program has said of files that were dragged to it.
+#[derive(Default)]
+struct Heard {
+    /// None while the drag lasts.
+    returned: Cell<Option<u32>>,
+    performed: Cell<u32>,
+    /// None where it did not go on reading, or still does.
+    read: Cell<Option<u32>>,
+    /// It was settled, one way or the other.
+    ended: Cell<bool>,
+}
+impl Heard {
+    /// It has said to the end that it has moved them. True once.
+    fn is_moved(&self) -> bool {
+        let Some(returned) = self.returned.get() else {
+            return false;
+        };
+        let all = [
+            returned,
+            self.performed.get(),
+            self.read.get().unwrap_or(MOVE),
+        ];
+        !self.ended.replace(true) && all == [MOVE; 3]
+    }
 }
 fn drag(hwnd: HWND, object: &windows::Win32::System::Com::IDataObject, right: bool) -> u32 {
     #[cfg(test)]

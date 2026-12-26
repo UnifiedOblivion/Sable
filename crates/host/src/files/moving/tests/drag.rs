@@ -442,6 +442,37 @@ fn what_another_program_took_is_removed_only_on_both_its_words() {
     })
 }
 
+/// It has read them to the end while the drag still lasts, and says that it
+/// has moved them. Then the drag itself ends with nothing done.
+#[test]
+fn a_drag_that_ends_with_nothing_removes_nothing_whatever_was_read() {
+    dragging(|| {
+        let room = Room::new("bothwords");
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            room.file(&format!("here/{name}"), name);
+        }
+        open_in(&room, "here");
+        for (name, returned) in [("a.txt", NONE), ("b.txt", MOVE)] {
+            drag(name, false, move |_, object| {
+                let read: IDataObjectAsyncCapability =
+                    windows::core::Interface::cast(object).unwrap();
+                unsafe { read.StartOperation(None).unwrap() };
+                super::apart::set(object, "Performed DropEffect", MOVE);
+                unsafe { read.EndOperation(S_OK, None, MOVE).unwrap() };
+                pump(300);
+                returned
+            });
+            settle(400);
+            comes(no_jobs)
+        }
+        let (here, binned) = (room.names("here"), room.in_bin());
+        leave();
+        room.end();
+        assert_eq!(here, ["a.txt", "c.txt"]);
+        assert_eq!(binned, [room.at("here/b.txt")]);
+    })
+}
+
 /// The other program has taken the file, and both words are true of it.
 /// Before it answers, somebody else has saved a new file at the old name.
 #[test]
