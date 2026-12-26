@@ -104,10 +104,10 @@ fn the_bin_is_emptied_after_one_question() {
             (l.say.title.clone(), l.say.rows[0].clone(), foot)
         })
         .unwrap();
-        assert_eq!(title, "Delete 2 items for good?");
+        assert_eq!(title, "Delete 2 items permanently?");
         assert_eq!(row.name, "Recycle Bin");
         assert!(row.more.starts_with("20 B. "), "{}", row.more);
-        assert_eq!(foot, ["Empty the Recycle Bin", "Cancel"]);
+        assert_eq!(foot, ["Empty Recycle Bin", "Cancel"]);
         key(Key::Enter, PLAIN);
         settle(300);
         assert_eq!(room.in_bin().len(), 2, "that takes a word");
@@ -118,7 +118,7 @@ fn the_bin_is_emptied_after_one_question() {
         // Meanwhile one more is thrown away.
         ask(Change::Recycle(vec![room.at("here/c.txt")]));
         assert!(until(8000, |_| room.in_bin().len() == 3));
-        press_named("Empty the Recycle Bin");
+        press_named("Empty Recycle Bin");
         assert!(until(8000, |m| no_jobs(m) && room.in_bin().len() == 1));
         assert_eq!(room.in_bin(), [room.at("here/c.txt")]);
         assert!(!manager(says("Undo")).unwrap() || !manager(line_of).unwrap().is_none());
@@ -150,13 +150,13 @@ fn a_job_in_the_way_is_led_to() {
         let line = |text: &'static str| {
             move |m: &mut Manager| line_of(m).is_some_and(|l| l.contains(text))
         };
-        assert!(until(20000, line("The drive is not here")));
+        assert!(until(20000, line("The drive isn’t connected")));
         ask(Change::Recycle(vec![room.at("from/5.txt")]));
         let there = until(8000, says("Show that job"));
         assert!(there, "{}", manager(how_it_is).unwrap());
         assert!(manager(line("Another job")).unwrap());
         press_named("Show that job");
-        assert!(until(3000, line("The drive is not here")));
+        assert!(until(3000, line("The drive isn’t connected")));
         press_named("Cancel");
         // That one is over, so the other one can be tried again.
         let there = until(8000, says("Try again"));
@@ -242,7 +242,7 @@ fn files_of_a_damaged_record_are_told() {
         let rows = manager(|m| m.windows[0].files.ledger().unwrap().say.rows.clone()).unwrap();
         assert_eq!(rows[0].more, said_as::LOST);
         assert_eq!(rows[1].more, said_as::LOST_RECORD);
-        press_named("Show in its folder");
+        press_named("Show in folder");
         assert!(until(5000, |m| chosen(m) == ["a.txt"]));
         assert!(manager(says("Close")).unwrap(), "it was not put away yet");
         // Jobs of another version have their line after that one.
@@ -375,11 +375,11 @@ fn what_the_dock_asks_about_the_bin_is_not_asked_here() {
         assert!(until(8000, knows));
         settle(300);
         let line = manager(line_of).unwrap();
-        assert!(!line.is_some_and(|l| l.contains("for good")));
+        assert!(!line.is_some_and(|l| l.contains("permanently")));
         assert!(!manager(asked).unwrap());
         let id = asked_there().unwrap();
         dock.answer(number, vec![(id, Answer::Yes)]);
-        let told = |m: &mut Manager| line_of(m).is_some_and(|l| l == "1 item deleted for good");
+        let told = |m: &mut Manager| line_of(m).is_some_and(|l| l == "1 item permanently deleted");
         assert!(until(8000, told), "{}", manager(how_it_is).unwrap());
         assert!(room.in_bin().is_empty());
         drop(dock);
@@ -414,7 +414,7 @@ fn windows_asks_for_an_administrator_only_after_a_yes() {
         });
         // Somebody is at something here, so it is only said.
         assert!(!until(500, asked));
-        let title = "Windows will ask for an administrator";
+        let title = "Windows will ask for administrator permission";
         assert_eq!(manager(line_of).unwrap().unwrap(), title);
         press_named("Decide");
         assert!(until(3000, asked));
@@ -428,7 +428,7 @@ fn windows_asks_for_an_administrator_only_after_a_yes() {
         })
         .unwrap();
         assert_eq!(say, (title.into(), "3 items".into(), true));
-        assert_eq!(foot, ["Skip", "Go on", "Later"]);
+        assert_eq!(foot, ["Skip", "Continue", "Later"]);
         key(Key::Escape, PLAIN);
         assert!(until(3000, |m| !asked(m)));
         leave();

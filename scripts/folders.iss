@@ -362,7 +362,10 @@ var
   Answer: Integer;
 begin
   Answer := Done;
-  if SableHasFolders then
+  // Sable itself is asked, whatever the registry says here. It may have been
+  // started by another path to the same file, through a junction for one, and
+  // only it can tell that those are the same.
+  if SableHasFolders or (FileExists(SableExe) and KnowsFolders) then
     Answer := AskSable('--give-back');
   // Where Windows refused, what was there before is still written down, and
   // the next try gives back the rest of it.

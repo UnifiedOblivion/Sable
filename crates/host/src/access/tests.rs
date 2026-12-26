@@ -671,7 +671,7 @@ fn a_reader_hears_of_the_jobs_with_files() {
     assert_eq!(sign, Some(What::Notch(Control::Jobs)));
     n.errand = Some(island::Errand::FilesAsk);
     let mut n = settled(n);
-    named(&notch(&n), "Files need an answer");
+    named(&notch(&n), "Files need a decision");
     n.steps.pass_on(true);
     let job = |says: &str, far: &str| Step {
         says: says.into(),
@@ -823,12 +823,12 @@ fn search_lists_the_file_that_is_looked_at() {
             ("zzzqqq.txt", Some(true))
         );
         assert_eq!(file.part, Part::ListItem);
-        assert_eq!(named(&tree, "Close the preview").keys, "Space");
+        assert_eq!(named(&tree, "Close preview").keys, "Space");
         bar.look_away();
         rest(&mut bar);
         let tree = searched(&bar, true);
         assert_eq!(tree.focused().map(|e| e.part), Some(Part::ListItem));
-        assert!(tree.items.iter().all(|e| e.name != "Close the preview"))
+        assert!(tree.items.iter().all(|e| e.name != "Close preview"))
     }
 }
 #[test]

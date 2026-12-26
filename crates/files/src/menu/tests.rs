@@ -100,7 +100,7 @@ fn nothing_stands_there_that_nobody_would_do() {
             "Copy as path",
             "Rename",
             "Delete",
-            "Delete for good",
+            "Delete permanently",
             "Share",
             "Properties",
             "More options",
@@ -304,24 +304,24 @@ fn what_destroys_is_pressed_twice() {
     m.now = 10.;
     let gone = Said::Do(Do::Act(Act::Delete));
     assert_eq!(press(&mut m, "Delete"), Said::Do(Do::Act(Act::Recycle)));
-    assert_eq!(press(&mut m, "Delete for good"), Said::Stay);
-    let row = at(&m, "Delete for good");
+    assert_eq!(press(&mut m, "Delete permanently"), Said::Stay);
+    let row = at(&m, "Delete permanently");
     assert_eq!(m.row_words(row).unwrap().0, words::ARMED);
     // The second half of a double click answers nothing.
     m.now += 0.2;
-    assert_eq!(press(&mut m, "Delete for good"), Said::Stay);
+    assert_eq!(press(&mut m, "Delete permanently"), Said::Stay);
     // Going elsewhere takes the question back.
     let away = m.row_at(0);
     m.moved(Some((away.x + 5., away.mid())));
     m.now += 1.;
-    assert_eq!(press(&mut m, "Delete for good"), Said::Stay);
+    assert_eq!(press(&mut m, "Delete permanently"), Said::Stay);
     m.now += 1.;
-    assert_eq!(press(&mut m, "Delete for good"), gone);
+    assert_eq!(press(&mut m, "Delete permanently"), gone);
     // Its keys open the menu with the question asked, and answer it.
     s.key(Key::Delete, SHIFT);
     let w = wish(&mut s);
     let mut m = Menu::new(&s.f, w, None);
-    assert!(m.is_armed(at(&m, "Delete for good")));
+    assert!(m.is_armed(at(&m, "Delete permanently")));
     m.now += 0.1;
     assert_eq!(m.key(Key::Delete, SHIFT, true), Said::Stay);
     m.now += 1.;
@@ -410,8 +410,8 @@ fn typing_finds_a_row_on_any_page() {
     // A space alone presses, and in a text it is a letter.
     m.key(Key::Home, NONE, false);
     assert_eq!(m.letter(' '), Said::Do(Do::Open));
-    kind(&mut m, "delete f");
-    assert_eq!(names(&m), ["Delete for good"]);
+    kind(&mut m, "delete p");
+    assert_eq!(names(&m), ["Delete permanently"]);
     assert_eq!(m.key(Key::Enter, NONE, false), Said::Stay);
     assert!(m.is_armed(0))
 }
@@ -714,7 +714,7 @@ fn in_the_bin_things_are_only_put_back() {
     let at = (list.x + 200., list.foot() - 20.);
     let w = right(&mut s, at, SHIFT);
     let mut m = Menu::new(&s.f, w, None);
-    assert_eq!(names(&m), ["Sort by", "Refresh", "Empty the Recycle Bin"]);
+    assert_eq!(names(&m), ["Sort by", "Refresh", "Empty Recycle Bin"]);
     assert!(m.rows[2].danger && m.asked == Asked::No);
     s.f.carry_out(&m.wish.on, &m.rows[2].what);
     assert!(matches!(&s.f.wants()[..], [Want::Change(Change::EmptyBin)]));
@@ -802,7 +802,7 @@ fn what_stands_on_a_page_has_the_menu_of_what_it_is() {
     assert_eq!(names(&m), three);
     let m = open(&mut s, Spot::Place(place(Place::Bin)));
     assert_eq!(names(&m)[..3], three);
-    assert_eq!(names(&m)[3..], ["Empty the Recycle Bin"]);
+    assert_eq!(names(&m)[3..], ["Empty Recycle Bin"]);
     let m = open(&mut s, Spot::Tab(0));
     assert!(!names(&m).contains(&"Copy as path"))
 }

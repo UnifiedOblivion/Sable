@@ -7,8 +7,8 @@
 //! Where a file lies, only [`Folder::path_of`] says. Nothing here puts a
 //! folder and a name together.
 use crate::{
-    along, names, rename::Called, shown::Drift, ticket, words, Field, Files, Folder, Loaded, Pane,
-    Part, Room, Spot, Want,
+    along, folder::Goes, names, rename::Called, shown::Drift, ticket, words, Field, Files, Folder,
+    Loaded, Pane, Part, Room, Spot, Want,
 };
 use platform_win::listing::{Reached, Trouble};
 use std::{
@@ -392,11 +392,10 @@ impl Pane {
             here.naming = None;
             (b.here, b.px) = (Some(Box::new(here)), px)
         }
-        if std::mem::take(&mut b.fresh) {
-            f.forget_before()
-        }
+        let on = !std::mem::take(&mut b.fresh) && by == Some(f.search);
+        let goes = if on { Goes::On } else { Goes::Anew };
         let (at, free) = (f.at, f.free);
-        f.follow(found.loaded, &g, hold);
+        f.follow_as(found.loaded, &g, hold, goes);
         // The folder that is watched is the same, on the same drive.
         (f.at, f.free) = (at, free);
         f.search = by.unwrap_or(f.search);
@@ -454,18 +453,83 @@ impl Folder {
         }
         self.only_visible()
     }
+    /// Which of its files are the ones that a search has found in the folder
+    /// itself. It may have been read before that, and names may have changed
+    /// since: so the number that the drive gives a file says which it is. A
+    /// name does where there is none, or where a program wrote a new file in
+    /// place of the old one.
+    fn same_here(&self, found: &Folder) -> HashMap<u32, u32> {
+        let own = (0..found.list.len() as u32).filter(|i| found.list.way(*i as usize).is_empty());
+        let own: Vec<u32> = own.collect();
+        // None for a number or a name that is there twice.
+        let mut ids: HashMap<u64, Option<u32>> = HashMap::new();
+        let mut names: HashMap<&[u8], Option<u32>> = HashMap::new();
+        for i in &own {
+            ids.insert(found.list.id(*i as usize), None);
+            names.insert(found.list.name(*i as usize), None);
+            names.insert(found.called_now(*i), None);
+        }
+        ids.remove(&0);
+        let mut twice = HashSet::new();
+        for at in 0..self.list.len() {
+            let id = self.list.id(at);
+            if let Some(slot) = ids.get_mut(&id) {
+                if slot.replace(at as u32).is_some() {
+                    twice.insert(id);
+                }
+            }
+            if let Some(slot) = names.get_mut(self.list.name(at)) {
+                *slot = Some(at as u32)
+            }
+        }
+        let one = |i: u32| {
+            let id = found.list.id(i as usize);
+            if let Some(at) = ids.get(&id).copied().flatten() {
+                if !twice.contains(&id) {
+                    return Some(at);
+                }
+            }
+            // By its name, unless that is another of the files found.
+            let free = |at: &u32| {
+                let its = self.list.id(*at as usize);
+                its == id || !ids.contains_key(&its)
+            };
+            let by = |name: &[u8]| names.get(name).copied().flatten().filter(free);
+            let now = by(found.called_now(i));
+            let then = by(found.list.name(i as usize));
+            match (now, then) {
+                (Some(a), Some(b)) if a != b => None,
+                (a, b) => a.or(b),
+            }
+        };
+        own.iter().filter_map(|i| Some((*i, one(*i)?))).collect()
+    }
     /// The folder itself comes back from behind what was found below it. What
     /// was chosen there stays so where it lies here, and what was learned of
     /// it goes along.
     fn take_back(&mut self, found: &Folder) {
         self.choices = found.choices;
         let list = self.list.clone();
-        let here = |all: Vec<u32>| list.follow(&found.list, &all);
-        let given: Vec<u32> = found.called.keys().copied().collect();
-        for (i, to) in given.iter().zip(here(given.clone())) {
-            if let Some(to) = to {
-                self.called.insert(to, found.called[i].clone());
+        let same = self.same_here(found);
+        let here = |all: Vec<u32>| -> Vec<Option<u32>> {
+            let to = all.iter().map(|i| same.get(i).copied());
+            to.collect()
+        };
+        for (i, to) in same.iter().filter(|(i, _)| !found.gone.contains_key(i)) {
+            let name = found.called_now(*i);
+            if name == list.name(*to as usize) {
+                self.called.remove(to);
+                continue;
             }
+            // The folder still has the name of before, until it is read again.
+            let called = found.called.get(i).cloned().unwrap_or_else(|| Called {
+                name: String::from_utf8_lossy(name).into_owned(),
+                from: self.path.join(&*list.shown(*to as usize)),
+                number: 0,
+                done: true,
+                before: false,
+            });
+            self.called.insert(*to, called);
         }
         let gone = here(found.gone.keys().copied().collect());
         self.gone = gone.into_iter().flatten().map(|i| (i, false)).collect();

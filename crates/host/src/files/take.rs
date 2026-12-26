@@ -2,7 +2,8 @@
 //! the running Sable asks of them.
 //!
 //! `--take-folders` makes it Sable, `--take-folders again` puts right what a
-//! cut, a cleaner or a move has left, `--give-back` returns folders to whoever
+//! cut, a cleaner or a move has left, `--take-folders mend` does so for a verb
+//! of a running Sable's that starts nothing, `--give-back` returns folders to whoever
 //! had them, and `--give-back for-now` does so until this Sable starts again.
 //! Each does its one thing and ends, and says with its exit code how it went.
 //! No other process of Sable's can write there: see `folders::registry`.
@@ -11,9 +12,10 @@ use platform_win::{
         ask_windows,
         claim::{self, Claim, Class, Standing, World},
         is_built_in,
+        keys::{listen, Pace},
         registry::{Fault, Pen, Root},
     },
-    pipe::elevated,
+    pipe::{self, elevated},
     Process,
 };
 use std::{
@@ -22,6 +24,10 @@ use std::{
     os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
     process::Command,
+    sync::{
+        atomic::{AtomicBool, Ordering::SeqCst},
+        Arc,
+    },
 };
 use windows::{
     core::HSTRING,
@@ -61,11 +67,12 @@ impl End {
 // ---- The processes ----
 
 pub fn take() -> i32 {
-    let again = std::env::args().nth(2).as_deref() == Some("again");
-    // A person asks for all of it, whoever has it by now.
-    let end = with_pen(|work| match again {
-        true => work.again(),
-        false => work.take_but(&[]),
+    let how = std::env::args().nth(2);
+    let end = with_pen(|work| match how.as_deref() {
+        Some("again") => work.again(),
+        Some("mend") => work.mend(),
+        // A person asks for all of it, whoever has it by now.
+        _ => work.take_but(&[]),
     });
     end as i32
 }
@@ -274,6 +281,17 @@ impl Work<'_> {
             _ => Ok(End::Done),
         }
     }
+    /// While this Sable runs. It is looked at once more here, where nobody
+    /// else of Sable's writes: folders may have been given back meanwhile.
+    fn mend(&self) -> Result<End, Fault> {
+        let world = World::real();
+        let mine =
+            matches!(Standing::read(self.pen), Standing::Held { exe, .. } if self.is_me(&exe));
+        if mine && claim::starts_nothing(self.pen, &world) {
+            claim::mend(self.pen, &world)?
+        }
+        Ok(End::Done)
+    }
     /// The Sable that has folders is another one, and it is there.
     fn is_anothers(&self) -> bool {
         match Standing::read(self.pen) {
@@ -386,7 +404,7 @@ fn judge(exe: &Path, home: &Home) -> Result<(), &'static str> {
     if home.elevated {
         Err("Start Sable without administrator rights first.")
     } else if !named || !exe.to_str().is_some_and(plain) {
-        Err("Put sable.exe in a folder with a plain name first.")
+        Err("Move sable.exe to a folder with a plain name first.")
     } else if home.temporary {
         Err("Move Sable out of the temporary folder first.")
     } else if !home.built_in {
@@ -402,6 +420,8 @@ fn judge(exe: &Path, home: &Home) -> Result<(), &'static str> {
 pub enum Wish {
     Take,
     Again,
+    /// Only where a verb of this Sable's starts nothing.
+    Mend,
     GiveBack,
     ForNow,
 }
@@ -410,6 +430,7 @@ pub fn carry_out(wish: Wish) -> End {
     let args: &[&str] = match wish {
         Wish::Take => &["--take-folders"],
         Wish::Again => &["--take-folders", "again"],
+        Wish::Mend => &["--take-folders", "mend"],
         Wish::GiveBack => &["--give-back"],
         Wish::ForNow => &["--give-back", "for-now"],
     };
@@ -443,6 +464,48 @@ pub fn needs_again() -> bool {
         Standing::Resting { exe, taken, .. } => is_me(&exe) && !taken || !exe.is_file(),
         // One of the two is there, and not whole.
         Standing::Off => is_known(),
+    }
+}
+/// From when it is made until it is dropped, a verb of this Sable's that starts
+/// nothing any more is put right: see `folders::keys`. There is one only while
+/// this Sable has folders.
+pub struct Listening {
+    end: pipe::End,
+    gave_up: Arc<AtomicBool>,
+}
+impl Listening {
+    /// `tell` is called where it is given up.
+    pub fn new(tell: impl FnOnce() + Send + 'static) -> Option<Self> {
+        let (root, end) = (Root::of_this_run()?, pipe::End::new().ok()?);
+        let gave_up = Arc::new(AtomicBool::new(false));
+        let (ends, gives_up) = (end.clone(), gave_up.clone());
+        std::thread::Builder::new()
+            .name("folders heard".into())
+            .stack_size(128 << 10)
+            .spawn(move || {
+                let dead = || {
+                    let _turn = Turn::wait(&root);
+                    claim::starts_nothing(&root, &World::real())
+                };
+                let mend = || {
+                    carry_out(Wish::Mend);
+                };
+                if listen(&root, &ends, &Pace::REAL, dead, mend) {
+                    gives_up.store(true, SeqCst);
+                    tell()
+                }
+            })
+            .ok()?;
+        Some(Self { end, gave_up })
+    }
+    pub fn gave_up(&self) -> bool {
+        self.gave_up.load(SeqCst)
+    }
+}
+impl Drop for Listening {
+    fn drop(&mut self) {
+        // It may be waiting for a process, and nobody waits for it.
+        self.end.end()
     }
 }
 /// How folders stand, for this Sable to say so.

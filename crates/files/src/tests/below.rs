@@ -8,6 +8,8 @@ use crate::{
     words, Found,
 };
 use platform_win::listing::{Place, Reached, Trouble};
+mod review;
+mod second;
 
 const HERE: &str = r"C:\work";
 const DIR: u32 = 0x10;
@@ -212,7 +214,7 @@ fn it_is_copied_cut_and_thrown_away() {
     each(|s, i| {
         let at = s.row(i, false);
         let m = menu(s, at);
-        let what = m.rows[row_of(&m, "Delete for good")].what.clone();
+        let what = m.rows[row_of(&m, "Delete permanently")].what.clone();
         assert!(s.f.carry_out(&m.wish.on, &what));
         match change(s) {
             Change::Delete(paths) => paths,
@@ -366,7 +368,7 @@ fn the_menu_is_about_it_and_leads_to_its_folder() {
         let mut s = on_stage();
         let at = s.row(i, false);
         let mut m = menu(&mut s, at);
-        let r = m.row_at(row_of(&m, "Show in its folder"));
+        let r = m.row_at(row_of(&m, "Show in folder"));
         m.down((r.x + 60., r.mid()));
         let Said::Do(what) = m.up((r.x + 60., r.mid())) else {
             panic!()
@@ -468,7 +470,7 @@ fn several_of_different_folders_are_each_meant_by_their_own_path() {
     let On::Files(p) = &m.wish.on else { panic!() };
     assert!(p.scattered && p.names().is_none());
     assert_eq!(p.paths(), PATHS.map(PathBuf::from));
-    assert!(m.rows.iter().all(|r| r.name != "Show in its folder"));
+    assert!(m.rows.iter().all(|r| r.name != "Show in folder"));
     // The command says why it does not.
     s.f.act(Deed::Reveal);
     assert_eq!(s.f.note.as_deref(), Some(words::SEVERAL_FOLDERS))
@@ -557,7 +559,7 @@ fn an_empty_list_offers_the_step_and_enter_takes_it() {
     s.found_with(ticket, &[], reached, true);
     let state = s.f.state(0).unwrap();
     assert_eq!(state.step, words::CLEAR_FILTER);
-    assert_eq!(state.more, "3 folders could not be opened");
+    assert_eq!(state.more, "3 folders couldn’t be opened");
     // The button does the same as the key.
     let mut s = Stage::new();
     s.show(HERE, &OWN);
@@ -723,7 +725,7 @@ fn nobody_waits_for_it_after_that() {
     let ticket = s.look_below("same");
     s.found(ticket, &SAME, false);
     s.f.stop_on(Path::new(r"C:\"));
-    assert_eq!(s.f.tally(), "3 found, stopped. F5 looks again");
+    assert_eq!(s.f.tally(), "3 found, stopped. Press F5 to search again");
     s.key(Key::F(5), NONE);
     assert!(s.sought().0.is_some())
 }
@@ -737,11 +739,11 @@ fn the_foot_says_how_many_and_a_voice_hears_it_once() {
     let ticket = s.look_below("same");
     s.f.told = None;
     s.found(ticket, &SAME[..1], false);
-    assert_eq!(s.f.tally(), "1 found, still looking");
+    assert_eq!(s.f.tally(), "1 found, still searching");
     s.found(ticket, &SAME, false);
     assert_eq!(
         (s.f.tally(), &s.f.told),
-        ("3 found, still looking".into(), &None)
+        ("3 found, still searching".into(), &None)
     );
     let reached = Reached {
         shut: 1,
@@ -749,7 +751,7 @@ fn the_foot_says_how_many_and_a_voice_hears_it_once() {
         ..Default::default()
     };
     s.found_with(ticket, &SAME, reached, true);
-    let all = "3 found. 1 folder could not be opened. 2 folders are only online";
+    let all = "3 found. 1 folder couldn’t be opened. 2 folders are online only";
     assert_eq!((s.f.tally(), s.f.told.as_deref()), (all.into(), Some(all)))
 }
 #[test]
@@ -824,7 +826,10 @@ fn at_the_limit_it_says_so_and_more_letters_look_anew() {
         ..Default::default()
     };
     s.found_with(ticket, &SAME, full, true);
-    assert_eq!(s.f.tally(), "3 found. There are more. Type more letters");
+    assert_eq!(
+        s.f.tally(),
+        "3 found. There are more results. Type more to narrow it down"
+    );
     s.key(Key::End, NONE);
     s.text("a");
     assert_eq!(s.names().len(), 3);

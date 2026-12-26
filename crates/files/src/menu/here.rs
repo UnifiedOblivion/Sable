@@ -185,10 +185,38 @@ impl Files {
     pub(super) fn can_reopen(&self) -> bool {
         !self.shut.is_empty()
     }
+    /// The files of a menu are the ones that are chosen, or it is for none.
+    fn is_chosen(&self, on: &On) -> bool {
+        let (On::Files(p) | On::Binned(p)) = on else {
+            return true;
+        };
+        let (mut now, mut then) = (self.chosen_paths(), p.paths());
+        now.sort();
+        then.sort();
+        now == then
+    }
+    fn chosen_paths(&self) -> Vec<PathBuf> {
+        let Some(f) = self.pane().folder.as_ref() else {
+            return vec![];
+        };
+        f.picked().into_iter().map(|i| f.path_of(i)).collect()
+    }
     /// Do what was chosen in a menu for `on`. False for what only the menu's
     /// owner can: it knows the programs that were asked.
     pub fn carry_out(&mut self, on: &On, what: &Do) -> bool {
         let path = on.folder().clone();
+        // These are done with what is chosen now. Where that is not what the
+        // menu was opened for, its files have gone, and no other takes their
+        // place.
+        let by_choice = matches!(what, Do::Open | Do::Deed(_) | Do::Act(Act::Rename));
+        if by_choice && !self.has_page() && !self.is_chosen(on) {
+            let now = self.chosen_paths();
+            if let Some(gone) = on.paths().iter().find(|p| !now.contains(p)) {
+                let name = gone.file_name().unwrap_or(gone.as_os_str());
+                self.note = Some(said::not_opened(&name.to_string_lossy(), 2))
+            }
+            return true;
+        }
         match what {
             Do::Open => match on {
                 On::Files(p) if self.has_page() => self.want(Want::Open(p.paths())),

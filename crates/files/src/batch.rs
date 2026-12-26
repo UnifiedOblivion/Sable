@@ -12,6 +12,7 @@ use platform_win::listing::{Listing, FOLDER};
 use std::{
     collections::{HashMap, HashSet},
     ops::Range,
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -257,8 +258,26 @@ impl Batch {
         if Arc::ptr_eq(&self.list, &f.list) {
             return;
         }
-        let entries: Vec<u32> = self.of.iter().map(|o| o.entry).collect();
-        let now = f.list.follow(&self.list, &entries);
+        let now = if f.list.is_search() || self.list.is_search() {
+            // By the name each has now: the old one of a file that was
+            // renamed may be that of another.
+            let mut slots: HashMap<PathBuf, usize> = HashMap::new();
+            for (slot, old) in self.of.iter().enumerate() {
+                let folder = self.list.folder_in(&f.path, old.entry as usize);
+                slots.insert(folder.join(&old.name), slot);
+            }
+            let mut now = vec![None; self.of.len()];
+            let there = (0..f.list.len() as u32).filter(|i| !f.gone.contains_key(i));
+            for i in there {
+                if let Some(slot) = slots.get(&f.path_of(i)) {
+                    now[*slot] = Some(i)
+                }
+            }
+            now
+        } else {
+            let entries: Vec<u32> = self.of.iter().map(|o| o.entry).collect();
+            f.list.follow(&self.list, &entries)
+        };
         self.list = f.list.clone();
         let of = std::mem::take(&mut self.of).into_iter().zip(now);
         self.of = of
@@ -334,6 +353,27 @@ impl Files {
     }
     /// Give all of them their names, if every one can have its own.
     fn give_names(&mut self) {
+        // The folder may have been read since the last picture.
+        if let Some(mut b) = self.batch.take() {
+            let mut same = true;
+            if let Some(f) = &self.pane().folder {
+                let seen = |b: &Batch| -> Vec<(String, String)> {
+                    let all = b.of.iter().zip(&b.new);
+                    all.map(|(old, new)| (old.name.clone(), new.0.clone()))
+                        .collect()
+                };
+                if !Arc::ptr_eq(&b.list, &f.list) {
+                    let before = seen(&b);
+                    b.follow(f);
+                    same = before == seen(&b)
+                }
+            }
+            self.batch = Some(b);
+            if !same {
+                // These are not the names that were agreed to.
+                return;
+            }
+        }
         let Some(b) = self.batch() else { return };
         if let Some(first) = b.new.iter().position(|n| n.1.is_some()) {
             return self.show_line(first);

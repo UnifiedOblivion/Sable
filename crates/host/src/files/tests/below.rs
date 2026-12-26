@@ -3,6 +3,7 @@ use super::*;
 use ::files::{Deed, Key, Mods, Part, Reach};
 use platform_win::listing::Opened;
 use std::sync::atomic::Ordering::Relaxed;
+mod review;
 
 const PLAIN: Mods = Mods {
     ctrl: false,
@@ -139,7 +140,7 @@ fn what_cannot_be_opened_any_more_leaves_the_list() {
         manager(|m| m.post.send(told));
         assert!(until(5000, |m| ways(m) == ["same.txt"]));
         let note = manager(|m| m.windows[0].files.note.clone()).unwrap();
-        assert_eq!(note.unwrap(), "same.txt is not here any more");
+        assert_eq!(note.unwrap(), "same.txt is no longer there");
         leave()
     })
 }

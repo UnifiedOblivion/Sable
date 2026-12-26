@@ -1242,7 +1242,7 @@ mod tests {
             f.lay();
             // The same place, and no longer waited for.
             let said = h.next(&mut f, false);
-            assert!(said[0].1.contains("doesn’t answer"), "{said:?}");
+            assert!(said[0].1.contains("isn’t responding"), "{said:?}");
             f.act(Deed::Refresh);
             give(&mut f, &THREE);
             assert_eq!(told(&mut h, &mut f).len(), 1);
@@ -1252,7 +1252,7 @@ mod tests {
             f.note = Some(words::drive_gone("Stick"));
             assert_eq!(
                 told(&mut h, &mut f),
-                ["Other, 2 items", "Stick is not here any more"]
+                ["Other, 2 items", "Stick is no longer there"]
             )
         })
     }
@@ -1291,7 +1291,7 @@ mod tests {
             let gone = Typed::Trouble(Trouble::Gone(r"C:\".into()));
             f.followed(ticket.unwrap(), gone);
             let said = told(&mut h, &mut f);
-            assert!(said[0].starts_with("nowhere was not found"), "{said:?}");
+            assert!(said[0].starts_with("nowhere wasn’t found"), "{said:?}");
             f.leave_address();
             // And so does a question.
             let many: Vec<String> = (0..99).map(|i| format!("{i}")).collect();

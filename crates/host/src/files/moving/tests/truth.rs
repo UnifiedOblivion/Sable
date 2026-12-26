@@ -50,7 +50,7 @@ fn one_is_left(room: &Room, file: &str) {
     let mut how = std::fs::OpenOptions::new();
     let held = how.read(true).share_mode(0).open(room.at(file)).unwrap();
     ask(Change::Recycle(vec![room.at(file)]));
-    let left = |m: &mut Manager| line_of(m).is_some_and(|l| l.contains("is left"));
+    let left = |m: &mut Manager| line_of(m).is_some_and(|l| l.contains("failed"));
     assert!(until(12000, left), "{}", manager(how_it_is).unwrap());
     drop(held)
 }
@@ -77,7 +77,8 @@ fn a_step_back_that_was_refused_says_that_nothing_came_back() {
         room.file("here/b.txt", "newer");
         room.file("here/c.txt", "newer");
         key(Key::Letter('Z'), CTRL);
-        let refused = "Nothing was undone because of “c.txt” and 1 more. The name is taken";
+        let refused =
+            "Nothing was undone because of “c.txt” and 1 more. That name is already taken";
         let there = until(8000, |m| line_of(m).as_deref() == Some(refused));
         assert!(there, "{}", manager(how_it_is).unwrap());
         assert_eq!(room.in_bin(), thrown);
@@ -107,7 +108,7 @@ fn a_copy_that_was_changed_is_shown_when_it_stays() {
         assert!(until(8000, |m| no_jobs(m) && room.names("to").len() == 2));
         room.file("to/b.txt", "and more");
         key(Key::Letter('Z'), CTRL);
-        let refused = "Nothing was undone because of “b.txt”. It was changed since";
+        let refused = "Nothing was undone because of “b.txt”. It changed since then";
         let there = until(8000, |m| line_of(m).is_some_and(|l| l.starts_with(refused)));
         assert!(there, "{}", manager(how_it_is).unwrap());
         assert_eq!(room.names("to"), ["a.txt", "b.txt"]);
@@ -143,7 +144,7 @@ fn an_old_message_hides_nothing_that_comes_after_it() {
         let more = said_as::more(1);
         assert!(until(3000, says(&more)), "that it waits is seen");
         // It comes at a press, and by itself as soon as the line is free.
-        let left = |text: &str| text.starts_with("“a.txt” is left");
+        let left = |text: &str| text.starts_with("“a.txt” failed");
         press_named(&more);
         assert!(until(3000, |m| line_of(m).is_some_and(|l| left(&l))));
         assert!(until(3000, |m| !says(&more)(m)));
@@ -254,7 +255,7 @@ fn what_moved_before_a_cancel_is_said_and_can_be_taken_back() {
         for part in [
             " files moved, ",
             " cancelled. What was written of “",
-            r".bin” is kept in “Stick\Trip\Days” as “.sable-",
+            r".bin” is saved in “Stick\Trip\Days” as “.sable-",
         ] {
             assert!(line.contains(part), "{line}")
         }
