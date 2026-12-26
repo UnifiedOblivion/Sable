@@ -1008,6 +1008,56 @@ fn the_uninstaller_leaves_folders_of_others_alone() {
     assert!(setup.does(&pc, "give"));
     assert_eq!(pc.classes(), others);
 }
+/// Sable was started through a junction and has folders by that path. Setup
+/// knows it for the same one, also where `sable.exe` can say nothing any more.
+#[test]
+#[ignore = "Needs Inno Setup 6. Installs nothing"]
+fn setup_sees_through_a_junction_without_sables_help() {
+    let pc = Pc::new();
+    pc.rival();
+    let (before, sable) = (pc.classes(), pc.exe());
+    let setup = Setup::new(&pc, "setup", "0, 0, 1, 0");
+    let junction = pc.folder.join("Other way");
+    let made = Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&junction)
+        .arg(sable.parent().unwrap())
+        .stdout(Stdio::null())
+        .status();
+    assert!(made.unwrap().success());
+    let take = || {
+        let way = junction.join("sable.exe");
+        assert_eq!(pc.run(&way, &["--take-folders"]), DONE)
+    };
+    let mut wrong = vec![];
+    take();
+    if !setup.does(&pc, "lend") || pc.classes() != before {
+        wrong.push("an update lends nothing")
+    }
+    for what in ["it is gone", "it is no program"] {
+        pc.put_sable(&sable);
+        pc.rival();
+        take();
+        fs::remove_file(&sable).unwrap();
+        if what == "it is no program" {
+            fs::write(&sable, "Not a program").unwrap()
+        }
+        let good = setup.does(&pc, "give");
+        if !good || pc.asks_a_sable() || pc.read("Sable").is_some() {
+            wrong.push(what)
+        }
+    }
+    // Another Sable is another one, by whatever path.
+    pc.put_sable(&sable);
+    assert_eq!(pc.run(&sable, &["--give-back"]), DONE);
+    assert_eq!(pc.run(&pc.sable("Other"), &["--take-folders"]), DONE);
+    let others = pc.classes();
+    fs::remove_file(&sable).unwrap();
+    assert!(setup.does(&pc, "give"));
+    assert_eq!(pc.classes(), others);
+    fs::remove_dir(&junction).unwrap();
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
 /// Every folder is dead by then, and Setup is how a person repairs that.
 #[test]
 #[ignore = "Needs Inno Setup 6. Installs nothing"]
