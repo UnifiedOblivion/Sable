@@ -10,13 +10,13 @@ use std::sync::atomic::AtomicUsize;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_DOWN, VK_ESCAPE, VK_RETURN};
 
 /// The hand of another program.
-struct Hand {
-    other: Other,
+pub struct Hand {
+    pub other: Other,
     _shown: Shown,
 }
 impl Hand {
     /// `what` is as in [`apart::drags::run`], after the first word.
-    fn new(what: &str, files: &[PathBuf]) -> Self {
+    pub fn new(what: &str, files: &[PathBuf]) -> Self {
         let target = |m: &mut Manager| m.windows[0].door.as_ref().unwrap().target.clone();
         let _shown = Shown::new(&manager(target).unwrap());
         let mut other = Other::new(&format!("drags {what}"), files);
@@ -28,22 +28,22 @@ impl Hand {
         self.other.tell(&format!("{what} {} {} {keys}", at.x, at.y))
     }
     /// Over the window with it. What a drop would do there.
-    fn over(&mut self, at: At, keys: u32) -> u32 {
+    pub fn over(&mut self, at: At, keys: u32) -> u32 {
         self.tell("over", at, keys);
         self.other.answers("over ").parse().unwrap()
     }
     /// It is let go there, and nobody waits for what comes of that.
-    fn drops(&mut self, at: At) {
+    pub fn drops(&mut self, at: At) {
         self.tell("drop", at, 0)
     }
     /// What the program was told in the end.
-    fn done(&self) -> u32 {
+    pub fn done(&self) -> u32 {
         self.other.answers("drop ").parse().unwrap()
     }
 }
 /// Try this again and again until it has worked, also while a drop has the
 /// thread.
-fn soon(work: impl FnMut() -> bool + 'static) {
+pub fn soon(work: impl FnMut() -> bool + 'static) {
     type Work = Box<dyn FnMut() -> bool>;
     thread_local!(static WORK: RefCell<Option<Work>> = const { RefCell::new(None) });
     unsafe extern "system" fn rings(_: HWND, _: u32, clock: usize, _: u32) {
@@ -64,12 +64,12 @@ fn soon(work: impl FnMut() -> bool + 'static) {
 fn press(vk: VIRTUAL_KEY) {
     manager(|m| m.menu_event(frame::Event::Key(vk, false)));
 }
-fn comes(is: impl FnMut(&mut Manager) -> bool) {
+pub fn comes(is: impl FnMut(&mut Manager) -> bool) {
     let there = until(12_000, is);
     assert!(there, "{}", manager(how_it_is).unwrap())
 }
 /// A room with files of another program, and a window on the folder beside.
-fn begin(what: &str, names: &[&str]) -> (Arc<Room>, Vec<PathBuf>, HWND) {
+pub fn begin(what: &str, names: &[&str]) -> (Arc<Room>, Vec<PathBuf>, HWND) {
     let room = Room::new(what);
     room.file("here/x.txt", "x");
     let file = |n: &&str| room.file(&format!("mail/{n}"), n);
@@ -77,7 +77,7 @@ fn begin(what: &str, names: &[&str]) -> (Arc<Room>, Vec<PathBuf>, HWND) {
     let hwnd = open_in(&room, "here");
     (room, files, hwnd)
 }
-fn end(room: &Room) {
+pub fn end(room: &Room) {
     leave();
     room.end()
 }
@@ -355,7 +355,7 @@ fn is_held_up(m: &mut Manager) -> bool {
 fn came(room: &Room) -> bool {
     SIX.iter().any(|n| room.at("here").join(n).exists())
 }
-fn close(window: isize) {
+pub fn close(window: isize) {
     let hwnd = HWND(window as _);
     unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap() }
 }

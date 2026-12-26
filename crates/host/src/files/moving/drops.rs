@@ -9,12 +9,12 @@
 //! ourselves, and it has nothing to remove.
 use super::{
     clip::{Got, Pasted},
-    drag::{Brought, Landed},
+    drag::{may, mods, Brought, Landed},
     spool::Fault,
     *,
 };
-use ::files::Verb;
-use platform_win::exchange::{Offer, Ole, Sent, COPY, NONE};
+use ::files::{words, Cargo, Mods, Not, Verb};
+use platform_win::exchange::{Hand, Offer, Ole, Sent, COPY, NONE};
 use std::{
     fs::File,
     os::windows::fs::OpenOptionsExt,
@@ -87,7 +87,7 @@ impl Drop for Kept {
 
 /// Take it, and stay until the program may do with it what it likes. Returns
 /// what it is told.
-pub fn take(offer: &Offer, brought: Brought, landed: Landed) -> u32 {
+pub fn take(offer: &Offer, brought: Brought, mut landed: Landed, hand: Hand) -> u32 {
     /// Another one may be let go here again.
     struct Taking;
     impl Drop for Taking {
@@ -97,8 +97,24 @@ pub fn take(offer: &Offer, brought: Brought, landed: Landed) -> u32 {
     }
     let _taking = Taking;
     manager(|m| m.moving.as_mut().map(|m| m.drags.takes = true));
-    let verb = if brought.cargo.asks && landed.verb != Verb::Bin {
-        manager(|m| m.ask_drop(&landed, &brought.cargo, None));
+    let (mut cargo, mut files) = (brought.cargo, None);
+    // Not where it has only promised some: those are written to the spool.
+    if brought.files.is_some() || offer.has_files() && !offer.has_promised() {
+        let Some(named) = named_now(offer, &landed) else {
+            return NONE;
+        };
+        cargo = Rc::new(Cargo::new(&named, may(hand), cargo.asks));
+        match verb_now(&cargo, &landed.to, landed.verb, mods(hand)) {
+            Ok(verb) => landed.verb = verb,
+            Err(why) => {
+                manager(|m| m.is_refused(&landed, why));
+                return NONE;
+            }
+        }
+        files = Some(named)
+    }
+    let verb = if cargo.asks && landed.verb != Verb::Bin {
+        manager(|m| m.ask_drop(&landed, &cargo, None));
         meanwhile(|| manager(|m| m.is_asking_drop()) != Some(true));
         match manager(|m| m.drop_answer()).flatten() {
             Some(verb) => verb,
@@ -107,9 +123,86 @@ pub fn take(offer: &Offer, brought: Brought, landed: Landed) -> u32 {
     } else {
         landed.verb
     };
-    match brought.files {
-        Some(files) => take_files(offer, files.to_vec(), landed, verb),
+    match files {
+        Some(files) => take_files(offer, files, landed, verb),
         None => take_promised(offer, landed),
+    }
+}
+/// What the program calls its files now that they are let go. An archive
+/// program unpacks them for this question, and has named only a folder of its
+/// own before. That takes its time, so the windows go on meanwhile, and
+/// whoever does not want to wait says so in the line or closes the window.
+/// None where nothing came, which the line says.
+fn named_now(offer: &Offer, landed: &Landed) -> Option<Vec<PathBuf>> {
+    let sent = offer.send();
+    let window = HWND(landed.window as _);
+    let begun = manager(|m| {
+        let by = m.by(window);
+        let (number, _) = m.begin_take(by)?;
+        let temp = m.moving.as_ref()?.drags.temp();
+        Some((number, temp, m.post.clone()))
+    });
+    let (number, temp, post) = begun.flatten()?;
+    let (tell, told) = mpsc::channel();
+    work::away("names", move || {
+        let _ole = Ole::begin();
+        let files = sent.and_then(|s| s.offer()).ok().and_then(|o| o.files());
+        let _ = tell.send(files.filter(|f| !is_left_empty(f, &temp)));
+        post.send(News::Jobs)
+    });
+    let is_wanted = |m: &mut Manager| m.is_taking(number) && m.at(window).is_some();
+    let mut named = None;
+    meanwhile(|| {
+        named = told.try_recv().ok();
+        named.is_some() || manager(is_wanted) != Some(true)
+    });
+    manager(|m| match named {
+        Some(None) => m.pasted(Pasted {
+            number,
+            to: landed.to.clone(),
+            seq: None,
+            got: Got::Lost(Fault::Broke),
+        }),
+        _ => drop(m.step_of_take(number)),
+    });
+    named.flatten()
+}
+/// The folder a file lies in, as Windows itself calls it: with long names, and
+/// without a link on the way.
+fn real_folder(file: &Path) -> Option<PathBuf> {
+    std::fs::canonicalize(file.parent()?).ok()
+}
+/// All it names is what it has made for itself, with nothing in it: a folder
+/// right in the one for temporary files. One that lies in an archive is
+/// unpacked into such a folder.
+fn is_left_empty(files: &[PathBuf], temp: &Path) -> bool {
+    let is_empty = |f: &PathBuf| {
+        !platform_win::listing::out_of_reach(f)
+            && std::fs::read_dir(f).is_ok_and(|mut inner| inner.next().is_none())
+    };
+    let Ok(temp) = std::fs::canonicalize(temp) else {
+        return false;
+    };
+    let is_own = |f: &PathBuf| real_folder(f).is_some_and(|at| at == temp);
+    files.iter().all(|f| is_empty(f) && is_own(f))
+}
+/// What becomes of files that were named only when they were let go. While they
+/// were dragged something else was `shown`, of whatever stood for them then. So
+/// they go by the rule once more, but none leaves its place that was not shown
+/// to.
+pub(super) fn verb_now(
+    cargo: &Cargo,
+    to: &Path,
+    shown: Verb,
+    m: Mods,
+) -> std::result::Result<Verb, Not> {
+    match cargo.verb(to, m)? {
+        Verb::Move if shown != Verb::Move && !cargo.asks => match cargo.may.copy {
+            true => Ok(Verb::Copy),
+            false => Err(Not::Allowed),
+        },
+        Verb::Bin if shown != Verb::Bin => Err(Not::Allowed),
+        verb => Ok(verb),
     }
 }
 /// Go on with everything until something is so. The other program waits all
@@ -272,6 +365,17 @@ fn take_promised(offer: &Offer, landed: Landed) -> u32 {
 }
 
 impl Manager {
+    /// Nothing is done with what was let go there, for the reason that would
+    /// have stood beside the pointer.
+    fn is_refused(&mut self, landed: &Landed, why: Not) {
+        let why = match why {
+            Not::Itself => words::INTO_ITSELF,
+            Not::Allowed | Not::Found => words::NOT_LET,
+            // They are there already.
+            Not::Quietly => return,
+        };
+        self.note(HWND(landed.window as _), why.into())
+    }
     /// Do with files what was wanted with a drop, or chosen after it.
     pub(super) fn drop_files(
         &mut self,
