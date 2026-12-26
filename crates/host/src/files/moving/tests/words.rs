@@ -27,7 +27,7 @@ fn one_of_many_names_is_told_by_the_file_and_why() {
         key(Key::F(2), PLAIN);
         act(|f| f.write("Sea ??"));
         key(Key::Enter, PLAIN);
-        let left = "“IMG_07.jpg” is left. Another program is using it. \
+        let left = "“IMG_07.jpg” failed. Another app is using it. \
                     Close it there and try again";
         assert!(
             until(12000, is_line(left)),
@@ -36,7 +36,7 @@ fn one_of_many_names_is_told_by_the_file_and_why() {
         );
         shot("a2-one-of-many");
         let far = |m: &mut Manager| m.windows[0].files.doing().map(|d| d.far.clone());
-        assert_eq!(manager(far).unwrap().unwrap(), "39 items renamed, 1 not");
+        assert_eq!(manager(far).unwrap().unwrap(), "39 items renamed, 1 failed");
         assert!(!manager(|m| m.windows[0].files.is_naming()).unwrap());
         assert_eq!(manager(note).unwrap(), None, "it is said once");
         // Another key does not take it away, nor does the time.
@@ -52,7 +52,7 @@ fn one_of_many_names_is_told_by_the_file_and_why() {
         press_named("Try again");
         assert!(until(8000, |m| no_jobs(m) && !room.at("here/IMG_07.jpg").exists()));
         assert_eq!(room.names("here").len(), 40);
-        assert!(until(3000, |m| line_of(m).is_none_or(|l| !l.contains("left"))));
+        assert!(until(3000, |m| line_of(m).is_none_or(|l| !l.contains("failed"))));
         leave();
         room.end()
     })
@@ -76,7 +76,7 @@ fn a_folder_with_files_left_out_is_moved_in_part() {
             key(Key::Letter('3'), PLAIN)
         }
         key(Key::Enter, PLAIN);
-        let part = is_line("“Trip” moved in part, 2 skipped");
+        let part = is_line("“Trip” partially moved, 2 skipped");
         assert!(until(8000, part), "{}", manager(how_it_is).unwrap());
         shot("a3-in-part");
         assert!(until(3000, says("Undo")) && !manager(says("Close")).unwrap());
@@ -153,7 +153,7 @@ fn a_second_delete_at_once_takes_no_undo_away() {
         room.file("here/x.txt", "x");
         std::fs::remove_file(room.at("here/x.txt")).unwrap();
         ask(Change::Recycle(vec![room.at("here/x.txt")]));
-        let left = |m: &mut Manager| line_of(m).is_some_and(|l| l.starts_with("“x.txt” is left"));
+        let left = |m: &mut Manager| line_of(m).is_some_and(|l| l.starts_with("“x.txt” failed"));
         assert!(until(8000, left), "{}", manager(how_it_is).unwrap());
         leave();
         room.end()
@@ -217,7 +217,7 @@ fn a_refusal_goes_once_the_same_thing_has_worked() {
         // The same for a file that somebody had open.
         let held = hold(&room, "here/b.txt");
         ask(Change::Recycle(vec![room.at("here/b.txt")]));
-        let left = |m: &mut Manager| line_of(m).is_some_and(|l| l.starts_with("“b.txt” is left"));
+        let left = |m: &mut Manager| line_of(m).is_some_and(|l| l.starts_with("“b.txt” failed"));
         assert!(until(12000, left), "{}", manager(how_it_is).unwrap());
         drop(held);
         ask(Change::Recycle(vec![room.at("here/b.txt")]));
@@ -253,7 +253,7 @@ fn a_folder_that_was_not_made_has_its_name() {
                 m.hear_job(said.unwrap());
                 m.line_up(true)
             });
-            let line = "“New folder” was not made. Windows doesn’t allow this here";
+            let line = "Couldn’t create “New folder”. Windows doesn’t allow this here";
             assert_eq!(manager(line_of).unwrap().as_deref(), Some(line));
             manager(|m| {
                 let hwnd = m.windows[0].hwnd;

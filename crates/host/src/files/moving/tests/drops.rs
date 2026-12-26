@@ -199,7 +199,7 @@ fn promised_files_are_whole_before_the_answer() {
         assert_eq!(hand.done(), NONE);
         comes(says("Close"));
         let line = manager(line_of).unwrap().unwrap();
-        assert!(line.contains("stopped in the middle"), "{line}");
+        assert!(line.contains("stopped partway through"), "{line}");
         assert!(!room.at("here/half.txt").exists());
         end(&room)
     })
