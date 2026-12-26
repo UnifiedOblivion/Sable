@@ -441,5 +441,74 @@ fn many_names_and_a_reading_of_the_folder_before_the_next_picture() {
         panic!()
     };
     let from: Vec<PathBuf> = all.into_iter().map(|p| p.0).collect();
-    assert_eq!(from, ["other.txt", "same.txt"].map(|n| Path::new(HERE).join(n)))
+    assert_eq!(
+        from,
+        ["other.txt", "same.txt"].map(|n| Path::new(HERE).join(n))
+    )
+}
+
+// Names that were given are known to the rows, and not to what looks through
+// them. No results arrive here, and nothing is in a hurry.
+
+/// `a` is called `c` now, and `b` is `a`. A letter goes to the file that is
+/// called so on the screen.
+#[test]
+fn a_letter_goes_to_the_name_that_is_seen() {
+    let (mut s, _) = looks(&old(&["a s.txt", "b s.txt"]), true);
+    give_name(&mut s, A, "c s.txt");
+    give_name(&mut s, B, "a s.txt");
+    s.f.now += 5.;
+    s.text("a");
+    assert_eq!(thrown_away(&mut s), [PathBuf::from(A)])
+}
+/// The same with one letter more in the filter, and all that it leaves.
+#[test]
+fn a_filter_leaves_the_names_that_are_seen() {
+    let (mut s, _) = looks(&old(&["s a.txt", "s b.txt"]), true);
+    let at = |name: &str| Path::new(r"C:\work\Old").join(name);
+    give_name(&mut s, r"C:\work\Old\s a.txt", "s c.txt");
+    give_name(&mut s, r"C:\work\Old\s b.txt", "s a.txt");
+    s.key(Key::Letter('F'), CTRL);
+    s.key(Key::End, NONE);
+    s.text(" a");
+    assert!(s.sought().0.is_none(), "more letters look for nothing new");
+    s.f.part = Part::List;
+    s.key(Key::Letter('A'), CTRL);
+    let gone = thrown_away(&mut s);
+    assert!(!gone.contains(&at("s c.txt")), "{gone:?} goes for `s a`")
+}
+/// A file goes while a button is held on another one, which is one of several
+/// that are chosen. Let go, it is the one that was pressed.
+#[test]
+fn a_button_that_is_held_while_a_file_goes() {
+    let mut s = on_stage();
+    s.key(Key::Letter('A'), CTRL);
+    let at = s.row(1, false);
+    s.f.moved(at, NONE);
+    s.f.down(Button::Left, at, 1, NONE);
+    s.f.settled(&[PATHS[0].into()], &[], None);
+    s.f.lay();
+    s.f.up(Button::Left, at, NONE);
+    s.f.lay();
+    assert_eq!(s.picked_paths(), [PathBuf::from(PATHS[1])])
+}
+/// The old report is thrown away, the new one gets its name, and more results
+/// arrive of the same search. A name that is free again was no other file's.
+#[test]
+fn the_name_of_a_file_that_was_thrown_away_and_the_next_results() {
+    let (mut s, ticket) = looks(&old(&["a s.txt", "b s.txt"]), false);
+    choose(&mut s, A);
+    assert_eq!(thrown_away(&mut s), [PathBuf::from(A)]);
+    s.f.settled(&[A.into()], &[], Some(s.f.acts()));
+    s.f.lay();
+    give_name(&mut s, B, "a s.txt");
+    assert_eq!(s.paths(), [PathBuf::from(A)]);
+    let mut more = old(&["a s.txt", "b s.txt"]);
+    more.push(("Photos", "z s.txt", 1, 9, 0));
+    s.found(ticket, &more, false);
+    let shown = [A, r"C:\work\Photos\z s.txt"].map(PathBuf::from);
+    assert_eq!(
+        (sorted(s.paths()), s.picked_paths()),
+        (shown.into(), vec![A.into()])
+    )
 }
