@@ -26,7 +26,7 @@ use std::{
 use windows::Win32::Storage::FileSystem::*;
 
 /// With more files than this none is held, and the program waits until they
-/// are copied.
+/// are copied. So it does for files that lie in the folder for temporary ones.
 const HOLDS: usize = if cfg!(test) { 4 } else { 1000 };
 
 /// What another program keeps for us, for as long as a job of ours needs it.
@@ -172,15 +172,32 @@ fn named_now(offer: &Offer, landed: &Landed) -> Option<Vec<PathBuf>> {
 fn real_folder(file: &Path) -> Option<PathBuf> {
     std::fs::canonicalize(file.parent()?).ok()
 }
+/// One of them lies below the folder for temporary files, whatever its path
+/// says. Where nobody can tell, it is taken to be so. None of them is on a
+/// drive that is left alone, and where that folder is, it is not looked at.
+pub(super) fn is_any_in(files: &[PathBuf], temp: &Path) -> bool {
+    if platform_win::listing::out_of_reach(temp) {
+        return false;
+    }
+    let Ok(temp) = std::fs::canonicalize(temp) else {
+        return true;
+    };
+    // Most lie in one folder, and it is asked for once.
+    let mut known = HashSet::new();
+    let new = files.iter().filter(|f| known.insert(f.parent()));
+    new.map(|f| real_folder(f))
+        .any(|at| at.is_none_or(|at| at.starts_with(&temp)))
+}
 /// All it names is what it has made for itself, with nothing in it: a folder
 /// right in the one for temporary files. One that lies in an archive is
 /// unpacked into such a folder.
 fn is_left_empty(files: &[PathBuf], temp: &Path) -> bool {
+    let is_far = platform_win::listing::out_of_reach;
     let is_empty = |f: &PathBuf| {
-        !platform_win::listing::out_of_reach(f)
-            && std::fs::read_dir(f).is_ok_and(|mut inner| inner.next().is_none())
+        !is_far(f) && std::fs::read_dir(f).is_ok_and(|mut inner| inner.next().is_none())
     };
-    let Ok(temp) = std::fs::canonicalize(temp) else {
+    let real = (!is_far(temp)).then(|| std::fs::canonicalize(temp).ok());
+    let Some(temp) = real.flatten() else {
         return false;
     };
     let is_own = |f: &PathBuf| real_folder(f).is_some_and(|at| at == temp);
@@ -237,20 +254,20 @@ fn take_files(offer: &Offer, files: Vec<PathBuf>, landed: Landed, verb: Verb) ->
     });
     let left = Arc::downgrade(&kept);
     let hold = (!later && verb == Verb::Copy).then(|| files.clone());
-    let post = manager(|m| {
+    let ways = manager(|m| {
         kept.failed.store(false, Relaxed);
         let by = m.by(HWND(landed.window as _));
         m.drop_files(by, files, landed.to, verb, Some(kept));
         m.line_up(true);
-        m.post.clone()
+        Some((m.post.clone(), m.moving.as_ref()?.drags.temp()))
     });
     if later {
         return effect;
     }
-    if let (Some(files), Some(post)) = (hold, post) {
+    if let (Some(files), Some((post, temp))) = (hold, ways.flatten()) {
         let left = left.clone();
         work::away("hold", move || {
-            if hold_all(&files, &left) {
+            if hold_all(&files, &temp, &left) {
                 // Whoever waits for that sleeps.
                 post.send(News::Jobs)
             }
@@ -271,11 +288,16 @@ fn take_files(offer: &Offer, files: Vec<PathBuf>, landed: Landed, verb: Verb) ->
 }
 /// Hold every one of these files, and what lies in the folders. False where
 /// that cannot be: then none is held.
-fn hold_all(files: &[PathBuf], kept: &Weak<Kept>) -> bool {
+fn hold_all(files: &[PathBuf], temp: &Path, kept: &Weak<Kept>) -> bool {
     let mut held = vec![];
     let mut all: Vec<PathBuf> = files.into();
     // The engine says no to those. Nobody opens them before it does.
     if all.iter().any(|p| platform_win::listing::out_of_reach(p)) {
+        return false;
+    }
+    // An archive program removes what it has unpacked there right after our
+    // answer, and only once. What was held then would stay there for good.
+    if is_any_in(files, temp) {
         return false;
     }
     while let Some(path) = all.pop() {

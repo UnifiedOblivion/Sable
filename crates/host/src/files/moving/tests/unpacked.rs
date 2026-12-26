@@ -1,7 +1,7 @@
 //! What comes from a program that names its files only once they are let go,
 //! as an archive program does: until then it names a folder of its own.
 use super::{
-    super::drops::verb_now,
+    super::drops::{is_any_in, verb_now},
     apart::{apart, drags::UNPACKS},
     drag::{At, LEFT},
     drops::{begin, close, comes, end, soon, Hand},
@@ -193,6 +193,107 @@ fn only_what_was_shown_to_be_moved_leaves_its_place() {
     let only = May { copy: false, ..all };
     let not = now(near, only, false, Verb::Copy);
     assert_eq!(not, Err(::files::Not::Allowed));
+}
+
+/// It looks at them once, right after our answer. So what lies in the folder
+/// for temporary files is not held: the program waits, and hears of a copy only
+/// where there is one.
+#[test]
+fn what_lies_in_temp_is_waited_for() {
+    apart(|| {
+        let names = ["a.txt", "b.txt"];
+        for end_of_it in ["copied", "stopped", "failed"] {
+            let (room, ..) = begin("intemp", &[]);
+            let slow = if end_of_it == "stopped" { 5000 } else { 300 };
+            room.rules.slow.store(slow, SeqCst);
+            if end_of_it == "failed" {
+                *room.rules.broken.lock().unwrap() = Some(("b.txt", 1117))
+            }
+            let mut hand = Hand::new("unpacks copies heeds", &archive(&room, &names));
+            hand.over(At::Blank, LEFT);
+            if end_of_it == "stopped" {
+                soon(|| {
+                    let works = manager(|m| !no_jobs(m) && says("Cancel")(m)) == Some(true);
+                    if works {
+                        press_named("Cancel")
+                    }
+                    works
+                })
+            }
+            hand.drops(At::Blank);
+            let well = end_of_it == "copied";
+            let told = hand.done();
+            assert_eq!(told, if well { COPY } else { NONE }, "{end_of_it}");
+            // It has removed them only where it heard that they were copied.
+            let removed = hand.other.heard("removed");
+            assert_eq!(removed.as_deref(), well.then_some("true"), "{end_of_it}");
+            comes(no_jobs);
+            let left: &[&str] = if well { &[] } else { &names };
+            assert_eq!(room.names("temp/7zE1"), left, "{end_of_it}");
+            if well {
+                assert_eq!(room.names("here"), ["a.txt", "b.txt", "x.txt"])
+            }
+            drop(hand);
+            end(&room)
+        }
+    })
+}
+
+/// Where a file lies is asked of Windows, and never read from its path.
+#[test]
+fn a_file_is_in_temp_where_it_really_lies() {
+    use windows::{core::HSTRING, Win32::Storage::FileSystem::GetShortPathNameW};
+    let room = Room::new("reallyin");
+    let temp = room.folder("temporary files");
+    room.file("temporary files/own/a.txt", "a");
+    room.file("temporary files 2/b.txt", "b");
+    let link = |at: &Path, to: &Path| {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([at, to])
+            .output();
+        assert!(made.unwrap().status.success())
+    };
+    link(&room.at("way in"), &temp);
+    link(&temp.join("way out"), &room.at("temporary files 2"));
+    let own = temp.join("own");
+    let loud = PathBuf::from(own.to_string_lossy().to_uppercase());
+    let verbatim = fileops::names::verbatim(&own).unwrap();
+    let inside = [own.clone(), loud, verbatim, room.at("way in/own")];
+    let outside = [
+        room.at("temporary files 2"),
+        temp.join("way out"),
+        room.at("home"),
+    ];
+    // However the folder itself is called.
+    for temp in [temp.clone(), room.at("way in")] {
+        for (folders, is) in [(&inside[..], true), (&outside[..], false)] {
+            for folder in folders {
+                let file = folder.join("a.txt");
+                assert_eq!(is_any_in(&[file], &temp), is, "{folder:?} in {temp:?}")
+            }
+        }
+        // One is enough, and so is one of which nobody can tell.
+        let far = outside[0].join("b.txt");
+        assert!(is_any_in(&[far.clone(), own.join("a.txt")], &temp));
+        assert!(is_any_in(&[far, room.at("nowhere/c.txt")], &temp))
+    }
+    assert!(is_any_in(&[room.at("home/a.txt")], &room.at("nowhere")));
+    std::fs::remove_dir(room.at("way in")).unwrap();
+    std::fs::remove_dir(temp.join("way out")).unwrap();
+    room.end();
+    // Many drives give no short names to what is new, so one is asked for that
+    // Windows has made itself.
+    let long = PathBuf::from(std::env::var_os("ProgramFiles").unwrap());
+    let mut name = [0; 400];
+    let path = HSTRING::from(long.as_os_str());
+    let n = unsafe { GetShortPathNameW(&path, Some(&mut name)) } as usize;
+    let short = PathBuf::from(String::from_utf16_lossy(&name[..n]));
+    if short == long {
+        return println!("no short names here");
+    }
+    assert!(is_any_in(&[short.join("a.txt")], &long));
+    assert!(is_any_in(&[long.join("a.txt")], &short))
 }
 
 /// The window can be used, and says what it waits for.
