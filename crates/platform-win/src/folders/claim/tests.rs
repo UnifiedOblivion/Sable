@@ -1396,3 +1396,43 @@ fn a_running_sable_does_not_fight() {
     assert!(!own.0.has(at));
     assert!(sable.ends());
 }
+/// Prover C: one verb starts nothing, and a program that works has another one.
+/// Putting the first right leaves the other alone.
+#[test]
+fn proof_c_a_repair_beside_a_program_that_works() {
+    let own = Own::new();
+    takes(&own.0).unwrap();
+    let sable = Running::start(&own);
+    let newer = format!("\"{RIVAL}\" \"%1\"");
+    let at = r"Classes\Directory\shell\open\command";
+    own.put(at, &Node::default().with(string("", &newer)));
+    own.remove(r"Classes\Drive\shell\open\command");
+    within("it is put right", || sable.repairs() == 1);
+    assert!(own.0.has(r"Classes\Drive\shell\open\command"));
+    let has = own.0.read(at).and_then(|node| node.text(""));
+    assert_eq!(has.as_deref(), Some(&newer[..]));
+    assert!(!sable.ends());
+}
+/// Prover C: one uninstaller that rests between the classes it clears uses up
+/// all the tries, and the last of them stays dead.
+#[test]
+fn proof_c_a_slow_uninstaller_is_no_fight() {
+    let own = Own::new();
+    takes(&own.0).unwrap();
+    let sable = Running::start(&own);
+    for (n, at) in [
+        r"Classes\Directory\shell\open\command",
+        r"Classes\Directory\shell\explore\command",
+        r"Classes\Drive\shell\open\command",
+        r"Classes\Drive\shell\explore\command",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        own.remove(at);
+        within("it is put right or given up", || {
+            sable.repairs() == n + 1 || sable.thread.is_finished()
+        });
+    }
+    assert!(!sable.ends(), "it gave up on one uninstaller");
+}
