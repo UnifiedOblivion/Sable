@@ -613,8 +613,21 @@ impl Maker<'_> {
     /// really are in, so that two ways to one file are one.
     fn tops(&mut self, from: &[PathBuf], will: Will, one: bool) -> Vec<(PathBuf, Src, Name, Look)> {
         let mut all = vec![];
+        let mut row = 0;
         for path in from {
-            match self.source(path, will) {
+            // As in a run: a drive that fails for so many in a row is asked
+            // for nothing more, and the rest is said to be not tried.
+            if row >= IN_A_ROW {
+                self.fail(path.clone(), Trouble::Failing);
+                continue;
+            }
+            let found = self.source(path, will);
+            row = match &found {
+                Err(Trouble::Broken(..)) => row + 1,
+                Err(_) => row,
+                Ok(_) => 0,
+            };
+            match found {
                 Ok((src, name, look)) => all.push((path.clone(), src, name, look)),
                 Err(why) => self.fail(path.clone(), why),
             }

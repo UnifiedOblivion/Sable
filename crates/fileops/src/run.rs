@@ -595,6 +595,7 @@ impl<'a> Run<'a> {
         self.binned_back(&all)?;
         // Nothing else to write down, so this is only what is to be said.
         self.put(vec![])?;
+        self.share_bin()?;
         let questions = self.questions();
         if !questions.is_empty() {
             self.flush_drives(Step::FlushEnd, 0..self.job.plan.items.len())?;
@@ -1153,6 +1154,34 @@ impl<'a> Run<'a> {
             n,
             Clash::Taken(there.stamp.size, there.written, folder, undo),
         )
+    }
+    /// Each of them was asked about by itself. Old files can go to the bin only
+    /// if all of them fit, as in a plan.
+    fn share_bin(&mut self) -> Go {
+        let mut need: HashMap<VolumeId, (u64, Vec<(usize, Clash)>)> = HashMap::new();
+        for n in 0..self.job.state.len() {
+            let Some(Clash::Taken(size, written, false, true)) = self.job.state[n].waiting else {
+                continue;
+            };
+            if let (None, Some(to)) = (&self.sofar.ends[n], &self.item(n).to) {
+                let volume = self.job.plan.folders[to.folder as usize].volume;
+                let all = need.entry(volume).or_default();
+                all.0 += size;
+                all.1.push((n, Clash::Taken(size, written, false, false)))
+            }
+        }
+        for (_, (size, all)) in need {
+            if all.len() < 2 || !takes(self.sys, Step::RoomInBin) {
+                continue;
+            }
+            let folder = self.folder(self.to(all[0].0).folder, Will::Read)?;
+            let room = folder.and_then(|at| self.sys.bin(&at));
+            if !room.is_ok_and(|room| room.on && room.free >= size) {
+                let all = all.into_iter().map(|(n, clash)| (n as u32, clash));
+                self.put(vec![Record::Waiting(all.collect())])?
+            }
+        }
+        Ok(())
     }
     /// The old file is in the bin or aside: there is no way back.
     fn gone(&self, n: usize) -> bool {
