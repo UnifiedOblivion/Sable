@@ -88,6 +88,9 @@ pub struct Folder {
     /// What a search has found and is there no more. With true that was so
     /// before the search began that goes on now, which is to say it anew.
     pub(crate) gone: HashMap<u32, bool>,
+    /// Files that a program wrote anew since the list was read: what stands
+    /// here is the old one of that name. The next reading goes by the name.
+    pub(crate) renewed: HashSet<u32>,
     /// Which search has found this, by its ticket. In another one a file may
     /// have another number. Nought is a folder that was read.
     pub search: u64,
@@ -384,10 +387,28 @@ impl Folder {
             self.gone.retain(|_, before| !*before)
         }
         // These are files that got their names, and no others that had them.
-        let mut given: HashSet<u32> = HashSet::new();
+        let mut given: HashMap<u32, u32> = HashMap::new();
         if goes == Goes::Anew {
             let done = |i: &&u32| called.get(i).is_some_and(|c| c.done);
-            given.extend(named.keys().filter(done).map(|i| named[i]))
+            given.extend(named.keys().filter(done).map(|i| (named[i], *i)))
+        }
+        // A program wrote these anew. Their old number is that of a file that
+        // has another name now.
+        let renewed = std::mem::take(&mut self.renewed);
+        let mut by_name: HashMap<&[u8], Option<u32>> = HashMap::new();
+        let its_name = |i: u32| match called.get(&i) {
+            Some(c) => c.name.clone().into_bytes(),
+            None => old.name(i as usize).to_vec(),
+        };
+        let renewed: HashMap<u32, Vec<u8>> =
+            renewed.into_iter().map(|i| (i, its_name(i))).collect();
+        if !renewed.is_empty() {
+            by_name.extend(renewed.values().map(|name| (&name[..], None)));
+            for at in 0..self.list.len() {
+                if let Some(slot) = by_name.get_mut(self.list.name(at)) {
+                    *slot = Some(at as u32)
+                }
+            }
         }
         let search = goes != Goes::Read;
         // What a search has found is known by its folder and its name. One
@@ -396,8 +417,9 @@ impl Folder {
         let known = called.clone();
         let place = |i: u32, to: Option<u32>| {
             let Some(c) = known.get(&i) else {
-                return to.filter(|at| !given.contains(at));
+                return to.filter(|at| !given.contains_key(at));
             };
+            let to = to.filter(|at| given.get(at).is_none_or(|by| *by == i));
             let now = named.get(&i).copied();
             // Whether the drive says that it is this file, or another.
             let says = |at: u32| match (old.id(i as usize), self.list.id(at as usize)) {
@@ -436,8 +458,12 @@ impl Folder {
                 for (i, to) in wanted.iter().zip(&mut found) {
                     *to = place(*i, *to)
                 }
-            } else if !named.is_empty() {
+            } else if !named.is_empty() || !renewed.is_empty() {
                 for (i, to) in wanted.iter().zip(&mut found) {
+                    if let Some(name) = renewed.get(i) {
+                        *to = by_name[&name[..]];
+                        continue;
+                    }
                     let named = named.get(i).copied();
                     // A drive that gives its files no numbers has only their
                     // names to know them by.
