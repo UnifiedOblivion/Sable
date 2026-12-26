@@ -988,6 +988,26 @@ fn only_a_verb_that_starts_nothing_is_mended() {
     assert_eq!(pc.run(&other, &["--give-back"]), DONE);
     left_alone("nobody has asked for it");
 }
+/// The uninstaller asks Sable each time. That changes nothing where folders
+/// are not its own.
+#[test]
+#[ignore = "Needs Inno Setup 6. Installs nothing"]
+fn the_uninstaller_leaves_folders_of_others_alone() {
+    let pc = Pc::new();
+    let setup = Setup::new(&pc, "setup", "0, 0, 1, 0");
+    let nobody = pc.classes();
+    assert!(setup.does(&pc, "give"));
+    assert_eq!(pc.classes(), nobody);
+    pc.rival();
+    let before = pc.classes();
+    assert!(setup.does(&pc, "give"));
+    assert_eq!(pc.classes(), before);
+    // Another Sable has them, which stays on this PC.
+    assert_eq!(pc.run(&pc.sable("Other"), &["--take-folders"]), DONE);
+    let others = pc.classes();
+    assert!(setup.does(&pc, "give"));
+    assert_eq!(pc.classes(), others);
+}
 /// Every folder is dead by then, and Setup is how a person repairs that.
 #[test]
 #[ignore = "Needs Inno Setup 6. Installs nothing"]
