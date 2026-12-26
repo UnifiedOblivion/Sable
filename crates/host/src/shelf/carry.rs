@@ -202,7 +202,7 @@ impl App {
                 Ok(a) => Ready::Carried(a),
                 Err(e) => {
                     eprintln!("Shelf: {e}");
-                    Ready::Failed("Couldn’t put the files on the Shelf. Try again.")
+                    Ready::Failed("Couldn’t add to the Shelf. Try again.")
                 }
             });
         })
@@ -230,9 +230,7 @@ impl App {
                 let cut = wants & exchange::MOVE != 0 && wants & exchange::COPY == 0;
                 let _ = tx.send(Ready::Pasted(files, cut));
             } else if offer.is_misnamed() {
-                let _ = tx.send(Ready::Failed(
-                    "Couldn’t put the files on the Shelf. Try again.",
-                ));
+                let _ = tx.send(Ready::Failed("Couldn’t add to the Shelf. Try again."));
             }
         })
     }

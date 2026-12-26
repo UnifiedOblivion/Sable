@@ -1010,7 +1010,7 @@ fn a_half_file_is_named_when_a_job_is_called_off() {
     for part in [
         "moved, ",
         " cancelled. Part of “",
-        ".txt” is saved in “b” as “.sable-",
+        ".txt” may be left in “b” as “.sable-",
     ] {
         assert!(words.contains(part), "{words}")
     }

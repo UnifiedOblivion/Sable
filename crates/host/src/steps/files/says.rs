@@ -71,7 +71,7 @@ pub fn half(job: &Job, path: &Path, e: &Ended) -> Option<String> {
     Some(plain(match e.end {
         // All of it is there, and only its own name is not.
         Went::Failed(_) => format!("“{file}” is saved {at} as “{as_name}”"),
-        _ => format!("Part of “{file}” is saved {at} as “{as_name}”"),
+        _ => format!("Part of “{file}” may be left {at} as “{as_name}”"),
     }))
 }
 /// So many are named, which is what the line has room for, and the others

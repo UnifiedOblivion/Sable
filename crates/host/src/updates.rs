@@ -41,7 +41,7 @@ const INVALID: &str = "GitHub didn’t provide a verifiable sable.exe for this r
 /// On the Notch, when the restart waits for files. The page says more.
 const WAITS: &str = "The update waits for your files";
 /// Nobody seems to change files, and nothing could keep somebody from it.
-const NO_TURN: &str = "Sable couldn’t make sure that no files are being changed, so it didn’t update. Your current version is unchanged. Try again.";
+const NO_TURN: &str = "Update didn’t start because Sable couldn’t check whether files are being changed. Your current version is unchanged. Try again.";
 const MISMATCH: &str = "The download didn’t match the release. Your current version is unchanged.";
 
 #[derive(Clone, Debug, PartialEq)]
