@@ -435,6 +435,58 @@ fn a_program_and_a_page_start_for_whoever_writes_their_name() {
         s.key(Key::Escape, NONE);
     }
 }
+/// A folder that Windows gives everyone is found by its name where nobody has
+/// pinned it, and so is the Control Panel. Windows is asked where it is.
+#[test]
+fn what_everyone_has_is_found_without_a_pin() {
+    let mut s = Stage::new();
+    s.show(r"C:\work", &FEW);
+    s.f.shared.borrow_mut().pins.clear();
+    s.f.shared.borrow_mut().called = Called::sample(&[(Home::Desktop, "Schreibtisch")], "", "", "");
+    let sent = |s: &mut Stage| match s.f.wants().pop() {
+        Some(Want::Follow { ticket, text, .. }) => Some((ticket, text)),
+        _ => None,
+    };
+    for (text, meant) in [
+        ("Desktop", "shell:Desktop"),
+        ("schreibtisch", "shell:Desktop"),
+        ("documents ", "shell:Personal"),
+        ("Control Panel", "control"),
+    ] {
+        s.key(Key::Letter('L'), CTRL);
+        s.text(text);
+        s.key(Key::Enter, NONE);
+        let (ticket, _) = sent(&mut s).unwrap();
+        s.f.followed(ticket, nowhere(r"C:\work"));
+        let (ticket, asked) = sent(&mut s).expect(text);
+        assert_eq!(asked, meant);
+        // It is not there either. That is said once, of what was written.
+        s.f.followed(ticket, nowhere(r"C:\work"));
+        assert!(sent(&mut s).is_none());
+        let state = s.f.address.as_ref().unwrap().trouble.as_ref().unwrap();
+        assert_eq!(state.title, format!("{} wasn’t found", text.trim()));
+        s.key(Key::Escape, NONE)
+    }
+    // It leads to the folder, and the other one starts its program.
+    s.key(Key::Letter('L'), CTRL);
+    for (text, to) in [
+        ("Desktop", Typed::Folder(r"E:\Moved\Desktop".into())),
+        ("control panel", Typed::Program(r"C:\control.exe".into())),
+    ] {
+        s.key(Key::Letter('L'), CTRL);
+        s.text(text);
+        s.key(Key::Enter, NONE);
+        let (ticket, _) = sent(&mut s).unwrap();
+        s.f.followed(ticket, nowhere(r"C:\work"));
+        let (ticket, _) = sent(&mut s).expect(text);
+        s.f.followed(ticket, to.clone());
+        assert!(s.f.address.is_none(), "{text}");
+        match to {
+            Typed::Folder(path) => assert_eq!(s.answer(&FEW), path),
+            _ => assert!(matches!(s.f.wants().pop(), Some(Want::Run(..)))),
+        }
+    }
+}
 /// Nobody knows whether something was ever there.
 #[test]
 fn what_is_not_there_is_not_found() {
