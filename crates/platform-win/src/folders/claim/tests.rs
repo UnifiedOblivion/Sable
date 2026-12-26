@@ -1430,7 +1430,8 @@ fn a_running_sable_that_may_not_write_blames_nobody() {
     assert_eq!(sable.over(), keys::Over::Refused);
     // For a moment: then it is put right, and that was no fight.
     let sable = Running::start(&own);
-    within("it is put right", || own.0.has(at));
+    // Not once the key is there: what comes after that is written still.
+    within("it is put right", || sable.repairs() == 1);
     for n in 2..=TRIES {
         sable.refuses.store(TRIES - 1, SeqCst);
         own.remove(at);

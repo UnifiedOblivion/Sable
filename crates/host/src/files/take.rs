@@ -521,18 +521,28 @@ pub fn standing() -> Standing {
 pub mod tests {
     use super::*;
     use platform_win::folders::registry::TEST_ROOT;
-    use std::time::Duration;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering::SeqCst},
+        time::Duration,
+    };
     use windows::{
         core::w,
         Win32::System::Registry::{RegDeleteKeyW, RegDeleteTreeW, HKEY_CURRENT_USER},
     };
 
     /// Folders that this very test has, in a key of its own.
-    pub struct Held(String);
+    pub struct Held {
+        name: String,
+        /// How often a process has put it right, and has ended.
+        mended: Arc<AtomicUsize>,
+    }
     impl Default for Held {
         fn default() -> Self {
             let id = windows::core::GUID::new().unwrap().to_u128();
-            let held = Self(format!("{id:032x}"));
+            let held = Self {
+                name: format!("{id:032x}"),
+                mended: Default::default(),
+            };
             let me = std::env::current_exe().unwrap();
             let claim = Claim {
                 exe: me.to_str().unwrap(),
@@ -547,7 +557,10 @@ pub mod tests {
     impl Held {
         pub const COMMAND: &str = r"Classes\Directory\shell\open\command";
         fn root(&self) -> Root {
-            Root::test(&self.0).unwrap()
+            Root::test(&self.name).unwrap()
+        }
+        pub fn mended(&self) -> usize {
+            self.mended.load(SeqCst)
         }
         pub fn has(&self, at: &str) -> bool {
             self.root().has(at)
@@ -561,7 +574,7 @@ pub mod tests {
         /// What a running Sable has, but that a process of this test stands in
         /// for `sable.exe`. Where it is not `let_in` Windows refuses it.
         pub fn heard(&self, let_in: bool, tell: impl FnOnce() + Send + 'static) -> Listening {
-            let name = self.0.clone();
+            let (name, mended) = (self.name.clone(), self.mended.clone());
             let mend = move || {
                 let ran = Command::new(std::env::current_exe().unwrap())
                     .args(["--exact", "--ignored", "files::take::tests::mends"])
@@ -570,7 +583,10 @@ pub mod tests {
                     .stderr(std::process::Stdio::null())
                     .status();
                 match ran.unwrap().success() {
-                    true => End::Done,
+                    true => {
+                        mended.fetch_add(1, SeqCst);
+                        End::Done
+                    }
                     false => End::Failed,
                 }
             };

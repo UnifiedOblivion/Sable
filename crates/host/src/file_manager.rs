@@ -419,12 +419,11 @@ fn an_uninstaller_is_heard_and_what_came_of_it_is_said() {
         listening: Some(held.heard(true, tell)),
         ..Default::default()
     };
-    for _ in 0..3 {
+    for n in 1..=3 {
         held.loses(Held::COMMAND);
-        within("a process puts it right", &|| held.has(Held::COMMAND));
+        within("a process puts it right", &|| held.mended() == n);
+        assert!(held.has(Held::COMMAND));
         assert!(!told() && handover.given_up().is_none());
-        // It counts once that process has ended.
-        std::thread::sleep(Duration::from_millis(500))
     }
     held.loses(Held::COMMAND);
     within("it is told that it was given up", &told);
