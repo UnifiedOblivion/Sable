@@ -201,9 +201,15 @@ impl Client {
     }
     /// A drive has come back: try again what waits for it. Also starts a
     /// worker and hears all there is to hear, for a window that has just come
-    /// and for which `journal::has_news`.
+    /// and for which `journal::has_news`. A job whose drive fails for file
+    /// after file is let alone.
     pub fn resume(&self) {
         self.send(Say::Resume);
+    }
+    /// The user has pressed "Try again" for this job. It goes on whatever it
+    /// waits for, and what else waits for a drive is tried as well.
+    pub fn again(&self, number: u128) {
+        self.send(Say::Again(number));
     }
     pub fn seen_lost(&self) {
         self.send(Say::SeenLost);
@@ -240,10 +246,15 @@ fn unique() -> u128 {
 }
 /// The worker answers this one, so it is asked again when the worker goes.
 fn has_an_answer(say: &Say) -> bool {
-    !matches!(
+    let has_none = matches!(
         say,
-        Say::Answer(..) | Say::Cancel | Say::Resume | Say::SeenLost | Say::Seen(_) | Say::Leave
-    )
+        Say::Answer(..) | Say::Cancel | Say::SeenLost | Say::Seen(_) | Say::Leave
+    );
+    !has_none && !is_try_again(say)
+}
+/// It is said until a worker has heard it, and no window waits for that.
+fn is_try_again(say: &Say) -> bool {
+    matches!(say, Say::Resume | Say::Again(_))
 }
 fn is_the_last_word(hear: &Hear) -> bool {
     !matches!(
@@ -375,8 +386,9 @@ impl Inner {
             }
             // What has an answer is in `open`, and so is what was ended. What has
             // none was only of use to that worker, but for these.
-            let keep = matches!(say, Say::Resume | Say::SeenLost | Say::Seen(_));
-            if keep && (!state.greeted || say == Say::Resume) {
+            let again = is_try_again(&say);
+            let keep = again || matches!(say, Say::SeenLost | Say::Seen(_));
+            if keep && (!state.greeted || again) {
                 state.unheard.push((number, say.clone()))
             }
             drop(state);
@@ -405,7 +417,7 @@ impl Inner {
                 // It stays for a while, and listens. But its time may end
                 // before it has come to what is said later.
                 state.greeted = true;
-                let open = |(n, say): &(u128, Say)| *say == Say::Resume && *n != number;
+                let open = |(n, say): &(u128, Say)| is_try_again(say) && *n != number;
                 state.unheard.retain(open);
                 good |= answers;
                 let waits = matches!(hear, Hear::Halted(_));

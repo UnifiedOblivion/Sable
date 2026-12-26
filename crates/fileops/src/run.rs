@@ -467,7 +467,9 @@ impl<'a> Run<'a> {
     /// A drive that is there fails for one file after the other, and nothing
     /// more is asked of it. True when the user has ended the job: then nothing
     /// is begun any more, so nothing has to wait. Else what is done goes to the
-    /// disk, for it may take days until somebody has seen to that drive.
+    /// disk, for it may take days until somebody has seen to that drive. Only
+    /// then is it on record that it waits: no worker looks after it any more
+    /// before the user says so.
     fn let_alone(&mut self) -> Go<bool> {
         self.row = Mutex::default();
         if self.job.cancelled || self.watch.stop() {
@@ -475,6 +477,7 @@ impl<'a> Run<'a> {
         }
         self.put(vec![])?;
         self.flush_drives(Step::FlushEnd, 0..self.job.plan.items.len())?;
+        self.put(vec![Record::Fails(true)])?;
         Ok(false)
     }
     /// What became of a file, for the question whether its drive fails for one
@@ -539,6 +542,10 @@ impl<'a> Run<'a> {
         }
         // On record before anything that may stop here, or it is forgotten.
         self.stopping()?;
+        // From here on it can be cut like any other, and is looked after then.
+        if self.job.fails {
+            self.put(vec![Record::Fails(false)])?
+        }
         if self.resumed || self.sofar.unseen.contains(&true) {
             self.look_again()?
         }

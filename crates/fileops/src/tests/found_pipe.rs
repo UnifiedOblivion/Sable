@@ -299,40 +299,123 @@ fn try_again_before_the_job_waits() {
     drop((window, lab));
     w.join().unwrap().unwrap();
 }
+/// Many files on a drive that can read none of them.
+fn all_bad(room: &Room, many: usize) -> Ask {
+    let names: Vec<_> = (0..many).map(|n| format!("a/bad-{n:02}")).collect();
+    let all: Vec<_> = names.iter().map(|n| (n.as_str(), "bad")).collect();
+    files(room, &all);
+    files(room, &[("b/", "")]);
+    let from = names.iter().map(|n| room.at(n)).collect();
+    Ask::Copy(from, room.at("b"), false)
+}
+/// `tried` is called for each of them, before it fails, with its number.
+fn bad_drive(room: &Room, count: &Arc<AtomicU32>, tried: Box<dyn Fn(u32) + Send + Sync>) -> Rules {
+    let count = count.clone();
+    let hook: Hook = Box::new(move |_, call, _| {
+        if call == Call::Copy {
+            tried(count.fetch_add(1, SeqCst) + 1)
+        }
+    });
+    Rules {
+        hook: Some(hook),
+        always: vec![(Call::Copy, r"a\bad".into(), 1117)],
+        ..two_drives(room)
+    }
+}
 /// A drive fails for one file after the other. What was said before anybody
 /// could know that is no reason to go on with it.
 #[test]
 fn try_again_is_not_meant_for_a_drive_that_fails_later() {
     let room = Room::new("again-fails");
-    let names: Vec<_> = (0..10).map(|n| format!("a/bad-{n}")).collect();
-    let all: Vec<_> = names.iter().map(|n| (n.as_str(), "bad")).collect();
-    files(&room, &all);
-    files(&room, &[("b/", "")]);
-    let (home, count) = (room.at("home"), Arc::new(AtomicU32::new(0)));
-    let (tries, said) = (count.clone(), std::sync::Mutex::new(None));
-    let hook: Hook = Box::new(move |_, call, _| {
-        if call == Call::Copy && tries.fetch_add(1, SeqCst) == 7 {
+    let (ask, home) = (all_bad(&room, 10), room.at("home"));
+    let (count, said) = (Arc::new(AtomicU32::new(0)), std::sync::Mutex::new(None));
+    let tried = move |n| {
+        if n == 8 {
             *said.lock().unwrap() = Some(says_again(&home))
         }
-    });
-    let rules = Rules {
-        hook: Some(hook),
-        always: vec![(Call::Copy, r"a\bad".into(), 1117)],
-        ..two_drives(&room)
     };
+    let rules = bad_drive(&room, &count, Box::new(tried));
     let (_, w) = worker(&room, rules, 300);
     let window = Window::of(&room);
-    let from = names.iter().map(|n| room.at(n)).collect();
-    let n = window.client.ask(Ask::Copy(from, room.at("b"), false));
+    let n = window.client.ask(ask);
     assert!(matches!(window.next(n), Hear::Begun(..)));
     assert_eq!(window.next(n), Hear::Halted(Trouble::Failing));
     std::thread::sleep(QUIET);
     assert_eq!(count.load(SeqCst), 8);
-    window.client.resume();
+    window.client.again(n);
     assert_eq!(report(window.next(n)).done, 0);
     assert_eq!(count.load(SeqCst), 10);
     drop(window);
     w.join().unwrap().unwrap();
+}
+/// A job waits because its drive fails for one file after the other. A window
+/// that comes, a list of drives, and another worker are no reason to ask more
+/// of that drive. Only the button of this job is, and Cancel, which asks for
+/// nothing. Whoever wants something else is not held up.
+#[test]
+fn only_the_button_goes_on_with_a_drive_that_fails() {
+    for cancels in [false, true] {
+        let room = Room::new("again-button");
+        let (ask, count) = (all_bad(&room, 18), Arc::new(AtomicU32::new(0)));
+        let comes_up = || worker(&room, bad_drive(&room, &count, Box::new(|_| ())), 300).1;
+        let tried = |n: u32| {
+            std::thread::sleep(QUIET);
+            assert_eq!(count.load(SeqCst), n)
+        };
+        let waits = |window: &Window, n| {
+            assert!(matches!(window.next(n), Hear::Begun(..)));
+            assert_eq!(window.next(n), Hear::Halted(Trouble::Failing))
+        };
+        let w = comes_up();
+        let window = Window::of(&room);
+        let n = window.client.ask(ask);
+        waits(&window, n);
+        tried(8);
+        let other = Window::of(&room);
+        other.client.resume();
+        waits(&other, n);
+        let list = other.client.never(Some(vec![]));
+        assert!(matches!(other.next(list), Hear::Never(..)));
+        tried(8);
+        drop((window, other));
+        w.join().unwrap().unwrap();
+
+        let w = comes_up();
+        let window = Window::of(&room);
+        window.client.resume();
+        waits(&window, n);
+        let name = crate::names::Name::text("new").unwrap();
+        let new = window.client.ask(Ask::NewFolder(room.at("b"), name));
+        assert_eq!(report(window.end(new, replace)).done, 1);
+        tried(8);
+        drop(window);
+        w.join().unwrap().unwrap();
+
+        // The first word that this worker hears, whenever it hears it.
+        let w = comes_up();
+        let window = Window::of(&room);
+        window.client.again(n);
+        // It may have said before that it waits.
+        while !(window.next(n) == Hear::Halted(Trouble::Failing) && count.load(SeqCst) >= 16) {}
+        tried(16);
+        drop(window);
+        w.join().unwrap().unwrap();
+
+        let w = comes_up();
+        let window = Window::of(&room);
+        if cancels {
+            window.client.cancel(n)
+        } else {
+            window.client.again(n)
+        }
+        let r = report(window.next_end(n));
+        let ended = r.rest.iter().filter(|r| r.1.end == End::Cancelled);
+        let (left, all) = if cancels { (2, 16) } else { (0, 18) };
+        assert_eq!((ended.count(), r.rest.len()), (left, 18), "{r:?}");
+        tried(all);
+        drop(window);
+        w.join().unwrap().unwrap();
+    }
 }
 /// Say it to the worker of this folder, and give it the time to hear that.
 fn says_again(home: &std::path::Path) -> Pipe {

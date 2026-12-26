@@ -845,16 +845,17 @@ impl Jobs {
             self.client.cancel(number)
         }
     }
-    /// Try once more what waits for its drive or for the journal.
-    pub fn again(&self) {
-        self.client.resume()
+    /// Somebody has pressed "Try again" for this job. It goes on whatever it
+    /// waits for, also when its drive fails for one file after the other.
+    pub fn again(&self, number: u128) {
+        self.client.again(number)
     }
     /// Windows has told of a drive. A job that waits for one is tried at once,
     /// without anybody having to say so. Costs nothing where none waits.
     pub fn a_drive_came(&self) {
         let waits = |j: &Job| j.state == State::Halted(Trouble::Gone) && !j.stopping;
         if self.board.jobs.iter().any(waits) {
-            self.again()
+            self.client.resume()
         }
     }
     /// One step back, or forward again. Always the last thing that was done,
