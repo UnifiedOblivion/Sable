@@ -3,7 +3,11 @@ use super::*;
 use std::os::windows::process::CommandExt;
 
 const WIN_E: &str = r"CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
-const VERBS: [(&str, &str); 5] = [
+const THIS_PC: &str = r"CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+const BIN: &str = r"CLSID\{645FF040-5081-101B-9F08-00AA002F954E}";
+const VERBS: [(&str, &str); 7] = [
+    (THIS_PC, "open"),
+    (BIN, "open"),
     ("Directory", "open"),
     ("Directory", "explore"),
     ("Drive", "open"),
@@ -18,13 +22,17 @@ fn dead(pc: &Pc) -> Vec<String> {
         let shell = format!(r"Classes\{class}\shell");
         if let Some(node) = pc.read(&format!(r"{shell}\{verb}")) {
             let command = node.key("command");
-            let line = command.and_then(|c| c.text("")).unwrap_or_default();
-            if line.is_empty() {
+            let text = |name: &str| command.and_then(|c| c.text(name)).unwrap_or_default();
+            // Code of somebody's answers in place of a command.
+            if text("").is_empty() && text("DelegateExecute").is_empty() {
                 wrong.push(format!("{class} {verb}: there, and starts nothing"))
             }
         }
         let chosen = pc.read(&shell).and_then(|n| n.text("")).unwrap_or_default();
-        if !chosen.is_empty() && pc.read(&format!(r"{shell}\{chosen}")).is_none() {
+        // `open` that is not there is Windows' own, by its word: see
+        // `proof_c_a_rival_leaves_while_sable_has_folders`.
+        let own = chosen.is_empty() || chosen.eq_ignore_ascii_case("open");
+        if !own && pc.read(&format!(r"{shell}\{chosen}")).is_none() {
             wrong.push(format!("{class}: a double click means {chosen}, which is not there"))
         }
     }
@@ -240,7 +248,13 @@ fn c4_the_same_program_by_another_path() {
 fn c5_a_note_that_cannot_be_read() {
     let mut wrong = vec![];
     type Harm = fn(&Pc);
-    let harms: [(&str, Harm); 9] = [
+    // 05 and 06 are This PC and the bin, 09 and 10 what a double click on
+    // each of them means.
+    let harms: [(&str, Harm); 13] = [
+        ("no slot of This PC", |pc| pc.loses(r"Sable\Before\05")),
+        ("no slot of the bin", |pc| pc.loses(r"Sable\Before\06")),
+        ("no ours of the bin", |pc| pc.loses(r"Sable\Before\06\ours")),
+        ("no choice of the bin", |pc| pc.loses(r"Sable\Before\10")),
         ("no Exe", |pc| pc.value_goes(r"Sable\Before", "Exe")),
         ("Exe is another", |pc| {
             pc.set(r"Sable\Before", "Exe", r"C:\Nowhere\sable.exe")
@@ -308,7 +322,31 @@ fn c6_rivals_come_and_go_while_sable_has_folders() {
     let open = r"Classes\Directory\shell\open";
     let mut wrong = vec![];
     type Does<'a> = &'a dyn Fn(&Pc);
-    let does: [(&str, Does); 6] = [
+    let bin = format!(r"Classes\{BIN}\shell");
+    let pc_open = format!(r"Classes\{THIS_PC}\shell\open");
+    // A class of Windows' own, so that its code is there on this PC.
+    const LIVE: &str = "{11dbb47c-a525-400b-9e80-a54615a090c0}";
+    let does: [(&str, Does); 11] = [
+        ("a cleaner removes the class of the bin", &|pc| {
+            pc.loses(&format!(r"Classes\{BIN}"))
+        }),
+        ("a cleaner removes the verb of This PC", &|pc| {
+            pc.loses(&pc_open)
+        }),
+        ("a new one has the bin", &|pc| {
+            let text = line(pc, "new.exe");
+            pc.set(&format!(r"{bin}\open\command"), "", &text)
+        }),
+        ("a new one has a verb of its own for This PC", &|pc| {
+            let text = line(pc, "new.exe");
+            let shell = format!(r"Classes\{THIS_PC}\shell");
+            pc.set(&format!(r"{shell}\openinnew\command"), "", &text);
+            pc.set(&shell, "", "openinnew")
+        }),
+        ("a new one by code that is there", &|pc| {
+            pc.set(&format!(r"{open}\command"), "DelegateExecute", LIVE);
+            pc.set(&format!(r"{bin}\open\command"), "DelegateExecute", LIVE)
+        }),
         ("its uninstaller removes the verb it had", &|pc| {
             pc.loses(open);
             pc.loses(r"Classes\Drive\shell\open")
@@ -357,6 +395,27 @@ fn c6_rivals_come_and_go_while_sable_has_folders() {
             println!("{what}, then {after:?}: {end}, opens {opens:?} ({chosen:?}), meanwhile {meanwhile:?}, dead {dead:?}");
             if !dead.is_empty() || after[0] == "--give-back" && pc.asks_a_sable() {
                 wrong.push(format!("{what}, {after:?}: {end}, {opens:?}, {dead:?}"))
+            }
+            let text = |at: &str, name: &str| pc.read(at).and_then(|n| n.text(name));
+            let of_bin = text(&format!(r"{bin}\open\command"), "");
+            if what.ends_with("has the bin")
+                && !of_bin.as_ref().is_some_and(|l| l.contains("new.exe"))
+            {
+                wrong.push(format!("{what}, {after:?}: it lost it, {of_bin:?}"))
+            }
+            if what.ends_with("for This PC") {
+                let means = text(&format!(r"Classes\{THIS_PC}\shell"), "");
+                if means.as_deref() != Some("openinnew") {
+                    wrong.push(format!("{what}, {after:?}: it means {means:?}"))
+                }
+            }
+            if what.ends_with("that is there") {
+                for at in [format!(r"{open}\command"), format!(r"{bin}\open\command")] {
+                    let code = text(&at, "DelegateExecute");
+                    if code.as_deref() != Some(LIVE) {
+                        wrong.push(format!("{what}, {after:?}: {at} has {code:?}"))
+                    }
+                }
             }
             if what.starts_with("a new one takes") && opens != theirs {
                 wrong.push(format!("{what}, {after:?}: it lost it, {opens:?}"))

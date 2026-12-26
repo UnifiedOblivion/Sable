@@ -1139,7 +1139,18 @@ fn proof_c_a_rival_leaves_while_sable_has_folders() {
             return;
         }
         type Clears = fn(&Own);
-        let ways: [(&str, Clears); 5] = [
+        let mut nobody = vec![];
+        // Where only the verb goes, a double click still means `open` there.
+        let ways: [(&str, Clears); 8] = [
+            ("the verb of the bin", |own| {
+                own.remove(&format!(r"Classes\{}\shell\open", Class::Bin.key()))
+            }),
+            ("the command of the bin", |own| {
+                own.remove(&format!(r"Classes\{}\shell\open\command", Class::Bin.key()))
+            }),
+            ("the verb of This PC", |own| {
+                own.remove(&format!(r"Classes\{}\shell\open", Class::ThisPc.key()))
+            }),
             ("the command of open", |own| own.remove(r"Classes\Directory\shell\open\command")),
             ("the verb open", |own| own.remove(r"Classes\Directory\shell\open")),
             ("both verbs", |own| {
@@ -1164,18 +1175,25 @@ fn proof_c_a_rival_leaves_while_sable_has_folders() {
                 judge.look();
                 let said: Vec<_> = ASKED
                     .iter()
-                    .filter(|(class, _)| matches!(class, Class::Folder | Class::WinE))
+                    .filter(|(class, _)| *class != Class::Drive)
                     .map(|(class, verb)| {
                         let said = judge.says(class.name(), verb).unwrap_or("NOBODY".into());
+                        if said == "NOBODY" {
+                            nobody.push(format!("{what}, {when}: {class:?} {verb:?}"))
+                        }
                         format!("{class:?} {verb:?}: {said}")
                     })
                     .collect();
                 println!("{what}, {when}: {said:#?}");
+                if mended {
+                    assert_eq!(check(ALL, EXE, &ask_windows), Ok(()), "{what}");
+                }
             }
             unsafe {
                 let _ = RegOverridePredefKey(HKEY_CLASSES_ROOT, None);
             }
         }
+        assert!(nobody.is_empty(), "nobody opens it: {nobody:#?}");
     })
 }
 /// Prover C: a newer program takes folders by a class of code, and leaves the
@@ -1186,10 +1204,10 @@ fn proof_c_a_newer_program_by_code_keeps_folders_when_sable_closes() {
     takes(&own.0).unwrap();
     let at = r"Classes\Directory\shell\open\command";
     own.put(at, &Node::default().with(string(CODE, CODE_OF_RIVAL)));
-    let theirs = own.0.read(at);
+    let code = || own.0.read(at)?.text(CODE);
     rests(&own.0).unwrap();
-    assert_eq!(own.0.read(at), theirs, "after the rest");
+    assert_eq!(code().as_deref(), Some(CODE_OF_RIVAL), "after the rest");
     // What `Work::leaves_nothing` does next, each time Sable is closed.
-    strip(&own.0, &|exe| exe == Path::new(EXE)).unwrap();
-    assert_eq!(own.0.read(at), theirs, "after what follows the rest");
+    strip(&own.0, &world(), &|exe| exe == Path::new(EXE)).unwrap();
+    assert_eq!(code().as_deref(), Some(CODE_OF_RIVAL), "after what follows");
 }
