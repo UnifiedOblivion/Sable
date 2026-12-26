@@ -145,6 +145,8 @@ pub struct Orders {
     all: bool,
     /// They took back something it knows.
     turned: bool,
+    /// The numbers in the words.
+    numbers: Vec<u64>,
 }
 /// Reads a request part by part. What only wants to know something may stand
 /// beside what orders something: "read Discord and quit Steam".
@@ -174,6 +176,7 @@ pub fn orders(said: &str, cx: &Context) -> Orders {
         return found;
     }
     found.all = true;
+    found.numbers = task::frame::numbers(said);
     let reads: Vec<bool> = parts.iter().map(|p| reads(p.1, cx)).collect();
     let named: Vec<Option<String>> = parts.iter().map(|p| names(p.1, cx)).collect();
     // "It" is the app that was named last before it.
@@ -320,7 +323,7 @@ impl Orders {
     /// was read: then only a request that is known to its last word counts.
     pub fn on(&self, act: &Act, read: bool, cx: &Context) -> Reader {
         let any = |is: &dyn Fn(&Act) -> bool| self.acts.iter().any(is);
-        let same = any(&|a| same(a, act, cx));
+        let same = any(&|a| same(a, act, cx) && self.by_as_much(a, act));
         // Most people say "close" for both. To quit is more than that word
         // says, and so it is not the very same.
         let quits = matches!(act, Act::Quit { force: false, .. })
@@ -344,6 +347,18 @@ impl Orders {
         } else {
             Reader::Unsure
         }
+    }
+    /// Whether a level goes by the amount that was said. "A little louder" has
+    /// none, and there the one of the reader is a guess as well.
+    fn by_as_much(&self, ours: &Act, act: &Act) -> bool {
+        let by = |act: &Act| match act {
+            Act::Level {
+                to: Level::By(n), ..
+            } => Some(*n),
+            _ => None,
+        };
+        let said = |n: i8| self.numbers.contains(&n.unsigned_abs().into());
+        by(ours) == by(act) || !by(ours).is_some_and(said)
     }
     /// The browser they name for this work in one.
     pub fn browser_for(&self, what: &Web) -> Option<&str> {

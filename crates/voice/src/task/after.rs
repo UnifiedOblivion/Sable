@@ -531,3 +531,83 @@ fn one_tab_is_closed_once_whatever_its_browser_is_called() {
         assert_eq!((seen.did.len(), seen.asked.len()), (2, 0), "{seen:?}");
     }
 }
+
+// ---- How much ----
+
+#[test]
+fn an_amount_that_was_said_is_that_amount() {
+    let turned = |said: &str, change: &str, percent: Option<i64>| {
+        let level = json!({"change": change, "of": "pc", "app": null, "percent": percent});
+        let calls = vec![call("level", &level.to_string())];
+        let seen = after(
+            said,
+            "Discord",
+            calls,
+            "List 1\n1 item \"Hello\"",
+            "“Discord”",
+        );
+        (seen.did.len() > 1, seen.asked.len())
+    };
+    for (said, change, percent) in [
+        ("Read Discord and turn the volume up by 1 percent", "up", 20),
+        ("Read Discord and turn the volume up by 1 percent", "up", 2),
+        (
+            "Read Discord and turn the volume up by 10 percent",
+            "up",
+            20,
+        ),
+        (
+            "Read Discord and turn the volume up by ten percent",
+            "up",
+            20,
+        ),
+        (
+            "Read Discord and turn the volume down by 5 percent",
+            "down",
+            15,
+        ),
+    ] {
+        let got = turned(said, change, Some(percent));
+        assert_eq!(got, (false, 1), "{said}: {percent}");
+    }
+    for (said, change, percent) in [
+        (
+            "Read Discord and turn the volume up by 1 percent",
+            "up",
+            Some(1),
+        ),
+        (
+            "Read Discord and turn the volume up by ten percent",
+            "up",
+            Some(10),
+        ),
+        (
+            "Read Discord and turn the volume up a little",
+            "up",
+            Some(5),
+        ),
+        ("Read Discord and turn the volume up a little", "up", None),
+        ("Read Discord and turn the volume up a bit", "up", Some(15)),
+        ("Read Discord and turn the volume down", "down", Some(20)),
+    ] {
+        let got = turned(said, change, percent);
+        assert_eq!(got, (true, 0), "{said}: {percent:?}");
+    }
+}
+/// And one step is one step, however small.
+#[test]
+fn a_step_is_not_done_twice_after_a_text() {
+    let steps = |said: &str, percent: i64| {
+        let level = json!({"change": "up", "of": "pc", "app": null, "percent": percent});
+        let calls = vec![call("level", &level.to_string()); 2];
+        let list = "List 1\n1 item \"Hello\"";
+        let seen = after(said, "Discord", calls, list, "“Discord”");
+        (seen.did.len() - 1, seen.asked.len())
+    };
+    let said = "Read Discord, turn the volume up by 10 percent and pause";
+    assert_eq!(steps(said, 10), (1, 1));
+    let said = "Read Discord, turn the volume up and pause";
+    assert_eq!(steps(said, 20), (1, 1));
+    let said = "Read Discord, turn the volume up, turn the volume up and pause";
+    assert_eq!(steps(said, 10), (2, 0));
+}

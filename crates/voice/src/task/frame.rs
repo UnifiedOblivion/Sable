@@ -1641,6 +1641,10 @@ fn texts(act: &Act) -> Vec<String> {
     fold(&text)
 }
 
+/// The numbers that were said in a request.
+pub fn numbers(said: &str) -> Vec<u64> {
+    Numbers::of(&Request::read(said, None)).0
+}
 /// The numbers of a request, in figures and in English words.
 struct Numbers<'a>(Vec<u64>, &'a Request);
 impl<'a> Numbers<'a> {

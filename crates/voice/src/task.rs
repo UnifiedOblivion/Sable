@@ -895,8 +895,24 @@ impl Run<'_> {
             // it, once something was read.
             Act::Look { app, .. } if read && self.orders().works(app, &cx) => Reader::Against,
             Act::Look { .. } | Act::Work { .. } => Reader::Unsure,
-            _ => self.orders().on(act, read, &cx),
+            _ => match self.orders().on(act, read, &cx) {
+                // "Up by 10 percent" done twice is 20.
+                Reader::Same if read && self.is_a_step_more(act) => Reader::Unsure,
+                reader => reader,
+            },
         }
+    }
+    /// Whether a level was turned as often as they said to already.
+    fn is_a_step_more(&mut self, act: &Act) -> bool {
+        let step = |act: &&Act| {
+            let to = match act {
+                Act::Level { to, .. } => Some(to),
+                _ => None,
+            };
+            matches!(to, Some(Level::By(_) | Level::Of(_)))
+        };
+        let done = self.seen.iter().filter(step).count();
+        step(&act) && done >= self.orders().acts().iter().filter(step).count()
     }
     fn orders(&mut self) -> &Orders {
         let (words, cx) = (self.words, around(self.config));
