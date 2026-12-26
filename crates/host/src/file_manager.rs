@@ -392,6 +392,49 @@ fn a_change_that_stopped_halfway_is_not_called_undone() {
     }
     assert_eq!(trouble(End::Done, &halfway), None);
 }
+/// From a key that an uninstaller clears to the process that puts it right, and
+/// from giving up to the message for the thread of the shell and its words.
+#[test]
+fn an_uninstaller_is_heard_and_what_came_of_it_is_said() {
+    use super::files::take::tests::Held;
+    use std::time::{Duration, Instant};
+    let shell = unsafe { GetCurrentThreadId() };
+    let tell = move || unsafe {
+        let _ = PostThreadMessageW(shell, FOLDERS, WPARAM(0), LPARAM(0));
+    };
+    let told = || unsafe {
+        let mut msg = MSG::default();
+        PeekMessageW(&mut msg, None, FOLDERS, FOLDERS, PM_REMOVE).as_bool()
+    };
+    let within = |what: &str, so: &dyn Fn() -> bool| {
+        let from = Instant::now();
+        while !so() {
+            assert!(from.elapsed() < Duration::from_secs(20), "{what}");
+            std::thread::sleep(Duration::from_millis(10))
+        }
+    };
+    told();
+    let held = Held::default();
+    let mut handover: Handover = Handover {
+        listening: Some(held.heard(true, tell)),
+        ..Default::default()
+    };
+    for _ in 0..3 {
+        held.loses(Held::COMMAND);
+        within("a process puts it right", &|| held.has(Held::COMMAND));
+        assert!(!told() && handover.given_up().is_none());
+        // It counts once that process has ended.
+        std::thread::sleep(Duration::from_millis(500))
+    }
+    held.loses(Held::COMMAND);
+    within("it is told that it was given up", &told);
+    assert_eq!(handover.given_up(), Some(UNDONE));
+    // Windows refuses instead.
+    handover.listening = Some(held.heard(false, tell));
+    within("it is told again", &told);
+    assert_eq!(handover.given_up(), Some(NOT_ALLOWED));
+    assert!(!held.has(Held::COMMAND));
+}
 /// With a watch that only counts, so that no window of this PC is touched.
 #[test]
 fn nothing_watches_file_explorer_until_it_is_asked_to() {

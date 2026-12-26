@@ -518,8 +518,85 @@ pub fn standing() -> Standing {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
+    use platform_win::folders::registry::TEST_ROOT;
+    use std::time::Duration;
+    use windows::{
+        core::w,
+        Win32::System::Registry::{RegDeleteKeyW, RegDeleteTreeW, HKEY_CURRENT_USER},
+    };
+
+    /// Folders that this very test has, in a key of its own.
+    pub struct Held(String);
+    impl Default for Held {
+        fn default() -> Self {
+            let id = windows::core::GUID::new().unwrap().to_u128();
+            let held = Self(format!("{id:032x}"));
+            let me = std::env::current_exe().unwrap();
+            let claim = Claim {
+                exe: me.to_str().unwrap(),
+                copy: &copy_of(&me),
+                classes: CLASSES,
+            };
+            let pen = held.root().pen().unwrap();
+            claim::take(&pen, &claim, &[], &World::real(), &mut |_| Ok(())).unwrap();
+            held
+        }
+    }
+    impl Held {
+        pub const COMMAND: &str = r"Classes\Directory\shell\open\command";
+        fn root(&self) -> Root {
+            Root::test(&self.0).unwrap()
+        }
+        pub fn has(&self, at: &str) -> bool {
+            self.root().has(at)
+        }
+        /// As an uninstaller does.
+        pub fn loses(&self, at: &str) {
+            let at = HSTRING::from(self.root().path(at));
+            let gone = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &at) };
+            gone.ok().unwrap()
+        }
+        /// What a running Sable has, but that a process of this test stands in
+        /// for `sable.exe`. Where it is not `let_in` Windows refuses it.
+        pub fn heard(&self, let_in: bool, tell: impl FnOnce() + Send + 'static) -> Listening {
+            let name = self.0.clone();
+            let mend = move || {
+                let ran = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "--ignored", "files::take::tests::mends"])
+                    .env(TEST_ROOT, if let_in { &name } else { "no name" })
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+                match ran.unwrap().success() {
+                    true => End::Done,
+                    false => End::Failed,
+                }
+            };
+            let pace = Pace {
+                quiet: Duration::from_millis(100),
+                refused: Duration::from_millis(100),
+                ..Pace::REAL
+            };
+            Listening::over(self.root(), pace, mend, tell).unwrap()
+        }
+    }
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.loses("");
+            unsafe {
+                let _ = RegDeleteKeyW(HKEY_CURRENT_USER, w!(r"Software\SableTest"));
+            }
+        }
+    }
+    /// The process that `Held::heard` starts.
+    #[test]
+    #[ignore = "Started by another test"]
+    fn mends() {
+        assert!(std::env::var_os(TEST_ROOT).is_some());
+        assert_eq!(with_pen(|work| work.mend()), End::Done);
+    }
     #[test]
     fn a_code_says_how_it_went() {
         let all = [
