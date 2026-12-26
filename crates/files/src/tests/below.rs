@@ -8,6 +8,7 @@ use crate::{
     words, Found,
 };
 use platform_win::listing::{Place, Reached, Trouble};
+mod fourth;
 mod review;
 mod second;
 mod third;

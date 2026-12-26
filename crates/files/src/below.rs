@@ -298,7 +298,8 @@ impl Pane {
         f.take_back(&found);
         f.set_filter(&self.filter.text);
         f.top = f.top.clamp(0., f.most(&g, room.high));
-        let changed = stale || !f.called.is_empty() || !f.gone.is_empty();
+        let known = !f.called.is_empty() || !f.gone.is_empty() || !f.renewed.is_empty();
+        let changed = stale || known;
         self.slide = None;
         self.drift = Drift::from(f.top);
         self.forget_order();
@@ -307,7 +308,7 @@ impl Pane {
             wants.extend(self.sort_by(sort, room))
         }
         if changed {
-            wants.extend(self.again(now))
+            wants.extend(self.again_from_now(now))
         }
         wants
     }
@@ -470,7 +471,15 @@ impl Folder {
             names.insert(found.called_now(*i), None);
         }
         ids.remove(&0);
+        // A number that two of them have says nothing: the file has two names.
         let mut twice = HashSet::new();
+        let mut once = HashSet::new();
+        for i in own.iter().filter(|i| !found.gone.contains_key(i)) {
+            let id = found.list.id(*i as usize);
+            if !once.insert(id) {
+                twice.insert(id);
+            }
+        }
         for at in 0..self.list.len() {
             let id = self.list.id(at);
             if let Some(slot) = ids.get_mut(&id) {
@@ -515,7 +524,14 @@ impl Folder {
             let to = all.iter().map(|i| same.get(i).copied());
             to.collect()
         };
+        let mut there = HashSet::new();
+        self.renewed.clear();
         for (i, to) in same.iter().filter(|(i, _)| !found.gone.contains_key(i)) {
+            there.insert(*to);
+            let (id, its) = (found.list.id(*i as usize), list.id(*to as usize));
+            if id != 0 && its != 0 && id != its {
+                self.renewed.insert(*to);
+            }
             let name = found.called_now(*i);
             if name == list.name(*to as usize) {
                 self.called.remove(to);
@@ -532,7 +548,9 @@ impl Folder {
             self.called.insert(*to, called);
         }
         let gone = here(found.gone.keys().copied().collect());
-        self.gone = gone.into_iter().flatten().map(|i| (i, false)).collect();
+        // One that was found once more with its new name is there.
+        let gone = gone.into_iter().flatten().filter(|i| !there.contains(i));
+        self.gone = gone.map(|i| (i, false)).collect();
         self.chosen.clear();
         for i in here(found.chosen.each().collect()).into_iter().flatten() {
             self.chosen.set(&list, i, true)

@@ -517,6 +517,15 @@ impl Pane {
         }
         self.set_out(self.visit(), Then::Again, self.view(), now)
     }
+    /// The same, where names are known that a reading under way may not have:
+    /// it began before them, and is not waited for.
+    pub(crate) fn again_from_now(&mut self, now: f64) -> Vec<Want> {
+        let older = self.going.as_ref().is_some_and(|g| g.then == Then::Again);
+        match older && !self.partly {
+            true => self.set_out(self.visit(), Then::Again, self.view(), now),
+            false => self.again(now),
+        }
+    }
     pub fn sort(&self) -> Sort {
         match (&self.order, &self.folder) {
             (Some((_, sort)), _) => *sort,

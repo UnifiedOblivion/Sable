@@ -59,8 +59,8 @@ fn a_file_that_got_a_second_name() {
     assert!(wrong.is_empty(), "{wrong:#?}")
 }
 /// What a search has found: the way, the name and the number of each.
-type Numbered<'a> = (&'a str, &'a str, u64);
-fn given(files: &[Numbered], end: bool) -> Found {
+pub(super) type Numbered<'a> = (&'a str, &'a str, u64);
+pub(super) fn given(files: &[Numbered], end: bool) -> Found {
     let list = Listing::sample_below(files.iter().map(|f| (f.0, f.1, 1, 9, 0)));
     let ids: Vec<u64> = files.iter().map(|f| f.2).collect();
     Found {
@@ -70,14 +70,14 @@ fn given(files: &[Numbered], end: bool) -> Found {
         held: Arc::new(()),
     }
 }
-fn here(files: &[(&str, u64)]) -> Loaded {
+pub(super) fn here(files: &[(&str, u64)]) -> Loaded {
     let list = Listing::sample(files.iter().map(|f| (f.0, 1, 9, 0)));
     let ids: Vec<u64> = files.iter().map(|f| f.1).collect();
     let mut all = laid(list.numbered(&ids), Default::default());
     all.path = HERE.into();
     all
 }
-fn is_read(s: &mut Stage, files: &[(&str, u64)]) {
+pub(super) fn is_read(s: &mut Stage, files: &[(&str, u64)]) {
     let read = s.f.wants().into_iter().find_map(|w| match w {
         Want::Read { ticket, .. } => Some(ticket),
         _ => None,
@@ -88,7 +88,7 @@ fn is_read(s: &mut Stage, files: &[(&str, u64)]) {
     s.f.lay()
 }
 /// These were found in a folder that holds `own`.
-fn has_found(own: &[(&str, u64)], found: &[Numbered], end: bool) -> (Stage, u64) {
+pub(super) fn has_found(own: &[(&str, u64)], found: &[Numbered], end: bool) -> (Stage, u64) {
     let mut s = Stage::new();
     s.f.motion = false;
     s.f.can.change = true;

@@ -139,3 +139,26 @@ fn a_saved_file_and_the_copy_of_the_old_one() {
         room.end()
     })
 }
+/// Last look: one file has two names in the folder. The first is chosen among
+/// the results, Escape, and something else is written into the folder.
+#[test]
+fn a_file_with_two_names_and_another_that_comes() {
+    on_stage(|| {
+        let room = Room::new("belowtwo");
+        room.file("here/report 1.txt", "the same");
+        let at = |name: &str| room.at("here").join(name);
+        std::fs::hard_link(at("report 1.txt"), at("report 2.txt")).unwrap();
+        find(&room, "report");
+        choose_at(&room, "here/report 1.txt");
+        key(Key::Escape, PLAIN);
+        key(Key::Escape, PLAIN);
+        room.file("here/another.txt", "another");
+        comes("another", |m| paths(m).contains(&at("another.txt")));
+        settle(200);
+        let gone = thrown_away(&room);
+        println!("in the bin: {gone:?}");
+        assert!(gone.is_empty() || gone == [at("report 1.txt")], "{gone:?}");
+        leave();
+        room.end()
+    })
+}
