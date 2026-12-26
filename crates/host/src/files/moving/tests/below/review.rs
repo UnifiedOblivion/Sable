@@ -112,3 +112,30 @@ fn escape_and_delete_in_one_breath() {
         room.end()
     })
 }
+/// Third look: a program saves a file and keeps the old one under a name that
+/// the filter does not match. The saved one is chosen, and Escape.
+#[test]
+fn a_saved_file_and_the_copy_of_the_old_one() {
+    on_stage(|| {
+        let room = Room::new("belowsaved");
+        room.file("here/report.txt", "last year");
+        room.file("here/other.txt", "another");
+        find(&room, "report");
+        let at = |name: &str| room.at("here").join(name);
+        std::fs::rename(at("report.txt"), at("old.bak")).unwrap();
+        room.file("here/report.txt", "this year");
+        look_again();
+        choose_at(&room, "here/report.txt");
+        // The search goes, and then the filter.
+        key(Key::Escape, PLAIN);
+        key(Key::Escape, PLAIN);
+        comes("the folder", |m| paths(m).contains(&at("old.bak")));
+        settle(200);
+        let shown = manager(paths).unwrap();
+        let gone = thrown_away(&room);
+        println!("shown {shown:?}, in the bin: {gone:?}");
+        assert!(gone.is_empty() || gone == [at("report.txt")], "{gone:?}");
+        leave();
+        room.end()
+    })
+}
