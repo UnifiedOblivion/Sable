@@ -2,6 +2,7 @@
 //! room: of three files with one name it is the one that was chosen.
 use super::{apart::apart, *};
 use ::files::Reach;
+mod review;
 
 /// What is in each says where it was made.
 const THREE: [&str; 3] = [
