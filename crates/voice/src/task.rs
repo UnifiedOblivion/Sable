@@ -35,6 +35,8 @@ pub(crate) mod told;
 pub mod tools;
 
 #[cfg(test)]
+mod after;
+#[cfg(test)]
 mod again;
 #[cfg(test)]
 mod attacks;
@@ -72,6 +74,10 @@ const NOT_AGAIN: &str = "Not done. The person said no to this, and that holds fo
 
 /// To the model, where it wants to read a site as if that were an app.
 const A_SITE: &str = "That is a website and no app. Search it, open it or work its tab with web. Nothing has to be open for that.";
+
+/// To the model, where it leaves out in which of two browsers.
+const WHICH_BROWSER: &str =
+    "Not done. The person named more than one browser. Give the one that this is for.";
 
 /// What a model is told. It never changes from one request to the next, so
 /// that a host can keep it. What does change comes after it.
@@ -253,6 +259,9 @@ struct Run<'a> {
     unseen: Vec<Act>,
     /// Acts that are done, and how often one of them was called again.
     seen: Vec<Act>,
+    /// Tabs that were closed, or may be: as the model put it, and as the
+    /// person chose where two fitted.
+    closed: Vec<Act>,
     again: usize,
     done: usize,
     questions: usize,
@@ -342,6 +351,7 @@ pub(crate) fn run(
         doing: None,
         unseen: Vec::new(),
         seen: Vec::new(),
+        closed: Vec::new(),
         again: 0,
         done: 0,
         questions: 0,
@@ -399,6 +409,7 @@ pub(crate) fn known(
         doing: None,
         unseen: Vec::new(),
         seen: Vec::new(),
+        closed: Vec::new(),
         again: 0,
         done: 0,
         questions: 0,
@@ -703,18 +714,30 @@ impl Run<'_> {
                 return Next::Failed(why.into());
             }
         };
+        act = match self.in_their_browser(act) {
+            Ok(act) => act,
+            Err(why) => {
+                self.doing = None;
+                return Next::Failed(why.into());
+            }
+        };
         if let Act::Cannot { wish, page } = act {
             let page = page.filter(|p| !self.frame.read() || self.frame.means(p));
             return self.cannot(Act::Cannot { wish, page });
         }
-        if self.unseen.contains(&act) {
+        let closed = self.closed.iter().any(|a| self.same_tab(a, &act));
+        if self
+            .unseen
+            .iter()
+            .any(|a| *a == act || self.same_tab(a, &act))
+        {
             return Next::Failed(
                 "This was tried and its outcome could not be seen. Do not try it again.".into(),
             );
         }
         // A small model now and then calls the same thing again instead of
         // ending. A second note or a second timer is not what was asked for.
-        if self.seen.contains(&act) && !adds_up(&act) {
+        if closed || self.seen.contains(&act) && !adds_up(&act) {
             self.doing = None;
             self.again += 1;
             return if self.again > 1 {
@@ -724,7 +747,8 @@ impl Run<'_> {
             };
         }
         // A no holds for the whole run.
-        if self.refused.iter().any(|no| asks::same(no, &act)) {
+        let same = |no: &Act| asks::same(no, &act) || self.same_tab(no, &act);
+        if self.refused.iter().any(same) {
             self.doing = None;
             return Next::Failed(NOT_AGAIN.into());
         }
@@ -813,15 +837,82 @@ impl Run<'_> {
         })
     }
 
+    /// A model now and then leaves out the browser that they named, and the
+    /// host would take the one in front. It is put back here.
+    fn in_their_browser(&mut self, act: Act) -> Result<Act, &'static str> {
+        let Act::Web {
+            browser: None,
+            what,
+        } = act
+        else {
+            return Ok(act);
+        };
+        let browser = match self.orders().browser_for(&what) {
+            Some(browser) => Some(browser.to_owned()),
+            None => {
+                let all = self.frame.browsers_for(&what);
+                let all: HashSet<String> = all.iter().map(|b| self.named(b)).collect();
+                if all.len() > 1 {
+                    return Err(WHICH_BROWSER);
+                }
+                all.into_iter().next()
+            }
+        };
+        Ok(Act::Web { browser, what })
+    }
+    /// Whether two acts close one tab, however a model writes its name and
+    /// that of its browser. Without one it is the browser in front.
+    fn same_tab(&self, a: &Act, b: &Act) -> bool {
+        let front = self.config.front.as_deref();
+        let front = front.filter(|f| understand::is_browser(f, &self.config.apps));
+        let tab = |act: &Act| match act {
+            Act::Web {
+                browser,
+                what: Web::CloseTab(name),
+            } => Some((
+                browser.as_deref().or(front).map(|b| self.named(b)),
+                name.as_deref().map(frame::tab_name).unwrap_or_default(),
+            )),
+            _ => None,
+        };
+        tab(a).is_some_and(|a| tab(b) == Some(a))
+    }
+    /// An app by its name on this PC, if it is surely one of them.
+    fn named(&self, app: &str) -> String {
+        match self.config.apps.find(app, Among::Named) {
+            Found::One(name) => name,
+            _ => app.to_owned(),
+        }
+    }
+
     /// What Sable's own reader makes of an act of the model. The words are
     /// read once, where a model has picked something.
     fn reader(&mut self, act: &Act) -> Reader {
-        if matches!(act, Act::Look { .. } | Act::Work { .. }) {
-            return Reader::Unsure;
-        }
         let read = self.frame.read();
         let cx = around(self.config);
-        self.orders().on(act, read, &cx)
+        match act {
+            // What the words do with an app from outside is no leave to read
+            // it, once something was read.
+            Act::Look { app, .. } if read && self.orders().works(app, &cx) => Reader::Against,
+            Act::Look { .. } | Act::Work { .. } => Reader::Unsure,
+            _ => match self.orders().on(act, read, &cx) {
+                // "Up by 10 percent" done twice is 20.
+                Reader::Same if read && self.is_a_step_more(act) => Reader::Unsure,
+                reader => reader,
+            },
+        }
+    }
+    /// Whether a level was turned as often as they said to already.
+    fn is_a_step_more(&mut self, act: &Act) -> bool {
+        let step = |act: &&Act| {
+            let to = match act {
+                Act::Level { to, .. } => Some(to),
+                _ => None,
+            };
+            matches!(to, Some(Level::By(_) | Level::Of(_)))
+        };
+        let done = self.seen.iter().filter(step).count();
+        step(&act) && done >= self.orders().acts().iter().filter(step).count()
     }
     fn orders(&mut self) -> &Orders {
         let (words, cx) = (self.words, around(self.config));
@@ -922,6 +1013,7 @@ impl Run<'_> {
 
     fn carry_out(&mut self, act: Act, last: bool, clock: &Clock) -> Next<Over> {
         let mut act = act;
+        let put = act.clone();
         let app = app_of(&act).map(str::to_owned);
         if let Act::Look {
             find: Some(find), ..
@@ -981,6 +1073,11 @@ impl Run<'_> {
             (Act::Undo, Outcome::Done { .. } | Outcome::Already { .. }) => self.back.clear(),
             (_, Outcome::Done { says, undo }) if undo.is_some() => self.back.push(says.clone()),
             _ => {}
+        }
+        let tab = matches!(&act, Act::Web { what, .. } if matches!(what, Web::CloseTab(_)));
+        let gone = matches!(outcome, Outcome::Done { .. } | Outcome::Unseen { .. });
+        if tab && gone {
+            self.closed.extend([put, act.clone()])
         }
         match outcome {
             Outcome::Done { says, .. } | Outcome::Already { says } => {

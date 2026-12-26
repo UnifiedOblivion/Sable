@@ -261,12 +261,15 @@ pub fn yours(name: &str) -> bool {
     let text = format!(" {} ", words.join(" "));
     says(&words, &text, SECRETS) || says(&words, &text, BUYS) || price(name, &words)
 }
+/// The sign of a currency.
+pub fn currency(c: char) -> bool {
+    matches!(c, '$' | '€' | '£' | '¥' | '￥' | '\u{20a0}'..='\u{20bf}')
+}
 /// Whether there is a price in a name: "Get $4.99", "49 kr", "¥600".
 fn price(name: &str, words: &[String]) -> bool {
     let digit = |w: &String| w.starts_with(|c: char| c.is_ascii_digit());
-    let sign = |c: char| matches!(c, '$' | '€' | '£' | '¥' | '￥' | '\u{20a0}'..='\u{20bf}');
     words.iter().any(digit)
-        && (name.contains(sign)
+        && (name.contains(currency)
             || name.contains(['円', '元', '원'])
             || words.windows(2).any(|w| {
                 digit(&w[0]) && MONEY.contains(&&*w[1]) || digit(&w[1]) && MONEY.contains(&&*w[0])
@@ -467,6 +470,21 @@ pub const WHICH: &[&str] = &[
 ];
 /// Before the browser that a tab is in.
 pub const INSIDE: &[&str] = &["in|im|inside|dans|en|em|nel|w|we|в|у"];
+/// The same before an app that something is done in: "on Slack".
+pub const ON_IT: &[&str] = &["on|auf|sur|su|no|na|op|pa|на|i|v|在"];
+/// The same where a language puts it behind the name.
+pub const IN_IT: &[&str] = &["ssa|issa|lla|illa|de|da|te|ta|で|에서|里|上"];
+/// Brings an app to the front.
+pub const OPENS: &[&str] = &[
+    "open|launch|start|go|switch|offne|starte|geh|wechsle|ouvre|lance|va|abre|ve|apri|vai|abra|otworz|открой|запусти|ac|avaa",
+    "開いて|打开|打開|열어",
+];
+/// Reads what is there, and does not only tell what was found.
+pub const READS_IT: &[&str] = &[
+    "read|check|lies|lese|lis|lee|leggi|leia|lees|przeczytaj|прочитай|прочти|oku|読ん|読み|读|讀|읽어",
+];
+/// Shows it to the person, who then reads it.
+pub const SHOWS: &[&str] = &["show|zeig*|montre|affiche|muestra*|mostra*|toon|pokaz|покажи"];
 /// It is closed already, in languages where that begins like the order.
 pub const CLOSED: &[&str] = &[
     "閉じた|閉じてた|閉じてる|閉じてい|关闭的|关掉的|關閉的|關掉的|关闭了|关掉了|닫은|닫힌|닫았",
@@ -520,6 +538,32 @@ pub const TOWARDS: &[&str] = &[
 ];
 pub const ARTICLES: &[&str] = &[
     "the|a|an|my|our|der|die|das|den|dem|ein|eine|einen|meine|meinem|le|les|un|une|mon|ma|el|la|los|las|una|mi|il|lo|o|os|um|uma|meu|minha|de|het|een|mijn",
+];
+/// Sends what was written. "But don't send it" still wants it written.
+pub const SENDS: &[&str] = &[
+    "send|sending|sende|senden|schick*|abschick*|envoie|envoyer|envoies|envia|enviar|envies|manda|mandar|mandes|envie|invia*|stuur|versturen|verzend*|wysyl*|wyslij|отправ*|gonder*|送信|送ら|发送|發送|보내",
+];
+/// What else people say to have something written, and around it. A name that
+/// is one of these is known as one by where it stands.
+pub const PUTS: &[&str] = &[
+    "send|post|answer|put|insert|paste|open|read|let|know|it|off|only|back",
+    "schick|schicke|sende|antworte|tippe|offne|lies|lass|wissen|bescheid|es|ab",
+    "envoie|reponds|tape|mets|ouvre|envia|manda|responde|pon|abre|ad|invia|rispondi|metti|apri|mande|envie|responda|abra",
+    "stuur|antwoord|zet|wyslij|odpisz|otworz|отправь|ответь|открой|gonder",
+    "で|に|へ|送って|送信して|書いて|入力して|返信して|さん|ちゃん|くん|様|在|里|给|給|发|發|发送|發送|写|寫|输入|에서|에게|한테|라고|이라고|보내줘|보내|써줘|써|입력해|님|씨",
+];
+/// Where in a text something is written: "at the end of the document".
+pub const SPOTS: &[&str] = &[
+    "end|start|beginning|top|bottom|line|ende|anfang|zeile|fin|debut|ligne|final|principio|linea|fine|inizio|inicio|fim|linha|einde|begin|regel",
+];
+/// Everything that is known to be no name where it stands around a text.
+pub const SMALL: [&[&str]; 11] = [
+    TOWARDS, ARTICLES, FIELDS, FILLERS, BESIDE_IT, JOINS, MARKS, WRITES, SEEKS, AROUND, PUTS,
+];
+/// Takes away what stands in a field.
+pub const CLEARS: &[&str] = &[
+    "clear|empty|erase|wipe|delete|remove|leere|leeren|losch*|entfern*|efface*|vide|vider|supprime*|borra*|vacia*|limpia*|elimina*|cancella*|svuota*|apaga*|limpa*|exclui*|wis|leeg*|verwijder*|wyczysc*|usun*|очист*|удали*|сотри*|temizle*|sil",
+    "消して|消去|削除|クリア|清空|清除|删除|刪除|지워|지우|삭제|비워",
 ];
 /// A field to search with. What is written there is told to nobody.
 pub const SEARCHES: &[&str] = &[

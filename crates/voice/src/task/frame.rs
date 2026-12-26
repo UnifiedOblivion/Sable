@@ -787,6 +787,30 @@ impl Frame {
         at.filter(|at| self.says_only(p.from..*at, &[], &[], &wish))
             .unwrap_or(p.from)
     }
+    /// The browsers that they say this work is to be done in: "in Vivaldi",
+    /// where the tab or the page is spoken of. "Close Vivaldi and open
+    /// YouTube" names it for something else.
+    pub fn browsers_for(&self, what: &Web) -> Vec<String> {
+        let parts = &self.said.parts;
+        let one = parts.iter().filter(|p| !p.empty()).count() == 1;
+        let of_it = |n: usize| match what {
+            _ if one => true,
+            Web::Open(to) => matches!(self.site(to), About::Parts(p) if p.contains(&n)),
+            Web::Search { text, .. } => self.holds(text).contains(&n),
+            _ => parts[n].says(TABS),
+        };
+        let mut found: Vec<String> = Vec::new();
+        for a in self.said.apps.iter().filter(|a| !a.quoted && a.from > 0) {
+            let tokens = &self.said.tokens;
+            let words: Vec<&str> = tokens[a.from..a.to].iter().map(|t| &*t.fold).collect();
+            let name = words.join(" ");
+            let inside = is(&tokens[a.from - 1].fold, INSIDE);
+            if inside && !parts[a.part].out() && of_it(a.part) && self.is_browser(&name) {
+                found.push(name)
+            }
+        }
+        found
+    }
     /// Whether the words close one tab: the one in front, or this one if it
     /// has a name. What they say beside that may be which one they mean, and
     /// a model cannot tell Sable "the second" or "the one on the right".
@@ -1013,12 +1037,7 @@ impl Frame {
         let asks = self.asks() || self.only_asks() && !shows;
         match (self.about(act), act) {
             (About::Unnamed, _) => return refuse,
-            // Named to be left alone is not named to be read.
-            (About::Parts(named), Act::Look { .. })
-                if named.iter().any(|n| !self.said.parts[*n].out()) =>
-            {
-                return Verdict::Do
-            }
+            (_, Act::Look { app, .. }) if self.wanted_inside(app, reader) => return Verdict::Do,
             (_, Act::Look { .. }) => {}
             // A text can own the site that goes by the name they said. So
             // they see where it leads, unless they said all of it.
@@ -1041,6 +1060,74 @@ impl Frame {
         } else {
             Verdict::Ask(vec![])
         }
+    }
+
+    /// Whether they want something that is inside the window of an app, so
+    /// that it may be read after another one. "Minimize Chrome" names it, and
+    /// needs nothing of what stands in it. `reader` is `Against` where its
+    /// name is taken for such an act.
+    fn wanted_inside(&self, app: &str, reader: Reader) -> bool {
+        // Each step in a window needs another look at it.
+        let same = |a: &Act| matches!(a, Act::Look { app: b, .. } if app_key(b) == app_key(app));
+        if self.tried.iter().any(same) {
+            return true;
+        }
+        let parts = &self.said.parts;
+        let looks = |p: &Part| {
+            !p.out() && (p.asks || p.writes || p.seeks && !p.says(SHOWS) || p.says(READS_IT))
+        };
+        // "Check Discord and Slack": the one word is for both.
+        let bare = |n: usize| {
+            let named: usize = self.apps_in(n).map(|a| a.to - a.from).sum();
+            named > 0 && named == parts[n].to - parts[n].from
+        };
+        let looks_at = |n: usize| {
+            let first = (0..=n).rev().find(|k| !bare(*k)).unwrap_or(n);
+            !parts[n].out() && looks(&parts[first])
+        };
+        let (named, points) = self.places(app);
+        if named.iter().chain(&points).any(|n| looks_at(*n)) {
+            return true;
+        }
+        // "Open Slack and read the last message".
+        let opened = |n: usize| {
+            let next = parts.get(n + 1).filter(|p| looks(p));
+            let told = |p: &Part| p.asks && !p.says(READS_IT);
+            !parts[n].out()
+                && parts[n].says(OPENS)
+                && next.is_some_and(|p| !told(p) && self.apps_in(n + 1).next().is_none())
+        };
+        if named.iter().any(|n| opened(*n)) {
+            return true;
+        }
+        // "Star the first mail in Outlook": what is done there no list knows.
+        // A tab is worked without a look, and so is a window.
+        let places = self.said.places(&Self::app_names(app));
+        let inside = |a: &At| {
+            let p = &parts[a.part];
+            let before = self.said.tokens[p.from..a.from].iter().rev();
+            let mut before = before.skip_while(|t| is(&t.fold, ARTICLES));
+            let into = |t: &Token| is(&t.fold, INSIDE) || is(&t.fold, ON_IT);
+            // "Slackissa", "Slack'te", "Slackで".
+            let words = &self.said.tokens[a.from..(a.to + 2).min(p.to)];
+            let glued = words.iter().skip(1).take_while(|t| t.glued);
+            let word: String = words
+                .iter()
+                .take(1)
+                .chain(glued)
+                .map(|t| &*t.fold)
+                .collect();
+            let ending = |name: &String| {
+                let rest = word.strip_prefix(fold(name).concat().as_str());
+                rest.is_some_and(|rest| patterns(IN_IT).any(|e| rest.starts_with(e)))
+            };
+            let around = [TABS, WINDOWS, UP, DOWN];
+            !a.quoted
+                && !p.out()
+                && (before.next().is_some_and(into) || Self::app_names(app).iter().any(ending))
+                && !around.iter().any(|l| p.says(l))
+        };
+        reader != Reader::Against && places.iter().any(inside)
     }
 
     /// Whether an act that names no app, like a restart, can be in the words
@@ -1100,10 +1187,16 @@ impl Frame {
                 let to = Goes {
                     field: &row.name,
                     app: &view.app,
-                    search: any(&row.name, SEARCHES),
+                    window: &view.window,
+                    search: own::search_box(&row.name),
                 };
-                // What stood in the field before is the host's to ask about.
-                if !text.is_empty() && !own::is_theirs(&self.said, self.own, text, &to) {
+                // What stood in the field before is the host's to ask about,
+                // but for a text that only takes it away.
+                let theirs = match text.is_empty() {
+                    true => row.empty || self.clears(to.search),
+                    false => own::is_theirs(&self.said, self.own, text, &to),
+                };
+                if !theirs {
                     outside.push(Shown::Text {
                         field: row.shown(step.on),
                         text: text.clone(),
@@ -1141,6 +1234,13 @@ impl Frame {
         }
     }
 
+    /// Whether they want a field emptied, or look for something else than what
+    /// a search box still has in it.
+    fn clears(&self, search: bool) -> bool {
+        let parts = self.said.parts.iter().filter(|p| !p.out());
+        let mut parts = parts.filter(|p| p.says(CLEARS) || search && (p.seeks || p.says(SEEKS)));
+        parts.next().is_some()
+    }
     /// The words of a name that say something, without the name of an app
     /// they stand in: "Mute", not "the" and not "Discord".
     fn telling(&self, name: &str) -> Vec<String> {
@@ -1498,6 +1598,15 @@ fn about_any_app(done: &[Act]) -> bool {
     })
 }
 
+/// The words of a tab that tell it from others: "YouTube" for "the YouTube
+/// tab", and none for "this tab".
+pub fn tab_name(name: &str) -> Vec<String> {
+    let small = |w: &String| {
+        let lists = [TABS, ARTICLES, ON_SCREEN, IN_SIGHT];
+        lists.iter().any(|l| is(w, l))
+    };
+    fold(name).into_iter().filter(|w| !small(w)).collect()
+}
 /// Whether a part says to turn the sound off, or on.
 fn mutes(part: &Part) -> Option<bool> {
     let (on, off) = (part.says(ON), part.says(OFF));
@@ -1563,6 +1672,10 @@ fn texts(act: &Act) -> Vec<String> {
     fold(&text)
 }
 
+/// The numbers that were said in a request.
+pub fn numbers(said: &str) -> Vec<u64> {
+    Numbers::of(&Request::read(said, None)).0
+}
 /// The numbers of a request, in figures and in English words.
 struct Numbers<'a>(Vec<u64>, &'a Request);
 impl<'a> Numbers<'a> {
@@ -1619,6 +1732,8 @@ struct Row {
     name: String,
     kind: String,
     on: Option<bool>,
+    /// A field, and the list says that nothing is in it.
+    empty: bool,
 }
 impl Row {
     /// A number that stands in front of two lines names none, so that a name
@@ -1654,6 +1769,7 @@ impl Row {
                     "off" => Some(false),
                     _ => None,
                 },
+                empty: state.trim() == "empty",
             })
         }
         found
