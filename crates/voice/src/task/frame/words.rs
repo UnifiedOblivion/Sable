@@ -381,7 +381,7 @@ pub const POLITE: &[&str] = &[
 /// What a "please" or a "thank you" of more than one word is made of, beside
 /// [`FILLERS`]: "por favor", "s'il te plaît", "vielen Dank".
 pub const COURTESY: &[&str] = &[
-    "you|very|much|a|lot|cheers|thx|dankeschon|vielen|dank|besten|sehr|sil|te|vous|plait|beaucoup|por|per|favor|favore|muchas|mille|mil|muito|heel|erg|je|wel|bardzo|большое",
+    "you|very|much|a|lot|cheers|thx|be|kind|sei|lieb|nett|gentil|amable|dankeschon|vielen|dank|besten|sehr|sil|te|vous|plait|beaucoup|por|per|favor|favore|muchas|mille|mil|muito|heel|erg|je|wel|bardzo|большое",
 ];
 /// It was not meant.
 pub const JOKES: &[&str] = &[
@@ -392,12 +392,30 @@ pub const JOKES: &[&str] = &[
 pub const WAITS: &[&str] = &["wait|warte|wart|attends|espera|aspetta|wacht|подожди|зачекай"];
 /// It is not to be done yet, or only once something is so.
 pub const HOLD: &[&str] = &[
-    "when|once|until|till|wait|yet|later|before|after|unless|if|as soon as|hold on|not now",
+    "when|once|until|till|wait|yet|later|before|after|unless|if|as soon as|hold on|hang on|not now|keep it|leave it|give me a second|give me a sec|give me a minute|give me a moment|one moment|one second|just a second|just a moment|at the end",
+    "moment mal|einen moment|eine sekunde|gib mir kurz|am ende|lass es|un moment|une seconde|a la fin|un momento|un segundo|al final|un attimo|un secondo|alla fine|no fim",
     "wenn|sobald|nachdem|bevor|bis|warte|wart|erst|spater|falls|solange|quand|des que|lorsque|apres|avant|attends|jusqu*|pas encore|plus tard",
     "cuando|despues de|antes|espera|hasta|todavia|aun|mas tarde|en cuanto|quando|dopo che|dopo il|dopo la|prima|aspetta|finche|appena|piu tardi|depois de|depois que|espere|ate|ainda|assim que|mais tarde",
     "wanneer|zodra|nadat|voordat|wacht|totdat|straks|kiedy|gdy|zanim|czekaj|poczekaj|dopoki|jeszcze|jesli|pozniej|когда|после|пока|подожди|если|позже|еще|ещё|коли|після|поки|зачекай|якщо",
     "bekle|henuz|kun|odota|vasta|nar|vanta|innan|vent|pockej|dokud|jakmile|amikor|varj|miutan",
     "まで|あとで|後で|待って|たら|まだ|等|之后|之後|以后|以後|的时候|如果|나중에|기다려|까지|면 |아직",
+];
+/// Behind an order it is about that order: "and do it in an hour".
+pub const ABOUT_IT: &[&str] = &[
+    "do it|do that|do this|do so|if i do|should i|mach es|mach das|soll ich|hazlo|fais le|fallo",
+];
+/// Joins two things to do, or says when the one is to be done.
+pub const THEN_OR_LATER: &[&str] = &["luego|despues|dopo|depois"];
+/// A "no" alone answers something.
+pub const NO: &[&str] = &["no|nope|nah|nein|nee|non|nao|нет|ні|hayir|nej|nei|ei"];
+/// It is so until now: "I'm still using it".
+pub const STILL: &[&str] =
+    &["still|noch|encore|toujours|todavia|aun|sigo|ancora|ainda|nog|wciaz|еще|ещё|все еще|hala"];
+/// Says of an order what it is: "is a bad idea".
+pub const IS_SAID: &[&str] = &["is|was|would|ist|war|ware|fue|seria|era|etait|serait|sarebbe"];
+/// Has something said later. What it waits for holds nothing else up.
+pub const REMINDS: &[&str] = &[
+    "remind|wake|erinner*|weck*|rappelle*|reveille*|recuerda*|despierta*|ricorda*|svegliami|lembre*|lembra*|herinner*|przypomn*|напомни*|нагадай*|hatirlat*",
 ];
 /// Takes back a part of what stands before it, or puts a condition on it.
 pub const BUT: &[&str] = &[
@@ -434,9 +452,15 @@ pub const MOVES: &[&str] = &[
 pub const SOUND: &[&str] = &[
     "turn|set|volume|sound|audio|mach|mache|stell|stelle|dreh|drehe|schalt|schalte|lautstarke|ton|pon|sube|volumen|sonido|son|suono|som|geluid|dzwiek|glosnosc|звук|громкость|ses|ljud|lyd",
 ];
-/// "For a moment": how long.
+/// Small words around the verb that ends an app, and none that says when.
+pub const AT_THE_END: &[&str] = &[
+    "del|todo|tout|fait|af|doe|doet|misin|musun|musunuz|per|da|dal|dalla|из|уже|nyt|se|av|ar|snall|tego|te|wez|su|artik",
+    // Why, or which one after all.
+    "done|finished|tired|annoying|annoys|annoyed|useless|bored|ugh|mean|meant|sorry|rather|fertig|mude|nervt|nervig|fini|fatigue|enerve|digo|cansado|cansada|molesta|sono|stanco|stanca|cioe",
+];
+/// "For a moment": how long, and "a little": how much.
 pub const A_WHILE: &[&str] = &[
-    "moment|while|bit|second|minute|for|kurz|augenblick|weile|momento|instant|rato|segundo|attimo|chwil*|секунд*|минут*",
+    "little|slightly|tad|etwas|bisschen|peu|poco|pouco|beetje|troche|немного|biraz|moment|while|bit|second|minute|for|kurz|augenblick|weile|momento|instant|rato|segundo|attimo|chwil*|секунд*|минут*",
 ];
 /// Behind the "to" of a text, and nobody's name: "happy to help".
 pub const NO_NAME: &[&str] = &[
@@ -450,7 +474,8 @@ pub const EN_IS_IN: &[&str] = &[
     "cierra|cerrar|cierre|abre|abrir|abra|busca|buscar|lee|pon|recarga|ve|ferme|fermer|fermez|ouvre|ouvrir|cherche|lis|mets|recharge|va",
 ];
 /// Not sure that it is to be done.
-pub const PERHAPS: &[&str] = &["maybe"];
+pub const PERHAPS: &[&str] =
+    &["maybe|perhaps|vielleicht|eventuell|peut etre|quizas|quiza|tal vez|forse|talvez|misschien"];
 /// Joins two things to do.
 pub const JOINS: &[&str] = &[
     "and|then|but|und|dann|danach|aber|sondern|et|puis|mais|ensuite|y|e|luego|pero|sino|despues|poi|ma|dopo|depois|mas|en|maar|daarna|i|oraz|ale|potem|и|но|а|потом|затем|і|але|потім|ve|ama|sonra|och|men|sedan|og|derefter|然后|然後|そして|それから|그리고",
@@ -643,6 +668,16 @@ pub const MICROPHONE: &[&str] = &[
 /// Moves the window of an app about, and reads nothing in it.
 pub const PLACES: &[&str] = &[
     "minimi*|maximi*|massimizza|reduis|reduire|agrandis|riduci|ingrandisci|verklein*|vergrot*|vergrosser*|hide|snap|fullscreen|versteck*|cache|oculta|esconde|nascondi|verberg*|ukryj|сверн*|разверн*|згорн*|kucult*|buyut*|最小化|最大化|최소화|최대화",
+];
+/// What is closed, hidden or muted inside a window: "end the Discord call".
+pub const INNER: &[&str] = &[
+    "call|calls|thread|threads|channel|channels|sidebar|bar|panel|pane|toolbar|menu|popup|dialog|banner|download*|setting*|list|folder|column|comment*|video|song|track|image|picture|photo|file|document|sheet|note|notes|profile|status|camera|mic|microphone|button|link|post|story|draft|conversation|voice|stream|zoom|scroll|server|group",
+    "anruf*|gesprach*|seitenleiste*|leiste*|menu*|kanal*|liste*|ordner*|einstellung*|bild*|lied*|datei*|dokument*|kommentar*|entwurf*|gruppe*|appel*|fil|canal*|barre|volet|dossier*|parametres|fichier*|brouillon*|llamada*|hilo*|barra|carpeta*|ajustes|imagen*|archivo*|borrador*|cancion*|grupo*",
+    "chiamata*|cartella|impostazioni|canzone|gruppo|chamada*|pasta|configuracoes|arquivo*|gesprek*|kanaal|map|instellingen|groep|rozmow*|звон*|канал*|папк*|настройк*|групп*|arama*",
+];
+/// What is known of an app without a look into its window.
+pub const FROM_OUTSIDE: &[&str] = &[
+    "ram|memory|cpu|gpu|processor|battery|disk|bandwidth|volume|version|speicher|arbeitsspeicher|akku|prozessor|lautstarke|memoire|processeur|batterie|memoria|procesador|bateria|volumen|versione|versao|geheugen|pamiec|glosnosc|память|громкость|версия",
 ];
 /// How an app is, which is known without a look into its window: "check if
 /// Chrome is running".

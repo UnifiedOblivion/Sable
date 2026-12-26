@@ -21,6 +21,7 @@ const APPS: &[&str] = &[
     "WhatsApp",
     "Apple Music",
     "Excel",
+    "Visual Studio Code",
 ];
 fn apps() -> Apps {
     let app = |name: &&str| Application {

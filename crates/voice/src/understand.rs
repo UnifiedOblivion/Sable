@@ -103,6 +103,18 @@ pub fn understand(said: &str, cx: &Context) -> Option<Vec<Act>> {
             Act::Music { .. } | Act::Photos { .. } | Act::Songs { .. } | Act::Web { .. }
         )
     };
+    // "Open Vivaldi and close this tab": the one in front now, or the one that
+    // comes to the front with it. No tab is brought back.
+    let opened = acts
+        .iter()
+        .position(|a| matches!(a, Act::Open { app } if is_browser(app, cx.apps)));
+    let closes = |a: &Act| {
+        let what = Web::CloseTab(None);
+        matches!(a, Act::Web { browser: None, what: w } if *w == what)
+    };
+    if opened.is_some_and(|n| acts[n..].iter().any(closes)) {
+        return None;
+    }
     (!turns(called) || called.is(OTHER) || acts.iter().all(quotes)).then_some(acts)
 }
 /// Whether they change their mind on the way.
@@ -2065,8 +2077,15 @@ fn setting(p: Part, cx: &Context) -> Option<Act> {
     match &best.want {
         // "My computer is slow" tells how it is. Nothing starts from that.
         tune::Want::Be(tune::Value::Do) if p.has(&["is", "are"]) => return None,
+        // To check how something is does not change it, but for "check for
+        // updates": "check my mic is on".
+        tune::Want::Be(_)
+            if p.after(&["check", "test"]).is_some() && !p.has(&["update", "updates"]) =>
+        {
+            return None
+        }
         // The table takes its bare name for "not muted". Others hear what it
-        // hears, so "check my microphone" switches nothing on.
+        // hears, so "my microphone" switches nothing on.
         tune::Want::Be(tune::Value::On(muted)) if name == "mic_mute" => {
             let says = match muted {
                 true => &["mute", "muted", "off", "disable", "silence", "deactivate"][..],
@@ -2076,13 +2095,7 @@ fn setting(p: Part, cx: &Context) -> Option<Act> {
                 return None;
             }
         }
-        // To check how something is does not change it, but for "check for
-        // updates". Nor does it to be shown it, or to name it: "my display".
-        tune::Want::Be(_)
-            if p.after(&["check", "test"]).is_some() && !p.has(&["update", "updates"]) =>
-        {
-            return None
-        }
+        // Nor does it to be shown it, or to name it: "my display".
         tune::Want::Be(want)
             if *want != tune::Value::Do && p.after(&["show me", "my"]).is_some() =>
         {
@@ -2115,6 +2128,10 @@ fn setting(p: Part, cx: &Context) -> Option<Act> {
         {
             return None
         }
+        // "Give me a second" is no wish for a clock with seconds, and "it's
+        // dark in here" is about the room.
+        "clock_seconds" if !p.has(&["seconds", "clock"]) => return None,
+        "dark_mode" if p.after(&["it's", "its", "it is"]).is_some() => return None,
         // The table knows many words for one thing, and "open it again" is
         // near "start again" there. What ends work takes its own word, and
         // "it" was never the whole PC.

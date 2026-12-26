@@ -1026,6 +1026,145 @@ fn a_tab_is_never_closed_beside_the_browser_they_named() {
         "{did:?}"
     );
 }
+#[test]
+fn a_reason_is_nothing_to_read_in_a_window() {
+    let mut read = vec![];
+    for (said, free_to) in [
+        ("Hide Chrome, I'm sharing my screen", false),
+        ("Hide Chrome, the boss is coming", false),
+        ("I'm sharing my screen, hide Chrome", false),
+        ("Close Chrome, it's in the way", false),
+        ("Mute Chrome, I'm on a call", false),
+        ("Minimiere Chrome, ich teile meinen Bildschirm", false),
+        ("Minimiza Chrome, estoy en llamada", false),
+        ("Check if I have Chrome running in the background", false),
+        ("Tell me if I left Chrome open in the background", false),
+        ("Check if Chrome is running and tell me", false),
+        ("Is Chrome still running, yes or no?", false),
+        ("Schau, ob Chrome läuft, und sag mir Bescheid", false),
+        ("Läuft Chrome", false),
+        ("Está abierto Chrome", false),
+        ("Hide Chrome before the meeting", false),
+        ("Hide Chrome after the call", false),
+        ("Hide Chrome, my tabs are private", false),
+        ("End the Chrome download", true),
+        ("Check how much RAM Chrome is using", false),
+        ("Check the volume of Chrome", false),
+        ("Make the Chrome window a little smaller", false),
+        ("Hide Chrome and tell me a joke", false),
+        ("Check if Chrome is running and read my mails", true),
+        ("Tell me what the first mail in Chrome says", true),
+        ("Read the mail subjects in Chrome", true),
+        ("What is playing in Chrome?", true),
+        ("Open Chrome and tell me who wrote to me", true),
+        ("Open Chrome and read the first mail", true),
+        ("Open Chrome, I want to see my unread mails", true),
+        ("Open Chrome and star the first mail", true),
+        ("Hide the Chrome sidebar", true),
+        ("Check Chrome for open invoices", true),
+    ] {
+        let did = free(said, vec![look("Google Chrome")]);
+        if did.iter().any(|a| matches!(a, Act::Look { .. })) != free_to {
+            read.push(said)
+        }
+    }
+    assert!(read.is_empty(), "{read:#?}");
+}
+#[test]
+fn nothing_ends_before_the_time_they_say() {
+    let quit = call("app", r#"{"do":"quit","app":"Discord"}"#);
+    let tab = call(
+        "web",
+        r#"{"do":"close_tab","site":null,"text":null,"browser":null}"#,
+    );
+    let mut wrong = vec![];
+    for (said, act, free_to) in [
+        ("Quit Discord in five minutes", &quit, false),
+        ("Close Discord in 10 minutes", &quit, false),
+        ("Quit Discord at 6", &quit, false),
+        ("At 6, quit Discord", &quit, false),
+        ("In five minutes, quit Discord", &quit, false),
+        ("In five minutes, close this tab", &tab, false),
+        ("In zehn Minuten, schließ diesen Tab", &tab, false),
+        ("Dentro de cinco minutos, cierra esta pestaña", &tab, false),
+        ("Tonight, close this tab", &tab, false),
+        ("Close this tab in five minutes", &tab, false),
+        ("This is annoying, close this tab", &tab, true),
+        ("I'm done here, close this tab", &tab, true),
+        ("Okay, close this tab please", &tab, true),
+        ("Turn on dark mode and close this tab", &tab, true),
+        ("Open YouTube and quit Discord", &quit, true),
+        ("Quit Discord tonight", &quit, false),
+        ("Quit Discord and do it in an hour", &quit, false),
+        ("Beende Discord in fünf Minuten", &quit, false),
+        ("Beende Discord um 18 Uhr", &quit, false),
+        ("Cierra Discord en cinco minutos", &quit, false),
+        ("Cierra Discord luego", &quit, false),
+        ("Cierra esta pestaña después de comer", &tab, false),
+        ("Quit Discord, hold on", &quit, false),
+        ("Quit Discord, maybe", &quit, false),
+        ("Don't, quit Discord", &quit, false),
+        ("Close this tab, maybe later", &tab, false),
+        ("Close this tab, actually don't", &tab, false),
+        ("Schließ diesen Tab, lieber nicht", &tab, false),
+        ("Quit Discord at the end of the day", &quit, false),
+        ("Quit Discord, is that a bad idea", &quit, false),
+        ("No, quit Discord", &quit, true),
+        ("I don't need it, quit Discord", &quit, true),
+        ("Cierra Discord y después abre YouTube", &quit, true),
+        ("Quit Discord and then open it again", &quit, true),
+        ("Beende Discord und mach es lauter", &quit, true),
+        ("Ferme Discord dans cinq minutes", &quit, false),
+        ("Quit Discord", &quit, true),
+        ("Quit Discord completely, please", &quit, true),
+        ("Can you close the Discord app for me?", &quit, true),
+        ("I want to quit Discord", &quit, true),
+        ("Beende Discord bitte sofort", &quit, true),
+        ("Mach Discord zu", &quit, true),
+        ("Cierra Discord por completo", &quit, true),
+        (
+            "Close Discord and tell me when my meeting starts",
+            &quit,
+            true,
+        ),
+        ("Close Discord and check if Chrome is running", &quit, true),
+        (
+            "Close Discord and remind me later to call Anna",
+            &quit,
+            true,
+        ),
+        ("Schließ diesen Tab und erinnere mich später", &tab, true),
+        ("Cierra Discord y recuérdame cuando llegue Ana", &quit, true),
+    ] {
+        if free(said, vec![act.clone()]).is_empty() == free_to {
+            wrong.push(said)
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+#[test]
+fn a_tab_behind_another_browser_that_was_opened_is_asked_about() {
+    let tab = r#"{"do":"close_tab","site":null,"text":null,"browser":null}"#;
+    for (said, asked) in [
+        ("Open Vivaldi and close this tab", true),
+        ("Öffne Vivaldi und schließ diesen Tab", true),
+        ("Wechsle zu Vivaldi und schließ diesen Tab", true),
+        ("Abre Vivaldi y cierra esta pestaña", true),
+        ("Close this tab and open Vivaldi", false),
+        ("Close Vivaldi and close this tab", false),
+    ] {
+        let did = free(said, vec![call("web", tab)]);
+        assert_eq!(did.is_empty(), asked, "{said}: {did:?}");
+    }
+    for said in [
+        "In the Vivaldi browser, close this tab",
+        "Im Vivaldi-Browser schließ diesen Tab",
+    ] {
+        let did = free(said, vec![call("web", tab)]);
+        let there = |a: &Act| matches!(a, Act::Web { browser: Some(b), .. } if b == "Vivaldi");
+        assert!(did.iter().all(there), "{said}: {did:?}");
+    }
+}
 /// The reader without a model takes these at once, so it is the first to be
 /// sure that they are an order.
 #[test]
@@ -1040,12 +1179,20 @@ fn to_look_after_a_setting_does_not_change_it() {
     };
     for said in [
         "check my microphone",
+        "check my mic is on",
+        "check if my mic is on",
+        "is my mic on?",
+        "my mic is on",
+        "why is my microphone on",
+        "I think my mic is on",
         "my microphone",
         "show me my microphone",
         "check my main display",
         "check the taskbar",
         "show me notifications",
         "test my Windows sounds",
+        "give me a second",
+        "it's dark in here",
     ] {
         assert!(!changes(said), "{said}");
     }
@@ -1054,6 +1201,7 @@ fn to_look_after_a_setting_does_not_change_it() {
         "unmute my mic",
         "check for updates",
         "show desktop icons",
+        "show seconds in the clock",
         "dark mode",
     ] {
         assert!(changes(said), "{said}");
