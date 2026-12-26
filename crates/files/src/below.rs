@@ -7,8 +7,8 @@
 //! Where a file lies, only [`Folder::path_of`] says. Nothing here puts a
 //! folder and a name together.
 use crate::{
-    along, names, rename::Called, shown::Drift, ticket, words, Field, Files, Folder, Loaded, Pane,
-    Part, Room, Spot, Want,
+    along, folder::Goes, names, rename::Called, shown::Drift, ticket, words, Field, Files, Folder,
+    Loaded, Pane, Part, Room, Spot, Want,
 };
 use platform_win::listing::{Reached, Trouble};
 use std::{
@@ -392,11 +392,10 @@ impl Pane {
             here.naming = None;
             (b.here, b.px) = (Some(Box::new(here)), px)
         }
-        if std::mem::take(&mut b.fresh) {
-            f.forget_before()
-        }
+        let on = !std::mem::take(&mut b.fresh) && by == Some(f.search);
+        let goes = if on { Goes::On } else { Goes::Anew };
         let (at, free) = (f.at, f.free);
-        f.follow(found.loaded, &g, hold);
+        f.follow_as(found.loaded, &g, hold, goes);
         // The folder that is watched is the same, on the same drive.
         (f.at, f.free) = (at, free);
         f.search = by.unwrap_or(f.search);
@@ -460,7 +459,24 @@ impl Folder {
     fn take_back(&mut self, found: &Folder) {
         self.choices = found.choices;
         let list = self.list.clone();
-        let here = |all: Vec<u32>| list.follow(&found.list, &all);
+        // Another program may have given its files other names since it was
+        // read. What a file is called is not enough then: its number is asked.
+        let here = |all: Vec<u32>| {
+            let mut to = list.follow(&found.list, &all);
+            for (i, to) in all.iter().zip(&mut to) {
+                let i = *i as usize;
+                let id = found.list.id(i);
+                let is = |at: &u32| id == 0 || [id, 0].contains(&list.id(*at as usize));
+                if !found.list.way(i).is_empty() || to.as_ref().is_some_and(is) {
+                    continue;
+                }
+                // One file may have two names in a folder. Then nobody knows.
+                let mut same = (0..list.len()).filter(|at| id != 0 && list.id(*at) == id);
+                let one = same.next().filter(|_| same.next().is_none());
+                *to = one.map(|at| at as u32)
+            }
+            to
+        };
         let given: Vec<u32> = found.called.keys().copied().collect();
         for (i, to) in given.iter().zip(here(given.clone())) {
             if let Some(to) = to {

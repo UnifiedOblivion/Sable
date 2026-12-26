@@ -79,6 +79,11 @@ impl Pane {
     /// The folder was read again, or was so already when the job was over.
     /// Returns the file whose name is to be written now.
     pub(crate) fn meet(&mut self, acts: u64, now: f64, room: Room) -> Option<u32> {
+        if self.is_found() {
+            // Of what a search has found another may have the same name. The
+            // folder itself says what came, once it is in sight again.
+            return None;
+        }
         let e = self.expected.take()?;
         let f = self.folder.as_mut()?;
         if e.acts != acts || now > e.until {

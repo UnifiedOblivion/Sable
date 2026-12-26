@@ -12,6 +12,7 @@ use crate::{
     Choice, Chosen, Deed, Files, Mods, Part, Rect, Shape, Spot, Want, Whole,
 };
 use platform_win::listing::{By, Place, FOLDER};
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -40,7 +41,7 @@ enum Hold {
     /// The same with the right button, which asks for the menu on release.
     Right,
     /// The name of the one file that was chosen already.
-    Name(usize),
+    Name,
     Band {
         pane: usize,
         before: Chosen,
@@ -82,6 +83,8 @@ pub(crate) struct Held {
     from: (f32, f32),
     moved: bool,
     since: f64,
+    /// The file it is on. Others may stand in its row when it is let go.
+    file: Option<PathBuf>,
 }
 impl Held {
     pub fn is_busy(&self) -> bool {
@@ -200,12 +203,20 @@ impl Files {
         self.acted();
         self.pointer = Some(at);
         self.over = self.spot(at);
+        let over = self.over;
+        let file = match over {
+            Some(Spot::Row(i, row) | Spot::Beside(i, row)) => {
+                let f = self.panes().get(i).and_then(|p| p.folder.as_ref());
+                f.and_then(|f| Some(f.path_of(f.entry(row)?)))
+            }
+            _ => None,
+        };
         self.held = Held {
             from: at,
             since: self.now,
+            file,
             ..Default::default()
         };
-        let over = self.over;
         if let Some(a) = &self.address {
             let own = match over {
                 Some(Spot::Choice(_)) => true,
@@ -242,7 +253,7 @@ impl Files {
             let listed = listed && i == self.at_pane();
             if let (Some(Spot::Row(_, row)), true) = (over, listed && clicks == 1) {
                 if b == Button::Left && m == Mods::default() && self.is_asked_again(row, at) {
-                    self.held.what = Hold::Name(row);
+                    self.held.what = Hold::Name;
                     return;
                 }
             }
@@ -442,7 +453,7 @@ impl Files {
             return;
         }
         match self.held.what {
-            Hold::File(..) | Hold::Name(_) => self.drag_out(false),
+            Hold::File(..) | Hold::Name => self.drag_out(false),
             Hold::Right => self.drag_out(true),
             Hold::Band { .. } => self.draw_band(),
             Hold::Thumb { pane, grip } => {
@@ -552,12 +563,15 @@ impl Files {
                 }
             }
             (Button::Left, Hold::File(row, true)) if !held.moved => {
-                self.press_row(row, Mods::default())
+                let f = self.pane().folder.as_ref();
+                let row = f.and_then(|f| f.row_with(held.file.as_deref()?, row));
+                if let Some(row) = row {
+                    self.press_row(row, Mods::default())
+                }
             }
-            (Button::Left, Hold::Name(row)) if !held.moved => {
-                let entry = self.pane().folder.as_ref().and_then(|f| f.entry(row));
+            (Button::Left, Hold::Name) if !held.moved => {
                 // From the press on, as Windows measures a double click.
-                self.slow = entry.map(|e| (e, held.since + self.double))
+                self.slow = held.file.map(|f| (f, held.since + self.double))
             }
             (Button::Left, Hold::Column(i, by)) if !held.moved => self.sort(i, by),
             (Button::Left, Hold::Column(i, by)) => {
@@ -566,6 +580,7 @@ impl Files {
                     from: held.from,
                     moved: true,
                     since: held.since,
+                    file: None,
                 };
                 let to = self.moving_column();
                 self.held = Held::default();
@@ -773,9 +788,15 @@ impl Files {
         self.take_all_waiting();
         more |= self.step_views(dt) | self.step_batch(dt) | self.step_ledger(dt);
         more |= self.step_drag(dt);
-        if let Some((entry, _)) = self.slow.take_if(|s| s.1 - now < 1e-3) {
-            let order = self.pane().folder.as_ref().map(|f| f.rows.clone());
-            if let Some(order) = order {
+        if let Some((file, _)) = self.slow.take_if(|s| s.1 - now < 1e-3) {
+            // The folder may have been read again since. It was the one file
+            // that was chosen, and is so still, or it is let be.
+            let f = self.pane().folder.as_ref();
+            let on = f.and_then(|f| match f.picked()[..] {
+                [one] if f.path_of(one) == file => Some((one, f.rows.clone())),
+                _ => None,
+            });
+            if let Some((entry, order)) = on {
                 self.name(entry, order)
             }
         }
@@ -819,7 +840,9 @@ impl Files {
         let pictures = pictures.filter(|p| p.shape.picture(self.scale).is_some());
         let still = pictures.filter_map(|p| p.drift.wakes(self.now));
         let all = at.chain(still).chain(self.lists_at());
-        let all = all.chain(self.slow.map(|s| s.1)).chain(self.drag_wakes());
+        let all = all
+            .chain(self.slow.as_ref().map(|s| s.1))
+            .chain(self.drag_wakes());
         all.chain(self.views_wake()).min_by(f64::total_cmp)
     }
 }

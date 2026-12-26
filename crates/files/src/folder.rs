@@ -92,6 +92,16 @@ pub struct Folder {
     /// have another number. Nought is a folder that was read.
     pub search: u64,
 }
+/// What a list is to the one it comes after.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Goes {
+    /// The same folder, read again.
+    Read,
+    /// The same search, with more of what it finds.
+    On,
+    /// The first that another search has found.
+    Anew,
+}
 /// How a rectangle of rows changes what was chosen before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Band {
@@ -138,6 +148,9 @@ impl Folder {
         }
         // All names are gone through as they lie, which takes half the time.
         let mut kept = matching(&self.list, n, |i| i, &self.filter);
+        for (i, called) in &self.called {
+            kept[*i as usize] = fits_filter(&called.name, &self.filter)
+        }
         self.stays.each().for_each(|i| kept[i as usize] = true);
         if self.all < n {
             for (i, kept) in kept.iter_mut().enumerate() {
@@ -155,7 +168,13 @@ impl Folder {
         let at = |row: usize| self.rows[row] as usize;
         let kept = matching(&self.list, self.rows.len(), at, &self.filter);
         let mut kept = kept.iter();
-        let rows = those(&self.rows, |_| kept.next() == Some(&true));
+        let rows = those(&self.rows, |i| {
+            let kept = kept.next() == Some(&true);
+            match self.called.get(&i) {
+                Some(called) => fits_filter(&called.name, &self.filter),
+                None => kept,
+            }
+        });
         self.rows = Arc::new(rows);
         self.split()
     }
@@ -164,6 +183,12 @@ impl Folder {
     }
     pub fn row_of(&self, entry: u32) -> Option<usize> {
         self.rows.iter().position(|i| *i == entry)
+    }
+    /// The row in which a file stands that was in `row` a moment ago.
+    pub(crate) fn row_with(&self, file: &Path, row: usize) -> Option<usize> {
+        let is = |row: &usize| self.entry(*row).is_some_and(|e| self.path_of(e) == file);
+        let near = Some(row).filter(is);
+        near.or_else(|| (0..self.rows.len()).find(is))
     }
     pub fn cursor_row(&self) -> Option<usize> {
         self.cursor.and_then(|c| self.row_of(c))
@@ -323,15 +348,17 @@ impl Folder {
         self.called.values_mut().for_each(|c| c.before = true);
         self.gone.values_mut().for_each(|before| *before = true)
     }
-    /// The first of what that search has found is about to come.
-    pub(crate) fn forget_before(&mut self) {
-        self.called.retain(|_, c| !(c.done && c.before));
-        self.gone.retain(|_, before| !*before)
-    }
     /// The same folder, read again. Every file keeps what it was: chosen,
     /// cut, under the keyboard. The row at the top stays where it is, or the
     /// one that is to be held, wherever others come between.
     pub fn follow(&mut self, new: Loaded, g: &Grid, hold: Option<u32>) {
+        self.follow_as(new, g, hold, Goes::Read)
+    }
+    pub(crate) fn follow_as(&mut self, new: Loaded, g: &Grid, hold: Option<u32>, goes: Goes) {
+        if goes == Goes::Anew {
+            // What was gone before this search began, it does not find.
+            self.gone.retain(|_, before| !*before)
+        }
         let hold = hold.and_then(|h| self.row_of(h));
         let first = hold.unwrap_or_else(|| self.seen(g, 0.).start);
         let rest = match self.rows.len() {
@@ -350,16 +377,53 @@ impl Folder {
         self.sort = new.sort;
         let mut called = std::mem::take(&mut self.called);
         let named = self.named(&old, &called);
-        let search = self.list.is_search() || old.is_search();
+        let search = goes != Goes::Read;
+        // What a search has found is known by its folder and its name. One
+        // that got another name since is known by that, for its old one may
+        // be the name of another file by now.
+        let known = called.clone();
+        let place = |i: u32, to: Option<u32>| {
+            let Some(c) = known.get(&i) else { return to };
+            let now = named.get(&i).copied();
+            if goes == Goes::On {
+                // One search adds to what it has found, and nothing in it
+                // moves. A folder that was being read just then may have
+                // given the file once more, with its new name.
+                let again = now.filter(|at| c.done && *at as usize >= old.len());
+                return again.or(to);
+            }
+            match (to, now) {
+                // It had the new name before this search began.
+                _ if c.done && c.before => now,
+                (Some(a), Some(b)) if a != b => {
+                    // There is a file with either name, and one of them is
+                    // another. Without a number nobody can say which.
+                    let is = |at: u32| match old.id(i as usize) {
+                        0 => false,
+                        id => self.list.id(at as usize) == id,
+                    };
+                    match (is(a), is(b)) {
+                        (true, false) => Some(a),
+                        (false, true) => Some(b),
+                        // Nobody has said yet that it has the new one.
+                        _ => (!c.done).then_some(a),
+                    }
+                }
+                (a, b) => b.or(a),
+            }
+        };
         let map = |wanted: &[u32]| {
             let mut found = self.list.follow(&old, wanted);
-            if !named.is_empty() {
+            if search {
+                for (i, to) in wanted.iter().zip(&mut found) {
+                    *to = place(*i, *to)
+                }
+            } else if !named.is_empty() {
                 for (i, to) in wanted.iter().zip(&mut found) {
                     let named = named.get(i).copied();
                     // A drive that gives its files no numbers has only their
-                    // names to know them by, and so has a search.
+                    // names to know them by.
                     *to = match old.id(*i as usize) {
-                        _ if search => named.or(*to),
                         0 => named.or(*to),
                         _ => to.or(named),
                     }
@@ -408,8 +472,21 @@ impl Folder {
         // search may have passed it before it got the new one.
         let list = &self.list;
         let differs = |i: u32, c: &Called| list.name(i as usize) != c.name.as_bytes();
-        self.called
-            .retain(|i, c| (search || !c.done) && differs(*i, c));
+        // What a search finds that began after a name was given, it says itself.
+        let told = |c: &Called| match goes {
+            Goes::Read => c.done,
+            Goes::On => false,
+            Goes::Anew => c.done && c.before,
+        };
+        self.called.retain(|i, c| !told(c) && differs(*i, c));
+        if goes == Goes::On {
+            // The old name of a file that was given twice is no file.
+            let twice = known.iter().filter(|(i, c)| {
+                let at = named.get(i).filter(|at| **at as usize >= old.len());
+                c.done && at.is_some()
+            });
+            self.gone.extend(twice.map(|(i, _)| (*i, false)))
+        }
         self.naming = self.naming.take().and_then(|n| n.follow(map));
         self.check_pictures();
         self.arrange();
@@ -569,10 +646,9 @@ impl Folder {
     pub fn find_from(&self, typed: &str, from: usize) -> Option<usize> {
         let wanted: Vec<char> = typed.chars().flat_map(char::to_lowercase).collect();
         let n = self.rows.len();
-        (0..n).map(|i| (from + i) % n).find(|r| {
-            let name = self.list.name(self.rows[*r] as usize);
-            begins(name, &wanted)
-        })
+        (0..n)
+            .map(|i| (from + i) % n)
+            .find(|r| begins(self.called_now(self.rows[*r]), &wanted))
     }
 }
 fn begins(name: &[u8], wanted: &[char]) -> bool {
@@ -661,6 +737,12 @@ fn matching(
         }
     });
     kept
+}
+/// The same for one name that no list has yet.
+fn fits_filter(name: &str, filter: &str) -> bool {
+    let letters: Vec<char> = small(name).collect();
+    let mut words = filter.split_whitespace().map(Word::new);
+    words.all(|w| w.is_in(&letters))
 }
 /// Two letters that are not plain have a plain one for their small letter:
 /// the sign of Kelvin and the Turkish I with a dot. All others keep to
