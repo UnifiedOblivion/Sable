@@ -33,6 +33,8 @@ pub struct Far {
     pub who: Mutex<Option<String>>,
     /// Nobody wants it any more.
     pub stop: AtomicBool,
+    /// It came, somebody still wanted it, and it goes to its place.
+    pub here: AtomicBool,
 }
 /// Why nothing came of it.
 #[derive(Clone, Debug, PartialEq, Eq)]

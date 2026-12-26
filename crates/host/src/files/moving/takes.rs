@@ -154,6 +154,10 @@ impl Manager {
             }
             return self.line_up(true);
         }
+        if matches!(p.got, Got::Made(..)) {
+            // Before it goes: whoever waits for that looks here then.
+            moving.takes[i].far.here.store(true, Relaxed)
+        }
         moving.takes.remove(i);
         match p.got {
             Got::Files(files, moves) => self.bring(by, files, p.to, moves, p.seq, None),

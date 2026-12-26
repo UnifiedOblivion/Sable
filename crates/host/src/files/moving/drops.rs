@@ -10,7 +10,7 @@
 use super::{
     clip::{Got, Pasted},
     drag::{may, mods, Brought, Landed},
-    spool::Fault,
+    spool::{Far, Fault},
     *,
 };
 use ::files::{words, Cargo, Mods, Not, Verb};
@@ -53,6 +53,20 @@ impl Kept {
 }
 /// So many programs are just being told how it ended.
 static TOLD: AtomicUsize = AtomicUsize::new(0);
+/// One of them, until it has heard it. Also where no thread can be made for
+/// that.
+struct Telling;
+impl Telling {
+    fn begin() -> Self {
+        TOLD.fetch_add(1, Relaxed);
+        Self
+    }
+}
+impl Drop for Telling {
+    fn drop(&mut self) {
+        TOLD.fetch_sub(1, Relaxed);
+    }
+}
 /// Before this process ends they have heard it, but for one that hangs.
 pub fn are_told() {
     let end = std::time::Instant::now() + std::time::Duration::from_secs(1);
@@ -66,18 +80,10 @@ impl Drop for Kept {
             return;
         };
         let (well, effect) = (!self.failed.load(Relaxed), self.effect);
-        TOLD.fetch_add(1, Relaxed);
-        /// Also where no thread can be made for it.
-        struct IsTold;
-        impl Drop for IsTold {
-            fn drop(&mut self) {
-                TOLD.fetch_sub(1, Relaxed);
-            }
-        }
-        let is_told = IsTold;
+        let telling = Telling::begin();
         // It may take its time to hear that.
         work::away("drop", move || {
-            let _is_told = is_told;
+            let _telling = telling;
             if let Ok(offer) = sent.offer() {
                 offer.is_read(well, if well { effect } else { NONE })
             }
@@ -353,29 +359,30 @@ fn take_promised(offer: &Offer, landed: Landed) -> u32 {
         return NONE;
     };
     let later = offer.may_be_read_later();
-    let well = Arc::new(AtomicBool::new(false));
-    let (done, to) = (well.clone(), landed.to);
+    let (goes, to) = (far.clone(), landed.to);
     work::away("drop", move || {
         let _ole = Ole::begin();
-        let got = match sent.offer() {
+        let offer = sent.offer();
+        let got = match &offer {
             Ok(offer) => {
-                let got = clip::take(&offer, &spool, &to, &far, false);
-                let well = matches!(got, Got::Made(..));
-                done.store(well, Relaxed);
+                let got = clip::take(offer, &spool, &to, &far, false);
                 offer.is_dropped();
-                if later {
-                    offer.is_read(well, if well { COPY } else { NONE })
-                }
                 got
             }
             Err(_) => Got::Lost(Fault::Broke),
         };
+        let is_made = matches!(got, Got::Made(..));
+        let _telling = later.then(Telling::begin);
         post.send(News::Pasted(Box::new(Pasted {
             number,
             to,
             seq: None,
             got,
-        })))
+        })));
+        if let Some(offer) = offer.ok().filter(|_| later) {
+            let well = is_made && is_wanted(&far);
+            offer.is_read(well, if well { COPY } else { NONE })
+        }
     });
     if later {
         return COPY;
@@ -383,11 +390,22 @@ fn take_promised(offer: &Offer, landed: Landed) -> u32 {
     // Whoever does not want it any more says so in the line, and then the
     // program is not waited for.
     meanwhile(|| manager(|m| m.is_taking(number)) != Some(true));
-    if well.load(Relaxed) {
+    // All of it may have come and been thrown away, because somebody has said
+    // no before anybody looked.
+    if goes.here.load(Relaxed) {
         COPY
     } else {
         NONE
     }
+}
+/// Everything came. Stay until the windows have looked at it, and say whether
+/// it was still wanted then.
+fn is_wanted(far: &Arc<Far>) -> bool {
+    // The line that waits for it has the other one.
+    while Arc::strong_count(far) > 1 {
+        std::thread::sleep(std::time::Duration::from_millis(5))
+    }
+    far.here.load(Relaxed)
 }
 
 impl Manager {

@@ -434,7 +434,8 @@ fn run(what: &str, files: Vec<PathBuf>) {
         // Promises files that nobody has written yet.
         "promises" => {
             let all = files.iter().map(|f| f.display().to_string()).collect();
-            let object: IDataObject = Promises { all, later: None }.into();
+            let (later, takes) = (None, Duration::ZERO);
+            let object: IDataObject = Promises { all, later, takes }.into();
             tries(|| unsafe { OleSetClipboard(&object) });
             say("ready");
             told();
@@ -516,6 +517,8 @@ struct Files {
 struct Promises {
     all: Vec<String>,
     later: Option<Cell<bool>>,
+    /// So long it does nothing else before it gives one of them.
+    takes: Duration,
 }
 impl Promises {
     fn parts(&self, i: usize) -> (&str, &str) {
@@ -543,6 +546,7 @@ impl Promises {
         out
     }
     fn stream(&self, i: usize) -> Result<STGMEDIUM> {
+        std::thread::sleep(self.takes);
         let (_, text) = self.parts(i);
         let whole = text.strip_suffix('…');
         let stream = unsafe { SHCreateMemStream(Some(whole.unwrap_or(text).as_bytes())) };

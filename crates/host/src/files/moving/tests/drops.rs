@@ -205,6 +205,44 @@ fn promised_files_are_whole_before_the_answer() {
     })
 }
 
+/// All of them are here already when somebody presses Cancel, and nobody has
+/// looked at them yet. They are thrown away, so the program must not hear that
+/// they were copied: not as its answer, and not later either.
+#[test]
+fn cancel_counts_also_where_promised_files_come_in_the_same_turn() {
+    apart(|| {
+        for later in [false, true] {
+            let (room, ..) = begin("sameturn", &[]);
+            let what = match later {
+                true => "copies promises slow later",
+                false => "copies promises slow",
+            };
+            let mut hand = Hand::new(what, &["page.htm>all of it".into()]);
+            hand.over(At::Blank, LEFT);
+            soon(|| {
+                let can = manager(says("Cancel")) == Some(true);
+                if can {
+                    std::thread::sleep(super::apart::drags::UNPACKS + Duration::from_secs(1));
+                    press_named("Cancel")
+                }
+                can
+            });
+            hand.drops(At::Blank);
+            let told = match later {
+                true => hand.other.answers("read"),
+                false => hand.done().to_string(),
+            };
+            settle(300);
+            comes(no_jobs);
+            let here = room.names("here");
+            drop(hand);
+            end(&room);
+            assert_eq!(here, ["x.txt"]);
+            assert_eq!(told, if later { "false 0" } else { "0" });
+        }
+    })
+}
+
 #[test]
 fn words_that_are_let_go_become_a_file() {
     apart(|| {
