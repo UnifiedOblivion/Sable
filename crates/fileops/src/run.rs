@@ -1974,14 +1974,18 @@ impl<'a> Run<'a> {
         }
         let making = free.iter().map(|f| f.0 as u32).collect();
         self.put(vec![Record::Making(making)])?;
-        let mut new = vec![];
+        let (mut new, mut made) = (vec![], vec![]);
         for (n, above, name) in free {
             if self.stopping()? || self.fails() {
                 break;
             }
+            if !above.volume.lasting_ids() {
+                made.extend(self.make_plainly(n, &above, &name));
+                continue;
+            }
             let temp = temporary(self.job.id, n);
-            let made = self.sys.make_folder(&above, &temp);
-            match made.and_then(|()| self.sys.open(&above, &temp, How::Rename)) {
+            let r = self.sys.make_folder(&above, &temp);
+            match r.and_then(|()| self.sys.open(&above, &temp, How::Rename)) {
                 Ok(folder) => new.push((n, above, name, folder)),
                 Err(f) => {
                     self.drop_folder(n, &above)?;
@@ -1989,12 +1993,8 @@ impl<'a> Run<'a> {
                 }
             }
         }
-        if new.is_empty() {
-            return Ok(());
-        }
         let safe = new.iter().map(|it| (it.0 as u32, it.3.stamp()));
         self.put(vec![Record::Safe(safe.collect())])?;
-        let mut made = vec![];
         for (n, above, name, folder) in new {
             let Err(f) = self.sys.rename(&folder, &above, &name) else {
                 self.saw(n, &Ok(()));
@@ -2014,6 +2014,25 @@ impl<'a> Run<'a> {
             self.flush_all(Step::FlushMade)?;
         }
         self.put(vec![Record::Made(made)])
+    }
+    /// Where there are no lasting numbers, one on record would say nothing. And
+    /// a stick can lose the new name of a folder and keep what was written in
+    /// it since. So it has its own name from the start, and after a cut before
+    /// the record of it, it is not taken for ours.
+    fn make_plainly(&mut self, n: usize, above: &Folder, name: &Name) -> Option<(u32, Stamp)> {
+        let r = self.sys.make_folder(above, name);
+        let there = self.there(above, name);
+        match (r, there) {
+            (Ok(()), Ok(Some(l))) => {
+                self.saw(n, &Ok(()));
+                return Some((n as u32, l.stamp));
+            }
+            (Ok(()), Ok(None)) => self.fail(n, Trouble::Missing),
+            // Another one came first.
+            (Err(f), Ok(Some(l))) if f.why() == Why::Taken && l.folder() => {}
+            (Err(f), _) | (_, Err(f)) => self.fail(n, f),
+        }
+        None
     }
     /// A new folder of ours that did not get its name goes. When it cannot go
     /// now, the job is looked after until it could.

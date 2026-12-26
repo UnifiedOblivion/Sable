@@ -220,9 +220,8 @@ impl Reader {
                 self.name(l.volume, l.to.as_ref().unwrap());
                 self.unsure.remove(&to);
                 // A new file, whose source may be about to go. For all other
-                // names the flush of the drive has to do, and for folders.
-                let file = |i: &Item| i.act != Act::Folder;
-                if l.id == 0 && self.any(|_, i, _, p| file(i) && p.temp.as_ref() == Some(&from)) {
+                // names the flush of the drive has to do.
+                if l.id == 0 && self.any(|_, _, _, p| p.temp.as_ref() == Some(&from)) {
                     self.on_stick.insert(from, to);
                 }
             }
@@ -236,8 +235,10 @@ impl Reader {
             Call::MakeFolder => {
                 let at = key(&l.at);
                 let planned = self.any(|_, i, s, p| {
-                    // Never under its own name: that would say whose it is.
-                    let ours = i.act == Act::Folder && p.temp.as_ref() == Some(&at) && s.making;
+                    // Under its own name only on a drive without lasting
+                    // numbers. That it is so elsewhere, `round26` holds.
+                    let named = [&p.temp, &p.to].iter().any(|p| p.as_ref() == Some(&at));
+                    let ours = i.act == Act::Folder && named && s.making;
                     ours || p.home.as_ref() == Some(&at)
                 });
                 if !planned {
