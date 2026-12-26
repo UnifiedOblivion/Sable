@@ -377,3 +377,87 @@ fn a_second_window_is_read_only_where_they_want_something_in_it() {
         assert_eq!(reads(said, app), (true, 0), "{said}");
     }
 }
+
+// ---- Which browser, and how often ----
+
+fn close_tab(browser: Option<&str>, name: Option<&str>) -> Value {
+    let args = json!({"do": "close_tab", "site": null, "text": name, "browser": browser});
+    call("web", &args.to_string())
+}
+/// The browsers in which a tab was closed, and how often was asked.
+fn closed(said: &str, calls: Vec<Value>) -> (Vec<Option<String>>, usize) {
+    let seen = after(
+        said,
+        "Discord",
+        calls,
+        "List 1\n1 item \"Hello\"",
+        "“Discord”",
+    );
+    let tabs = seen.did.into_iter().filter_map(|act| match act {
+        Act::Web {
+            browser,
+            what: Web::CloseTab(_),
+        } => Some(browser),
+        _ => None,
+    });
+    (tabs.collect(), seen.asked.len())
+}
+#[test]
+fn a_browser_they_named_stays_named() {
+    let vivaldi = || vec![Some("Vivaldi".to_owned())];
+    for said in [
+        "Read Discord and close the current tab in Vivaldi",
+        "Read Discord and close this tab in Vivaldi",
+    ] {
+        assert_eq!(closed(said, vec![close_tab(None, None)]), (vivaldi(), 0));
+    }
+    // No reader knows these. A question names the browser all the same.
+    let run = |said: &str, first: Vec<Value>| {
+        let mut all = first;
+        all.push(close_tab(None, None));
+        all.push(call("finish", r#"{"outcome":"done"}"#));
+        let model = Model::list(all);
+        let mut host = |_: &Act| done("OK");
+        play(
+            &config(),
+            said,
+            &model,
+            (false, false),
+            &mut host,
+            &mut |_| Some(1),
+        )
+        .1
+    };
+    for said in [
+        "schließ den Tab in Vivaldi",
+        "ferme cet onglet dans Vivaldi",
+        "закрой вкладку в Vivaldi",
+        "close the current tab in Vivaldi please, would you",
+    ] {
+        let seen = run(said, vec![]);
+        let theirs = |a: &Act| matches!(a, Act::Web { browser: Some(b), .. } if b == "Vivaldi");
+        assert!(seen.did.iter().all(theirs), "{said}: {seen:?}");
+        assert_eq!((seen.did.len(), seen.asked.len()), (1, 0), "{said}");
+    }
+    // Of two that nobody here can tell apart the model has to give one.
+    let seen = run(
+        "schließ den Tab in Vivaldi und lade die Seite in Chrome neu",
+        vec![],
+    );
+    assert_eq!((seen.did.len(), seen.asked.len()), (0, 0), "{seen:?}");
+    // Not one that is only spoken of, or is named for something else.
+    for said in [
+        "mach Vivaldi zu und schließ diesen Tab",
+        "minimize Vivaldi and close this tab",
+    ] {
+        let seen = run(said, vec![]);
+        let front = |a: &Act| matches!(a, Act::Web { browser: None, .. });
+        assert!(seen.did.iter().all(front), "{said}: {seen:?}");
+    }
+    let seen = run(
+        "close the tab in Vivaldi and reload the page in Chrome",
+        vec![],
+    );
+    let other = |a: &Act| !matches!(a, Act::Web { browser: Some(b), .. } if b == "Vivaldi");
+    assert!(!seen.did.iter().any(other), "{seen:?}");
+}

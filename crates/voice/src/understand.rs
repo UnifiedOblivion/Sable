@@ -345,6 +345,15 @@ impl Orders {
             Reader::Unsure
         }
     }
+    /// The browser they name for this work in one.
+    pub fn browser_for(&self, what: &Web) -> Option<&str> {
+        let mut named = self.acts.iter().filter_map(|a| match a {
+            Act::Web { browser, what: a } if same_page(a, what) => Some(browser.as_deref()),
+            _ => None,
+        });
+        let first = named.next()?;
+        named.all(|b| b == first).then_some(first).flatten()
+    }
     /// Whether they do something with an app that needs no look into it.
     pub fn works(&self, app: &str, cx: &Context) -> bool {
         let app = settled(app, cx);
@@ -408,8 +417,12 @@ fn same(ours: &Act, act: &Act, cx: &Context) -> bool {
         (Act::Link { to: a }, Act::Link { to: b }) => {
             links::find(b).is_some() && links::named(a) == links::named(b)
         }
+        // A browser that they named and the act leaves out is another one.
         (
-            Act::Web { what: a, .. },
+            Act::Web {
+                browser: None,
+                what: a,
+            },
             Act::Web {
                 browser: None,
                 what: b,

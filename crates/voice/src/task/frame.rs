@@ -758,6 +758,30 @@ impl Frame {
         at.filter(|at| self.says_only(p.from..*at, &[], &[], &wish))
             .unwrap_or(p.from)
     }
+    /// The browsers that they say this work is to be done in: "in Vivaldi",
+    /// where the tab or the page is spoken of. "Close Vivaldi and open
+    /// YouTube" names it for something else.
+    pub fn browsers_for(&self, what: &Web) -> Vec<String> {
+        let parts = &self.said.parts;
+        let one = parts.iter().filter(|p| !p.empty()).count() == 1;
+        let of_it = |n: usize| match what {
+            _ if one => true,
+            Web::Open(to) => matches!(self.site(to), About::Parts(p) if p.contains(&n)),
+            Web::Search { text, .. } => self.holds(text).contains(&n),
+            _ => parts[n].says(TABS),
+        };
+        let mut found: Vec<String> = Vec::new();
+        for a in self.said.apps.iter().filter(|a| !a.quoted && a.from > 0) {
+            let tokens = &self.said.tokens;
+            let words: Vec<&str> = tokens[a.from..a.to].iter().map(|t| &*t.fold).collect();
+            let name = words.join(" ");
+            let inside = is(&tokens[a.from - 1].fold, INSIDE);
+            if inside && !parts[a.part].out() && of_it(a.part) && self.is_browser(&name) {
+                found.push(name)
+            }
+        }
+        found
+    }
     /// Whether the words close one tab: the one in front, or this one if it
     /// has a name. What they say beside that may be which one they mean, and
     /// a model cannot tell Sable "the second" or "the one on the right".

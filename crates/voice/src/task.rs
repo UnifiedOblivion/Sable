@@ -75,6 +75,10 @@ const NOT_AGAIN: &str = "Not done. The person said no to this, and that holds fo
 /// To the model, where it wants to read a site as if that were an app.
 const A_SITE: &str = "That is a website and no app. Search it, open it or work its tab with web. Nothing has to be open for that.";
 
+/// To the model, where it leaves out in which of two browsers.
+const WHICH_BROWSER: &str =
+    "Not done. The person named more than one browser. Give the one that this is for.";
+
 /// What a model is told. It never changes from one request to the next, so
 /// that a host can keep it. What does change comes after it.
 const RULES: &str = "You are Sable, the assistant of this Windows 11 PC. You act only by calling tools, one at a time. Sable carries out each call, checks it and tells the person what came of it.
@@ -705,6 +709,13 @@ impl Run<'_> {
                 return Next::Failed(why.into());
             }
         };
+        act = match self.in_their_browser(act) {
+            Ok(act) => act,
+            Err(why) => {
+                self.doing = None;
+                return Next::Failed(why.into());
+            }
+        };
         if let Act::Cannot { wish, page } = act {
             let page = page.filter(|p| !self.frame.read() || self.frame.means(p));
             return self.cannot(Act::Cannot { wish, page });
@@ -813,6 +824,37 @@ impl Run<'_> {
             Act::Look { app, .. } if site(&app).is_some() => return Err(A_SITE),
             act => act,
         })
+    }
+
+    /// A model now and then leaves out the browser that they named, and the
+    /// host would take the one in front. It is put back here.
+    fn in_their_browser(&mut self, act: Act) -> Result<Act, &'static str> {
+        let Act::Web {
+            browser: None,
+            what,
+        } = act
+        else {
+            return Ok(act);
+        };
+        let browser = match self.orders().browser_for(&what) {
+            Some(browser) => Some(browser.to_owned()),
+            None => {
+                let all = self.frame.browsers_for(&what);
+                let all: HashSet<String> = all.iter().map(|b| self.named(b)).collect();
+                if all.len() > 1 {
+                    return Err(WHICH_BROWSER);
+                }
+                all.into_iter().next()
+            }
+        };
+        Ok(Act::Web { browser, what })
+    }
+    /// An app by its name on this PC, if it is surely one of them.
+    fn named(&self, app: &str) -> String {
+        match self.config.apps.find(app, Among::Named) {
+            Found::One(name) => name,
+            _ => app.to_owned(),
+        }
     }
 
     /// What Sable's own reader makes of an act of the model. The words are
