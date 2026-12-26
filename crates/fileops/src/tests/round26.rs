@@ -518,6 +518,31 @@ fn cancel_in_the_last_flush_before_recovery_removes_the_source() {
     assert_eq!(read(&room, "a/x").as_deref(), Some("unique"), "{result:?}");
 }
 
+/// The bin was emptied after a deletion. Ctrl+Z says so once, and then takes
+/// back what was done before that.
+#[test]
+fn a_step_that_can_never_be_taken_back_lets_the_one_before_through() {
+    let (room, w) = world("spent", &[("a/x", "one"), ("a/y", "two")], plain_rules);
+    let named = Ask::Rename(vec![(room.at("a/x"), name("z"))]);
+    let named = w.job(&named, replace).unwrap().id;
+    let gone = Ask::Recycle(vec![room.at("a/y")]);
+    let gone = w.job(&gone, replace).unwrap().id;
+    let next = || w.engine.past().into_iter().find(|p| p.can && !p.undone);
+    // Something in the way can go away again: it stays the next step.
+    files(&room, &[("a/y", "in the way")]);
+    assert!(w.turn(gone, Kind::Undo).is_err());
+    assert_eq!(next().unwrap().id, gone);
+    fs::remove_file(room.at("a/y")).unwrap();
+    for (_, place) in w.lab.in_bin() {
+        fs::remove_file(place).unwrap()
+    }
+    let why = w.turn(gone, Kind::Undo).unwrap_err();
+    assert_eq!(why[0].1, Trouble::NotInBin);
+    assert_eq!(next().unwrap().id, named);
+    assert!(w.turn(named, Kind::Undo).unwrap().all_done());
+    assert_eq!(read(&room, "a/x").as_deref(), Some("one"));
+}
+
 /// A file other than the safe one was put at its temporary name.
 #[test]
 fn recovery_does_not_remove_a_stranger_with_a_different_id() {
