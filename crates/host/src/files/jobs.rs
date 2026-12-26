@@ -153,6 +153,9 @@ pub struct Job {
     pub stopping: bool,
     /// Said about files when it began: a link, a name of the internet.
     pub told: Vec<(PathBuf, Note)>,
+    /// Its files are shortcuts that were written just now. To bring them to
+    /// their place is a move, but nobody has moved anything.
+    pub links: bool,
     round: u64,
     pace: Pace,
     /// Something was done since it began to wait.
@@ -175,6 +178,7 @@ impl Job {
             begun: false,
             stopping: false,
             told: vec![],
+            links: false,
             round: 0,
             pace: Pace::default(),
             passed: false,
@@ -379,6 +383,12 @@ impl Board {
     pub fn is_about(&mut self, number: u128, first: PathBuf) {
         if let Some(job) = self.job_mut(number) {
             job.about.first = first
+        }
+    }
+    /// It brings shortcuts that were written for it.
+    pub fn has_links(&mut self, number: u128) {
+        if let Some(job) = self.job_mut(number) {
+            job.links = true
         }
     }
     /// Jobs that are over, and it is not so any more: what was done has been

@@ -165,6 +165,7 @@ impl Manager {
                 let mine = Mine {
                     own: Own::Both,
                     spooled: true,
+                    links: true,
                     ..Default::default()
                 };
                 self.begin(by, Ask::Move(files, p.to), mine)

@@ -133,7 +133,10 @@ fn what(about: &About) -> String {
 }
 /// What it does, in the middle of doing it.
 pub fn doing(job: &Job) -> String {
-    does(job.kind, &job.about)
+    match job.links {
+        true => LINKS.into(),
+        false => does(job.kind, &job.about),
+    }
 }
 /// What the job does that Windows is at work for before this one. Its names
 /// are cut in the middle, for this stands beside another line.
@@ -152,10 +155,11 @@ pub fn behind(other: &Job) -> String {
         to: other.about.to.as_deref().map(short),
         ..other.about.clone()
     };
-    format!(
-        "Waiting for Windows to finish: {}",
-        does(other.kind, &about)
-    )
+    let does = match other.links {
+        true => LINKS.into(),
+        false => does(other.kind, &about),
+    };
+    format!("Waiting for Windows to finish: {does}")
 }
 fn does(kind: Option<Kind>, about: &About) -> String {
     let what = what(about);
@@ -285,6 +289,8 @@ pub fn over(job: &Job) -> String {
     let files = job.files().filter(|_| known.is_none());
     let mut out = match (sum.done, known, files) {
         (0, ..) => String::new(),
+        // Each of them is a file, so all that is done is counted.
+        (done, ..) if job.links => linked(done),
         (_, Some(done), _) => did(job, done),
         (.., Some(files)) => done_to(job.kind, &self::files(files.done)),
         _ => in_part(job),
@@ -310,6 +316,13 @@ pub fn over(job: &Job) -> String {
     match out.is_empty() {
         true => "Nothing to do".into(),
         false => out,
+    }
+}
+/// So many shortcuts are where they were wanted.
+fn linked(n: usize) -> String {
+    match n {
+        1 => "Shortcut created".into(),
+        n => format!("{} shortcuts created", counted(n)),
     }
 }
 fn files(n: usize) -> String {

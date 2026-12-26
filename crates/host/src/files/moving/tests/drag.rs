@@ -258,6 +258,30 @@ fn a_shortcut_is_made_with_alt() {
     })
 }
 
+/// The file was moved nowhere, and nobody must think so.
+#[test]
+fn a_shortcut_is_said_to_be_created() {
+    dragging(|| {
+        let room = Room::new("linksaid");
+        for name in ["a.txt", "b.txt"] {
+            room.file(&format!("here/{name}"), name);
+        }
+        room.folder("here/Deep");
+        open_in(&room, "here");
+        let mut said = vec![];
+        for (names, count) in [(&["a.txt"][..], 1), (&["a.txt", "b.txt"], 3)] {
+            choose(names);
+            drag_to("a.txt", At::Row("Deep"), LEFT | ALT_KEY);
+            comes(|m| no_jobs(m) && room.names("here/Deep").len() == count);
+            comes(|m| line_of(m).is_some());
+            said.push(manager(line_of).flatten().unwrap())
+        }
+        leave();
+        room.end();
+        assert_eq!(said, ["Shortcut created", "2 shortcuts created"]);
+    })
+}
+
 /// The right button asks, and what is chosen is done. Escape does nothing.
 #[test]
 fn the_right_button_asks_what_to_do() {
