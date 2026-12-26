@@ -65,7 +65,9 @@ fn c11_a_folder_opens_whatever_has_become_of_the_settings() {
     type Harm = fn(&Path);
     let harms: [(&str, Harm); 10] = [
         ("as it is", |_| {}),
-        ("portable, new", |d| fs::write(d.join("sable.portable"), "").unwrap()),
+        ("portable, new", |d| {
+            fs::write(d.join("sable.portable"), "").unwrap()
+        }),
         ("Data is a file", |d| {
             fs::write(d.join("sable.portable"), "").unwrap();
             fs::write(d.join("Data"), "x").unwrap()
@@ -76,11 +78,15 @@ fn c11_a_folder_opens_whatever_has_become_of_the_settings() {
         ("every file is damaged", |d| {
             data(d, |name| fs::write(name, b"\0\0{{{").unwrap())
         }),
-        ("every file is empty", |d| data(d, |name| fs::write(name, "").unwrap())),
+        ("every file is empty", |d| {
+            data(d, |name| fs::write(name, "").unwrap())
+        }),
         ("every file is a folder", |d| {
             data(d, |name| fs::create_dir(name).unwrap())
         }),
-        ("the list is null", |d| data(d, |name| fs::write(name, "null").unwrap())),
+        ("the list is null", |d| {
+            data(d, |name| fs::write(name, "null").unwrap())
+        }),
         ("the list is a number", |d| {
             data(d, |name| fs::write(name, r#"{"drives":7}"#).unwrap())
         }),
@@ -128,14 +134,20 @@ fn c12_a_folder_opens_whatever_the_environment_says() {
     let mut wrong = vec![];
     type Change = fn(&mut Command);
     let changes: [(&str, Change); 5] = [
-        ("no LOCALAPPDATA", |c| drop(c.env_remove("LOCALAPPDATA"))),
-        ("LOCALAPPDATA on a drive that is gone", |c| {
-            drop(c.env("LOCALAPPDATA", r"Q:\x"))
+        ("no LOCALAPPDATA", |c| {
+            c.env_remove("LOCALAPPDATA");
         }),
-        ("no USERPROFILE", |c| drop(c.env_remove("USERPROFILE"))),
-        ("no TEMP", |c| drop(c.env_remove("TEMP").env_remove("TMP"))),
+        ("LOCALAPPDATA on a drive that is gone", |c| {
+            c.env("LOCALAPPDATA", r"Q:\x");
+        }),
+        ("no USERPROFILE", |c| {
+            c.env_remove("USERPROFILE");
+        }),
+        ("no TEMP", |c| {
+            c.env_remove("TEMP").env_remove("TMP");
+        }),
         ("a folder that is not there", |c| {
-            drop(c.env("APPDATA", r"Q:\y"))
+            c.env("APPDATA", r"Q:\y");
         }),
     ];
     for (what, change) in changes {

@@ -33,7 +33,9 @@ fn dead(pc: &Pc) -> Vec<String> {
         // `proof_c_a_rival_leaves_while_sable_has_folders`.
         let own = chosen.is_empty() || chosen.eq_ignore_ascii_case("open");
         if !own && pc.read(&format!(r"{shell}\{chosen}")).is_none() {
-            wrong.push(format!("{class}: a double click means {chosen}, which is not there"))
+            wrong.push(format!(
+                "{class}: a double click means {chosen}, which is not there"
+            ))
         }
     }
     wrong
@@ -147,7 +149,10 @@ fn c2_an_update_whose_program_does_not_run() {
     runs.wait().unwrap();
     let from = Instant::now();
     assert!(within(30, || holds.try_wait().unwrap().is_some()));
-    println!("given back {:?} after the old one had ended", from.elapsed());
+    println!(
+        "given back {:?} after the old one had ended",
+        from.elapsed()
+    );
     assert_eq!(pc.classes(), before, "{:?}", dead(&pc));
     // Somebody puts the version of before there again.
     fs::remove_file(&sable).unwrap();
@@ -211,7 +216,10 @@ fn c4_the_same_program_by_another_path() {
         .status();
     assert!(made.unwrap().success());
     let ways = [
-        ("other letters", PathBuf::from(sable.to_string_lossy().to_uppercase())),
+        (
+            "other letters",
+            PathBuf::from(sable.to_string_lossy().to_uppercase()),
+        ),
         ("a short name", short(&sable)),
         ("a junction", junction.join("sable.exe")),
         ("with a dot", sable.parent().unwrap().join(r".\sable.exe")),
@@ -229,7 +237,9 @@ fn c4_the_same_program_by_another_path() {
         let left = pc.asks_a_sable();
         println!("{what}: take {taken}, {line}, back {back}, still asks for it: {left}");
         if left {
-            wrong.push(format!("{what}: the program is removed and folders ask for it"));
+            wrong.push(format!(
+                "{what}: the program is removed and folders ask for it"
+            ));
             pc.run(&way, &["--give-back"]);
         }
         if pc.classes() != before {
@@ -421,7 +431,9 @@ fn c6_rivals_come_and_go_while_sable_has_folders() {
                 wrong.push(format!("{what}, {after:?}: it lost it, {opens:?}"))
             }
             if what.contains("chosen") && chosen.as_deref() != Some("openinnew") {
-                wrong.push(format!("{what}, {after:?}: a double click means {chosen:?}"))
+                wrong.push(format!(
+                    "{what}, {after:?}: a double click means {chosen:?}"
+                ))
             }
         }
     }
@@ -437,7 +449,10 @@ fn c7_the_file_for_the_worst_day() {
     assert_eq!(pc.run(&sable, &["--take-folders"]), DONE);
     let file = sable.with_file_name("Give folders back.reg");
     let bytes = fs::read(&file).unwrap();
-    let wide: Vec<u16> = bytes[2..].chunks(2).map(|b| u16::from_le_bytes([b[0], b[1]])).collect();
+    let wide: Vec<u16> = bytes[2..]
+        .chunks(2)
+        .map(|b| u16::from_le_bytes([b[0], b[1]]))
+        .collect();
     let text = String::from_utf16(&wide).unwrap();
     let own = format!(r"[-HKEY_CURRENT_USER\Software\SableTest\{}", pc.name);
     let other = format!(r"[HKEY_CURRENT_USER\Software\SableTest\{}", pc.name);
@@ -453,7 +468,11 @@ fn c7_the_file_for_the_worst_day() {
         .output()
         .unwrap();
     assert!(done.status.success(), "{done:?}");
-    assert!(!pc.asks_a_sable() && dead(&pc).is_empty(), "{:?}", pc.texts("Classes"));
+    assert!(
+        !pc.asks_a_sable() && dead(&pc).is_empty(),
+        "{:?}",
+        pc.texts("Classes")
+    );
     assert!(pc.read(r"Sable\Before").is_none());
     // The program comes back, and takes nothing by itself.
     pc.put_sable(&sable);
@@ -481,7 +500,10 @@ fn c8_the_uninstaller_and_another_path() {
     assert!(made.unwrap().success());
     for (what, way) in [
         ("the plain one", sable.clone()),
-        ("other letters", PathBuf::from(sable.to_string_lossy().to_uppercase())),
+        (
+            "other letters",
+            PathBuf::from(sable.to_string_lossy().to_uppercase()),
+        ),
         ("a junction", junction.join("sable.exe")),
         ("a short name", short(&sable)),
     ] {
@@ -500,5 +522,8 @@ fn c8_the_uninstaller_and_another_path() {
         assert_eq!(pc.classes(), before);
     }
     fs::remove_dir(&junction).unwrap();
-    assert!(wrong.is_empty(), "the uninstaller goes on and folders are dead: {wrong:?}");
+    assert!(
+        wrong.is_empty(),
+        "the uninstaller goes on and folders are dead: {wrong:?}"
+    );
 }
