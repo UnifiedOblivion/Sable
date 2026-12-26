@@ -333,9 +333,15 @@ impl Folder {
         if called.is_empty() {
             return HashMap::new();
         }
-        let names = called.iter();
-        let names = names.map(|(i, c)| ((old.way(*i as usize), c.name.as_bytes()), *i));
-        let names: HashMap<(&[u8], &[u8]), u32> = names.collect();
+        let mut names: HashMap<(&[u8], &[u8]), u32> = HashMap::new();
+        for (i, c) in called {
+            let slot = names.entry((old.way(*i as usize), c.name.as_bytes()));
+            // Two may have had one name, the second when the first was gone.
+            let slot = slot.or_insert(*i);
+            if self.gone.contains_key(slot) {
+                *slot = *i
+            }
+        }
         let is = |at: u32| {
             let i = at as usize;
             Some((*names.get(&(self.list.way(i), self.list.name(i)))?, at))
@@ -355,10 +361,6 @@ impl Folder {
         self.follow_as(new, g, hold, Goes::Read)
     }
     pub(crate) fn follow_as(&mut self, new: Loaded, g: &Grid, hold: Option<u32>, goes: Goes) {
-        if goes == Goes::Anew {
-            // What was gone before this search began, it does not find.
-            self.gone.retain(|_, before| !*before)
-        }
         let hold = hold.and_then(|h| self.row_of(h));
         let first = hold.unwrap_or_else(|| self.seen(g, 0.).start);
         let rest = match self.rows.len() {
@@ -377,14 +379,31 @@ impl Folder {
         self.sort = new.sort;
         let mut called = std::mem::take(&mut self.called);
         let named = self.named(&old, &called);
+        if goes == Goes::Anew {
+            // What was gone before this search began, it does not find.
+            self.gone.retain(|_, before| !*before)
+        }
+        // These are files that got their names, and no others that had them.
+        let mut given: HashSet<u32> = HashSet::new();
+        if goes == Goes::Anew {
+            let done = |i: &&u32| called.get(i).is_some_and(|c| c.done);
+            given.extend(named.keys().filter(done).map(|i| named[i]))
+        }
         let search = goes != Goes::Read;
         // What a search has found is known by its folder and its name. One
         // that got another name since is known by that, for its old one may
         // be the name of another file by now.
         let known = called.clone();
         let place = |i: u32, to: Option<u32>| {
-            let Some(c) = known.get(&i) else { return to };
+            let Some(c) = known.get(&i) else {
+                return to.filter(|at| !given.contains(at));
+            };
             let now = named.get(&i).copied();
+            // Whether the drive says that it is this file, or another.
+            let says = |at: u32| match (old.id(i as usize), self.list.id(at as usize)) {
+                (0, _) | (_, 0) => None,
+                (was, is) => Some(was == is),
+            };
             if goes == Goes::On {
                 // One search adds to what it has found, and nothing in it
                 // moves. A folder that was being read just then may have
@@ -398,18 +417,17 @@ impl Folder {
                 (Some(a), Some(b)) if a != b => {
                     // There is a file with either name, and one of them is
                     // another. Without a number nobody can say which.
-                    let is = |at: u32| match old.id(i as usize) {
-                        0 => false,
-                        id => self.list.id(at as usize) == id,
-                    };
-                    match (is(a), is(b)) {
+                    match (says(a) == Some(true), says(b) == Some(true)) {
                         (true, false) => Some(a),
                         (false, true) => Some(b),
                         // Nobody has said yet that it has the new one.
                         _ => (!c.done).then_some(a),
                     }
                 }
-                (a, b) => b.or(a),
+                // The name it had may be that of another by now, and so may
+                // the one it was to get.
+                (Some(a), None) => Some(a).filter(|a| says(*a) != Some(false)),
+                (_, b) => b.filter(|b| c.done || says(*b) != Some(false)),
             }
         };
         let map = |wanted: &[u32]| {

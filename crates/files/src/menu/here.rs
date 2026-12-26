@@ -190,14 +190,16 @@ impl Files {
         let (On::Files(p) | On::Binned(p)) = on else {
             return true;
         };
-        let Some(f) = self.pane().folder.as_ref() else {
-            return false;
-        };
-        let mut now: Vec<PathBuf> = f.picked().into_iter().map(|i| f.path_of(i)).collect();
-        let mut then = p.paths();
+        let (mut now, mut then) = (self.chosen_paths(), p.paths());
         now.sort();
         then.sort();
         now == then
+    }
+    fn chosen_paths(&self) -> Vec<PathBuf> {
+        let Some(f) = self.pane().folder.as_ref() else {
+            return vec![];
+        };
+        f.picked().into_iter().map(|i| f.path_of(i)).collect()
     }
     /// Do what was chosen in a menu for `on`. False for what only the menu's
     /// owner can: it knows the programs that were asked.
@@ -208,9 +210,11 @@ impl Files {
         // place.
         let by_choice = matches!(what, Do::Open | Do::Deed(_) | Do::Act(Act::Rename));
         if by_choice && !self.has_page() && !self.is_chosen(on) {
-            let name = one(on);
-            let name = name.file_name().unwrap_or(name.as_os_str());
-            self.note = Some(said::not_opened(&name.to_string_lossy(), 2));
+            let now = self.chosen_paths();
+            if let Some(gone) = on.paths().iter().find(|p| !now.contains(p)) {
+                let name = gone.file_name().unwrap_or(gone.as_os_str());
+                self.note = Some(said::not_opened(&name.to_string_lossy(), 2))
+            }
             return true;
         }
         match what {

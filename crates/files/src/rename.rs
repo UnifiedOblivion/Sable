@@ -333,6 +333,8 @@ impl Files {
             for (i, c) in f.called.iter_mut().filter(|c| c.1.number == number) {
                 all += 1;
                 c.done = true;
+                // A search that goes on may have passed it before that.
+                c.before = false;
                 if let Some(why) = refused.get(&c.from) {
                     // It is called as before, which may be a name that was
                     // given a moment ago.
