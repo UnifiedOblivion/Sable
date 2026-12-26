@@ -435,7 +435,7 @@ pub const TABS: &[&str] = &[
 ];
 pub const CLOSES: &[&str] = &[
     "close|shut|exit|kill|get rid|schliess*|zumach*|~zu|ferme|fermer|cierra|cerrar|cierre|chiudi|chiudere|fecha|feche|fechar|sluit|sluiten|~dicht|zamkn*|закрой*|закрыть|закрий*|kapat|kapatin|kapatir|kapativer|kapatabilir",
-    "stang|luk|lukk|sulje|zavri|bezar*|閉じ|关闭|关掉|關閉|關掉|닫",
+    "stang|luk|lukk|sulje|zavri|bezar*|閉じて|閉じる|閉じ|关闭|关掉|關閉|關掉|닫아|닫기|닫",
 ];
 /// More than one of them, and more than any act closes.
 pub const EVERY: &[&str] = &[
@@ -448,11 +448,37 @@ pub const IN_SIGHT: &[&str] = &[
 ];
 /// What stands around "close this tab" and says nothing of which one.
 pub const BESIDE_IT: &[&str] = &[
-    "me|us|can|could|would|will|want|need|like|id|you|go|ahead|up|down|out|get|rid|mochte|veux|voudrais|quiero|voglio|quero|wil|chce|хочу|mir|uns|mach|mache|mich|kannst|du|moi|nous|peux|tu|me|nos|puedes|puoi|mi|ci|pode|voce|kun|je|mozesz|можешь|ты|пожалуйста",
+    "me|us|can|could|would|will|you|go|ahead|up|down|out|get|rid|mir|uns|mach|mache|mich|kannst|du|moi|nous|peux|tu|me|nos|puedes|puoi|mi|ci|pode|voce|kun|je|mozesz|можешь|ты|пожалуйста",
 ];
-/// The same in languages without spaces, with the ends of their verbs.
+/// What somebody wants, where it stands before the word for it: "I'd like to
+/// close this tab", and not "close the tab I like".
+pub const WANTS: &[&str] =
+    &["want|need|like|id|mochte|veux|voudrais|quiero|voglio|quero|wil|chce|хочу"];
+/// Asks whether it can be done, in the first two words.
+pub const MAY: [&[&str]; 2] = [
+    &["can|could|should|would|will|may|kann|darf|soll|sollte|puis|kan|mag|moet"],
+    &["i|we|it|this|that|ich|wir|man|das|je|on|ik"],
+];
+/// The place of a tab among the others. It is no name.
+pub const WHICH: &[&str] = &[
+    "next|previous|last|first|second|third|left|right|other|nachste*|vorherige*|letzte*|erste*|zweite*|andere*|linke*|rechte*|suivant*|precedent*|dernier*|premier*|deuxieme|autre|siguiente|anterior|ultim*|primer*|segund*|otra|prossim*|prima|seconda|altra|proxim*|outra|volgende|vorige|laatste|eerste|tweede|nastepn*|poprzedni*|ostatni*|следующ*|предыдущ*|последн*|соседн*|втор*|друг*",
+    "次|前の|右|左|隣|最後|最初|下一|上一|最后|第一|第二|旁边|다음|이전|마지막|왼쪽|오른쪽|옆",
+];
+/// Before the browser that a tab is in.
+pub const INSIDE: &[&str] = &["in|im|inside|dans|en|em|nel|w|we|в|у"];
+/// It is closed already, in languages where that begins like the order.
+pub const CLOSED: &[&str] = &[
+    "閉じた|閉じてた|閉じてる|閉じてい|关闭的|关掉的|關閉的|關掉的|关闭了|关掉了|닫은|닫힌|닫았",
+];
+/// The same as [`BESIDE_IT`] in languages without spaces. Nothing here may be
+/// so short that a name can be made of it.
 pub const AROUND: &[&str] = &[
-    "を|は|の|て|る|ください|下さい|くれ|くれる|くれない|この|请|請|把|吧|一下|给我|帮我|給我|幫我|这个|這個|的|이|그|을|를|좀|아|아요|아줘|아 줘|아줘요|아 줘요|아주세요|아 주세요|기",
+    "を|ください|下さい|くれる|くれない|くれ|この|请|請|把|吧|一下|给我|帮我|給我|幫我|这个|這個",
+    " 이 | 그 |을|를|좀|줘요|줘|주세요|요",
+];
+/// A tab with the little word that ties a name to it.
+pub const ITS_TAB: &[&str] = &[
+    "タブは|ページは|このタブ|このページ|今のタブ|今のページ|のタブ|のページ|的标签页|的标签|的页面|的网页|的標籤|的頁面|的網頁|의 탭|의 페이지",
 ];
 /// Ends a program. Beside [`CLOSES`].
 pub const QUITS: &[&str] = &[

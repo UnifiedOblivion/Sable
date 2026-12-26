@@ -302,7 +302,7 @@ pub(crate) fn run(
     )
     .among(config.apps.keys())
     .in_front(config.front.as_deref())
-    .with_tabs(|app| crate::understand::is_browser(app, &config.apps));
+    .on(&config.apps);
     // What a service writes about its tools is not the person's, and neither
     // is an earlier answer that something foreign went into. Both are in the
     // request from the start.
