@@ -649,8 +649,10 @@ impl Frame {
         let mut points = parts.filter(|p| [IT, ON_SCREEN, WINDOW].iter().any(|l| p.says(l)));
         points.next().is_some()
     }
-    /// Whether an act ends a browser with all of its tabs where the words do
-    /// no more than point at it. "Mach das zu" is said of a page.
+    /// Whether an act ends a browser with all of its tabs where the words may
+    /// be about a page: "mach das zu", and "close reddit in Chrome". They mean
+    /// all of it where they say to close it, its name or that of a window, and
+    /// nothing more.
     fn takes_all_tabs(&self, act: &Act) -> bool {
         let (Act::Close { app } | Act::Quit { app, .. }) = act else {
             return false;
@@ -661,21 +663,87 @@ impl Frame {
         if !self.browsers.contains(&app_key(app)) {
             return false;
         }
+        const AROUND_IT: [&[&str]; 8] = [
+            CLOSES, QUITS, ARTICLES, JOINS, FILLERS, BESIDE_IT, ALL_OF_IT, AROUND,
+        ];
+        const A_WINDOW: [&[&str]; 4] = [WINDOWS, IT, ON_SCREEN, IN_SIGHT];
         let parts = &self.said.parts;
-        let places = self.said.places(&Self::app_names(app));
-        let named = places.iter().any(|p| !p.quoted && !parts[p.part].out());
-        !named && !parts.iter().any(|p| !p.out() && p.says(WINDOWS))
+        let names = Self::app_names(app);
+        let own = self.said.places(&names);
+        let closes = |p: &Part| !p.out() && (p.says(CLOSES) || p.says(QUITS));
+        let named = |n: usize| self.apps_in(n).next().is_some();
+        // "Close Discord and Chrome": the one word is for both.
+        let with_another = |n: usize| {
+            parts.iter().enumerate().any(|(m, p)| {
+                let mut between = n.min(m) + 1..n.max(m);
+                m != n && closes(p) && named(m) && between.all(named)
+            })
+        };
+        let all_of_it = parts.iter().enumerate().any(|(n, p)| {
+            let its = own.iter().any(|a| a.part == n && !a.quoted);
+            let whole = |lists: &[&[&str]]| self.says_only(p.from..p.to, &names, &own, lists);
+            if p.out() {
+                false
+            } else if !closes(p) {
+                its && whole(&AROUND_IT) && with_another(n)
+            } else if p.says(WINDOWS) {
+                whole(&[&AROUND_IT[..], &A_WINDOW[..]].concat())
+            } else {
+                its && whole(&AROUND_IT)
+            }
+        });
+        !all_of_it
+    }
+    /// Whether some words are all on one of the lists, or a name that stands
+    /// at one of these places. What nobody knows may be what they mean.
+    fn says_only(
+        &self,
+        range: std::ops::Range<usize>,
+        names: &[String],
+        places: &[At],
+        lists: &[&[&str]],
+    ) -> bool {
+        // Those of languages without spaces are looked at together: a name
+        // stands anywhere in them, and its place is the whole part then.
+        let mut text = String::new();
+        for (n, t) in self.said.tokens[range.clone()].iter().enumerate() {
+            let at = range.start + n;
+            if spaceless(&t.fold) {
+                if !t.glued {
+                    text.push(' ')
+                }
+                text.push_str(&t.fold);
+                continue;
+            }
+            text.push(' ');
+            let named = places.iter().any(|a| (a.from..a.to).contains(&at));
+            // "On the right" is no "all right".
+            let known = t.quote == 0 && t.fold != "right" && lists.iter().any(|l| is(&t.fold, l));
+            if !named && !known {
+                return false;
+            }
+        }
+        let names: Vec<String> = names.iter().flat_map(|n| fold(n)).collect();
+        left_of(&text, &names, lists).is_empty()
     }
     /// Whether the words close one tab: the one in front, or this one if it
     /// has a name. What they say beside that may be which one they mean, and
     /// a model cannot tell Sable "the second" or "the one on the right".
-    fn closes_a_tab(&self, name: Option<&str>) -> bool {
+    fn closes_a_tab(&self, name: Option<&str>, browser: Option<&str>) -> bool {
+        let browser = browser.or(self.front.as_deref());
+        let mut names = browser.map_or(vec![], Self::app_names);
+        let mut places = self.said.places(&names);
+        if let Some(name) = name {
+            let own = fold(name);
+            places.extend(self.said.places(&own));
+            names.extend(own)
+        }
         self.said.parts.iter().enumerate().any(|(n, p)| {
             let closes = !p.out() && p.says(CLOSES) && p.says(TABS) && !p.says(EVERY);
             closes
                 && match name {
-                    Some(name) => self.calls(n, name),
-                    None => self.this_tab(p),
+                    Some(name) => self.calls(n, name) && self.that_tab(p, &names, &places),
+                    None => self.this_tab(p, &names, &places),
                 }
         })
     }
@@ -695,28 +763,36 @@ impl Frame {
     }
     /// Whether a part that closes a tab says nothing of which one, or points
     /// at the one in sight.
-    fn this_tab(&self, p: &Part) -> bool {
+    fn this_tab(&self, p: &Part, names: &[String], places: &[At]) -> bool {
+        const NOTHING: [&[&str]; 8] = [
+            CLOSES, ARTICLES, TOWARDS, FILLERS, IN_SIGHT, TABS, BESIDE_IT, AROUND,
+        ];
+        let nothing = |from: usize, to: usize| self.says_only(from..to, names, places, &NOTHING);
         if p.words.iter().any(|w| spaceless(w)) {
-            return (p.says(ON_SCREEN) || p.says(IN_SIGHT)) && !p.says(ASIDE);
+            return nothing(p.from, p.to);
         }
         // With what is said around a request: "on the right" has lost its end
         // among the words of the part.
-        let tokens = self.said.tokens[p.from..p.to].iter();
-        let words: Vec<&String> = tokens.map(|t| &t.fold).collect();
-        let Some(at) = words.iter().position(|w| is(w, TABS)) else {
+        let tokens = &self.said.tokens;
+        let Some(at) = (p.from..p.to).find(|n| is(&tokens[*n].fold, TABS)) else {
             return false;
         };
-        let (before, behind) = (&words[..at], &words[at + 1..]);
         // "This tab", and not "the tab next to this one".
-        let points = before.last().is_some_and(|w| {
-            let points = is(w, ON_SCREEN) || is(w, IT) || is(w, IN_SIGHT);
-            points && !is(w, ARTICLES)
-        });
-        const NOTHING: [&[&str]; 7] = [
-            CLOSES, ARTICLES, TOWARDS, FILLERS, IN_SIGHT, TABS, BESIDE_IT,
+        let points = at > p.from && {
+            let w = &tokens[at - 1].fold;
+            (is(w, ON_SCREEN) || is(w, IT) || is(w, IN_SIGHT)) && !is(w, ARTICLES)
+        };
+        // "Everything apart from this tab" points at it as well.
+        nothing(p.from, at - usize::from(points)) && nothing(at + 1, p.to)
+    }
+    /// Whether a part that closes a tab says no more of it than its name, and
+    /// not "the tab next to YouTube".
+    fn that_tab(&self, p: &Part, names: &[String], places: &[At]) -> bool {
+        const NOTHING: [&[&str]; 11] = [
+            CLOSES, ARTICLES, TOWARDS, FILLERS, IN_SIGHT, TABS, BESIDE_IT, AROUND, IT, ON_SCREEN,
+            CALLED,
         ];
-        let nothing = |w: &&String| *w != "right" && NOTHING.iter().any(|l| is(w, l));
-        behind.iter().all(nothing) && (points || before.iter().all(nothing))
+        self.says_only(p.from..p.to, names, places, &NOTHING)
     }
 
     /// Whether an act may run unasked as long as nobody but the person was
@@ -737,10 +813,10 @@ impl Frame {
         // Nor a tab, with what was written in it. Sable cannot bring it back.
         if let Act::Web {
             what: Web::CloseTab(name),
-            ..
+            browser,
         } = act
         {
-            if !self.closes_a_tab(name.as_deref()) {
+            if !self.closes_a_tab(name.as_deref(), browser.as_deref()) {
                 return false;
             }
         }

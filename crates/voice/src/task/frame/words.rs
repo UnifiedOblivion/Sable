@@ -111,6 +111,22 @@ pub fn any(name: &str, list: &[&str]) -> bool {
 pub fn is(word: &str, list: &[&str]) -> bool {
     says(&[word.to_owned()], &format!(" {word} "), list)
 }
+/// What is left of a text in a language without spaces once these are taken
+/// out of it, the longest first.
+pub fn left_of(text: &str, names: &[String], lists: &[&[&str]]) -> String {
+    let lists = lists.iter().flat_map(|l| patterns(l));
+    let mut all: Vec<&str> = lists
+        .map(|p| p.trim_end_matches('*'))
+        .chain(names.iter().map(String::as_str))
+        .filter(|p| spaceless(p))
+        .collect();
+    all.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    let mut text = text.to_owned();
+    for p in all {
+        text = text.replace(p, " ")
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 /// How many words from the first on are one of these.
 pub fn starts(words: &[String], list: &[&str]) -> Option<usize> {
     patterns(list).find_map(|p| {
@@ -414,11 +430,11 @@ pub const ON_SCREEN: &[&str] = &[
 /// What is closed in a browser. "Closed" is not among the words for it: "the
 /// tab I just closed" is wanted back.
 pub const TABS: &[&str] = &[
-    "tab|page|site|website|browsertab|reiter|seite|onglet|longlet|pestana|solapa|pagina|scheda|aba|guia|tabblad|karta|karte|karty|zakladka|zakladke|strona|strone|вкладк*|страниц*|sekme*|flik*|fane*|valilehti|valilehden|panel|lapot",
-    "タブ|ページ|标签*|標籤*|分頁|分页|页面|탭|페이지",
+    "tab|page|site|website|browsertab|reiter|seite|onglet|longlet|pestana|solapa|pagina|scheda|aba|guia|tabblad|karta|karte|karty|zakladka|zakladke|strona|strone|вкладк*|страниц*|sekme*|flik*|fane*|valilehti|valilehden|lapot",
+    "タブ|ページ|标签页|标签|標籤頁|標籤|分頁|分页|页面|頁面|网页|網頁|탭|페이지",
 ];
 pub const CLOSES: &[&str] = &[
-    "close|closing|shut|exit|kill|get rid|schliess*|zumach*|~zu|ferme|fermer|cierra|cerrar|cierre|chiudi|chiudere|fecha|feche|fechar|sluit|sluiten|~dicht|zamkn*|закрой*|закрыть|закрий*|kapat*",
+    "close|shut|exit|kill|get rid|schliess*|zumach*|~zu|ferme|fermer|cierra|cerrar|cierre|chiudi|chiudere|fecha|feche|fechar|sluit|sluiten|~dicht|zamkn*|закрой*|закрыть|закрий*|kapat|kapatin|kapatir|kapativer|kapatabilir",
     "stang|luk|lukk|sulje|zavri|bezar*|閉じ|关闭|关掉|關閉|關掉|닫",
 ];
 /// More than one of them, and more than any act closes.
@@ -432,12 +448,25 @@ pub const IN_SIGHT: &[&str] = &[
 ];
 /// What stands around "close this tab" and says nothing of which one.
 pub const BESIDE_IT: &[&str] = &[
-    "me|us|can|could|would|will|you|go|ahead|up|down|out|mir|uns|mach|mache|mich|kannst|du|moi|nous|peux|tu|me|nos|puedes|puoi|mi|ci|pode|voce|kun|je|mozesz|можешь|ты|пожалуйста",
+    "me|us|can|could|would|will|want|need|like|id|you|go|ahead|up|down|out|get|rid|mochte|veux|voudrais|quiero|voglio|quero|wil|chce|хочу|mir|uns|mach|mache|mich|kannst|du|moi|nous|peux|tu|me|nos|puedes|puoi|mi|ci|pode|voce|kun|je|mozesz|можешь|ты|пожалуйста",
 ];
-/// Which one, in languages without spaces: beside, right, left, next, other,
-/// first, last, a number.
-pub const ASIDE: &[&str] = &[
-    "隣|となり|右|左|次|前|後|他|別|最初|最後|番|目|旁|边|邊|下一|上一|另|其他|第|个|個|옆|오른|왼|다음|이전|다른|첫|마지막|번째",
+/// The same in languages without spaces, with the ends of their verbs.
+pub const AROUND: &[&str] = &[
+    "を|は|の|て|る|ください|下さい|くれ|くれる|くれない|この|请|請|把|吧|一下|给我|帮我|給我|幫我|这个|這個|的|이|그|을|를|좀|아|아요|아줘|아 줘|아줘요|아 줘요|아주세요|아 주세요|기",
+];
+/// Ends a program. Beside [`CLOSES`].
+pub const QUITS: &[&str] = &[
+    "quit|quits|terminate|end|beende*|beenden|quitte|quitter|quittez|salir|sal|termina|terminar|esci|uscire|encerra|encerrar|encerre|sair|afsluiten|zakoncz*|wyjdz|заверши*|выйди|выйти|avsluta|afslut|avslutt|lopeta|ukonci",
+    "終了|退出|结束|結束|종료",
+];
+/// That all of it is meant, or at once. Nothing of a part of it.
+pub const ALL_OF_IT: &[&str] = &[
+    "of|for|whole|entire|entirely|completely|fully|again|then|quickly|immediately|really|ganz*|komplett|vollstandig|sofort|wieder|entier|entierement|completement|entero|completo|completamente|intero|interamente|inteiro|inteiramente|hele|helemaal|volledig|weer|calkowicie|calkiem|полностью|совсем",
+    "完全に|完全|彻底|徹底|완전히",
+];
+/// What stands around the name of a tab and says nothing more of it.
+pub const CALLED: &[&str] = &[
+    "called|named|titled|about|has|is|says|where|which|one|genannt|namens|heisst|appele|sappelle|intitule|llamada|llama|chiamata|chiama|chamada|chama|genaamd|heet",
 ];
 /// Says that a window or a whole program is meant.
 pub const WINDOWS: &[&str] = &[

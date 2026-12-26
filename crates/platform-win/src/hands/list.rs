@@ -608,8 +608,14 @@ impl Hands {
         match self.private(ward, root) {
             Ok(Some(true)) => return Err(Why::Sealed),
             // It has drawn itself and could have said it. One that is
-            // minimized gives no place for anything.
-            Ok(None) if self.woken.contains(&ward.app) && !ward.hidden => return Err(Why::Unclear),
+            // minimized gives no place for anything, so it has to be seen
+            // first: it may have been in full screen before.
+            Ok(None) if self.woken.contains(&ward.app) => {
+                return Err(match ward.hidden {
+                    true => Why::Asleep,
+                    false => Why::Unclear,
+                })
+            }
             Err(Why::Hangs) => return Err(Why::Hangs),
             _ => {}
         }
@@ -873,6 +879,22 @@ impl Hands {
         }
         Ok(all)
     }
+    /// Takes the crosses of a browser out of what was read. That of a tab and
+    /// that of the window are both "Close", and one of them takes all tabs
+    /// along. What a browser has around its page under a name that hurts nobody
+    /// is told to it another way.
+    fn leave_crosses(&self, ward: &Ward, root: &IUIAutomationElement, all: &mut Vec<Seen>) {
+        if !self.browses(ward, root) {
+            return;
+        }
+        all.retain(|s| {
+            let works = matches!(
+                s.kind,
+                Kind::Button | Kind::Switch | Kind::Entry | Kind::Item | Kind::Part
+            );
+            !works || !harmless::harmless(&s.name, false) || self.in_a_page(root, s)
+        })
+    }
     /// The controls of one kind, also those that are scrolled out of sight.
     pub(super) fn every(
         &self,
@@ -893,19 +915,10 @@ impl Hands {
         let root = self.root(&ward, terms)?;
         self.wake(&ward, &root, terms)?;
         let mut all = self.read(&ward, &root)?;
-        if self.browses(&ward, &root) {
-            // The cross of a tab and that of the window are both "Close", and
-            // one of them takes all tabs along. What a browser has around its
-            // page under a name that hurts nobody is told to it another way.
-            all.retain(|s| {
-                let works = matches!(
-                    s.kind,
-                    Kind::Button | Kind::Switch | Kind::Entry | Kind::Item | Kind::Part
-                );
-                !works || !harmless::harmless(&s.name, false) || self.in_a_page(&root, s)
-            })
-        }
+        // Before anything is left out: what comes after a press is held against
+        // it, and there everything is in it.
         let page = all.iter().map(Seen::trace).collect();
+        self.leave_crosses(&ward, &root, &mut all);
         let mut matched = true;
         let mut most = MOST;
         if let Some(word) = word.filter(|w| words::named(w)) {
@@ -1125,6 +1138,7 @@ impl Hands {
                     && right(s)
                     && (way.version == ward.version || words::score(&s.name, &wanted) >= 60)
             });
+            self.leave_crosses(&ward, &root, &mut there);
             if there.len() == 1 {
                 return Ok(Found::One(self.hold(&ward, there, None, key, 0, terms)));
             }
@@ -1138,6 +1152,7 @@ impl Hands {
             let Some(condition) = condition else { continue };
             let mut there = self.all(&ward, &root, &condition)?;
             there.retain(right);
+            self.leave_crosses(&ward, &root, &mut there);
             match there.len() {
                 0 => {}
                 1 => return Ok(Found::One(self.hold(&ward, there, None, key, 0, terms))),
@@ -1156,8 +1171,9 @@ impl Hands {
         if terms.stopped() {
             return Ok(Found::Missing);
         }
-        let all = self.read(&ward, &root)?;
+        let mut all = self.read(&ward, &root)?;
         let page = Some(all.iter().map(Seen::trace).collect());
+        self.leave_crosses(&ward, &root, &mut all);
         let anywhere = words::names(what, None);
         let mut scored: Vec<(u32, Seen)> = all
             .into_iter()

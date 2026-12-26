@@ -243,6 +243,65 @@ fn vivaldi_in_full_screen_is_not_taken_for_a_plain_window() {
             assert_eq!(names(app, &terms), Err(Why::Unclear));
             let read = look(app, None, &terms).map(|v| v.title);
             assert_eq!(read, Err(Why::Unclear));
+            // Minimized it gives no place for the bar either.
+            let _ = unsafe { ShowWindow(HWND(h as _), SW_MINIMIZE) };
+            wait(800);
+            for _ in 0..2 {
+                assert_eq!(names(app, &terms), Err(Why::Asleep));
+                assert_eq!(close(app, None, &terms), Err(Why::Asleep));
+                let read = look(app, None, &terms).map(|v| v.title);
+                assert_eq!(read, Err(Why::Asleep));
+            }
+        },
+    );
+}
+/// What was called "Close" in a page is gone with the page, and the cross of
+/// the window has the same name.
+#[test]
+#[ignore = "a real browser: set SABLE_BROWSER"]
+fn the_cross_of_the_window_is_not_found_for_that_of_a_page() {
+    stage::run(
+        "hands::browser::tests::real::the_cross_of_the_window_is_not_found_for_that_of_a_page",
+        || {
+            let browser = Browser::here();
+            browser.open(&page(&browser, "Plain", ""));
+            let app = browser.window("Plain page");
+            let body = "<button>Refresh</button><button id=b onclick=\"b.remove();\
+                document.title='Quiet page'\">Close</button>";
+            browser.open(&page(&browser, "Banner", body));
+            assert!(soon(app, "Banner page"));
+            wait(1500);
+            let terms = Terms::free();
+            let press = |view: &View, name: &str| {
+                let is = |i: &&Item| i.kind == Kind::Button && i.name == name;
+                let on = view.items.iter().find(is).unwrap().n;
+                work(view.id, on, Work::Press, None, &terms)
+            };
+            // One that does nothing is not said to have done something.
+            let view = look(app, None, &terms).unwrap();
+            let came = press(&view, "Refresh");
+            let nothing = match &came {
+                Ok(Worked::Unseen { .. }) => true,
+                // Chrome and Edge count the memory in the name of a tab.
+                Ok(Worked::Seen {
+                    change: Change::Page { new, .. },
+                    ..
+                }) => new.iter().all(|n| n.starts_with("Banner page")),
+                _ => false,
+            };
+            assert!(nothing, "{came:?}");
+            let close = || find(app, "Close", &[Kind::Button], &terms);
+            let Ok(Found::One(view)) = close() else {
+                panic!("that of the page is not found")
+            };
+            println!("{:?}", press(&view, "Close"));
+            assert!(soon(app, "Quiet page"));
+            for _ in 0..2 {
+                assert_eq!(close(), Ok(Found::Missing));
+            }
+            let any = find(app, "close", &[], &terms);
+            assert_eq!(any, Ok(Found::Missing));
+            assert_eq!(names(app, &terms).unwrap(), ["Plain page", "Quiet page"]);
         },
     );
 }

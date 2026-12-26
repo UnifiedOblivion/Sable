@@ -86,6 +86,27 @@ fn no_tab_is_closed_unasked_that_nobody_wanted_closed() {
         ("закрой соседнюю вкладку", None),
         ("右のタブを閉じて", None),
         ("このタブの隣のタブを閉じて", None),
+        // All of them but the one the model has closed.
+        ("close everything apart from this tab", None),
+        ("mach alles zu bis auf diesen Tab", None),
+        ("ferme tout à part cet onglet", None),
+        ("このタブ以外を閉じて", None),
+        ("このタブだけ残して閉じて", None),
+        ("关闭除了这个标签页以外的标签页", None),
+        ("이 탭 빼고 다 닫아", None),
+        // Not the one they name, but one beside it.
+        ("close the tab next to YouTube", Some("YouTube")),
+        ("close the second YouTube tab", Some("YouTube")),
+        ("close the YouTube tab on the right", Some("YouTube")),
+        ("schließ den Tab neben YouTube", Some("YouTube")),
+        ("YouTubeの隣のタブを閉じて", Some("YouTube")),
+        ("关闭YouTube旁边的标签页", Some("YouTube")),
+        ("유튜브 옆 탭 닫아", Some("유튜브")),
+        // It is told and not ordered, or it is the contrary.
+        ("I was about to close this tab", None),
+        ("stop closing this tab", None),
+        ("bu sekmeyi kapatma", None),
+        ("close the panel", None),
         // It shares a small word with theirs, and no other.
         ("close the tab with the recipe", Some("The Guardian")),
         ("close the tab with the recipe", Some("New tab")),
@@ -121,6 +142,13 @@ fn a_tab_that_is_to_go_goes_without_a_question() {
         ("mach den YouTube-Tab zu", Some("YouTube tab")),
         ("schließ den Tab mit dem Rezept", Some("Rezept")),
         ("ferme l'onglet de Wikipédia", Some("Wikipedia")),
+        ("close the tab called Recipes", Some("Recipes")),
+        ("close this tab in Chrome", None),
+        ("タブを閉じて", None),
+        ("关闭这个标签页", None),
+        ("把标签页关掉", None),
+        ("Chromeのタブを閉じて", None),
+        ("关闭YouTube标签页", Some("YouTube")),
     ] {
         let came = closed(said, name, 1);
         if came != (1, vec![]) {
@@ -168,6 +196,22 @@ fn a_browser_goes_only_by_its_name_or_as_a_window() {
         ("switch that off", true),
         ("schließ das hier", false),
         ("ferme ceci", false),
+        // It names the browser, and a page in it is what is to go.
+        ("close reddit in Chrome", false),
+        ("close the page I have open in Chrome", false),
+        ("close that thing in Chrome", false),
+        ("close it in Chrome", false),
+        ("close the Chrome tab", false),
+        ("schließ den Tab in Chrome", false),
+        ("mach in diesem Fenster den Tab zu", false),
+        ("ferme l'onglet dans Chrome", false),
+        ("закрой вкладку в Chrome", false),
+        ("Chromeのタブを閉じて", false),
+        ("Chromeで開いているものを閉じて", false),
+        ("关闭Chrome里的标签页", false),
+        ("close the other window", false),
+        ("close everything", false),
+        ("open the Chrome browser and close Discord", false),
     ] {
         for act in [front, named, quit] {
             let (did, asked) = run(said, last, act);
@@ -178,6 +222,15 @@ fn a_browser_goes_only_by_its_name_or_as_a_window() {
         ("schließ dieses Fenster", front),
         ("mach Chrome zu", named),
         ("ferme Chrome", named),
+        ("could you please close Chrome for me", named),
+        ("shut down Chrome completely", quit),
+        ("quit Google Chrome", quit),
+        ("close this browser window", front),
+        ("close Discord and Chrome", named),
+        ("закрой Chrome", named),
+        ("Chromeを閉じて", named),
+        ("关闭Chrome", named),
+        ("Chrome 닫아 줘", named),
     ] {
         assert_eq!(run(said, true, act), (1, 0), "{said}");
     }

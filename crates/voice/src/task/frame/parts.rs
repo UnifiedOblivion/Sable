@@ -24,7 +24,7 @@ pub struct Token {
     /// That sign is not in a quote, so a part ends here.
     ends: bool,
     /// No space before it.
-    glued: bool,
+    pub glued: bool,
     /// Written with a large letter.
     pub large: bool,
     /// Its letters in the text.
