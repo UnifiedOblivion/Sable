@@ -8,9 +8,7 @@ fn start(browser: &Browser, more: &[&str]) {
     assert!(stage::here());
     #[allow(clippy::zombie_processes)]
     std::process::Command::new(&browser.file)
-        .arg(format!("--user-data-dir={}", browser.profile.display()))
-        .args(["--no-first-run", "--no-default-browser-check"])
-        .args(["--mute-audio", "--disable-sync"])
+        .args(stage::browser(&browser.file, &browser.profile))
         .args(more)
         .spawn()
         .unwrap();
@@ -72,14 +70,28 @@ fn a_page_that_asks_keeps_its_tab() {
                     let came = steer(app, Steer::Reload, &terms);
                     println!("reload: {came:?}");
                     assert_eq!(came, Ok(Steered::Asks));
-                    assert_eq!(steer(app, Steer::NewTab, &terms), Ok(Steered::Asks));
+                    if browser.exe() != "firefox" {
+                        assert_eq!(steer(app, Steer::NewTab, &terms), Ok(Steered::Asks));
+                    }
                 }
                 for _ in 0..2 {
+                    let start = Instant::now();
                     let came = close(app, None, &terms);
-                    println!("close: {came:?}");
+                    println!("close: {came:?}, {} ms", start.elapsed().as_millis());
                     assert_eq!(came, Ok(Closed::Asks(asks.take())));
                     wait(1000);
                     assert!(called(app).contains("Touched page"), "{}", called(app));
+                }
+                // The question of Firefox belongs to its tab, and the others
+                // go on. That tab is as safe from beside it.
+                if browser.exe() == "firefox" {
+                    assert_eq!(steer(app, Steer::NewTab, &terms), Ok(Steered::Did));
+                    let came = close(app, Some("Touched page"), &terms);
+                    println!("close by its name: {came:?}");
+                    assert_eq!(came, Ok(Closed::Asks(None)));
+                    wait(1000);
+                    let all = names(app, &terms).unwrap();
+                    assert!(all.iter().any(|n| n == "Touched page"), "{all:?}");
                 }
             }
         },
@@ -94,7 +106,8 @@ fn a_private_window_is_left_alone() {
             let browser = Browser::here();
             browser.open(&page(&browser, "Plain", ""));
             let plain = browser.window("Plain page");
-            start(&browser, &["--incognito", &page(&browser, "Secret", "")]);
+            let secret = page(&browser, "Secret", "");
+            start(&browser, &[browser.alone(), &secret]);
             let app = browser.window("Secret page");
             wait(1500);
             let terms = Terms::free();
@@ -132,16 +145,17 @@ fn a_window_that_nobody_has_read_says_whether_it_is_private() {
                 let name = if private { "Secret" } else { "Plain" };
                 let page = page(&browser, name, "");
                 let how: &[&str] = match private {
-                    true => &["--incognito", &page],
+                    true => &[browser.alone(), &page],
                     false => &[&page],
                 };
                 start(&browser, how);
                 let app = browser.window(&format!("{name} page"));
                 wait(3000);
-                let exe = match browser.file.contains("vivaldi") {
-                    true => "vivaldi",
-                    false => "chrome",
-                };
+                let exe = browser.exe();
+                // Firefox and Edge say it there, and nothing further inside.
+                let title = called(app);
+                println!("{title}");
+                let titled = sealed::is_private(&title);
                 let told = std::thread::spawn(move || unsafe {
                     CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
                     let uia: IUIAutomation =
@@ -151,7 +165,11 @@ fn a_window_that_nobody_has_read_says_whether_it_is_private() {
                     while start.elapsed() < Duration::from_secs(4) {
                         let from = Instant::now();
                         let root = uia.ElementFromHandle(HWND(app.window as _));
-                        let now = root.and_then(|root| sealed::inside(&uia, &root, exe));
+                        // And what tells the page with the passwords.
+                        let now = root.and_then(|root| {
+                            let open = list::sealed_inside(&uia, &root)?.map(|sealed| !sealed);
+                            Ok((sealed::inside(&uia, &root, &exe)?, open))
+                        });
                         let now = now.map_err(|e| e.code().0);
                         if last.as_ref() != Some(&now) {
                             let (at, took) = (start.elapsed(), from.elapsed());
@@ -162,8 +180,134 @@ fn a_window_that_nobody_has_read_says_whether_it_is_private() {
                     }
                     last
                 });
-                assert_eq!(told.join().unwrap(), Some(Ok(Some(private))));
+                let told = told.join().unwrap();
+                let Some(Ok((Some(inside), Some(true)))) = told else {
+                    panic!("{told:?}")
+                };
+                assert_eq!(titled || inside, private);
             }
+        },
+    );
+}
+const SOON: Duration = Duration::from_secs(5);
+/// F11, posted to this window alone, into full screen and out of it.
+fn full_screen(h: isize) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::VK_F11;
+    for (message, how) in [(WM_KEYDOWN, 0x0057_0001), (WM_KEYUP, 0xC057_0001u32)] {
+        let (key, how) = (WPARAM(VK_F11.0 as usize), LPARAM(how as isize));
+        unsafe { PostMessageW(Some(HWND(h as _)), message, key, how).unwrap() }
+    }
+}
+/// There the bar with the sign is out of sight, and still there without it.
+#[test]
+#[ignore = "a real Vivaldi: set SABLE_BROWSER"]
+fn vivaldi_in_full_screen_is_not_taken_for_a_plain_window() {
+    use windows::Win32::System::Com::*;
+    stage::run(
+        "hands::browser::tests::real::vivaldi_in_full_screen_is_not_taken_for_a_plain_window",
+        || {
+            let browser = Browser::here();
+            assert_eq!(browser.exe(), "vivaldi");
+            let secret = page(&browser, "Secret", "");
+            start(&browser, &[browser.alone(), &secret]);
+            let app = browser.window("Secret page");
+            let h = app.window;
+            let asked = std::thread::spawn(move || unsafe {
+                CoInitializeEx(None, COINIT_MULTITHREADED).unwrap();
+                let uia: IUIAutomation =
+                    CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+                // Until it says this, for five seconds at most.
+                let told = |what: Option<bool>| {
+                    let end = Instant::now() + SOON;
+                    loop {
+                        let root = uia.ElementFromHandle(HWND(h as _)).unwrap();
+                        let now = sealed::inside(&uia, &root, "vivaldi").unwrap();
+                        if now == what || Instant::now() > end {
+                            return now;
+                        }
+                        println!("{now:?}, {:?} before the end", end - Instant::now());
+                        wait(20)
+                    }
+                };
+                let mut all = vec![told(Some(true))];
+                for then in [None, Some(true)] {
+                    full_screen(h);
+                    all.push(told(then))
+                }
+                all
+            });
+            let asked = asked.join().unwrap();
+            assert_eq!(asked, [Some(true), None, Some(true)]);
+            // Ask leaves it alone as well, there and here.
+            let terms = Terms::free();
+            assert_eq!(names(app, &terms), Err(Why::Sealed));
+            full_screen(h);
+            let start = Instant::now();
+            while names(app, &terms) == Err(Why::Sealed) && start.elapsed() < SOON {
+                wait(50)
+            }
+            assert_eq!(names(app, &terms), Err(Why::Unclear));
+            let read = look(app, None, &terms).map(|v| v.title);
+            assert_eq!(read, Err(Why::Unclear));
+            // Minimized it gives no place for the bar either.
+            let _ = unsafe { ShowWindow(HWND(h as _), SW_MINIMIZE) };
+            wait(800);
+            for _ in 0..2 {
+                assert_eq!(names(app, &terms), Err(Why::Asleep));
+                assert_eq!(close(app, None, &terms), Err(Why::Asleep));
+                let read = look(app, None, &terms).map(|v| v.title);
+                assert_eq!(read, Err(Why::Asleep));
+            }
+        },
+    );
+}
+/// What was called "Close" in a page is gone with the page, and the cross of
+/// the window has the same name.
+#[test]
+#[ignore = "a real browser: set SABLE_BROWSER"]
+fn the_cross_of_the_window_is_not_found_for_that_of_a_page() {
+    stage::run(
+        "hands::browser::tests::real::the_cross_of_the_window_is_not_found_for_that_of_a_page",
+        || {
+            let browser = Browser::here();
+            browser.open(&page(&browser, "Plain", ""));
+            let app = browser.window("Plain page");
+            let body = "<button>Refresh</button><button id=b onclick=\"b.remove();\
+                document.title='Quiet page'\">Close</button>";
+            browser.open(&page(&browser, "Banner", body));
+            assert!(soon(app, "Banner page"));
+            wait(1500);
+            let terms = Terms::free();
+            let press = |view: &View, name: &str| {
+                let is = |i: &&Item| i.kind == Kind::Button && i.name == name;
+                let on = view.items.iter().find(is).unwrap().n;
+                work(view.id, on, Work::Press, None, &terms)
+            };
+            // One that does nothing is not said to have done something.
+            let view = look(app, None, &terms).unwrap();
+            let came = press(&view, "Refresh");
+            let nothing = match &came {
+                Ok(Worked::Unseen { .. }) => true,
+                // Chrome and Edge count the memory in the name of a tab.
+                Ok(Worked::Seen {
+                    change: Change::Page { new, .. },
+                    ..
+                }) => new.iter().all(|n| n.starts_with("Banner page")),
+                _ => false,
+            };
+            assert!(nothing, "{came:?}");
+            let close = || find(app, "Close", &[Kind::Button], &terms);
+            let Ok(Found::One(view)) = close() else {
+                panic!("that of the page is not found")
+            };
+            println!("{:?}", press(&view, "Close"));
+            assert!(soon(app, "Quiet page"));
+            for _ in 0..2 {
+                assert_eq!(close(), Ok(Found::Missing));
+            }
+            let any = find(app, "close", &[], &terms);
+            assert_eq!(any, Ok(Found::Missing));
+            assert_eq!(names(app, &terms).unwrap(), ["Plain page", "Quiet page"]);
         },
     );
 }
@@ -188,12 +332,41 @@ fn a_window_that_is_out_of_sight() {
             };
             let terms = Terms::free();
             show(SW_MINIMIZE);
-            // Until it was seen once there is nothing to read.
-            assert_eq!(names(app, &terms), Err(Why::Asleep));
-            assert_eq!(close(app, None, &terms), Err(Why::Asleep));
+            // Until it was seen once there is nothing to read. Firefox tells of
+            // its tabs also then, once it has them.
+            if browser.exe() == "firefox" {
+                match names(app, &terms) {
+                    Ok(all) => assert_eq!(all.len(), 3),
+                    Err(why) => assert_eq!(why, Why::Asleep),
+                }
+            } else {
+                assert_eq!(names(app, &terms), Err(Why::Asleep));
+                assert_eq!(close(app, None, &terms), Err(Why::Asleep));
+            }
             show(SW_RESTORE);
-            assert_eq!(names(app, &terms).unwrap().len(), 3);
+            // Edge takes a moment to tell of them, and on a busy PC a page may
+            // still be called by its address.
+            let start = Instant::now();
+            let named = |all: &[String]| {
+                let page = |n: &str| all.iter().any(|a| a == n);
+                ["Alpha page", "Beta page", "Gamma page"].map(page) == [true; 3]
+            };
+            while !named(&names(app, &terms).unwrap()) {
+                assert!(start.elapsed() < Duration::from_secs(20));
+                wait(100)
+            }
+            println!("they are there after {} ms", start.elapsed().as_millis());
             show(SW_MINIMIZE);
+            // Edge has forgotten them then, and says so to everything.
+            if browser.exe() == "msedge" {
+                assert_eq!(names(app, &terms), Err(Why::Asleep));
+                let beta = To::Named("Beta page".into());
+                assert_eq!(tab(app, &beta, &terms), Err(Why::Asleep));
+                assert_eq!(close(app, Some("Beta page"), &terms), Err(Why::Asleep));
+                show(SW_RESTORE);
+                assert_eq!(names(app, &terms).unwrap().len(), 3);
+                return;
+            }
             assert_eq!(names(app, &terms).unwrap().len(), 3);
             println!("{:?}", tab(app, &To::Named("Gamma page".into()), &terms));
             let came = close(app, Some("Beta page"), &terms);
@@ -214,7 +387,11 @@ fn tabs_that_nobody_sees() {
     stage::run("hands::browser::tests::real::tabs_that_nobody_sees", || {
         let browser = Browser::here();
         let all = pages(&browser, &["Alpha", "Beta"]);
-        start(&browser, &["--start-fullscreen", &all[0], &all[1]]);
+        let firefox = browser.exe() == "firefox";
+        match firefox {
+            true => start(&browser, &["-kiosk", &all[0], &all[1]]),
+            false => start(&browser, &["--start-fullscreen", &all[0], &all[1]]),
+        }
         let app = browser.window("Alpha page");
         wait(2500);
         let terms = Terms::free();
@@ -226,7 +403,10 @@ fn tabs_that_nobody_sees() {
         let all: Vec<String> = (10..70)
             .map(|n| page(&browser, &format!("Number{n}"), ""))
             .collect();
-        start(&browser, &["--window-size=900,700"]);
+        match firefox {
+            true => start(&browser, &["-width", "900", "-height", "700"]),
+            false => start(&browser, &["--window-size=900,700"]),
+        }
         wait(4000);
         start(
             &browser,

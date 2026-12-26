@@ -12,6 +12,15 @@ pub struct Leads {
     /// It leads to the site it stands on, and by its words only shows
     /// something there.
     pub stays: bool,
+    /// A sum over the whole address, to see that it is still the same one. It
+    /// tells nobody what stood behind the question mark.
+    pub sum: u64,
+}
+fn sum(address: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut sum = DefaultHasher::new();
+    address.hash(&mut sum);
+    sum.finish()
 }
 
 /// An address in its parts. The host is without its door, where that is the
@@ -57,6 +66,7 @@ pub fn leads(address: &str, page: &str) -> Option<Leads> {
         return Some(Leads {
             to: without_keys(address),
             stays: false,
+            sum: sum(address),
         });
     };
     let shown = match web(&to.kind) {
@@ -71,6 +81,7 @@ pub fn leads(address: &str, page: &str) -> Option<Leads> {
     Some(Leads {
         to: shown.trim_end_matches('/').to_owned(),
         stays: same && !acts(to.rest),
+        sum: sum(address),
     })
 }
 /// An address up to its question mark, and whether there is more. What is
@@ -246,6 +257,17 @@ mod tests {
         for address in ["", " ", "javascript:void 0", "JavaScript:send()"] {
             assert_eq!(leads(address, PAGE), None, "{address}");
         }
+    }
+    /// It is shown without what stands behind the question mark, and another
+    /// one there is another link all the same.
+    #[test]
+    fn a_link_that_was_turned_round_is_another_one() {
+        let to = |id: u32| leads(&format!("https://billing.example/invoice?id={id}"), PAGE);
+        assert_eq!(to(1), to(1));
+        assert_eq!(to(1).unwrap().to, to(2).unwrap().to);
+        assert_ne!(to(1), to(2));
+        let mail = |to: &str| leads(&format!("mailto:anna@example.org?cc={to}"), PAGE);
+        assert_ne!(mail("bob"), mail("mallory"));
     }
     #[test]
     fn it_is_shown_by_its_host_and_its_path() {

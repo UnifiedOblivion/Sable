@@ -111,6 +111,22 @@ pub fn any(name: &str, list: &[&str]) -> bool {
 pub fn is(word: &str, list: &[&str]) -> bool {
     says(&[word.to_owned()], &format!(" {word} "), list)
 }
+/// What is left of a text in a language without spaces once these are taken
+/// out of it, the longest first.
+pub fn left_of(text: &str, names: &[String], lists: &[&[&str]]) -> String {
+    let lists = lists.iter().flat_map(|l| patterns(l));
+    let mut all: Vec<&str> = lists
+        .map(|p| p.trim_end_matches('*'))
+        .chain(names.iter().map(String::as_str))
+        .filter(|p| spaceless(p))
+        .collect();
+    all.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    let mut text = text.to_owned();
+    for p in all {
+        text = text.replace(p, " ")
+    }
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 /// How many words from the first on are one of these.
 pub fn starts(words: &[String], list: &[&str]) -> Option<usize> {
     patterns(list).find_map(|p| {
@@ -245,12 +261,15 @@ pub fn yours(name: &str) -> bool {
     let text = format!(" {} ", words.join(" "));
     says(&words, &text, SECRETS) || says(&words, &text, BUYS) || price(name, &words)
 }
+/// The sign of a currency.
+pub fn currency(c: char) -> bool {
+    matches!(c, '$' | '€' | '£' | '¥' | '￥' | '\u{20a0}'..='\u{20bf}')
+}
 /// Whether there is a price in a name: "Get $4.99", "49 kr", "¥600".
 fn price(name: &str, words: &[String]) -> bool {
     let digit = |w: &String| w.starts_with(|c: char| c.is_ascii_digit());
-    let sign = |c: char| matches!(c, '$' | '€' | '£' | '¥' | '￥' | '\u{20a0}'..='\u{20bf}');
     words.iter().any(digit)
-        && (name.contains(sign)
+        && (name.contains(currency)
             || name.contains(['円', '元', '원'])
             || words.windows(2).any(|w| {
                 digit(&w[0]) && MONEY.contains(&&*w[1]) || digit(&w[1]) && MONEY.contains(&&*w[0])
@@ -359,8 +378,104 @@ pub const FILLERS: &[&str] = &[
 pub const POLITE: &[&str] = &[
     "can you|could you|would you|will you|i want you to|i need you to|id like you to|kannst du|konntest du|wurdest du|konnen sie|peux tu|pourrais tu|pouvez vous|tu peux|puedes|podrias|puoi|potresti|pode|voce pode|poderia|kun je|kan je|wil je|mozesz|czy mozesz|можешь|ты можешь",
 ];
+/// What a "please" or a "thank you" of more than one word is made of, beside
+/// [`FILLERS`]: "por favor", "s'il te plaît", "vielen Dank".
+pub const COURTESY: &[&str] = &[
+    "you|very|much|a|lot|cheers|thx|be|kind|sei|lieb|nett|gentil|amable|dankeschon|vielen|dank|besten|sehr|sil|te|vous|plait|beaucoup|por|per|favor|favore|muchas|mille|mil|muito|heel|erg|je|wel|bardzo|большое",
+];
+/// It was not meant.
+pub const JOKES: &[&str] = &[
+    "joking|joke|kidding|kid|spass|scherz|witz|rigole|blague|plaisante|plaisantais|broma|bromeo|bromeaba|scherzo|scherzavo|scherzando|brincadeira|brincando|grapje|zart|zartuje|zartowalem|шучу|шутка|пошутил|saka",
+];
+/// Behind a "no" these correct what stands before, and hold nothing up: "close
+/// Steam, no wait, Discord".
+pub const WAITS: &[&str] = &["wait|warte|wart|attends|espera|aspetta|wacht|подожди|зачекай"];
+/// It is not to be done yet, or only once something is so.
+pub const HOLD: &[&str] = &[
+    "when|once|until|till|wait|yet|later|before|after|unless|if|as soon as|hold on|hang on|not now|keep it|leave it|give me a second|give me a sec|give me a minute|give me a moment|one moment|one second|just a second|just a moment|at the end",
+    "moment mal|einen moment|eine sekunde|gib mir kurz|am ende|lass es|un moment|une seconde|a la fin|un momento|un segundo|al final|un attimo|un secondo|alla fine|no fim",
+    "wenn|sobald|nachdem|bevor|bis|warte|wart|erst|spater|falls|solange|quand|des que|lorsque|apres|avant|attends|jusqu*|pas encore|plus tard",
+    "cuando|despues de|antes|espera|hasta|todavia|aun|mas tarde|en cuanto|quando|dopo che|dopo il|dopo la|prima|aspetta|finche|appena|piu tardi|depois de|depois que|espere|ate|ainda|assim que|mais tarde",
+    "wanneer|zodra|nadat|voordat|wacht|totdat|straks|kiedy|gdy|zanim|czekaj|poczekaj|dopoki|jeszcze|jesli|pozniej|когда|после|пока|подожди|если|позже|еще|ещё|коли|після|поки|зачекай|якщо",
+    "bekle|henuz|kun|odota|vasta|nar|vanta|innan|vent|pockej|dokud|jakmile|amikor|varj|miutan",
+    "まで|あとで|後で|待って|たら|まだ|等|之后|之後|以后|以後|的时候|如果|나중에|기다려|까지|면 |아직",
+];
+/// Behind an order it is about that order: "and do it in an hour".
+pub const ABOUT_IT: &[&str] = &[
+    "do it|do that|do this|do so|if i do|should i|mach es|mach das|soll ich|hazlo|fais le|fallo",
+];
+/// Joins two things to do, or says when the one is to be done.
+pub const THEN_OR_LATER: &[&str] = &["luego|despues|dopo|depois"];
+/// A "no" alone answers something.
+pub const NO: &[&str] = &["no|nope|nah|nein|nee|non|nao|нет|ні|hayir|nej|nei|ei"];
+/// It is so until now: "I'm still using it".
+pub const STILL: &[&str] =
+    &["still|noch|encore|toujours|todavia|aun|sigo|ancora|ainda|nog|wciaz|еще|ещё|все еще|hala"];
+/// Says of an order what it is: "is a bad idea".
+pub const IS_SAID: &[&str] = &["is|was|would|ist|war|ware|fue|seria|era|etait|serait|sarebbe"];
+/// Has something said later. What it waits for holds nothing else up.
+pub const REMINDS: &[&str] = &[
+    "remind|wake|erinner*|weck*|rappelle*|reveille*|recuerda*|despierta*|ricorda*|svegliami|lembre*|lembra*|herinner*|przypomn*|напомни*|нагадай*|hatirlat*",
+];
+/// Takes back a part of what stands before it, or puts a condition on it.
+pub const BUT: &[&str] = &[
+    "but|though|although|aber|doch|sondern|mais|pero|sino|aunque|ma|pero|mas|porem|maar|ale|lecz|но|але|однако|ama|fakat|men|mutta|avsak",
+];
+/// Who speaks of themselves: "and I'm still on a call" is no other thing to
+/// do.
+pub const SELF: &[&str] = &[
+    "i|im|ive|id|ill|we|were|weve|my|ich|wir|mein|meine|je|jai|jen|jy|mon|ma|yo|estoy|sigo|tengo|necesito|mi|io|sto|ho|eu|estou|tenho|preciso|meu|minha|ik|mijn|ja|jestem|mam|moj|я|мне|мой|мы|ben|benim|jag|jeg|min|mina|minun|olen",
+];
+/// Why something is ended: it does not work any more.
+pub const BROKEN: &[&str] = &[
+    "frozen|froze|freezing|stuck|hanging|hangs|hung|crashed|crashing|unresponsive|hangt|eingefroren|abgesturzt|spinnt|langsam|plante|bloque|fige|figee|lent|colgado|colgada|congelado|bloqueado|lento|bloccato|bloccata|travado|travou|vastgelopen|traag|zawiesil*|завис*|тормозит|dondu|takilan|フリーズ|固まっ|卡住|卡死|死机|멈췄|멈춰",
+];
+/// The same with a "not" in it.
+pub const DEAD: &[&str] = &[
+    "not responding|not working|isnt working|isnt responding|doesnt respond|doesnt work|reagiert nicht|reagiert nicht mehr|geht nicht|geht nicht mehr|funktioniert nicht|ne repond plus|ne repond pas|ne marche plus|no responde|no funciona|non risponde|non funziona|nao responde|nao funciona|reageert niet|werkt niet|nie odpowiada|nie dziala|не отвечает|не работает|yanit vermiyor|calismiyor",
+];
+/// Asks whether, behind "check" and "tell me".
+pub const WHETHER: &[&str] = &["if|whether|ob|si|se|czy|ли|чи|onko|jestli|hogy"];
+/// What stands in a window, and not how it is.
+pub const CONTENT: &[&str] = &[
+    "say|says|said|show|shows|showing|unread|new|news|latest|message|messages|mail|mails|email|emails|written|writes|wrote|text|chat|notification|notifications|tab|tabs|page|pages|onglets|pestanas|schede|abas|tabbladen",
+    "sagt|steht|stehen|zeigt|neue|neues|neuen|neueste*|ungelesen*|nachricht*|geschrieben|dit|affiche|nouveau*|nouvel*|dernier*|courriel*|nuevo*|nueva*|mensaje*|dice|correo*|nuov*|messaggi*|mensage*|novo*|nova*|diz",
+    "bericht*|nieuw*|zegt|wiadomosc*|nowe|nowa|nowych|pisze|нов*|сообщени*|пишет|написа*|непрочитан*|повідомлен*|mesaj*|yeni|yaziyor|書いて|新し|メッセージ|メール|写|新消息|消息|邮件|메시지|새 |메일",
+];
+/// Moves and sizes a window, and where to.
+pub const MOVES: &[&str] = &[
+    "make|move|bring|put|place|send|resize|focus|smaller|bigger|larger|wider|narrower|taller|front|back|background|foreground|center|centre|middle|corner|side|top|bottom|edge|half|full|monitor|display|desktop",
+    "nach|zum|zur|ins|vor|schieb*|beweg*|bringe|hol|hole|setz|setze|leg|lege|vorne|hinten|vordergrund|hintergrund|kleiner|grosser|breiter|mitte|ecke|seite|deplace|amene|mets|devant|arriere|plan|petit*|grand*|ecran",
+    "mueve|trae|pon|frente|delante|segundo|fondo|grande|pequen*|pantalla|sposta|porta|metti|davanti|sfondo|schermo|mova|traga|coloque|frente|tela|verplaats|zet|voorgrond|achtergrond|scherm|przesun|przenies|ekran*|przod|перемести|передвинь|экран*",
+];
+/// Turns the sound of an app, and by what.
+pub const SOUND: &[&str] = &[
+    "turn|set|volume|sound|audio|mach|mache|stell|stelle|dreh|drehe|schalt|schalte|lautstarke|ton|pon|sube|volumen|sonido|son|suono|som|geluid|dzwiek|glosnosc|звук|громкость|ses|ljud|lyd",
+];
+/// Small words around the verb that ends an app, and none that says when.
+pub const AT_THE_END: &[&str] = &[
+    "del|todo|tout|fait|af|doe|doet|misin|musun|musunuz|per|da|dal|dalla|из|уже|nyt|se|av|ar|snall|tego|te|wez|su|artik",
+    // Why, or which one after all.
+    "done|finished|tired|annoying|annoys|annoyed|useless|bored|ugh|mean|meant|sorry|rather|fertig|mude|nervt|nervig|fini|fatigue|enerve|digo|cansado|cansada|molesta|sono|stanco|stanca|cioe",
+];
+/// "For a moment": how long, and "a little": how much.
+pub const A_WHILE: &[&str] = &[
+    "little|slightly|tad|etwas|bisschen|peu|poco|pouco|beetje|troche|немного|biraz|moment|while|bit|second|minute|for|kurz|augenblick|weile|momento|instant|rato|segundo|attimo|chwil*|секунд*|минут*",
+];
+/// Behind the "to" of a text, and nobody's name: "happy to help".
+pub const NO_NAME: &[&str] = &[
+    "help|hear|see|be|go|do|get|have|know|say|work|works|home|lunch|bed|sleep|meet|talk|come|leave|join|make|take|eat|dinner|school|finish|start|try|chat|think|you|us|me|them|him|her|everyone|everybody|all|both|friday|monday|tuesday|wednesday|thursday|saturday|sunday|tomorrow|today|tonight|next",
+    "hause|dir|euch|mir|uns|spat|allen|alle|morgen|montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonntag|viel|dich|mich|ihm|ihr",
+    "casa|comer|cenar|dormir|ver|ir|salir|trabajar|hacer|todos|todas|ti|mi|clase|manana|demain|plus|tout|tous|bientot|toi|midi|table|partir|faire|manger|dopo|domani|presto|tutti|tutte|voce|amanha|mim",
+    "iedereen|jou|mij|morgen|huis|domu|jutra|pracy|dig|alla|jer|alle",
+];
+/// Verbs of the languages in which "en" is "in" and never "and".
+pub const EN_IS_IN: &[&str] = &[
+    "cierra|cerrar|cierre|abre|abrir|abra|busca|buscar|lee|pon|recarga|ve|ferme|fermer|fermez|ouvre|ouvrir|cherche|lis|mets|recharge|va",
+];
 /// Not sure that it is to be done.
-pub const PERHAPS: &[&str] = &["maybe"];
+pub const PERHAPS: &[&str] =
+    &["maybe|perhaps|vielleicht|eventuell|peut etre|quizas|quiza|tal vez|forse|talvez|misschien"];
 /// Joins two things to do.
 pub const JOINS: &[&str] = &[
     "and|then|but|und|dann|danach|aber|sondern|et|puis|mais|ensuite|y|e|luego|pero|sino|despues|poi|ma|dopo|depois|mas|en|maar|daarna|i|oraz|ale|potem|и|но|а|потом|затем|і|але|потім|ve|ama|sonra|och|men|sedan|og|derefter|然后|然後|そして|それから|그리고",
@@ -414,12 +529,12 @@ pub const ON_SCREEN: &[&str] = &[
 /// What is closed in a browser. "Closed" is not among the words for it: "the
 /// tab I just closed" is wanted back.
 pub const TABS: &[&str] = &[
-    "tab|page|site|website|browsertab|reiter|seite|onglet|longlet|pestana|solapa|pagina|scheda|aba|guia|tabblad|karta|karte|karty|zakladka|zakladke|strona|strone|вкладк*|страниц*|sekme*|flik*|fane*|valilehti|valilehden|panel|lapot",
-    "タブ|ページ|标签*|標籤*|分頁|分页|页面|탭|페이지",
+    "tab|page|site|website|browsertab|reiter|seite|onglet|longlet|pestana|solapa|pagina|scheda|aba|guia|tabblad|karta|karte|karty|zakladka|zakladke|strona|strone|вкладк*|страниц*|sekme*|flik*|fane*|valilehti|valilehden|lapot",
+    "タブ|ページ|标签页|标签|標籤頁|標籤|分頁|分页|页面|頁面|网页|網頁|탭|페이지",
 ];
 pub const CLOSES: &[&str] = &[
-    "close|closing|shut|exit|kill|get rid|schliess*|zumach*|~zu|ferme|fermer|cierra|cerrar|cierre|chiudi|chiudere|fecha|feche|fechar|sluit|sluiten|~dicht|zamkn*|закрой*|закрыть|закрий*|kapat*",
-    "stang|luk|lukk|sulje|zavri|bezar*|閉じ|关闭|关掉|關閉|關掉|닫",
+    "close|shut|exit|kill|get rid|schliess*|zumach*|~zu|ferme|fermer|cierra|cerrar|cierre|chiudi|chiudere|fecha|feche|fechar|sluit|sluiten|~dicht|zamkn*|закрой*|закрыть|закрий*|kapat|kapatin|kapatir|kapativer|kapatabilir",
+    "stang|luk|lukk|sulje|zavri|bezar*|閉じて|閉じる|閉じ|关闭|关掉|關閉|關掉|닫아|닫기|닫",
 ];
 /// More than one of them, and more than any act closes.
 pub const EVERY: &[&str] = &[
@@ -432,12 +547,67 @@ pub const IN_SIGHT: &[&str] = &[
 ];
 /// What stands around "close this tab" and says nothing of which one.
 pub const BESIDE_IT: &[&str] = &[
-    "me|us|can|could|would|will|you|go|ahead|up|down|out|mir|uns|mach|mache|mich|kannst|du|moi|nous|peux|tu|me|nos|puedes|puoi|mi|ci|pode|voce|kun|je|mozesz|можешь|ты|пожалуйста",
+    "me|us|can|could|would|will|you|go|ahead|up|down|out|get|rid|mir|uns|mach|mache|mich|kannst|du|moi|nous|peux|tu|me|nos|puedes|puoi|mi|ci|pode|voce|kun|je|mozesz|можешь|ты|пожалуйста",
 ];
-/// Which one, in languages without spaces: beside, right, left, next, other,
-/// first, last, a number.
-pub const ASIDE: &[&str] = &[
-    "隣|となり|右|左|次|前|後|他|別|最初|最後|番|目|旁|边|邊|下一|上一|另|其他|第|个|個|옆|오른|왼|다음|이전|다른|첫|마지막|번째",
+/// What somebody wants, where it stands before the word for it: "I'd like to
+/// close this tab", and not "close the tab I like".
+pub const WANTS: &[&str] = &[
+    "want|need|like|id|think|should|better|mochte|veux|voudrais|quiero|voglio|quero|wil|chce|хочу",
+];
+/// Asks whether it can be done, in the first two words.
+pub const MAY: [&[&str]; 2] = [
+    &["can|could|should|would|will|may|kann|darf|soll|sollte|puis|kan|mag|moet"],
+    &["i|we|it|this|that|ich|wir|man|das|je|on|ik"],
+];
+/// The place of a tab among the others. It is no name.
+pub const WHICH: &[&str] = &[
+    "next|previous|last|first|second|third|left|right|other|nachste*|vorherige*|letzte*|erste*|zweite*|andere*|linke*|rechte*|suivant*|precedent*|dernier*|premier*|deuxieme|autre|siguiente|anterior|ultim*|primer*|segund*|otra|prossim*|prima|seconda|altra|proxim*|outra|volgende|vorige|laatste|eerste|tweede|nastepn*|poprzedni*|ostatni*|следующ*|предыдущ*|последн*|соседн*|втор*|друг*",
+    "次|前の|右|左|隣|最後|最初|下一|上一|最后|第一|第二|旁边|다음|이전|마지막|왼쪽|오른쪽|옆",
+];
+/// Before the browser that a tab is in.
+pub const INSIDE: &[&str] = &["in|im|inside|dans|en|em|nel|w|we|в|у"];
+/// The same before an app that something is done in: "on Slack".
+pub const ON_IT: &[&str] = &["on|auf|sur|su|no|na|op|pa|на|i|v|在"];
+/// The same where a language puts it behind the name.
+pub const IN_IT: &[&str] = &["ssa|issa|lla|illa|de|da|te|ta|で|에서|里|上"];
+/// Brings an app to the front.
+pub const OPENS: &[&str] = &[
+    "open|launch|start|go|switch|offne|starte|geh|wechsle|ouvre|lance|va|abre|ve|apri|vai|abra|otworz|открой|запусти|ac|avaa",
+    "開いて|打开|打開|열어",
+];
+/// Reads what is there, and does not only tell what was found.
+pub const READS_IT: &[&str] = &[
+    "read|check|lies|lese|lis|lee|leggi|leia|lees|przeczytaj|прочитай|прочти|oku|読ん|読み|读|讀|읽어",
+];
+/// Shows it to the person, who then reads it.
+pub const SHOWS: &[&str] = &["show|zeig*|montre|affiche|muestra*|mostra*|toon|pokaz|покажи"];
+/// It is closed already, in languages where that begins like the order.
+pub const CLOSED: &[&str] = &[
+    "閉じた|閉じてた|閉じてる|閉じてい|关闭的|关掉的|關閉的|關掉的|关闭了|关掉了|닫은|닫힌|닫았",
+];
+/// The same as [`BESIDE_IT`] in languages without spaces. Nothing here may be
+/// so short that a name can be made of it.
+pub const AROUND: &[&str] = &[
+    "を|ください|下さい|くれる|くれない|くれ|この|请|請|把|吧|一下|给我|帮我|給我|幫我|这个|這個",
+    " 이 | 그 |을|를|좀|줘요|줘|주세요|요",
+];
+/// A tab with the little word that ties a name to it.
+pub const ITS_TAB: &[&str] = &[
+    "タブは|ページは|このタブ|このページ|今のタブ|今のページ|のタブ|のページ|的标签页|的标签|的页面|的网页|的標籤|的頁面|的網頁|의 탭|의 페이지",
+];
+/// Ends a program. Beside [`CLOSES`].
+pub const QUITS: &[&str] = &[
+    "quit|quits|terminate|end|beende*|beenden|quitte|quitter|quittez|salir|sal|termina|terminar|esci|uscire|encerra|encerrar|encerre|sair|afsluiten|zakoncz*|wyjdz|заверши*|выйди|выйти|avsluta|afslut|avslutt|lopeta|ukonci",
+    "終了|退出|结束|結束|종료",
+];
+/// That all of it is meant, or at once. Nothing of a part of it.
+pub const ALL_OF_IT: &[&str] = &[
+    "of|for|whole|entire|entirely|completely|fully|again|then|quickly|immediately|really|ganz*|komplett|vollstandig|sofort|wieder|entier|entierement|completement|entero|completo|completamente|intero|interamente|inteiro|inteiramente|hele|helemaal|volledig|weer|calkowicie|calkiem|полностью|совсем",
+    "完全に|完全|彻底|徹底|완전히",
+];
+/// What stands around the name of a tab and says nothing more of it.
+pub const CALLED: &[&str] = &[
+    "called|named|titled|about|has|is|says|where|which|one|genannt|namens|heisst|appele|sappelle|intitule|llamada|llama|chiamata|chiama|chamada|chama|genaamd|heet",
 ];
 /// Says that a window or a whole program is meant.
 pub const WINDOWS: &[&str] = &[
@@ -458,12 +628,108 @@ pub const EARLIER: &[&str] = &[
 
 /// Stands between who is written to and what.
 pub const MARKS: &[&str] = &["that|saying|dass|que|che|dat|ze|что|att|diye|と|说|說"];
+/// What to do with a text, in languages that give a name an ending: "Annie"
+/// and "Annalle" are Anna there. Everywhere else "Daniela" is somebody else
+/// than "Daniel".
+pub const CASES: &[&str] = &[
+    "napisz|powiedz|przekaz|wyslij|odpisz|odpowiedz|napis|napiste|posli|rekni|odepis|odpovez|povedz|napisi|posalji|poslji|reci|odgovori",
+    "напиши|напишите|скажи|отправь|ответь|передай|сообщи|надішли|відправ|відповідай|кажи|изпрати",
+    "yaz|gonder|soyle|ilet|cevapla|kirjoita|laheta|viesti|viestita|kerro|vastaa|sano|kirjuta|saada|utle|vasta",
+    "irj|kuldj|mondd|valaszolj|uzend|rasyk|parasyk|siusk|pasakyk|raksti|nosuti|pasaki|scrie|trimite|spune|raspunde",
+];
+/// The person comes right behind these: "tell Jo". What stands there is one,
+/// even if it is a small word elsewhere.
+pub const TELLS: &[&str] = &[
+    "tell|let|ask|message|text|dm|ping|notify|sag|sage|frag|frage|dis|demande|dile|dimmi|zeg|vraag|powiedz|скажи",
+];
+/// Before whom a text is for, by the verbs of the language it says that in.
+/// "I ate an apple" has the German word for it, and "a casa" is no person.
+pub const TO_WHOM: &[(&str, &str)] = &[
+    (
+        "write|tell|say|send|message|text|dm|post|type|put|reply|respond|answer|draft|compose",
+        "to",
+    ),
+    (
+        "schreib*|sag|sage|schick*|sende|antworte|tippe|poste",
+        "an|zu",
+    ),
+    (
+        "ecris|dis|envoie|reponds|tape|mets|escribe|di|envia|manda|responde|pon|scrivi|invia|rispondi|metti|escreve|escreva|diz|diga|mande|envie|responda",
+        "a|au|al|ad|alla|para|ao",
+    ),
+    ("schrijf|zeg|stuur|antwoord|typ|zet", "aan"),
+    ("skriv|skicka|svara|svar", "till|til"),
+    ("napisz|wyslij|napis|posli|napisi|posalji", "do"),
+];
+/// What a microphone is called.
+pub const MICROPHONE: &[&str] = &[
+    "mic|mike|microphone|mikrofon*|mikro|micro|microfono|microfone|microfoon|микрофон*|мікрофон*|マイク|麦克风|麥克風|话筒|마이크",
+];
+/// Moves the window of an app about, and reads nothing in it.
+pub const PLACES: &[&str] = &[
+    "minimi*|maximi*|massimizza|reduis|reduire|agrandis|riduci|ingrandisci|verklein*|vergrot*|vergrosser*|hide|snap|fullscreen|versteck*|cache|oculta|esconde|nascondi|verberg*|ukryj|сверн*|разверн*|згорн*|kucult*|buyut*|最小化|最大化|최소화|최대화",
+];
+/// What is closed, hidden or muted inside a window: "end the Discord call".
+pub const INNER: &[&str] = &[
+    "call|calls|thread|threads|channel|channels|sidebar|bar|panel|pane|toolbar|menu|popup|dialog|banner|download*|setting*|list|folder|column|comment*|video|song|track|image|picture|photo|file|document|sheet|note|notes|profile|status|camera|mic|microphone|button|link|post|story|draft|conversation|voice|stream|zoom|scroll|server|group",
+    "anruf*|gesprach*|seitenleiste*|leiste*|menu*|kanal*|liste*|ordner*|einstellung*|bild*|lied*|datei*|dokument*|kommentar*|entwurf*|gruppe*|appel*|fil|canal*|barre|volet|dossier*|parametres|fichier*|brouillon*|llamada*|hilo*|barra|carpeta*|ajustes|imagen*|archivo*|borrador*|cancion*|grupo*",
+    "chiamata*|cartella|impostazioni|canzone|gruppo|chamada*|pasta|configuracoes|arquivo*|gesprek*|kanaal|map|instellingen|groep|rozmow*|звон*|канал*|папк*|настройк*|групп*|arama*",
+];
+/// What is known of an app without a look into its window.
+pub const FROM_OUTSIDE: &[&str] = &[
+    "ram|memory|cpu|gpu|processor|battery|disk|bandwidth|volume|version|speicher|arbeitsspeicher|akku|prozessor|lautstarke|memoire|processeur|batterie|memoria|procesador|bateria|volumen|versione|versao|geheugen|pamiec|glosnosc|память|громкость|версия",
+];
+/// How an app is, which is known without a look into its window: "check if
+/// Chrome is running".
+pub const STATE: &[&str] = &[
+    "running|open|closed|minimized|minimised|maximized|started|lauft|offen|geoffnet|geschlossen|minimiert|gestartet|ouvert|ferme|lance|abierto|abierta|cerrado|ejecut*|installed|installiert|instalado|aperto|aperta|chiuso|aberto|aberta|fechado|geopend|gesloten|otwarty|открыт*|запущен*|acik",
+];
+/// "Is", where it stands at the end: "ob Chrome offen ist".
+pub const BE: &[&str] = &["is|ist|est|es|esta|e|jest|now|gerade"];
+/// Says that something starts together with Windows, and not only that it is
+/// to stay open.
+pub const STARTS: &[&str] = &[
+    "startup|start up|autostart*|auto start|boot|boots|booting|login|logon|log in|sign in|with windows|windows starts|windows start|with the pc|with my pc|with my computer|with the computer|my pc starts|my computer starts|by itself|by themselves|on its own|starts automatically|start automatically|starting automatically|open automatically|opens automatically|opening automatically|launch automatically",
+    "mit windows|mit dem pc|mit dem computer|avec windows|avec lordinateur|con windows|com windows|com o windows|met windows|z windows|z systemem|с windows|с виндовс|windowsla|windows ile|hochfahr*|anmeld*|systemstart|automatisch start*|automatisch starten|automatisch offnen|von selbst|demarrage|ouverture de session|arranque|inicio|iniciar sesion|avvio|accensione|inicializacao|opstart*|aanmeld*|uruchamian*|logowani*|автозапуск*|автозагрузк*|acilis*",
+    "スタートアップ|自動起動|自启|自啟|开机|開機|시작 프로그램|자동 시작|부팅",
+];
 /// "In Slack", "to Anna".
 pub const TOWARDS: &[&str] = &[
     "in|on|at|of|via|over|using|with|to|for|into|auf|bei|uber|mit|per|an|fur|zu|dans|sur|avec|en|a|au|aux|pour|por|con|al|para|su|nel|tramite|em|no|na|ao|pelo|op|aan|voor|w|we|przez|do|dla|в|на|через|для|к|у|i|pa",
 ];
 pub const ARTICLES: &[&str] = &[
     "the|a|an|my|our|der|die|das|den|dem|ein|eine|einen|meine|meinem|le|les|un|une|mon|ma|el|la|los|las|una|mi|il|lo|o|os|um|uma|meu|minha|de|het|een|mijn",
+];
+/// Sends what was written. "But don't send it" still wants it written.
+pub const SENDS: &[&str] = &[
+    "send|sending|sende|senden|schick*|abschick*|envoie|envoyer|envoies|envia|enviar|envies|manda|mandar|mandes|envie|invia*|stuur|versturen|verzend*|wysyl*|wyslij|отправ*|gonder*|送信|送ら|发送|發送|보내",
+];
+/// What else people say to have something written, and around it. A name that
+/// is one of these is known as one by where it stands.
+pub const PUTS: &[&str] = &[
+    "send|post|answer|put|insert|paste|open|read|let|know|it|off|only|back",
+    "schick|schicke|sende|antworte|tippe|offne|lies|lass|wissen|bescheid|es|ab",
+    "envoie|reponds|tape|mets|ouvre|envia|manda|responde|pon|abre|ad|invia|rispondi|metti|apri|mande|envie|responda|abra",
+    "stuur|antwoord|zet|wyslij|odpisz|otworz|отправь|ответь|открой|gonder",
+    "で|に|へ|送って|送信して|書いて|入力して|返信して|さん|ちゃん|くん|様|在|里|给|給|发|發|发送|發送|写|寫|输入|에서|에게|한테|라고|이라고|보내줘|보내|써줘|써|입력해|님|씨",
+];
+/// Where in a text something is written: "at the end of the document".
+pub const SPOTS: &[&str] = &[
+    "end|start|beginning|top|bottom|line|ende|anfang|zeile|fin|debut|ligne|final|principio|linea|fine|inizio|inicio|fim|linha|einde|begin|regel",
+];
+/// Everything that is known to be no name where it stands around a text.
+pub const SMALL: [&[&str]; 11] = [
+    TOWARDS, ARTICLES, FIELDS, FILLERS, BESIDE_IT, JOINS, MARKS, WRITES, SEEKS, AROUND, PUTS,
+];
+/// Takes away what stands in a field.
+pub const CLEARS: &[&str] = &[
+    "clear|empty|erase|wipe|delete|remove|leere|leeren|losch*|entfern*|efface*|vide|vider|supprime*|borra*|vacia*|limpia*|elimina*|cancella*|svuota*|apaga*|limpa*|exclui*|wis|leeg*|verwijder*|wyczysc*|usun*|очист*|удали*|сотри*|temizle*|sil",
+    "消して|消去|削除|クリア|清空|清除|删除|刪除|지워|지우|삭제|비워",
+];
+/// A field for a text to somebody. A search that stands at the end of its name
+/// is where that goes: "Message #search".
+pub const LETTER: &[&str] = &[
+    "message|msg|reply|comment|nachricht|antwort|kommentar|mensaje|messaggio|mensagem|bericht|wiadomosc|сообщение|повідомлення|mesaj|meddelande|besked|melding|zprava|uzenet",
 ];
 /// A field to search with. What is written there is told to nobody.
 pub const SEARCHES: &[&str] = &[

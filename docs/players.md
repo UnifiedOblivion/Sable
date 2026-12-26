@@ -39,11 +39,11 @@ Right before Sable adds or favorites a song, it checks the title and artist agai
 | Media Player, foobar2000, MusicBee, Winamp, iTunes | Media session | As supported | App window | As above | As above |
 | VLC | Media keys (no session) | No | App window | As above | As above |
 
-For every player other than Apple Music, this table reflects their documentation and Sable’s general window controls; those players haven’t been tested directly.
+In Apple Music for Windows (1.1795.15106.0, tested 25 December 2026), reading playlists, shuffle, repeat, seeking, searching and playing a song by name all worked, including while minimized (playing by name takes 3 to 4 seconds and leaves the window in the background; opening a song’s menu briefly shows a minimized window without taking focus, then minimizes it again). Adding a song to a playlist, marking a favorite, launching from closed, opening albums or artists by link, and playing a playlist or album haven’t been tested yet. Every other player in this table reflects its documentation and Sable’s general window controls and hasn’t been tested directly.
 
 ## Apple Music control IDs
 
-These are internal automation IDs from Apple Music’s window. They stay the same across languages, though Apple can change them in any update. Collected on 23 December 2026 from three open-source projects that automate Apple Music, and not yet checked in the app itself: [windows-apple-music-remote](https://github.com/ahmetberber/windows-apple-music-remote) (MIT), [BrimDeck](https://github.com/MoFeng2223/BrimDeck) (Apache-2.0) and [oyenza-studio](https://github.com/lucacadalora/oyenza-studio) (MIT). None of their code is used in Sable.
+These are internal automation IDs from Apple Music’s window. They stay the same across languages, though Apple can change them in any update. Collected on 23 December 2026 from three open-source projects that automate Apple Music — [windows-apple-music-remote](https://github.com/ahmetberber/windows-apple-music-remote) (MIT), [BrimDeck](https://github.com/MoFeng2223/BrimDeck) (Apache-2.0) and [oyenza-studio](https://github.com/lucacadalora/oyenza-studio) (MIT) — and checked on 25 December 2026 in Apple Music 1.1795.15106.0 for reading playlists, shuffle, repeat, seeking, searching and playing a song by name (adding to playlists, favorites, starting from closed, and album, artist or playlist playback haven’t been tried yet). None of their code is used in Sable.
 
 | Field | ID | Used for |
 | --- | --- | --- |
@@ -51,14 +51,16 @@ These are internal automation IDs from Apple Music’s window. They stay the sam
 | `play` | `TransportControl_PlayPauseStop` | Starting playback right after launch, before a media session exists |
 | `place` | `LCDScrubber`, `Scrubber` (mini player) | Seeking, in seconds |
 | `shuffle`, `repeat` | `ShuffleButton`, `RepeatButton` | Reading and changing shuffle and repeat state |
-| `marks` | `F5E7`, `E8EE`, `E8ED` | Repeat button glyphs (off, all, one) from the Windows icon font — **unverified**; falls back to the button’s label in ten languages |
+| `marks` | `F5E7`, `E8EE`, `E8ED` | Repeat button glyphs (off, all, one) from the Windows icon font; couldn’t be read in Apple Music 1.1795.15106.0, so Sable uses the button’s label in ten languages |
 | `menu` | `ActionButton` | Current song menu, including Favorite |
 | `favourite` | empty | The Favorite switch in that menu (ID unknown; found by its name until then) |
 | `search`, `go` | `TextBox`, `QueryButton` | Searching |
 | `playlist` | contains `IKIND:ePlaylist` | Sidebar playlists |
 | `queue` | starts with `PlayQueueListView` | Up Next queue (ignored as search results) |
+| `song` | `TrackLockupShelfContent` | Identifying a song row in search results that doesn’t show a duration |
 | `page` | `PlayButtonElement`, `PlayButton` | Playing a whole album, artist or playlist page |
-| `away` | `Light Dismiss` | Closing an open menu |
+| `awake` | `true` | Menus only open while the window isn’t minimized (Sable shows a minimized window briefly without taking focus, then minimizes it again) |
+| `away` | `Light Dismiss` | Closing an open menu; absent in Apple Music 1.1795.15106.0, where menus open in their own window (`Microsoft.UI.Content.PopupWindowSiteBridge`) and Sable closes them by sending Escape to that window alone |
 | `remove` | empty | Removing a song from a playlist (ID unknown; Undo after adding stays disabled until known) |
 
 An ID alone isn’t enough for a Play button: its label must also say “play” or be empty. When no ID is known, Play entries and the Favorite switch are matched by their localized labels in `hands/player/says.rs`. “Add to Playlist” is identified as the submenu that lists your playlists. Sable leaves any other control alone and tells you it couldn’t find it — it never guesses a switch just because it’s the only one present.

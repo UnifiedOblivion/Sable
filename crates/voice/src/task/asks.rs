@@ -404,6 +404,7 @@ fn setting(s: &'static Setting, want: &Want) -> (String, &'static str) {
                 setting: s,
                 want: want.clone(),
                 score: 1.,
+                denied: false,
             };
             (format!("Set {title} to {}?", wish.said().1), "Set")
         }

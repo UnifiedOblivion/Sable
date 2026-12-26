@@ -568,7 +568,7 @@ mod tests {
             let mut next = asked("Next page", "News - Chrome");
             next.leads = Some(platform_win::hands::Leads {
                 to: to.into(),
-                stays: false,
+                ..Default::default()
             });
             let says = ask(&next, "Chrome", &[]).0;
             assert!(fits(&says), "{says}");

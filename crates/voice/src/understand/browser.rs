@@ -243,7 +243,8 @@ fn joints_of(p: Part) -> Vec<(usize, usize)> {
         while next < p.words.len() && joins(next) {
             next += 1
         }
-        if next < p.words.len() && (next > n || p.cut_after(n)) {
+        let ends = next > n || p.cut_after(n);
+        if next < p.words.len() && ends && !p.together(n - 1, next) {
             all.push((n, next))
         }
         n = next.max(n + 1)
@@ -657,7 +658,12 @@ fn tabs(p: Part, front: bool, cx: &Context) -> Option<Act> {
     }
     let front = front || at.said;
     // "The library tab" is one of Steam, and "the YouTube tab" of no app.
-    let known = |name: Part| front || site(name, cx).is_some();
+    // In "Vivaldi's current tab" the name says where, and that is for a model.
+    let where_it_is = |w: &Word| is_browser(w.key.trim_end_matches("'s"), cx);
+    let known = |name: Part| {
+        (front || site(name, cx).is_some())
+            && !(name.words.len() > 1 && name.words.iter().any(where_it_is))
+    };
     let this_one = |name: Part| name.words.iter().all(|w| THIS_ONE.contains(&&*w.key));
     let what = tab_work(p, front, known, this_one).or_else(|| page_work(p).filter(|_| front))?;
     (what != Web::NewTab || at.said || !tab_of_front(cx)).then(|| web(&at, what))

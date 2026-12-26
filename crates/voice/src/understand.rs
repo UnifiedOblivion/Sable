@@ -63,7 +63,9 @@ const MOST: usize = 6;
 /// The acts a request asks for, in the order they were said. `None` where
 /// anything in it is not known, and then nothing of it is done here.
 pub fn understand(said: &str, cx: &Context) -> Option<Vec<Act>> {
-    if said.len() > 8000 || said.contains([';', '\n', '\r']) || !cx.prefs.desktop_actions {
+    // What is too long for a model to act on is too long for this as well.
+    let long = said.len() > task::frame::LONGEST;
+    if long || said.contains([';', '\n', '\r']) || !cx.prefs.desktop_actions {
         return None;
     }
     let words = tokens(said);
@@ -75,6 +77,10 @@ pub fn understand(said: &str, cx: &Context) -> Option<Vec<Act>> {
         return question(whole).map(|act| vec![act]);
     }
     let called = addressed(whole);
+    // Text in quotes is what to write or to look for, and orders nothing.
+    if peeled(called).unwrap_or(called).quoted() {
+        return None;
+    }
     if called
         .after(&["don't", "dont", "do not", "never"])
         .is_some()
@@ -97,6 +103,18 @@ pub fn understand(said: &str, cx: &Context) -> Option<Vec<Act>> {
             Act::Music { .. } | Act::Photos { .. } | Act::Songs { .. } | Act::Web { .. }
         )
     };
+    // "Open Vivaldi and close this tab": the one in front now, or the one that
+    // comes to the front with it. No tab is brought back.
+    let opened = acts
+        .iter()
+        .position(|a| matches!(a, Act::Open { app } if is_browser(app, cx.apps)));
+    let closes = |a: &Act| {
+        let what = Web::CloseTab(None);
+        matches!(a, Act::Web { browser: None, what: w } if *w == what)
+    };
+    if opened.is_some_and(|n| acts[n..].iter().any(closes)) {
+        return None;
+    }
     (!turns(called) || called.is(OTHER) || acts.iter().all(quotes)).then_some(acts)
 }
 /// Whether they change their mind on the way.
@@ -112,7 +130,7 @@ fn turn(p: Part) -> Option<usize> {
 }
 /// What is ordered in a stretch of a request that only orders.
 fn orders_of(called: Part, cx: &Context) -> Option<Vec<Act>> {
-    let whole = peeled(called)?;
+    let whole = peeled(called).filter(|p| !p.quoted())?;
     // What is kept or taken from the last act may speak of a site as well.
     let kept = kept(whole).or_else(|| follows(whole, cx)).is_some();
     if let Some(acts) = (!kept).then(|| browser::acts(whole, cx)).flatten() {
@@ -145,6 +163,8 @@ pub struct Orders {
     all: bool,
     /// They took back something it knows.
     turned: bool,
+    /// The numbers in the words.
+    numbers: Vec<u64>,
 }
 /// Reads a request part by part. What only wants to know something may stand
 /// beside what orders something: "read Discord and quit Steam".
@@ -153,7 +173,8 @@ pub fn orders(said: &str, cx: &Context) -> Orders {
         '"', '“', '”', '„', '«', '»', '‘', '「', '『', '《', '‹', '`',
     ];
     let mut found = Orders::default();
-    if said.len() > 8000 || said.contains([';', '\n', '\r']) || said.contains(QUOTES) {
+    let long = said.len() > task::frame::LONGEST;
+    if long || said.contains([';', '\n', '\r']) || said.contains(QUOTES) {
         return found;
     }
     // "'Quit Steam' or something" is what somebody said.
@@ -174,6 +195,7 @@ pub fn orders(said: &str, cx: &Context) -> Orders {
         return found;
     }
     found.all = true;
+    found.numbers = task::frame::numbers(said);
     let reads: Vec<bool> = parts.iter().map(|p| reads(p.1, cx)).collect();
     let named: Vec<Option<String>> = parts.iter().map(|p| names(p.1, cx)).collect();
     // "It" is the app that was named last before it.
@@ -320,7 +342,7 @@ impl Orders {
     /// was read: then only a request that is known to its last word counts.
     pub fn on(&self, act: &Act, read: bool, cx: &Context) -> Reader {
         let any = |is: &dyn Fn(&Act) -> bool| self.acts.iter().any(is);
-        let same = any(&|a| same(a, act, cx));
+        let same = any(&|a| same(a, act, cx) && self.by_as_much(a, act));
         // Most people say "close" for both. To quit is more than that word
         // says, and so it is not the very same.
         let quits = matches!(act, Act::Quit { force: false, .. })
@@ -344,6 +366,34 @@ impl Orders {
         } else {
             Reader::Unsure
         }
+    }
+    /// Whether a level goes by the amount that was said. "A little louder" has
+    /// none, and there the one of the reader is a guess as well.
+    fn by_as_much(&self, ours: &Act, act: &Act) -> bool {
+        let by = |act: &Act| match act {
+            Act::Level {
+                to: Level::By(n), ..
+            } => Some(*n),
+            _ => None,
+        };
+        let said = |n: i8| self.numbers.contains(&n.unsigned_abs().into());
+        by(ours) == by(act) || !by(ours).is_some_and(said)
+    }
+    /// The browser they name for this work in one.
+    pub fn browser_for(&self, what: &Web) -> Option<&str> {
+        let mut named = self.acts.iter().filter_map(|a| match a {
+            Act::Web { browser, what: a } if same_page(a, what) => Some(browser.as_deref()),
+            _ => None,
+        });
+        let first = named.next()?;
+        named.all(|b| b == first).then_some(first).flatten()
+    }
+    /// Whether they do something with an app that needs no look into it.
+    pub fn works(&self, app: &str, cx: &Context) -> bool {
+        let app = settled(app, cx);
+        let from_outside = |a: &&Act| !matches!(a, Act::Find { .. });
+        let mut acts = self.acts.iter().filter(from_outside);
+        acts.any(|a| task::app_of(a).is_some_and(|a| settled(a, cx) == app))
     }
     pub fn acts(&self) -> &[Act] {
         &self.acts
@@ -401,8 +451,12 @@ fn same(ours: &Act, act: &Act, cx: &Context) -> bool {
         (Act::Link { to: a }, Act::Link { to: b }) => {
             links::find(b).is_some() && links::named(a) == links::named(b)
         }
+        // A browser that they named and the act leaves out is another one.
         (
-            Act::Web { what: a, .. },
+            Act::Web {
+                browser: None,
+                what: a,
+            },
             Act::Web {
                 browser: None,
                 what: b,
@@ -641,7 +695,8 @@ fn several(whole: Part, cx: &Context) -> Option<Vec<Act>> {
         let own = named
             .take()
             .and_then(|app: String| about(part, &app, cx))
-            .or_else(|| one(part, &here));
+            .or_else(|| one(part, &here))
+            .filter(|_| !part.quoted());
         let inherits = own.is_none();
         let act = own.or_else(|| {
             // The same kind of act with the words of the one before.
@@ -681,7 +736,7 @@ fn several(whole: Part, cx: &Context) -> Option<Vec<Act>> {
                 named = Some(complains(part, cx)?);
             }
             // "…, it's frozen": why, and nothing to do.
-            None if reason(part) && i + 1 == parts.len() => {}
+            None if reason(part, &acts) && i + 1 == parts.len() => {}
             None => return None,
         }
     }
@@ -692,9 +747,70 @@ fn complains(p: Part, cx: &Context) -> Option<String> {
     let (name, _) = p.parted_first(&["is", "won't", "keeps", "has", "doesn't", "isn't"])?;
     app(name, Among::Running, cx)
 }
-fn reason(p: Part) -> bool {
-    p.after(&["it's", "it is", "because", "since", "i'm", "i am", "it"])
-        .is_some()
+/// Why something is to be closed or made quieter. What is no such reason can
+/// take the request back: "close Chrome, I'm still using it".
+fn reason(p: Part, acts: &[Act]) -> bool {
+    const WHY: &[&str] = &[
+        "frozen",
+        "froze",
+        "freezing",
+        "freezes",
+        "stuck",
+        "hanging",
+        "hangs",
+        "hung",
+        "crashed",
+        "crashing",
+        "crashes",
+        "unresponsive",
+        "broken",
+        "slow",
+        "laggy",
+        "lagging",
+        "lags",
+        "loud",
+        "noisy",
+        "quiet",
+        "bright",
+        "dark",
+        "annoying",
+        "distracting",
+        "bored",
+        "tired",
+        "done",
+        "finished",
+        "late",
+    ];
+    // "I'm not done" takes it back, and "it's not responding" does not.
+    const NOT: &[&str] = &["not", "isn't", "never", "won't", "doesn't", "ain't"];
+    const FAILS: &[&str] = &["responding", "respond", "working", "work", "moving", "stop"];
+    let begins = &["it's", "it is", "because", "since", "i'm", "i am", "it"];
+    let back = &[
+        "still", "using", "but", "joking", "kidding", "yet", "until", "almost", "nearly", "soon",
+        "later", "minute", "minutes", "hour", "hours",
+    ];
+    // Whoever is on a call wants it quiet. The call may be what would end.
+    const BUSY: &[&str] = &[
+        "call",
+        "meeting",
+        "class",
+        "phone",
+        "recording",
+        "presenting",
+        "streaming",
+        "working",
+        "reading",
+        "sleeping",
+        "busy",
+    ];
+    // "I'm not done working" says that they are at it, and not that it fails.
+    const THEIRS: &[&str] = &["i'm", "i am", "i", "we", "we're", "my", "done", "finished"];
+    let ends = |a: &Act| matches!(a, Act::Close { .. } | Act::Quit { .. } | Act::Power { .. });
+    let why = match p.has(NOT) {
+        true => p.has(FAILS) && !p.has(THEIRS),
+        false => p.has(WHY) || p.has(BUSY) && !acts.iter().any(ends),
+    };
+    p.after(begins).is_some() && why && !p.has(back)
 }
 /// A request about "it", where the sentence has just named the app.
 fn about(p: Part, app: &str, cx: &Context) -> Option<Act> {
@@ -1216,6 +1332,10 @@ fn ends(p: Part, cx: &Context, loose: bool) -> Option<Act> {
         return None;
     }
     let app = app(what, Among::Running, cx)?;
+    if let Some(tab) = browser::one_tab(what, Some(&app), cx) {
+        // "Turn it off" is said of a video as well, and stops that.
+        return (!p.has(&["off"])).then_some(tab);
+    }
     Some(Act::Quit {
         app: Some(app),
         force: false,
@@ -1890,6 +2010,39 @@ fn tells(p: Part) -> bool {
     });
     states || points || p.after(&["i don't", "i dont", "i do not"]).is_some()
 }
+/// Whether it speaks of what starts with Windows, in words that say so.
+fn by_itself(p: Part) -> bool {
+    const WHEN: &[&str] = &[
+        "startup",
+        "start up",
+        "autostart",
+        "auto start",
+        "automatically",
+        "by itself",
+        "by themselves",
+        "on its own",
+        "with windows",
+        "with my pc",
+        "with the pc",
+        "with my computer",
+        "with the computer",
+        "at start",
+        "on start",
+        "at boot",
+        "on boot",
+        "at login",
+        "on login",
+        "at logon",
+        "at sign in",
+        "on sign in",
+        "after boot",
+        "after login",
+    ];
+    (0..p.words.len()).any(|n| {
+        let rest = p.from(n);
+        rest.is(WHEN) || rest.after(WHEN).is_some()
+    })
+}
 fn setting(p: Part, cx: &Context) -> Option<Act> {
     // On a condition, or with an exception: more than the table can do.
     if p.has(&[
@@ -1913,19 +2066,47 @@ fn setting(p: Part, cx: &Context) -> Option<Act> {
     if best.score < SURE || best.want == tune::Want::Unsaid {
         return None;
     }
+    // What must not be done is not done, and nobody asked for its opposite:
+    // "don't mute my microphone". That an app is not to start by itself, or to
+    // send no more news, is said that way.
+    let ends = matches!(best.want, tune::Want::Be(tune::Value::App(_, false)));
+    if found.iter().any(|f| f.denied) && !ends {
+        return None;
+    }
     let (mut name, to) = best.said();
     match &best.want {
         // "My computer is slow" tells how it is. Nothing starts from that.
         tune::Want::Be(tune::Value::Do) if p.has(&["is", "are"]) => return None,
+        // To check how something is does not change it, but for "check for
+        // updates": "check my mic is on".
+        tune::Want::Be(_)
+            if p.after(&["check", "test"]).is_some() && !p.has(&["update", "updates"]) =>
+        {
+            return None
+        }
+        // The table takes its bare name for "not muted". Others hear what it
+        // hears, so "my microphone" switches nothing on.
+        tune::Want::Be(tune::Value::On(muted)) if name == "mic_mute" => {
+            let says = match muted {
+                true => &["mute", "muted", "off", "disable", "silence", "deactivate"][..],
+                false => &["unmute", "unmuted", "on", "enable", "activate"][..],
+            };
+            if !p.has(says) {
+                return None;
+            }
+        }
+        // Nor does it to be shown it, or to name it: "my display".
+        tune::Want::Be(want)
+            if *want != tune::Value::Do && p.after(&["show me", "my"]).is_some() =>
+        {
+            return None
+        }
         // The table takes any word for the name of the app.
         tune::Want::Be(tune::Value::App(app, _)) => {
-            let starts = |w: &Word| {
-                let of = ["start", "boot", "log", "sign", "open"];
-                of.iter().any(|s| w.key.starts_with(s))
-            };
             let named = tokens(app);
             self::app(Part::new(app, &named), Among::Named, cx)?;
-            if name == "startup_apps" && !p.words.iter().skip(1).any(starts) {
+            // "Keep the Discord window open" is about its window.
+            if name == "startup_apps" && !by_itself(p) {
                 return None;
             }
         }
@@ -1947,6 +2128,10 @@ fn setting(p: Part, cx: &Context) -> Option<Act> {
         {
             return None
         }
+        // "Give me a second" is no wish for a clock with seconds, and "it's
+        // dark in here" is about the room.
+        "clock_seconds" if !p.has(&["seconds", "clock"]) => return None,
+        "dark_mode" if p.after(&["it's", "its", "it is"]).is_some() => return None,
         // The table knows many words for one thing, and "open it again" is
         // near "start again" there. What ends work takes its own word, and
         // "it" was never the whole PC.

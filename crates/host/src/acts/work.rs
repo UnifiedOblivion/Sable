@@ -682,6 +682,10 @@ fn find(here: &Here, app: Option<&str>, text: &str) -> Result<Worked, Not> {
     if let Some(why) = closed {
         return Ok(no(why).into());
     }
+    // Its Find box is a control as any other.
+    if !here.in_apps {
+        return Ok(players::barred("search", &name).into());
+    }
     let worked: Worked = match here.pc.find_in(window, text, &here.terms()) {
         Ok(Came::Seen { .. } | Came::Already { .. }) => {
             done("Filled the app’s Find box".into()).into()

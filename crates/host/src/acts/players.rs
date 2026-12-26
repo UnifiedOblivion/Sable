@@ -1309,7 +1309,7 @@ fn plain(title: &str, by: Option<&str>) -> Row {
             .chain(by)
             .map(str::to_owned)
             .collect(),
-        length: None,
+        ..Row::default()
     }
 }
 fn called(title: &str, by: &str) -> String {

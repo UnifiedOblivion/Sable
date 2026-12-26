@@ -139,6 +139,10 @@ pub struct Wish {
     pub want: Want,
     /// How much of what was said this explains, from 0 to 1.
     pub score: f32,
+    /// There is a "not" or a "never" in it that the name of the setting does
+    /// not explain. "Don't mute my microphone" asks for nothing, and "never
+    /// go to sleep" is a way to say it.
+    pub denied: bool,
 }
 
 /// Why a door did not do it.

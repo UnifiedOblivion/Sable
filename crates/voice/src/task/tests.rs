@@ -749,7 +749,7 @@ fn a_question_for_a_text_names_the_window_and_the_model_does_not_get_it() {
                     2,
                     platform_win::hands::Leads {
                         to: "bank.example/transfer".into(),
-                        stays: false,
+                        ..Default::default()
                     },
                 )],
             }),

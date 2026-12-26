@@ -1027,6 +1027,7 @@ pub fn find(words: &str) -> Vec<Wish> {
         }
         let named = name.is_some();
         let page = said.has(Role::Page);
+        let denied = said.has(Role::Not) || said.has(Role::Never);
         let value = value(s, p.implied, name, &mut said);
         let want = match (mood, s.kind, value) {
             (_, Kind::Fact, _) => Want::Read,
@@ -1057,6 +1058,7 @@ pub fn find(words: &str) -> Vec<Wish> {
             setting: s,
             want,
             score,
+            denied,
         };
         match found.iter_mut().find(|(w, _)| w.setting.id == s.id) {
             Some(old) if old.1 < rank => *old = (wish, rank),
@@ -1149,6 +1151,7 @@ pub fn resolve(name: &str, to: &str) -> Option<Wish> {
         setting: s,
         want,
         score: 1.,
+        denied: false,
     })
 }
 /// A value that is none of this setting, read as one sentence with its name:
@@ -1374,6 +1377,7 @@ pub mod tests {
                     setting: s,
                     want: Want::Be(v),
                     score: 1.,
+                    denied: false,
                 };
                 let (name, to) = wish.said();
                 let back = resolve(&name, &to).unwrap();

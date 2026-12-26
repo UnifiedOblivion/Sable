@@ -20,6 +20,8 @@ pub struct Browsers {
     /// What was opened last in a window.
     shown: Vec<(Window, u64)>,
     private: Vec<Window>,
+    /// Nobody can tell whether one of these is private.
+    unclear: Option<hands::Why>,
     /// Nobody has read these, and they are minimized.
     asleep: Vec<Window>,
     /// The page asks whether it may be left.
@@ -45,7 +47,9 @@ pub fn browse(stand: &Stand, app: &discovery::Application, what: &str) -> bool {
         // Never as it was found, whatever was found: without a profile of its
         // own it would be the browser of whoever sits here.
         let ours = stand.room().apps[0].clone();
-        assert!(ours.args.contains("--user-data-dir=") && ours.executable == app.executable);
+        let own = ["--user-data-dir=", "-profile "];
+        assert!(own.iter().any(|p| ours.args.starts_with(p)));
+        assert_eq!(ours.executable, app.executable);
         return pc.browse(&ours, what);
     }
     let mut room = stand.room();
@@ -98,7 +102,11 @@ pub fn private(
 ) -> Result<bool, hands::Why> {
     match real(stand) {
         Some(pc) => pc.private(window, inside, terms),
-        None => Ok(stand.room().browsers.private.contains(&window)),
+        None => {
+            let browsers = &stand.room().browsers;
+            let is = browsers.private.contains(&window);
+            browsers.unclear.map_or(Ok(is), Err)
+        }
     }
 }
 pub fn steer(
@@ -492,9 +500,27 @@ fn a_tab_that_is_not_in_sight_is_shown_before_it_goes() {
     for what in [Web::CloseTab(None), Web::Reload] {
         let (says, _) = tell(what);
         assert!(
-            says.starts_with("Vivaldi asks you something first"),
+            says.starts_with("Vivaldi is asking you something first"),
             "{says}"
         );
+    }
+}
+/// The same where nobody can tell what kind of window it is.
+#[test]
+fn nothing_is_opened_from_a_window_that_may_be_private() {
+    for why in [hands::Why::Unclear, hands::Why::Hangs] {
+        let (stand, mut app) = pc();
+        stand.room().browsers.unclear = Some(why);
+        from(&mut app, &stand, CHROME);
+        for what in [
+            Web::Open("reddit".into()),
+            search(None, "cats", false),
+            Web::NewTab,
+        ] {
+            let (said, did) = told(&mut app, &stand, None, what);
+            assert_eq!(said, why.says().trim_end_matches('.'));
+            assert_eq!(did, "");
+        }
     }
 }
 /// What is said there would come into the history of the normal one.
@@ -520,7 +546,7 @@ fn nothing_is_opened_from_a_private_window() {
         let came = ask(&mut app, std::slice::from_ref(&act));
         let says = says(&came[0]);
         assert!(
-            says.starts_with("This is a private window"),
+            says.starts_with("Sable doesn’t work in private windows"),
             "{act:?} {says}"
         );
         assert!(stand.log().is_empty(), "{act:?}");
@@ -605,7 +631,7 @@ fn close_it_after_a_step_in_a_browser_takes_one_tab_at_most() {
         // From elsewhere nobody knows which tab they mean by now.
         ask(&mut app, &[on(None, what.clone())]);
         from(&mut app, &stand, (1, 7));
-        let told = "Go to the tab you mean and say “close this tab”";
+        let told = "Couldn’t tell which tab you meant, so nothing was closed. Switch to it and say “close this tab”";
         assert_eq!(close_it(&mut app, &stand, "Notepad"), yes(told, ""));
     }
     let (stand, mut app) = pc();
@@ -663,20 +689,18 @@ fn a_real_browser_does_what_it_is_told() {
             let file = std::env::var("SABLE_BROWSER").expect("SABLE_BROWSER is not set");
             let profile =
                 std::env::temp_dir().join(format!("sable-browser-{}", std::process::id()));
-            let name = match file.contains("vivaldi") {
-                true => "Vivaldi",
-                false => "Google Chrome",
+            let name = match file.rsplit(['/', '\\']).next() {
+                Some("vivaldi.exe") => "Vivaldi",
+                Some("firefox.exe") => "Mozilla Firefox",
+                Some("msedge.exe") => "Microsoft Edge",
+                _ => "Google Chrome",
             };
             let browser = discovery::Application {
                 id: name.into(),
                 name: name.into(),
                 executable: file.replace('/', "\\").to_lowercase(),
                 target: file.replace('/', "\\"),
-                args: format!(
-                    "--user-data-dir={} --no-first-run --no-default-browser-check \
-                     --mute-audio --disable-sync",
-                    profile.display()
-                ),
+                args: crate::stage::browser(&file, &profile).join(" "),
                 source: "Start Menu",
                 ..Default::default()
             };
@@ -755,7 +779,12 @@ fn a_real_browser_does_what_it_is_told() {
             assert!(says(&gone).starts_with("Closed “Wikipedia"), "{gone:?}");
             // Not the one with what a search engine has of it.
             let gone = tell(&format!("Close the bunny YouTube tab {last}"));
-            assert_eq!(says(&gone), "Closed “big buck bunny - YouTube”");
+            let says_so = match name {
+                // There it may keep the name of the film after going back.
+                "Mozilla Firefox" => says(&gone).to_lowercase().contains("big buck bunny"),
+                _ => says(&gone) == "Closed “big buck bunny - YouTube”",
+            };
+            assert!(says_so, "{gone:?}");
             // "It" is the new tab, and the window with the others stays.
             let new = tell(&format!("Open a new tab {last}"));
             assert_eq!(says(&new), "Opened a new tab");
