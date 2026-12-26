@@ -33,6 +33,7 @@ mod words;
 mod work;
 use crate::{insert, Process};
 pub use leads::Leads;
+pub use list::sealed_inside;
 use list::Held;
 #[doc(hidden)]
 pub use list::Offers;
@@ -730,6 +731,10 @@ pub fn closed(exe: &str, class: &str, title: &str, excluded: &[String]) -> Optio
 }
 /// Everything that is looked at before a window is touched, each time it is.
 fn ward(app: App, excluded: &[String]) -> Done<Ward> {
+    ward_unless(app, |exe, class, title| closed(exe, class, title, excluded))
+}
+/// The same with another rule for what is closed to Sable.
+fn ward_unless(app: App, closed: impl Fn(&str, &str, &str) -> Option<Why>) -> Done<Ward> {
     if !may() {
         return Err(Why::Unarmed);
     }
@@ -757,7 +762,7 @@ fn ward(app: App, excluded: &[String]) -> Done<Ward> {
         .file_stem()
         .map(|s| s.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    if let Some(why) = closed(&exe, &class, &title(h), excluded) {
+    if let Some(why) = closed(&exe, &class, &title(h)) {
         return Err(why);
     }
     if runs_programs(h, &class) {
@@ -856,6 +861,9 @@ struct Hands {
     /// What was worked in a window nobody sees, and not seen to change: it
     /// waits until the window can be seen.
     unsure: Vec<(App, Kind, String, String)>,
+    /// What is worked is a tab of the browser itself. It is called as its page
+    /// is, "Buy milk" too, and to show a tab does nothing on its page.
+    strip: bool,
     ways: ways::Ways,
     languages: Vec<String>,
 }
@@ -885,6 +893,7 @@ impl Hands {
                 woken: Vec::new(),
                 browsers: Default::default(),
                 unsure: Vec::new(),
+                strip: false,
                 ways: ways::Ways::load(file),
                 languages: languages(),
             })

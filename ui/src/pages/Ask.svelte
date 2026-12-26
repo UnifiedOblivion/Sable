@@ -143,7 +143,7 @@
       : 'Sable handles built-in commands in English on this PC. For other phrasing and languages, ' + (cloud ? 'your words go to your Ask model, which picks' : 'your local model picks') + ' from a fixed list of actions and can’t approve prompts.') + along}>
     <Segmented label="Let the model choose actions" value={prefs.ask_model_acts} options={consents} onchange={ask_model_acts => s.change({ ask_model_acts })}/>
   </Row>
-  <Row id="ask_inside_apps" label="One window" off={!acts || prefs.ask_model_acts === 'Refused'}
+  <Row id="ask_inside_apps" label="Work inside apps" off={!acts}
     hint={prefs.ask_inside_apps === 'Refused' ? 'Ask won’t interact with controls inside apps.'
       : 'To work inside an app you named, the model receives its button and field names and list rows (such as mail subjects, chats and file names). It never receives a screenshot.'}>
     <Segmented label="Work inside apps" value={prefs.ask_inside_apps} options={consents} onchange={ask_inside_apps => s.change({ ask_inside_apps })}/>

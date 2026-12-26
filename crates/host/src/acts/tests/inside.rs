@@ -272,6 +272,16 @@ fn review_a_search_never_enters_a_private_app() {
         assert!(stand.log().is_empty(), "{name}");
     }
 
+    // Nor any app, where the person has closed them all.
+    app.bar.prefs.ask_inside_apps = Consent::Refused;
+    let came = ask(&mut app, &[find("Discord")]).remove(0);
+    assert!(
+        says(&came).starts_with("“Work inside apps” is off"),
+        "{came:?}"
+    );
+    assert!(stand.log().is_empty());
+    app.bar.prefs.ask_inside_apps = Consent::default();
+
     let came = ask(&mut app, &[find("Discord")]).remove(0);
     assert_eq!(came, done("Filled the app’s Find box".into()));
     assert_eq!(stand.log(), ["find \"bank\" in 1"]);
@@ -419,7 +429,7 @@ fn review_a_link_is_asked_about_with_where_it_leads() {
     let link = |to: &str| Item {
         leads: Some(hands::Leads {
             to: to.into(),
-            stays: false,
+            ..Default::default()
         }),
         ..control(6, Kind::Link, "Next page", Control::None, ACTS)
     };

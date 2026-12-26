@@ -158,15 +158,19 @@ pub fn names(app: App, terms: &Terms) -> Result<Vec<String>, Why> {
         }
     })
 }
-/// Whether a window of a browser is a private one. `inside`: Sable may read
-/// it, which it takes to know that of Vivaldi.
+/// Whether a window of a browser is a private one, or why nobody can tell.
+/// `inside`: Sable may read it, which wakes that of Vivaldi.
 pub fn is_private(app: App, inside: bool, terms: &Terms) -> Result<bool, Why> {
+    /// What is drawn is there to be read a moment after the first look.
+    const DRAWN: Duration = Duration::from_millis(400);
     let terms = terms.clone();
     ask(move |hands| {
         if sealed::is_private(&title(HWND(app.window as _))) {
             return Ok(true);
         }
-        let ward = ward(app, &[])?;
+        // One that shows a page with passwords is closed to Sable, and can be
+        // a private one or not.
+        let ward = ward_unless(app, |_, _, _| None)?;
         let (root, name) = hands.patient(&ward, || unsafe {
             let root = hands.uia.ElementFromHandle(ward.window())?;
             let name = root.CurrentName()?.to_string();
@@ -182,7 +186,15 @@ pub fn is_private(app: App, inside: bool, terms: &Terms) -> Result<bool, Why> {
             let _ = hands.wake(&ward, &root, &terms);
             told = hands.private(&ward, &root)?
         }
-        Ok(told == Some(true))
+        let end = Instant::now() + DRAWN;
+        while told.is_none() && Instant::now() < end && !terms.stopped() {
+            std::thread::sleep(LOOK);
+            told = hands.private(&ward, &root)?
+        }
+        told.ok_or(match ward.hidden {
+            true => Why::Asleep,
+            false => Why::Unclear,
+        })
     })
 }
 impl Hands {
@@ -587,7 +599,10 @@ impl Hands {
             });
         }
         let view = self.hold(ward, vec![tab], None, None, 0, terms);
-        Ok(match self.work(view.id, 1, &Work::Choose, None, terms)? {
+        self.strip = true;
+        let did = self.work(view.id, 1, &Work::Choose, None, terms);
+        self.strip = false;
+        Ok(match did? {
             Worked::Seen { .. } => Tab::Chosen(name()),
             Worked::Already { .. } => Tab::Already(name()),
             Worked::Stopped { .. } => Tab::Stopped,

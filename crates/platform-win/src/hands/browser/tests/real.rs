@@ -165,7 +165,11 @@ fn a_window_that_nobody_has_read_says_whether_it_is_private() {
                     while start.elapsed() < Duration::from_secs(4) {
                         let from = Instant::now();
                         let root = uia.ElementFromHandle(HWND(app.window as _));
-                        let now = root.and_then(|root| sealed::inside(&uia, &root, &exe));
+                        // And what tells the page with the passwords.
+                        let now = root.and_then(|root| {
+                            let open = list::sealed_inside(&uia, &root)?.map(|sealed| !sealed);
+                            Ok((sealed::inside(&uia, &root, &exe)?, open))
+                        });
                         let now = now.map_err(|e| e.code().0);
                         if last.as_ref() != Some(&now) {
                             let (at, took) = (start.elapsed(), from.elapsed());
@@ -177,8 +181,10 @@ fn a_window_that_nobody_has_read_says_whether_it_is_private() {
                     last
                 });
                 let told = told.join().unwrap();
-                assert!(matches!(told, Some(Ok(Some(_)))), "{told:?}");
-                assert_eq!(titled || told == Some(Ok(Some(true))), private);
+                let Some(Ok((Some(inside), Some(true)))) = told else {
+                    panic!("{told:?}")
+                };
+                assert_eq!(titled || inside, private);
             }
         },
     );

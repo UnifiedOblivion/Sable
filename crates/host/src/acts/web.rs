@@ -95,12 +95,16 @@ fn not_private(here: &Here, browser: Option<&Browser>) -> Result<(), Not> {
         return Ok(());
     };
     match here.pc.private(front, here.in_apps, &here.terms()) {
+        Ok(false) => Ok(()),
         Ok(true) => {
             let says = "Sable doesn’t work in private windows. \
                         Switch to a normal window and try again";
             Err(not(says).into())
         }
-        _ => Ok(()),
+        // Closed meanwhile: there is nothing to give away.
+        Err(Why::Gone) => Ok(()),
+        // It can be one. What was said there stays there.
+        Err(why) => Err(super::work::no(why).into()),
     }
 }
 /// The words for the search engine of a browser, as it takes them when it is

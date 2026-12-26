@@ -454,6 +454,63 @@ pub(super) fn address(el: &IUIAutomationElement) -> String {
 pub(super) fn draws_a_browser(address: &str) -> bool {
     address.starts_with("chrome-extension://mpognobbkildjkofajifpdfhcoklimli/")
 }
+/// Whether one of the pages that a browser shows is one that nobody reads, by
+/// its address: "Settings" is what Firefox calls the one with the passwords.
+/// `None` where it shows no page yet.
+pub fn sealed_inside(uia: &IUIAutomation, root: &IUIAutomationElement) -> Told<Option<bool>> {
+    let all = addresses(uia, root, false)?;
+    Ok((!all.is_empty()).then(|| all.iter().any(|a| sealed::page(a))))
+}
+/// See [`Hands::addresses`].
+fn addresses(uia: &IUIAutomation, root: &IUIAutomationElement, hidden: bool) -> Told<Vec<String>> {
+    const PAGES: usize = 16;
+    let is = |property, value: VARIANT| unsafe { uia.CreatePropertyCondition(property, &value) };
+    let mut all = vec![];
+    unsafe {
+        let mut page = is(
+            UIA_ControlTypePropertyId,
+            UIA_DocumentControlTypeId.0.into(),
+        )?;
+        // The other tabs of a window are out of sight. In a window nobody
+        // sees all of them are.
+        if !hidden {
+            let here = is(UIA_IsOffscreenPropertyId, false.into())?;
+            page = uia.CreateAndCondition(&page, &here)?;
+        }
+        let walker = uia.CreateTreeWalker(&page)?;
+        let mut at = walker.GetFirstChildElement(root);
+        // Those of Vivaldi that are still to be looked into.
+        let (mut around, mut vivaldi) = (vec![], false);
+        for _ in 0..PAGES {
+            let el = match at {
+                Ok(el) => el,
+                // No more of them is no error.
+                Err(e) if e.code().is_ok() => match around.pop() {
+                    Some(around) => {
+                        at = walker.GetFirstChildElement(&around);
+                        continue;
+                    }
+                    None => break,
+                },
+                Err(e) => return Err(e),
+            };
+            at = walker.GetNextSiblingElement(&el);
+            let address = el
+                .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                .and_then(|v| v.CurrentValue());
+            let address = address.map(|a| a.to_string()).ok();
+            let draws = address.as_deref().is_some_and(draws_a_browser);
+            vivaldi |= draws;
+            match address {
+                _ if draws => around.push(el),
+                Some(address) if !vivaldi || !address.is_empty() => all.push(address),
+                _ if vivaldi => around.push(el),
+                _ => {}
+            }
+        }
+    }
+    Ok(all)
+}
 /// Whether a control of a page that is on or off is a switch, by what the page
 /// calls it. The other kind is a button that stays pressed.
 fn switches(el: &IUIAutomationElement) -> bool {
@@ -636,52 +693,7 @@ impl Hands {
     /// Vivaldi draws itself with a page, and what it shows stands deep in that,
     /// in some without an address. These are none of them.
     pub(super) fn addresses(&self, root: &IUIAutomationElement, hidden: bool) -> Told<Vec<String>> {
-        const PAGES: usize = 16;
-        let mut all = vec![];
-        unsafe {
-            let mut page = self.is(
-                UIA_ControlTypePropertyId,
-                UIA_DocumentControlTypeId.0.into(),
-            )?;
-            // The other tabs of a window are out of sight. In a window nobody
-            // sees all of them are.
-            if !hidden {
-                let here = self.is(UIA_IsOffscreenPropertyId, false.into())?;
-                page = self.uia.CreateAndCondition(&page, &here)?;
-            }
-            let walker = self.uia.CreateTreeWalker(&page)?;
-            let mut at = walker.GetFirstChildElement(root);
-            // Those of Vivaldi that are still to be looked into.
-            let (mut around, mut vivaldi) = (vec![], false);
-            for _ in 0..PAGES {
-                let el = match at {
-                    Ok(el) => el,
-                    // No more of them is no error.
-                    Err(e) if e.code().is_ok() => match around.pop() {
-                        Some(around) => {
-                            at = walker.GetFirstChildElement(&around);
-                            continue;
-                        }
-                        None => break,
-                    },
-                    Err(e) => return Err(e),
-                };
-                at = walker.GetNextSiblingElement(&el);
-                let address = el
-                    .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                    .and_then(|v| v.CurrentValue());
-                let address = address.map(|a| a.to_string()).ok();
-                let draws = address.as_deref().is_some_and(draws_a_browser);
-                vivaldi |= draws;
-                match address {
-                    _ if draws => around.push(el),
-                    Some(address) if !vivaldi || !address.is_empty() => all.push(address),
-                    _ if vivaldi => around.push(el),
-                    _ => {}
-                }
-            }
-        }
-        Ok(all)
+        addresses(&self.uia, root, hidden)
     }
     /// Where a link leads from the page it stands on. That is the one around
     /// all others: what a page takes in from elsewhere is not its site. Where

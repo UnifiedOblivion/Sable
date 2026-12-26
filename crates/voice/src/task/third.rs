@@ -368,6 +368,7 @@ fn p3_a_link_is_free_only_by_its_name_and_on_its_site() {
         let leads = Leads {
             to: address.replace("https://", ""),
             stays,
+            ..Default::default()
         };
         let view = View {
             app: "Chrome".into(),

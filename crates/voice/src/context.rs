@@ -558,19 +558,26 @@ unsafe fn read_window(
     if blocked(exe, &name, false, &p.screen_context_excluded_apps) {
         return None;
     }
-    // Others say it further inside. Where that cannot be told, nothing is
-    // read: the words do without it. Vivaldi makes what can be read only when
-    // it is asked for the first time, in a tenth of a second or so.
+    // Others say it further inside. That it shows passwords or cards stands in
+    // the address of the page: Firefox calls that page "Settings". Where one
+    // of the two cannot be told, nothing is read: the words do without it.
+    // Browsers make what can be read only when they are asked for the first
+    // time: Chrome in a tenth of a second, Vivaldi in up to half of one.
     if hands::is_browser(exe) {
-        let end = Instant::now() + Duration::from_millis(400);
-        let private = loop {
-            let told = hands::private_inside(&a, &root, exe).ok()?;
-            if told.is_some() || Instant::now() >= end {
+        let end = Instant::now() + Duration::from_millis(600);
+        let open = loop {
+            let private = hands::private_inside(&a, &root, exe).ok()?;
+            let sealed = hands::sealed_inside(&a, &root).ok()?;
+            if private == Some(true) || sealed == Some(true) {
+                return None;
+            }
+            let told = private.is_some() && sealed.is_some();
+            if told || Instant::now() >= end {
                 break told;
             }
             std::thread::sleep(Duration::from_millis(20));
         };
-        if private != Some(false) {
+        if !open {
             return None;
         }
     }

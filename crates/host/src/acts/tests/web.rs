@@ -20,6 +20,8 @@ pub struct Browsers {
     /// What was opened last in a window.
     shown: Vec<(Window, u64)>,
     private: Vec<Window>,
+    /// Nobody can tell whether one of these is private.
+    unclear: Option<hands::Why>,
     /// Nobody has read these, and they are minimized.
     asleep: Vec<Window>,
     /// The page asks whether it may be left.
@@ -100,7 +102,11 @@ pub fn private(
 ) -> Result<bool, hands::Why> {
     match real(stand) {
         Some(pc) => pc.private(window, inside, terms),
-        None => Ok(stand.room().browsers.private.contains(&window)),
+        None => {
+            let browsers = &stand.room().browsers;
+            let is = browsers.private.contains(&window);
+            browsers.unclear.map_or(Ok(is), Err)
+        }
     }
 }
 pub fn steer(
@@ -497,6 +503,24 @@ fn a_tab_that_is_not_in_sight_is_shown_before_it_goes() {
             says.starts_with("Vivaldi is asking you something first"),
             "{says}"
         );
+    }
+}
+/// The same where nobody can tell what kind of window it is.
+#[test]
+fn nothing_is_opened_from_a_window_that_may_be_private() {
+    for why in [hands::Why::Unclear, hands::Why::Hangs] {
+        let (stand, mut app) = pc();
+        stand.room().browsers.unclear = Some(why);
+        from(&mut app, &stand, CHROME);
+        for what in [
+            Web::Open("reddit".into()),
+            search(None, "cats", false),
+            Web::NewTab,
+        ] {
+            let (said, did) = told(&mut app, &stand, None, what);
+            assert_eq!(said, why.says().trim_end_matches('.'));
+            assert_eq!(did, "");
+        }
     }
 }
 /// What is said there would come into the history of the normal one.

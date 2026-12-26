@@ -66,7 +66,8 @@ fn fit(name: &str) -> Option<String> {
         .filter(|c| !matches!(c, '™' | '®' | '©'))
         .collect();
     let words: Vec<&str> = name.split_whitespace().collect();
-    let digits = name.chars().filter(char::is_ascii_digit).count();
+    // Those of every script.
+    let digits = name.chars().filter(|c| c.is_numeric()).count();
     let good = |c: char| c.is_alphanumeric() || " .-+&'’!#".contains(c);
     let fits = (1..=5).contains(&words.len())
         && (2..=49).contains(&name.chars().count())

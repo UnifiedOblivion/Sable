@@ -646,9 +646,15 @@ mod tests {
             || {
                 let browser = Browser::here();
                 // A page may have tabs too, and links to where it is.
+                // What a page is called says nothing of what showing it does.
+                const ALPHA: &str = "Buy milk for $19.99 - Alpha page";
                 for name in ["Alpha", "Beta", "Gamma"] {
+                    let title = match name {
+                        "Alpha" => ALPHA.to_owned(),
+                        _ => format!("{name} page"),
+                    };
                     let page = format!(
-                        "<!doctype html><title>{name} page</title><h1>{name}</h1>\
+                        "<!doctype html><title>{title}</title><h1>{name}</h1>\
                          <div role=tablist><button role=tab>Beta inside</button></div>\
                          <button>Close</button>\
                          <a href=\"Beta.html\">to beta</a>"
@@ -676,10 +682,10 @@ mod tests {
                 assert!(matches!(to(named("the nothing")), Ok(Tab::Missing)));
                 // The tabs inside of the page are none of these.
                 let all = names(app, &terms).unwrap();
-                assert_eq!(all, ["Alpha page", "Beta page", "Gamma page"]);
-                assert!(matches!(to(named("Alpha page")), Ok(Tab::Chosen(_))));
+                assert_eq!(all, [ALPHA, "Beta page", "Gamma page"]);
+                assert!(matches!(to(named(ALPHA)), Ok(Tab::Chosen(_))));
                 assert!(soon(app, "Alpha page"));
-                assert!(matches!(to(named("Alpha page")), Ok(Tab::Already(_))));
+                assert!(matches!(to(named(ALPHA)), Ok(Tab::Already(_))));
                 assert!(matches!(to(To::Next), Ok(Tab::Chosen(_))));
                 assert!(soon(app, "Beta page"));
                 assert!(matches!(to(To::Previous), Ok(Tab::Chosen(_))));
@@ -738,7 +744,7 @@ mod tests {
                 assert_eq!(end(None), gone("Gamma page"));
                 assert!(soon(app, "Beta page"));
                 assert_eq!(end(Some("Gamma page")), Ok(Closed::Missing));
-                assert_eq!(end(Some("Alpha page")), gone("Alpha page"));
+                assert_eq!(end(Some(ALPHA)), gone(ALPHA));
                 assert_eq!(names(app, &terms).unwrap(), ["Beta page"]);
             },
         );
