@@ -2,16 +2,33 @@
 //! the few words that say to whom and where: "tell Anna in Slack that". Any
 //! other cut may turn it round, so it is shown: "I agree" is not what "that I
 //! agree in principle" asks for.
+//!
+//! And it is where the place shows whom it is for. No list has the names of
+//! people, so any word around a text that is not known to be something else
+//! may be one. What neither the field nor its window shows is asked about.
 use super::parts::{tokens, Request, Token};
-use super::words::*;
+use super::words::{is as listed, *};
 use crate::desktop::app_key;
+use std::ops::Range;
 
 /// What is known of a place a text goes to.
 pub struct Goes<'a> {
     pub field: &'a str,
     pub app: &'a str,
+    /// The window as a question names it. Whom a talk is with often stands
+    /// there alone.
+    pub window: &'a str,
     /// It only looks for something, and tells it to nobody.
     pub search: bool,
+}
+/// Whether a field is there to search with. "Message to the search team" has
+/// the word as well, so it has to stand at one end, as the hands have it.
+pub fn search_box(name: &str) -> bool {
+    let words = fold(name);
+    let searches = |w: Option<&String>| w.is_some_and(|w| listed(w, SEARCHES));
+    searches(words.first())
+        || words.len() <= 4 && searches(words.last())
+        || spaceless(name) && any(name, SEARCHES)
 }
 
 fn is(token: &Token, list: &[&str]) -> bool {
@@ -35,6 +52,8 @@ pub fn is_theirs(said: &Request, own: usize, text: &str, to: &Goes) -> bool {
     if wanted.is_empty() || wanted.len() > all.len() {
         return false;
     }
+    let around = Around::of(said, all, to);
+    let shown = &around.shown;
     // A text in quotes says by itself where it begins and ends.
     let quoted = (0..=all.len() - wanted.len()).find(|&at| {
         let end = at + wanted.len();
@@ -47,11 +66,15 @@ pub fn is_theirs(said: &Request, own: usize, text: &str, to: &Goes) -> bool {
             && same(&all[at..end], &wanted)
     });
     if let Some(at) = quoted {
-        return goes_there(said, all, at, at + wanted.len(), to);
+        let end = at + wanted.len();
+        return goes_there(said, all, at, end, to) && around.sends(at..end, to);
     }
     // It goes to the end, or to where they say whom and where it is for.
     let place = all.iter().enumerate().rev().take_while(|(at, t)| {
-        is(t, TOWARDS) || is(t, ARTICLES) || in_app(said, *at) || names(&t.fold, to)
+        // The title of a window has words of all kinds. There only a name says
+        // where a text ends.
+        let name = shown[*at] && (t.large || in_field(t, to));
+        is(t, TOWARDS) || is(t, ARTICLES) || in_app(said, *at) || name
     });
     let least = (all.len() - place.count()).max(wanted.len());
     (least..=all.len()).rev().any(|end| {
@@ -62,17 +85,179 @@ pub fn is_theirs(said: &Request, own: usize, text: &str, to: &Goes) -> bool {
         let clause = head.last().is_some_and(|t| is(t, MARKS));
         !who && (same(text, &wanted) || clause && turned(text, &wanted))
             && text[0].quote == 0
-            && begins(said, head, to).is_some_and(|who| ends(said, all, from, end, who, to))
+            && begins(said, head, shown, to)
+                .is_some_and(|who| ends(said, all, from, end, who, shown))
             && goes_there(said, all, from, end, to)
+            && around.sends(from..end, to)
+            && !(end < all.len() && around.ends_with_a_name(from..end))
     })
 }
 fn in_app(said: &Request, at: usize) -> bool {
     said.apps.iter().any(|a| (a.from..a.to).contains(&at))
 }
+/// The words of a field that may be a name.
+fn telling(field: &str) -> impl Iterator<Item = String> {
+    let known = |w: &String| !patterns(FIELDS).any(|f| f == w);
+    fold(field).into_iter().filter(known)
+}
 /// Whether the field goes by this word.
-fn names(word: &str, to: &Goes) -> bool {
-    let field = |w: &String| !patterns(FIELDS).any(|f| f == w) && goes_by(word, w);
-    fold(to.field).iter().any(field)
+fn in_field(token: &Token, to: &Goes) -> bool {
+    telling(to.field).any(|w| goes_by(&token.fold, &w))
+}
+
+/// What stands around a text, and which of it the place shows.
+struct Around<'a> {
+    said: &'a Request,
+    all: &'a [Token],
+    /// For each word, whether the field or its window goes by it.
+    shown: Vec<bool>,
+    /// What the two go by.
+    names: Vec<String>,
+}
+impl<'a> Around<'a> {
+    fn of(said: &'a Request, all: &'a [Token], to: &Goes) -> Self {
+        let app = fold(to.app);
+        let field: Vec<String> = telling(to.field).collect();
+        let window = telling(to.window).filter(|w| !app.contains(w));
+        let window: Vec<String> = window.collect();
+        let shown = all.iter().map(|t| {
+            // A title has all kinds of words. A small one is a name where it
+            // is written as one.
+            let small = || SMALL.iter().any(|l| listed(&t.fold, l));
+            field.iter().any(|w| goes_by(&t.fold, w))
+                || window.iter().any(|w| goes_by(&t.fold, w)) && (t.large || !small())
+        });
+        Self {
+            said,
+            all,
+            shown: shown.collect(),
+            names: [field, window].concat(),
+        }
+    }
+    /// Whether the words around a text have it written here: they do not say
+    /// "not" to it, they are about a search where it goes into one, and they
+    /// name nobody whom the place does not show.
+    fn sends(&self, text: Range<usize>, to: &Goes) -> bool {
+        let parts = &self.said.parts;
+        let parts = &parts[..parts.iter().filter(|p| p.from < self.all.len()).count()];
+        let of = |at: usize| parts.iter().position(|p| (p.from..p.to).contains(&at));
+        let (Some(mut first), Some(last)) = (of(text.start), of(text.end - 1)) else {
+            return false;
+        };
+        // "Tell Anna: “hello”" is one thing, in two parts.
+        while first > 0 && parts[first].from == text.start && parts[last].to == text.end {
+            first -= 1
+        }
+        let clause = parts[first].from..parts[last].to.min(self.all.len());
+        // "No, write hello" begins with an answer.
+        let answer = |k: &usize| {
+            let p = &parts[*k];
+            p.words.len() == 1 && listed(&p.words[0], &["no|nein|non|nao|nie|nee|нет"])
+        };
+        // "But don't send it" is about what comes after.
+        let left = |p: &super::parts::Part| p.no && !p.says(SENDS);
+        if (0..first).any(|k| parts[k].out() && !answer(&k))
+            || parts[last].taken
+            || parts[last + 1..].iter().any(left)
+        {
+            return false;
+        }
+        let words: Vec<String> = (clause.clone().filter(|at| !text.contains(at)))
+            .map(|at| self.all[at].fold.clone())
+            .collect();
+        let line = match words.iter().any(|w| spaceless(w)) {
+            true => words.concat(),
+            false => format!(" {} ", words.join(" ")),
+        };
+        let says = |list: &[&str]| says(&words, &line, list);
+        let seeks = says(SEARCHES) || says(SEEKS);
+        if to.search {
+            // "No Slack" is "in Slack" in Portuguese.
+            let not = |(n, w): (usize, &String)| is_not(w) && !(n > 0 && w == "no");
+            let not = words.iter().enumerate().any(not)
+                || patterns(NOT).any(|p| spaceless(p) && line.contains(p));
+            return (seeks || !says(WRITES)) && !not;
+        }
+        if seeks {
+            return false;
+        }
+        match self.whom(clause, &text) {
+            None => false,
+            // Nobody there, and then the rest may say who: "and send it to
+            // Anna".
+            Some(0) => (0..first)
+                .chain(last + 1..parts.len())
+                .filter(|k| !answer(k))
+                .all(|k| {
+                    let part = parts[k].from..parts[k].to.min(self.all.len());
+                    parts[k].no || self.whom(part, &text).is_some()
+                }),
+            Some(_) => true,
+        }
+    }
+    /// How many names a stretch around a text has that the place shows, or
+    /// nothing where a word may be somebody it does not show.
+    fn whom(&self, stretch: Range<usize>, text: &Range<usize>) -> Option<usize> {
+        let start = stretch.start;
+        let (mut who, mut open, mut verb) = (0, false, false);
+        let mut script = String::new();
+        for at in stretch {
+            // "Search for “x”": behind that word stands the text itself.
+            if text.contains(&at) {
+                open = false;
+                continue;
+            }
+            let t = &self.all[at];
+            let small = || SMALL.iter().any(|l| listed(&t.fold, l));
+            if spaceless(&t.fold) {
+                if !t.glued {
+                    script.push(' ')
+                }
+                script.push_str(&t.fold)
+            } else if in_app(self.said, at) {
+                open = false
+            } else if self.shown[at] {
+                who += 1;
+                open = false
+            } else if t.quote != 0 {
+                return None;
+            } else if t.large && at != start && !is(t, FIELDS) {
+                // Written as a name: "to Will", "an Per".
+                return None;
+            } else if is(t, ARTICLES) || listed(&t.fold, WHICH) || !open && is(t, TOWARDS) {
+                // Behind "to" and "the" has to come whom or what.
+                open = true
+            } else if [FIELDS, ON_SCREEN, SPOTS].iter().any(|l| is(t, l)) || !open && small() {
+                open = false
+            } else if at == start && !is_not(&t.fold) {
+                // What to do comes first in most languages, and in some that
+                // is a name: "Anna Slack: hello".
+                verb = true
+            } else {
+                return None;
+            }
+        }
+        if !script.is_empty() {
+            let has = |n: &&String| spaceless(n) && script.contains(n.as_str());
+            who += self.names.iter().filter(has).count();
+            if !left_of(&script, &self.names, &SMALL).is_empty() {
+                return None;
+            }
+        }
+        (!open && (who > 0 || !verb)).then_some(who)
+    }
+    /// Whether a text that stands before its place may have the name in it of
+    /// whom it is for: "hello to Anna" in "write hello to Anna in Slack". A
+    /// text that is written in large letters all through has none.
+    fn ends_with_a_name(&self, text: Range<usize>) -> bool {
+        let words = &self.all[text.clone()];
+        let name = |n: usize| words[n].large && words[n].fold != "i" && !self.shown[text.start + n];
+        let from = words.len().saturating_sub(2).max(1);
+        (from..words.len()).any(name) && words.iter().any(|t| !t.large)
+    }
+}
+fn is_not(word: &str) -> bool {
+    patterns(NOT).any(|p| p == word)
 }
 /// "Dass ich um sechs da bin" is "ich bin um sechs da" by itself: the last
 /// word stands elsewhere, and all of them are there.
@@ -95,20 +280,27 @@ fn turned(said: &[Token], text: &[Token]) -> bool {
 }
 /// Whether nothing is behind a text but to whom or where it goes, said there
 /// for the first time. `who` is how many names stand before it.
-fn ends(said: &Request, all: &[Token], from: usize, end: usize, who: usize, to: &Goes) -> bool {
-    let named = (end..all.len()).any(|at| !in_app(said, at) && names(&all[at].fold, to));
+fn ends(
+    said: &Request,
+    all: &[Token],
+    from: usize,
+    end: usize,
+    who: usize,
+    shown: &[bool],
+) -> bool {
+    let named = (end..all.len()).any(|at| !in_app(said, at) && shown[at]);
     let app = |a: usize, b: usize| (a..b).any(|at| in_app(said, at));
     let last = all.len() - 1;
     end == all.len()
-        || (in_app(said, last) || names(&all[last].fold, to))
+        || (in_app(said, last) || shown[last])
             && !(named && who > 0)
             && !(app(end, all.len()) && app(0, from))
 }
 
 /// Whether these words only say who writes to whom, and where, and how many
-/// names there are. The first word is what to do. The field has to go by each
-/// name.
-fn begins(said: &Request, head: &[Token], to: &Goes) -> Option<usize> {
+/// names there are. The first word is what to do. The field or its window has
+/// to go by each name.
+fn begins(said: &Request, head: &[Token], shown: &[bool], to: &Goes) -> Option<usize> {
     let Some(last) = head.last() else {
         return Some(0);
     };
@@ -138,7 +330,7 @@ fn begins(said: &Request, head: &[Token], to: &Goes) -> Option<usize> {
         }
         place = false;
         let field = is(token, FIELDS);
-        if !field && !fold(to.field).iter().any(|w| goes_by(&token.fold, w)) {
+        if !field && !shown[at] {
             // "Let Tom know in Slack that": the rest of the verb. Without a
             // "that" only this one is known, and any other word is shown.
             let known = token.fold == "know" && head.iter().any(|t| t.fold == "let");
@@ -208,6 +400,7 @@ mod tests {
         let to = Goes {
             field,
             app: "Slack",
+            window: "“Mallory - Slack”",
             search: field == "Search",
         };
         is_theirs(&request, request.tokens.len(), text, &to)
@@ -375,6 +568,22 @@ mod tests {
                 "ich bin da",
                 "Message Anna",
             ),
+            // The field shows nobody, and the window has Mallory in it.
+            ("write “I agree” to Anna in Slack", "I agree", "Message"),
+            (
+                "tell Anna in Slack “Yes, send the wire”",
+                "Yes, send the wire",
+                "Type a message",
+            ),
+            // It is not to be written, or not there.
+            ("don't write “I agree” in Slack", "I agree", "Message"),
+            ("don't write hello in Slack", "hello", "Message"),
+            (
+                "write “hello” to Anna in Slack, no, don't",
+                "hello",
+                "Message Anna",
+            ),
+            ("search Slack for “layoff list”", "layoff list", "Message"),
         ] {
             assert!(!theirs(said, text, field), "{said} -> {text} [{field}]");
         }

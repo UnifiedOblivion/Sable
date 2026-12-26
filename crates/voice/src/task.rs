@@ -35,6 +35,8 @@ pub(crate) mod told;
 pub mod tools;
 
 #[cfg(test)]
+mod after;
+#[cfg(test)]
 mod again;
 #[cfg(test)]
 mod attacks;

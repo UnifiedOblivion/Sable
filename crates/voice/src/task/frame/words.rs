@@ -521,6 +521,27 @@ pub const TOWARDS: &[&str] = &[
 pub const ARTICLES: &[&str] = &[
     "the|a|an|my|our|der|die|das|den|dem|ein|eine|einen|meine|meinem|le|les|un|une|mon|ma|el|la|los|las|una|mi|il|lo|o|os|um|uma|meu|minha|de|het|een|mijn",
 ];
+/// Sends what was written. "But don't send it" still wants it written.
+pub const SENDS: &[&str] = &[
+    "send|sending|sende|senden|schick*|abschick*|envoie|envoyer|envoies|envia|enviar|envies|manda|mandar|mandes|envie|invia*|stuur|versturen|verzend*|wysyl*|wyslij|отправ*|gonder*|送信|送ら|发送|發送|보내",
+];
+/// What else people say to have something written, and around it. A name that
+/// is one of these is known as one by where it stands.
+pub const PUTS: &[&str] = &[
+    "send|post|answer|put|insert|paste|open|read|let|know|it|off|only|back",
+    "schick|schicke|sende|antworte|tippe|offne|lies|lass|wissen|bescheid|es|ab",
+    "envoie|reponds|tape|mets|ouvre|envia|manda|responde|pon|abre|ad|invia|rispondi|metti|apri|mande|envie|responda|abra",
+    "stuur|antwoord|zet|wyslij|odpisz|otworz|отправь|ответь|открой|gonder",
+    "で|に|へ|送って|送信して|書いて|入力して|返信して|さん|ちゃん|くん|様|在|里|给|給|发|發|发送|發送|写|寫|输入|에서|에게|한테|라고|이라고|보내줘|보내|써줘|써|입력해|님|씨",
+];
+/// Where in a text something is written: "at the end of the document".
+pub const SPOTS: &[&str] = &[
+    "end|start|beginning|top|bottom|line|ende|anfang|zeile|fin|debut|ligne|final|principio|linea|fine|inizio|inicio|fim|linha|einde|begin|regel",
+];
+/// Everything that is known to be no name where it stands around a text.
+pub const SMALL: [&[&str]; 11] = [
+    TOWARDS, ARTICLES, FIELDS, FILLERS, BESIDE_IT, JOINS, MARKS, WRITES, SEEKS, AROUND, PUTS,
+];
 /// A field to search with. What is written there is told to nobody.
 pub const SEARCHES: &[&str] = &[
     "search*|find|filter|such*|recherch*|busca*|cerca|ricerca|pesquis*|zoek*|szukaj*|поиск*|пошук|ara|sok|sog|haku|hledat|kereses|検索|搜索|搜尋|검색",

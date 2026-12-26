@@ -1069,7 +1069,8 @@ impl Frame {
                 let to = Goes {
                     field: &row.name,
                     app: &view.app,
-                    search: any(&row.name, SEARCHES),
+                    window: &view.window,
+                    search: own::search_box(&row.name),
                 };
                 // What stood in the field before is the host's to ask about.
                 if !text.is_empty() && !own::is_theirs(&self.said, self.own, text, &to) {
