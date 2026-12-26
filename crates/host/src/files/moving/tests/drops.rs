@@ -83,8 +83,8 @@ fn end(room: &Room) {
 }
 
 /// Many programs write a file for the drag alone and remove it with the
-/// answer. Few files are held until they are copied, and with more of them
-/// the program is told only then.
+/// answer. Few files are held until they are copied, and the program goes on
+/// without hearing that they were. With more of them it is told only then.
 #[test]
 fn a_program_that_removes_its_files_at_once_takes_none_away() {
     apart(|| {
@@ -96,9 +96,10 @@ fn a_program_that_removes_its_files_at_once_takes_none_away() {
             hand.drops(At::Blank);
             assert_eq!(hand.other.answers("Performed DropEffect"), "0");
             let removed = hand.other.answers("removed");
-            assert_eq!(hand.done(), COPY);
             // Two are held, and copied after the answer.
-            assert_eq!(removed, (names.len() > 2).to_string());
+            let all = names.len() > 2;
+            assert_eq!(hand.done(), if all { COPY } else { NONE });
+            assert_eq!(removed, all.to_string());
             comes(|m| no_jobs(m) && chosen(m) == names);
             for name in names {
                 assert_eq!(room.read(&format!("here/{name}")), *name)
@@ -263,8 +264,10 @@ fn the_right_button_asks_while_the_program_waits() {
             press(VK_RETURN);
             true
         });
+        // So that the file is only held when the program hears of it.
+        room.rules.slow.store(300, SeqCst);
         hand.drops(At::Blank);
-        assert_eq!(hand.done(), COPY);
+        assert_eq!(hand.done(), NONE);
         comes(|m| no_jobs(m) && chosen(m) == ["a.txt"]);
         assert!(room.at("mail/a.txt").exists());
         end(&room)
@@ -283,15 +286,17 @@ fn no_code_of_others_comes_with_what_is_moved() {
         assert!(until(5000, |_| platform_win::exchange::holds()));
         key(Key::Letter('V'), CTRL);
         comes(|m| no_jobs(m) && chosen(m) == ["x (2).txt"]);
-        for (what, files) in [
-            ("copies", files),
-            ("promises", vec!["letter.eml>words".into()]),
-            ("words", vec!["Some words".into()]),
+        // So that these are only held when the program hears of them.
+        room.rules.slow.store(300, SeqCst);
+        for (what, files, told) in [
+            ("copies", files, NONE),
+            ("promises", vec!["letter.eml>words".into()], COPY),
+            ("words", vec!["Some words".into()], COPY),
         ] {
             let mut hand = Hand::new(what, &files);
             assert_eq!(hand.over(At::Blank, LEFT), COPY);
             hand.drops(At::Blank);
-            assert_eq!(hand.done(), COPY);
+            assert_eq!(hand.done(), told);
             comes(no_jobs);
             settle(300);
             key(Key::Escape, PLAIN)

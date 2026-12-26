@@ -3,9 +3,10 @@
 //! That program waits for our answer, and may remove what it had as soon as
 //! it has one: many write a file to a folder of their own for the drag alone.
 //! So nothing is answered before every file is copied, or held open so that
-//! nobody can take it away. A program that knows the way to be told later
-//! goes on at once. No answer ever says that files were moved by it: we move
-//! them ourselves, and it has nothing to remove.
+//! nobody can take it away. As long as files are only held, the answer is that
+//! nothing was done. A program that knows the way to be told later goes on at
+//! once. No answer ever says that files were moved by it: we move them
+//! ourselves, and it has nothing to remove.
 use super::{
     clip::{Got, Pasted},
     drag::{Brought, Landed},
@@ -33,7 +34,7 @@ const HOLDS: usize = if cfg!(test) { 4 } else { 1000 };
 pub struct Kept {
     /// It is told when all of it was read.
     later: Option<Sent>,
-    /// What its answer says we have done.
+    /// What it is told where all of it went well.
     effect: u32,
     /// Something of it was not done.
     failed: Arc<AtomicBool>,
@@ -166,9 +167,10 @@ fn take_files(offer: &Offer, files: Vec<PathBuf>, landed: Landed, verb: Verb) ->
     // and both of its steps bring this to an end.
     let waits = || left.upgrade().is_some_and(|k| k.stands_still());
     meanwhile(|| !waits());
-    // It still waits where this process ends. What will come of its files
-    // nobody knows then.
-    if waits() || failed.load(Relaxed) {
+    // Nobody knows what will come of its files before the job is over: they are
+    // only held, or this process ends. A program that heard of a copy could
+    // remove them once they are let go, also where the job has failed.
+    if left.strong_count() > 0 || failed.load(Relaxed) {
         NONE
     } else {
         effect
