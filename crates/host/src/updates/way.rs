@@ -56,6 +56,26 @@ mod tests {
     fn sys(room: &Room) -> Real {
         Real::new(Guard::only(&room.at("")).unwrap())
     }
+
+    /// There is no worker yet. A read-only lock file can be opened for the
+    /// test that nobody is there, but not to keep the next worker out.
+    #[test]
+    fn an_update_that_got_the_turn_keeps_it() {
+        let room = Room::new("way-lock");
+        let path = room.file("home/worker.lock", "");
+        let original = std::fs::metadata(&path).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&path, read_only).unwrap();
+        let free = clear(&sys(&room), &room.home(), &false.into(), || {});
+        std::fs::set_permissions(&path, original).unwrap();
+        let worker = work::lock(&sys(&room), &room.home());
+        let both = free.is_some() && worker.is_some();
+        drop((free, worker));
+        room.end();
+        assert!(!both, "a worker got the lock while the update had the turn");
+    }
+
     /// More than are copied side by side.
     const MANY: usize = 40;
     /// Files that are each a step of their own, on their way.

@@ -441,3 +441,84 @@ fn what_another_program_took_is_removed_only_on_both_its_words() {
         room.end()
     })
 }
+
+/// The other program has taken the file, and both words are true of it.
+/// Before it answers, somebody else has saved a new file at the old name.
+#[test]
+fn a_reused_name_is_not_the_file_we_gave_away() {
+    dragging(|| {
+        let room = Room::new("reuse");
+        let given = room.file("here/draft.txt", "first draft");
+        let there = room.folder("there").join("draft.txt");
+        open_in(&room, "here");
+        drag("draft.txt", false, move |_, object| {
+            std::fs::rename(&given, &there).unwrap();
+            std::fs::write(&given, "second draft").unwrap();
+            super::apart::set(object, "Performed DropEffect", MOVE);
+            MOVE
+        });
+        settle(400);
+        comes(no_jobs);
+        let arrived = room.read("there/draft.txt");
+        let here = std::fs::read_to_string(room.at("here/draft.txt")).ok();
+        let binned: Vec<_> = room
+            .binned()
+            .iter()
+            .map(|b| std::fs::read_to_string(&b.place).unwrap())
+            .collect();
+        leave();
+        room.end();
+        assert_eq!(arrived, "first draft");
+        assert_eq!(here.as_deref(), Some("second draft"), "in bin: {binned:?}");
+    })
+}
+
+/// A sender that cleans up after COPY must not hear it for a list of which
+/// only the first name could be used. Nothing opens the relative path.
+#[test]
+fn a_partial_list_is_not_a_whole_drop() {
+    use platform_win::exchange::{give, list_of};
+    dragging(|| {
+        let room = Room::new("partial");
+        let first = room.file("temp/one.txt", "one");
+        room.file("here/x.txt", "x");
+        open_in(&room, "here");
+        let list = list_of(&[first, "two.txt".into()]);
+        let object = give(list, Some(COPY), |_| {});
+        let held = Held::new(&object, 0);
+        let keys = LEFT | CTRL_KEY;
+        let shown = held.comes(At::Blank, keys);
+        let said = held.lands(At::Blank, keys);
+        comes(no_jobs);
+        let names = room.names("here");
+        drop(held);
+        leave();
+        room.end();
+        assert!(shown == COPY || shown == NONE);
+        assert_eq!(said, NONE, "what arrived: {names:?}");
+    })
+}
+
+/// The final DragOver described a copy. Ctrl comes up with the button,
+/// without another DragOver that would have shown the person a move.
+#[test]
+fn a_drop_does_not_upgrade_the_last_copy_label_to_a_move() {
+    use platform_win::exchange::{give, list_of};
+    dragging(|| {
+        let room = Room::new("label");
+        let file = room.file("temp/x.txt", "original");
+        room.file("here/y.txt", "y");
+        open_in(&room, "here");
+        let object = give(list_of(std::slice::from_ref(&file)), Some(COPY), |_| {});
+        let held = Held::new(&object, 0);
+        assert_eq!(held.comes(At::Blank, LEFT | CTRL_KEY), COPY);
+        let said = held.lands(At::Blank, LEFT);
+        comes(no_jobs);
+        let stayed = file.exists();
+        let names = room.names("here");
+        drop(held);
+        leave();
+        room.end();
+        assert!(stayed, "sender heard {said}, destination: {names:?}");
+    })
+}
