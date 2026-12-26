@@ -469,7 +469,8 @@ pub fn note(note: &Note) -> String {
             format!("The previous file is in the Recycle Bin. {}", trouble(why))
         }
         Note::Fetched => "Downloaded first".into(),
-        Note::Left(name) => format!("What was written is saved as “{name}”"),
+        // Whoever knows the job says after this where, and that nobody could look.
+        Note::Left(name) => format!("What was written may be left as “{name}”"),
         Note::Day => "The drive didn’t keep the creation date".into(),
         Note::Elsewhere(at) => {
             let folder = at.parent().unwrap_or(at).to_string_lossy();
@@ -505,14 +506,20 @@ pub fn half_is_in(job: &Job, path: &Path) -> String {
         _ => format!("somewhere in “{}”", name(to)),
     }
 }
+/// Said behind the name of a half file whose drive was given up. The job knows
+/// that the file was begun, and not whether anything came to be on the drive.
+const NOT_LOOKED: &str = "Sable couldn’t check the drive";
 /// The same in one sentence, for a line that also says what became of the
-/// others. None where nothing of the file is there.
+/// others. None where nothing of the file can be there.
 pub fn half_left(job: &Job, path: &Path, e: &Ended) -> Option<String> {
     let (as_name, at) = (half(e)?, half_is_in(job, path));
-    Some(plain(format!(
-        "What was written of “{}” is saved {at} as “{as_name}”",
-        name(path)
-    )))
+    let file = name(path);
+    Some(plain(match &e.end {
+        End::Failed(Trouble::Half(_)) => {
+            format!("What was written of “{file}” is saved {at} as “{as_name}”")
+        }
+        _ => format!("What was written of “{file}” may be left {at} as “{as_name}”. {NOT_LOOKED}"),
+    }))
 }
 /// Over a list of questions.
 pub fn title(all: &[Question]) -> String {
@@ -645,7 +652,7 @@ pub fn ended(job: &Job, path: &Path, e: &Ended) -> String {
         End::Failed(why) => Some(reason(job, path, why)),
     };
     let notes = e.notes.iter().map(|n| match n {
-        Note::Left(_) => format!("{} {}", note(n), half_is_in(job, path)),
+        Note::Left(_) => format!("{} {}. {NOT_LOOKED}", note(n), half_is_in(job, path)),
         n => note(n),
     });
     end.into_iter().chain(notes).collect::<Vec<_>>().join(". ")

@@ -620,8 +620,10 @@ fn what_could_not_be_done_is_told() {
     s.room.end()
 }
 
-/// Whoever ends a job without its drive has a half file there. It is named with
-/// the folder it lies in, as far as that is known for sure.
+/// Whoever ends a job without its drive may have a half file there. It is named
+/// with the folder it would lie in, as far as that is known for sure, and nobody
+/// says that it is there: the drive could not be looked at. Where the source is
+/// gone, the copy was seen to be whole.
 #[test]
 fn a_half_file_is_named_with_its_folder() {
     let name = Name::text(".sable-1-0.tmp").unwrap();
@@ -653,12 +655,17 @@ fn a_half_file_is_named_with_its_folder() {
     ] {
         job.about.count = count;
         let path = Path::new(path);
-        for e in &ends {
+        let file = words::name(path);
+        for (e, is, not_seen) in [
+            (&ends[0], "may be left", ". Sable couldn’t check the drive"),
+            (&ends[1], "is saved", ""),
+        ] {
             let said = words::ended(&job, path, e);
-            assert!(said.ends_with(&format!("“.sable-1-0.tmp” {at}")), "{said}");
+            let wanted = format!("{is} as “.sable-1-0.tmp” {at}{not_seen}");
+            assert!(said.ends_with(&wanted), "{said}");
             let half = words::half_left(&job, path, e).unwrap();
-            let file = words::name(path);
-            let wanted = format!("What was written of “{file}” is saved {at} as “.sable-1-0.tmp”");
+            let wanted =
+                format!("What was written of “{file}” {is} {at} as “.sable-1-0.tmp”{not_seen}");
             assert_eq!(half, wanted)
         }
         let why = Trouble::Half(Name::text("x").unwrap());
