@@ -442,6 +442,97 @@ fn a_program_that_waits_is_let_go_with_the_window() {
     })
 }
 
+/// The job of the drop asks nothing itself. It stands behind one that does, and
+/// so it comes to no end either once the window is gone.
+#[test]
+fn a_program_behind_a_job_that_asks_is_let_go_too() {
+    apart(|| {
+        let (room, files, hwnd) = six("behind");
+        let to = room.folder("to");
+        *room.rules.other.lock().unwrap() = Some(to.clone());
+        room.rules.slow.store(100, SeqCst);
+        bring(Ask::Move(files.clone(), to));
+        comes(|_| room.at("to/a").exists());
+        // Somebody takes a name in the middle. One that has begun and asks
+        // lets nobody else have its files.
+        room.file("to/f", "another one");
+        comes(asked);
+        // The sheet goes, and the line at the foot stays.
+        key(Key::Escape, PLAIN);
+        comes(|m| !asked(m) && says("Decide")(m));
+        let mut hand = Hand::new("copies", &files);
+        hand.over(At::Blank, LEFT);
+        let window = hwnd.0 as isize;
+        soon(move || {
+            let waits = |m: &mut Manager| {
+                let jobs = &m.moving.as_ref().unwrap().jobs.board.jobs;
+                jobs.iter().any(|j| j.state == State::Waits)
+            };
+            let waits = manager(waits) == Some(true);
+            if waits {
+                close(window)
+            }
+            waits
+        });
+        hand.drops(At::Blank);
+        assert_eq!(hand.done(), NONE);
+        assert_eq!(manager(|m| m.windows.len()), Some(0));
+        assert_eq!(room.names("mail"), ["f"]);
+        end(&room)
+    })
+}
+
+/// It is looked whether the files are there before they are tried again. Who
+/// presses twice meanwhile has asked for it once.
+#[test]
+fn a_file_that_is_tried_again_twice_comes_once() {
+    on_stage(|| {
+        let (room, files, _) = six("twice");
+        *room.rules.broken.lock().unwrap() = Some(("a", 1117));
+        // So that more than one stays in the list.
+        std::fs::remove_file(&files[1]).unwrap();
+        let number = manager(|m| {
+            let by = m.by(m.windows[0].hwnd);
+            let mine = Mine {
+                by,
+                brought: true,
+                ..Default::default()
+            };
+            let to = room.at("here");
+            let moving = m.moving.as_mut().unwrap();
+            moving.begin(Ask::Copy(files, to, false), mine)
+        });
+        comes(|m| no_jobs(m) && says("Show")(m));
+        *room.rules.broken.lock().unwrap() = None;
+        manager(|m| {
+            let by = m.by(m.windows[0].hwnd);
+            let job = m.moving.as_ref().unwrap().jobs.board.job(number.unwrap());
+            let all = asks::troubles(job.unwrap());
+            let id = all.iter().find(|t| t.path.ends_with("a")).unwrap().id;
+            m.again(by, number.unwrap(), Some(id));
+            m.again(by, number.unwrap(), Some(id))
+        });
+        comes(|m| {
+            assert!(m
+                .moving
+                .as_ref()
+                .unwrap()
+                .jobs
+                .board
+                .asking()
+                .next()
+                .is_none());
+            no_jobs(m) && room.at("here/a").exists()
+        });
+        settle(500);
+        assert_eq!(
+            manager(|m| m.moving.as_ref().unwrap().jobs.board.asking().count()),
+            Some(0)
+        );
+        end(&room)
+    })
+}
+
 /// Files has to end in the middle, and the worker goes on alone. No program
 /// hears that its files were copied, for nobody knows that yet.
 #[test]

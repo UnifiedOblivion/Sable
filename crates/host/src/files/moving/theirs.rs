@@ -75,8 +75,9 @@ impl Moving {
     /// that was not copied.
     fn free(&mut self, windows: &[isize]) {
         for job in &self.jobs.board.jobs {
-            if !job.is_halted() && job.questions().is_empty() {
-                // It comes to its end by itself.
+            // These come to their end by themselves. One that stands behind
+            // another job may do so for as long as that one asks something.
+            if matches!(job.state, State::Looks | State::Works(_) | State::Leaves) {
                 continue;
             }
             let Some(mine) = self.mine.get_mut(&job.number) else {
@@ -204,8 +205,10 @@ impl Manager {
         if job.is_halted() {
             return moving.jobs.again();
         }
-        // It may have gone on meanwhile.
-        if !job.is_over() {
+        // It may have gone on meanwhile, or this one was pressed twice.
+        let handled = moving.mine.get(&number).map(|m| &m.handled);
+        let is_done = |id: u32| handled.is_some_and(|h| h.contains(&id));
+        if !job.is_over() || one.is_some_and(is_done) {
             return;
         }
         self.try_again(by, number, one);
