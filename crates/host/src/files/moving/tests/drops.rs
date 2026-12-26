@@ -588,7 +588,7 @@ fn files_that_were_taken_away_are_not_tried_again() {
         }
         room.rules.gone.lock().unwrap().take();
         press_named("Try again");
-        comes(line_has("not there any more"));
+        comes(line_has("no longer there"));
         comes(|m| says("Cancel")(m) && !says("Try again")(m));
         press_named("Cancel");
         comes(no_jobs);
@@ -612,7 +612,7 @@ fn files_that_were_taken_away_are_not_tried_again() {
             for file in &files {
                 std::fs::remove_file(file).unwrap()
             }
-            comes(line_has("not there any more"));
+            comes(line_has("no longer there"));
             comes(|m| says("Close")(m) && !says("Try again")(m));
             end(&room)
         }

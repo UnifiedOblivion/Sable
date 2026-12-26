@@ -299,7 +299,7 @@ fn a_question_has_its_real_answers() {
         let mut s = Stage::new("notch-asks");
         s.clash();
         s.asks();
-        assert_eq!(s.app.deed_steps().words(), "“x.txt” is in “b” already");
+        assert_eq!(s.app.deed_steps().words(), "“x.txt” is already in “b”");
         assert_eq!(s.answers(), ["Keep both", "Skip", "Replace"]);
         assert_eq!(s.app.island().state, State::Steps);
         s.app.island_click(Control::Answer(i)).unwrap();
@@ -333,7 +333,7 @@ fn many_files_are_asked_about_together() {
     s.app.deed_press(Control::Answer(2));
     // Nothing goes to the engine before the last one is answered.
     assert!(s.app.deed_steps().asks() && !s.job(n).unwrap().begun);
-    assert_eq!(s.app.deed_steps().words(), "“five” is in “b” already");
+    assert_eq!(s.app.deed_steps().words(), "“five” is already in “b”");
     assert_eq!(s.answers(), ["Keep both", "Skip"]);
     // What was on its way to the first question is no answer to this one.
     s.app.deed_press(Control::Answer(1));
@@ -650,7 +650,7 @@ fn ask_takes_the_line_and_gives_it_back() {
     assert_eq!(s.app.deed_steps().words(), "Opened Teams");
     wait(&mut s.app, TOLD + 0.1);
     assert!(s.app.deed_steps().asks() && s.app.deed_steps().files);
-    assert_eq!(s.app.deed_steps().words(), "“x.txt” is in “b” already");
+    assert_eq!(s.app.deed_steps().words(), "“x.txt” is already in “b”");
     stood(&mut s.app, 1.);
     s.app.deed_press(Control::Answer(1));
     s.until("rest", |app| app.island().errand.is_none());
@@ -1039,7 +1039,7 @@ fn what_the_bin_did_is_said_while_a_job_is_held_up() {
     s.app.recycle(vec![free.clone()]);
     s.until("why it stays", |app| {
         let words = app.deed_steps().words();
-        words.contains("“11.txt”: Another job that is not done needs this file")
+        words.contains("“11.txt”: Another job is still using this file")
     });
     let read = s.app.deeds.files.later.contains(&n);
     assert!(!read, "it did not wait until the job was read");
