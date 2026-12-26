@@ -126,7 +126,7 @@ impl Span {
     fn next(&self) -> Option<f32> {
         let part = self.long / PARTS;
         let gone = self.gone();
-        (part > 0. && gone < self.long).then(|| part - gone % part + 0.002)
+        (part > 0. && gone < self.long).then_some(part - gone % part + 0.002)
     }
 }
 
