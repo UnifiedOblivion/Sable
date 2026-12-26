@@ -28,7 +28,7 @@ mod parts;
 mod tests;
 mod words;
 
-pub(super) use parts::LONGEST;
+pub(crate) use parts::LONGEST;
 pub(crate) use words::{foreign, sounds_like};
 
 #[cfg(test)]

@@ -11,6 +11,8 @@ pub struct Word {
     at: usize,
     /// A comma or a full stop follows.
     cut: bool,
+    /// The quotation it stands in, counted from one.
+    quote: Option<usize>,
 }
 impl Word {
     /// "Discord's" as the name it is made of.
@@ -30,7 +32,55 @@ impl Word {
 /// Sounds between words.
 const NOISE: &[&str] = &["um", "uh", "uhm", "erm", "er", "hmm", "mm"];
 
+/// The quotations in a text, from one mark to the other. One that nobody
+/// closed goes to the end. An apostrophe opens one only before a word, and
+/// only where another one closes it behind a word.
+fn quotations(text: &str) -> Vec<(usize, usize)> {
+    let mut all = vec![];
+    let mut from = 0;
+    while let Some((at, mark)) = text[from..].char_indices().find(|(at, c)| {
+        let before = text[..from + at].chars().next_back();
+        match c {
+            // 27" is a size.
+            '"' => !before.is_some_and(|b| b.is_ascii_digit()),
+            '\'' | '‘' | '`' => before.is_none_or(|b| b.is_whitespace() || b == '('),
+            _ => "“”„«»‹›「『《".contains(*c),
+        }
+    }) {
+        let start = from + at;
+        let inside = start + mark.len_utf8();
+        let closes = |c: char| match mark {
+            '\'' | '‘' => matches!(c, '\'' | '’'),
+            '“' | '”' | '„' => matches!(c, '“' | '”' | '"'),
+            '«' | '»' => matches!(c, '«' | '»'),
+            '‹' | '›' => matches!(c, '‹' | '›'),
+            '「' => c == '」',
+            '『' => c == '』',
+            '《' => c == '》',
+            _ => c == mark,
+        };
+        let single = matches!(mark, '\'' | '‘');
+        let end = text[inside..].char_indices().find(|(at, c)| {
+            let next = text[inside + at + c.len_utf8()..].chars().next();
+            closes(*c) && (!single || next.is_none_or(|n| !n.is_alphanumeric()))
+        });
+        match end {
+            Some((at, c)) => {
+                from = inside + at + c.len_utf8();
+                all.push((start, from))
+            }
+            None if single => from = inside,
+            None => {
+                all.push((start, text.len()));
+                break;
+            }
+        }
+    }
+    all
+}
+
 pub fn tokens(text: &str) -> Vec<Word> {
+    let quotes = quotations(text);
     let mut words: Vec<Word> = vec![];
     for (at, part) in text.split_whitespace().enumerate() {
         let from = part.as_ptr() as usize - text.as_ptr() as usize;
@@ -50,12 +100,15 @@ pub fn tokens(text: &str) -> Vec<Word> {
             }
             continue;
         }
+        let to = from + shown.len();
+        let quote = quotes.iter().position(|q| q.0 < to && from < q.1);
         words.push(Word {
             key,
             from,
-            to: from + shown.len(),
+            to,
             at,
             cut: shown.len() < part.len(),
+            quote: quote.map(|n| n + 1),
         })
     }
     words
@@ -152,6 +205,16 @@ impl<'a> Part<'a> {
     pub fn cut_after(self, n: usize) -> bool {
         n > 0 && self.words.get(n - 1).is_some_and(|w| w.cut)
     }
+    /// Whether it begins inside of a quotation, and so with no order.
+    pub fn quoted(self) -> bool {
+        self.words.first().is_some_and(|w| w.quote.is_some())
+    }
+    /// Whether two words stand in the same quotation: nothing ends and
+    /// nothing begins between them.
+    pub fn together(self, a: usize, b: usize) -> bool {
+        let quote = |n: usize| self.words.get(n).and_then(|w| w.quote);
+        quote(a).is_some() && quote(a) == quote(b)
+    }
     /// The sentence at its commas, full stops and every "and", each part with
     /// the word it begins at.
     pub fn parts(self) -> Vec<(usize, Self)> {
@@ -159,7 +222,7 @@ impl<'a> Part<'a> {
         let mut from = 0;
         for (i, word) in self.words.iter().enumerate() {
             let joins = matches!(word.key.as_str(), "and" | "then" | "plus" | "afterwards");
-            if joins || word.cut {
+            if (joins || word.cut) && !self.together(i, i + 1) {
                 let to = if joins { i } else { i + 1 };
                 if to > from {
                     parts.push((from, self.with(&self.words[from..to])))

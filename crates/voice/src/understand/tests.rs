@@ -185,6 +185,11 @@ fn level(of: Of, by: i8) -> Act {
         to: Level::By(by),
     }
 }
+fn close(app: &str) -> Act {
+    Act::Close {
+        app: Some(app.into()),
+    }
+}
 fn set(name: &str, to: &str) -> Act {
     Act::Setting {
         name: name.into(),
@@ -713,6 +718,152 @@ fn a_name_is_never_a_path_or_a_switch() {
         last: None,
     };
     assert_eq!(understand("Quit Discord", &cx), None);
+}
+/// What must not be done is not done, and its opposite was not asked for.
+#[test]
+fn a_not_never_turns_a_setting_the_other_way() {
+    for said in [
+        "Don't mute my microphone",
+        "Don't unmute my microphone",
+        "Please don't mute my microphone",
+        "Don't touch the microphone mute switch",
+        "Never mute my mic",
+        "Don't mute the PC",
+        "Never turn on dark mode",
+        "Never turn off dark mode",
+        "Don't turn on dark mode",
+        "Never turn off Wi-Fi",
+        "Don't hide the taskbar",
+        "Don't empty the recycle bin",
+        "Don't cancel the shutdown",
+        "Don't lock my PC",
+        "Never restart my PC",
+        "Turn on Bluetooth and don't mute my microphone",
+        "Don't let Discord mute my microphone",
+    ] {
+        assert_eq!(hear(said), None, "{said}");
+    }
+    // Here it is what the setting is called.
+    let never = |name| set(name, "never");
+    for (said, act) in [
+        ("Don't let my PC fall asleep", never("sleep_time")),
+        ("Never go to sleep", never("sleep_time")),
+        ("Never turn off the screen", never("screen_off_time")),
+        (
+            "Never combine taskbar buttons",
+            set("taskbar_combine", "never"),
+        ),
+        ("Turn on do not disturb", set("do_not_disturb", "on")),
+        (
+            "Don't let Discord start with Windows",
+            set("startup_apps", "discord: off"),
+        ),
+    ] {
+        assert_eq!(hear(said), Some(vec![act]), "{said}");
+    }
+}
+/// A window that stays open is no program that starts with Windows.
+#[test]
+fn only_words_for_it_let_an_app_start_with_windows() {
+    for said in [
+        "Keep the Discord window open",
+        "Keep Discord open",
+        "Leave the Discord window open",
+        "Keep the Discord login window open",
+        "Keep the Steam start page open",
+    ] {
+        assert_eq!(hear(said), None, "{said}");
+    }
+    for (said, to) in [
+        ("Let Discord start with Windows", "discord: on"),
+        ("Stop Discord from opening at startup", "discord: off"),
+        ("Stop Discord from starting automatically", "discord: off"),
+        ("Disable Steam at startup", "steam: off"),
+    ] {
+        assert_eq!(hear(said), Some(vec![set("startup_apps", to)]), "{said}");
+    }
+}
+/// The guide says so: text in quotes is what to write or to look for.
+#[test]
+fn a_quotation_orders_nothing() {
+    for said in [
+        "“close Chrome”",
+        "\"lock my PC\"",
+        "'lock my PC'",
+        "please \"mute my microphone\"",
+        "„Close Chrome“",
+        "«lock my PC»",
+        "Close Discord and \"lock my PC\"",
+        "\"Close Chrome, and lock my PC\"",
+    ] {
+        assert_eq!(hear(said), None, "{said}");
+    }
+    let search = |text: &str| Act::Web {
+        browser: None,
+        what: crate::acts::Web::Search {
+            site: Some("Google".into()),
+            text: text.into(),
+            first: false,
+        },
+    };
+    let whole = "Windows shortcuts and lock my PC";
+    let lock = Act::Power { kind: Power::Lock };
+    for (said, acts) in [
+        (
+            "Search Google for \"Windows shortcuts and lock my PC\"",
+            vec![search(whole)],
+        ),
+        (
+            "Search Google for “Windows shortcuts and lock my PC”",
+            vec![search(whole)],
+        ),
+        (
+            "Search Google for \"cats, dogs and birds\" and lock my PC",
+            vec![search("cats, dogs and birds"), lock],
+        ),
+        (
+            "Close Discord and search Google for \"cats and dogs\"",
+            vec![close("Discord"), search("cats and dogs")],
+        ),
+    ] {
+        assert_eq!(hear(said), Some(acts), "{said}");
+    }
+}
+/// What comes last can take it back. Only a reason to do it is no request.
+#[test]
+fn a_reason_against_it_is_heard() {
+    for said in [
+        "Close Chrome, I'm using it",
+        "Close Chrome, I'm still using it",
+        "Quit Discord, I'm still on a call",
+        "Close Chrome, I'm joking",
+        "Close Chrome, I'm not done",
+        "Quit Photoshop, it's not finished",
+        "Close Chrome, it has my work in it",
+        "Quit Discord, because I said so",
+    ] {
+        assert_eq!(hear(said), None, "{said}");
+    }
+    for said in [
+        "Close Discord, it's frozen",
+        "Close Discord, it's not responding",
+        "Close Discord, I'm done with it",
+        "Close Discord, because it's too loud",
+    ] {
+        assert_eq!(hear(said), Some(vec![close("Discord")]), "{said}");
+    }
+    assert!(hear("Mute Discord, I'm on a call").is_some());
+    assert_eq!(hear("Quit Discord, I'm on a call"), None);
+}
+/// The guide says so for every request, and not only for those of a model.
+#[test]
+fn a_letter_is_no_request() {
+    let long = format!(
+        "Close Discord and take a note {}",
+        "abcdefghijkl ".repeat(330)
+    );
+    assert!(long.split_whitespace().count() < LONGEST);
+    assert_eq!(hear(&long), None);
 }
 /// Design 7 gives the reader a millisecond. A debug build on a busy PC has
 /// ten times that.

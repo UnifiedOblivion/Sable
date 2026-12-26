@@ -243,7 +243,8 @@ fn joints_of(p: Part) -> Vec<(usize, usize)> {
         while next < p.words.len() && joins(next) {
             next += 1
         }
-        if next < p.words.len() && (next > n || p.cut_after(n)) {
+        let ends = next > n || p.cut_after(n);
+        if next < p.words.len() && ends && !p.together(n - 1, next) {
             all.push((n, next))
         }
         n = next.max(n + 1)
