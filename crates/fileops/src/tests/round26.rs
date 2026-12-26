@@ -281,3 +281,257 @@ fn a_whole_copy_on_a_stick_is_checked_again_after_a_question() {
         );
     }
 }
+
+fn same_time_as(room: &Room, file: &str, other: &std::path::Path) {
+    let when = fs::metadata(other).unwrap().modified().unwrap();
+    fs::File::options()
+        .write(true)
+        .open(room.at(file))
+        .unwrap()
+        .set_modified(when)
+        .unwrap();
+}
+
+/// The question can also come before the plan is written.
+#[test]
+fn early_replace_on_a_stick_checks_the_identity_shown() {
+    let files = [("a/x", "one"), ("b/x", "two")];
+    let (room, w) = world("early-id", &files, |r| Rules {
+        bin: BinIs::Off,
+        ..a_stick(r)
+    });
+    let mut draft = w.engine.plan(1, &copy(&room, &["a/x"], "b"));
+    let q = draft.questions[0].clone();
+    assert!(q.answers.contains(&Answer::Replace));
+    let shown = room.at("b/shown");
+    fs::rename(room.at("b/x"), &shown).unwrap();
+    fs::write(room.at("b/x"), "alt").unwrap();
+    same_time_as(&room, "b/x", &shown);
+    draft.answer(&*w.lab, &[(q.id, Answer::Replace)]);
+    let result = w.begin(draft, |_| Answer::Skip);
+    assert!(has(&room, "alt"), "{result:?}, {:?}", seen(&room));
+}
+
+/// A cut while a clash waits. The complete temporary file is moved away.
+/// The unrelated file under the final name has the same length and date.
+#[test]
+fn recovery_checks_the_final_name_on_a_stick_too() {
+    let (room, w) = world("final-id", &[("a/x", "one"), ("b/", "")], a_stick);
+    let id = begin(&w, &copy(&room, &["a/x"], "b"), replace);
+    files(&room, &[("b/x", "bad")]);
+    let result = w.engine.run(id, &Unwatched, false);
+    assert!(matches!(result, Outcome::Waiting(_)));
+    let safe = w.engine.job(id).unwrap().state[0].safe.unwrap();
+    assert!(safe.id == 0 && safe.hash.is_some());
+    drop(w);
+    let temp = room.at("b").join(temporary(id, 0).os());
+    same_time_as(&room, "b/x", &temp);
+    fs::rename(temp, room.at("b/elsewhere")).unwrap();
+    let w = World::new(&room, a_stick(&room)).unwrap();
+    let result = w.engine.run(id, &Unwatched, true);
+    let told = w.engine.report(id);
+    assert!(
+        !told.is_some_and(|r| r.done == 1) || read(&room, "b/x").as_deref() == Some("one"),
+        "{result:?}, {:?}",
+        seen(&room)
+    );
+}
+
+/// The new limit leaves out a selected source before it becomes an item.
+/// The first folder still has a file which would replace that source.
+#[test]
+fn a_copy_left_out_by_the_drive_limit_also_keeps_its_source() {
+    let all = [("a/d/d/o", "inner"), ("a/d/o", "outer")];
+    let (room, w) = world("limit-copy", &all, |r| Rules {
+        always: vec![(Call::Open, r"wait\bad".into(), 1117)],
+        ..no_bin(r)
+    });
+    let names: Vec<_> = (0..IN_A_ROW).map(|n| format!("wait/bad-{n}")).collect();
+    let mut from = vec!["a/d/d"];
+    for name in &names {
+        files(&room, &[(name, "bad")]);
+        from.push(name);
+    }
+    from.push("a/d/o");
+    let result = w.job(&copy(&room, &from, "a"), replace).unwrap();
+    let missed = result.not.iter().find(|(p, _)| p.ends_with("a/d/o"));
+    assert_eq!(missed.unwrap().1.end, End::Failed(Trouble::Failing));
+    assert!(has(&room, "outer"), "{result:?}, {:?}", seen(&room));
+}
+
+#[test]
+fn the_drive_limit_also_applies_inside_one_selected_folder() {
+    let (room, w) = world("bad-folder", &[("b/", "")], |r| Rules {
+        always: vec![(Call::Open, r"a\bad".into(), 1117)],
+        ..two_drives(r)
+    });
+    for n in 0..IN_A_ROW + 4 {
+        files(&room, &[(&format!("a/bad-{n}"), "bad")]);
+    }
+    let _ = w.engine.plan(1, &copy(&room, &["a"], "b"));
+    let log = w.lab.log();
+    let failed = log.iter().filter(|l| {
+        l.call == Call::Open && !l.ok && l.at.parent().is_some_and(|p| p.ends_with("a"))
+    });
+    assert_eq!(failed.count(), IN_A_ROW as usize);
+}
+
+/// What cannot be read cannot be recognized when the answer comes back.
+#[test]
+fn an_unreadable_file_does_not_keep_offering_a_useless_replace() {
+    let (room, w) = world("no-hash", &[("a/x", "one"), ("b/", "")], |r| Rules {
+        always: vec![(Call::Read, r"b\x".into(), 5)],
+        ..a_stick(r)
+    });
+    let id = begin(&w, &copy(&room, &["a/x"], "b"), replace);
+    files(&room, &[("b/x", "old")]);
+    for _ in 0..3 {
+        let Outcome::Waiting(q) = w.engine.run(id, &Unwatched, false) else {
+            return;
+        };
+        if !q[0].answers.contains(&Answer::Replace) {
+            return;
+        }
+        w.engine.answer(id, &[(q[0].id, Answer::Replace)]).unwrap();
+    }
+    panic!("the same file still offers Replace every time");
+}
+
+/// A stranger created this directory while the worker was gone. Even an
+/// empty one can have data of its own in a named stream.
+#[test]
+fn a_found_folder_does_not_get_its_stream_overwritten() {
+    let setup = |stop| {
+        let (room, w) = world("found-stream", &[("a/d/", ""), ("b/", "")], |r| Rules {
+            stop,
+            ..two_drives(r)
+        });
+        fs::write(room.at("a/d:side"), "longer").unwrap();
+        let id = begin(&w, &copy(&room, &["a/d"], "b"), replace);
+        w.engine.run(id, &Unwatched, false);
+        (room, w, id)
+    };
+    let n = {
+        let (_room, w, _) = setup(None);
+        let log = w.lab.log();
+        log.iter().find(|l| l.call == Call::MakeFolder).unwrap().n
+    };
+    let (room, w, id) = setup(Some(Stop::Before(n)));
+    assert!(w.lab.stopped() && !room.at("b/d").exists());
+    drop(w);
+    fs::create_dir(room.at("b/d")).unwrap();
+    fs::write(room.at("b/d:side"), "long").unwrap();
+    let w = World::new(&room, two_drives(&room)).unwrap();
+    let result = w.engine.run(id, &Unwatched, true);
+    assert_eq!(
+        read(&room, "b/d:side").as_deref(),
+        Some("long"),
+        "{result:?}"
+    );
+}
+
+/// Cancel arrives during the last open of an empty folder, before removal.
+#[test]
+fn cancel_while_opening_a_folder_for_permanent_delete() {
+    let setup = |when| {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (room, w) = world("cancel-folder", &[("a/d/", "")], |r| {
+            let stop = stop.clone();
+            Rules {
+                hook: Some(Box::new(move |n, call, _| {
+                    if n == when && call == Call::Open {
+                        stop.store(true, SeqCst);
+                    }
+                })),
+                ..no_bin(r)
+            }
+        });
+        let id = begin(&w, &Ask::Delete(vec![room.at("a/d")]), |_| Answer::Yes);
+        let result = w.engine.run(id, &Cancel(stop.clone()), false);
+        (room, w, stop.load(SeqCst), result)
+    };
+    let n = {
+        let (room, w, _, _) = setup(0);
+        assert!(!room.at("a/d").exists());
+        let log = w.lab.log();
+        log.iter()
+            .rfind(|l| l.call == Call::Open && l.at.ends_with("a/d"))
+            .unwrap()
+            .n
+    };
+    let (room, _w, heard, result) = setup(n);
+    assert!(heard);
+    assert!(room.at("a/d").is_dir(), "{result:?}");
+}
+
+/// Recovery asks if it should stop, and only then flushes the journal.
+/// The user can still cancel while the disk is busy with that flush.
+#[test]
+fn cancel_in_the_last_flush_before_recovery_removes_the_source() {
+    let all = [("a/x", "unique"), ("b/", "")];
+    let at = {
+        let (room, w) = world("remove-at", &all, two_drives);
+        w.job(&moved(&room, &["a/x"], "b"), replace).unwrap();
+        let log = w.lab.log();
+        log.iter()
+            .find(|l| l.call == Call::Remove && ends_with(&l.at, r"a\x"))
+            .unwrap()
+            .n
+    };
+    let repair = |when| {
+        let (room, w) = world("flush-cancel", &all, |r| Rules {
+            list: Some((at, None)),
+            ..two_drives(r)
+        });
+        let id = begin(&w, &moved(&room, &["a/x"], "b"), replace);
+        assert_eq!(
+            w.engine.run(id, &Unwatched, false),
+            Outcome::Halted(Trouble::Never)
+        );
+        drop(w);
+        let stop = Arc::new(AtomicBool::new(false));
+        let heard = stop.clone();
+        let rules = Rules {
+            hook: Some(Box::new(move |n, call, path| {
+                if n == when && call == Call::Flush && path.ends_with("journal") {
+                    heard.store(true, SeqCst)
+                }
+            })),
+            ..two_drives(&room)
+        };
+        let w = World::new(&room, rules).unwrap();
+        let result = w.engine.run(id, &Cancel(stop.clone()), true);
+        (room, w, stop.load(SeqCst), result)
+    };
+    let last = {
+        let (_room, w, _, _) = repair(0);
+        let log = w.lab.log();
+        log.iter()
+            .take_while(|l| l.call != Call::Remove)
+            .filter(|l| l.call == Call::Flush && l.at.ends_with("journal"))
+            .map(|l| l.n)
+            .max()
+            .unwrap()
+    };
+    let (room, _w, heard, result) = repair(last);
+    assert!(heard);
+    assert_eq!(read(&room, "a/x").as_deref(), Some("unique"), "{result:?}");
+}
+
+/// A file other than the safe one was put at its temporary name.
+#[test]
+fn recovery_does_not_remove_a_stranger_with_a_different_id() {
+    let (room, w) = world("temp-id", &[("a/x", "one"), ("b/", "")], two_drives);
+    let id = begin(&w, &copy(&room, &["a/x"], "b"), replace);
+    files(&room, &[("b/x", "taken")]);
+    let result = w.engine.run(id, &Unwatched, false);
+    assert!(matches!(result, Outcome::Waiting(_)));
+    assert_ne!(w.engine.job(id).unwrap().state[0].safe.unwrap().id, 0);
+    drop(w);
+    let temp = room.at("b").join(temporary(id, 0).os());
+    fs::rename(&temp, room.at("b/elsewhere")).unwrap();
+    fs::write(&temp, "stranger").unwrap();
+    let w = World::new(&room, two_drives(&room)).unwrap();
+    let result = w.engine.run(id, &Unwatched, true);
+    assert!(has(&room, "stranger"), "{result:?}, {:?}", seen(&room));
+}
