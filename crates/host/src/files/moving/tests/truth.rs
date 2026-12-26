@@ -255,7 +255,7 @@ fn what_moved_before_a_cancel_is_said_and_can_be_taken_back() {
         for part in [
             " files moved, ",
             " cancelled. What was written of “",
-            r".bin” is saved in “Stick\Trip\Days” as “.sable-",
+            r".bin” may be left in “Stick\Trip\Days” as “.sable-",
         ] {
             assert!(line.contains(part), "{line}")
         }
