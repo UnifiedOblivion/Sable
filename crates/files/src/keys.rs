@@ -3,7 +3,7 @@ use crate::{
     groups::GROUPS, menu::Change, pane::Slide, preview::Press, words, Deed, Files, Key, Mods, Part,
     Row, Seen, Shape, Spot, Want, Whole,
 };
-use platform_win::listing::{By, Place, Sort, FOLDER};
+use platform_win::listing::{By, Place, Sort, Trouble, FOLDER};
 
 impl Deed {
     /// It changes what lies in the bin, which is for the engine to do.
@@ -411,7 +411,13 @@ impl Files {
             return Some(words::slow(&self.name_of(&going.path), going.so_far));
         }
         if let Some(trouble) = &p.trouble {
-            let mut state = words::trouble(trouble, &self.name_of(&p.path));
+            let name = self.name_of(&p.path);
+            let mut state = match trouble {
+                Trouble::Gone(near) if !p.was_there() => {
+                    words::not_found(&name, Some(&words::last_of(near)))
+                }
+                trouble => words::trouble(trouble, &name),
+            };
             if state.step == words::GO_BACK && p.back.is_empty() {
                 state.step = words::GO_UP
             }

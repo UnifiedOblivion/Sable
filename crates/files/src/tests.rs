@@ -487,6 +487,36 @@ fn what_everyone_has_is_found_without_a_pin() {
         }
     }
 }
+/// A window may be sent to a folder that never was. Only what this pane has
+/// shown is no longer there.
+#[test]
+fn a_folder_nobody_has_seen_is_not_found() {
+    let mut s = Stage::new();
+    let gone = |s: &mut Stage| {
+        for want in s.f.wants() {
+            if let Want::Read { ticket, .. } = want {
+                s.f.loaded(ticket, Err(Trouble::Gone(r"C:\work".into())));
+            }
+        }
+        s.f.lay();
+        let state = s.f.state(s.f.at_pane()).unwrap();
+        (state.title, state.more, state.step)
+    };
+    let said = |title: &str| {
+        let more = "The nearest existing folder is work.".to_owned();
+        (title.to_owned(), more, "Open it")
+    };
+    s.f.show(Path::new(r"C:\work\never"), vec![]);
+    assert_eq!(gone(&mut s), said("never wasn’t found"));
+    s.key(Key::F(5), NONE);
+    assert_eq!(gone(&mut s), said("never wasn’t found"));
+    // This one was in sight, and stays the one that was.
+    s.show(r"C:\work\was", &FEW);
+    for _ in 0..2 {
+        s.key(Key::F(5), NONE);
+        assert_eq!(gone(&mut s), said("was is no longer there"))
+    }
+}
 /// Nobody knows whether something was ever there.
 #[test]
 fn what_is_not_there_is_not_found() {
