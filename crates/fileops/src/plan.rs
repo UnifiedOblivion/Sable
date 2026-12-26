@@ -148,6 +148,8 @@ struct Maker<'a> {
     may_link: bool,
     /// Bytes that files with holes do not take.
     holes: u64,
+    /// So many sources in a row could not be read by their drive.
+    row: u32,
 }
 
 fn starts_with(path: &Path, base: &Path) -> bool {
@@ -157,6 +159,65 @@ fn starts_with(path: &Path, base: &Path) -> bool {
             .collect::<Vec<_>>()
     };
     key(path).starts_with(&key(base))
+}
+
+/// Where the sources lie that a plan has left out. Nothing may replace what is
+/// there, or anything below it: the user thinks that this job takes it along.
+#[derive(Default)]
+pub(crate) struct Left {
+    places: HashSet<Vec<u16>>,
+    /// One of them lies nobody knows where, so it may be anywhere.
+    anywhere: bool,
+}
+impl Left {
+    pub(crate) fn of<'a>(sys: &dyn Sys, paths: impl Iterator<Item = &'a Path>) -> Self {
+        let mut left = Self::default();
+        // Most of a selection lies in one folder.
+        let mut known: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+        for path in paths {
+            left.places.insert(key(path));
+            let full = verbatim(path);
+            let parts = full.as_deref().and_then(|p| p.parent().zip(Name::of(p)));
+            let Some((above, name)) = parts else {
+                left.anywhere = true;
+                break;
+            };
+            // Two ways can lead to one folder, so the folder itself is asked.
+            if !known.contains_key(above) {
+                let real = match sys.folder(above, Will::Read) {
+                    Ok(f) => Some(f.place),
+                    // Nothing is there, or nothing that this job could change.
+                    Err(f) if matches!(f.why(), Why::Missing | Why::Denied) => None,
+                    Err(f) if f.why().away() => None,
+                    Err(_) => {
+                        left.anywhere = true;
+                        break;
+                    }
+                };
+                known.insert(above.to_owned(), real);
+            }
+            if let Some(real) = &known[above] {
+                left.add(real, &name)
+            }
+        }
+        left
+    }
+    fn add(&mut self, folder: &Path, name: &Name) {
+        // It may be the short name of another one, and nobody could look.
+        let short = name.units().contains(&u16::from(b'~'));
+        self.places.insert(if short {
+            key(folder)
+        } else {
+            key(&folder.join(name.os()))
+        });
+    }
+    pub(crate) fn holds(&self, at: &Place, name: &Name) -> bool {
+        let is_in = |folder: &Path| {
+            let path = folder.join(name.os());
+            path.ancestors().any(|p| self.places.contains(&key(p)))
+        };
+        self.anywhere || (!self.places.is_empty() && (is_in(&at.place) || is_in(&at.shown)))
+    }
 }
 
 /// Look at everything a request names. May take as long as the disk does.
@@ -182,6 +243,7 @@ pub fn make(sys: &dyn Sys, number: u128, ask: &Ask) -> Draft {
         both: matches!(ask, Ask::Copy(_, _, true)),
         may_link: sys.may_link(),
         holes: 0,
+        row: 0,
     };
     maker.draft.plan.about = About::of(ask);
     let r = match ask {
@@ -366,6 +428,7 @@ impl Draft {
             both: false,
             may_link: true,
             holes: 0,
+            row: 0,
         };
         let place = maker.draft.plan.folders[from.folder as usize].clone();
         let shown = place.shown.join(from.name.os());
@@ -424,13 +487,21 @@ impl Draft {
         self.next_is(self.plan.items[n].folder);
         self.ended.push((path, ended))
     }
-    /// Leave out all of these, and then whatever was to replace a file that one
-    /// of them was to copy or to move. Without a bin it would be gone for good,
-    /// and nobody has it yet. A run does the same where a copy fails.
-    pub(crate) fn leave_out_all(&mut self, all: Vec<(usize, Trouble)>) {
-        let mut out: HashSet<usize> = all.iter().map(|(n, _)| *n).collect();
+    /// Leave out all of these, and then whatever was to replace something that
+    /// was asked for and is left out, for whatever reason. Without a bin it
+    /// would be gone for good, and nobody has it yet. A run does the same where
+    /// a copy fails.
+    pub(crate) fn leave_out_all(&mut self, sys: &dyn Sys, all: Vec<(usize, Trouble)>) {
+        let skipped = (0..self.dropped.len()).filter(|n| self.dropped[*n] == Drop::Skipped);
+        let mut out: HashSet<usize> = all.iter().map(|(n, _)| *n).chain(skipped).collect();
+        // Those that never became an item. Looked for only when they matter.
+        let failed = |e: &&(PathBuf, Ended)| matches!(e.1.end, End::Failed(_));
+        let mut left = if self.plan.items.iter().any(|item| item.old.is_some()) {
+            Left::of(sys, self.ended.iter().filter(failed).map(|e| &*e.0))
+        } else {
+            Left::default()
+        };
         all.into_iter().for_each(|(n, why)| self.leave_out(n, why));
-        let key = |at: &At| (at.folder, at.name.fold());
         loop {
             let count = out.len();
             // What lies in a folder goes with it.
@@ -439,15 +510,19 @@ impl Draft {
                     out.insert(n);
                 }
             }
-            let items = &self.plan.items;
-            let stay: HashSet<_> = out
-                .iter()
-                .filter_map(|n| items[*n].from.as_ref())
-                .map(key)
-                .collect();
+            let (items, folders) = (&self.plan.items, &self.plan.folders);
+            for from in out.iter().filter_map(|n| items[*n].from.as_ref()) {
+                left.add(&folders[from.folder as usize].place, &from.name)
+            }
             let replaces = |n: &usize| {
-                let to = items[*n].to.as_ref().filter(|_| items[*n].old.is_some());
-                to.is_some_and(|to| stay.contains(&key(to)))
+                let item = &items[*n];
+                let to = item.to.as_ref().filter(|_| item.old.is_some());
+                to.is_some_and(|to| {
+                    let at = &folders[to.folder as usize];
+                    // By both names, when it was asked for by the short one.
+                    let mut names = [Some(&to.name), item.old_name.as_ref()].into_iter();
+                    names.any(|name| name.is_some_and(|name| left.holds(at, name)))
+                })
             };
             let more: Vec<_> = (0..items.len())
                 .filter(|n| !out.contains(n) && replaces(n))
@@ -608,25 +683,34 @@ impl Maker<'_> {
         };
         all.contains(name) || (!at.cased && !all.is_empty() && one())
     }
+    /// As in a run: a drive that fails for so many in a row is asked for nothing
+    /// more, and the rest is said to be not tried. It is one count for all that
+    /// was asked for, however deep it lies.
+    fn rests(&self) -> bool {
+        self.row >= IN_A_ROW
+    }
+    /// A source was looked at. If that failed, whether it was the drive.
+    fn heard(&mut self, failed: Option<bool>) {
+        if !self.rests() {
+            match failed {
+                None => self.row = 0,
+                Some(drive) => self.row += u32::from(drive),
+            }
+        }
+    }
     /// Every source there is, once. With `one`, those that lie inside of
     /// another source are left out: they go with it. Told by the folder they
     /// really are in, so that two ways to one file are one.
     fn tops(&mut self, from: &[PathBuf], will: Will, one: bool) -> Vec<(PathBuf, Src, Name, Look)> {
         let mut all = vec![];
-        let mut row = 0;
         for path in from {
-            // As in a run: a drive that fails for so many in a row is asked
-            // for nothing more, and the rest is said to be not tried.
-            if row >= IN_A_ROW {
+            if self.rests() {
                 self.fail(path.clone(), Trouble::Failing);
                 continue;
             }
             let found = self.source(path, will);
-            row = match &found {
-                Err(Trouble::Broken(..)) => row + 1,
-                Err(_) => row,
-                Ok(_) => 0,
-            };
+            let failed = found.as_ref().err();
+            self.heard(failed.map(|why| matches!(why, Trouble::Broken(..))));
             match found {
                 Ok((src, name, look)) => all.push((path.clone(), src, name, look)),
                 Err(why) => self.fail(path.clone(), why),
@@ -691,6 +775,8 @@ impl Maker<'_> {
         for (path, src, name, look) in self.tops(from, will, self.moving) {
             if look.folder() && starts_with(&dst.place, &src.folder.place.join(name.os())) {
                 self.on(&look).fail(path, Trouble::Itself)
+            } else if self.rests() && look.folder() {
+                self.on(&look).fail(path, Trouble::Failing)
             } else if asking {
                 self.whole(&src, &name, look, &dst)
             } else if let Err(f) = self.bring(&src, &name, look, &dst, &name, None) {
@@ -1060,18 +1146,26 @@ impl Maker<'_> {
         need: Option<usize>,
     ) -> Res<()> {
         let will = if self.moving { Will::Take } else { Will::Read };
-        let folder = self.enter(above, name, seen, will)?;
+        let entered = self.enter(above, name, seen, will);
+        let listed = entered.and_then(|f| self.sys.list(&f).map(|all| (f, all)));
+        self.heard(listed.as_ref().err().map(Fault::is_the_drive));
+        let (folder, all) = listed?;
         let src = Src {
             n: self.place(&folder),
             folder,
         };
-        for e in self.sys.list(&src.folder)? {
+        for e in all {
+            if self.rests() {
+                let shown = plain(&src.folder.dos.join(e.name.os()));
+                self.on(&e.look).fail(shown, Trouble::Failing);
+                continue;
+            }
             // What each file is has to be known exactly. A list may be old, as
             // for a file with several names.
             let look = if !e.look.folder() {
-                self.sys
-                    .open(&src.folder, &e.name, How::Look)
-                    .map(|f| f.look)
+                let open = self.sys.open(&src.folder, &e.name, How::Look);
+                self.heard(open.as_ref().err().map(Fault::is_the_drive));
+                open.map(|f| f.look)
             } else {
                 Ok(e.look)
             };
@@ -1242,9 +1336,16 @@ impl Maker<'_> {
         let mut need: HashMap<VolumeId, (u64, BinRoom)> = HashMap::new();
         let mut binned = vec![];
         for (path, src, name, look) in self.tops(what, Will::Take, true) {
+            // Each of them is read whole here, or everything in it is.
+            if self.rests() {
+                self.on(&look).fail(path, Trouble::Failing);
+                continue;
+            }
             if forever {
                 let first = self.draft.plan.items.len();
-                match self.forever(&src, &name, look, None) {
+                let all = self.forever(&src, &name, look, None);
+                self.heard(all.as_ref().err().map(Fault::is_the_drive));
+                match all {
                     Ok(top) => {
                         self.draft.ask(top, Clash::Forever);
                         self.draft.needs[first..top].fill(Some(top))

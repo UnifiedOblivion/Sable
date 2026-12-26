@@ -147,7 +147,7 @@ impl Engine {
         if let (true, Some((_, why))) = (draft.plan.of.is_some(), needed.first()) {
             return Err(why.clone());
         }
-        draft.leave_out_all(needed);
+        draft.leave_out_all(&*self.sys, needed);
         let (id, plan) = draft.ready();
         if !plan.items.is_empty() {
             self.journal
