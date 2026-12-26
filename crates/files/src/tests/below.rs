@@ -11,6 +11,7 @@ use platform_win::listing::{Place, Reached, Trouble};
 mod review;
 mod second;
 mod third;
+mod fourth;
 
 const HERE: &str = r"C:\work";
 const DIR: u32 = 0x10;
