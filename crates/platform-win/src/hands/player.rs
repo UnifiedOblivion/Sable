@@ -349,6 +349,8 @@ struct Room<'a> {
     others: RefCell<Vec<Vec<i32>>>,
     /// The button whose menu Sable has opened, and until when that can come.
     opened: RefCell<Option<(El, Instant)>>,
+    /// The windows of menus that were open before that.
+    theirs: RefCell<Vec<isize>>,
     /// The window was minimized, and Sable has shown it.
     /// How it stood before that.
     woken: Cell<Option<WINDOWPLACEMENT>>,
@@ -998,6 +1000,11 @@ impl Room<'_> {
     /// Opens the menu of a button. `None` where none came.
     fn menu(&self, button: &El) -> Done<Option<Vec<Entry>>> {
         self.wake();
+        if self.terms.stopped() {
+            return Ok(None);
+        }
+        // Those that are open by now are the person's.
+        *self.theirs.borrow_mut() = self.popups();
         let before = self.entries();
         let numbers = before.iter().map(|e| e.number.clone());
         self.others.borrow_mut().extend(numbers);
@@ -1076,15 +1083,19 @@ impl Room<'_> {
             let _ = unsafe { p.Collapse() };
         }
     }
-    /// Escape, given to the windows of the app's open menus and to nothing
-    /// else. The keyboard and the window in front stay as they are.
+    /// The windows of the menus that are open in the app.
+    fn popups(&self) -> Vec<isize> {
+        let mut all = work::windows_of(self.ward.app.pid);
+        all.retain(|w| class(HWND(*w as _)) == POPUP);
+        all
+    }
+    /// Escape, given to the windows of the menus that Sable has opened and to
+    /// nothing else. The keyboard and the window in front stay as they are.
     fn dismiss(&self) -> bool {
         let mut any = false;
-        for window in work::windows_of(self.ward.app.pid) {
+        let theirs = self.theirs.borrow();
+        for window in self.popups().into_iter().filter(|w| !theirs.contains(w)) {
             let menu = HWND(window as _);
-            if class(menu) != POPUP {
-                continue;
-            }
             unsafe {
                 let Ok(takes) = FindWindowExW(Some(menu), None, w!("InputSiteWindowClass"), None)
                 else {
@@ -2255,6 +2266,7 @@ impl Hands {
             still,
             others: Default::default(),
             opened: Default::default(),
+            theirs: Default::default(),
             woken: Default::default(),
             lost: Default::default(),
         };
