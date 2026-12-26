@@ -435,13 +435,13 @@ pub fn go_out() -> bool {
     let (performed, ended) = (Rc::new(Cell::new(NONE)), Rc::new(Cell::new(false)));
     let post = manager(|m| m.post.clone());
     let left = {
-        let (performed, ended, files) = (performed.clone(), ended.clone(), files.clone());
+        let (performed, ended, given) = (performed.clone(), ended.clone(), clip::given(&files));
         move |returned: u32| {
             if ended.replace(true) || returned != MOVE || performed.get() != MOVE {
                 return;
             }
             if let Some(post) = post.clone() {
-                clip::left_to_us(post, files.clone())
+                clip::left_to_us(post, given.clone())
             }
         }
     };
