@@ -345,6 +345,13 @@ impl Orders {
             Reader::Unsure
         }
     }
+    /// Whether they do something with an app that needs no look into it.
+    pub fn works(&self, app: &str, cx: &Context) -> bool {
+        let app = settled(app, cx);
+        let from_outside = |a: &&Act| !matches!(a, Act::Find { .. });
+        let mut acts = self.acts.iter().filter(from_outside);
+        acts.any(|a| task::app_of(a).is_some_and(|a| settled(a, cx) == app))
+    }
     pub fn acts(&self) -> &[Act] {
         &self.acts
     }

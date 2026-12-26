@@ -467,6 +467,21 @@ pub const WHICH: &[&str] = &[
 ];
 /// Before the browser that a tab is in.
 pub const INSIDE: &[&str] = &["in|im|inside|dans|en|em|nel|w|we|в|у"];
+/// The same before an app that something is done in: "on Slack".
+pub const ON_IT: &[&str] = &["on|auf|sur|su|no|na|op|pa|на|i|v|在"];
+/// The same where a language puts it behind the name.
+pub const IN_IT: &[&str] = &["ssa|issa|lla|illa|de|da|te|ta|で|에서|里|上"];
+/// Brings an app to the front.
+pub const OPENS: &[&str] = &[
+    "open|launch|start|go|switch|offne|starte|geh|wechsle|ouvre|lance|va|abre|ve|apri|vai|abra|otworz|открой|запусти|ac|avaa",
+    "開いて|打开|打開|열어",
+];
+/// Reads what is there, and does not only tell what was found.
+pub const READS_IT: &[&str] = &[
+    "read|check|lies|lese|lis|lee|leggi|leia|lees|przeczytaj|прочитай|прочти|oku|読ん|読み|读|讀|읽어",
+];
+/// Shows it to the person, who then reads it.
+pub const SHOWS: &[&str] = &["show|zeig*|montre|affiche|muestra*|mostra*|toon|pokaz|покажи"];
 /// It is closed already, in languages where that begins like the order.
 pub const CLOSED: &[&str] = &[
     "閉じた|閉じてた|閉じてる|閉じてい|关闭的|关掉的|關閉的|關掉的|关闭了|关掉了|닫은|닫힌|닫았",

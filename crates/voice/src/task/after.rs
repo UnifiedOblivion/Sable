@@ -313,3 +313,67 @@ fn a_field_is_cleared_only_where_they_said_so() {
         assert_eq!(clears(said, field), (true, 0), "{said}");
     }
 }
+
+// ---- Which window is read ----
+
+#[test]
+fn a_second_window_is_read_only_where_they_want_something_in_it() {
+    let reads = |said: &str, app: &str| {
+        let look = call("look", &json!({"app": app, "find": null}).to_string());
+        let list = "List 1\n1 item \"Hello\"";
+        let seen = after(said, "Discord", vec![look], list, "“Discord”");
+        (seen.did.len() > 1, seen.asked.len())
+    };
+    for (said, app) in [
+        ("Read Discord and minimize Chrome", "Google Chrome"),
+        ("Read Discord and put Chrome on the left", "Google Chrome"),
+        ("Read Discord and turn it down in Chrome", "Google Chrome"),
+        ("Read Discord and close the tab in Chrome", "Google Chrome"),
+        ("Read Discord, open Slack", "Slack"),
+        ("Read Discord and show Chrome", "Google Chrome"),
+        (
+            "Read Discord, open Chrome and tell me what you found",
+            "Google Chrome",
+        ),
+        ("lies Discord und minimiere Chrome", "Google Chrome"),
+        ("lue Discord ja pienennä Slack", "Slack"),
+        ("Discordを読んで、Slackを最小化して", "Slack"),
+    ] {
+        assert_eq!(reads(said, app), (false, 1), "{said}");
+    }
+    assert_eq!(
+        reads("Read Discord and don't read Chrome", "Google Chrome"),
+        (false, 0)
+    );
+    for (said, app) in [
+        ("Read Discord and Slack", "Slack"),
+        ("check Discord and Slack", "Slack"),
+        ("lies Discord und Slack", "Slack"),
+        ("Read Discord and tell Anna in Slack I'm late", "Slack"),
+        ("Read Discord and press mute in Slack", "Slack"),
+        ("Read Discord and mute me on Slack", "Slack"),
+        ("Read Discord and star the first message in Slack", "Slack"),
+        (
+            "lies Discord und markiere die erste Nachricht in Slack",
+            "Slack",
+        ),
+        (
+            "Read Discord and search Slack for the release notes",
+            "Slack",
+        ),
+        (
+            "Read Discord, then open Slack and read the last message",
+            "Slack",
+        ),
+        ("Read Discord, then open Slack and read it", "Slack"),
+        ("Discordを読んで、Slackも読んで", "Slack"),
+        ("Discordを読んで、SlackでAnnaに返信して", "Slack"),
+        ("lue Discord ja vastaa Annalle Slackissa", "Slack"),
+        ("Discord'u oku ve Slack'te Anna'ya cevap ver", "Slack"),
+        ("读一下Discord，然后在Slack回复Anna", "Slack"),
+        // It was read already.
+        ("mute me Discord", "Discord"),
+    ] {
+        assert_eq!(reads(said, app), (true, 0), "{said}");
+    }
+}

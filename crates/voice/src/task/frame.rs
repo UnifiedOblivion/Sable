@@ -982,12 +982,7 @@ impl Frame {
         let asks = self.asks() || self.only_asks() && !shows;
         match (self.about(act), act) {
             (About::Unnamed, _) => return refuse,
-            // Named to be left alone is not named to be read.
-            (About::Parts(named), Act::Look { .. })
-                if named.iter().any(|n| !self.said.parts[*n].out()) =>
-            {
-                return Verdict::Do
-            }
+            (_, Act::Look { app, .. }) if self.wanted_inside(app, reader) => return Verdict::Do,
             (_, Act::Look { .. }) => {}
             // A text can own the site that goes by the name they said. So
             // they see where it leads, unless they said all of it.
@@ -1010,6 +1005,74 @@ impl Frame {
         } else {
             Verdict::Ask(vec![])
         }
+    }
+
+    /// Whether they want something that is inside the window of an app, so
+    /// that it may be read after another one. "Minimize Chrome" names it, and
+    /// needs nothing of what stands in it. `reader` is `Against` where its
+    /// name is taken for such an act.
+    fn wanted_inside(&self, app: &str, reader: Reader) -> bool {
+        // Each step in a window needs another look at it.
+        let same = |a: &Act| matches!(a, Act::Look { app: b, .. } if app_key(b) == app_key(app));
+        if self.tried.iter().any(same) {
+            return true;
+        }
+        let parts = &self.said.parts;
+        let looks = |p: &Part| {
+            !p.out() && (p.asks || p.writes || p.seeks && !p.says(SHOWS) || p.says(READS_IT))
+        };
+        // "Check Discord and Slack": the one word is for both.
+        let bare = |n: usize| {
+            let named: usize = self.apps_in(n).map(|a| a.to - a.from).sum();
+            named > 0 && named == parts[n].to - parts[n].from
+        };
+        let looks_at = |n: usize| {
+            let first = (0..=n).rev().find(|k| !bare(*k)).unwrap_or(n);
+            !parts[n].out() && looks(&parts[first])
+        };
+        let (named, points) = self.places(app);
+        if named.iter().chain(&points).any(|n| looks_at(*n)) {
+            return true;
+        }
+        // "Open Slack and read the last message".
+        let opened = |n: usize| {
+            let next = parts.get(n + 1).filter(|p| looks(p));
+            let told = |p: &Part| p.asks && !p.says(READS_IT);
+            !parts[n].out()
+                && parts[n].says(OPENS)
+                && next.is_some_and(|p| !told(p) && self.apps_in(n + 1).next().is_none())
+        };
+        if named.iter().any(|n| opened(*n)) {
+            return true;
+        }
+        // "Star the first mail in Outlook": what is done there no list knows.
+        // A tab is worked without a look, and so is a window.
+        let places = self.said.places(&Self::app_names(app));
+        let inside = |a: &At| {
+            let p = &parts[a.part];
+            let before = self.said.tokens[p.from..a.from].iter().rev();
+            let mut before = before.skip_while(|t| is(&t.fold, ARTICLES));
+            let into = |t: &Token| is(&t.fold, INSIDE) || is(&t.fold, ON_IT);
+            // "Slackissa", "Slack'te", "Slackで".
+            let words = &self.said.tokens[a.from..(a.to + 2).min(p.to)];
+            let glued = words.iter().skip(1).take_while(|t| t.glued);
+            let word: String = words
+                .iter()
+                .take(1)
+                .chain(glued)
+                .map(|t| &*t.fold)
+                .collect();
+            let ending = |name: &String| {
+                let rest = word.strip_prefix(fold(name).concat().as_str());
+                rest.is_some_and(|rest| patterns(IN_IT).any(|e| rest.starts_with(e)))
+            };
+            let around = [TABS, WINDOWS, UP, DOWN];
+            !a.quoted
+                && !p.out()
+                && (before.next().is_some_and(into) || Self::app_names(app).iter().any(ending))
+                && !around.iter().any(|l| p.says(l))
+        };
+        reader != Reader::Against && places.iter().any(inside)
     }
 
     /// Whether an act that names no app, like a restart, can be in the words

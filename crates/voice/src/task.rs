@@ -818,12 +818,15 @@ impl Run<'_> {
     /// What Sable's own reader makes of an act of the model. The words are
     /// read once, where a model has picked something.
     fn reader(&mut self, act: &Act) -> Reader {
-        if matches!(act, Act::Look { .. } | Act::Work { .. }) {
-            return Reader::Unsure;
-        }
         let read = self.frame.read();
         let cx = around(self.config);
-        self.orders().on(act, read, &cx)
+        match act {
+            // What the words do with an app from outside is no leave to read
+            // it, once something was read.
+            Act::Look { app, .. } if read && self.orders().works(app, &cx) => Reader::Against,
+            Act::Look { .. } | Act::Work { .. } => Reader::Unsure,
+            _ => self.orders().on(act, read, &cx),
+        }
     }
     fn orders(&mut self) -> &Orders {
         let (words, cx) = (self.words, around(self.config));
