@@ -78,7 +78,10 @@ fn ways(leaves: Leaves) -> Vec<Start> {
             }
             (around, false) => vec![folder(&around), last()],
         },
-        Leaves::Text(text) if whole(text) && is_place(text) => vec![verb(text, None), last()],
+        // The watch reads This PC as Home, so the mark has to say the same.
+        Leaves::Text(text) if whole(text) && is_place(text) => {
+            vec![verb(text, rules::place(text, 0, None)), last()]
+        }
         Leaves::Home => vec![verb(HOME, Some(rules::Place::Home)), last()],
         // Nothing with a `"` in it is a path. The rest of it could be a switch.
         _ => vec![last()],
@@ -502,5 +505,77 @@ mod tests {
         // The memory goes with the last one who holds it.
         drop((watcher, other));
         assert!(Marks::known(&name).is_none());
+    }
+    /// Prover C: This PC goes to Explorer where Sable was too slow to show it.
+    /// The Sable that watches knows that window for one it has sent away.
+    #[test]
+    fn proof_c_this_pc_that_was_sent_away_stays_with_explorer() {
+        let name = format!(r"Local\{}", crate::agents::unique().unwrap());
+        let watcher = Marks::made(&name).unwrap();
+        let id = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+        // As the watch reads the window that Explorer opens for it.
+        let seen = rules::place(id, 0x2000_0000, None);
+        assert_eq!(seen, Some(Place::Home));
+        for leaves in [Leaves::Home, Leaves::Text(id)] {
+            Marks::known(&name)
+                .unwrap()
+                .leave(ways(leaves)[0].place.as_ref());
+            assert!(
+                watcher.takes(seen.as_ref().unwrap()),
+                "{leaves:?} is taken back from Explorer"
+            );
+        }
+    }
+    /// Prover C: what `--open` hands on for a drive that is left alone or
+    /// locked, and for other texts that only Explorer can show.
+    #[test]
+    fn proof_c_what_only_explorer_has_opens_as_itself() {
+        let mut wrong = vec![];
+        // Paths come here as paths, and nothing is asked of the drive.
+        for (leaves, verb, is) in [
+            (Leaves::Folder(Path::new("D:\\")), "opennewwindow", "D:\\"),
+            (
+                Leaves::Folder(Path::new("D:\\Work")),
+                "opennewwindow",
+                "D:\\Work",
+            ),
+            (Leaves::Folder(Path::new("E:\\")), "opennewwindow", "E:\\"),
+            (
+                Leaves::File(Path::new("D:\\Work\\a.txt")),
+                "",
+                "D:\\Work\\a.txt",
+            ),
+        ] {
+            let first = &ways(leaves)[0];
+            println!("{leaves:?}: {} {} {}", first.verb, first.what, first.args);
+            if first.verb != verb || !(first.what == is || first.args.contains(is)) {
+                wrong.push(format!("{leaves:?} -> {first:?}"))
+            }
+        }
+        // What Sable has taken, and gives to Explorer where it cannot show it.
+        for class in [
+            "{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+            "{645FF040-5081-101B-9F08-00AA002F954E}",
+            "{F874310E-B6B7-47DC-BC84-B9E6B38F5903}",
+        ] {
+            let name = format!("::{class}");
+            let first = &ways(Leaves::Text(&name))[0];
+            let code = ask_windows(class, "opennewwindow", ASSOCSTR_DELEGATEEXECUTE);
+            println!("{name}: {} {}, by {code:?}", first.verb, first.what);
+            if first.verb != "opennewwindow" || code.is_none() {
+                wrong.push(format!("{name} -> {first:?} by {code:?}"))
+            }
+        }
+        // Read, and not called wrong: a name in a `shell:` folder may be a
+        // program, so none is handed on.
+        for text in [
+            "shell:Downloads\\x",
+            "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\C:\\Windows",
+            "shell:Fonts",
+        ] {
+            let first = &ways(Leaves::Text(text))[0];
+            println!("{text}: {} {} {}", first.verb, first.what, first.args);
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

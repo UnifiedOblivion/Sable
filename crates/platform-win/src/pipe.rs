@@ -234,6 +234,15 @@ impl Pipe {
     }
 }
 
+/// What came first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum First {
+    End,
+    /// The one of this number.
+    Other(usize),
+    /// The time was over.
+    Nobody,
+}
 /// Ends the wait for the next connection, from any thread and for good.
 #[derive(Clone)]
 pub struct End(Arc<Event>);
@@ -249,6 +258,18 @@ impl End {
     /// Sleep for so many milliseconds. True as soon as this is the end.
     pub fn comes_within(&self, milliseconds: u32) -> bool {
         unsafe { WaitForSingleObject(raw(&self.0 .0), milliseconds) == WAIT_OBJECT_0 }
+    }
+    /// Sleep until one of these is set, for so many milliseconds.
+    pub fn or_one_of(&self, others: &[HANDLE], milliseconds: u32) -> First {
+        let mut all = vec![raw(&self.0 .0)];
+        all.extend(others);
+        let first = unsafe { WaitForMultipleObjects(&all, false, milliseconds) };
+        match first.0.checked_sub(WAIT_OBJECT_0.0).map(|i| i as usize) {
+            _ if first == WAIT_TIMEOUT => First::Nobody,
+            Some(i) if (1..all.len()).contains(&i) => First::Other(i - 1),
+            // Also where Windows cannot wait: then nobody waits on.
+            _ => First::End,
+        }
     }
     /// Sleep until a process has ended. True when this end was first.
     pub fn comes_before(&self, process: &crate::Process) -> bool {

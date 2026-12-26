@@ -1,6 +1,6 @@
 //! Folders that other programs send to File Explorer, handed to the program
 //! this PC opens folders with, while the setting is on.
-use super::files::take::{carry_out, End, Wish};
+use super::files::take::{carry_out, End, Listening, Wish};
 use super::*;
 use platform_win::folders::{
     claim::{who, Class, Standing},
@@ -11,7 +11,8 @@ use std::path::Path;
 /// A folder window that was hidden stays with File Explorer after all, so
 /// the Dock has one more window to show.
 pub const KEPT: u32 = WM_APP + 71;
-/// A process that was to change who opens folders has ended.
+/// A process that was to change who opens folders has ended, or Sable has
+/// given up putting them right.
 pub const FOLDERS: u32 = WM_APP + 72;
 
 /// What the page of Files in Settings asks for.
@@ -39,6 +40,9 @@ pub struct Handover<W = Watch> {
     watch: Option<W>,
     /// Only where folders open in Sable itself.
     here: Option<files::Here>,
+    /// Hears when another program leaves nobody to open folders. Only while
+    /// this Sable has them.
+    listening: Option<Listening>,
     /// Folders are being taken, or given back, by a process of its own.
     work: Option<live::Worker<End>>,
     /// Why the last of these did not come about.
@@ -61,6 +65,7 @@ impl<W> Default for Handover<W> {
         Self {
             watch: None,
             here: None,
+            listening: None,
             work: None,
             trouble: None,
             page: None,
@@ -158,6 +163,13 @@ impl App {
             self.handover.here = files::Here::new()
         }
         let shell = unsafe { GetCurrentThreadId() };
+        if !held {
+            self.handover.listening = None
+        } else if self.handover.listening.is_none() {
+            self.handover.listening = Listening::new(move || unsafe {
+                let _ = PostThreadMessageW(shell, FOLDERS, WPARAM(0), LPARAM(0));
+            })
+        }
         let kept = move || unsafe {
             let _ = PostThreadMessageW(shell, KEPT, WPARAM(0), LPARAM(0));
         };
@@ -231,10 +243,21 @@ impl App {
     /// That has ended, one way or the other.
     pub fn folders_changed(&mut self) {
         let Some(work) = self.handover.work.take_if(|work| work.is_finished()) else {
+            if self
+                .handover
+                .listening
+                .as_ref()
+                .is_some_and(Listening::gave_up)
+            {
+                self.handover.trouble = Some(UNDONE);
+                self.folders_shown_again()
+            }
             return;
         };
         let end = work.join().unwrap_or(End::Failed);
         self.handover.trouble = trouble(end, &files::take::standing());
+        // Somebody has asked for it, so it is tried again from here on.
+        self.handover.listening.take_if(|it| it.gave_up());
         self.sync_handover();
         self.folders_shown_again()
     }
@@ -325,6 +348,9 @@ impl App {
         })
     }
 }
+/// Another program undoes it again and again.
+const UNDONE: &str =
+    "Another app keeps changing how folders open. Some may not open until you choose Repair.";
 /// What to say of it, where that is needed. `now` is how folders stand since.
 fn trouble(end: End, now: &Standing) -> Option<&'static str> {
     match end {
