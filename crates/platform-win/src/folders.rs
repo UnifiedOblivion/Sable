@@ -22,6 +22,7 @@ mod arrival;
 pub mod claim;
 mod drives;
 mod explorer;
+pub mod keys;
 mod leave;
 pub mod registry;
 mod rules;

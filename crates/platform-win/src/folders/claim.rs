@@ -41,7 +41,7 @@ impl Class {
         Self::ThisPc,
         Self::Bin,
     ];
-    fn key(self) -> &'static str {
+    pub(super) fn key(self) -> &'static str {
         match self {
             Self::Folder => "Directory",
             Self::Drive => "Drive",
@@ -259,6 +259,11 @@ impl Kept {
         if now.same(&slot.ours) {
             return Whose::Ours;
         }
+        if self.held && slot.spot.verb.is_some() && !names_one(&now) {
+            // An uninstaller has taken out what the verb starts, and left the
+            // rest. No program has folders by that.
+            return Whose::Between;
+        }
         if was.is_some_and(|was| now.same(was)) {
             // The same program has claimed it again, or never lost it.
             return if self.held {
@@ -343,6 +348,18 @@ enum Whose {
     /// As before, in a take-over that has not got there yet.
     Untouched,
     Theirs,
+}
+/// Whether a verb says at all what it starts: by a command, or by code.
+fn names_one(verb: &Node) -> bool {
+    let says = |node: Option<&Node>, name: &str| {
+        let text = node.and_then(|node| node.text(name));
+        text.is_some_and(|text| !text.trim().is_empty())
+    };
+    let command = verb.key("command");
+    says(command, "")
+        || says(command, CODE)
+        || says(Some(verb), "ExplorerCommandHandler")
+        || says(verb.key("DropTarget"), "Clsid")
 }
 fn each_once(all: impl Iterator<Item = Class>) -> Vec<Class> {
     let mut once = vec![];
@@ -632,6 +649,22 @@ pub fn mend(pen: &Pen, world: &World) -> Step {
     forget(pen, RESTING)?;
     pen.flush("Classes")?;
     pen.flush("Sable")
+}
+/// Whether a verb that Sable has taken is there and starts nothing, so that
+/// Windows finds nobody for a double click. Never where the verb is somebody
+/// else's by now, and never while folders are being taken or given back.
+/// Where the whole verb is gone, Windows itself answers.
+pub fn starts_nothing(root: &Root, world: &World) -> bool {
+    let Some(kept) = Kept::read(root).filter(|kept| kept.whole && kept.held && !kept.leaving)
+    else {
+        return false;
+    };
+    let dead = |slot: &Slot| {
+        let there = slot.spot.verb.as_ref().and_then(|_| slot.spot.look(root));
+        there.is_some_and(|verb| !world.answers(&slot.spot.text(), &verb))
+            && kept.whose(root, slot) == Whose::Between
+    };
+    kept.slots.iter().any(dead)
 }
 /// Give folders back to whoever had them.
 pub fn give_back(pen: &Pen, world: &World) -> Step {

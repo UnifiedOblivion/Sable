@@ -2,7 +2,11 @@
 //! itself. What Windows makes of it is asked of Windows: a process of the
 //! test's own takes that key for the classes of the PC.
 use super::*;
-use std::{cell::RefCell, rc::Rc, sync::atomic::Ordering::SeqCst};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::atomic::{AtomicUsize, Ordering::SeqCst},
+};
 use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, HKEY_CURRENT_USER};
 
 const EXE: &str = r"C:\Program Files\Sable\sable.exe";
@@ -1151,15 +1155,24 @@ fn proof_c_a_rival_leaves_while_sable_has_folders() {
             ("the verb of This PC", |own| {
                 own.remove(&format!(r"Classes\{}\shell\open", Class::ThisPc.key()))
             }),
-            ("the command of open", |own| own.remove(r"Classes\Directory\shell\open\command")),
-            ("the verb open", |own| own.remove(r"Classes\Directory\shell\open")),
+            ("the command of open", |own| {
+                own.remove(r"Classes\Directory\shell\open\command")
+            }),
+            ("the verb open", |own| {
+                own.remove(r"Classes\Directory\shell\open")
+            }),
             ("both verbs", |own| {
                 own.remove(r"Classes\Directory\shell\open");
                 own.remove(r"Classes\Directory\shell\explore")
             }),
-            ("the shell key", |own| own.remove(r"Classes\Directory\shell")),
+            ("the shell key", |own| {
+                own.remove(r"Classes\Directory\shell")
+            }),
             ("the command of Win+E", |own| {
-                own.remove(&format!(r"Classes\{}\shell\opennewwindow\command", Class::WinE.key()))
+                own.remove(&format!(
+                    r"Classes\{}\shell\opennewwindow\command",
+                    Class::WinE.key()
+                ))
             }),
         ];
         for (what, clears) in ways {
@@ -1167,9 +1180,13 @@ fn proof_c_a_rival_leaves_while_sable_has_folders() {
             install(&own, rival, RIVAL);
             let judge = Judge::new(&own);
             takes(&own.0).unwrap();
+            let mut sable = Some(Running::start(&own));
             clears(&own);
+            // A Sable that runs has heard it, and the next start does the rest.
+            within("nobody is left", || !starts_nothing(&own.0, &world()));
             for (when, mended) in [("until the next start", false), ("after it", true)] {
                 if mended {
+                    assert!(!sable.take().unwrap().ends());
                     mend(&own.0, &world()).unwrap()
                 }
                 judge.look();
@@ -1210,4 +1227,172 @@ fn proof_c_a_newer_program_by_code_keeps_folders_when_sable_closes() {
     // What `Work::leaves_nothing` does next, each time Sable is closed.
     strip(&own.0, &world(), &|exe| exe == Path::new(EXE)).unwrap();
     assert_eq!(code().as_deref(), Some(CODE_OF_RIVAL), "after what follows");
+}
+
+/// Until something is so. Nothing here waits for a time to pass.
+fn within(what: &str, so: impl Fn() -> bool) {
+    let from = Instant::now();
+    while !so() {
+        assert!(from.elapsed() < Duration::from_secs(10), "{what}");
+        std::thread::sleep(Duration::from_millis(5))
+    }
+}
+/// The part of a running Sable that hears of a change, with a pen of its own
+/// in place of a process of its own.
+struct Running {
+    end: crate::pipe::End,
+    looks: Arc<AtomicUsize>,
+    repairs: Arc<AtomicUsize>,
+    thread: std::thread::JoinHandle<bool>,
+}
+const TRIES: usize = 3;
+impl Running {
+    fn start(own: &Own) -> Self {
+        let end = crate::pipe::End::new().unwrap();
+        let (looks, repairs) = <(Arc<AtomicUsize>, Arc<AtomicUsize>)>::default();
+        let (ends, looked, repaired) = (end.clone(), looks.clone(), repairs.clone());
+        let root = Root::clone(&own.0);
+        let thread = std::thread::spawn(move || {
+            let pace = keys::Pace {
+                quiet: Duration::from_millis(250),
+                longest: Duration::from_secs(5),
+                tries: (TRIES, Duration::from_secs(600)),
+            };
+            let dead = || {
+                looked.fetch_add(1, SeqCst);
+                starts_nothing(&root, &world())
+            };
+            let repair = || {
+                mend(&root.pen().unwrap(), &world()).unwrap();
+                repaired.fetch_add(1, SeqCst);
+            };
+            keys::listen(&root, &ends, &pace, dead, repair)
+        });
+        let own = Self {
+            end,
+            looks,
+            repairs,
+            thread,
+        };
+        own.has_looked(0);
+        own
+    }
+    fn looks(&self) -> usize {
+        self.looks.load(SeqCst)
+    }
+    fn repairs(&self) -> usize {
+        self.repairs.load(SeqCst)
+    }
+    /// It has heard of something since it had looked so often, and has made up
+    /// its mind.
+    fn has_looked(&self, before: usize) {
+        within("it hears of a change", || self.looks() > before)
+    }
+    /// Whether it had given up.
+    fn ends(self) -> bool {
+        self.end.end();
+        self.thread.join().unwrap()
+    }
+}
+/// A program that has folders keeps them, and what Sable writes by itself is
+/// nothing to put right.
+#[test]
+fn a_running_sable_takes_nothing_from_a_program_that_works() {
+    for rival in RIVALS {
+        let own = Own::new();
+        install(&own, Rival::Plain, RIVAL);
+        takes(&own.0).unwrap();
+        let sable = Running::start(&own);
+        let step = |what: &str, does: &dyn Fn()| {
+            let before = (sable.looks(), state(&own));
+            does();
+            let left = state(&own);
+            if left != before.1 {
+                sable.has_looked(before.0)
+            }
+            assert_eq!(sable.repairs(), 0, "{rival:?}: {what}");
+            assert_eq!(state(&own), left, "{rival:?}: {what}");
+        };
+        step("it is put right with nothing missing", &|| {
+            mend(&own.0, &world()).unwrap()
+        });
+        step("the pause at quitting", &|| rests(&own.0).unwrap());
+        step("an uninstaller in that pause", &|| {
+            own.remove(r"Classes\Directory\shell\open\command")
+        });
+        step("it is taken again", &|| takes(&own.0).unwrap());
+        // The whole verb is gone: Windows itself answers for it.
+        step("a verb that is gone", &|| {
+            own.remove(r"Classes\Directory\shell\explore")
+        });
+        step("it is taken once more", &|| takes(&own.0).unwrap());
+        if !matches!(rival, Rival::None | Rival::Husk) {
+            step("a newer program", &|| {
+                own.remove(r"Classes\Directory");
+                own.remove(r"Classes\Drive");
+                install(&own, rival, r"C:\Newer\newer.exe")
+            });
+        }
+        step("it is given back", &|| give_back(&own.0, &world()).unwrap());
+        assert!(!sable.ends());
+    }
+}
+/// It waits until the uninstaller is done, and at rest it does not even look.
+#[test]
+fn a_running_sable_waits_until_an_uninstaller_is_quiet() {
+    let own = Own::new();
+    takes(&own.0).unwrap();
+    // This one had taken folders after Sable, with an icon of its own.
+    let icon = Node::default().with(string("Icon", RIVAL));
+    let line = format!("\"{RIVAL}\" \"%1\"");
+    let theirs = icon.holding("command", Node::default().with(string("", &line)));
+    own.put(r"Classes\Directory\shell\open", &theirs);
+    let sable = Running::start(&own);
+    assert_eq!(sable.repairs(), 0);
+    let looks = sable.looks();
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(sable.looks(), looks, "nobody has written, and it looks");
+    own.remove(r"Classes\Directory\shell\open\command");
+    for i in 0..12 {
+        own.put(
+            r"Classes\Drive\shell\Rival",
+            &Node::default().with(number("n", i)),
+        );
+        std::thread::sleep(Duration::from_millis(40));
+        // On a PC that is busy this thread may have slept for longer.
+        if sable.repairs() > 0 {
+            println!("not quiet for long enough at {i}: this says nothing");
+            break;
+        }
+    }
+    own.remove(r"Classes\Drive\shell\Rival");
+    within("it is put right", || sable.repairs() == 1);
+    assert_eq!(check(ALL, EXE, &|c, v, w| written(&own.0, c, v, w)), Ok(()));
+    // A class that goes as a whole is heard of too when it comes back.
+    let looks = sable.looks();
+    own.remove(r"Classes\Directory");
+    sable.has_looked(looks);
+    assert_eq!(sable.repairs(), 1, "Windows itself answers");
+    own.put(r"Classes\Directory\shell\open", &Node::default());
+    within("it is put right again", || sable.repairs() == 2);
+    assert_eq!(check(ALL, EXE, &|c, v, w| written(&own.0, c, v, w)), Ok(()));
+    assert!(!sable.ends());
+}
+/// Some tries, and then it is left as that program wants it.
+#[test]
+fn a_running_sable_does_not_fight() {
+    let own = Own::new();
+    takes(&own.0).unwrap();
+    let sable = Running::start(&own);
+    let at = r"Classes\Directory\shell\open\command";
+    for n in 1..=TRIES {
+        own.remove(at);
+        within("it is put right", || sable.repairs() == n);
+        within("all of it", || own.0.has(at));
+    }
+    own.remove(at);
+    within("it gives up", || sable.thread.is_finished());
+    assert_eq!(sable.repairs(), TRIES);
+    assert!(!own.0.has(at));
+    assert!(sable.ends());
 }

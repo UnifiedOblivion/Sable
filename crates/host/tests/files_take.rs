@@ -945,6 +945,49 @@ fn setup_gives_folders_back() {
     assert_eq!(pc.classes(), before);
     assert!(pc.read("Sable").is_none() && !pc.has_way_back());
 }
+/// What a running Sable starts when a verb of its own starts nothing any more.
+/// The process looks for itself, for much can have happened since.
+#[test]
+fn only_a_verb_that_starts_nothing_is_mended() {
+    let pc = Pc::new();
+    let rival = pc.rival();
+    let sable = pc.exe();
+    let does = |args: &[&str]| assert_eq!(pc.run(&sable, args), DONE, "{args:?}");
+    let mend = || does(&["--take-folders", "mend"]);
+    let left_alone = |what: &str| {
+        let before = pc.classes();
+        mend();
+        assert_eq!(pc.classes(), before, "{what}");
+    };
+    let command = r"Classes\Directory\shell\open\command";
+    // The program from before is removed. It clears its command, not the verb.
+    does(&["--take-folders"]);
+    let held = pc.classes();
+    left_alone("nothing is missing");
+    pc.loses(command);
+    mend();
+    assert_eq!(pc.classes(), held);
+    // The same while folders are given back until the next start.
+    does(&["--give-back", "for-now"]);
+    left_alone("the pause at quitting");
+    pc.loses(command);
+    left_alone("an uninstaller in that pause");
+    assert!(!pc.asks_a_sable());
+    // Another program has taken them since.
+    pc.rival();
+    does(&["--take-folders"]);
+    let line = format!("\"{}\" \"%1\"", rival.display());
+    pc.set(command, "", &line);
+    left_alone("somebody else has them");
+    // Another Sable has them, and that one looks after them itself.
+    let other = pc.sable("Other");
+    assert_eq!(pc.run(&other, &["--take-folders"]), DONE);
+    pc.loses(command);
+    left_alone("another Sable has them");
+    does(&["--give-back"]);
+    assert_eq!(pc.run(&other, &["--give-back"]), DONE);
+    left_alone("nobody has asked for it");
+}
 /// Every folder is dead by then, and Setup is how a person repairs that.
 #[test]
 #[ignore = "Needs Inno Setup 6. Installs nothing"]

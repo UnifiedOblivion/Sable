@@ -6,12 +6,16 @@
 //! test makes for itself and removes, and for the real classes, in a program
 //! that was started for nothing else. A pen writes only the few keys that a
 //! take-over is made of, wherever its root is.
+use crate::Process;
 #[cfg(test)]
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use windows::{
     core::{HSTRING, PWSTR},
-    Win32::{Foundation::*, System::Registry::*},
+    Win32::{
+        Foundation::*,
+        System::{Registry::*, Threading::CreateEventW},
+    },
 };
 
 /// What starts the program that may write the real classes. Each is all that
@@ -233,6 +237,42 @@ impl Root {
     pub fn has(&self, at: &str) -> bool {
         open(HKEY_CURRENT_USER, &self.path(at), KEY_READ).is_ok()
     }
+    /// Hear of the next change of this key, or of anything below it. Where it
+    /// is not there, of the next key that is made or removed where it would
+    /// be. Windows tells of it, and until then nothing runs.
+    pub fn hear(&self, at: &str) -> Step<Ear> {
+        let whole = self.path(at);
+        // It may come or go between two of these steps.
+        for _ in 0..8 {
+            let (mut place, mut missing) = (&whole[..], None);
+            let key = loop {
+                match open(HKEY_CURRENT_USER, place, KEY_NOTIFY) {
+                    Ok(key) => break key,
+                    Err(Fault::Windows(code)) if code == ERROR_FILE_NOT_FOUND.0 => {
+                        missing = Some(place);
+                        place = place.rsplit_once('\\').ok_or(Fault::Windows(code))?.0
+                    }
+                    Err(fault) => return Err(fault),
+                }
+            };
+            let event = unsafe { CreateEventW(None, false, false, None) };
+            let event = Process(event.map_err(|_| Fault::Windows(unsafe { GetLastError() }.0))?);
+            let what = match missing {
+                None => REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET,
+                Some(_) => REG_NOTIFY_CHANGE_NAME,
+            };
+            let (below, to) = (missing.is_none(), Some(event.0));
+            match done(unsafe { RegNotifyChangeKeyValue(key.0, below, what, to, true) }) {
+                Err(Fault::Windows(code)) if code == ERROR_KEY_DELETED.0 => continue,
+                heard => heard?,
+            }
+            if missing.is_some_and(|m| open(HKEY_CURRENT_USER, m, KEY_NOTIFY).is_ok()) {
+                continue;
+            }
+            return Ok(Ear { _key: key, event });
+        }
+        Err(Fault::Windows(ERROR_KEY_DELETED.0))
+    }
     /// The right to write there. For the real classes only in a Sable that
     /// was started by its own switch, and never in a build for tests.
     pub fn pen(&self) -> Step<Pen> {
@@ -255,6 +295,19 @@ fn may_write(exe: &Path, first: &str, tested: bool) -> bool {
         && exe
             .file_name()
             .is_some_and(|name| name.eq_ignore_ascii_case("sable.exe"))
+}
+
+/// Hears of one change of a key, and of no other after that.
+pub struct Ear {
+    /// Windows forgets it with the key.
+    _key: Key,
+    event: Process,
+}
+impl Ear {
+    /// Set once it has changed.
+    pub fn event(&self) -> HANDLE {
+        self.event.0
+    }
 }
 
 /// Where a verb is made, or taken apart, before Windows can meet half of it.
