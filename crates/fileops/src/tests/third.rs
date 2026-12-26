@@ -19,6 +19,38 @@ fn lies(room: &Room, drive: &str, id: &str) -> std::path::PathBuf {
     room.at(&format!("{drive}{BIN}/$R{id}").replace('/', r"\"))
 }
 
+/// `C:\d\d` and `C:\d\o` to `C:\`, where only an administrator may write, and
+/// everybody below it. What an administrator is asked for comes after all else,
+/// so nothing else of that job may replace a file that it still has to copy.
+/// Nothing does: all of the job is asked for, and what is replaces nothing.
+#[test]
+fn nothing_is_replaced_where_an_administrator_is_asked_for() {
+    let all = [("a/d/d/o", "inner"), ("a/d/o", "outer")];
+    for (moving, windows) in [(false, true), (false, false), (true, true), (true, false)] {
+        for answer in [replace, both] {
+            let (room, w) = world("t3-root", &all, |r| Rules {
+                protected: vec![r.at("a")],
+                open: vec![r.at("a/d")],
+                windows,
+                ..no_bin(r)
+            });
+            let before = contents(&seen(&room));
+            let ask = if moving { moved } else { copy };
+            let ask = ask(&room, &["a/d/d", "a/d/o"], "a");
+            let draft = w.engine.plan(1, &ask);
+            let items = &draft.plan.items;
+            assert_eq!(items.len(), 2);
+            assert!(items.iter().all(|i| i.writer == Writer::Asking));
+            let can = |q: &Question| q.answers.contains(&Answer::Replace);
+            assert!(!draft.questions.is_empty() && !draft.questions.iter().any(can));
+            let r = w.job(&ask, answer).unwrap();
+            nothing_lost(&[], &room, &before).unwrap();
+            assert_eq!(read(&room, "a/o").as_deref(), Some("outer"), "{r:?}");
+            // Nobody can be asked for the way back, so nothing of it is tried.
+            assert!(w.engine.undo(2, r.id).is_err());
+        }
+    }
+}
 /// Undo of "restore" when the bin has no room for it any more. B10: that is
 /// "no bin", and nothing older is pushed out for it.
 #[test]

@@ -35,6 +35,9 @@ pub struct Drags {
     pub takes: bool,
     #[cfg(test)]
     pub hand: Option<Dragged>,
+    /// What counts as the folder for temporary files in a test.
+    #[cfg(test)]
+    pub temp: Option<PathBuf>,
 }
 struct Begun {
     window: isize,
@@ -67,6 +70,15 @@ impl Drags {
     /// Another program waits for an answer about what it has let go here.
     pub fn is_busy(&self) -> bool {
         self.takes
+    }
+    /// Where programs write what they need for a moment. As Windows says it,
+    /// which may be a short name or lead over a link.
+    pub fn temp(&self) -> PathBuf {
+        #[cfg(test)]
+        if let Some(temp) = &self.temp {
+            return temp.clone();
+        }
+        std::env::temp_dir()
     }
 }
 
@@ -110,12 +122,8 @@ impl Over {
             return None;
         }
         let files = offer.files();
-        let may = May {
-            copy: hand.may & COPY != 0,
-            moves: hand.may & MOVE != 0,
-            link: hand.may & LINK != 0,
-        };
-        let cargo = Cargo::new(files.as_deref().unwrap_or_default(), may, hand.held.right);
+        let all = files.as_deref().unwrap_or_default();
+        let cargo = Cargo::new(all, may(hand), hand.held.right);
         Some(Brought {
             cargo: Rc::new(cargo),
             files: files.map(Arc::new),
@@ -124,7 +132,15 @@ impl Over {
         })
     }
 }
-fn mods(hand: Hand) -> ::files::Mods {
+/// What whoever drags them lets others do.
+pub(super) fn may(hand: Hand) -> May {
+    May {
+        copy: hand.may & COPY != 0,
+        moves: hand.may & MOVE != 0,
+        link: hand.may & LINK != 0,
+    }
+}
+pub(super) fn mods(hand: Hand) -> ::files::Mods {
     ::files::Mods {
         ctrl: hand.held.ctrl,
         shift: hand.held.shift,
@@ -178,7 +194,7 @@ impl Lands for Over {
             });
             return NONE;
         }
-        drops::take(offer, b, landed)
+        drops::take(offer, b, landed, hand)
     }
 }
 

@@ -864,7 +864,7 @@ impl App {
                 }
             }
             (Some(On::Halted(number)), Some(jobs)) => {
-                jobs.again();
+                jobs.again(number);
                 work.later.push(number);
                 work.tried = Some(number);
                 None

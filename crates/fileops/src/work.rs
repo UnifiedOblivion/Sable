@@ -245,6 +245,9 @@ struct Entry {
     round: u64,
     answers: Option<Vec<(u32, Answer)>>,
     again: bool,
+    /// It waits because its drive fails for one file after the other. Then only
+    /// the button of this job is a reason to go on.
+    fails: bool,
     cancel: Arc<AtomicBool>,
     /// Its questions were answered once for a user who ended it.
     left_out: bool,
@@ -263,6 +266,7 @@ impl Entry {
             round: 0,
             answers: None,
             again: false,
+            fails: false,
             cancel: Arc::default(),
             left_out: false,
             said: None,
@@ -279,6 +283,7 @@ impl Entry {
             )),
             unlooked: true,
             silent: job.settled.is_some(),
+            fails: job.fails && !job.cancelled,
             ..Self::new(None)
         }
     }
@@ -570,13 +575,18 @@ impl Worker {
                 (id, Some(turn), false)
             }
         };
+        // One of before that is let alone waits here as well. All it has done
+        // is on the disk, so nothing has to be looked after.
+        let mut waits = self.state().jobs[&number].fails;
         while turn.is_some() {
             let (cancel, about) = {
                 let mut state = self.state();
                 let e = state.jobs.get_mut(&number).expect("it is still here");
                 // Whoever says so from here on is heard when this try is over,
                 // however soon that is.
-                e.again = false;
+                if !waits {
+                    (e.again, e.fails) = (false, false)
+                }
                 (e.cancel.clone(), e.about())
             };
             let watch = Watcher {
@@ -588,7 +598,11 @@ impl Worker {
                 told: AtomicU64::new(0),
                 behind: Mutex::default(),
             };
-            let outcome = self.engine.run(id, &watch, resumed);
+            let outcome = if std::mem::take(&mut waits) {
+                Outcome::Halted(Trouble::Failing)
+            } else {
+                self.engine.run(id, &watch, resumed)
+            };
             drop(turn);
             self.looked_at(&mut self.state(), number);
             match outcome {
@@ -622,7 +636,7 @@ impl Worker {
                     // was, when this job goes on.
                     self.let_go(number);
                     if why == Trouble::Failing {
-                        self.only_an_end(number)
+                        self.is_let_alone(number)
                     }
                     self.say(number, Hear::Halted(why));
                     if !self.wait_again(number) {
@@ -634,12 +648,21 @@ impl Worker {
             turn = self.turn(number, &claim, true)
         }
     }
-    /// "Try again" that was said before anybody could know that a drive fails
-    /// for one file after the other was said about something else. That the user
-    /// has ended the job counts.
-    fn only_an_end(&self, number: u128) {
+    /// From here on only the button goes on with this job. What was said before
+    /// anybody could know that its drive fails was said about something else.
+    /// That the user has ended the job counts.
+    fn is_let_alone(&self, number: u128) {
         if let Some(e) = self.state().jobs.get_mut(&number) {
-            e.again &= e.cancel.load(Relaxed)
+            if !std::mem::replace(&mut e.fails, true) {
+                e.again &= e.cancel.load(Relaxed)
+            }
+        }
+    }
+    /// What waits is tried again. A job whose drive fails for one file after
+    /// the other only when this was said about that one.
+    fn try_again(state: &mut State, button: Option<u128>) {
+        for (number, e) in &mut state.jobs {
+            e.again |= !e.fails || Some(*number) == button
         }
     }
     /// Block until somebody says that it is worth another try, or has said so
@@ -746,11 +769,15 @@ impl Worker {
                     window.tell(number, &said.unwrap_or(Hear::Dropped))
                 }
             }
-            Say::Resume => {
+            Say::Resume | Say::Again(_) => {
+                let button = match say {
+                    Say::Again(job) => Some(job),
+                    _ => None,
+                };
                 let mut state = self.state();
                 // Without an answer the window says it to the next worker.
                 if !state.closing {
-                    state.jobs.values_mut().for_each(|e| e.again = true);
+                    Self::try_again(&mut state, button);
                     window.tell(number, &Hear::Hello(VERSION))
                 }
             }
@@ -770,8 +797,7 @@ impl Worker {
                 let failed = drives.and_then(|d| self.engine.set_never(d).err());
                 if new && failed.is_none() {
                     // Jobs may have waited for that.
-                    let mut state = self.state();
-                    state.jobs.values_mut().for_each(|e| e.again = true)
+                    Self::try_again(&mut self.state(), None)
                 }
                 // A last word: the window asks once more if the user wants to.
                 window.tell(

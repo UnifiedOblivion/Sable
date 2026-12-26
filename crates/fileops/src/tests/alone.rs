@@ -36,6 +36,7 @@ pub fn alone(step: Step) -> Option<Scenario> {
         Step::Record(22) => in_use_and_cut,
         Step::Record(24) => put_back_by_hand,
         Step::Record(27) => a_bad_file_and_a_cut,
+        Step::Record(28) => a_drive_that_is_let_alone,
         Step::FlushBack => an_old_file_under_another_name,
         Step::FlushJournal | Step::FlushSwap => a_list_and_a_power_cut,
         Step::FlushAgain => a_stick_after_a_cut,
@@ -561,6 +562,45 @@ fn put_back_by_hand(without: Option<Step>) -> Result<(), String> {
     let over = matches!(r, Outcome::Settled(_));
     is(over && read(&room, "b/1").as_deref() == Some("old"), || {
         format!("asked again: {r:?}")
+    })
+}
+/// A drive fails for file after file, and the process ends while the job waits.
+/// The next worker knows that nobody has said yet to go on. When somebody has,
+/// and that one is cut, the one after it looks after the job as always.
+fn a_drive_that_is_let_alone(without: Option<Step>) -> Result<(), String> {
+    let names: Vec<_> = (0..20).map(|n| format!("a/{n:02}")).collect();
+    let mut all: Vec<_> = names.iter().map(|n| (n.as_str(), "bad")).collect();
+    all.push(("b/", ""));
+    let rules = |r: &Room| Rules {
+        always: vec![(Call::Copy, r"\a\".into(), 1117)],
+        without,
+        ..two_drives(r)
+    };
+    let (room, w) = world("let-alone", &all, rules);
+    let names: Vec<_> = names.iter().map(String::as_str).collect();
+    let id = begin(&w, &copy(&room, &names, "b"), replace);
+    let r = w.engine.run(id, &Unwatched, false);
+    is(r == Outcome::Halted(Trouble::Failing), || format!("{r:?}"))?;
+    drop(w);
+    let waits = |w: &World| w.engine.job(id).unwrap().fails;
+    let w = World::new(&room, rules(&room)).unwrap();
+    is(waits(&w), || "nobody knows that it waits".into())?;
+    let calls = w.lab.count();
+    drop(w);
+    let w = World::new(
+        &room,
+        Rules {
+            // Some calls later it is at work again.
+            stop: Some(Stop::After(calls + 12)),
+            ..rules(&room)
+        },
+    );
+    let w = w.unwrap();
+    w.engine.run(id, &Unwatched, true);
+    drop(w);
+    let w = World::new(&room, rules(&room)).unwrap();
+    is(!waits(&w), || {
+        "it was cut, and nobody looks after it".into()
     })
 }
 /// The drive cannot read one file, and then the process ends. The next one says

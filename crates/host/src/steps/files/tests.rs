@@ -542,6 +542,33 @@ fn a_worker_that_always_dies_is_not_started_for_ever() {
     assert_eq!(s.room.names("b").len(), 30);
     s.end()
 }
+/// A drive fails for one file after the other, and the job waits. Whoever joins
+/// asks nothing more of that drive. The button of the Notch does.
+#[test]
+fn only_the_button_goes_on_with_a_drive_that_fails() {
+    let mut s = Stage::new("notch-fails");
+    let file = |i| s.room.file(&format!("a/{i}.txt"), "x");
+    let from = (0..20).map(file).collect();
+    s.room.folder("b");
+    *s.room.rules.broken.lock().unwrap() = Some(("*", 1117));
+    let n = s.copy(from, "b");
+    let again = Key::Offer(words::AGAIN.into());
+    s.until("the button", |app| app.deed_steps().key() == Some(&again));
+    let failing = Stands::Halted(fileops::job::Trouble::Failing);
+    assert_eq!(s.job(n).unwrap().state, failing);
+    // From here on every file that is tried is copied.
+    *s.room.rules.broken.lock().unwrap() = None;
+    s.jobs().join();
+    wait(&mut s.app, 0.5);
+    assert_eq!(s.room.names("b"), [""; 0]);
+    s.app.deed_press(Control::Offer);
+    s.until("the end", |app| {
+        app.deeds.files.job(n).is_some_and(Job::is_over)
+    });
+    // Four are read at once, so up to three more than eight had failed.
+    assert!((9..=12).contains(&s.room.names("b").len()));
+    s.end()
+}
 /// A stick comes back while nobody listens here, and a window has its job done
 /// with it. Whoever joins later is told of open jobs alone, so it asks for the
 /// one it knew.
@@ -568,7 +595,7 @@ fn a_job_that_ended_unheard_does_not_wait_for_ever() {
     s.room.is_quiet();
     *s.room.rules.gone.lock().unwrap() = None;
     s.slow(0);
-    window.jobs.again();
+    window.jobs.again(n);
     window.until(|b| b.job(n).is_some_and(Job::is_over));
     window.jobs.seen(n);
     // Only now does the ring come through.

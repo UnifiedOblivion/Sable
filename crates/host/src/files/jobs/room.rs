@@ -55,7 +55,8 @@ pub struct Rules {
     pub other: Mutex<Option<PathBuf>>,
     /// Nobody may open this folder.
     pub closed: Mutex<Option<PathBuf>>,
-    /// The file of this name cannot be copied, and what Windows says of that.
+    /// The file of this name cannot be copied, or none where that is `*`, and
+    /// what Windows says of that.
     pub broken: Mutex<Option<(&'static str, u32)>>,
     /// These have the file open, whoever asks.
     pub held: Mutex<Vec<Holder>>,
@@ -363,7 +364,7 @@ impl Sys for Pretend {
         }
         self.there(to.0, Call::Copy)?;
         let broken = *self.rules.broken.lock().unwrap();
-        if let Some((_, code)) = broken.filter(|b| from.1.os() == b.0) {
+        if let Some((_, code)) = broken.filter(|b| b.0 == "*" || from.1.os() == b.0) {
             return Err(Fault::new(Call::Copy, code));
         }
         self.real.copy(from, to, told)

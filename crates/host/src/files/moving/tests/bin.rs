@@ -286,6 +286,37 @@ fn a_drive_that_comes_back_is_enough() {
     })
 }
 
+/// A drive fails for one file after the other, and the job waits. A window that
+/// comes and a drive that comes ask nothing more of it. The button does.
+#[test]
+fn only_the_button_goes_on_with_a_drive_that_fails() {
+    on_stage(|| {
+        let room = Room::new("fails");
+        let file = |i| room.file(&format!("from/{i}.txt"), "x");
+        let from = (0..20).map(file).collect();
+        room.folder("to");
+        open_in(&room, "from");
+        *room.rules.broken.lock().unwrap() = Some(("*", 1117));
+        bring(Ask::Copy(from, room.at("to"), false));
+        let there = until(20000, says("Try again"));
+        assert!(there, "{}", manager(how_it_is).unwrap());
+        // From here on every file that is tried is copied.
+        *room.rules.broken.lock().unwrap() = None;
+        manager(|m| {
+            m.moving.as_ref().unwrap().jobs.join();
+            m.post.send(News::Drives(vec![]))
+        });
+        assert!(!until(500, |_| !room.names("to").is_empty()));
+        press_named("Try again");
+        let there = until(8000, no_jobs);
+        assert!(there, "{}", manager(how_it_is).unwrap());
+        // Four are read at once, so up to three more than eight had failed.
+        assert!((9..=12).contains(&room.names("to").len()));
+        leave();
+        room.end()
+    })
+}
+
 /// The folder it was in leads to another one by now. The file is chosen there
 /// if that is the one in the window, and otherwise it is said where it is.
 #[test]

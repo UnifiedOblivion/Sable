@@ -567,6 +567,9 @@ pub enum Record {
     /// A drive could not read or write these copies, and that is how they have
     /// ended. No later worker asks the drive for them once more by itself.
     Broken = 27 (items: Vec<(u32, Trouble)>),
+    /// It waits because its drive fails for one file after the other, and all
+    /// that was done is on the disk. Or it does not any more.
+    Fails = 28 (is: bool),
 }
 }
 
@@ -612,6 +615,9 @@ pub struct Job {
     pub cleared: bool,
     /// The user has seen how it ended.
     pub seen: bool,
+    /// Its drive fails for one file after the other. No worker asks more of it
+    /// before the user says so.
+    pub fails: bool,
 }
 impl Job {
     pub fn new(id: JobId, plan: Plan) -> Self {
@@ -623,6 +629,7 @@ impl Job {
             settled: None,
             cleared: false,
             seen: false,
+            fails: false,
         }
     }
     /// Take in one record. False when it cannot be about this job.
@@ -715,6 +722,7 @@ impl Job {
             }
             Record::Cleared => self.cleared = true,
             Record::Seen => self.seen = true,
+            Record::Fails(is) => self.fails = is,
         }
         fits
     }

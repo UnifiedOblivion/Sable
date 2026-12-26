@@ -12,6 +12,7 @@ mod clip;
 mod drag;
 mod drops;
 mod truth;
+mod unpacked;
 mod words;
 
 const PLAIN: Mods = Mods {
@@ -36,7 +37,10 @@ fn join(room: &Arc<Room>) {
         let (post, joins) = (m.post.clone(), m.post.clone());
         let jobs = Jobs::new(&room.home(), room.start(), move || post.send(News::Jobs));
         let ear = Ear::new(move || joins.send(News::Worker)).unwrap();
-        m.moving = Some(Moving::new(jobs, Some(ear), m.post.clone()))
+        let mut moving = Moving::new(jobs, Some(ear), m.post.clone());
+        // All rooms lie in the real one.
+        moving.drags.temp = Some(room.folder("temp"));
+        m.moving = Some(moving)
     });
 }
 /// Do something in the first window as if a person did.

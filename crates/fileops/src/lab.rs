@@ -184,6 +184,8 @@ pub struct Rules {
     pub windows: bool,
     /// Folders of the room where only an administrator may write.
     pub protected: Vec<PathBuf>,
+    /// Folders inside of those where everybody may write, as below `C:\`.
+    pub open: Vec<PathBuf>,
     /// Folders of the room that stand for other volumes.
     pub volumes: Vec<(PathBuf, Volume)>,
     pub never: Vec<VolumeId>,
@@ -223,6 +225,7 @@ impl Default for Rules {
             orders: vec![],
             windows: false,
             protected: vec![],
+            open: vec![],
             volumes: vec![],
             never: vec![],
             space: None,
@@ -958,7 +961,9 @@ impl Sys for Lab {
                     return Err(Fault::new(Call::Folder, no_drive(Call::Folder)));
                 }
                 let dos = plain(&folder.dos);
-                if will == Will::Change && self.rules.protected.iter().any(|p| dos.starts_with(p)) {
+                let is_in = |all: &[PathBuf]| all.iter().any(|p| dos.starts_with(p));
+                let shut = is_in(&self.rules.protected) && !is_in(&self.rules.open);
+                if will == Will::Change && shut {
                     return Err(Fault::new(Call::Folder, 5));
                 }
                 Ok(folder)

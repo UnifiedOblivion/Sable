@@ -203,7 +203,7 @@ impl Manager {
             return;
         };
         if job.is_halted() {
-            return moving.jobs.again();
+            return moving.jobs.again(number);
         }
         // It may have gone on meanwhile, or this one was pressed twice.
         let handled = moving.mine.get(&number).map(|m| &m.handled);
