@@ -485,7 +485,7 @@ impl Listening {
             .spawn(move || {
                 let dead = || {
                     let _turn = Turn::wait(&root);
-                    claim::starts_nothing(&root, &World::real())
+                    claim::dead_verbs(&root, &World::real())
                 };
                 let mend = || {
                     carry_out(Wish::Mend);

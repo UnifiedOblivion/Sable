@@ -1260,7 +1260,7 @@ impl Running {
             };
             let dead = || {
                 looked.fetch_add(1, SeqCst);
-                starts_nothing(&root, &world())
+                dead_verbs(&root, &world())
             };
             let repair = || {
                 mend(&root.pen().unwrap(), &world()).unwrap();

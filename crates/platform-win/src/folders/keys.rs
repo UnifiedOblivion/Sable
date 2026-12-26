@@ -18,8 +18,9 @@ pub struct Pace {
     pub quiet: Duration,
     /// One that never is quiet is not waited for any longer than this.
     pub longest: Duration,
-    /// It is put right as often as this, in this time. Who still undoes it
-    /// then means it, or cannot help it.
+    /// One verb is put right as often as this, in this time. Who still undoes
+    /// it then means it, or cannot help it. Another verb that dies for the
+    /// first time is no such thing: an uninstaller may take its time.
     pub tries: (usize, Duration),
 }
 impl Pace {
@@ -31,14 +32,14 @@ impl Pace {
 }
 
 /// Put it right each time a verb of Sable's starts nothing any more, until the
-/// end. `dead` says whether that is so. It is asked at the beginning and after
-/// every change, once nobody writes. True when it was given up, because it did
-/// not last.
+/// end. `dead` names the verbs that start nothing. It is asked at the beginning
+/// and after every change, once nobody writes. True when it was given up,
+/// because it did not last.
 pub fn listen(
     root: &Root,
     end: &End,
     pace: &Pace,
-    dead: impl Fn() -> bool,
+    dead: impl Fn() -> Vec<String>,
     mut repair: impl FnMut(),
 ) -> bool {
     let hear = |class: Class| root.hear(&format!(r"Classes\{}", class.key())).ok();
@@ -59,7 +60,9 @@ pub fn listen(
         first
     };
     let quiet = pace.quiet.as_millis() as u32;
-    let mut tries: Vec<Instant> = vec![];
+    let (most, within) = pace.tries;
+    // Each verb that was put right, and when.
+    let mut tries: Vec<(String, Instant)> = vec![];
     loop {
         let from = Instant::now();
         loop {
@@ -69,12 +72,15 @@ pub fn listen(
                 _ => break,
             }
         }
-        if dead() {
-            tries.retain(|at| at.elapsed() < pace.tries.1);
-            if tries.len() == pace.tries.0 {
+        let dead = dead();
+        if !dead.is_empty() {
+            tries.retain(|(_, at)| at.elapsed() < within);
+            let often = |verb: &String| tries.iter().filter(|(v, _)| v == verb).count() >= most;
+            if dead.iter().any(often) {
                 return true;
             }
-            tries.push(Instant::now());
+            let now = Instant::now();
+            tries.extend(dead.into_iter().map(|verb| (verb, now)));
             repair();
             // Whether it lasts is looked at in the same way.
             continue;
