@@ -4,7 +4,7 @@ use crate::{Key, Mods, Verb};
 
 /// What a screen reader calls the menu, and the text that is typed in it.
 pub const MENU: &str = "Menu";
-pub const FIND: &str = "Find in the menu";
+pub const FIND: &str = "Find in menu";
 pub const OPEN: &str = "Open";
 pub const OPEN_TAB: &str = "Open in new tab";
 pub const OPEN_TABS: &str = "Open in new tabs";
@@ -19,9 +19,9 @@ pub const TERMINAL: &str = "Open in terminal";
 pub const PROPERTIES: &str = "Properties";
 pub const MORE: &str = "More options";
 /// For what was found in a folder below: go to the folder it lies in.
-pub const REVEAL: &str = "Show in its folder";
+pub const REVEAL: &str = "Show in folder";
 /// Beside what cannot be done among the files of several folders.
-pub const NOT_FOUND: &str = "not in a search";
+pub const NOT_FOUND: &str = "not available in search";
 pub const SORT: &str = "Sort by";
 pub const HIDDEN: &str = "Show hidden files";
 pub const REFRESH: &str = "Refresh";
@@ -53,10 +53,10 @@ pub fn act(act: Act) -> &'static str {
         Act::Paste => "Paste",
         Act::Rename => "Rename",
         Act::Recycle => "Delete",
-        Act::Delete => "Delete for good",
+        Act::Delete => "Delete permanently",
         Act::NewFolder => "New folder",
         Act::Restore => "Restore",
-        Act::EmptyBin => "Empty the Recycle Bin",
+        Act::EmptyBin => "Empty Recycle Bin",
     }
 }
 /// What can be done with files the right button has let go over a folder.
@@ -77,7 +77,7 @@ pub fn rest(n: usize) -> String {
 /// A program that did not answer, or ended, and is not asked any more. The
 /// row asks it again.
 pub fn left_out(name: &str) -> String {
-    format!("{name} did not answer. Try again")
+    format!("{name} didn’t respond. Try again")
 }
 /// At the foot of the window: what was chosen ended with a fault of the
 /// program it belongs to.

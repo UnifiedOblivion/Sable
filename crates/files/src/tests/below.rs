@@ -212,7 +212,7 @@ fn it_is_copied_cut_and_thrown_away() {
     each(|s, i| {
         let at = s.row(i, false);
         let m = menu(s, at);
-        let what = m.rows[row_of(&m, "Delete for good")].what.clone();
+        let what = m.rows[row_of(&m, "Delete permanently")].what.clone();
         assert!(s.f.carry_out(&m.wish.on, &what));
         match change(s) {
             Change::Delete(paths) => paths,
@@ -366,7 +366,7 @@ fn the_menu_is_about_it_and_leads_to_its_folder() {
         let mut s = on_stage();
         let at = s.row(i, false);
         let mut m = menu(&mut s, at);
-        let r = m.row_at(row_of(&m, "Show in its folder"));
+        let r = m.row_at(row_of(&m, "Show in folder"));
         m.down((r.x + 60., r.mid()));
         let Said::Do(what) = m.up((r.x + 60., r.mid())) else {
             panic!()
@@ -468,7 +468,7 @@ fn several_of_different_folders_are_each_meant_by_their_own_path() {
     let On::Files(p) = &m.wish.on else { panic!() };
     assert!(p.scattered && p.names().is_none());
     assert_eq!(p.paths(), PATHS.map(PathBuf::from));
-    assert!(m.rows.iter().all(|r| r.name != "Show in its folder"));
+    assert!(m.rows.iter().all(|r| r.name != "Show in folder"));
     // The command says why it does not.
     s.f.act(Deed::Reveal);
     assert_eq!(s.f.note.as_deref(), Some(words::SEVERAL_FOLDERS))
