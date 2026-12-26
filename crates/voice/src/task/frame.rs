@@ -1072,8 +1072,13 @@ impl Frame {
                     window: &view.window,
                     search: own::search_box(&row.name),
                 };
-                // What stood in the field before is the host's to ask about.
-                if !text.is_empty() && !own::is_theirs(&self.said, self.own, text, &to) {
+                // What stood in the field before is the host's to ask about,
+                // but for a text that only takes it away.
+                let theirs = match text.is_empty() {
+                    true => row.empty || self.clears(to.search),
+                    false => own::is_theirs(&self.said, self.own, text, &to),
+                };
+                if !theirs {
                     outside.push(Shown::Text {
                         field: row.shown(step.on),
                         text: text.clone(),
@@ -1111,6 +1116,13 @@ impl Frame {
         }
     }
 
+    /// Whether they want a field emptied, or look for something else than what
+    /// a search box still has in it.
+    fn clears(&self, search: bool) -> bool {
+        let parts = self.said.parts.iter().filter(|p| !p.out());
+        let mut parts = parts.filter(|p| p.says(CLEARS) || search && (p.seeks || p.says(SEEKS)));
+        parts.next().is_some()
+    }
     /// The words of a name that say something, without the name of an app
     /// they stand in: "Mute", not "the" and not "Discord".
     fn telling(&self, name: &str) -> Vec<String> {
@@ -1589,6 +1601,8 @@ struct Row {
     name: String,
     kind: String,
     on: Option<bool>,
+    /// A field, and the list says that nothing is in it.
+    empty: bool,
 }
 impl Row {
     /// A number that stands in front of two lines names none, so that a name
@@ -1624,6 +1638,7 @@ impl Row {
                     "off" => Some(false),
                     _ => None,
                 },
+                empty: state.trim() == "empty",
             })
         }
         found

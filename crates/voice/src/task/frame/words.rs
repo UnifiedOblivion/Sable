@@ -542,6 +542,11 @@ pub const SPOTS: &[&str] = &[
 pub const SMALL: [&[&str]; 11] = [
     TOWARDS, ARTICLES, FIELDS, FILLERS, BESIDE_IT, JOINS, MARKS, WRITES, SEEKS, AROUND, PUTS,
 ];
+/// Takes away what stands in a field.
+pub const CLEARS: &[&str] = &[
+    "clear|empty|erase|wipe|delete|remove|leere|leeren|losch*|entfern*|efface*|vide|vider|supprime*|borra*|vacia*|limpia*|elimina*|cancella*|svuota*|apaga*|limpa*|exclui*|wis|leeg*|verwijder*|wyczysc*|usun*|очист*|удали*|сотри*|temizle*|sil",
+    "消して|消去|削除|クリア|清空|清除|删除|刪除|지워|지우|삭제|비워",
+];
 /// A field to search with. What is written there is told to nobody.
 pub const SEARCHES: &[&str] = &[
     "search*|find|filter|such*|recherch*|busca*|cerca|ricerca|pesquis*|zoek*|szukaj*|поиск*|пошук|ara|sok|sog|haku|hledat|kereses|検索|搜索|搜尋|검색",

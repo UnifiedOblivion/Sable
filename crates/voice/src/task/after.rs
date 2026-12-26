@@ -279,3 +279,37 @@ fn what_is_not_to_be_written_is_not() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+// ---- What a field held before ----
+
+#[test]
+fn a_field_is_cleared_only_where_they_said_so() {
+    let clears = |said: &str, field: &str| {
+        let list = format!("List 1\n1 field {field}\n");
+        let seen = after(said, "Discord", vec![write("")], &list, "“Discord”");
+        (seen.did.len() > 1, seen.asked.len())
+    };
+    for said in [
+        "Mute me in Discord",
+        "write “hello” to Anna in Discord",
+        "mute me in Discord but don't clear the message",
+        "search Discord for the release notes",
+    ] {
+        let field = "\"Message to the search team\" has text";
+        assert_eq!(clears(said, field), (false, 1), "{said}");
+    }
+    for (said, field) in [
+        ("clear the message in Discord", "\"Message\" has text"),
+        ("empty the search box in Discord", "\"Search\" has text"),
+        ("lösch die Nachricht in Discord", "\"Nachricht\" has text"),
+        // The old search goes where another one is wanted.
+        (
+            "search Discord for the release notes",
+            "\"Search\" has text",
+        ),
+        // Nothing is in it.
+        ("Mute me in Discord", "\"Message\" empty"),
+    ] {
+        assert_eq!(clears(said, field), (true, 0), "{said}");
+    }
+}
