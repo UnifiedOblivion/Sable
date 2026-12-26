@@ -459,3 +459,41 @@ impl Manager {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::files::jobs::room::Room;
+
+    /// A junction in a folder that is held is held itself. What it leads to is
+    /// neither opened nor looked through, wherever that is.
+    #[test]
+    fn what_a_junction_leads_to_is_not_held() {
+        let room = Room::new("heldlink");
+        let file = room.file("dropped/a.txt", "a");
+        let far = room.file("temp/b.txt", "b");
+        let way = room.at("dropped/way out");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&way, &room.at("temp")])
+            .output();
+        assert!(made.unwrap().status.success());
+        let kept = Arc::new(Kept {
+            later: None,
+            effect: COPY,
+            failed: Default::default(),
+            held: Mutex::default(),
+            waits: AtomicBool::new(true),
+        });
+        let folder = [room.at("dropped")];
+        let is_held = hold_all(&folder, &room.at("home"), &Arc::downgrade(&kept));
+        let count = kept.held.lock().unwrap().len();
+        let writes = |p: &Path| std::fs::OpenOptions::new().write(true).open(p).is_ok();
+        let (near, beyond) = (writes(&file), writes(&far));
+        drop(kept);
+        std::fs::remove_dir(&way).unwrap();
+        room.end();
+        assert_eq!((is_held, count), (true, 3), "the folder, its file, the way");
+        assert!(!near && beyond);
+    }
+}
