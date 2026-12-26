@@ -195,6 +195,29 @@ pub fn icon(c: &Canvas, icon: &Arc<Image>, at: (f32, f32), size: f32, alpha: f32
     }
     c.fade(alpha, || c.put(icon, at))
 }
+/// The arrow over the icon of a shortcut, at its foot on the left. It is drawn
+/// once for each size and kept.
+pub fn arrow(c: &Canvas, (x, y): (f32, f32), size: f32, alpha: f32) {
+    const PAPER: u32 = 0xf6f8fc;
+    const BLUE: u32 = 0x1450b8;
+    let edge = c.snap((size * 0.4).clamp(9., 28.));
+    let _own = c.own_colours();
+    c.fade(alpha, || {
+        let at = (x, y + size - edge);
+        c.stamp(key(8, 0, 0), at, (edge, edge), |c| {
+            let to = |v: f32| v * edge;
+            let wide = to(0.13).max(1.2);
+            let line = |a: (f32, f32), b: (f32, f32)| {
+                c.line(to(a.0), to(a.1), to(b.0), to(b.1), wide, BLUE, 1.)
+            };
+            c.fill(0., 0., edge, edge, to(0.2), PAPER, 1.);
+            c.ring(0., 0., edge, edge, to(0.2), BLUE, 0.35, c.px);
+            line((0.26, 0.74), (0.7, 0.3));
+            line((0.36, 0.27), (0.76, 0.27));
+            line((0.73, 0.25), (0.73, 0.64))
+        })
+    })
+}
 /// A picture of a file, with a line around it where it would run into the
 /// sheet, and something to stand on where it could not be seen.
 pub fn picture(c: &Canvas, s: &Skin, (image, ground): (&Arc<Image>, Ground), at: Rect, alpha: f32) {

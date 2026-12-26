@@ -7,7 +7,7 @@ use platform_win::{
         ALWAYS, AWAY, HERE,
     },
 };
-use std::{borrow::Cow, fmt::Write};
+use std::{borrow::Cow, fmt::Write, path::Path};
 
 pub const NEW_TAB: &str = "New tab";
 pub const CLOSE_TAB: &str = "Close tab";
@@ -261,6 +261,9 @@ pub fn rename_all(changed: usize) -> String {
         n => format!("Rename {}", counted(n)),
     }
 }
+/// The folder was read again before Enter, and the new names are not those that
+/// were seen.
+pub const OTHER_NAMES: &str = "The folder changed. Check the new names";
 /// How many new names cannot be given.
 pub fn clashes(bad: usize) -> String {
     match bad {
@@ -771,6 +774,12 @@ pub fn not_found(name: &str, near: Option<&str>) -> State {
         step: "Open it",
     }
 }
+/// The name of a folder, or the drive where it has none.
+pub(crate) fn last_of(path: &Path) -> Cow<'_, str> {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+}
 fn nearest(near: &str) -> String {
     format!("The nearest existing folder is {near}.")
 }
@@ -781,16 +790,11 @@ pub fn trouble(t: &Trouble, name: &str) -> State {
         step,
     };
     match t {
-        Trouble::Gone(above) => {
-            let near = above
-                .file_name()
-                .map_or_else(|| above.to_string_lossy(), |n| n.to_string_lossy());
-            State {
-                title: format!("{name} is no longer there"),
-                more: nearest(&near),
-                step: "Open it",
-            }
-        }
+        Trouble::Gone(above) => State {
+            title: format!("{name} is no longer there"),
+            more: nearest(&last_of(above)),
+            step: "Open it",
+        },
         Trouble::Refused => state(
             format!("You don’t have permission to open {name}"),
             "Windows restricts this folder to other accounts.",

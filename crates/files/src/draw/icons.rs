@@ -1,6 +1,7 @@
 //! The files of a folder as pictures, in a grid.
 use super::{marks, rows::Inks, Skin};
 use crate::{
+    choices::LINK,
     grid::LINE,
     tile::{self, Tile},
     Files, Folder, PaneLayout, Part, Spot,
@@ -133,7 +134,10 @@ impl Files {
         let own = f.icons.get(&entry).and_then(Option::as_ref);
         let kind = || shared.kinds.of(ending, px)?.icon.as_ref();
         if let Some(icon) = own.or_else(kind) {
-            marks::icon(c, icon, (x, y), size, inks.alpha)
+            marks::icon(c, icon, (x, y), size, inks.alpha);
+            if ending == LINK {
+                marks::arrow(c, (x, y), size, inks.alpha)
+            }
         }
     }
     fn draw_words(&self, c: &Canvas, s: &Skin, (f, entry): (&Folder, u32), t: &Tile, inks: Inks) {

@@ -142,6 +142,9 @@ pub struct Pane {
     /// In the place of a folder: Home or This PC.
     pub page: Option<Page>,
     pub trouble: Option<Trouble>,
+    /// The folder whose files it had last. Of no other can it say that it was
+    /// ever there.
+    had: PathBuf,
     pub going: Option<Going>,
     /// What is in sight is only what was read of it so far.
     pub partly: bool,
@@ -184,6 +187,7 @@ impl Pane {
             folder: None,
             page: None,
             trouble: None,
+            had: PathBuf::new(),
             going: None,
             partly: false,
             back: vec![],
@@ -376,6 +380,10 @@ impl Pane {
             }
         }
         visit
+    }
+    /// Whether the folder it is in was ever seen here.
+    pub(crate) fn was_there(&self) -> bool {
+        self.had == self.path
     }
     /// Let the files go. The pane reads them again when it is next seen.
     pub(crate) fn let_go(&mut self) -> Vec<Want> {
@@ -595,6 +603,9 @@ impl Pane {
         }
         let sort = self.sort();
         self.order = None;
+        if answer.is_ok() {
+            self.had = going.path.clone()
+        }
         if going.then == Then::Again && self.folder.is_some() {
             match answer {
                 Ok(new) => {

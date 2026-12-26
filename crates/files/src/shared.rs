@@ -216,6 +216,28 @@ impl Shared {
         let pin = self.pins.iter().find(pinned).map(|p| p.path.clone());
         pin.or_else(|| self.drives.iter().find(drive).map(|d| d.root.clone()))
     }
+    /// What Windows itself goes by for a folder it gives everyone, for the case
+    /// that nobody has pinned it, and what starts its Control Panel. That one is
+    /// known by its English name alone.
+    pub fn own_name(&self, text: &str) -> Option<&'static str> {
+        let text = text.trim().to_lowercase();
+        if text == "control panel" {
+            return Some("control");
+        }
+        let is = |home: &Home| {
+            let names = [self.called.home(*home), Some(words::home(*home))];
+            names.iter().flatten().any(|n| n.to_lowercase() == text)
+        };
+        Some(match Home::PINNED.into_iter().find(is)? {
+            Home::Desktop => "shell:Desktop",
+            Home::Downloads => "shell:Downloads",
+            Home::Documents => "shell:Personal",
+            Home::Pictures => "shell:My Pictures",
+            Home::Music => "shell:My Music",
+            Home::Videos => "shell:My Video",
+            Home::Profile => return None,
+        })
+    }
     /// The type of a folder, in the words Windows has for the other types.
     pub fn folder(&self) -> &str {
         self.called.folder().unwrap_or(words::FOLDER)

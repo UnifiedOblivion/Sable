@@ -435,6 +435,88 @@ fn a_program_and_a_page_start_for_whoever_writes_their_name() {
         s.key(Key::Escape, NONE);
     }
 }
+/// A folder that Windows gives everyone is found by its name where nobody has
+/// pinned it, and so is the Control Panel. Windows is asked where it is.
+#[test]
+fn what_everyone_has_is_found_without_a_pin() {
+    let mut s = Stage::new();
+    s.show(r"C:\work", &FEW);
+    s.f.shared.borrow_mut().pins.clear();
+    s.f.shared.borrow_mut().called = Called::sample(&[(Home::Desktop, "Schreibtisch")], "", "", "");
+    let sent = |s: &mut Stage| match s.f.wants().pop() {
+        Some(Want::Follow { ticket, text, .. }) => Some((ticket, text)),
+        _ => None,
+    };
+    for (text, meant) in [
+        ("Desktop", "shell:Desktop"),
+        ("schreibtisch", "shell:Desktop"),
+        ("documents ", "shell:Personal"),
+        ("Control Panel", "control"),
+    ] {
+        s.key(Key::Letter('L'), CTRL);
+        s.text(text);
+        s.key(Key::Enter, NONE);
+        let (ticket, _) = sent(&mut s).unwrap();
+        s.f.followed(ticket, nowhere(r"C:\work"));
+        let (ticket, asked) = sent(&mut s).expect(text);
+        assert_eq!(asked, meant);
+        // It is not there either. That is said once, of what was written.
+        s.f.followed(ticket, nowhere(r"C:\work"));
+        assert!(sent(&mut s).is_none());
+        let state = s.f.address.as_ref().unwrap().trouble.as_ref().unwrap();
+        assert_eq!(state.title, format!("{} wasn’t found", text.trim()));
+        s.key(Key::Escape, NONE)
+    }
+    // It leads to the folder, and the other one starts its program.
+    s.key(Key::Letter('L'), CTRL);
+    for (text, to) in [
+        ("Desktop", Typed::Folder(r"E:\Moved\Desktop".into())),
+        ("control panel", Typed::Program(r"C:\control.exe".into())),
+    ] {
+        s.key(Key::Letter('L'), CTRL);
+        s.text(text);
+        s.key(Key::Enter, NONE);
+        let (ticket, _) = sent(&mut s).unwrap();
+        s.f.followed(ticket, nowhere(r"C:\work"));
+        let (ticket, _) = sent(&mut s).expect(text);
+        s.f.followed(ticket, to.clone());
+        assert!(s.f.address.is_none(), "{text}");
+        match to {
+            Typed::Folder(path) => assert_eq!(s.answer(&FEW), path),
+            _ => assert!(matches!(s.f.wants().pop(), Some(Want::Run(..)))),
+        }
+    }
+}
+/// A window may be sent to a folder that never was. Only what this pane has
+/// shown is no longer there.
+#[test]
+fn a_folder_nobody_has_seen_is_not_found() {
+    let mut s = Stage::new();
+    let gone = |s: &mut Stage| {
+        for want in s.f.wants() {
+            if let Want::Read { ticket, .. } = want {
+                s.f.loaded(ticket, Err(Trouble::Gone(r"C:\work".into())));
+            }
+        }
+        s.f.lay();
+        let state = s.f.state(s.f.at_pane()).unwrap();
+        (state.title, state.more, state.step)
+    };
+    let said = |title: &str| {
+        let more = "The nearest existing folder is work.".to_owned();
+        (title.to_owned(), more, "Open it")
+    };
+    s.f.show(Path::new(r"C:\work\never"), vec![]);
+    assert_eq!(gone(&mut s), said("never wasn’t found"));
+    s.key(Key::F(5), NONE);
+    assert_eq!(gone(&mut s), said("never wasn’t found"));
+    // This one was in sight, and stays the one that was.
+    s.show(r"C:\work\was", &FEW);
+    for _ in 0..2 {
+        s.key(Key::F(5), NONE);
+        assert_eq!(gone(&mut s), said("was is no longer there"))
+    }
+}
 /// Nobody knows whether something was ever there.
 #[test]
 fn what_is_not_there_is_not_found() {

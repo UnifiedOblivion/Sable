@@ -47,6 +47,8 @@ pub struct Address {
     following: u64,
     /// What is followed is the text itself, by Enter, and nothing of the list.
     written: bool,
+    /// Windows was asked by its own name for what the text means.
+    asked: bool,
 }
 impl Address {
     /// A list under a control.
@@ -61,6 +63,7 @@ impl Address {
             completing: 0,
             following: 0,
             written: false,
+            asked: false,
         }
     }
     /// From this line on it is about something else: how files are put
@@ -124,6 +127,7 @@ impl Files {
             completing: 0,
             following: 0,
             written: false,
+            asked: false,
         });
         if command {
             self.suggest()
@@ -255,7 +259,7 @@ impl Files {
                 self.tabs[self.tab].pane = a.pane;
                 return self.show(&place.path(), vec![]);
             }
-            (a.following, a.written) = (ticket, written);
+            (a.following, a.written, a.asked) = (ticket, written, false);
             self.want(Want::Follow { ticket, text, here })
         }
     }
@@ -269,7 +273,16 @@ impl Files {
         let to = match to {
             Typed::Program(_) | Typed::Page(_) | Typed::Trouble(_) => {
                 let shared = self.shared.borrow();
-                match shared.folder_called(&a.field.text) {
+                let known = shared.folder_called(&a.field.text);
+                let own = shared.own_name(&a.field.text);
+                if let (None, Some(name), false) = (&known, own, a.asked) {
+                    let here = self.tabs[self.tab].panes[a.pane].path.clone();
+                    let (ticket, text) = (crate::ticket(), name.into());
+                    (a.following, a.asked) = (ticket, true);
+                    drop(shared);
+                    return self.want(Want::Follow { ticket, text, here });
+                }
+                match known {
                     Some(path) => Typed::Folder(path),
                     // Only what somebody has written and sent off starts
                     // anything. A folder of the list that is gone does not.

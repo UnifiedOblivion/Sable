@@ -88,13 +88,17 @@ impl Files {
                 room = at.x - x - 12.
             }
         }
-        if b.bad > 0 {
-            let said = words::clashes(b.bad);
-            let ink = rose(s.sheet);
+        let said = |text: &str, ink: u32| {
             c.line_of(Line {
                 weight: TABULAR,
-                ..line(&said, x, foot + 23., room, TEXT, ink)
+                ..line(text, x, foot + 23., room, TEXT, ink)
             });
+        };
+        if b.bad > 0 {
+            said(&words::clashes(b.bad), rose(s.sheet))
+        } else if let Some(note) = &self.note {
+            // Whoever writes names looks here, and not at the foot of the window.
+            said(note, WHITE)
         }
     }
     /// The old names, and beside each the new one.

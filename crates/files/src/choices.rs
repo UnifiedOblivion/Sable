@@ -132,22 +132,27 @@ impl Choices {
     pub fn title<'a>(&self, list: &'a Listing, entry: u32, given: Option<&'a str>) -> Cow<'a, str> {
         let i = entry as usize;
         let name = given.map_or_else(|| list.shown(i), Cow::Borrowed);
-        if self.endings || list.is(i, FOLDER) {
-            return name;
-        }
         match given {
+            _ if list.is(i, FOLDER) => name,
             Some(_) => self.title_of(name, false),
-            None => without_ending(name, list.extension(list.kind(i))),
+            None => self.without(name, list.extension(list.kind(i))),
         }
     }
     /// The same for a file that stands in no list.
     pub fn title_of<'a>(&self, name: Cow<'a, str>, folder: bool) -> Cow<'a, str> {
-        if self.endings || folder {
+        if folder {
             return name;
         }
         let ending = &name[names::ending_at(&name, false)..];
         let ending = ending.trim_start_matches('.').to_lowercase();
-        without_ending(name, &ending)
+        self.without(name, &ending)
+    }
+    /// The ending of a shortcut is shown to nobody, whatever was chosen.
+    fn without<'a>(&self, name: Cow<'a, str>, ending: &str) -> Cow<'a, str> {
+        match self.endings && ending != LINK {
+            true => name,
+            false => without_ending(name, ending),
+        }
     }
     /// Which files of a folder are shown.
     pub fn seen(&self) -> Seen {
@@ -186,11 +191,13 @@ impl Seen {
 
 /// Files that do something when they are opened, or lead to one that does. A
 /// name that hid this could pass for a letter or a picture.
-const DO: [&str; 28] = [
+const DO: [&str; 27] = [
     "exe", "com", "bat", "cmd", "scr", "pif", "msi", "msix", "appx", "ps1", "vbs", "vbe", "js",
-    "jse", "wsf", "wsh", "hta", "cpl", "msc", "reg", "inf", "jar", "lnk", "url", "scf", "chm",
-    "iso", "dll",
+    "jse", "wsf", "wsh", "hta", "cpl", "msc", "reg", "inf", "jar", "url", "scf", "chm", "iso",
+    "dll",
 ];
+/// A shortcut. It leads to a file, and has an arrow that says so.
+pub(crate) const LINK: &str = "lnk";
 /// A name without its ending, for whoever wants none. It stays where it says
 /// something the person has to know: that a file does something, or that the
 /// name without it would show another ending.
@@ -204,7 +211,8 @@ fn without_ending<'a>(name: Cow<'a, str>, ending: &str) -> Cow<'a, str> {
     let short = |e: &str| e.len() <= 5 && e.bytes().all(|b| b.is_ascii_alphanumeric());
     let another = stem.rsplit_once('.');
     let another = another.is_some_and(|e| is_type(e.1) && short(e.1));
-    if !is_type(ending) || DO.contains(&ending) || another || stem.trim().is_empty() {
+    let stays = DO.contains(&ending) || another && ending != LINK;
+    if !is_type(ending) || stays || stem.trim().is_empty() {
         return name;
     }
     match name {
@@ -260,7 +268,10 @@ fn an_ending_is_left_out_only_where_nothing_is_lost() {
         ("report 1.5.pdf", "pdf", "report 1.5"),
         // It does something, or says that it is something else.
         ("letter.exe", "exe", "letter.exe"),
-        ("letter.lnk", "lnk", "letter.lnk"),
+        // Everybody knows a shortcut by its arrow.
+        ("letter.lnk", "lnk", "letter"),
+        ("photo.jpg.lnk", "lnk", "photo.jpg"),
+        (".lnk", "lnk", ".lnk"),
         ("photo.jpg.txt", "txt", "photo.jpg.txt"),
         ("all.tar.gz", "gz", "all.tar.gz"),
         (".gitignore", "", ".gitignore"),
