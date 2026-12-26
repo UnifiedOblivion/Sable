@@ -10,6 +10,7 @@ Read `CONTRIBUTING.md` for setup, checks and releases, `PRODUCT.md` for what eac
 - The package in `crates/host` is called `sable`, not `host`, and it is a program without a library: `cargo test --locked -p sable --bin sable <name>`. Every other package has the name of its folder.
 - Other builds often run on the same PC. Set `CARGO_BUILD_JOBS=4`, `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0` for every cargo command. Changing the last two between commands compiles everything again.
 - Give each worktree its own `target`. Two branches in one `target` wait for each other and overwrite each other's `sable.exe`.
+- To compare speed between versions, build with `CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_TARGET_DIR=target/light`. Rebuilds take about half as long. Compare the finalists again as full release builds, and never ship a light one.
 
 ## Test
 
