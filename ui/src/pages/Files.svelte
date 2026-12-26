@@ -91,7 +91,7 @@
   <!-- Both rows stay readable when they cannot be turned on, because they say why. -->
   <Row id="open_folders" label="Open folders in Sable" off={!snapshot.writable} hint={opening?.why_not
     ?? 'Folders, drives, This PC, the Recycle Bin, and Windows + E open in Sable, including when opened by other apps. The desktop, Open and Save dialogs, Control Panel, phones, and ZIP files stay with File Explorer. While Sable is closed, or if you turn this off or uninstall Sable, folders open as before.'
-      + (opening?.portable ? ' This is a portable copy. If power is lost while it runs, start it once more before deleting it so Windows can restore folder opening.' : '')}>
+      + (opening?.portable ? ' This is a portable copy. If power is lost while it runs, start it once more before deleting it, or no folder will open on this PC.' : '')}>
     <Switch label="Open folders in Sable" disabled={!opening || opening.busy || (!!opening.why_not && !opening.on)} checked={wanted ?? !!opening?.on} onchange={take}/>
   </Row>
   <Notice text={opening?.trouble} tone="bad" inset/>
@@ -173,7 +173,7 @@
 <h2>Drives left alone</h2>
 <section id="s-files_never" class:found={s.found === 'files_never'}>
   <Row label="Drives Sable leaves alone" hint="For a failing drive or one Sable should stay away from. Sable won’t show, search, read, or change anything on it, in Files or anywhere else. Other apps still can. Matches the drive itself, not its letter."/>
-  <Notice inset tone="bad" text={damaged ? `The list of excluded drives was damaged. Drives Sable still recognizes remain left alone. ${files?.stopped ? 'Until you save a new list, Files won’t change anything on any drive. ' : ''}Choose which drives to leave alone, then save.`
+  <Notice inset tone="bad" text={damaged ? `The list of excluded drives was damaged. Any drives Sable can still read from it are still left alone. ${files?.stopped ? 'Until you save a new list, Files won’t change anything on any drive. ' : ''}Choose which drives to leave alone, then save.`
     : files?.list === 'nobody' ? 'The part of Files that changes files isn’t responding, so this list can’t be changed right now.'
     : files?.refused ? 'Sable couldn’t save this list. Your previous list is still in use.' : ''}>
     {#snippet action()}

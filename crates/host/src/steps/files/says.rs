@@ -124,7 +124,7 @@ pub fn beside(job: &Job, now: f64) -> String {
     match job.state {
         Stands::Waits | Stands::WaitsForWindows(_) if !job.stopping => "Waiting".into(),
         Stands::Leaves if !job.stopping => "Resumes later".into(),
-        Stands::Halted(_) | Stands::Alone => "Paused".into(),
+        Stands::Halted(_) | Stands::Alone => "Stalled".into(),
         _ => {
             let far = words::how_far(job, now);
             far.split(", ").next().unwrap_or_default().into()

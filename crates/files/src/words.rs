@@ -680,7 +680,7 @@ pub const NOTHING_BELOW: &str = "No subfolders here to search";
 pub const NOT_FOUND_BELOW: &str = "Only available for files found in subfolders";
 pub const SEVERAL_FOLDERS: &str = "These items are in different folders";
 /// Paste and a new folder have no place among what was found.
-pub const NO_PLACE: &str = "These items are in different folders. Open one of them first";
+pub const NO_PLACE: &str = "These items are in different folders. Open one of those folders first";
 /// The same for files that are dragged there.
 pub const NO_DROP: &str = "Can’t drop into search results";
 /// Behind the name of a file that was found in a folder below: the way there.

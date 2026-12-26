@@ -415,7 +415,7 @@ pub fn trouble(why: &Trouble) -> String {
             format!("The original file is gone. What was copied is saved as “{name}”")
         }
         Trouble::Lost => "It isn’t where it was or where it was going".into(),
-        Trouble::Left => "It wasn’t deleted. Try deleting it again".into(),
+        Trouble::Left => "It wasn’t deleted. Delete it again if you still want it gone".into(),
         Trouble::Other(code) => format!("Windows returned error {code}"),
         Trouble::Journal(code) => {
             format!("Sable couldn’t save its record of this. Windows returned error {code}")
@@ -424,7 +424,7 @@ pub fn trouble(why: &Trouble) -> String {
         Trouble::NoBin => {
             "The Recycle Bin can’t take it. It can only be deleted permanently".into()
         }
-        Trouble::Unclear => "More than one file matched, so nothing was changed".into(),
+        Trouble::Unclear => "More than one file matched, so none of them was changed".into(),
         Trouble::Needed => "The file it was going to replace couldn’t be copied first".into(),
         Trouble::Unknown => "Windows didn’t report what happened to it. It’s still there".into(),
         Trouble::Streams => "Extra data stored with the file would be lost".into(),
