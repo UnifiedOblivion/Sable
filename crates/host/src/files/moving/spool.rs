@@ -44,6 +44,8 @@ pub enum Fault {
     NoRoom,
     /// The program stopped in the middle, or has not given what it promised.
     Broke,
+    /// It has named files, and of one of them not where it lies.
+    Nowhere,
     /// A name that leads out of the folder, or is none.
     Name(String),
     /// It could not be written. The number is Windows'.

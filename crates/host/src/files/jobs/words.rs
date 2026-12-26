@@ -105,6 +105,11 @@ pub fn broke(who: Option<&str>) -> String {
     let who = who.unwrap_or("The other app");
     format!("Nothing was copied. {who} stopped partway through. Try again there")
 }
+/// Its list has a name that leads nowhere, so none of its files is taken.
+pub fn nowhere(who: Option<&str>) -> String {
+    let who = who.unwrap_or("The other app");
+    format!("Nothing was copied. {who} didn’t say where all of its files are")
+}
 pub fn bad_name(who: Option<&str>, name: &str) -> String {
     let who = who.unwrap_or("The other app");
     plain(format!(

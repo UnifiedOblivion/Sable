@@ -59,6 +59,7 @@ fn lost(why: &Fault, who: Option<&str>) -> Option<String> {
         Fault::Ended => return None,
         Fault::NoRoom => said_as::trouble(&Trouble::Full),
         Fault::Broke => said_as::broke(who),
+        Fault::Nowhere => said_as::nowhere(who),
         Fault::Name(name) => said_as::bad_name(who, name),
         Fault::Kept(code) => said_as::trouble(&Trouble::Other(*code)),
     })

@@ -344,7 +344,7 @@ pub fn take(offer: &Offer, spool: &Spool, to: &Path, far: &Far, moves: bool) -> 
     }
     if offer.is_misnamed() {
         // Not its words or its picture in place of them either.
-        return Got::Lost(Fault::Broke);
+        return Got::Lost(Fault::Nowhere);
     }
     let (name, bytes) = if let Some(picture) = offer.picture() {
         let (bytes, ending) = picture.file();

@@ -152,8 +152,13 @@ fn named_now(offer: &Offer, landed: &Landed) -> Option<Vec<PathBuf>> {
     let (tell, told) = mpsc::channel();
     work::away("names", move || {
         let _ole = Ole::begin();
-        let files = sent.and_then(|s| s.offer()).ok().and_then(|o| o.files());
-        let _ = tell.send(files.filter(|f| !is_left_empty(f, &temp)));
+        let offer = sent.and_then(|s| s.offer()).ok();
+        let files = match offer.as_ref().and_then(|o| o.files()) {
+            Some(files) if !is_left_empty(&files, &temp) => Ok(files),
+            None if offer.is_some_and(|o| o.is_misnamed()) => Err(Fault::Nowhere),
+            _ => Err(Fault::Broke),
+        };
+        let _ = tell.send(files);
         post.send(News::Jobs)
     });
     let is_wanted = |m: &mut Manager| m.is_taking(number) && m.at(window).is_some();
@@ -166,16 +171,16 @@ fn named_now(offer: &Offer, landed: &Landed) -> Option<Vec<PathBuf>> {
         // Somebody has said no in the very turn in which they came.
         named = None
     }
-    manager(|m| match named {
-        Some(None) => m.pasted(Pasted {
+    manager(|m| match &named {
+        Some(Err(why)) => m.pasted(Pasted {
             number,
             to: landed.to.clone(),
             seq: None,
-            got: Got::Lost(Fault::Broke),
+            got: Got::Lost(why.clone()),
         }),
         _ => drop(m.step_of_take(number)),
     });
-    named.flatten()
+    named?.ok()
 }
 /// The folder a file lies in, as Windows itself calls it: with long names, and
 /// without a link on the way.

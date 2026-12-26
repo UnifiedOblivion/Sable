@@ -554,6 +554,32 @@ fn a_partial_list_is_not_a_whole_drop() {
     })
 }
 
+/// The program did not stop anywhere. It has named a file in a way that leads
+/// nowhere, and that is what the line says.
+#[test]
+fn a_list_with_a_bad_name_is_told_as_what_it_is() {
+    use platform_win::exchange::{give, list_of};
+    dragging(|| {
+        let room = Room::new("badname");
+        let first = room.file("temp/one.txt", "one");
+        room.file("here/x.txt", "x");
+        open_in(&room, "here");
+        let object = give(list_of(&[first, "two.txt".into()]), Some(COPY), |_| {});
+        let held = Held::new(&object, 0);
+        held.comes(At::Blank, LEFT);
+        assert_eq!(held.lands(At::Blank, LEFT), NONE);
+        comes(says("Close"));
+        let line = manager(line_of).flatten().unwrap();
+        drop(held);
+        leave();
+        room.end();
+        assert_eq!(
+            line,
+            "Nothing was copied. The other app didn’t say where all of its files are"
+        );
+    })
+}
+
 /// The final DragOver described a copy. Ctrl comes up with the button,
 /// without another DragOver that would have shown the person a move.
 #[test]
