@@ -12,7 +12,7 @@ use platform_win::{
         ask_windows,
         claim::{self, Claim, Class, Standing, World},
         is_built_in,
-        keys::{listen, Pace},
+        keys::{listen, Over, Pace},
         registry::{Fault, Pen, Root},
     },
     pipe::{self, elevated},
@@ -24,10 +24,7 @@ use std::{
     os::windows::io::AsRawHandle,
     path::{Path, PathBuf},
     process::Command,
-    sync::{
-        atomic::{AtomicBool, Ordering::SeqCst},
-        Arc,
-    },
+    sync::{Arc, OnceLock},
 };
 use windows::{
     core::HSTRING,
@@ -471,14 +468,22 @@ pub fn needs_again() -> bool {
 /// this Sable has folders.
 pub struct Listening {
     end: pipe::End,
-    gave_up: Arc<AtomicBool>,
+    over: Arc<OnceLock<Over>>,
 }
 impl Listening {
     /// `tell` is called where it is given up.
     pub fn new(tell: impl FnOnce() + Send + 'static) -> Option<Self> {
-        let (root, end) = (Root::of_this_run()?, pipe::End::new().ok()?);
-        let gave_up = Arc::new(AtomicBool::new(false));
-        let (ends, gives_up) = (end.clone(), gave_up.clone());
+        let mend = || carry_out(Wish::Mend);
+        Self::over(Root::of_this_run()?, Pace::REAL, mend, tell)
+    }
+    fn over(
+        root: Root,
+        pace: Pace,
+        mend: impl Fn() -> End + Send + 'static,
+        tell: impl FnOnce() + Send + 'static,
+    ) -> Option<Self> {
+        let (end, over) = (pipe::End::new().ok()?, Arc::<OnceLock<_>>::default());
+        let (ends, is_over) = (end.clone(), over.clone());
         std::thread::Builder::new()
             .name("folders heard".into())
             .stack_size(128 << 10)
@@ -487,19 +492,18 @@ impl Listening {
                     let _turn = Turn::wait(&root);
                     claim::dead_verbs(&root, &World::real())
                 };
-                let mend = || {
-                    carry_out(Wish::Mend);
-                };
-                if listen(&root, &ends, &Pace::REAL, dead, mend) {
-                    gives_up.store(true, SeqCst);
+                let why = listen(&root, &ends, &pace, dead, || mend() == End::Done);
+                if why != Over::Told {
+                    let _ = is_over.set(why);
                     tell()
                 }
             })
             .ok()?;
-        Some(Self { end, gave_up })
+        Some(Self { end, over })
     }
-    pub fn gave_up(&self) -> bool {
-        self.gave_up.load(SeqCst)
+    /// Why it was given up, once it was.
+    pub fn gave_up(&self) -> Option<Over> {
+        self.over.get().copied()
     }
 }
 impl Drop for Listening {

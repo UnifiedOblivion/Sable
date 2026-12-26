@@ -22,26 +22,39 @@ pub struct Pace {
     /// it then means it, or cannot help it. Another verb that dies for the
     /// first time is no such thing: an uninstaller may take its time.
     pub tries: (usize, Duration),
+    /// After Windows has refused, before it is asked again. The second time it
+    /// is twice as long.
+    pub refused: Duration,
 }
 impl Pace {
     pub const REAL: Self = Self {
         quiet: Duration::from_secs(2),
         longest: Duration::from_secs(60),
         tries: (3, Duration::from_secs(3600)),
+        refused: Duration::from_secs(60),
     };
+}
+/// Why nobody listens any more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Over {
+    Told,
+    /// Somebody undoes it again and again.
+    Undone,
+    /// Windows does not let it be put right.
+    Refused,
 }
 
 /// Put it right each time a verb of Sable's starts nothing any more, until the
-/// end. `dead` names the verbs that start nothing. It is asked at the beginning
-/// and after every change, once nobody writes. True when it was given up,
-/// because it did not last.
+/// end, or until it has to be given up. `dead` names the verbs that start
+/// nothing. It is asked at the beginning and after every change, once nobody
+/// writes. `repair` says whether Windows let it be done.
 pub fn listen(
     root: &Root,
     end: &End,
     pace: &Pace,
     dead: impl Fn() -> Vec<String>,
-    mut repair: impl FnMut(),
-) -> bool {
+    mut repair: impl FnMut() -> bool,
+) -> Over {
     let hear = |class: Class| root.hear(&format!(r"Classes\{}", class.key())).ok();
     let mut ears: Vec<_> = Class::ALL.map(|class| (class, hear(class))).into();
     // The next that comes. What has changed is heard again from then on.
@@ -53,9 +66,12 @@ pub fn listen(
             .map(Ear::event)
             .collect();
         let first = end.or_one_of(&events, wait);
-        if let First::Other(i) = first {
-            let (class, ear) = &mut ears[i];
-            *ear = hear(*class)
+        match first {
+            First::Other(i) => {
+                let (class, ear) = &mut ears[i];
+                *ear = hear(*class)
+            }
+            First::End | First::Nobody => {}
         }
         first
     };
@@ -63,30 +79,43 @@ pub fn listen(
     let (most, within) = pace.tries;
     // Each verb that was put right, and when.
     let mut tries: Vec<(String, Instant)> = vec![];
+    let mut refused = 0;
     loop {
         let from = Instant::now();
         loop {
             match next(quiet) {
-                First::End => return false,
+                First::End => return Over::Told,
                 First::Other(_) if from.elapsed() < pace.longest => {}
                 _ => break,
             }
         }
         let dead = dead();
-        if !dead.is_empty() {
-            tries.retain(|(_, at)| at.elapsed() < within);
-            let often = |verb: &String| tries.iter().filter(|(v, _)| v == verb).count() >= most;
-            if dead.iter().any(often) {
-                return true;
+        if dead.is_empty() {
+            refused = 0;
+            if next(INFINITE) == First::End {
+                return Over::Told;
             }
-            let now = Instant::now();
-            tries.extend(dead.into_iter().map(|verb| (verb, now)));
-            repair();
-            // Whether it lasts is looked at in the same way.
             continue;
         }
-        if next(INFINITE) == First::End {
-            return false;
+        tries.retain(|(_, at)| at.elapsed() < within);
+        let often = |verb: &String| tries.iter().filter(|(v, _)| v == verb).count() >= most;
+        if dead.iter().any(often) {
+            return Over::Undone;
         }
+        if repair() {
+            refused = 0;
+            let now = Instant::now();
+            tries.extend(dead.into_iter().map(|verb| (verb, now)))
+        } else {
+            refused += 1;
+            if refused == most {
+                return Over::Refused;
+            }
+            // What changes meanwhile is heard afterwards.
+            if end.comes_within((pace.refused * refused as u32).as_millis() as u32) {
+                return Over::Told;
+            }
+        }
+        // Whether it lasts is looked at in the same way.
     }
 }
