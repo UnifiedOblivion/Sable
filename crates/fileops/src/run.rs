@@ -1586,16 +1586,26 @@ impl<'a> Run<'a> {
             let same = !takes(sys, Step::ProofAgain) || self.proven(n, &held, target, &to.name)?;
             same.then_some((held, new)).ok_or(Trouble::Differs)
         };
-        let proof = proven();
-        self.leaving()?;
+        // Somebody has ended the job, before the cut or since. It has arrived,
+        // and what it was made from stays as well.
+        let proof = match self.job.cancelled || self.watch.stop() {
+            true => Err(Trouble::Left),
+            false => proven(),
+        };
         match proof {
-            Err(why) => self.note(n, Note::Stays(why)),
+            Err(why) => {
+                self.leaving()?;
+                self.note(n, Note::Stays(why))
+            }
             Ok((held, _new)) => {
                 self.put(vec![
                     Record::Proven(vec![n as u32]),
                     Record::Removing(vec![n as u32]),
                 ])?;
-                if let Err(f) = sys.remove(held.file, Some(&held.all)) {
+                // Asked last of all: to write that down takes the disk a while.
+                if self.stopping()? {
+                    self.note(n, Note::Stays(Trouble::Left))
+                } else if let Err(f) = sys.remove(held.file, Some(&held.all)) {
                     self.note(n, Note::Stays(f.into()))
                 }
             }
@@ -1988,7 +1998,7 @@ impl<'a> Run<'a> {
                     Some(made) => {
                         self.unpin();
                         let source = from.clone().zip(self.item(n).was);
-                        match self.take_folder(&to, &made, source)? {
+                        match self.take_folder(&to, &made, source, false)? {
                             Ok(true) => true,
                             // Somebody else's has its name. Without IDs nobody
                             // can say that, and it stays.
@@ -2142,15 +2152,17 @@ impl<'a> Run<'a> {
                 .and_then(|f| {
                     let same = f.look.folder() && (was.id == 0 || f.stamp().same_file(&was));
                     if same {
+                        self.may_remove()?;
                         self.sys.remove(f, None)?
                     }
                     Ok(same)
                 })
         } else {
-            self.take_folder(&from, &was, twin)?
+            self.take_folder(&from, &was, twin, true)?
         };
         self.saw(n, &r);
         match r {
+            Err(Trouble::Other(1235)) if self.stopping()? => self.end(n, End::Cancelled),
             Ok(true) => self.end(n, End::Done),
             Ok(false) => self.fail(n, Trouble::Changed),
             // Gone, or the folder it was in is.
@@ -2163,13 +2175,23 @@ impl<'a> Run<'a> {
         }
         Ok(())
     }
+    /// Asked with the file open and checked, and nothing left to do but to
+    /// remove it: a Cancel up to that moment still holds.
+    fn may_remove(&self) -> Result<(), Trouble> {
+        if self.watch.stop() {
+            return Err(Trouble::Other(1235));
+        }
+        Ok(())
+    }
     /// Remove a folder that has nothing in it, and nothing on it that is not
-    /// also written on `twin`. False when another one has its name.
+    /// also written on `twin`. False when another one has its name. With
+    /// `asks` not after a Cancel, which is what takes back one of ours.
     fn take_folder(
         &mut self,
         at: &At,
         was: &Stamp,
         twin: Option<(At, Stamp)>,
+        asks: bool,
     ) -> Go<Result<bool, Trouble>> {
         let twin = match twin {
             Some((other, stamp)) => self
@@ -2204,6 +2226,9 @@ impl<'a> Run<'a> {
                 .map(hold)
                 .collect::<Option<_>>()
                 .ok_or(Trouble::Streams)?;
+            if asks {
+                self.may_remove()?
+            }
             sys.remove(f, Some(&streams))?;
             Ok(true)
         };
@@ -2506,16 +2531,22 @@ impl<'a> Run<'a> {
         // 6. Only now a source goes, through the handle it was read by.
         let ends = each(self.sys.threads(), placed, |w| {
             let carry = self.item(w.n).act == Act::Carry;
-            let left = w
-                .held
-                .filter(|_| carry)
-                .and_then(|h| self.sys.remove(h.file, Some(&h.all)).err());
+            let left = w.held.filter(|_| carry).and_then(|h| {
+                // Asked before every single one: what has arrived stays, and
+                // so does what it was made from.
+                if self.watch.stop() {
+                    return Some(Trouble::Left);
+                }
+                self.sys.remove(h.file, Some(&h.all)).err().map(Into::into)
+            });
             (w.n, left)
         });
         for (n, left) in ends {
-            if let Some(f) = left {
-                self.saw(n, &Err::<(), _>(f.into()));
-                self.note(n, Note::Stays(f.into()))
+            if let Some(why) = left {
+                if why != Trouble::Left {
+                    self.saw(n, &Err::<(), _>(why.clone()));
+                }
+                self.note(n, Note::Stays(why))
             }
             self.end(n, End::Done)
         }
