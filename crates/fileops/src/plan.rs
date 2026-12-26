@@ -373,7 +373,9 @@ impl Draft {
         let r = sys.folder(&place.place, Will::Take).and_then(|f| {
             let look = sys.open(&f, &from.name, How::Look)?.look;
             // Yes was said to what was shown.
-            if !(look.stamp.same_file(&was) || look.stamp.unchanged(&was)) {
+            let now = prove::shown(sys, &f, &from.name, &look)?;
+            let same = now.unchanged(&was) && now.hash == was.hash;
+            if !(now.same_file(&was) || same) {
                 return Err(Fault::new(Call::Open, CHANGED));
             }
             maker.forever(
@@ -1269,15 +1271,17 @@ impl Maker<'_> {
                 ..Item::new(Act::Recycle)
             };
             let n = self.draft.push(item, None);
-            binned.push((
-                n,
-                src.folder.volume.id,
-                fits_bin(&src.folder.dos.join(name.os())),
-            ));
+            let fits = fits_bin(&src.folder.dos.join(name.os()));
+            binned.push((n, src, name, look, fits));
         }
-        for (n, volume, fits) in binned {
-            let (need, room) = need[&volume];
+        for (n, src, name, look, fits) in binned {
+            let (need, room) = need[&src.folder.volume.id];
             if !room.on || need > room.free || !fits {
+                // Yes will be for this very file. One that cannot be read now
+                // is not known again then, and stays.
+                if let Ok(is) = prove::shown(self.sys, &src.folder, &name, &look) {
+                    self.draft.plan.items[n].was = Some(is)
+                }
                 self.draft.ask(n, Clash::NoBin)
             }
         }
@@ -1285,12 +1289,13 @@ impl Maker<'_> {
     }
     /// Everything below a folder, then the folder. The number of its own item.
     fn forever(&mut self, src: &Src, name: &Name, look: Look, need: Option<usize>) -> Res<usize> {
+        let was = prove::shown(self.sys, &src.folder, name, &look)?;
         let item = |act| Item {
             from: Some(At {
                 folder: src.n,
                 name: name.clone(),
             }),
-            was: Some(look.stamp),
+            was: Some(was),
             link: look.link(),
             folder: look.folder(),
             size: look.stamp.size,

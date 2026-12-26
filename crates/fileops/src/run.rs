@@ -2851,8 +2851,12 @@ impl<'a> Run<'a> {
             Err(f) if f.why() == Why::Missing => return None,
             Err(f) => return Some(Err(self.who(f.at_target(), target, &name))),
         };
-        if takes(self.sys, Step::SameTemp) && !temp.stamp().unchanged(&safe) {
-            return None;
+        if takes(self.sys, Step::SameTemp) {
+            match prove::is_still(self.sys, &temp, &safe) {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(f) => return Some(Err(self.who(f.at_target(), target, &name))),
+            }
         }
         let mut held = None;
         if self.item(n).act == Act::Carry {
@@ -3314,7 +3318,7 @@ impl<'a> Run<'a> {
             }
             let told = |_: u64| self.goes_on(n);
             let r = self.hold(&at, &to.name).and_then(|h| {
-                let same = h.file.stamp().unchanged(&old.stamp);
+                let same = prove::is_still(self.sys, &h.file, &old.stamp)?;
                 let is = prove::hash_of_all(self.sys, &h.file, &h.streams, &told)?;
                 Ok(same.then_some((h, is)))
             });
@@ -4192,12 +4196,17 @@ impl<'a> Run<'a> {
                     return (n, None);
                 }
                 let was = self.item(n).was.unwrap_or_default();
+                // One without a lasting number is read before it goes.
+                let how = match was.hash {
+                    Some(_) => How::Take,
+                    None => How::Remove,
+                };
                 let r = self
-                    .patiently(|| self.sys.open(&at, &from.name, How::Remove))
+                    .patiently(|| self.sys.open(&at, &from.name, how))
                     .map_err(|f| self.who(f, &at, &from.name));
                 let r = r.and_then(|f| {
                     // Checked and removed through one handle.
-                    if !f.stamp().unchanged(&was) {
+                    if !prove::is_still(self.sys, &f, &was)? {
                         return Err(Trouble::Changed);
                     }
                     // Asked before every single one: none of them comes back.
