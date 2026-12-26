@@ -1567,6 +1567,15 @@ fn about_any_app(done: &[Act]) -> bool {
     })
 }
 
+/// The words of a tab that tell it from others: "YouTube" for "the YouTube
+/// tab", and none for "this tab".
+pub fn tab_name(name: &str) -> Vec<String> {
+    let small = |w: &String| {
+        let lists = [TABS, ARTICLES, ON_SCREEN, IN_SIGHT];
+        lists.iter().any(|l| is(w, l))
+    };
+    fold(name).into_iter().filter(|w| !small(w)).collect()
+}
 /// Whether a part says to turn the sound off, or on.
 fn mutes(part: &Part) -> Option<bool> {
     let (on, off) = (part.says(ON), part.says(OFF));

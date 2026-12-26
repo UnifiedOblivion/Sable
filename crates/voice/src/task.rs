@@ -259,6 +259,9 @@ struct Run<'a> {
     unseen: Vec<Act>,
     /// Acts that are done, and how often one of them was called again.
     seen: Vec<Act>,
+    /// Tabs that were closed, or may be: as the model put it, and as the
+    /// person chose where two fitted.
+    closed: Vec<Act>,
     again: usize,
     done: usize,
     questions: usize,
@@ -348,6 +351,7 @@ pub(crate) fn run(
         doing: None,
         unseen: Vec::new(),
         seen: Vec::new(),
+        closed: Vec::new(),
         again: 0,
         done: 0,
         questions: 0,
@@ -405,6 +409,7 @@ pub(crate) fn known(
         doing: None,
         unseen: Vec::new(),
         seen: Vec::new(),
+        closed: Vec::new(),
         again: 0,
         done: 0,
         questions: 0,
@@ -720,14 +725,19 @@ impl Run<'_> {
             let page = page.filter(|p| !self.frame.read() || self.frame.means(p));
             return self.cannot(Act::Cannot { wish, page });
         }
-        if self.unseen.contains(&act) {
+        let closed = self.closed.iter().any(|a| self.same_tab(a, &act));
+        if self
+            .unseen
+            .iter()
+            .any(|a| *a == act || self.same_tab(a, &act))
+        {
             return Next::Failed(
                 "This was tried and its outcome could not be seen. Do not try it again.".into(),
             );
         }
         // A small model now and then calls the same thing again instead of
         // ending. A second note or a second timer is not what was asked for.
-        if self.seen.contains(&act) && !adds_up(&act) {
+        if closed || self.seen.contains(&act) && !adds_up(&act) {
             self.doing = None;
             self.again += 1;
             return if self.again > 1 {
@@ -737,7 +747,8 @@ impl Run<'_> {
             };
         }
         // A no holds for the whole run.
-        if self.refused.iter().any(|no| asks::same(no, &act)) {
+        let same = |no: &Act| asks::same(no, &act) || self.same_tab(no, &act);
+        if self.refused.iter().any(same) {
             self.doing = None;
             return Next::Failed(NOT_AGAIN.into());
         }
@@ -848,6 +859,23 @@ impl Run<'_> {
             }
         };
         Ok(Act::Web { browser, what })
+    }
+    /// Whether two acts close one tab, however a model writes its name and
+    /// that of its browser. Without one it is the browser in front.
+    fn same_tab(&self, a: &Act, b: &Act) -> bool {
+        let front = self.config.front.as_deref();
+        let front = front.filter(|f| understand::is_browser(f, &self.config.apps));
+        let tab = |act: &Act| match act {
+            Act::Web {
+                browser,
+                what: Web::CloseTab(name),
+            } => Some((
+                browser.as_deref().or(front).map(|b| self.named(b)),
+                name.as_deref().map(frame::tab_name).unwrap_or_default(),
+            )),
+            _ => None,
+        };
+        tab(a).is_some_and(|a| tab(b) == Some(a))
     }
     /// An app by its name on this PC, if it is surely one of them.
     fn named(&self, app: &str) -> String {
@@ -969,6 +997,7 @@ impl Run<'_> {
 
     fn carry_out(&mut self, act: Act, last: bool, clock: &Clock) -> Next<Over> {
         let mut act = act;
+        let put = act.clone();
         let app = app_of(&act).map(str::to_owned);
         if let Act::Look {
             find: Some(find), ..
@@ -1028,6 +1057,11 @@ impl Run<'_> {
             (Act::Undo, Outcome::Done { .. } | Outcome::Already { .. }) => self.back.clear(),
             (_, Outcome::Done { says, undo }) if undo.is_some() => self.back.push(says.clone()),
             _ => {}
+        }
+        let tab = matches!(&act, Act::Web { what, .. } if matches!(what, Web::CloseTab(_)));
+        let gone = matches!(outcome, Outcome::Done { .. } | Outcome::Unseen { .. });
+        if tab && gone {
+            self.closed.extend([put, act.clone()])
         }
         match outcome {
             Outcome::Done { says, .. } | Outcome::Already { says } => {

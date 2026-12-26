@@ -461,3 +461,73 @@ fn a_browser_they_named_stays_named() {
     let other = |a: &Act| !matches!(a, Act::Web { browser: Some(b), .. } if b == "Vivaldi");
     assert!(!seen.did.iter().any(other), "{seen:?}");
 }
+#[test]
+fn one_tab_is_closed_once_whatever_its_browser_is_called() {
+    let said = "Read Discord and close the current tab in Chrome";
+    let both = |a, b| vec![close_tab(a, None), close_tab(b, None)];
+    for calls in [
+        both(Some("Chrome"), Some("Chrome")),
+        both(Some("Chrome"), Some("Google Chrome")),
+        both(Some("Google Chrome"), Some("chrome")),
+        both(None, Some("Google Chrome")),
+        both(Some("Chrome"), None),
+    ] {
+        let (tabs, asked) = closed(said, calls.clone());
+        assert_eq!((tabs.len(), asked), (1, 0), "{calls:?}");
+    }
+    let named = |a, b| vec![close_tab(None, Some(a)), close_tab(None, Some(b))];
+    let said = "Read Discord and close the YouTube tab";
+    for calls in [
+        named("YouTube", "youtube"),
+        named("YouTube", "YouTube tab"),
+        named("YouTube", "the YouTube tab"),
+    ] {
+        assert_eq!(closed(said, calls.clone()).0.len(), 1, "{calls:?}");
+    }
+    // Two fitted, and they chose one. The other one stays.
+    let tab = r#"{"do":"close_tab","site":null,"text":"YouTube","browser":null}"#;
+    let twice = [call("web", tab), call("web", tab)].to_vec();
+    let end = vec![call("finish", r#"{"outcome":"done"}"#)];
+    let mut times = 0;
+    let (_, seen) = play(
+        &config(),
+        "close the YouTube tab",
+        &Model::list([twice, end].concat()),
+        (false, false),
+        &mut |_| {
+            times += 1;
+            match times {
+                1 => Outcome::Which {
+                    asks: "Which tab?".into(),
+                    answers: vec!["YouTube - lofi".into(), "YouTube - news".into()],
+                },
+                _ => done("OK"),
+            }
+        },
+        &mut |_| Some(0),
+    );
+    assert_eq!((seen.did.len(), seen.asked.len()), (2, 1), "{seen:?}");
+    // Two that they want closed are two.
+    let both = both(Some("Chrome"), Some("Vivaldi"));
+    for (said, calls) in [
+        (
+            "schließ den Tab in Chrome, schließ den Tab in Vivaldi und mach es leiser",
+            both,
+        ),
+        (
+            "schließ den YouTube-Tab, schließ den Gmail-Tab und mach es leiser",
+            named("YouTube", "Gmail"),
+        ),
+    ] {
+        let end = vec![call("finish", r#"{"outcome":"done"}"#)];
+        let (_, seen) = play(
+            &config(),
+            said,
+            &Model::list([calls, end].concat()),
+            (false, false),
+            &mut |_| done("OK"),
+            &mut |_| Some(1),
+        );
+        assert_eq!((seen.did.len(), seen.asked.len()), (2, 0), "{seen:?}");
+    }
+}
