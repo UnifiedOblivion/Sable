@@ -410,7 +410,7 @@ fn typing_finds_a_row_on_any_page() {
     // A space alone presses, and in a text it is a letter.
     m.key(Key::Home, NONE, false);
     assert_eq!(m.letter(' '), Said::Do(Do::Open));
-    kind(&mut m, "delete f");
+    kind(&mut m, "delete p");
     assert_eq!(names(&m), ["Delete permanently"]);
     assert_eq!(m.key(Key::Enter, NONE, false), Said::Stay);
     assert!(m.is_armed(0))

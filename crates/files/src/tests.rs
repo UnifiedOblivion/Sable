@@ -1039,7 +1039,7 @@ fn the_bin_shows_where_things_were_and_opens_none_of_them() {
     assert!(matches!(&s.f.wants()[..], [Want::Copy(t)] if t == path));
     // Nobody restores or empties anything until there is somebody who can.
     let find = |s: &mut Stage| {
-        s.f.write_path(Some(">empty the"));
+        s.f.write_path(Some(">empty rec"));
         let n = s.f.address.as_ref().unwrap().choices.len();
         s.f.leave_address();
         n
