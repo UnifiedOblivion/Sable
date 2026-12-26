@@ -111,7 +111,7 @@ fn nothing_that_came_is_never_called_copied() {
             assert_eq!(hand.done(), NONE, "{how}");
             comes(|m| no_jobs(m) && says("Close")(m));
             let line = manager(line_of).unwrap().unwrap();
-            assert!(line.contains("nothing was copied"), "{how}: {line}");
+            assert!(line.contains("Nothing was copied"), "{how}: {line}");
             settle(200);
             assert_eq!(room.names("here"), ["x.txt"], "{how}");
             assert!(room.at("temp/7zE1").exists());

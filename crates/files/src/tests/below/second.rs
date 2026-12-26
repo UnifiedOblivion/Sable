@@ -5,9 +5,9 @@ use platform_win::listing;
 use std::sync::atomic::AtomicBool;
 
 /// A folder of the test's own, which stands for `C:\work`.
-struct Real(PathBuf);
+pub(super) struct Real(pub(super) PathBuf);
 impl Real {
-    fn new(name: &str, files: &[&str]) -> Self {
+    pub(super) fn new(name: &str, files: &[&str]) -> Self {
         let name = format!("sable-second-{name}-{}", std::process::id());
         let real = Self(std::env::temp_dir().join(name));
         for file in files {
@@ -17,10 +17,10 @@ impl Real {
         }
         real
     }
-    fn call(&self, from: &str, to: &str) {
+    pub(super) fn call(&self, from: &str, to: &str) {
         std::fs::rename(self.0.join(from), self.0.join(to)).unwrap()
     }
-    fn found(&self, end: bool) -> Found {
+    pub(super) fn found(&self, end: bool) -> Found {
         let of = listing::Below {
             top: &self.0,
             hands: 1,
@@ -38,7 +38,7 @@ impl Real {
             held: Arc::new(()),
         }
     }
-    fn answer(&self, s: &mut Stage) {
+    pub(super) fn answer(&self, s: &mut Stage) {
         let read = s.f.wants().into_iter().find_map(|w| match w {
             Want::Read { ticket, .. } => Some(ticket),
             _ => None,
@@ -52,7 +52,7 @@ impl Real {
         s.f.lay()
     }
     /// It is open, and looked through for `s`.
-    fn looks(&self) -> Stage {
+    pub(super) fn looks(&self) -> Stage {
         let mut s = Stage::new();
         s.f.motion = false;
         s.f.can.change = true;
@@ -72,7 +72,7 @@ impl Drop for Real {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-fn at(name: &str) -> PathBuf {
+pub(super) fn at(name: &str) -> PathBuf {
     Path::new(HERE).join(name)
 }
 

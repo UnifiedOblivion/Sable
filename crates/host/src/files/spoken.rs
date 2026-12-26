@@ -1252,7 +1252,7 @@ mod tests {
             f.note = Some(words::drive_gone("Stick"));
             assert_eq!(
                 told(&mut h, &mut f),
-                ["Other, 2 items", "Stick is no longer there"]
+                ["Other, 2 items", "Stick is no longer connected"]
             )
         })
     }

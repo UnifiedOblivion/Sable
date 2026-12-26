@@ -245,7 +245,7 @@ fn the_bin_is_read_and_its_acts_are_asked_of_the_engine() {
             })
         };
         manager(answer);
-        assert_eq!(run(">empty the recycle"), Some(0), "nobody could do it");
+        assert_eq!(run(">empty recycle"), Some(0), "nobody could do it");
         let asked = Rc::new(RefCell::new(vec![]));
         manager(|m| {
             m.menus.hands = Box::new(Stand(asked.clone()));
@@ -253,8 +253,8 @@ fn the_bin_is_read_and_its_acts_are_asked_of_the_engine() {
                 .files
                 .key(::files::Key::Home, input::mods(), false)
         });
-        assert_eq!(run(">restore what"), Some(1));
-        assert_eq!(run(">empty the recycle"), Some(1));
+        assert_eq!(run(">restore sel"), Some(1));
+        assert_eq!(run(">empty recycle"), Some(1));
         let asked = asked.borrow();
         let [Change::Restore(what), Change::EmptyBin] = &asked[..] else {
             panic!("{asked:?}")

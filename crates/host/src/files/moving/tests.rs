@@ -519,7 +519,7 @@ fn what_failed_is_named_with_its_reason_and_the_next_step() {
             rows.map(|r| (r.name.clone(), r.more.clone()))
                 .collect::<Vec<_>>()
         });
-        let why = "Another program is using it. Close it there and try again";
+        let why = "Another app is using it. Close it there and try again";
         let row = |n: &str| (n.to_owned(), why.to_owned());
         assert_eq!(rows.unwrap(), [row("a.txt"), row("c.txt")]);
         drop(two);

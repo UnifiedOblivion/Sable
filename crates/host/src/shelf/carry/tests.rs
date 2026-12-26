@@ -253,7 +253,7 @@ fn one_that_is_gone_is_said_by_name() {
     let went = s.drag("b", Outcome::Copied);
     let rest = vec![files[0].clone(), files[2].clone()];
     assert_eq!(went, [(rest.clone(), Wants::Usual)]);
-    s.hears("“b.txt” is not where it was. The other 2 went along");
+    s.hears("“b.txt” is no longer where it was. The other 2 went through");
     s.rests();
     assert_eq!(s.items(), [pile("2 items", "File")]);
     assert_eq!(s.first(), rest);
@@ -268,7 +268,7 @@ fn all_of_them_are_gone() {
     s.drop(files.clone());
     files.iter().for_each(|f| std::fs::remove_file(f).unwrap());
     assert_eq!(s.drag("b", Outcome::Moved), []);
-    s.hears("5 items are not where they were. “a.txt”, “b.txt”, “c.txt” and 2 more");
+    s.hears("5 items are no longer where they were. “a.txt”, “b.txt”, “c.txt” and 2 more");
     assert_eq!(s.items(), [pile("5 items", "File")]);
     // The list itself can be gone as well.
     let shelf = &s.app.bar.shelf;
@@ -382,7 +382,7 @@ fn a_drive_that_is_away_comes_back() {
     s.drop(files.clone());
     let went = s.drag("b", Outcome::Copied);
     assert_eq!(went, [(files[..1].to_vec(), Wants::Usual)]);
-    s.hears("“b.txt” is not where it was. The other one went along");
+    s.hears("“b.txt” is no longer where it was. The other one went through");
     s.rests();
     assert_eq!(s.first(), files);
     s.end()
