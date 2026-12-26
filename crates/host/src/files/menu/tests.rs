@@ -106,7 +106,7 @@ fn a_right_click_opens_it_and_what_is_pressed_is_done() {
                 "Copy as path",
                 "Rename",
                 "Delete",
-                "Delete for good"
+                "Delete permanently"
             ]
         );
         let file = dir.0.join("a.txt");
@@ -117,11 +117,11 @@ fn a_right_click_opens_it_and_what_is_pressed_is_done() {
         // For good only with a second press, and not with a double click.
         right_click(hwnd, manager(|m| row(m, 1)).unwrap());
         assert!(until(2000, is_open));
-        press("Delete for good");
-        press("Delete for good");
+        press("Delete permanently");
+        press("Delete permanently");
         settle(600);
         assert!(manager(is_open).unwrap() && done.borrow().is_empty());
-        press("Delete for good");
+        press("Delete permanently");
         assert!(until(2000, is_shut));
         assert_eq!(done.take(), [Change::Delete(vec![file.clone()])]);
         // A new name is written first, and only then is anything asked for.
@@ -373,8 +373,8 @@ fn the_places_have_a_menu_without_other_programs() {
         assert!(until(2000, is_open));
         let is_space = names()[0] == "Sort by";
         if is_space {
-            assert_eq!(names(), ["Sort by", "Refresh", "Empty the Recycle Bin"]);
-            press("Empty the Recycle Bin");
+            assert_eq!(names(), ["Sort by", "Refresh", "Empty Recycle Bin"]);
+            press("Empty Recycle Bin");
             assert!(until(2000, is_shut));
             assert_eq!(done.take(), [Change::EmptyBin])
         } else {

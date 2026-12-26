@@ -336,7 +336,7 @@ fn trouble(end: End, now: &Standing) -> Option<&'static str> {
         End::Done => None,
         End::Refused => Some("This copy of Sable can’t open your folders."),
         End::Failed => Some("Windows didn’t allow the change. Your folders open as before."),
-        End::Unheard => Some("Windows still uses another program. Your folders open as before."),
+        End::Unheard => Some("Windows still uses another app. Your folders open as before."),
         End::Taken => {
             Some("Another app has taken over folders since. Turn this on again to use Sable.")
         }

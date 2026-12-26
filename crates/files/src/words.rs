@@ -17,12 +17,12 @@ pub const UP: &str = "Up";
 pub const PATH: &str = "Path";
 pub const PATH_HINT: &str = "A path, a name, or > for a command";
 pub const FILTER: &str = "Filter";
-pub const CLEAR_FILTER: &str = "Clear the filter";
+pub const CLEAR_FILTER: &str = "Clear filter";
 /// The button with the ways to show a folder, and its list.
 pub const VIEW: &str = "View";
 pub const SPLIT: &str = "Two panes";
 pub const JOIN: &str = "One pane";
-pub const SIDE: &str = "Side bar";
+pub const SIDE: &str = "Sidebar";
 pub const PINNED: &str = "Pinned";
 pub const DRIVES: &str = "Drives";
 pub const MINIMIZE: &str = "Minimize";
@@ -33,7 +33,7 @@ pub const TABS: &str = "Tabs";
 pub const FILES: &str = "Files";
 pub const COLUMNS: &str = "Columns";
 /// Beside a column that is chosen but too much for so small a window.
-pub const NO_ROOM: &str = "no room now";
+pub const NO_ROOM: &str = "not enough room";
 /// What a screen reader calls the lists under the two arrows.
 pub const VISITS: (&str, &str) = ("Folders to go back to", "Folders to go forward to");
 /// The type of a folder, until Windows has said what it calls it.
@@ -41,7 +41,7 @@ pub const FOLDER: &str = "Folder";
 pub const HIDDEN: &str = "hidden";
 /// What a cloud's program says of a file.
 pub const ONLINE_ONLY: &str = "online only";
-pub const HERE_TOO: &str = "on this PC too";
+pub const HERE_TOO: &str = "available on this PC";
 pub const KEPT_HERE: &str = "always kept on this PC";
 pub const LINK: &str = "link";
 pub const CUT: &str = "cut";
@@ -50,7 +50,7 @@ pub const USED: &str = "Recent";
 
 pub const NO_ANSWER: &str = "No answer yet";
 /// A drive for discs or cards, without one.
-pub const NOTHING_IN: &str = "Nothing in it";
+pub const NOTHING_IN: &str = "No disc or card";
 pub const EJECTING: &str = "Ejecting";
 pub const GO_BACK: &str = "Go back";
 pub const GO_UP: &str = "Go up";
@@ -156,8 +156,8 @@ pub fn hidden_files(shown: bool, status: &str) -> String {
 }
 pub fn side_bar(open: bool) -> &'static str {
     match open {
-        true => "Side bar open",
-        false => "Side bar folded",
+        true => "Sidebar expanded",
+        false => "Sidebar collapsed",
     }
 }
 pub fn preview_pane(open: bool) -> &'static str {
@@ -183,8 +183,8 @@ pub fn suggestions(n: usize) -> String {
 /// turn its letters round. `ending` is the one the file really goes by.
 pub fn hides_signs(ending: &str) -> String {
     match ending {
-        "" => "hidden signs in the name".into(),
-        ending => format!("hidden signs in the name, ends in {ending}"),
+        "" => "hidden characters in the name".into(),
+        ending => format!("hidden characters in the name, ends in {ending}"),
     }
 }
 /// The arrow behind a part of the path.
@@ -202,16 +202,16 @@ pub const NEW_NAME: &str = "New name";
 /// Below that box, about what was typed in it.
 pub const FORBIDDEN: &str = "A name can’t have \\ / : * ? \" < > |";
 /// Whoever presses Enter again means it.
-pub const OTHER_ENDING: &str = "This changes the file type. Enter again renames it";
+pub const OTHER_ENDING: &str = "This changes the file type. Press Enter again to rename";
 /// What is wrong with a name.
 pub fn bad_name(bad: Bad, name: &str) -> String {
     match bad {
         Bad::Empty => "Type a name".into(),
         Bad::Long => "This name is too long".into(),
-        Bad::Kept => "Windows keeps this name for itself".into(),
+        Bad::Kept => "Windows reserves this name".into(),
         Bad::Sign => FORBIDDEN.into(),
         Bad::Taken => format!("“{name}” already exists here"),
-        Bad::Twice => format!("Two files would be called “{name}”"),
+        Bad::Twice => format!("Two files would be named “{name}”"),
     }
 }
 /// The same beside one of many names.
@@ -219,8 +219,8 @@ pub fn bad_line(bad: Bad) -> &'static str {
     match bad {
         Bad::Empty => "no name",
         Bad::Long => "too long",
-        Bad::Kept => "kept by Windows",
-        Bad::Sign => "sign not allowed",
+        Bad::Kept => "reserved by Windows",
+        Bad::Sign => "character not allowed",
         Bad::Taken => "already exists",
         Bad::Twice => "used twice",
     }
@@ -229,18 +229,18 @@ pub fn bad_line(bad: Bad) -> &'static str {
 pub fn refused(why: Refusal, name: &str) -> String {
     match why {
         Refusal::Taken => bad_name(Bad::Taken, name),
-        Refusal::Busy => "Another program is using this file".into(),
-        Refusal::Denied => "Windows doesn’t let you rename this file".into(),
-        Refusal::Missing => "This file is not here any more".into(),
-        Refusal::Name => "This drive doesn’t take that name".into(),
+        Refusal::Busy => "Another app is using this file".into(),
+        Refusal::Denied => "Windows doesn’t allow renaming this file".into(),
+        Refusal::Missing => "This file is no longer here".into(),
+        Refusal::Name => "This drive doesn’t allow that name".into(),
         Refusal::Other => "Windows couldn’t rename this file".into(),
     }
 }
 pub fn not_renamed(old: &str, why: &str) -> String {
-    format!("“{old}” was not renamed. {why}")
+    format!("Couldn’t rename “{old}”. {why}")
 }
 pub fn not_all_renamed(lost: usize, all: usize) -> String {
-    format!("{} of {} were not renamed", counted(lost), items(all))
+    format!("{} of {} couldn’t be renamed", counted(lost), items(all))
 }
 pub fn too_many_names(most: usize) -> String {
     format!("Up to {} can be renamed at once", items(most))
@@ -275,7 +275,7 @@ pub fn renamed(old: &str, new: &str) -> String {
 /// The button for the pane that shows what is in a file, and what a screen
 /// reader calls that pane and the sheet over the list.
 pub const PREVIEW: &str = "Preview";
-pub const CLOSE_PREVIEW: &str = "Close the preview";
+pub const CLOSE_PREVIEW: &str = "Close preview";
 /// In that pane while no file is chosen.
 pub const NOTHING_CHOSEN: &str = "Select a file to preview it";
 /// While a file is read that takes long.
@@ -285,11 +285,11 @@ pub const LOOKING: &str = "Opening";
 pub const ONLY_ONLINE: &str = "This file is online only";
 pub const FETCH: &str = "Download to preview";
 pub const FETCHING: &str = "Downloading";
-pub const NOT_FETCHED: &str = "This file could not be downloaded";
+pub const NOT_FETCHED: &str = "Couldn’t download this file";
 /// The same for one on a network drive, for those who want none of them read
 /// before they say so in Settings.
 pub const ON_NETWORK: &str = "This is on a network drive";
-pub const LOOK_IN: &str = "Show the preview";
+pub const LOOK_IN: &str = "Show preview";
 /// Over the files of a folder that were written last.
 pub const NEWEST: &str = "Newest";
 /// How large an image is.
@@ -363,22 +363,22 @@ pub fn deed(deed: Deed) -> (&'static str, &'static str) {
         Deed::PreviousTab => ("Previous tab", "Ctrl+Shift+Tab"),
         Deed::Tab(_) => ("Go to tab", "Ctrl+1 to 9"),
         Deed::NewWindow => ("New window", "Ctrl+N"),
-        Deed::EditPath => ("Edit the path", "Ctrl+L"),
+        Deed::EditPath => ("Edit path", "Ctrl+L"),
         Deed::Commands => ("Commands", "Ctrl+Shift+P"),
         Deed::Filter => ("Filter this folder", "Ctrl+F"),
         // Its key is that of the filter, pressed there once more.
-        Deed::Below => ("Filter the folders below as well, or no longer", ""),
-        Deed::Reveal => ("Show what was found in its folder", ""),
+        Deed::Below => ("Include or exclude subfolders in filter", ""),
+        Deed::Reveal => ("Show in folder", ""),
         Deed::SelectAll => ("Select all", "Ctrl+A"),
-        Deed::SelectNone => ("Select nothing", ""),
-        Deed::Invert => ("Invert the selection", ""),
+        Deed::SelectNone => ("Clear selection", ""),
+        Deed::Invert => ("Invert selection", ""),
         Deed::Hidden => ("Show or hide hidden files", "Ctrl+H"),
         Deed::CopyPath => ("Copy as path", "Ctrl+Shift+C"),
-        Deed::Side => ("Show or fold the side bar", "Ctrl+B"),
+        Deed::Side => ("Expand or collapse sidebar", "Ctrl+B"),
         Deed::Split => ("Two panes or one", "Ctrl+\\"),
-        Deed::Preview => ("Preview the file", "Space"),
-        Deed::Beside => ("Show or hide the preview pane", "Alt+P"),
-        Deed::OtherPane => ("Go to the other pane", "Ctrl+Alt+Right"),
+        Deed::Preview => ("Preview file", "Space"),
+        Deed::Beside => ("Show or hide preview pane", "Alt+P"),
+        Deed::OtherPane => ("Switch to other pane", "Ctrl+Alt+Right"),
         Deed::Look(Shape::Details) => ("Details", "Ctrl+Shift+6"),
         Deed::Look(Shape::Icons(0..=32)) => ("Small icons", "Ctrl+Shift+4"),
         Deed::Look(Shape::Icons(33..=64)) => ("Medium icons", "Ctrl+Shift+3"),
@@ -386,16 +386,16 @@ pub fn deed(deed: Deed) -> (&'static str, &'static str) {
         Deed::Look(Shape::Icons(_)) => ("Extra large icons", "Ctrl+Shift+1"),
         Deed::Denser => ("Smaller rows or icons", "Ctrl+-"),
         Deed::Looser => ("Larger rows or icons", "Ctrl+="),
-        Deed::Fit => ("Fit the columns", "Ctrl+Num +"),
+        Deed::Fit => ("Fit columns", "Ctrl+Num +"),
         Deed::FullScreen => ("Full screen", "F11"),
         Deed::NextPart => ("Next part of the window", "F6"),
         Deed::PreviousPart => ("Previous part of the window", "Shift+F6"),
-        Deed::Terminal => ("Open a terminal here", ""),
+        Deed::Terminal => ("Open in terminal", ""),
         Deed::Go(Place::Home) => ("Go to Home", "Alt+Home"),
         Deed::Go(Place::Pc) => ("Go to This PC", ""),
-        Deed::Go(Place::Bin) => ("Go to the Recycle Bin", ""),
-        Deed::Restore => ("Restore what is selected", ""),
-        Deed::EmptyBin => ("Empty the Recycle Bin", ""),
+        Deed::Go(Place::Bin) => ("Go to Recycle Bin", ""),
+        Deed::Restore => ("Restore selected", ""),
+        Deed::EmptyBin => ("Empty Recycle Bin", ""),
         Deed::Undo => ("Undo the last change", "Ctrl+Z"),
         Deed::Redo => ("Redo the last change", "Ctrl+Y"),
         Deed::Sort(By::From) => ("Sort by original location", ""),
@@ -407,10 +407,10 @@ pub fn deed(deed: Deed) -> (&'static str, &'static str) {
         Deed::Group(Some(By::Size)) => ("Group by size", ""),
         Deed::Group(Some(_)) => ("Group by date", ""),
         Deed::Group(None) => ("No groups", ""),
-        Deed::Show(By::Modified) => ("Show or hide the dates", ""),
-        Deed::Show(By::Kind) => ("Show or hide the types", ""),
-        Deed::Show(By::From) => ("Show or hide the original locations", ""),
-        Deed::Show(_) => ("Show or hide the sizes", ""),
+        Deed::Show(By::Modified) => ("Show or hide dates", ""),
+        Deed::Show(By::Kind) => ("Show or hide types", ""),
+        Deed::Show(By::From) => ("Show or hide original locations", ""),
+        Deed::Show(_) => ("Show or hide sizes", ""),
         Deed::Visits(false) => ("Go back to a folder", ""),
         Deed::Visits(true) => ("Go forward to a folder", ""),
     }
@@ -437,7 +437,7 @@ pub fn group(head: &Head) -> Cow<'_, str> {
         Head::Size(3) => "1 to 10 MB",
         Head::Size(4) => "10 to 100 MB",
         Head::Size(5) => "100 MB to 1 GB",
-        Head::Size(_) => "1 GB and more",
+        Head::Size(_) => "1 GB and larger",
     };
     text.into()
 }
@@ -448,8 +448,8 @@ pub fn group_of(name: &str, files: usize) -> String {
 /// The mark before a heading.
 pub fn fold_group(name: &str, folded: bool) -> String {
     match folded {
-        true => format!("Open {name}"),
-        false => format!("Fold {name}"),
+        true => format!("Expand {name}"),
+        false => format!("Collapse {name}"),
     }
 }
 /// The same for the folders Windows gives everyone.
@@ -523,22 +523,22 @@ pub fn eject(drive: &str) -> String {
 /// What came of taking a drive out.
 pub fn ejected(drive: &str, how: &Ejected) -> String {
     match how {
-        Ejected::Done => format!("You can take {drive} out now"),
+        Ejected::Done => format!("You can remove {drive} now"),
         Ejected::Held(who) => match &who[..] {
-            [] => format!("Another program is still using {drive}"),
+            [] => format!("Another app is still using {drive}"),
             [one] => format!("{one} is still using {drive}"),
             [some @ .., last] => {
                 format!("{} and {last} are still using {drive}", some.join(", "))
             }
         },
         Ejected::Failed(code) => {
-            format!("Windows can’t eject {drive}. It gives error {code}")
+            format!("Couldn’t eject {drive}. Windows returned error {code}")
         }
     }
 }
 /// A drive went away by itself while its files were in sight.
 pub fn drive_gone(drive: &str) -> String {
-    format!("{drive} is not here any more")
+    format!("{drive} is no longer connected")
 }
 /// Beside the pointer, while files are dragged: what letting go would do.
 /// `%1` is the folder, and Windows wants it written so.
@@ -551,7 +551,7 @@ pub fn dropped(verb: Verb) -> &'static str {
 }
 pub const INTO_ITSELF: &str = "A folder can’t go into itself";
 /// Whoever drags them does not let them go here.
-pub const NOT_LET: &str = "This can’t be put here";
+pub const NOT_LET: &str = "Can’t drop here";
 pub fn reading(n: usize) -> String {
     if n == 0 {
         "Reading".into()
@@ -561,10 +561,10 @@ pub fn reading(n: usize) -> String {
 }
 /// Somebody stopped the reading of a folder.
 pub fn partly(n: usize) -> String {
-    format!("Stopped after {}. F5 reads them all", items(n))
+    format!("Stopped after {}. Press F5 to load all", items(n))
 }
 pub fn open_many(n: usize) -> String {
-    format!("Open {}? Enter opens them, Esc doesn’t", items(n))
+    format!("Open {}? Press Enter to open, or Esc to cancel", items(n))
 }
 /// A size to three figures, as Windows writes it.
 pub fn size(bytes: u64, out: &mut String) {
@@ -641,9 +641,9 @@ pub fn empty(hidden: usize, system: usize) -> State {
         title: "This folder is empty".into(),
         more: match (hidden, system) {
             (0, 0) => String::new(),
-            (0, _) => "It holds only files of Windows itself.".into(),
-            (1, _) => "It holds 1 hidden file. Ctrl+H shows it.".into(),
-            (n, _) => format!("It holds {} hidden files. Ctrl+H shows them.", counted(n)),
+            (0, _) => "Only Windows system files are here.".into(),
+            (1, _) => "1 hidden file. Press Ctrl+H to show it.".into(),
+            (n, _) => format!("{} hidden files. Press Ctrl+H to show them.", counted(n)),
         },
         step: GO_UP,
     }
@@ -668,21 +668,21 @@ pub fn no_match(filter: &str, below: bool) -> State {
 }
 /// The step from the filter into the folders below, as the empty list offers
 /// it.
-pub const LOOK_BELOW: &str = "Look in the folders below";
+pub const LOOK_BELOW: &str = "Search subfolders";
 /// The control at the end of the filter: how far it reaches.
 pub const THIS_FOLDER: &str = "This folder";
 pub const AND_BELOW: &str = "And below";
 /// What a screen reader calls that control, which is on or off.
-pub const BELOW: &str = "Look in the folders below as well";
+pub const BELOW: &str = "Include subfolders";
 /// A page or the bin was to be looked below.
-pub const NOTHING_BELOW: &str = "There are no folders below this to look in";
+pub const NOTHING_BELOW: &str = "No subfolders here to search";
 /// Something was to be shown in its folder that is in it already.
-pub const NOT_FOUND_BELOW: &str = "This is for files that were found in the folders below";
-pub const SEVERAL_FOLDERS: &str = "These lie in several folders";
+pub const NOT_FOUND_BELOW: &str = "Only available for files found in subfolders";
+pub const SEVERAL_FOLDERS: &str = "These items are in different folders";
 /// Paste and a new folder have no place among what was found.
-pub const NO_PLACE: &str = "These files lie in several folders. Open one of them first";
+pub const NO_PLACE: &str = "These items are in different folders. Open one of those folders first";
 /// The same for files that are dragged there.
-pub const NO_DROP: &str = "Not into a search";
+pub const NO_DROP: &str = "Can’t drop into search results";
 /// Behind the name of a file that was found in a folder below: the way there.
 /// The folders stand in their order whichever way their letters go, and no
 /// sign in one of their names turns the rest round.
@@ -709,9 +709,9 @@ pub fn found(n: usize) -> String {
 pub fn search(found: String, looks: bool, reached: Reached, stopped: bool) -> String {
     let mut all = found;
     if looks {
-        all.push_str(", still looking")
+        all.push_str(", still searching")
     } else if stopped {
-        all.push_str(", stopped. F5 looks again")
+        all.push_str(", stopped. Press F5 to search again")
     }
     let folders = |n: u32| match n {
         1 => "1 folder".into(),
@@ -720,11 +720,11 @@ pub fn search(found: String, looks: bool, reached: Reached, stopped: bool) -> St
     let more = [
         reached
             .full
-            .then(|| "There are more. Type more letters".into()),
-        (reached.shut > 0).then(|| format!("{} could not be opened", folders(reached.shut))),
+            .then(|| "There are more results. Type more to narrow it down".into()),
+        (reached.shut > 0).then(|| format!("{} couldn’t be opened", folders(reached.shut))),
         (reached.away > 0).then(|| match reached.away {
-            1 => "1 folder is only online".into(),
-            n => format!("{} are only online", folders(n)),
+            1 => "1 folder is online only".into(),
+            n => format!("{} are online only", folders(n)),
         }),
     ];
     for part in more.into_iter().flatten() {
@@ -737,8 +737,8 @@ pub fn search(found: String, looks: bool, reached: Reached, stopped: bool) -> St
 /// Nothing was found yet, and it takes its time.
 pub fn looking(filter: &str) -> State {
     State {
-        title: format!("Looking for “{filter}”"),
-        more: "In this folder and those below".into(),
+        title: format!("Searching for “{filter}”"),
+        more: "In this folder and subfolders".into(),
         step: "Stop",
     }
 }
@@ -746,9 +746,11 @@ pub fn looking(filter: &str) -> State {
 pub fn none_below(filter: &str, reached: Reached, stopped: bool) -> State {
     let more = search(String::new(), false, reached, stopped);
     State {
-        title: format!("Nothing here or below matches “{filter}”"),
+        title: format!("No matches for “{filter}” here or in subfolders"),
         more: match more.trim_start_matches([',', '.', ' ']) {
-            "stopped. F5 looks again" => "It was stopped. F5 looks again".into(),
+            "stopped. Press F5 to search again" => {
+                "Search stopped. Press F5 to search again".into()
+            }
             more => more.into(),
         },
         step: CLEAR_FILTER,
@@ -764,13 +766,13 @@ pub fn slow(name: &str, n: usize) -> State {
 /// What was typed leads nowhere. `near` is the nearest folder that is there.
 pub fn not_found(name: &str, near: Option<&str>) -> State {
     State {
-        title: format!("{name} was not found"),
+        title: format!("{name} wasn’t found"),
         more: near.map_or_else(String::new, nearest),
         step: "Open it",
     }
 }
 fn nearest(near: &str) -> String {
-    format!("The nearest folder that is there is {near}.")
+    format!("The nearest existing folder is {near}.")
 }
 pub fn trouble(t: &Trouble, name: &str) -> State {
     let state = |title: String, more: &str, step| State {
@@ -784,24 +786,24 @@ pub fn trouble(t: &Trouble, name: &str) -> State {
                 .file_name()
                 .map_or_else(|| above.to_string_lossy(), |n| n.to_string_lossy());
             State {
-                title: format!("{name} is not here any more"),
+                title: format!("{name} is no longer there"),
                 more: nearest(&near),
                 step: "Open it",
             }
         }
         Trouble::Refused => state(
-            format!("You can’t look into {name}"),
-            "Windows keeps this folder to other accounts.",
+            format!("You don’t have permission to open {name}"),
+            "Windows restricts this folder to other accounts.",
             GO_BACK,
         ),
         Trouble::Away => state(
-            format!("{name} doesn’t answer"),
-            "Its drive or its server is away.",
+            format!("{name} isn’t responding"),
+            "Its drive or server is unreachable.",
             "Try again",
         ),
         Trouble::SignIn => state(
-            format!("{name} wants you to sign in"),
-            "The server didn’t take this account.",
+            format!("{name} requires sign-in"),
+            "The server didn’t accept this account.",
             "Try again",
         ),
         Trouble::Locked => state(
@@ -812,12 +814,12 @@ pub fn trouble(t: &Trouble, name: &str) -> State {
         Trouble::NotFolder => state(format!("{name} is a file"), "", GO_BACK),
         Trouble::KeptOut => state(
             format!("Sable leaves {name} alone"),
-            "This drive is kept out of everything Sable does.",
+            "Sable doesn’t access this drive.",
             GO_BACK,
         ),
         Trouble::Other(code) => State {
             title: format!("{name} can’t be read"),
-            more: format!("Windows gives error {code}."),
+            more: format!("Windows returned error {code}."),
             step: "Try again",
         },
     }
@@ -825,10 +827,10 @@ pub fn trouble(t: &Trouble, name: &str) -> State {
 /// What went wrong with opening a file.
 pub fn not_opened(name: &str, code: u32) -> String {
     match code {
-        2 | 3 => format!("{name} is not here any more"),
-        5 => format!("Windows doesn’t let you open {name}"),
-        1223 => format!("{name} was not opened"),
-        code => format!("{name} can’t be opened. Windows gives error {code}"),
+        2 | 3 => format!("{name} is no longer there"),
+        5 => format!("Windows doesn’t allow opening {name}"),
+        1223 => format!("{name} wasn’t opened"),
+        code => format!("Couldn’t open {name}. Windows returned error {code}"),
     }
 }
 

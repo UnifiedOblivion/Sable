@@ -196,10 +196,17 @@ fn an_end_counts_no_folder_and_says_what_is_done_in_part() {
             4,
             [1, 1],
             vec![("a", busy()), ("b", skipped()), ("c", ended())],
-            "1 item copied, 1 not, 1 skipped, 1 cancelled",
+            "1 item copied, 1 failed, 1 skipped, 1 cancelled",
             1,
         ),
-        (Kind::Copy, 1, [0, 0], vec![("Trip/", busy())], "1 not", 1),
+        (
+            Kind::Copy,
+            1,
+            [0, 0],
+            vec![("Trip/", busy())],
+            "1 failed",
+            1,
+        ),
         (
             Kind::Copy,
             1,
@@ -215,7 +222,7 @@ fn an_end_counts_no_folder_and_says_what_is_done_in_part() {
             1,
             [4, 3],
             vec![("Trip/", stays()), ("Trip/a", busy())],
-            "“Trip” moved in part, 1 not",
+            "“Trip” partially moved, 1 failed",
             1,
         ),
         (
@@ -235,7 +242,7 @@ fn an_end_counts_no_folder_and_says_what_is_done_in_part() {
                 ("Trip/sea/", stays()),
                 ("Trip/sea/a", skipped()),
             ],
-            "Some of it moved, 1 skipped",
+            "Some items moved, 1 skipped",
             0,
         ),
         (
@@ -243,7 +250,7 @@ fn an_end_counts_no_folder_and_says_what_is_done_in_part() {
             1,
             [4, 3],
             vec![("Trip/", full()), ("Trip/a", busy())],
-            "3 files deleted, 1 not",
+            "3 files deleted, 1 failed",
             1,
         ),
         // Somebody has put something in meanwhile.
@@ -269,7 +276,7 @@ fn an_end_counts_no_folder_and_says_what_is_done_in_part() {
             1,
             [2, 0],
             vec![("Trip/a", ended())],
-            "“Trip” copied in part, the rest cancelled",
+            "“Trip” partially copied, the rest cancelled",
             0,
         ),
         (
@@ -287,7 +294,7 @@ fn an_end_counts_no_folder_and_says_what_is_done_in_part() {
             1,
             [5, 4],
             vec![("Trip/d/", missing())],
-            "“Trip” copied in part, 1 not",
+            "“Trip” partially copied, 1 failed",
             1,
         ),
         (
@@ -295,7 +302,7 @@ fn an_end_counts_no_folder_and_says_what_is_done_in_part() {
             2,
             [5, 4],
             vec![("a", missing())],
-            "Some of it copied, 1 not",
+            "Some items copied, 1 failed",
             1,
         ),
         // It has a word to it, and is one more that is done.
@@ -307,7 +314,7 @@ fn an_end_counts_no_folder_and_says_what_is_done_in_part() {
                 ("Trip/a", end(End::Done, &[Note::InUse])),
                 ("Trip/b", busy()),
             ],
-            "3 files copied, 1 not",
+            "3 files copied, 1 failed",
             2,
         ),
         (
@@ -315,7 +322,7 @@ fn an_end_counts_no_folder_and_says_what_is_done_in_part() {
             0,
             [9, 7],
             vec![("Trip/", busy())],
-            "9 items deleted for good, 1 not",
+            "9 items permanently deleted, 1 failed",
             1,
         ),
         (
@@ -323,7 +330,7 @@ fn an_end_counts_no_folder_and_says_what_is_done_in_part() {
             3,
             [2, 2],
             vec![("a", busy())],
-            "Undone in part, 1 not",
+            "Partially undone, 1 failed",
             1,
         ),
     ];
@@ -444,33 +451,33 @@ fn only_what_is_a_file_is_told_as_one() {
             true => Ask::Move(vec![trip], to),
             false => Ask::Copy(vec![trip], to, false),
         });
-        ends(s, n, &format!("11 files {did}, 1 not"), 11);
+        ends(s, n, &format!("11 files {did}, 1 failed"), 11);
         drop(held)
     }
     // A folder that nobody may open has files, and nobody knows how many.
     let (mut s, trip, to) = stage(true);
     *s.room.rules.closed.lock().unwrap() = Some(trip.join("d1"));
     let n = s.jobs.ask(Ask::Copy(vec![trip], to, false));
-    ends(s, n, "“trip” copied in part, 1 not", 8);
+    ends(s, n, "“trip” partially copied, 1 failed", 8);
     // What was named and is not there may have been a folder.
     let (mut s, trip, to) = stage(true);
     let gone = trip.with_file_name("gone");
     let n = s.jobs.ask(Ask::Copy(vec![trip, gone], to, false));
-    ends(s, n, "Some of it copied, 1 not", 12);
+    ends(s, n, "Some items copied, 1 failed", 12);
     // On its drive a folder goes as a whole: two of these three did.
     let (mut s, trip, to) = stage(false);
     s.room.file("b/trip/d0/3.bin", "old, longer");
     let n = s.jobs.ask(Ask::Move(vec![trip], to));
     let q = s.asked(n);
     s.jobs.answer(n, vec![(q[0].id, Answer::Skip)]);
-    ends(s, n, "“trip” moved in part, 1 skipped", 12);
+    ends(s, n, "“trip” partially moved, 1 skipped", 12);
     // Deleted for good, one by one.
     let (mut s, trip, _) = stage(false);
     let held = hold(trip.join("d1/4.bin"));
     let n = s.jobs.ask(Ask::Delete(vec![trip]));
     let q = s.asked(n);
     s.jobs.answer(n, vec![(q[0].id, Answer::Yes)]);
-    ends(s, n, "11 files deleted, 1 not", 0);
+    ends(s, n, "11 files deleted, 1 failed", 0);
     drop(held)
 }
 /// What Undo would take back while something is copied is not that copy, so
@@ -513,7 +520,7 @@ fn a_question_is_answered_by_its_number() {
     let q = s.asked(n);
     let job = s.jobs.board.job(n).unwrap();
     assert!(!job.begun && q.len() == 3);
-    assert_eq!(how_far(job, now()), "3 files need an answer");
+    assert_eq!(how_far(job, now()), "3 files need a decision");
     assert_eq!(s.jobs.board.asking().count(), 1);
     assert!(matches!(q[0].clash, Clash::Taken(5, _, false, true)));
     // One of them is forgotten, and asked again.
@@ -592,7 +599,7 @@ fn what_could_not_be_done_is_told() {
     s.done(n);
     let job = s.jobs.board.job(n).unwrap();
     assert!(job.has_trouble());
-    assert_eq!(over(job), "1 item copied, 1 not");
+    assert_eq!(over(job), "1 item copied, 1 failed");
     let State::Over(Over::Done(report)) = &job.state else {
         panic!("{:?}", job.state)
     };
@@ -603,7 +610,7 @@ fn what_could_not_be_done_is_told() {
         (path, ended.end.clone()),
         (&gone, End::Failed(Trouble::Missing))
     );
-    assert_eq!(words::ended(job, path, ended), "It is not here any more");
+    assert_eq!(words::ended(job, path, ended), "It’s no longer there");
     // Seen, it leaves, and does not come back when it is told once more.
     let report = s.done(n);
     s.jobs.seen(n);
@@ -651,7 +658,7 @@ fn a_half_file_is_named_with_its_folder() {
             assert!(said.ends_with(&format!("“.sable-1-0.tmp” {at}")), "{said}");
             let half = words::half_left(&job, path, e).unwrap();
             let file = words::name(path);
-            let wanted = format!("What was written of “{file}” is kept {at} as “.sable-1-0.tmp”");
+            let wanted = format!("What was written of “{file}” is saved {at} as “.sable-1-0.tmp”");
             assert_eq!(half, wanted)
         }
         let why = Trouble::Half(Name::text("x").unwrap());
@@ -779,7 +786,7 @@ fn a_job_outlives_its_worker() {
     assert_eq!(b.hear(7, Hear::Waits(Some(8)), 0.), Some(Said::Job(7)));
     assert_eq!(far(&b, 7), "Waiting for Windows to finish another job");
     assert_eq!(b.hear(0, Hear::Leaving, 0.), Some(Said::Leaving));
-    assert_eq!(far(&b, 7), "Stops here, and goes on when Sable is back");
+    assert_eq!(far(&b, 7), "Paused until Sable starts again");
     assert_eq!(b.job(8).unwrap().state, State::Looks, "the next one looks");
     // The next worker could not be had. Only the one that had not begun is
     // over with that.

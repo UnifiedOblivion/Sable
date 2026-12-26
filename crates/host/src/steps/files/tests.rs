@@ -328,7 +328,7 @@ fn many_files_are_asked_about_together() {
     from.push(s.room.file("a/five", "new"));
     let n = s.copy(from, "b");
     s.asks();
-    assert_eq!(s.app.deed_steps().words(), "5 names are taken already");
+    assert_eq!(s.app.deed_steps().words(), "5 names are already taken");
     assert_eq!(s.answers(), ["Keep both", "Skip all", "Replace all"]);
     s.app.deed_press(Control::Answer(2));
     // Nothing goes to the engine before the last one is answered.
@@ -766,7 +766,7 @@ fn the_bin_loses_what_the_page_has_said() {
     other.until(|b| b.job(n).is_some_and(Job::is_over));
     s.app.popup = None;
     s.app.empty_bin();
-    s.says("2 items deleted for good");
+    s.says("2 items permanently deleted");
     assert_eq!(s.app.deed_steps().key(), None);
     assert_eq!(s.room.in_bin(), [late]);
     drop(other);
@@ -816,12 +816,12 @@ fn a_quick_yes_is_to_what_was_said() {
         if asks {
             s.asks();
             let words = s.app.deed_steps().words();
-            assert_eq!(words, "Delete 2 items for good? 10 B");
-            assert_eq!(s.answers(), ["Skip", "Empty the Recycle Bin"]);
+            assert_eq!(words, "Delete 2 items permanently? 10 B");
+            assert_eq!(s.answers(), ["Skip", "Empty Recycle Bin"]);
             assert_eq!(s.room.in_bin().len(), 2);
             s.app.deed_press(Control::Answer(1))
         }
-        s.says("2 items deleted for good");
+        s.says("2 items permanently deleted");
         assert!(s.room.in_bin().is_empty());
         s.app.files_give_way()
     }
@@ -869,7 +869,7 @@ fn the_bin_asks_and_holds_nobody_up() {
     s.app.recycle(vec![free.clone(), used.clone()]);
     s.until("the end", |app| app.deed_steps().mark() == At::Failed);
     let words = s.app.deed_steps().words();
-    assert!(words.contains("“used.txt”: Another program is using it"));
+    assert!(words.contains("“used.txt”: Another app is using it"));
     assert_eq!(s.room.in_bin(), [free]);
     assert_eq!(s.room.names("a"), ["used.txt"]);
     drop(open);
@@ -884,7 +884,7 @@ fn the_bin_asks_and_holds_nobody_up() {
         s.asks();
         let words = s.app.deed_steps().words();
         assert_eq!(words, "The Recycle Bin can’t take “large.txt”");
-        assert_eq!(s.answers(), ["Skip", "Delete for good"]);
+        assert_eq!(s.answers(), ["Skip", "Delete permanently"]);
         let name = format!("other {i}.txt");
         let other = s.room.file(&format!("a/{name}"), &name);
         let n = s.copy(vec![other], "b");
@@ -909,7 +909,7 @@ fn what_failed_is_named_and_shown_where_it_is() {
     let gone = s.room.at("a/gone.txt");
     s.room.folder("b");
     s.copy(vec![there, gone.clone()], "b");
-    s.says("1 item copied, 1 not. “gone.txt”: It is not here any more");
+    s.says("1 item copied, 1 failed. “gone.txt”: It’s no longer there");
     let steps = s.app.deed_steps();
     // What was done can still be taken back.
     assert_eq!((steps.mark(), steps.key()), (At::Failed, Some(&Key::Undo)));
@@ -1010,7 +1010,7 @@ fn a_half_file_is_named_when_a_job_is_called_off() {
     for part in [
         "moved, ",
         " cancelled. Part of “",
-        ".txt” is in “b”, as “.sable-",
+        ".txt” is saved in “b” as “.sable-",
     ] {
         assert!(words.contains(part), "{words}")
     }
@@ -1194,5 +1194,8 @@ fn no_name_turns_the_letters_of_a_line_round() {
     assert_eq!(about, "“billfdp.exe”: Gone");
     // Where it cannot be taken back the button says so.
     let gone = q(Clash::Taken(1, 1, false, false));
-    assert_eq!(says::answer(&gone, 1, Reply::Replace), "Replace for good");
+    assert_eq!(
+        says::answer(&gone, 1, Reply::Replace),
+        "Replace permanently"
+    );
 }

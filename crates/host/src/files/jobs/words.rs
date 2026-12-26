@@ -11,9 +11,9 @@ pub const AGAIN_ALL: &str = "Try all again";
 /// Beside a line that waits for an answer.
 pub const DECIDE: &str = "Decide";
 /// While a step back was asked for, and something newer is not done yet.
-pub const BUSY: &str = "This can be undone once it is finished, or cancel it first";
-pub const NO_UNDO: &str = "There is nothing to undo";
-pub const NO_REDO: &str = "There is nothing to redo";
+pub const BUSY: &str = "Can’t undo yet. Wait for this to finish, or cancel it first";
+pub const NO_UNDO: &str = "Nothing to undo";
+pub const NO_REDO: &str = "Nothing to redo";
 /// Lists what was not done, and puts away what was read.
 pub const SEE: &str = "Show";
 pub const CLOSE: &str = "Close";
@@ -28,48 +28,47 @@ pub fn more(n: usize) -> String {
 /// Leads to the job that is in the way of this one.
 pub const OTHER: &str = "Show that job";
 /// Nobody goes on with a job that has begun.
-const ALONE: &str = "Sable can’t go on with this just now. It is not lost";
+const ALONE: &str = "Sable can’t continue this right now. It isn’t lost";
 /// The list of drives that are never changed was damaged.
 pub const DRIVES: &str =
-    "Sable can’t read which drives are never to be changed, so it changes nothing";
+    "Sable can’t read which drives to leave alone, so it won’t change any files";
 /// Beside that line, and over the sheet it opens.
 pub const CHOOSE: &str = "Choose drives";
-pub const WHICH: &str = "Which drives may Sable change?";
-pub const MAY: &str = "May be changed";
-pub const NEVER: &str = "Never change it";
+pub const WHICH: &str = "Which drives can Sable change?";
+pub const MAY: &str = "Allow changes";
+pub const NEVER: &str = "Leave alone";
 /// One of the drives that were chosen went away before it was read.
-pub const NO_DRIVE: &str = "A drive could not be read. Connect it and choose again";
+pub const NO_DRIVE: &str = "Couldn’t read a drive. Reconnect it and choose again";
 /// Files that a damaged record still named: over their list, and beside each.
 pub fn lost(n: usize) -> String {
-    format!(
-        "Sable’s record of a change was damaged. Look at {}",
-        items(n)
-    )
+    format!("Sable’s record of a change was damaged. Check {}", items(n))
 }
-pub const LOST: &str = "It was being changed. See if it is as you want it";
-pub const LOST_RECORD: &str = "This is the record itself. Nobody can say which changes were open";
+pub const LOST: &str = "This was being changed. Check that it looks right";
+pub const LOST_RECORD: &str =
+    "This is the record file itself. Sable can’t tell which changes were in progress";
 /// Changes that were begun by another version of Sable and may not be done.
 pub fn strange(n: usize) -> String {
     match n {
         1 => {
-            "A change was begun by another version of Sable. Only that version can finish it".into()
+            "A change was started by another version of Sable. Only that version can finish it"
+                .into()
         }
         n => format!(
-            "{} changes were begun by another version of Sable. Only that version can finish them",
+            "{} changes were started by another version of Sable. Only that version can finish them",
             counted(n)
         ),
     }
 }
 /// Leads to where a file is.
-pub const WHERE: &str = "Show in its folder";
+pub const WHERE: &str = "Show in folder";
 /// Leads to files that a step back could not bring out of the bin.
-pub const IN_BIN: &str = "Show in the Recycle Bin";
+pub const IN_BIN: &str = "Show in Recycle Bin";
 /// Brings the program to the front that has a file open.
 pub fn go_to(program: &str) -> String {
     plain(format!("Go to {program}"))
 }
 pub fn no_window(program: &str) -> String {
-    plain(format!("{program} has no window to go to"))
+    plain(format!("{program} has no window to switch to"))
 }
 
 /// What a file is called that is made of a picture or a text, until somebody
@@ -77,16 +76,16 @@ pub fn no_window(program: &str) -> String {
 pub const PICTURE: &str = "Picture";
 pub const TEXT: &str = "Text";
 /// Another program did not let go of the clipboard.
-pub const NOT_COPIED: &str = "Nothing was copied. Another program is using the clipboard";
+pub const NOT_COPIED: &str = "Nothing was copied. Another app is using the clipboard";
 /// What follows the name of a file in that of a shortcut to it.
 pub const SHORTCUT: &str = " - Shortcut.lnk";
 /// While many of them are written.
-pub const LINKS: &str = "Making shortcuts";
+pub const LINKS: &str = "Creating shortcuts";
 /// It was emptied since the menu was opened.
-pub const NOTHING: &str = "There is nothing to paste";
+pub const NOTHING: &str = "Nothing to paste";
 /// While another program is asked for files, and while they come.
 pub fn takes(who: Option<&str>, comes: bool) -> String {
-    let who = who.unwrap_or("the other program");
+    let who = who.unwrap_or("the other app");
     match comes {
         true => format!("Receiving files from {who}"),
         false => format!("Waiting for {who}"),
@@ -103,13 +102,13 @@ pub fn so_much(got: u64, all: u64) -> String {
     text
 }
 pub fn broke(who: Option<&str>) -> String {
-    let who = who.unwrap_or("The other program");
-    format!("{who} stopped in the middle, so nothing was copied. Try again there")
+    let who = who.unwrap_or("The other app");
+    format!("Nothing was copied. {who} stopped partway through. Try again there")
 }
 pub fn bad_name(who: Option<&str>, name: &str) -> String {
-    let who = who.unwrap_or("The other program");
+    let who = who.unwrap_or("The other app");
     plain(format!(
-        "Nothing was copied. {who} calls a file “{name}”, which no folder can take"
+        "Nothing was copied. {who} named a file “{name}”, which Windows doesn’t allow"
     ))
 }
 
@@ -166,13 +165,13 @@ fn does(kind: Option<Kind>, about: &About) -> String {
         Some(Kind::Copy) => format!("Copying {what}{to}"),
         Some(Kind::Move) => format!("Moving {what}{to}"),
         Some(Kind::Rename) => format!("Renaming {what}"),
-        Some(Kind::NewFolder) => "Making a folder".into(),
+        Some(Kind::NewFolder) => "Creating a folder".into(),
         Some(Kind::Recycle) => format!("Moving {what} to the Recycle Bin"),
         Some(Kind::Delete) => format!("Deleting {what}"),
         Some(Kind::Restore) => format!("Restoring {what}"),
         Some(Kind::EmptyBin) => "Emptying the Recycle Bin".into(),
         Some(Kind::Undo) => "Undoing the last change".into(),
-        Some(Kind::Redo) => "Doing the last change again".into(),
+        Some(Kind::Redo) => "Redoing the last change".into(),
         None => "Changing files".into(),
     }
 }
@@ -191,10 +190,10 @@ pub fn left(seconds: f64) -> String {
 pub fn how_far(job: &Job, now: f64) -> String {
     let far = match &job.state {
         _ if job.stopping && !job.is_over() => return "Stopping".into(),
-        State::Looks => return "Looking at the files".into(),
-        State::Waits => return "Waiting for another job with the same files".into(),
+        State::Looks => return "Preparing files".into(),
+        State::Waits => return "Waiting for another job using the same files".into(),
         State::WaitsForWindows(_) => return "Waiting for Windows to finish another job".into(),
-        State::Leaves => return "Stops here, and goes on when Sable is back".into(),
+        State::Leaves => return "Paused until Sable starts again".into(),
         State::Alone => return ALONE.into(),
         State::Asks(all) => return waits(all),
         State::Halted(why) => return trouble(why),
@@ -228,8 +227,8 @@ pub fn waits(all: &[Question]) -> String {
 }
 fn questions(n: usize) -> String {
     match n {
-        1 => "1 file needs an answer".into(),
-        n => format!("{} files need an answer", counted(n)),
+        1 => "1 file needs a decision".into(),
+        n => format!("{} files need a decision", counted(n)),
     }
 }
 /// That a job was refused as a whole. A step back also says which file is
@@ -237,7 +236,7 @@ fn questions(n: usize) -> String {
 pub fn nothing(job: &Job) -> String {
     let nothing = match job.kind {
         Some(Kind::Undo) => "Nothing was undone",
-        Some(Kind::Redo) => "Nothing was done again",
+        Some(Kind::Redo) => "Nothing was redone",
         Some(Kind::NewFolder) => return not_made(&job.about.first),
         _ => return "Nothing was changed".into(),
     };
@@ -267,7 +266,7 @@ pub fn over(job: &Job) -> String {
         }
         State::Over(Over::Dropped) => return "Cancelled. Nothing was changed".into(),
         State::Over(Over::Nobody(_)) => {
-            return "Sable can’t change files just now. Try again in a moment".into()
+            return "Sable can’t change files right now. Try again in a moment".into()
         }
         _ => return String::new(),
     }
@@ -299,7 +298,7 @@ pub fn over(job: &Job) -> String {
         _ => format!("{} cancelled", counted(sum.cancelled)),
     };
     for (n, text) in [
-        (sum.failed, format!("{} not", counted(sum.failed))),
+        (sum.failed, format!("{} failed", counted(sum.failed))),
         (sum.skipped, format!("{} skipped", counted(sum.skipped))),
         (sum.cancelled, ended),
     ] {
@@ -326,18 +325,18 @@ fn in_part(job: &Job) -> String {
         Some(Kind::Copy) => "copied",
         Some(Kind::Move) => "moved",
         Some(Kind::Rename) => "renamed",
-        Some(Kind::NewFolder) => "made",
+        Some(Kind::NewFolder) => "created",
         Some(Kind::Recycle) => "moved to the Recycle Bin",
         Some(Kind::Delete) => "deleted",
         Some(Kind::Restore) => "restored",
-        Some(Kind::EmptyBin) => "deleted for good",
-        Some(Kind::Undo) => return "Undone in part".into(),
-        Some(Kind::Redo) => return "Done again in part".into(),
-        None => return "Done in part".into(),
+        Some(Kind::EmptyBin) => "permanently deleted",
+        Some(Kind::Undo) => return "Partially undone".into(),
+        Some(Kind::Redo) => return "Partially redone".into(),
+        None => return "Partially done".into(),
     };
     match job.about.count {
-        1 => format!("{} {did} in part", what(&job.about)),
-        _ => format!("Some of it {did}"),
+        1 => format!("{} partially {did}", what(&job.about)),
+        _ => format!("Some items {did}"),
     }
 }
 fn did(job: &Job, done: usize) -> String {
@@ -346,7 +345,7 @@ fn did(job: &Job, done: usize) -> String {
         _ => items(done),
     };
     match job.kind {
-        Some(Kind::EmptyBin) => format!("{} deleted for good", items(done)),
+        Some(Kind::EmptyBin) => format!("{} permanently deleted", items(done)),
         kind => done_to(kind, &what),
     }
 }
@@ -355,13 +354,13 @@ fn done_to(kind: Option<Kind>, what: &str) -> String {
         Some(Kind::Copy) => format!("{what} copied"),
         Some(Kind::Move) => format!("{what} moved"),
         Some(Kind::Rename) => format!("{what} renamed"),
-        Some(Kind::NewFolder) => "Folder made".into(),
+        Some(Kind::NewFolder) => "Folder created".into(),
         Some(Kind::Recycle) => format!("{what} moved to the Recycle Bin"),
         Some(Kind::Delete) => format!("{what} deleted"),
         Some(Kind::Restore) => format!("{what} restored"),
-        Some(Kind::EmptyBin) => format!("{what} deleted for good"),
+        Some(Kind::EmptyBin) => format!("{what} permanently deleted"),
         Some(Kind::Undo) => "Undone".into(),
-        Some(Kind::Redo) => "Done again".into(),
+        Some(Kind::Redo) => "Redone".into(),
         None => "Done".into(),
     }
 }
@@ -375,7 +374,7 @@ pub fn turn(turn: &Turn) -> String {
         Kind::Copy => format!("copying {what}"),
         Kind::Move => format!("moving {what}"),
         Kind::Rename => format!("renaming {what}"),
-        Kind::NewFolder => format!("making {what}"),
+        Kind::NewFolder => format!("creating {what}"),
         Kind::Recycle => format!("deleting {what}"),
         Kind::Restore => format!("restoring {what}"),
         Kind::Delete | Kind::EmptyBin | Kind::Undo | Kind::Redo => what,
@@ -386,7 +385,7 @@ pub fn turn(turn: &Turn) -> String {
 pub fn trouble(why: &Trouble) -> String {
     plain(match why {
         Trouble::Busy(who) => match &who[..] {
-            [] => "Another program is using it. Close it there and try again".into(),
+            [] => "Another app is using it. Close it there and try again".into(),
             [one] => format!("{} is using it. Close it there and try again", one.name),
             [one, more @ ..] => format!(
                 "{} and {} more are using it. Close it there and try again",
@@ -395,83 +394,86 @@ pub fn trouble(why: &Trouble) -> String {
             ),
         },
         Trouble::Denied => "Windows doesn’t allow this here".into(),
-        Trouble::Full => "There is not enough room on the drive. Make room and try again".into(),
-        Trouble::Gone => "The drive is not here. Connect it again to go on".into(),
-        Trouble::Changed => "It was changed since. Look at it and try again".into(),
-        Trouble::Missing => "It is not here any more".into(),
-        Trouble::Taken => "The name is taken".into(),
+        Trouble::Full => "Not enough space on the drive. Free up space and try again".into(),
+        Trouble::Gone => "The drive isn’t connected. Reconnect it to continue".into(),
+        Trouble::Changed => "It changed since then. Check it and try again".into(),
+        Trouble::Missing => "It’s no longer there".into(),
+        Trouble::Taken => "That name is already taken".into(),
         Trouble::Itself => "A folder can’t go into itself".into(),
         Trouble::Never => "Sable leaves this drive alone. You can change that in Settings".into(),
-        Trouble::BadName => "Windows can’t use this name".into(),
+        Trouble::BadName => "Windows doesn’t allow this name".into(),
         Trouble::TooLarge => "The file is too large for this drive".into(),
-        Trouble::Link => "Windows doesn’t let you make this link".into(),
-        Trouble::Folder => "Its folder could not be made".into(),
-        Trouble::NotEmpty => "The folder is not empty".into(),
+        Trouble::Link => "Windows doesn’t allow creating this link".into(),
+        Trouble::Folder => "Couldn’t create its folder".into(),
+        Trouble::NotEmpty => "The folder isn’t empty".into(),
         Trouble::Name => "This name can’t be used there. Rename it first".into(),
         Trouble::Differs => {
-            "The copy was not the same as the file. The file is where it was".into()
+            "The copy didn’t match the original. The original is still where it was".into()
         }
         // Whoever knows the job says after this where that is.
         Trouble::Half(name) => {
-            format!("The file it came from is gone. What was copied is kept as “{name}”")
+            format!("The original file is gone. What was copied is saved as “{name}”")
         }
-        Trouble::Lost => "It is neither where it was nor where it was going".into(),
-        Trouble::Left => "It was not deleted. Delete it again if it should go".into(),
-        Trouble::Other(code) => format!("Windows gives error {code}"),
+        Trouble::Lost => "It isn’t where it was or where it was going".into(),
+        Trouble::Left => "It wasn’t deleted. Delete it again if you still want it gone".into(),
+        Trouble::Other(code) => format!("Windows returned error {code}"),
         Trouble::Journal(code) => {
-            format!("Sable can’t keep its record of this. Windows gives error {code}")
+            format!("Sable couldn’t save its record of this. Windows returned error {code}")
         }
-        Trouble::NotInBin => "It is not in the Recycle Bin any more".into(),
-        Trouble::NoBin => "The Recycle Bin can’t take it. It could only go for good".into(),
-        Trouble::Unclear => "More than one file could be it, so none was touched".into(),
-        Trouble::Needed => "The file it was to replace could not be copied first".into(),
-        Trouble::Unknown => "Windows didn’t say what became of it. It is still there".into(),
-        Trouble::Streams => "Something kept with the file would be lost".into(),
+        Trouble::NotInBin => "It’s no longer in the Recycle Bin".into(),
+        Trouble::NoBin => {
+            "The Recycle Bin can’t take it. It can only be deleted permanently".into()
+        }
+        Trouble::Unclear => "More than one file matched, so none of them was changed".into(),
+        Trouble::Needed => "The file it was going to replace couldn’t be copied first".into(),
+        Trouble::Unknown => "Windows didn’t report what happened to it. It’s still there".into(),
+        Trouble::Streams => "Extra data stored with the file would be lost".into(),
         Trouble::Unconfirmed => DRIVES.into(),
-        Trouble::Encryption => "It is encrypted, and the copy would not be".into(),
+        Trouble::Encryption => "It’s encrypted, and the copy wouldn’t be".into(),
         Trouble::InJob(_) => {
-            "Another job that is not done needs this file. Let it finish, or cancel it".into()
+            "Another job is still using this file. Wait for it to finish, or cancel it".into()
         }
-        Trouble::NoNote => "Windows kept no note of where it was. You can move it out".into(),
+        Trouble::NoNote => {
+            "Windows didn’t record its original location. You can move it out manually".into()
+        }
         Trouble::Broken(side, code) => {
             use fileops::job::Side;
             let what = match side {
-                Side::Read => "The drive could not read this file",
-                Side::Write => "The drive could not write this file",
+                Side::Read => "The drive couldn’t read this file",
+                Side::Write => "The drive couldn’t write this file",
                 // In the middle of a copy Windows does not say which of the
                 // two it was.
-                Side::Either => "A drive could not read or write this file",
+                Side::Either => "A drive couldn’t read or write this file",
             };
-            format!("{what}. Windows gives error {code}")
+            format!("{what}. Windows returned error {code}")
         }
         Trouble::Failing => {
-            "The drive has trouble with one file after another. Look at it before you try again"
-                .into()
+            "The drive had errors on multiple files in a row. Check it before trying again".into()
         }
     })
 }
 /// Said about a file that was done.
 pub fn note(note: &Note) -> String {
     plain(match note {
-        Note::InUse => "A program was writing to it, so the copy may be incomplete".into(),
-        Note::Newer => "It was changed meanwhile, and the newer one was taken".into(),
-        Note::Mark => "The mark that it came from the internet was left out".into(),
-        Note::Streams => "Something kept with the file did not fit on the drive".into(),
-        Note::Binned => "It went to the Recycle Bin".into(),
-        Note::Stays(why) => format!("It is still where it was. {}", trouble(why)),
-        Note::OldNamed(name) => format!("The old file is now called “{name}”"),
-        Note::OldAside(name) => format!("The old file is in the folder “{name}”"),
-        Note::Named(name) => format!("It is called “{name}”, for its name was taken"),
-        Note::Unproven => "Windows copied it, and Sable could not check it".into(),
+        Note::InUse => "An app was writing to it, so the copy may be incomplete".into(),
+        Note::Newer => "It changed while Sable was working, so the newer version was used".into(),
+        Note::Mark => "The mark showing it came from the internet wasn’t kept".into(),
+        Note::Streams => "Extra data stored with the file didn’t fit on this drive".into(),
+        Note::Binned => "Moved to the Recycle Bin".into(),
+        Note::Stays(why) => format!("The original is still where it was. {}", trouble(why)),
+        Note::OldNamed(name) => format!("The previous file is now named “{name}”"),
+        Note::OldAside(name) => format!("The previous file is in the folder “{name}”"),
+        Note::Named(name) => format!("Saved as “{name}” because its name was taken"),
+        Note::Unproven => "Windows copied it, and Sable couldn’t verify it".into(),
         Note::OldInBin(why) => {
-            format!("The old file is in the Recycle Bin. {}", trouble(why))
+            format!("The previous file is in the Recycle Bin. {}", trouble(why))
         }
-        Note::Fetched => "It was downloaded first".into(),
-        Note::Left(name) => format!("What was written of it is kept as “{name}”"),
-        Note::Day => "The drive did not keep the day it was made".into(),
+        Note::Fetched => "Downloaded first".into(),
+        Note::Left(name) => format!("What was written is saved as “{name}”"),
+        Note::Day => "The drive didn’t keep the creation date".into(),
         Note::Elsewhere(at) => {
             let folder = at.parent().unwrap_or(at).to_string_lossy();
-            format!("Its old folder leads somewhere else now. It is in {folder}")
+            format!("Its original folder now points elsewhere. It’s in {folder}")
         }
     })
 }
@@ -508,7 +510,7 @@ pub fn half_is_in(job: &Job, path: &Path) -> String {
 pub fn half_left(job: &Job, path: &Path, e: &Ended) -> Option<String> {
     let (as_name, at) = (half(e)?, half_is_in(job, path));
     Some(plain(format!(
-        "What was written of “{}” is kept {at} as “{as_name}”",
+        "What was written of “{}” is saved {at} as “{as_name}”",
         name(path)
     )))
 }
@@ -518,7 +520,7 @@ pub fn title(all: &[Question]) -> String {
     match all {
         [one] => question(one),
         _ if all.iter().all(taken) => {
-            format!("{} names are taken already", counted(all.len()))
+            format!("{} names are already taken", counted(all.len()))
         }
         _ => questions(all.len()),
     }
@@ -526,18 +528,18 @@ pub fn title(all: &[Question]) -> String {
 /// The same where there is only one, so its buttons are the answer.
 fn question(q: &Question) -> String {
     match q.clash {
-        Clash::Taken(_, _, false, _) => "There is a file with this name already".into(),
-        Clash::Taken(_, _, true, _) => "There is a folder with this name already".into(),
+        Clash::Taken(_, _, false, _) => "A file with this name already exists".into(),
+        Clash::Taken(_, _, true, _) => "A folder with this name already exists".into(),
         Clash::Twin => "Two of the files have the same name".into(),
         Clash::NoBin => "The Recycle Bin can’t take this".into(),
-        Clash::Forever => "Delete this for good?".into(),
-        Clash::Streams(_) => "Something kept with the file would be lost".into(),
-        Clash::Stuck(_) => "Windows doesn’t get past this file".into(),
-        Clash::Encryption => "The copy would not be encrypted".into(),
+        Clash::Forever => "Delete permanently?".into(),
+        Clash::Streams(_) => "Extra data stored with this file would be lost".into(),
+        Clash::Stuck(_) => "Windows can’t get past this file".into(),
+        Clash::Encryption => "The copy won’t be encrypted".into(),
         Clash::EmptyBin(count, _) => {
-            format!("Delete {} for good?", items(count as usize))
+            format!("Delete {} permanently?", items(count as usize))
         }
-        Clash::Asks(_) => "Windows will ask for an administrator".into(),
+        Clash::Asks(_) => "Windows will ask for administrator permission".into(),
     }
 }
 /// What is asked about one file. `there` is the true name of the file that
@@ -549,27 +551,34 @@ pub fn asks(q: &Question, there: Option<&str>) -> String {
         (Clash::Taken(_, _, folder, undo), there) => {
             let what = if *folder { "a folder" } else { "a file" };
             let mut text = match there {
-                Some(there) => format!("“{there}” is in “{into}” already"),
-                None => format!("“{into}” has {what} with this name"),
+                Some(there) => format!("“{there}” is already in “{into}”"),
+                None => format!("“{into}” already has {what} with this name"),
             };
             if !undo && !folder {
                 text.push_str(". Replacing it can’t be undone")
             }
             text
         }
-        (Clash::Twin, _) => format!("Another one of the files has this name. Both go to “{into}”"),
+        (Clash::Twin, _) => {
+            format!("Another file has this name, and both are going to “{into}”")
+        }
         // Done again, a file gives way that is not the one that comes.
         (Clash::NoBin, _) if q.to.is_some() => {
-            format!("“{into}” has a file with this name. It can only be deleted for good")
+            format!(
+                "“{into}” already has a file with this name. It can only be deleted permanently"
+            )
         }
-        (Clash::NoBin, _) => "It can only be deleted for good".into(),
+        (Clash::NoBin, _) => "It can only be deleted permanently".into(),
         (Clash::Forever, _) => "This can’t be undone".into(),
-        (Clash::Streams(names), _) => {
-            plain(format!("“{into}” can’t keep {} of it", names.join(", ")))
+        (Clash::Streams(names), _) => plain(format!(
+            "“{into}” can’t keep {} from this file",
+            names.join(", ")
+        )),
+        (Clash::Stuck(32 | 33), _) => "Another app is using it".into(),
+        (Clash::Stuck(code), _) => format!("Windows returned error {code}"),
+        (Clash::Encryption, _) => {
+            format!("Anyone with access to the drive of “{into}” could read it")
         }
-        (Clash::Stuck(32 | 33), _) => "Another program is using it".into(),
-        (Clash::Stuck(code), _) => format!("Windows gives error {code}"),
-        (Clash::Encryption, _) => format!("Whoever has the drive of “{into}” could read it"),
         (Clash::EmptyBin(_, bytes), _) => {
             let mut text = String::new();
             size(*bytes, &mut text);
@@ -577,7 +586,7 @@ pub fn asks(q: &Question, there: Option<&str>) -> String {
             text
         }
         (Clash::Asks(_), _) => {
-            "This was cut short, and Windows doesn’t let it go on unasked".into()
+            "This was interrupted, and Windows requires permission to continue".into()
         }
     }
 }
@@ -587,22 +596,22 @@ pub fn answer(clash: &Clash, answer: Answer) -> &'static str {
         (Answer::Replace, _) => "Replace",
         (Answer::Skip, _) => "Skip",
         (Answer::Again, _) => AGAIN,
-        (Answer::Yes, Clash::EmptyBin(..)) => "Empty the Recycle Bin",
-        (Answer::Yes, Clash::NoBin | Clash::Forever) => "Delete for good",
+        (Answer::Yes, Clash::EmptyBin(..)) => "Empty Recycle Bin",
+        (Answer::Yes, Clash::NoBin | Clash::Forever) => "Delete permanently",
         (Answer::Yes, Clash::Encryption) => "Copy anyway",
-        (Answer::Yes, Clash::Asks(_)) => "Go on",
-        (Answer::Yes, _) => "Go on without it",
+        (Answer::Yes, Clash::Asks(_)) => "Continue",
+        (Answer::Yes, _) => "Continue without it",
     }
 }
 /// Files of another program that are not where they were, so nobody can try
 /// again. Said instead of the reason, which would tell the person to do so.
-const TAKEN: &str = "The files that are left are not there any more. The program they came from may have removed them";
-pub const TAKEN_ONE: &str =
-    "It is not there any more. The program it came from may have removed it";
+const TAKEN: &str =
+    "The remaining files are no longer there. The app they came from may have removed them";
+pub const TAKEN_ONE: &str = "It’s no longer there. The app it came from may have removed it";
 /// The same for the line of a job. `one` is the only file that is left of it.
 pub fn taken(job: &Job, one: Option<&Path>) -> String {
     let what = match (&job.state, one) {
-        (State::Over(_), Some(one)) => return format!("“{}” is left. {TAKEN_ONE}", name(one)),
+        (State::Over(_), Some(one)) => return format!("“{}” failed. {TAKEN_ONE}", name(one)),
         (State::Over(Over::Refused(_)), _) => nothing(job),
         (State::Over(_), _) => over(job),
         _ => doing(job),
@@ -616,21 +625,21 @@ pub fn failed(job: &Job, path: &Path, why: &Trouble) -> String {
         _ if path.as_os_str().is_empty() => return over(job),
         // It never was there.
         Some(Kind::NewFolder) => not_made(path),
-        _ => format!("“{}” is left", name(path)),
+        _ => format!("“{}” failed", name(path)),
     };
     format!("{what}. {}", reason(job, path, why))
 }
 fn not_made(path: &Path) -> String {
     match path.as_os_str().is_empty() {
-        true => "The folder was not made".into(),
-        false => format!("“{}” was not made", name(path)),
+        true => "Couldn’t create the folder".into(),
+        false => format!("Couldn’t create “{}”", name(path)),
     }
 }
 /// All there is to say about one file of the report of a job.
 pub fn ended(job: &Job, path: &Path, e: &Ended) -> String {
     let end = match &e.end {
         End::Done => None,
-        End::Nothing => Some("It is the same file".into()),
+        End::Nothing => Some("It’s the same file".into()),
         End::Skipped => Some("Skipped".into()),
         End::Cancelled => Some("Cancelled".into()),
         End::Failed(why) => Some(reason(job, path, why)),

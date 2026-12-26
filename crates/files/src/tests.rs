@@ -447,15 +447,15 @@ fn what_is_not_there_is_not_found() {
         (state.title.clone(), more, a.choices.len())
     };
     follow(&mut s, r"C:\no\such", nowhere(r"C:\"));
-    assert_eq!(said(&s), ("such was not found".into(), false, 1));
+    assert_eq!(said(&s), ("such wasn’t found".into(), false, 1));
     s.key(Key::Escape, NONE);
     // The folder that is open is no help.
     follow(&mut s, "nothing", nowhere(r"C:\work"));
-    assert_eq!(said(&s), ("nothing was not found".into(), true, 0));
+    assert_eq!(said(&s), ("nothing wasn’t found".into(), true, 0));
     s.key(Key::Escape, NONE);
     // One that was shown has been there.
     let state = words::trouble(&Trouble::Gone(r"C:\work".into()), "Folder");
-    assert_eq!(state.title, "Folder is not here any more")
+    assert_eq!(state.title, "Folder is no longer there")
 }
 #[test]
 fn tabs_open_move_close_and_come_back() {
@@ -667,7 +667,7 @@ fn columns_are_chosen_from_a_list_and_moved_by_keys() {
     assert!(s.f.address.is_none());
     s.f.up(Button::Right, at, NONE);
     s.f.lay();
-    let all = ["Modified", "Type", "Size", "Fit the columns"].map(String::from);
+    let all = ["Modified", "Type", "Size", "Fit columns"].map(String::from);
     assert_eq!(listed(&s), (all.to_vec(), None));
     let list = s.f.layout.choices.unwrap();
     assert!(list.right() <= s.f.size.0 && list.y > at.1);

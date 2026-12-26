@@ -386,7 +386,7 @@ fn judge(exe: &Path, home: &Home) -> Result<(), &'static str> {
     if home.elevated {
         Err("Start Sable without administrator rights first.")
     } else if !named || !exe.to_str().is_some_and(plain) {
-        Err("Put sable.exe in a folder with a plain name first.")
+        Err("Move sable.exe to a folder with a plain name first.")
     } else if home.temporary {
         Err("Move Sable out of the temporary folder first.")
     } else if !home.built_in {

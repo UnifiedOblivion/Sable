@@ -285,7 +285,7 @@ fn a_program_that_stops_in_the_middle_leaves_nothing_and_is_told_of() {
         key(Key::Letter('V'), CTRL);
         comes(says("Close"));
         let line = manager(line_of).unwrap().unwrap();
-        assert!(line.contains("stopped in the middle"), "{line}");
+        assert!(line.contains("stopped partway through"), "{line}");
         assert_eq!(room.names("here"), ["x.txt"]);
         assert!(room.names("home-arriving").is_empty());
         press_named("Close");
