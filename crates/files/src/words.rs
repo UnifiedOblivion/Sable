@@ -261,6 +261,9 @@ pub fn rename_all(changed: usize) -> String {
         n => format!("Rename {}", counted(n)),
     }
 }
+/// The folder was read again before Enter, and the new names are not those that
+/// were seen.
+pub const OTHER_NAMES: &str = "The folder changed. Check the new names";
 /// How many new names cannot be given.
 pub fn clashes(bad: usize) -> String {
     match bad {

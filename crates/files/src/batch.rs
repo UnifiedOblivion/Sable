@@ -371,6 +371,7 @@ impl Files {
             self.batch = Some(b);
             if !same {
                 // These are not the names that were agreed to.
+                self.note = Some(words::OTHER_NAMES.into());
                 return;
             }
         }

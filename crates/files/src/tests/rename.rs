@@ -428,6 +428,31 @@ fn many_files_get_their_names_as_one_change() {
     s.f.lay();
     assert!(s.f.batch.is_none() && s.chosen().len() == 4)
 }
+/// The folder is read again after the last picture, and the names are not those
+/// that were agreed to. None is given, and somebody is told why.
+#[test]
+fn names_that_became_others_are_not_given_and_that_is_said() {
+    const SAID: &str = "The folder changed. Check the new names";
+    let mut s = many_names(&FEW);
+    s.text("Trip ??");
+    s.f.look_again(Path::new(HERE));
+    for want in s.f.wants() {
+        if let Want::Read { ticket, sort, .. } = want {
+            let mut l = loaded(&FEW[1..], sort);
+            l.path = HERE.into();
+            assert!(s.f.loaded(ticket, Ok(l)))
+        }
+    }
+    s.f.key(Key::Enter, NONE, false);
+    s.f.lay();
+    assert!(s.f.batch().is_some() && changes(&mut s).is_empty());
+    assert_eq!(new_names(&s), ["Trip 01.txt", "Trip 02.txt", "Trip 03.png"]);
+    assert_eq!(s.f.status(), (SAID.into(), true));
+    // These have been seen now.
+    s.key(Key::Enter, NONE);
+    assert_eq!(changes(&mut s)[0].1.len(), 3);
+    assert_ne!(s.f.status().0, SAID)
+}
 #[test]
 fn names_that_clash_are_marked_and_none_is_given() {
     let files = [
