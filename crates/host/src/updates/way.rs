@@ -21,10 +21,11 @@ const SOON: Duration = Duration::from_millis(500);
 const TRIES: u32 = 100;
 
 /// Nobody changes files, and nobody will while this is held.
-pub struct Free(#[allow(dead_code)] Option<Lock>);
+pub struct Free(#[allow(dead_code)] Lock);
 
 /// Blocks until nobody changes files. `waits` is called once when that takes
-/// longer than a moment. None when it was stopped before that.
+/// longer than a moment. None when it was stopped before that, and where the
+/// lock cannot be had although nobody seems to have it.
 pub fn clear(sys: &dyn Sys, home: &Path, stop: &AtomicBool, waits: impl FnOnce()) -> Option<Free> {
     let (mut waits, mut tries) = (Some(waits), 0);
     while !stop.load(SeqCst) {
@@ -34,12 +35,14 @@ pub fn clear(sys: &dyn Sys, home: &Path, stop: &AtomicBool, waits: impl FnOnce()
             }
             continue;
         }
-        let lock = work::lock(sys, home);
-        tries += 1;
-        // Another one may have come up in between. A lock that nobody can have
-        // is no reason to stay with the old version.
-        if lock.is_some() || tries > TRIES {
+        if let Some(lock) = work::lock(sys, home) {
             return Some(Free(lock));
+        }
+        // Another one may have come up in between. Without the lock nothing
+        // keeps the next one out, so the old version stays.
+        tries += 1;
+        if tries > TRIES {
+            break;
         }
         std::thread::sleep(Duration::from_millis(20))
     }
@@ -74,6 +77,32 @@ mod tests {
         drop((free, worker));
         room.end();
         assert!(!both, "a worker got the lock while the update had the turn");
+    }
+    /// Then the old version stays, and the person hears why.
+    #[test]
+    fn an_update_without_the_turn_says_why() {
+        use windows::Win32::System::Com::*;
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
+        let room = Room::new("way-says");
+        let path = room.file("home/worker.lock", "");
+        let original = std::fs::metadata(&path).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&path, read_only).unwrap();
+        let mut app = crate::App::new(false).unwrap();
+        app.updates.make_way(sys(&room), room.home());
+        let end = Instant::now() + Duration::from_secs(30);
+        while app.updates.rx.is_some() && Instant::now() < end {
+            app.update_ready();
+            std::thread::sleep(Duration::from_millis(5))
+        }
+        let state = app.updates.state();
+        drop(app);
+        unsafe { CoUninitialize() }
+        std::fs::set_permissions(&path, original).unwrap();
+        room.end();
+        assert!(state["busy"] == false && state["waits"] == false);
+        assert_eq!(state["error"], crate::updates::NO_TURN);
     }
 
     /// More than are copied side by side.

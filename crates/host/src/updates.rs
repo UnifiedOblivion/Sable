@@ -40,6 +40,8 @@ const NETWORK: &str = "Can’t reach GitHub. Check your connection and try again
 const INVALID: &str = "GitHub didn’t provide a verifiable sable.exe for this release.";
 /// On the Notch, when the restart waits for files. The page says more.
 const WAITS: &str = "The update waits for your files";
+/// Nobody seems to change files, and nothing could keep somebody from it.
+const NO_TURN: &str = "Sable couldn’t make sure that no files are being changed, so it didn’t update. Your current version is unchanged. Try again.";
 const MISMATCH: &str = "The download didn’t match the release. Your current version is unchanged.";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -442,7 +444,8 @@ enum Event {
     Downloaded(Outcome<Vec<u8>>),
     /// Files are being changed, and the restart comes after that.
     Waits,
-    /// Nobody changes files any more, or the user did not want to wait.
+    /// Nobody changes files any more. None where the user did not want to
+    /// wait, or where nobody could make sure of that.
     Way(Option<way::Free>),
 }
 /// The restart that waits until nobody changes files.
@@ -681,10 +684,17 @@ impl App {
                     return;
                 }
                 Ok(Event::Way(free)) => {
-                    (u.rx, u.way) = (None, None);
+                    let way = u.way.take();
+                    u.rx = None;
                     match free {
                         Some(free) => self.restart_updated(Some(free)),
-                        None => self.files_go_on(),
+                        None => {
+                            // Whoever did not want to wait knows why.
+                            if way.is_some_and(|w| !w.stop.load(SeqCst)) {
+                                u.error = Some(NO_TURN)
+                            }
+                            self.files_go_on()
+                        }
                     }
                     self.ui.dirty = true;
                     break;
