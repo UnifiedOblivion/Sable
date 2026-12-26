@@ -261,12 +261,15 @@ pub fn yours(name: &str) -> bool {
     let text = format!(" {} ", words.join(" "));
     says(&words, &text, SECRETS) || says(&words, &text, BUYS) || price(name, &words)
 }
+/// The sign of a currency.
+pub fn currency(c: char) -> bool {
+    matches!(c, '$' | '€' | '£' | '¥' | '￥' | '\u{20a0}'..='\u{20bf}')
+}
 /// Whether there is a price in a name: "Get $4.99", "49 kr", "¥600".
 fn price(name: &str, words: &[String]) -> bool {
     let digit = |w: &String| w.starts_with(|c: char| c.is_ascii_digit());
-    let sign = |c: char| matches!(c, '$' | '€' | '£' | '¥' | '￥' | '\u{20a0}'..='\u{20bf}');
     words.iter().any(digit)
-        && (name.contains(sign)
+        && (name.contains(currency)
             || name.contains(['円', '元', '원'])
             || words.windows(2).any(|w| {
                 digit(&w[0]) && MONEY.contains(&&*w[1]) || digit(&w[1]) && MONEY.contains(&&*w[0])

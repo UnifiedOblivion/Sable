@@ -611,3 +611,39 @@ fn a_step_is_not_done_twice_after_a_text() {
     let said = "Read Discord, turn the volume up, turn the volume up and pause";
     assert_eq!(steps(said, 10), (2, 0));
 }
+#[test]
+fn a_sign_before_an_amount_is_part_of_it() {
+    let mut wrong = vec![];
+    for (sum, other) in [
+        ("-$100", "$100"),
+        ("-€100", "€100"),
+        ("-₹100", "₹100"),
+        ("−$100", "$100"),
+        ("$-100", "$100"),
+        ("-100", "100"),
+        ("-.5", ".5"),
+        ("$100", "-$100"),
+        ("+$100", "$100"),
+    ] {
+        for said in [
+            "write “the balance is SUM” to Anna in Slack",
+            "tell Anna in Slack that the balance is SUM",
+        ] {
+            let said = said.replace("SUM", sum);
+            let free = |sum: &str| {
+                let text = format!("the balance is {sum}");
+                wrote(&said, &text, "Message Anna", "Anna - Slack").is_none()
+            };
+            if free(other) || !free(sum) {
+                wrong.push((said.clone(), other))
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // A dash is none, and neither is a hyphen.
+    let said = "write “well-known - and $100” to Anna in Slack";
+    let text = "well-known – and $100";
+    let list = "Message Anna";
+    assert!(wrote(said, "well-known - and $100", list, "Anna - Slack").is_none());
+    assert!(wrote(said, text, list, "Anna - Slack").is_some());
+}

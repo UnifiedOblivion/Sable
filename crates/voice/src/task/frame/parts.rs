@@ -128,6 +128,13 @@ fn closes(open: char, c: char) -> bool {
 fn word(c: Option<&char>) -> bool {
     c.is_some_and(|c| c.is_alphanumeric())
 }
+/// Whether a number begins here, with the sign of a currency or without:
+/// "$100", ".5".
+fn amount(text: &[char]) -> bool {
+    let sign = |c: &&char| currency(**c) || **c == '.';
+    let signs = text.iter().take_while(sign).count();
+    signs < 3 && text.get(signs).is_some_and(|c| c.is_numeric())
+}
 /// The number of the quote each letter stands in: 0 outside of one. The signs
 /// themselves are `None`.
 fn quotes(text: &[char]) -> Vec<Option<usize>> {
@@ -240,7 +247,7 @@ pub fn tokens(s: &str) -> Vec<Token> {
                         continue;
                     }
                     // A minus, not a dash or a hyphen.
-                    '-' if after.is_some_and(char::is_ascii_digit) && !word(before) => {
+                    '-' if amount(&chars[at + 1..]) && !word(before) => {
                         raw.push(c);
                         continue;
                     }
