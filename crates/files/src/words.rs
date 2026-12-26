@@ -115,8 +115,8 @@ pub const LARGER: &str = "larger";
 pub const LATER: &str = "Later";
 pub fn skip_same(n: usize) -> String {
     match n {
-        1 => "Skip 1 identical".into(),
-        n => format!("Skip {} identical", counted(n)),
+        1 => "Skip same size and date (1)".into(),
+        n => format!("Skip same size and date ({})", counted(n)),
     }
 }
 /// The button that sends the answers, or says how many there still have to be.
