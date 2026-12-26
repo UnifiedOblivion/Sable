@@ -434,8 +434,8 @@ impl Draft {
         loop {
             let count = out.len();
             // What lies in a folder goes with it.
-            for n in 0..self.needs.len() {
-                if self.needs[n].is_some_and(|m| out.contains(&m)) {
+            for (n, needs) in self.needs.iter().enumerate() {
+                if needs.is_some_and(|m| out.contains(&m)) {
                     out.insert(n);
                 }
             }
