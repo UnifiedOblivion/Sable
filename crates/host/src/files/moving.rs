@@ -102,6 +102,8 @@ struct Mine {
     cut: Option<u32>,
     /// Its files lie in the spool.
     spooled: bool,
+    /// They are shortcuts of ours.
+    links: bool,
     /// They come out of the bin: where each lies there, and where it was.
     binned: Vec<Binned>,
     /// Another program has let them go here, and keeps them until this goes.
@@ -387,6 +389,9 @@ impl Moving {
         let number = self.jobs.ask(ask.clone());
         if let Some(b) = mine.binned.first() {
             self.jobs.board.is_about(number, b.from.clone())
+        }
+        if mine.links {
+            self.jobs.board.has_links(number)
         }
         self.first = None;
         let mine = Mine {
@@ -905,7 +910,7 @@ impl Manager {
             return;
         };
         let Some(ask) = &mine.ask else { return };
-        let (own, brought) = (mine.own, mine.brought);
+        let (own, brought, links) = (mine.own, mine.brought, mine.links);
         // Where nothing at all was done, all of it is asked for again.
         let nothing = matches!(job.state, State::Over(Over::Refused(_) | Over::Nobody(_)));
         let binned = &mine.binned;
@@ -915,6 +920,7 @@ impl Manager {
                 own,
                 new,
                 brought,
+                links,
                 binned: binned.clone(),
                 ..Default::default()
             };
@@ -940,6 +946,7 @@ impl Manager {
             let mine = Mine {
                 own,
                 brought,
+                links,
                 ..Default::default()
             };
             self.begin(by, ask, mine)

@@ -11,7 +11,7 @@ use ::files::{
     Cargo, May, Verb,
 };
 use platform_win::exchange::{
-    self, Hand, Lands, Mark, Offer, Said as Told, Words, COPY, LINK, MOVE, NONE,
+    self, Hand, Held, Lands, Mark, Offer, Said as Told, Words, COPY, LINK, MOVE, NONE,
 };
 use std::cell::Cell;
 use windows::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
@@ -95,6 +95,11 @@ pub struct Brought {
     pub files: Option<Arc<Vec<PathBuf>>>,
     own: bool,
     said: Option<Words>,
+    /// What the person was last told a drop would do, and with which folder.
+    /// None where that is nothing.
+    shown: Option<(Verb, PathBuf)>,
+    /// The keys that were held then.
+    held: Held,
 }
 impl Over {
     pub fn new(hwnd: HWND) -> Self {
@@ -116,6 +121,8 @@ impl Over {
                 files: Some(own.files),
                 own: true,
                 said: None,
+                shown: None,
+                held: hand.held,
             });
         }
         if !offer.has_any() {
@@ -129,6 +136,8 @@ impl Over {
             files: files.map(Arc::new),
             own: false,
             said: None,
+            shown: None,
+            held: hand.held,
         })
     }
 }
@@ -158,16 +167,20 @@ impl Lands for Over {
             return NONE;
         };
         let over = manager(|m| m.dragged_over(self.hwnd(), hand, &b.cargo)).flatten();
-        let Some((effect, words)) = over else {
+        let Some((effect, words, shown)) = over else {
+            b.shown = None;
+            self.brought.replace(Some(b));
             return NONE;
         };
-        if b.said.as_ref() != Some(&words) {
+        let is_new = b.said.as_ref() != Some(&words);
+        (b.shown, b.held) = (shown, hand.held);
+        b.said = Some(words.clone());
+        self.brought.replace(Some(b));
+        if is_new {
             offer.describe(&words);
             // Who has no room for our words leaves them to us.
             let labelled = offer.is_labelled();
             manager(|m| m.drag_is_labelled(self.hwnd(), labelled));
-            b.said = Some(words);
-            self.brought.replace(Some(b));
         }
         effect
     }
@@ -179,7 +192,14 @@ impl Lands for Over {
         let Some(b) = self.brought.take() else {
             return NONE;
         };
-        let landed = manager(|m| m.let_go_over(self.hwnd(), hand, &b.cargo));
+        // A key may have come up together with the button. What that would do
+        // nobody has seen, so it goes by the last label.
+        let hand = Hand {
+            held: b.held,
+            ..hand
+        };
+        let shown = b.shown.clone();
+        let landed = manager(|m| m.let_go_over(self.hwnd(), hand, &b.cargo, shown));
         let Some(landed) = landed.flatten() else {
             return NONE;
         };
@@ -226,8 +246,14 @@ impl Manager {
         let scale = frame::scale(hwnd);
         (x as f32 / scale, y as f32 / scale)
     }
-    /// What a drop would do here, and the words for it.
-    fn dragged_over(&mut self, hwnd: HWND, hand: Hand, cargo: &Rc<Cargo>) -> Option<(u32, Words)> {
+    /// What a drop would do here: for whoever drags it, in words, and for us.
+    #[allow(clippy::type_complexity)]
+    fn dragged_over(
+        &mut self,
+        hwnd: HWND,
+        hand: Hand,
+        cargo: &Rc<Cargo>,
+    ) -> Option<(u32, Words, Option<(Verb, PathBuf)>)> {
         if self.moving.as_ref()?.drags.takes {
             // One after the other: somebody waits for the last one.
             return None;
@@ -247,7 +273,7 @@ impl Manager {
             words.mark = Mark::No
         }
         let Some((verb, _)) = aimed else {
-            return Some((NONE, words));
+            return Some((NONE, words, None));
         };
         let (mark, effect) = match verb {
             Verb::Move | Verb::Bin => (Mark::Move, MOVE),
@@ -255,7 +281,7 @@ impl Manager {
             Verb::Link => (Mark::Link, LINK),
         };
         words.mark = mark;
-        Some((effect, words))
+        Some((effect, words, aimed))
     }
     fn drag_is_labelled(&mut self, hwnd: HWND, labelled: bool) {
         if let Some(i) = self.at(hwnd) {
@@ -271,16 +297,22 @@ impl Manager {
             w.dirty = true
         }
     }
-    /// They are let go over a window. None where nothing comes of that.
-    fn let_go_over(&mut self, hwnd: HWND, hand: Hand, cargo: &Rc<Cargo>) -> Option<Landed> {
+    /// They are let go over a window. What was `shown` last is what happens,
+    /// whatever is under the pointer by now. None where nothing comes of that.
+    fn let_go_over(
+        &mut self,
+        hwnd: HWND,
+        hand: Hand,
+        cargo: &Rc<Cargo>,
+        shown: Option<(Verb, PathBuf)>,
+    ) -> Option<Landed> {
         self.dragged_over(hwnd, hand, cargo)?;
         let (i, can) = (self.at(hwnd)?, self.can());
         // Nobody may have touched the window so far, and what comes may have
         // to be given a name.
         self.windows[i].files.can = can;
-        let aimed = self.windows[i].files.aimed();
         self.drag_left(hwnd);
-        aimed.map(|(verb, to)| Landed {
+        shown.map(|(verb, to)| Landed {
             window: hwnd.0 as isize,
             at: hand.at,
             verb,
@@ -398,26 +430,29 @@ pub fn go_out() -> bool {
         link: true,
     };
     let cargo = Rc::new(Cargo::new(&files, may, begun.right));
-    // What whoever takes them says. Only with both words for a move they are
-    // left to us, and then once.
-    let (performed, ended) = (Rc::new(Cell::new(NONE)), Rc::new(Cell::new(false)));
+    // What whoever takes them says: with the end of the drag, beside it, and
+    // where it went on reading, with the end of that. Only where every word is
+    // for a move they are left to us, and then once.
+    let words = Rc::new(Heard::default());
     let post = manager(|m| m.post.clone());
     let left = {
-        let (performed, ended, files) = (performed.clone(), ended.clone(), files.clone());
-        move |returned: u32| {
-            if ended.replace(true) || returned != MOVE || performed.get() != MOVE {
-                return;
-            }
-            if let Some(post) = post.clone() {
-                clip::left_to_us(post, files.clone())
+        let (words, given) = (words.clone(), clip::given(&files));
+        move || {
+            if words.is_moved() {
+                if let Some(post) = post.clone() {
+                    clip::left_to_us(post, given.clone())
+                }
             }
         }
     };
     let left = Rc::new(left);
-    let hears = left.clone();
+    let (hears, heard) = (left.clone(), words.clone());
     let object = exchange::give(exchange::list_of(&files), None, move |said| match said {
-        Told::Performed(effect) => performed.set(effect),
-        Told::Read(effect) => hears(effect),
+        Told::Performed(effect) => heard.performed.set(effect),
+        Told::Read(effect) => {
+            heard.read.set(Some(effect));
+            hears()
+        }
         Told::Pasted(_) => {}
     });
     let began = manager(|m| {
@@ -449,12 +484,40 @@ pub fn go_out() -> bool {
         if let Some(own) = own {
             if let Some(landed) = own.landed.clone() {
                 m.land(&own, &landed)
-            } else if !exchange::is_being_read(&object) {
-                left(returned)
+            } else {
+                words.returned.set(Some(returned));
+                if !exchange::is_being_read(&object) {
+                    left()
+                }
             }
         }
     });
     true
+}
+/// What another program has said of files that were dragged to it.
+#[derive(Default)]
+struct Heard {
+    /// None while the drag lasts.
+    returned: Cell<Option<u32>>,
+    performed: Cell<u32>,
+    /// None where it did not go on reading, or still does.
+    read: Cell<Option<u32>>,
+    /// It was settled, one way or the other.
+    ended: Cell<bool>,
+}
+impl Heard {
+    /// It has said to the end that it has moved them. True once.
+    fn is_moved(&self) -> bool {
+        let Some(returned) = self.returned.get() else {
+            return false;
+        };
+        let all = [
+            returned,
+            self.performed.get(),
+            self.read.get().unwrap_or(MOVE),
+        ];
+        !self.ended.replace(true) && all == [MOVE; 3]
+    }
 }
 fn drag(hwnd: HWND, object: &windows::Win32::System::Com::IDataObject, right: bool) -> u32 {
     #[cfg(test)]

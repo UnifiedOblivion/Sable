@@ -124,6 +124,70 @@ pub fn fact(path: &Path) -> Option<Fact> {
         attributes: found.dwFileAttributes,
     })
 }
+/// What tells a file from another one that has its name later. Two of them are
+/// the same only where nothing at all has changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Identity {
+    volume: u32,
+    /// The number the drive knows it by. Not every drive has them.
+    number: Option<(u64, [u8; 16])>,
+    folder: bool,
+    created: u64,
+    /// Of a file. That of a folder changes with what is in it.
+    written: u64,
+    size: u64,
+}
+/// Which file it is that lies there now, or which link: what that leads to is
+/// not asked. None where nobody can tell: a folder on a drive without lasting
+/// numbers has nothing else that is its own.
+pub fn identity(path: &Path) -> Option<Identity> {
+    waits::may();
+    if out_of_reach(path) {
+        return None;
+    }
+    let name = verbatim(path);
+    let how = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL;
+    let (mut is, mut id) = (
+        BY_HANDLE_FILE_INFORMATION::default(),
+        FILE_ID_INFO::default(),
+    );
+    let mut drive = [0u16; 16];
+    let (known, lasts) = unsafe {
+        let file = CreateFileW(
+            PCWSTR(name.as_ptr()),
+            FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            how,
+            None,
+        );
+        let file = Open(file.ok()?);
+        GetFileInformationByHandle(file.0, &mut is).ok()?;
+        let (to, size) = ((&raw mut id).cast(), size_of::<FILE_ID_INFO>() as u32);
+        let known = GetFileInformationByHandleEx(file.0, FileIdInfo, to, size).is_ok();
+        let _ = GetVolumeInformationByHandleW(file.0, None, None, None, None, Some(&mut drive[..]));
+        let end = drive.iter().position(|u| *u == 0).unwrap_or(16);
+        let kind = String::from_utf16_lossy(&drive[..end]);
+        (known, matches!(&*kind, "NTFS" | "ReFS"))
+    };
+    let two = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
+    let time = |t: FILETIME| two(t.dwHighDateTime, t.dwLowDateTime);
+    let folder = is.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+    let number = (known && lasts).then_some((id.VolumeSerialNumber, id.FileId.Identifier));
+    if folder && number.is_none() {
+        return None;
+    }
+    let of_file = |n: u64| if folder { 0 } else { n };
+    Some(Identity {
+        volume: is.dwVolumeSerialNumber,
+        number,
+        folder,
+        created: time(is.ftCreationTime),
+        written: of_file(time(is.ftLastWriteTime)),
+        size: of_file(two(is.nFileSizeHigh, is.nFileSizeLow)),
+    })
+}
 /// Whether a path is on a drive that Sable leaves alone.
 pub fn kept_out(path: &Path) -> bool {
     crate::apart::holds(path)

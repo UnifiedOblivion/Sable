@@ -316,6 +316,34 @@ fn the_window_goes_on_while_a_program_unpacks() {
     })
 }
 
+/// The names are here already when somebody presses Cancel, and nobody has
+/// looked at them yet.
+#[test]
+fn cancel_counts_also_where_the_names_come_in_the_same_turn() {
+    apart(|| {
+        let (room, ..) = begin("sameturn", &[]);
+        let mut hand = Hand::new("unpacks slow", &archive(&room, &["a.txt"]));
+        hand.over(At::Blank, LEFT);
+        soon(|| {
+            let can = manager(says("Cancel")) == Some(true);
+            if can {
+                std::thread::sleep(UNPACKS + Duration::from_secs(1));
+                press_named("Cancel")
+            }
+            can
+        });
+        hand.drops(At::Blank);
+        let told = hand.done();
+        settle(300);
+        comes(no_jobs);
+        let (here, temp) = (room.names("here"), room.names("temp/7zE1"));
+        drop(hand);
+        end(&room);
+        assert_eq!((told, &here[..]), (NONE, &["x.txt".to_string()][..]));
+        assert_eq!(temp, ["a.txt"]);
+    })
+}
+
 /// Whoever does not want to wait for it says so in the line, or closes the
 /// window.
 #[test]

@@ -14,6 +14,7 @@ mod measure;
 mod order;
 mod power;
 mod random;
+mod round26;
 mod second_s;
 mod second_w;
 mod speed;

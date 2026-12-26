@@ -29,7 +29,8 @@ impl Drop for Shown {
 }
 
 /// What it drags, by the words in `what`:
-/// - `promises`: files nobody has written yet. `words`: a text. Else files.
+/// - `promises`: files nobody has written yet, and with `slow` it takes
+///   [`UNPACKS`] for each. `words`: a text. Else files.
 /// - `copies`: they may only be copied.
 /// - `later`: whoever takes them may read them after the drop.
 /// - `once`: it removes its files as soon as it has an answer.
@@ -66,7 +67,11 @@ pub fn run(what: &str, mut files: Vec<PathBuf>) {
         .into()
     } else if has("promises") {
         let all = texts().collect();
-        Promises { all, later }.into()
+        let takes = match has("slow") {
+            true => UNPACKS,
+            false => Duration::ZERO,
+        };
+        Promises { all, later, takes }.into()
     } else if has("words") {
         Text(texts().collect()).into()
     } else {

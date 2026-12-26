@@ -258,6 +258,30 @@ fn a_shortcut_is_made_with_alt() {
     })
 }
 
+/// The file was moved nowhere, and nobody must think so.
+#[test]
+fn a_shortcut_is_said_to_be_created() {
+    dragging(|| {
+        let room = Room::new("linksaid");
+        for name in ["a.txt", "b.txt"] {
+            room.file(&format!("here/{name}"), name);
+        }
+        room.folder("here/Deep");
+        open_in(&room, "here");
+        let mut said = vec![];
+        for (names, count) in [(&["a.txt"][..], 1), (&["a.txt", "b.txt"], 3)] {
+            choose(names);
+            drag_to("a.txt", At::Row("Deep"), LEFT | ALT_KEY);
+            comes(|m| no_jobs(m) && room.names("here/Deep").len() == count);
+            comes(|m| line_of(m).is_some());
+            said.push(manager(line_of).flatten().unwrap())
+        }
+        leave();
+        room.end();
+        assert_eq!(said, ["Shortcut created", "2 shortcuts created"]);
+    })
+}
+
 /// The right button asks, and what is chosen is done. Escape does nothing.
 #[test]
 fn the_right_button_asks_what_to_do() {
@@ -439,5 +463,143 @@ fn what_another_program_took_is_removed_only_on_both_its_words() {
         assert_eq!(room.names("here"), ["a.txt", "d.txt", "e.txt"]);
         leave();
         room.end()
+    })
+}
+
+/// It has read them to the end while the drag still lasts, and says that it
+/// has moved them. Then the drag itself ends with nothing done.
+#[test]
+fn a_drag_that_ends_with_nothing_removes_nothing_whatever_was_read() {
+    dragging(|| {
+        let room = Room::new("bothwords");
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            room.file(&format!("here/{name}"), name);
+        }
+        open_in(&room, "here");
+        for (name, returned) in [("a.txt", NONE), ("b.txt", MOVE)] {
+            drag(name, false, move |_, object| {
+                let read: IDataObjectAsyncCapability =
+                    windows::core::Interface::cast(object).unwrap();
+                unsafe { read.StartOperation(None).unwrap() };
+                super::apart::set(object, "Performed DropEffect", MOVE);
+                unsafe { read.EndOperation(S_OK, None, MOVE).unwrap() };
+                pump(300);
+                returned
+            });
+            settle(400);
+            comes(no_jobs)
+        }
+        let (here, binned) = (room.names("here"), room.in_bin());
+        leave();
+        room.end();
+        assert_eq!(here, ["a.txt", "c.txt"]);
+        assert_eq!(binned, [room.at("here/b.txt")]);
+    })
+}
+
+/// The other program has taken the file, and both words are true of it.
+/// Before it answers, somebody else has saved a new file at the old name.
+#[test]
+fn a_reused_name_is_not_the_file_we_gave_away() {
+    dragging(|| {
+        let room = Room::new("reuse");
+        let given = room.file("here/draft.txt", "first draft");
+        let there = room.folder("there").join("draft.txt");
+        open_in(&room, "here");
+        drag("draft.txt", false, move |_, object| {
+            std::fs::rename(&given, &there).unwrap();
+            std::fs::write(&given, "second draft").unwrap();
+            super::apart::set(object, "Performed DropEffect", MOVE);
+            MOVE
+        });
+        settle(400);
+        comes(no_jobs);
+        let arrived = room.read("there/draft.txt");
+        let here = std::fs::read_to_string(room.at("here/draft.txt")).ok();
+        let binned: Vec<_> = room
+            .binned()
+            .iter()
+            .map(|b| std::fs::read_to_string(&b.place).unwrap())
+            .collect();
+        leave();
+        room.end();
+        assert_eq!(arrived, "first draft");
+        assert_eq!(here.as_deref(), Some("second draft"), "in bin: {binned:?}");
+    })
+}
+
+/// A sender that cleans up after COPY must not hear it for a list of which
+/// only the first name could be used. Nothing opens the relative path.
+#[test]
+fn a_partial_list_is_not_a_whole_drop() {
+    use platform_win::exchange::{give, list_of};
+    dragging(|| {
+        let room = Room::new("partial");
+        let first = room.file("temp/one.txt", "one");
+        room.file("here/x.txt", "x");
+        open_in(&room, "here");
+        let list = list_of(&[first, "two.txt".into()]);
+        let object = give(list, Some(COPY), |_| {});
+        let held = Held::new(&object, 0);
+        let keys = LEFT | CTRL_KEY;
+        let shown = held.comes(At::Blank, keys);
+        let said = held.lands(At::Blank, keys);
+        comes(no_jobs);
+        let names = room.names("here");
+        drop(held);
+        leave();
+        room.end();
+        assert!(shown == COPY || shown == NONE);
+        assert_eq!(said, NONE, "what arrived: {names:?}");
+    })
+}
+
+/// The program did not stop anywhere. It has named a file in a way that leads
+/// nowhere, and that is what the line says.
+#[test]
+fn a_list_with_a_bad_name_is_told_as_what_it_is() {
+    use platform_win::exchange::{give, list_of};
+    dragging(|| {
+        let room = Room::new("badname");
+        let first = room.file("temp/one.txt", "one");
+        room.file("here/x.txt", "x");
+        open_in(&room, "here");
+        let object = give(list_of(&[first, "two.txt".into()]), Some(COPY), |_| {});
+        let held = Held::new(&object, 0);
+        held.comes(At::Blank, LEFT);
+        assert_eq!(held.lands(At::Blank, LEFT), NONE);
+        comes(says("Close"));
+        let line = manager(line_of).flatten().unwrap();
+        drop(held);
+        leave();
+        room.end();
+        assert_eq!(
+            line,
+            "Nothing was copied. The other app didn’t say where all of its files are"
+        );
+    })
+}
+
+/// The final DragOver described a copy. Ctrl comes up with the button,
+/// without another DragOver that would have shown the person a move.
+#[test]
+fn a_drop_does_not_upgrade_the_last_copy_label_to_a_move() {
+    use platform_win::exchange::{give, list_of};
+    dragging(|| {
+        let room = Room::new("label");
+        let file = room.file("temp/x.txt", "original");
+        room.file("here/y.txt", "y");
+        open_in(&room, "here");
+        let object = give(list_of(std::slice::from_ref(&file)), Some(COPY), |_| {});
+        let held = Held::new(&object, 0);
+        assert_eq!(held.comes(At::Blank, LEFT | CTRL_KEY), COPY);
+        let said = held.lands(At::Blank, LEFT);
+        comes(no_jobs);
+        let stayed = file.exists();
+        let names = room.names("here");
+        drop(held);
+        leave();
+        room.end();
+        assert!(stayed, "sender heard {said}, destination: {names:?}");
     })
 }

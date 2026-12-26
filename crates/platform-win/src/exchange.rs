@@ -132,8 +132,18 @@ pub fn list_of(paths: &[PathBuf]) -> Vec<u8> {
     bytes.extend_from_slice(&[0, 0]);
     bytes
 }
-/// The files in such a list. What is no full path is left out.
+/// The files in such a list. None at all where one of them is no full path:
+/// whoever hears that its files were taken may remove every one it has named.
 pub fn files_in(bytes: &[u8]) -> Vec<PathBuf> {
+    let all = names_in(bytes);
+    if all.iter().all(|p| p.is_absolute()) {
+        all
+    } else {
+        vec![]
+    }
+}
+/// All that such a list names, whatever that is.
+fn names_in(bytes: &[u8]) -> Vec<PathBuf> {
     let at = |i: usize| {
         let four = bytes.get(i..i + 4)?;
         Some(u32::from_le_bytes(four.try_into().ok()?))
@@ -156,10 +166,7 @@ pub fn files_in(bytes: &[u8]) -> Vec<PathBuf> {
         if name.is_empty() {
             break;
         }
-        let path = PathBuf::from(OsString::from_wide(name));
-        if path.is_absolute() {
-            all.push(path)
-        }
+        all.push(PathBuf::from(OsString::from_wide(name)))
     }
     all
 }
@@ -558,6 +565,12 @@ impl Offer {
         let files = files_in(&self.bytes(CF_HDROP.0)?);
         (!files.is_empty()).then_some(files)
     }
+    /// It names files, and one of them at least cannot be used. Then
+    /// [`files`](Self::files) has none of them.
+    pub fn is_misnamed(&self) -> bool {
+        let list = self.bytes(CF_HDROP.0).unwrap_or_default();
+        !names_in(&list).is_empty() && files_in(&list).is_empty()
+    }
     /// What whoever offers it wants done with it.
     pub fn preferred(&self) -> Option<u32> {
         self.number(formats().preferred)
@@ -789,6 +802,10 @@ mod tests {
             files_in(&list_of(&[r"a.txt".into()])),
             [""; 0].map(PathBuf::from)
         );
+        // One that cannot be used spoils the list, wherever it stands.
+        for names in [[r"C:\x.txt", "y.txt"], [r"\x.txt", r"C:\y.txt"]] {
+            assert!(files_in(&list_of(&names.map(PathBuf::from))).is_empty());
+        }
         assert!(files_in(&[1, 2, 3]).is_empty());
         // An old program's.
         let mut old = vec![20, 0, 0, 0];

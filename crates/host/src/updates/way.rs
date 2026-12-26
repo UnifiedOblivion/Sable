@@ -6,6 +6,7 @@
 //! starts. A window of Files whose job has stopped leaves some seconds for
 //! that, and any other one asks for such a process at once.
 use fileops::{
+    guard::Will,
     sys::Sys,
     work::{self, Lock},
 };
@@ -21,12 +22,19 @@ const SOON: Duration = Duration::from_millis(500);
 const TRIES: u32 = 100;
 
 /// Nobody changes files, and nobody will while this is held.
-pub struct Free(#[allow(dead_code)] Option<Lock>);
+pub struct Free(#[allow(dead_code)] Lock);
 
 /// Blocks until nobody changes files. `waits` is called once when that takes
-/// longer than a moment. None when it was stopped before that.
+/// longer than a moment. None when it was stopped before that, and where the
+/// lock cannot be had although nobody seems to have it.
 pub fn clear(sys: &dyn Sys, home: &Path, stop: &AtomicBool, waits: impl FnOnce()) -> Option<Free> {
     let (mut waits, mut tries) = (Some(waits), 0);
+    // Whoever changes files for the first time makes this folder, and that may
+    // be just now. The lock lies in it, so it has to be there before.
+    let may = |above| sys.folder(above, Will::Change).is_ok();
+    if !home.exists() && home.parent().is_some_and(may) {
+        let _ = std::fs::create_dir(home);
+    }
     while !stop.load(SeqCst) {
         if !work::make_way(home, SOON) {
             if let Some(waits) = waits.take() {
@@ -34,12 +42,14 @@ pub fn clear(sys: &dyn Sys, home: &Path, stop: &AtomicBool, waits: impl FnOnce()
             }
             continue;
         }
-        let lock = work::lock(sys, home);
-        tries += 1;
-        // Another one may have come up in between. A lock that nobody can have
-        // is no reason to stay with the old version.
-        if lock.is_some() || tries > TRIES {
+        if let Some(lock) = work::lock(sys, home) {
             return Some(Free(lock));
+        }
+        // Another one may have come up in between. Without the lock nothing
+        // keeps the next one out, so the old version stays.
+        tries += 1;
+        if tries > TRIES {
+            break;
         }
         std::thread::sleep(Duration::from_millis(20))
     }
@@ -56,6 +66,85 @@ mod tests {
     fn sys(room: &Room) -> Real {
         Real::new(Guard::only(&room.at("")).unwrap())
     }
+
+    /// There is no worker yet. A read-only lock file can be opened for the
+    /// test that nobody is there, but not to keep the next worker out.
+    #[test]
+    fn an_update_that_got_the_turn_keeps_it() {
+        let room = Room::new("way-lock");
+        let path = room.file("home/worker.lock", "");
+        let original = std::fs::metadata(&path).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&path, read_only).unwrap();
+        let free = clear(&sys(&room), &room.home(), &false.into(), || {});
+        std::fs::set_permissions(&path, original).unwrap();
+        let worker = work::lock(&sys(&room), &room.home());
+        let both = free.is_some() && worker.is_some();
+        drop((free, worker));
+        room.end();
+        assert!(!both, "a worker got the lock while the update had the turn");
+    }
+    /// Then the old version stays, and the person hears why.
+    #[test]
+    fn an_update_without_the_turn_says_why() {
+        use windows::Win32::System::Com::*;
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
+        let room = Room::new("way-says");
+        let path = room.file("home/worker.lock", "");
+        let original = std::fs::metadata(&path).unwrap().permissions();
+        let mut read_only = original.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&path, read_only).unwrap();
+        let mut app = crate::App::new(false).unwrap();
+        app.updates.make_way(sys(&room), room.home());
+        let end = Instant::now() + Duration::from_secs(30);
+        while app.updates.rx.is_some() && Instant::now() < end {
+            app.update_ready();
+            std::thread::sleep(Duration::from_millis(5))
+        }
+        let state = app.updates.state();
+        drop(app);
+        unsafe { CoUninitialize() }
+        std::fs::set_permissions(&path, original).unwrap();
+        room.end();
+        assert!(state["busy"] == false && state["waits"] == false);
+        assert_eq!(state["error"], crate::updates::NO_TURN);
+    }
+    /// Nobody has changed files here so far, so there is no folder for the
+    /// lock. The first who does may come up at any moment all the same.
+    #[test]
+    fn a_folder_that_is_missing_does_not_lead_past_the_lock() {
+        use windows::Win32::System::Com::*;
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap() }
+        let room = Room::new("way-none");
+        let data = room.folder("data");
+        let home = work::home(&data);
+        let mut app = crate::App::new(false).unwrap();
+        // There is no release to them, so nothing is ever put in place.
+        app.updates.bytes = Some(vec![]);
+        app.install_update(sys(&room), Some(data));
+        let asks = app.updates.rx.is_some();
+        let end = Instant::now() + Duration::from_secs(30);
+        while app.updates.rx.is_some() && Instant::now() < end {
+            app.update_ready();
+            std::thread::sleep(Duration::from_millis(5))
+        }
+        let state = app.updates.state();
+        drop(app);
+        unsafe { CoUninitialize() }
+        let _ = std::fs::remove_dir_all(&home);
+        let free = clear(&sys(&room), &home, &false.into(), || {});
+        std::fs::create_dir_all(&home).unwrap();
+        let second = work::lock(&sys(&room), &home);
+        let alone = free.is_some() && second.is_none();
+        drop((free, second));
+        room.end();
+        assert!(asks, "it went on without asking for the turn");
+        assert!(state["error"].is_null(), "{state}");
+        assert!(alone)
+    }
+
     /// More than are copied side by side.
     const MANY: usize = 40;
     /// Files that are each a step of their own, on their way.

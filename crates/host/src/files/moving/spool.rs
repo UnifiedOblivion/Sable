@@ -33,6 +33,8 @@ pub struct Far {
     pub who: Mutex<Option<String>>,
     /// Nobody wants it any more.
     pub stop: AtomicBool,
+    /// It came, somebody still wanted it, and it goes to its place.
+    pub here: AtomicBool,
 }
 /// Why nothing came of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +44,8 @@ pub enum Fault {
     NoRoom,
     /// The program stopped in the middle, or has not given what it promised.
     Broke,
+    /// It has named files, and of one of them not where it lies.
+    Nowhere,
     /// A name that leads out of the folder, or is none.
     Name(String),
     /// It could not be written. The number is Windows'.

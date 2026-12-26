@@ -86,18 +86,20 @@ fn over_bin(win: HWND, x: i32, y: i32) -> bool {
         })
     })
 }
-fn paths(h: HDROP) -> Vec<PathBuf> {
+/// None where one of them cannot be read or is no full path: whoever hears
+/// that its files were taken may remove every one it has named.
+fn paths(h: HDROP) -> Option<Vec<PathBuf>> {
     unsafe {
         (0..DragQueryFileW(h, u32::MAX, None))
-            .filter_map(|i| {
+            .map(|i| {
                 let n = DragQueryFileW(h, i, None);
                 if !(1..=32767).contains(&n) {
                     return None;
                 }
                 let mut buf = vec![0; n as usize + 1];
                 let read = DragQueryFileW(h, i, Some(&mut buf));
-                (read == n)
-                    .then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..n as usize])))
+                let path = PathBuf::from(std::ffi::OsString::from_wide(&buf[..n as usize]));
+                Some(path).filter(|p| read == n && p.is_absolute())
             })
             .collect()
     }
@@ -107,7 +109,7 @@ pub fn legacy(w: WPARAM) -> Files {
         let h = HDROP(w.0 as _);
         let mut p = POINT::default();
         let _ = DragQueryPoint(h, &mut p);
-        let files = paths(h);
+        let files = paths(h).unwrap_or_default();
         DragFinish(h);
         (p.x, files)
     }
@@ -130,6 +132,20 @@ struct Target {
     /// Every dragged path may be offered to the Recycle Bin: none is on
     /// the excluded drive, and none is a drive itself.
     binnable: Cell<bool>,
+    /// Where it was when the person was last told what a drop would do, and
+    /// whether that was the bin. None where that is nothing.
+    shown: Cell<Option<(bool, POINTL)>>,
+}
+impl Target {
+    fn of(win: HWND) -> IDropTarget {
+        Self {
+            win,
+            valid: Cell::new(false),
+            binnable: Cell::new(false),
+            shown: Cell::new(None),
+        }
+        .into()
+    }
 }
 /// What a drag may do at a point of the Dock. Over the bin's tile it is a
 /// move to the bin or nothing at all: files that may not go there are
@@ -159,6 +175,8 @@ impl Target_Impl {
             } else {
                 effect_at(self.valid.get(), bin, self.binnable.get(), (*effect).0)
             };
+            let shown = (*effect != DROPEFFECT_NONE).then_some((bin, *pt));
+            self.shown.set(shown);
             let what = match (*effect == DROPEFFECT_NONE, bin) {
                 (false, true) => BIN,
                 (false, false) => 1,
@@ -174,16 +192,18 @@ impl Target_Impl {
             )
         }
     }
-    /// The dragged paths. The source keeps its storage: this is a copy.
-    fn files(data: &IDataObject) -> Vec<PathBuf> {
+    /// The dragged paths. The source keeps its storage: this is a copy. None
+    /// where one of them cannot be used, and an empty list where the source
+    /// names none, which it may still do at the drop.
+    fn files(data: &IDataObject) -> Option<Vec<PathBuf>> {
         unsafe {
             let Ok(mut medium) = data.GetData(&format()) else {
-                return vec![];
+                return Some(vec![]);
             };
             let files = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
                 paths(HDROP(medium.u.hGlobal.0))
             } else {
-                vec![]
+                Some(vec![])
             };
             ReleaseStgMedium(&mut medium);
             files
@@ -198,18 +218,13 @@ impl IDropTarget_Impl for Target_Impl {
         pt: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
-        self.valid.set(
-            data.as_ref()
-                .is_some_and(|d| unsafe { d.QueryGetData(&format()).is_ok() }),
-        );
         // Decided once as the drag arrives, from the names alone. No disk
         // is read while the pointer moves.
-        self.binnable.set(
-            self.valid.get()
-                && data
-                    .as_ref()
-                    .is_some_and(|d| recycle::offered(&Self::files(d))),
-        );
+        let has_files = |d: &&IDataObject| unsafe { d.QueryGetData(&format()).is_ok() };
+        let files = data.as_ref().filter(has_files).and_then(Self::files);
+        self.valid.set(files.is_some());
+        self.binnable
+            .set(files.is_some_and(|f| recycle::offered(&f)));
         self.over(pt, effect)
     }
     fn DragOver(&self, _: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
@@ -218,31 +233,38 @@ impl IDropTarget_Impl for Target_Impl {
     fn DragLeave(&self) -> Result<()> {
         self.valid.set(false);
         self.binnable.set(false);
+        self.shown.set(None);
         unsafe { PostMessageW(Some(self.win), native::PIN_OVER, WPARAM(0), LPARAM(0)) }
     }
     fn Drop(
         &self,
         data: Ref<IDataObject>,
         _: MODIFIERKEYS_FLAGS,
-        pt: &POINTL,
+        _: &POINTL,
         effect: *mut DROPEFFECT,
     ) -> Result<()> {
-        self.over(pt, effect)?;
-        let bin = over_bin(self.win, pt.x, pt.y);
+        // What was shown last is what happens. The pointer may have gone on
+        // since, from a pin to the bin, and nobody has seen that.
+        let (shown, valid, binnable) = (self.shown.get(), self.valid.get(), self.binnable.get());
         self.DragLeave()?;
         unsafe {
-            if *effect == DROPEFFECT_NONE {
+            let allowed = std::mem::replace(&mut *effect, DROPEFFECT_NONE).0;
+            let Some((bin, pt)) = shown else {
+                return Ok(());
+            };
+            let does = effect_at(valid, bin, binnable, allowed);
+            let files = Self::files(data.ok()?).unwrap_or_default();
+            if does == DROPEFFECT_NONE || files.is_empty() {
                 return Ok(());
             }
-            let files = Self::files(data.ok()?);
             if bin {
                 // The shell moves the files to the bin itself, on a worker
                 // that checks each path again. The source is told nothing
                 // was moved, so it deletes nothing of its own accord.
-                *effect = DROPEFFECT_NONE;
                 BIN_DROPS.with_borrow_mut(|q| q.push_back(files));
                 return PostMessageW(Some(self.win), native::PIN_DROP, WPARAM(BIN), LPARAM(0));
             }
+            *effect = does;
             let mut p = POINT { x: pt.x, y: pt.y };
             let _ = windows::Win32::Graphics::Gdi::ScreenToClient(self.win, &mut p);
             DROPS.with_borrow_mut(|q| q.push_back((p.x, files)));
@@ -274,10 +296,8 @@ impl IDropTarget_Impl for ShelfTarget_Impl {
     ) -> Result<()> {
         // Decided once as the drag arrives, from the names alone. Nothing
         // is taken that the Shelf could not point at.
-        let valid = !OUTBOUND.get()
-            && data
-                .as_ref()
-                .is_some_and(|d| !shelf_paths(Target_Impl::files(d)).is_empty());
+        let files = data.as_ref().and_then(Target_Impl::files);
+        let valid = !OUTBOUND.get() && files.is_some_and(|f| !shelf_paths(f).is_empty());
         unsafe {
             *effect = shelf_effect(valid, (*effect).0);
             let accepted = *effect != DROPEFFECT_NONE;
@@ -307,9 +327,13 @@ impl IDropTarget_Impl for ShelfTarget_Impl {
             if *effect == DROPEFFECT_NONE {
                 return self.leave();
             }
-            self.valid.set(false);
             // The Shelf leaves out what it may not point at, and says so.
-            let files = Target_Impl::files(data.ok()?);
+            let files = Target_Impl::files(data.ok()?).unwrap_or_default();
+            if files.is_empty() {
+                *effect = DROPEFFECT_NONE;
+                return self.leave();
+            }
+            self.valid.set(false);
             SHELF_DROPS.with_borrow_mut(|q| q.push_back(files));
             PostMessageW(Some(self.win), native::SHELF_DROP, WPARAM(0), LPARAM(0))
         }
@@ -337,12 +361,7 @@ pub fn register(win: HWND) -> Registration {
         DragAcceptFiles(win, true);
         // Standard-integrity Explorer needs no UIPI exceptions. Keep lower
         // integrity senders blocked, especially for arbitrary WM_COPYDATA.
-        let target: IDropTarget = Target {
-            win,
-            valid: Cell::new(false),
-            binnable: Cell::new(false),
-        }
-        .into();
+        let target = Target::of(win);
         let result = RegisterDragDrop(win, &target);
         if let Err(e) = &result {
             eprintln!("Drag preview unavailable, using WM_DROPFILES: {e}")
@@ -455,13 +474,7 @@ fn what_another_program_lets_go_arrives() {
             bottom: 100,
         }),
     );
-    let (valid, binnable) = (Cell::new(false), Cell::new(false));
-    let dock: IDropTarget = Target {
-        win,
-        valid,
-        binnable,
-    }
-    .into();
+    let dock = Target::of(win);
     let valid = Cell::new(false);
     let shelf: IDropTarget = ShelfTarget { win, valid }.into();
     for (target, x) in [(&dock, 10), (&dock, 550), (&shelf, 10)] {
@@ -505,6 +518,78 @@ fn what_another_program_lets_go_arrives() {
     }
     set_bin(win, None);
     unsafe { DestroyWindow(win) }.unwrap()
+}
+/// Drags these over one place and lets them go over another, without a word in
+/// between. What each of both said, and what has come of it: a pin with its
+/// place, the bin, the Shelf.
+#[cfg(test)]
+type Came = (Option<Files>, Option<Vec<PathBuf>>, Option<Vec<PathBuf>>);
+#[cfg(test)]
+fn dragged(names: &[&str], shelf: bool, over: i32, drop: i32) -> (DROPEFFECT, DROPEFFECT, Came) {
+    use windows::core::w;
+    let _com = events::Apartment::enter();
+    let (how, look) = (WINDOW_EX_STYLE(0), WINDOW_STYLE(0));
+    let parent = Some(HWND_MESSAGE);
+    let class = w!("STATIC");
+    let win = unsafe {
+        CreateWindowExW(
+            how, class, class, look, 0, 0, 0, 0, parent, None, None, None,
+        )
+        .unwrap()
+    };
+    let bin = RECT {
+        left: 500,
+        top: 0,
+        right: 600,
+        bottom: 100,
+    };
+    set_bin(win, Some(bin));
+    let valid = Cell::new(false);
+    let target: IDropTarget = match shelf {
+        true => ShelfTarget { win, valid }.into(),
+        false => Target::of(win),
+    };
+    let names: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
+    let list = platform_win::exchange::list_of(&names);
+    let object = platform_win::exchange::give(list, None, |_| {});
+    let all = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+    let (mut said, mut done) = (all, all);
+    let keys = MODIFIERKEYS_FLAGS(0);
+    let at = |x| POINTL { x, y: 10 };
+    unsafe {
+        target
+            .DragEnter(&object, keys, at(over), &mut said)
+            .unwrap();
+        target.Drop(&object, keys, at(drop), &mut done).unwrap();
+        set_bin(win, None);
+        DestroyWindow(win).unwrap()
+    }
+    (said, done, (take(), take_bin(), take_shelf()))
+}
+/// One name that cannot be used spoils the list, as in a window of Files.
+/// Whoever drags them must not hear that all of them were taken.
+#[test]
+fn a_list_with_one_bad_name_is_refused_whole() {
+    let bad = [r"C:\Work\plan.txt", "two.txt"];
+    for (shelf, x) in [(false, 10), (false, 550), (true, 10)] {
+        let nothing = (DROPEFFECT_NONE, DROPEFFECT_NONE, (None, None, None));
+        assert_eq!(dragged(&bad, shelf, x, x), nothing, "{shelf} {x}")
+    }
+}
+/// The pointer may go on between the last word and the drop. A pin that was
+/// shown does not send files to the bin, and the other way round neither.
+#[test]
+fn what_the_dock_showed_last_is_what_happens() {
+    let file = r"C:\Work\plan.txt";
+    let one = Some(vec![PathBuf::from(file)]);
+    let still = dragged(&[file], false, 10, 10);
+    assert_eq!(still.2 .0.as_ref().map(|d| &d.1), one.as_ref());
+    // Also at the place among the others that was shown.
+    assert_eq!(dragged(&[file], false, 10, 550), still);
+    assert_eq!((still.0, still.1), (DROPEFFECT_LINK, DROPEFFECT_LINK));
+    let (said, done, came) = dragged(&[file], false, 550, 10);
+    assert_eq!((said, done), (DROPEFFECT_MOVE, DROPEFFECT_NONE));
+    assert_eq!(came, (None, one, None))
 }
 /// The Shelf takes a file it may point at and nothing else: a path on the
 /// excluded drive is dropped from the list, and a drag of only such paths,

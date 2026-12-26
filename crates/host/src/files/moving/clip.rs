@@ -12,6 +12,7 @@ use super::{
 use platform_win::{
     clipboard,
     exchange::{self, Offer, Ole, COPY, LINK, MOVE, NONE},
+    listing::Identity,
 };
 use std::{
     cell::Cell,
@@ -19,7 +20,7 @@ use std::{
         atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering::SeqCst},
         Mutex,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows::Win32::System::Threading::GetCurrentThreadId;
 
@@ -34,6 +35,9 @@ const TRIES: u32 = 40;
 const MOMENT: Duration = Duration::from_millis(25);
 /// So many may wait for an owner that does not answer.
 const READERS: usize = 4;
+/// Files are given away after this time at the latest, whether their drives
+/// have said by then which ones they are or not.
+const KNOWN: Duration = Duration::from_millis(400);
 
 /// Files that were cut, by their folder.
 pub type Cut = HashMap<PathBuf, HashSet<OsString>>;
@@ -238,7 +242,7 @@ fn keep(
     }
     thread.store(me, SeqCst);
     let list = exchange::list_of(&files);
-    let files = Arc::new(files);
+    let files = if cut { given(&files) } else { Given::default() };
     {
         let _one = putting.lock().unwrap_or_else(|e| e.into_inner());
         if !is_last() {
@@ -290,13 +294,39 @@ fn keep(
     }
     true
 }
+/// Files that are given away, each with what tells it from any other.
+pub type Given = Arc<Vec<(PathBuf, Identity)>>;
+/// See which files these are, before anybody else has them. What a drive has
+/// not told in time is not in there, and stays where it is whatever another
+/// program says: later nobody could know whether it is still the same.
+pub fn given(files: &[PathBuf]) -> Given {
+    let (tell, told) = mpsc::channel();
+    let all = files.to_vec();
+    work::away("given", move || {
+        for file in all {
+            let Some(is) = listing::identity(&file) else {
+                continue;
+            };
+            if tell.send((file, is)).is_err() {
+                return;
+            }
+        }
+    });
+    let until = Instant::now() + KNOWN;
+    let mut known = vec![];
+    while let Ok(one) = told.recv_timeout(until.saturating_duration_since(Instant::now())) {
+        known.push(one)
+    }
+    Arc::new(known)
+}
 /// Another program has copied files that were to be moved, and leaves it to us
-/// to remove them.
-pub fn left_to_us(post: Post, files: Arc<Vec<PathBuf>>) {
+/// to remove them. Only those very files: whoever moves them well has done so
+/// already, and another one may have the name by now.
+pub fn left_to_us(post: Post, files: Given) {
     work::away("taken", move || {
-        // Whoever moves them well has done so already.
-        let left = files.iter().filter(|f| listing::fact(f).is_some());
-        post.send(News::Taken(left.cloned().collect()))
+        let is_it = |g: &&(PathBuf, Identity)| listing::identity(&g.0) == Some(g.1);
+        let left = files.iter().filter(is_it).map(|g| g.0.clone());
+        post.send(News::Taken(left.collect()))
     })
 }
 /// Take what a program offers: files that are there, files it only promises,
@@ -311,6 +341,10 @@ pub fn take(offer: &Offer, spool: &Spool, to: &Path, far: &Far, moves: bool) -> 
             Ok(files) => Got::Made(files, false),
             Err(why) => Got::Lost(why),
         };
+    }
+    if offer.is_misnamed() {
+        // Not its words or its picture in place of them either.
+        return Got::Lost(Fault::Nowhere);
     }
     let (name, bytes) = if let Some(picture) = offer.picture() {
         let (bytes, ending) = picture.file();

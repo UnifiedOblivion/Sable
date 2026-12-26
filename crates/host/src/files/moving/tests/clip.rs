@@ -127,6 +127,29 @@ fn what_another_program_leaves_us_to_remove_goes_to_the_bin() {
         close(&room)
     })
 }
+/// Between the cut and the paste somebody has saved another file at that name.
+/// That one was never cut.
+#[test]
+fn a_file_that_was_not_cut_stays_whatever_name_it_has() {
+    apart(|| {
+        let room = Room::new("notcut");
+        let file = room.file("here/a.txt", "first draft");
+        let mut other = Other::new("pastes", &[room.folder("there")]);
+        open_here(&room, "here");
+        choose(&["a.txt"]);
+        gives('X');
+        std::fs::rename(&file, room.at("first.txt")).unwrap();
+        std::fs::write(&file, "second draft").unwrap();
+        other.tell("leave");
+        other.hears("pasted");
+        settle(600);
+        comes(no_jobs);
+        let (here, binned) = (room.names("here"), room.in_bin());
+        close(&room);
+        assert_eq!(here, ["a.txt"]);
+        assert!(binned.is_empty());
+    })
+}
 /// The same words from a program that was only given a copy.
 #[test]
 fn what_was_copied_is_never_removed_whatever_another_program_says() {

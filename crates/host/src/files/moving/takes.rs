@@ -59,6 +59,7 @@ fn lost(why: &Fault, who: Option<&str>) -> Option<String> {
         Fault::Ended => return None,
         Fault::NoRoom => said_as::trouble(&Trouble::Full),
         Fault::Broke => said_as::broke(who),
+        Fault::Nowhere => said_as::nowhere(who),
         Fault::Name(name) => said_as::bad_name(who, name),
         Fault::Kept(code) => said_as::trouble(&Trouble::Other(*code)),
     })
@@ -154,6 +155,10 @@ impl Manager {
             }
             return self.line_up(true);
         }
+        if matches!(p.got, Got::Made(..)) {
+            // Before it goes: whoever waits for that looks here then.
+            moving.takes[i].far.here.store(true, Relaxed)
+        }
         moving.takes.remove(i);
         match p.got {
             Got::Files(files, moves) => self.bring(by, files, p.to, moves, p.seq, None),
@@ -161,6 +166,7 @@ impl Manager {
                 let mine = Mine {
                     own: Own::Both,
                     spooled: true,
+                    links: true,
                     ..Default::default()
                 };
                 self.begin(by, Ask::Move(files, p.to), mine)
