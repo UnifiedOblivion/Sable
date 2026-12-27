@@ -73,15 +73,16 @@ pub fn verified() -> Vec<AgentHarness> {
         .collect()
 }
 
-// Only the interactive shell upgrades a plugin this profile opted into. Never
-// recreate a removed plugin, adopt another executable or overwrite user edits.
-pub fn upgrade_opencode() -> io::Result<()> {
-    let h = AgentHarness::OpenCode;
-    if installed().contains(&h) {
-        let path = target(h).ok_or_else(invalid)?;
-        setup(&path, h, &std::env::current_exe()?, Action::UpgradeOpenCode)?;
+// Only the interactive shell upgrades a setup this profile opted into. Never
+// recreate a removed one, adopt another executable or overwrite user edits.
+/// The file, when an older Sable's setup in it was brought up to date.
+pub fn upgrade(h: AgentHarness) -> io::Result<Option<PathBuf>> {
+    if !installed().contains(&h) {
+        return Ok(None);
     }
-    Ok(())
+    let path = target(h).ok_or_else(invalid)?;
+    let changed = setup(&path, h, &std::env::current_exe()?, Action::Upgrade)?;
+    Ok(changed.then_some(path))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -89,7 +90,7 @@ enum Action {
     Enable,
     Remove,
     Verify,
-    UpgradeOpenCode,
+    Upgrade,
 }
 
 fn change(path: &Path, h: AgentHarness, exe: &Path, enable: bool) -> io::Result<()> {
@@ -98,9 +99,10 @@ fn change(path: &Path, h: AgentHarness, exe: &Path, enable: bool) -> io::Result<
     } else {
         Action::Remove
     };
-    setup(path, h, exe, action)
+    setup(path, h, exe, action).map(drop)
 }
-fn setup(path: &Path, h: AgentHarness, exe: &Path, action: Action) -> io::Result<()> {
+/// Whether the file changed.
+fn setup(path: &Path, h: AgentHarness, exe: &Path, action: Action) -> io::Result<bool> {
     let enable = action != Action::Remove;
     safe(path)?;
     if !files::allowed(exe)
@@ -116,13 +118,11 @@ fn setup(path: &Path, h: AgentHarness, exe: &Path, action: Action) -> io::Result
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    if action == Action::UpgradeOpenCode
-        && (h != AgentHarness::OpenCode || old.as_deref() != Some(&legacy_opencode(exe)?))
-    {
-        return Ok(());
+    if action == Action::Upgrade && !old.as_deref().is_some_and(|s| outdated(h, exe, s)) {
+        return Ok(false);
     }
     if !enable && old.is_none() {
-        return Ok(());
+        return Ok(false);
     }
     let command = invocation(exe, h);
     let unchanged = || -> io::Result<()> {
@@ -152,7 +152,7 @@ fn setup(path: &Path, h: AgentHarness, exe: &Path, action: Action) -> io::Result
             }
             if !enable {
                 unchanged()?;
-                return fs::remove_file(path);
+                return fs::remove_file(path).map(|_| true);
             }
             owned
         }
@@ -167,7 +167,8 @@ fn setup(path: &Path, h: AgentHarness, exe: &Path, action: Action) -> io::Result
             merge(original, &command, enable)?
         }
     };
-    if old.as_ref() != Some(&new) {
+    let changed = old.as_ref() != Some(&new);
+    if changed {
         if action == Action::Verify {
             return Err(invalid());
         }
@@ -179,15 +180,52 @@ fn setup(path: &Path, h: AgentHarness, exe: &Path, action: Action) -> io::Result
             "Could not verify the saved hooks. Refresh and retry.",
         ));
     }
-    Ok(())
+    Ok(changed)
 }
-/// How a hook calls one copy of Sable.
+/// How a hook calls one copy of Sable. Codex gives the line to PowerShell,
+/// where a path in quotes is only text until `&` calls it, and where only a
+/// pipe makes it wait for a program with windows, such as Sable.
+const POWERSHELL: (&str, &str) = ("& ", " | Out-Default");
 fn invocation(exe: &Path, h: AgentHarness) -> String {
+    let line = quoted(exe, h);
+    if h == AgentHarness::Codex {
+        format!("{}{line}{}", POWERSHELL.0, POWERSHELL.1)
+    } else {
+        line
+    }
+}
+fn quoted(exe: &Path, h: AgentHarness) -> String {
     format!(
         r#""{}" --agent-hook {}"#,
         exe.display().to_string().replace('\\', "/"),
         h.slug()
     )
+}
+/// Whether the file still holds, untouched, what an older Sable wrote there
+/// for this copy, alone or beside this Sable's own.
+fn outdated(h: AgentHarness, exe: &Path, text: &str) -> bool {
+    match h {
+        AgentHarness::OpenCode => legacy_opencode(exe).is_ok_and(|old| old == text),
+        // Through 0.8.2 the line was bare, and PowerShell could not run it.
+        AgentHarness::Codex => {
+            let (bare, line) = (quoted(exe, h), invocation(exe, h));
+            let file: Value =
+                serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap_or_default();
+            groups(&bare)
+                .iter()
+                .zip(groups(&line))
+                .all(|((event, old), (_, new))| {
+                    let ours: Vec<_> = file["hooks"][event]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|item| same_installation(item, &new, &line))
+                        .collect();
+                    ours.contains(&old) && ours.iter().all(|item| *item == old || **item == new)
+                })
+        }
+        _ => false,
+    }
 }
 /// The copy of Sable a whole-file integration calls, when Sable wrote that
 /// file: the same text, around another copy's path.
@@ -293,8 +331,13 @@ fn same_installation(item: &Value, group: &Value, cmd: &str) -> bool {
         return false;
     };
     let split = |s: &str| {
-        s.strip_prefix('"')
+        let line = s
+            .strip_prefix(POWERSHELL.0)
+            .and_then(|s| s.strip_suffix(POWERSHELL.1));
+        line.unwrap_or(s)
+            .strip_prefix('"')
             .and_then(|s| s.split_once("\" --agent-hook "))
+            .filter(|(_, h)| line.is_none() || *h == AgentHarness::Codex.slug())
             .map(|(a, b)| (a.to_owned(), b.to_owned()))
     };
     let (Some((exe, h)), Some((new, next))) = (split(old), split(cmd)) else {
@@ -307,7 +350,8 @@ fn same_installation(item: &Value, group: &Value, cmd: &str) -> bool {
                 .file_name()
                 .is_some_and(|n| n.eq_ignore_ascii_case("sable.exe"))
     };
-    if h != next || !owned(&exe) || !owned(&new) {
+    // This copy knows its own lines, whatever its file is called.
+    if h != next || exe != new && (!owned(&exe) || !owned(&new)) {
         return false;
     }
     let mut expected = group.clone();
@@ -318,24 +362,14 @@ fn same_installation(item: &Value, group: &Value, cmd: &str) -> bool {
     }
     &expected == item
 }
-fn merge(original: &str, cmd: &str, enable: bool) -> io::Result<String> {
-    let raw = original.trim_start_matches('\u{feff}');
-    let _: Value = serde_json::from_str(raw)?;
-    let root = skip(raw, 0);
-    let mut s = raw.to_owned();
-    if field(&s, root, "hooks")?.is_none() {
-        if !enable {
-            return Ok(original.into());
-        }
-        insert(&mut s, root, r#""hooks":{}"#);
-    }
-    let (_, hooks, _) = field(&s, root, "hooks")?.ok_or_else(invalid)?;
+/// What Sable adds to a hooks file: one group for each event it hears of.
+fn groups(cmd: &str) -> Vec<(&'static str, Value)> {
     let cursor = cmd.ends_with(" --agent-hook cursor");
     // Claude Code also reports a tool as it starts, which names the step it
     // is on, a finished tool, which ends a wait that was answered in its own
     // window, and the sub-agents it starts and stops. Those four run in the
     // background and never hold the agent up.
-    let events: &[&str] = if cursor {
+    let events: &[&'static str] = if cursor {
         &["beforeSubmitPrompt", "stop", "sessionEnd"]
     } else if cmd.ends_with(" --agent-hook claude") {
         &[
@@ -350,8 +384,8 @@ fn merge(original: &str, cmd: &str, enable: bool) -> io::Result<String> {
     } else {
         &["UserPromptSubmit", "PermissionRequest", "Stop"]
     };
-    for &event in events {
-        let group = if cursor {
+    let group = |event: &str| {
+        if cursor {
             json!({"command":cmd})
         } else if matches!(
             event,
@@ -360,34 +394,59 @@ fn merge(original: &str, cmd: &str, enable: bool) -> io::Result<String> {
             json!({"hooks":[{"type":"command","command":cmd,"timeout":10,"async":true}]})
         } else {
             json!({"hooks":[{"type":"command","command":cmd,"timeout":if event=="PermissionRequest"{310}else{10}}]})
-        };
-        let Some((key, arr, end)) = field(&s, hooks, event)? else {
-            if enable {
-                insert(&mut s, hooks, &format!(r#""{event}":[{group}]"#))
-            }
-            continue;
-        };
-        let items: Vec<Value> = serde_json::from_str(&s[arr..end])?;
-        if let Some(pos) = items.iter().position(|v| same_installation(v, &group, cmd)) {
-            if enable && items[pos] == group {
-                continue;
+        }
+    };
+    events.iter().map(|&event| (event, group(event))).collect()
+}
+fn merge(original: &str, cmd: &str, enable: bool) -> io::Result<String> {
+    let raw = original.trim_start_matches('\u{feff}');
+    let _: Value = serde_json::from_str(raw)?;
+    let root = skip(raw, 0);
+    let mut s = raw.to_owned();
+    if field(&s, root, "hooks")?.is_none() {
+        if !enable {
+            return Ok(original.into());
+        }
+        insert(&mut s, root, r#""hooks":{}"#);
+    }
+    let (_, hooks, _) = field(&s, root, "hooks")?.ok_or_else(invalid)?;
+    for (event, group) in groups(cmd) {
+        // An older and a newer Sable can each have left a line. One stays when
+        // enabled, none when removed.
+        loop {
+            let Some((key, arr, end)) = field(&s, hooks, event)? else {
+                if enable {
+                    insert(&mut s, hooks, &format!(r#""{event}":[{group}]"#))
+                }
+                break;
+            };
+            let items: Vec<Value> = serde_json::from_str(&s[arr..end])?;
+            let mut ours = (0..items.len()).filter(|&i| same_installation(&items[i], &group, cmd));
+            let Some(first) = ours.next() else {
+                if enable {
+                    insert(&mut s, arr, &group.to_string())
+                }
+                break;
+            };
+            let spare = ours.next();
+            let keep = enable && spare.is_none();
+            if keep && items[first] == group {
+                break;
             }
             if items.len() == 1 && !enable {
-                remove(&mut s, key, end)
-            } else {
-                let mut start = skip(&s, arr + 1);
-                for _ in 0..pos {
-                    start = skip(&s, skip(&s, value_end(&s, start)?) + 1)
-                }
-                let stop = value_end(&s, start)?;
-                if enable {
-                    s.replace_range(start..stop, &group.to_string())
-                } else {
-                    remove(&mut s, start, stop)
-                }
+                remove(&mut s, key, end);
+                break;
             }
-        } else if enable {
-            insert(&mut s, arr, &group.to_string())
+            let mut start = skip(&s, arr + 1);
+            for _ in 0..spare.unwrap_or(first) {
+                start = skip(&s, skip(&s, value_end(&s, start)?) + 1)
+            }
+            let stop = value_end(&s, start)?;
+            if keep {
+                s.replace_range(start..stop, &group.to_string());
+                break;
+            }
+            remove(&mut s, start, stop)
         }
     }
     if !enable && s != raw && s[hooks..].starts_with("{}") {
@@ -844,7 +903,7 @@ mod tests {
         let file = dir.join("sable.js");
         let h = AgentHarness::OpenCode;
         let exe = dir.join("Folder with spaces").join("sable.exe");
-        let upgrade = || setup(&file, h, &exe, Action::UpgradeOpenCode).unwrap();
+        let upgrade = || setup(&file, h, &exe, Action::Upgrade).unwrap();
         upgrade();
         assert!(!file.exists());
         let legacy = legacy_opencode(&exe).unwrap();
@@ -870,6 +929,91 @@ mod tests {
         change(&file, h, &exe, false).unwrap();
         assert!(!file.exists());
         fs::remove_dir(&dir).unwrap();
+    }
+    #[test]
+    fn codex_hooks_that_powershell_could_not_run_are_replaced() {
+        let dir = temp();
+        let file = dir.join("hooks.json");
+        let h = AgentHarness::Codex;
+        let exe = dir.join("Folder with spaces").join("sable.exe");
+        let line = invocation(&exe, h);
+        assert_eq!(line, format!("& {} | Out-Default", quoted(&exe, h)));
+        for other in AgentHarness::ALL.iter().filter(|a| **a != h) {
+            assert!(invocation(&exe, *other).starts_with('"'));
+        }
+        let upgrade = || setup(&file, h, &exe, Action::Upgrade).unwrap();
+        upgrade();
+        assert!(!file.exists());
+        // The owner's own hooks stay as they are, before and after.
+        let own = r#"{ "hooks" : { "Stop" : [ {"hooks":[{"type":"command","command":"node mine.mjs"}]} ] } }"#;
+        let legacy = merge(own, &quoted(&exe, h), true).unwrap();
+        let current = merge(own, &line, true).unwrap();
+        let elsewhere = merge(own, &quoted(&dir.join("sable.exe"), h), true).unwrap();
+        let edited = legacy.replacen(r#""timeout":310"#, r#""timeout":60"#, 1);
+        let partly = {
+            let mut v: Value = serde_json::from_str(&legacy).unwrap();
+            v["hooks"].as_object_mut().unwrap().remove("Stop");
+            v.to_string()
+        };
+        for text in [own, &current, &elsewhere, &edited, &partly] {
+            fs::write(&file, text).unwrap();
+            upgrade();
+            assert_eq!(fs::read_to_string(&file).unwrap(), text);
+        }
+        fs::write(&file, &legacy).unwrap();
+        assert!(setup(&file, h, &exe, Action::Verify).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), legacy);
+        upgrade();
+        assert_eq!(fs::read_to_string(&file).unwrap(), current);
+        setup(&file, h, &exe, Action::Verify).unwrap();
+        // Enable and Remove know both forms, from this copy and from another.
+        for old in [&legacy, &elsewhere, &current] {
+            assert_eq!(&merge(old, &line, true).unwrap(), &current);
+            assert_eq!(merge(old, &line, false).unwrap(), own);
+        }
+        // Back to 0.8.2 and enabled there: its line lands beside the newer one.
+        let both = {
+            let mut v: Value = serde_json::from_str(&current).unwrap();
+            let old: Value = serde_json::from_str(&legacy).unwrap();
+            for event in ["UserPromptSubmit", "PermissionRequest", "Stop"] {
+                let line = old["hooks"][event][0].clone();
+                let lines = v["hooks"][event].as_array_mut().unwrap();
+                lines.insert(0, line);
+            }
+            v.to_string()
+        };
+        assert_eq!(both.matches("--agent-hook").count(), 6);
+        let one = merge(&both, &line, true).unwrap();
+        assert_eq!(one.matches("--agent-hook").count(), 3);
+        assert_eq!(one.matches("Out-Default").count(), 3);
+        fs::write(&file, &both).unwrap();
+        upgrade();
+        assert_eq!(fs::read_to_string(&file).unwrap(), one);
+        setup(&file, h, &exe, Action::Verify).unwrap();
+        // Not when the newer line calls another copy.
+        let other = invocation(&dir.join("sable.exe"), h);
+        let shared = both.replace(&json!(line).to_string(), &json!(other).to_string());
+        assert_ne!(shared, both);
+        fs::write(&file, &shared).unwrap();
+        upgrade();
+        assert_eq!(fs::read_to_string(&file).unwrap(), shared);
+        let none: Value = serde_json::from_str(&merge(&both, &line, false).unwrap()).unwrap();
+        assert_eq!(none, serde_json::from_str::<Value>(own).unwrap());
+        // A renamed copy knows its own older line too, and leaves another's.
+        let renamed = dir.join("Sable preview.exe");
+        let old = merge(own, &quoted(&renamed, h), true).unwrap();
+        assert!(outdated(h, &renamed, &old));
+        assert_eq!(merge(&old, &invocation(&renamed, h), false).unwrap(), own);
+        assert_eq!(merge(&old, &line, false).unwrap(), old);
+        // Only Codex's line is dressed for PowerShell. Another tool's is the owner's.
+        let dressed = r#"& "C:/a/sable.exe" --agent-hook claude | Out-Default"#;
+        let mine = format!(
+            r#"{{"hooks":{{"Stop":[{{"hooks":[{{"type":"command","command":{},"timeout":10}}]}}]}}}}"#,
+            json!(dressed)
+        );
+        let claude = r#""C:/b/sable.exe" --agent-hook claude"#;
+        assert_eq!(merge(&mine, claude, false).unwrap(), mine);
+        fs::remove_dir_all(&dir).unwrap();
     }
     #[test]
     fn cursor_hooks_roundtrip_and_live_events() {

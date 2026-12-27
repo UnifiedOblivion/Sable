@@ -516,9 +516,7 @@ const BEGIN: [Step; 6] = [
         }
     }),
     ("agents", true, |app| {
-        if let Err(err) = platform_win::agents::hooks::upgrade_opencode() {
-            app.agents.notice = Some((false, format!("OpenCode plugin upgrade failed. {err}")));
-        }
+        app.upgrade_hooks();
         app.monitor_agents()
     }),
     ("updates", true, App::automatic_updates),

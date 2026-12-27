@@ -24,6 +24,21 @@ pub struct Monitor {
     pub(super) records: transport::Records,
     wake: Option<u64>,
 }
+fn hooks_saved(h: AgentHarness, enable: bool, path: &std::path::Path) -> String {
+    format!(
+        "{} hooks {} in {}.{}",
+        h.label(),
+        if enable { "verified" } else { "removed" },
+        path.display(),
+        if !enable {
+            ""
+        } else if h == AgentHarness::Codex {
+            " Review and trust the new commands in /hooks."
+        } else {
+            " Start a new session if your app loads hooks at startup."
+        }
+    )
+}
 /// Whether a hook's record and a T3 thread name the same working folder: the
 /// project's own, or the worktree the thread runs in.
 fn same_folder(hook: &AgentSession, thread: &AgentSession) -> bool {
@@ -390,27 +405,30 @@ impl App {
         self.agents.notice = Some(match transport::hooks::configure(h, enable) {
             Ok(path) => {
                 self.agents.enabled = transport::hooks::installed();
-                (
-                    true,
-                    format!(
-                        "{} hooks {} in {}.{}",
-                        h.label(),
-                        if enable { "verified" } else { "removed" },
-                        path.display(),
-                        if !enable {
-                            ""
-                        } else if h == AgentHarness::Codex {
-                            " Review and trust the new commands in /hooks."
-                        } else {
-                            " Start a new session if your app loads hooks at startup."
-                        }
-                    ),
-                )
+                (true, hooks_saved(h, enable, &path))
             }
             Err(e) => (false, e.to_string()),
         });
         self.monitor_agents();
         self.ui.dirty = true
+    }
+    /// Bring what an older Sable set up to date. Codex runs a changed command
+    /// only after the owner trusts it again, so that one is worth a line.
+    pub fn upgrade_hooks(&mut self) {
+        for h in [AgentHarness::OpenCode, AgentHarness::Codex] {
+            let (fine, line) = match transport::hooks::upgrade(h) {
+                Ok(Some(path)) if h == AgentHarness::Codex => (true, hooks_saved(h, true, &path)),
+                Ok(_) => continue,
+                Err(e) if h == AgentHarness::OpenCode => {
+                    (false, format!("OpenCode plugin upgrade failed. {e}"))
+                }
+                Err(e) => (false, e.to_string()),
+            };
+            self.agents.notice = Some(match self.agents.notice.take() {
+                Some((was, before)) => (was && fine, format!("{before} {line}")),
+                None => (fine, line),
+            })
+        }
     }
     pub fn dispatch_agent_task(&mut self, task: Task) {
         if !self.bar.writable || self.ui.tab != webview_settings::AGENTS_PAGE {
