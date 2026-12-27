@@ -205,7 +205,11 @@ pub fn start_at_sign_in(on: bool) -> windows::core::Result<()> {
 /// left calling one that is gone. Hooks that call another copy of Sable,
 /// and a file with the owner's own edits, are left as they are.
 pub fn remove_agent_hooks() {
-    use platform_win::agents::hooks;
+    use platform_win::{agents::hooks, preferences::AgentHarness};
+    // This copy may never have started since it replaced an older one.
+    for &harness in AgentHarness::ALL {
+        let _ = hooks::upgrade(harness);
+    }
     for harness in hooks::verified() {
         let _ = hooks::configure(harness, false);
     }
