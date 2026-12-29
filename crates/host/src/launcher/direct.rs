@@ -5,7 +5,13 @@ use crate::{live::Worker, native};
 use std::path::{Component, Path, Prefix};
 use windows::{
     core::{HSTRING, PCWSTR, PWSTR},
-    Win32::UI::Shell::*,
+    Win32::{
+        Storage::FileSystem::{
+            FindClose, FindFirstFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+            WIN32_FIND_DATAW,
+        },
+        UI::Shell::*,
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -21,6 +27,8 @@ enum KindOf {
 #[derive(Clone, Debug)]
 pub(super) struct Target {
     path: String,
+    // Only a file URL can carry a query and fragment outside its filename.
+    address: Option<String>,
     kind: KindOf,
     app: Option<String>,
 }
@@ -85,17 +93,61 @@ fn association(class: &str, what: ASSOCSTR) -> Option<String> {
     String::from_utf16(&buffer[..len as usize - 1]).ok()
 }
 
+/// Strip at most a line and a column. A drive colon must never turn a
+/// drive-relative name into a path.
+fn without_location(mut text: &str) -> &str {
+    for _ in 0..2 {
+        let Some((file, n)) = text.rsplit_once(':') else {
+            break;
+        };
+        if file.len() < 3 || n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+            break;
+        }
+        text = file;
+    }
+    text
+}
+
+/// Inspect directory entries without opening a placeholder's contents.
+/// FindFirstFile cannot inspect the root of a volume or share.
+fn attributes(path: &Path) -> std::io::Result<(u32, u32)> {
+    if path.parent().is_none() {
+        use std::os::windows::fs::MetadataExt;
+        return Ok((std::fs::symlink_metadata(path)?.file_attributes(), 0));
+    }
+    let name = path.to_string_lossy();
+    let name = name.trim_end_matches('\\');
+    let wide = if name.len() < 248 {
+        HSTRING::from(name)
+    } else if let Some(share) = name.strip_prefix(r"\\") {
+        HSTRING::from(format!(r"\\?\UNC\{share}"))
+    } else {
+        HSTRING::from(format!(r"\\?\{name}"))
+    };
+    let mut data = WIN32_FIND_DATAW::default();
+    unsafe {
+        let find = FindFirstFileW(&wide, &mut data).map_err(|e| {
+            // io::Error needs a Win32 error code, not the enclosing HRESULT.
+            windows::Win32::Foundation::WIN32_ERROR::from_error(&e).map_or_else(
+                || e.into(),
+                |code| std::io::Error::from_raw_os_error(code.0 as i32),
+            )
+        })?;
+        let _ = FindClose(find);
+    }
+    Ok((data.dwFileAttributes, data.dwReserved0))
+}
+
 impl Target {
     pub(super) fn parse(query: &str) -> Option<Self> {
         let q = query.trim();
         let q = q
             .strip_prefix('"')
-            .map_or(q, |s| s.strip_suffix('"').unwrap_or(s));
+            .map_or(q, |s| without_location(s).strip_suffix('"').unwrap_or(s));
         if q.is_empty() || q.contains(['"', '\0', '\r', '\n']) {
             return None;
         }
-        let mut kind = KindOf::Checking;
-        let mut path = if starts(q, "https://") || starts(q, "http://") || starts(q, "www.") {
+        if starts(q, "https://") || starts(q, "http://") || starts(q, "www.") {
             let url = if starts(q, "www.") {
                 format!("https://{q}")
             } else {
@@ -112,11 +164,17 @@ impl Target {
             }
             return Some(Self {
                 path: url,
+                address: None,
                 kind: KindOf::Web,
                 app: None,
             });
-        } else if starts(q, "file://") {
-            let decoded = unescape(&q[7..])?;
+        }
+        let file_url = starts(q, "file://");
+        let q = if file_url { q } else { without_location(q) };
+        let mut kind = KindOf::Checking;
+        let mut path = if file_url {
+            // Split before decoding, so %23 remains a literal filename '#'.
+            let decoded = unescape(q[7..].split(['?', '#']).next()?)?;
             if let Some(local) = decoded.strip_prefix('/') {
                 local.to_owned()
             } else if starts(&decoded, "localhost/") {
@@ -126,10 +184,14 @@ impl Target {
             }
         } else if let Some(var) = q.strip_prefix('%') {
             let (name, tail) = var.split_once('%')?;
-            if !name.eq_ignore_ascii_case("USERPROFILE") {
+            if name.is_empty() || name.contains('=') {
                 return None;
             }
-            format!("{}{tail}", std::env::var("USERPROFILE").ok()?)
+            let value = std::env::var(name).ok()?;
+            if !Path::new(&value).is_absolute() {
+                return None;
+            }
+            format!("{value}{tail}")
         } else {
             q.to_owned()
         };
@@ -150,6 +212,7 @@ impl Target {
         }
         Some(Self {
             path,
+            address: file_url.then(|| q.to_owned()),
             kind,
             app: None,
         })
@@ -171,10 +234,15 @@ impl Target {
     /// A junction can lead off the permitted drive. Leave the check to the
     /// explicit Open in that case, as for a drive Sable does not scan.
     fn probe(&self) -> KindOf {
+        self.probe_with(attributes)
+    }
+    fn probe_with(
+        &self,
+        mut attributes: impl FnMut(&Path) -> std::io::Result<(u32, u32)>,
+    ) -> KindOf {
         if self.kind != KindOf::Checking {
             return self.kind;
         }
-        use std::os::windows::fs::MetadataExt;
         let path = Path::new(&self.path);
         let mut result = KindOf::Unchecked;
         let prefixes: Vec<_> = path.ancestors().collect();
@@ -182,11 +250,18 @@ impl Target {
             if self.network() && p != path {
                 continue;
             }
-            match std::fs::symlink_metadata(p) {
+            match attributes(p) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return KindOf::Missing,
                 Err(_) => return KindOf::Unchecked,
-                Ok(m) if m.file_attributes() & 0x400 != 0 => return KindOf::Unchecked,
-                Ok(m) if m.is_dir() => result = KindOf::Folder,
+                // IsReparseTagNameSurrogate. Cloud placeholders have a
+                // reparse tag too, but do not redirect the path.
+                Ok((bits, tag))
+                    if bits & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+                        && (tag == 0 || tag & 0x2000_0000 != 0) =>
+                {
+                    return KindOf::Unchecked
+                }
+                Ok((bits, _)) if bits & FILE_ATTRIBUTE_DIRECTORY.0 != 0 => result = KindOf::Folder,
                 Ok(_) => result = KindOf::File,
             }
         }
@@ -257,12 +332,14 @@ fn browser() -> Option<String> {
 /// to the browser registered for HTTPS, falling back to the system verb.
 fn open_with(
     path: &str,
+    address: Option<&str>,
     browser: impl FnOnce() -> Option<String>,
     mut open: impl FnMut(&str, &str) -> bool,
 ) -> bool {
-    if page(&extension(path)) && !path.contains('"') {
+    let argument = address.unwrap_or(path);
+    if page(&extension(path)) && !argument.contains('"') {
         if let Some(exe) = browser() {
-            if open(&exe, &format!(r#""{path}""#)) {
+            if open(&exe, &format!(r#""{argument}""#)) {
                 return true;
             }
         }
@@ -300,7 +377,12 @@ impl Launcher {
             match direct.as_ref().map(Target::probe) {
                 Some(KindOf::Folder) => open(&path, ""),
                 Some(KindOf::Missing) => false,
-                _ => open_with(&path, browser, open),
+                _ => open_with(
+                    &path,
+                    direct.as_ref().and_then(|d| d.address.as_deref()),
+                    browser,
+                    open,
+                ),
             }
         })
     }
@@ -429,6 +511,85 @@ mod tests {
             .starts_with("Program"));
     }
     #[test]
+    fn direct_cloud_placeholders_are_not_junctions() {
+        use windows::Win32::{
+            Storage::FileSystem::FILE_ATTRIBUTE_OFFLINE,
+            System::SystemServices::{
+                IO_REPARSE_TAG_CLOUD, IO_REPARSE_TAG_CLOUD_1, IO_REPARSE_TAG_MOUNT_POINT,
+                IO_REPARSE_TAG_SYMLINK,
+            },
+        };
+        let dir = FILE_ATTRIBUTE_DIRECTORY.0;
+        let reparse = FILE_ATTRIBUTE_REPARSE_POINT.0;
+        let target = Target::parse(r"C:\Cloud\report.html").unwrap();
+        let probe = |parent_tag| {
+            target.probe_with(|path| {
+                if path.file_name().is_none() {
+                    Ok((dir, 0))
+                } else if path.ends_with("Cloud") {
+                    Ok((dir | reparse, parent_tag))
+                } else {
+                    assert_eq!(
+                        parent_tag, IO_REPARSE_TAG_CLOUD,
+                        "followed a name surrogate"
+                    );
+                    Ok((reparse | FILE_ATTRIBUTE_OFFLINE.0, IO_REPARSE_TAG_CLOUD_1))
+                }
+            })
+        };
+        assert_eq!(probe(IO_REPARSE_TAG_MOUNT_POINT), KindOf::Unchecked);
+        assert_eq!(probe(IO_REPARSE_TAG_SYMLINK), KindOf::Unchecked);
+        assert_eq!(probe(0), KindOf::Unchecked);
+        assert_eq!(probe(IO_REPARSE_TAG_CLOUD), KindOf::File);
+        let folder = Target::parse(r"C:\Cloud").unwrap();
+        assert_eq!(
+            folder.probe_with(|_| Ok((dir | reparse, IO_REPARSE_TAG_CLOUD))),
+            KindOf::Folder
+        );
+    }
+    #[test]
+    fn direct_file_url_checks_the_name_and_keeps_the_fragment() {
+        for suffix in ["#results", "?tab=2", "?tab=2#results"] {
+            let url = format!("file:///C:/work/A%20%23B.html{suffix}");
+            let t = Target::parse(&url).unwrap();
+            assert_eq!(t.path, r"C:\work\A #B.html");
+            assert!(open_with(
+                &t.path,
+                t.address.as_deref(),
+                || Some("Browser.exe".into()),
+                |exe, args| exe == "Browser.exe" && args == format!(r#""{url}""#)
+            ));
+        }
+        assert_eq!(
+            Target::parse(r"C:\work\A #B.html").unwrap().path,
+            r"C:\work\A #B.html"
+        );
+    }
+    #[test]
+    fn direct_absolute_variable_expansion() {
+        let t = Target::parse(r"%TEMP%\chapter.txt:42:7").unwrap();
+        assert!(Path::new(&t.path).is_absolute() && t.path.ends_with(r"\chapter.txt"));
+        assert_eq!(
+            Target::parse("%TEMP%").unwrap().path,
+            std::env::var("TEMP").unwrap().replace('/', "\\")
+        );
+        assert!(Target::parse(r"%SABLE_TEST_UNDEFINED_PATH%\chapter.txt").is_none());
+    }
+    #[test]
+    fn direct_source_locations() {
+        for location in [
+            r"C:\work\main.rs:42",
+            "C:/work/main.rs:42:7",
+            r#""C:\work\main.rs:42""#,
+            r#""C:\work\main.rs":42:7"#,
+        ] {
+            assert_eq!(Target::parse(location).unwrap().path, r"C:\work\main.rs");
+        }
+        for invalid in [r"C:\work\main.rs:more", r"C:\work\main.rs:1:2:3", "C:42"] {
+            assert!(Target::parse(invalid).is_none());
+        }
+    }
+    #[test]
     fn direct_opener_uses_the_browser_only_for_pages_and_falls_back() {
         let root = std::env::temp_dir().join(format!("sable-direct-{}", std::process::id()));
         assert!(platform_win::files::allowed(&root));
@@ -444,7 +605,7 @@ mod tests {
         );
         let fake = || Some("Browser.exe".into());
         let mut calls = Vec::new();
-        assert!(open_with(&file.path, fake, |app, args| {
+        assert!(open_with(&file.path, None, fake, |app, args| {
             calls.push((app.to_owned(), args.to_owned()));
             true
         }));
@@ -452,14 +613,16 @@ mod tests {
             calls,
             [("Browser.exe".into(), format!(r#""{}""#, file.path))]
         );
-        assert!(open_with(&file.path, fake, |app, args| app == file.path
+        assert!(open_with(&file.path, None, fake, |app, args| app
+            == file.path
             && args.is_empty()));
         assert!(open_with(
             &file.path,
+            None,
             || None,
             |app, args| app == file.path && args.is_empty()
         ));
-        assert!(!open_with("note.pdf", || panic!(), |_, _| false));
+        assert!(!open_with("note.pdf", None, || panic!(), |_, _| false));
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(root).unwrap();
     }
