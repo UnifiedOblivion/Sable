@@ -1260,7 +1260,7 @@ impl App {
                         Ok(true) => {
                             self.cue(Cue::Success);
                             if let Some(note) = note {
-                                self.notice(&format!("Revision copied. {note}"));
+                                self.notice(format!("Revision copied. {note}"));
                             } else {
                                 self.notice("Revision copied");
                             }
