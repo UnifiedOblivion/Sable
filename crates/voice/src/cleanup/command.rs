@@ -349,18 +349,21 @@ fn boundaries(source: &str, answer: &str) -> String {
     let (first, tail) = answer
         .split_once(char::is_whitespace)
         .unwrap_or((answer, ""));
-    if cmdlet_verb(tool)
-        && tool.eq_ignore_ascii_case(first)
-        && matches!(spoken.next(), Some("dash" | "hyphen"))
-    {
+    if tool.eq_ignore_ascii_case(first) && matches!(spoken.next(), Some("dash" | "hyphen")) {
         if let Some(rest) = tail.trim_start().strip_prefix('-') {
-            let noun = rest.split_whitespace().next().unwrap_or_default();
-            if noun.len() > 1
-                && rest.starts_with(noun)
-                && noun.chars().all(|c| c.is_ascii_alphabetic())
-            {
-                return format!("{first}-{}{}", rest[..1].to_ascii_uppercase(), &rest[1..]);
-            }
+            // A PowerShell verb can also be a command taking Unix options
+            // (sort -nr, read -rp). Only join a recognized verb/noun pair.
+            let noun = rest.split(char::is_whitespace).next().unwrap_or_default();
+            let cmdlet = match (tool, noun.to_ascii_lowercase().as_str()) {
+                ("get", "content") => "Get-Content",
+                ("get", "childitem") => "Get-ChildItem",
+                ("get", "date") => "Get-Date",
+                ("get", "location") => "Get-Location",
+                ("write", "output") => "Write-Output",
+                ("measure", "object") => "Measure-Object",
+                _ => return answer.into(),
+            };
+            return format!("{cmdlet}{}", &rest[noun.len()..]);
         }
     }
     if answer.contains(['\'', '"', '|', '&', ';', '>', '<', '`']) {
@@ -375,7 +378,8 @@ fn boundaries(source: &str, answer: &str) -> String {
     if lower.starts_with("git log ") && lower.contains(" dash n ") {
         if let Some((before, count)) = answer.rsplit_once("-n ") {
             let option = before.split_whitespace().next_back().unwrap_or_default();
-            if option.starts_with("--")
+            // An option value can itself end in "-n", e.g. --grep=build-n.
+            if matches!(option, "--oneline" | "--stat")
                 && before.ends_with(option)
                 && count
                     .split_whitespace()

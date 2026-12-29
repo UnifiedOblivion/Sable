@@ -1190,6 +1190,26 @@ fn spoken_separators_keep_command_boundaries() {
             "git log --stat-n 3",
         ),
         (
+            "git log dash dash grep equals build dash n 3",
+            "git log --grep=build-n 3",
+            "git log --grep=build-n 3",
+        ),
+        (
+            "sort dash nr scores dot txt",
+            "sort -nr scores.txt",
+            "sort -nr scores.txt",
+        ),
+        (
+            "sort dash ru names dot txt",
+            "sort -ru names.txt",
+            "sort -ru names.txt",
+        ),
+        (
+            "read dash rp hello name",
+            "read -rp hello name",
+            "read -rp hello name",
+        ),
+        (
             "cargo run ----custom",
             "cargo run ----custom",
             "cargo run ----custom",
