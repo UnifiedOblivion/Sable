@@ -15,7 +15,7 @@ pub struct Monitor {
     pub t3: Option<transport::t3::Observer>,
     pub t3_status: &'static str,
     pub inventory: Inventory,
-    dispatch: Option<live::Worker<std::io::Result<&'static str>>>,
+    pub(super) dispatch: Option<live::Worker<std::io::Result<&'static str>>>,
     pub draft: Option<AgentHarness>,
     pub notice: Option<(bool, String)>,
     pub enabled: Vec<AgentHarness>,

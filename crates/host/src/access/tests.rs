@@ -1053,6 +1053,39 @@ fn second_full_search_field_draws_and_refuses_overflow() {
 }
 
 #[test]
+fn second_finished_dispatch_survives_a_lost_message() {
+    let mut s = shell(Some(false));
+    let code = crate::agents::DISPATCHED;
+    s.app.agents.dispatch =
+        Some(crate::live::Worker::start(code, || Err(std::io::Error::other("Stopped"))).unwrap());
+    let end = Instant::now() + Duration::from_secs(3);
+    while !unsafe { PeekMessageW(&mut MSG::default(), None, code, code, PM_REMOVE).as_bool() } {
+        assert!(Instant::now() < end);
+        std::thread::yield_now();
+    }
+    s.app.collect();
+    assert!(s.app.agents.dispatch.is_none());
+    assert_eq!(s.app.agents.notice, Some((false, "Stopped".into())));
+}
+
+#[test]
+fn second_launch_notice_waits_for_a_resting_notch() {
+    let mut s = shell(Some(false));
+    for state in [State::Expanded, State::Active, State::Steps] {
+        s.app.island_mut().state = state;
+        s.app.launch_notice("First");
+        s.app.launch_notice("Latest");
+        s.app.shelf_tick(0.).unwrap();
+        assert!(s.app.island().notice.is_none());
+        s.app.island_mut().state = State::Rest;
+        s.app.shelf_tick(0.).unwrap();
+        assert_eq!(s.app.island().notice.as_deref(), Some("Latest"));
+        s.app.end_notice();
+        s.app.shelf_tick(0.).unwrap();
+        assert!(s.app.island().notice.is_none());
+    }
+}
+#[test]
 fn direct_web_search_finishes_at_handoff() {
     let mut s = shell(Some(false));
     for named_command in [false, true] {

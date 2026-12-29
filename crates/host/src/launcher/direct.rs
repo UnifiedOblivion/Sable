@@ -511,6 +511,64 @@ mod tests {
             .starts_with("Program"));
     }
     #[test]
+    fn second_network_never_schedules_a_probe() {
+        for name in [
+            r"\\server\share\sample.txt",
+            "file://host@80/share/x",
+            r"\\localhost\X$\app.exe",
+        ] {
+            let t = Target::parse(name).unwrap();
+            assert_eq!(
+                t.probe_with(|_| panic!("network contact")),
+                KindOf::Unchecked
+            );
+            assert!(t.detail().contains("on the network") && t.detail().contains("Not checked"));
+        }
+    }
+    #[test]
+    fn second_unchecked_bare_name_warns_about_programs() {
+        let mut t = Target::parse(r"C:\other\app").unwrap();
+        t.kind = KindOf::Unchecked;
+        assert!(t.detail().contains("May start a program"));
+    }
+    #[test]
+    fn second_windows_program_names_are_not_plain_documents() {
+        for ext in [
+            "exe.",
+            "exe...",
+            "exe ",
+            "pif",
+            "application",
+            "appref-ms",
+            "msixbundle",
+            "appxbundle",
+            "jar",
+            "pyw",
+            "reg",
+            "msc",
+            "scf",
+            "settingcontent-ms",
+        ] {
+            let mut t = Target::parse(&format!(r#""C:\work\tool.{ext}""#)).unwrap();
+            t.kind = KindOf::File;
+            let detail = t.detail();
+            assert!(
+                detail.starts_with("Program")
+                    || detail.starts_with("Script")
+                    || detail.contains("May start a program"),
+                "{ext:?}: {detail}"
+            );
+        }
+    }
+    #[test]
+    fn second_unknown_file_does_not_open_in_pick_an_app() {
+        let mut t = Target::parse(r"C:\work\draft.sable-tests-no-association").unwrap();
+        t.kind = KindOf::File;
+        let checked = t.inspect();
+        assert!(checked.app.is_none());
+        assert!(checked.detail().contains("Windows will ask"));
+    }
+    #[test]
     fn direct_cloud_placeholders_are_not_junctions() {
         use windows::Win32::{
             Storage::FileSystem::FILE_ATTRIBUTE_OFFLINE,

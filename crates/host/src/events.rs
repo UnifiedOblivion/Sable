@@ -2152,9 +2152,8 @@ impl App {
                             self.sync_hub()
                         }
                         FILES_READY => self.receive_files(),
-                        OPEN_FAILED => {
-                            self.notice("Couldn’t open it. Check the path or the default app.")
-                        }
+                        OPEN_FAILED => self
+                            .launch_notice("Couldn’t open it. Check the path or the default app."),
                         WINDOWS_PROMPT => {
                             use platform_win::shell::Prompt;
                             let says = if msg.wParam.0 == Prompt::Security as usize {
@@ -2174,7 +2173,7 @@ impl App {
                                     at: voice::acts::At::Doing,
                                 })
                             } else {
-                                self.notice(says)
+                                self.launch_notice(says)
                             }
                         }
                         BIN_CHANGED => self.bin_changed(),

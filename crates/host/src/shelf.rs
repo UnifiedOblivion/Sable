@@ -1431,6 +1431,9 @@ impl App {
             })
             .unwrap_or(self.notch_at)
     }
+    pub fn launch_notice(&mut self, text: &str) {
+        self.notice(text)
+    }
     /// Say something on a resting Notch for a moment: `Saved to Shelf`,
     /// `Copied text`, `Pinned`. A Notch that is open or listening keeps
     /// what it shows.
