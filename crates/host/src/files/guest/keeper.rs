@@ -876,6 +876,38 @@ fn their(row: &Entry, n: u64, ids: &mut Vec<(u64, u32)>) -> Their {
 fn raw(h: &OwnedHandle) -> HANDLE {
     HANDLE(h.as_raw_handle())
 }
+/// A token without a linked token can still belong to an administrator, for
+/// instance when UAC is off. Removing privileges leaves group membership
+/// intact. Check the actual elevation before launch and again in each guest.
+fn user_token(rights: TOKEN_ACCESS_MASK) -> io::Result<OwnedHandle> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), rights, &mut token)?;
+        let token = OwnedHandle::from_raw_handle(token.0);
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut size = 0;
+        GetTokenInformation(
+            raw(&token),
+            TokenElevation,
+            Some((&raw mut elevation).cast()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        )?;
+        if !ordinary(elevation, size) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "Other makers' code never runs as an administrator",
+            ));
+        }
+        Ok(token)
+    }
+}
+fn ordinary(elevation: TOKEN_ELEVATION, size: u32) -> bool {
+    size == size_of::<TOKEN_ELEVATION>() as u32 && elevation.TokenIsElevated == 0
+}
+pub(super) fn require_user() -> io::Result<()> {
+    user_token(TOKEN_QUERY).map(drop)
+}
 /// Start a guest and wait until it has come to its pipe. `what` tells it from
 /// every other this process has.
 pub(super) fn begin(start: &Start, what: &str) -> io::Result<(OwnedHandle, Pipe)> {
@@ -919,10 +951,7 @@ fn launch(start: &Start, pipe: &str) -> io::Result<(OwnedHandle, u32)> {
     let desktop = start.desktop.as_ref();
     let mut desktop: Option<Vec<u16>> = desktop.map(|d| d.encode_utf16().chain([0]).collect());
     unsafe {
-        let mut token = HANDLE::default();
-        let rights = TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY;
-        OpenProcessToken(GetCurrentProcess(), rights, &mut token)?;
-        let token = own(token);
+        let token = user_token(TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY)?;
         let mut less = HANDLE::default();
         CreateRestrictedToken(
             raw(&token),
@@ -962,4 +991,16 @@ fn launch(start: &Start, pipe: &str) -> io::Result<(OwnedHandle, u32)> {
         drop(own(made.hThread));
         Ok((own(made.hProcess), made.dwProcessId))
     }
+}
+
+#[test]
+fn a_guest_must_know_it_is_not_an_administrator() {
+    let size = size_of::<TOKEN_ELEVATION>() as u32;
+    let user = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let admin = TOKEN_ELEVATION { TokenIsElevated: 1 };
+    assert!(ordinary(user, size));
+    assert!(!ordinary(admin, size));
+    assert!(!ordinary(user, 0));
+    // A real token without permission to query its elevation.
+    assert!(user_token(TOKEN_DUPLICATE).is_err());
 }

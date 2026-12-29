@@ -155,13 +155,22 @@ fn a_job_in_the_way_is_led_to() {
         let there = until(8000, says("Show that job"));
         assert!(there, "{}", manager(how_it_is).unwrap());
         assert!(manager(line("Another job")).unwrap());
+        let waiting = manager(|m| m.windows[0].files.doing().unwrap().number).unwrap();
         press_named("Show that job");
         assert!(until(3000, line("The drive isn’t connected")));
         press_named("Cancel");
-        // That one is over, so the other one can be tried again.
-        let there = until(8000, says("Try again"));
-        assert!(there, "{}", manager(how_it_is).unwrap());
-        let there = until(8000, line("5.txt"));
+        // Both jobs can offer Retry. Wait for cancellation to finish and
+        // identify the original request even if the copy has a warning.
+        let there = until(8000, |m| {
+            no_jobs(m)
+                && m.moving.as_ref().unwrap().first == Some(waiting)
+                && m.windows[0]
+                    .files
+                    .doing()
+                    .is_some_and(|d| d.number == waiting)
+                && line("5.txt")(m)
+                && says("Try again")(m)
+        });
         assert!(there, "{}", manager(how_it_is).unwrap());
         room.rules.gone.lock().unwrap().take();
         press_named("Try again");

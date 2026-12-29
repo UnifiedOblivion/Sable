@@ -503,7 +503,7 @@ fn a_long_one(room: &Room) -> (PathBuf, Name) {
     assert!(folder.join(&file).as_os_str().len() > 259);
     (folder, name(&file))
 }
-/// Windows gives a long path another beginning when it says how it went.
+/// Windows may give a long path another spelling when it says how it went.
 #[test]
 fn windows_answers_for_a_long_path() {
     let room = Room::new("long");
@@ -513,12 +513,15 @@ fn windows_answers_for_a_long_path() {
     let home = sys.folder(room.path(), Will::Change).unwrap();
     // Out of there and into it again.
     let short = name("short");
+    let renamed = name(&format!("{}.txt", "r".repeat(90)));
     for (from, to) in [
         ((&at, &long), (&home, &short)),
         ((&home, &short), (&at, &short)),
+        ((&home, &short), (&at, &renamed)),
     ] {
         let r = sys.shell(&[Order::Copy { from, to }], false, GO, ALONE);
-        assert_eq!(r, [Ok(Arrived::Named(short.clone()))]);
+        assert_eq!(r, [Ok(Arrived::Named(to.1.clone()))]);
+        assert_eq!(fs::read(to.0.place.join(to.1.os())).unwrap(), b"long");
     }
 }
 /// What Windows would destroy in place of taking it to the bin stays, and that

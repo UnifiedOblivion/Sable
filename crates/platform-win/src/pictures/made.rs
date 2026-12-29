@@ -1,4 +1,4 @@
-//! Images that are read here, by the decoders Windows itself brings.
+//! Images that are read here, preferring the decoders Windows itself brings.
 use super::{
     fit,
     head::{passes, Form, Head},
@@ -231,7 +231,13 @@ impl Maker {
             // It reads from the bytes, which outlive all of these.
             let stream = self.0.CreateStream()?;
             stream.InitializeFromMemory(bytes)?;
-            let decoder: IWICBitmapDecoder = CoCreateInstance(class, None, CLSCTX_INPROC_SERVER)?;
+            let decoder: IWICBitmapDecoder =
+                match CoCreateInstance(class, None, CLSCTX_INPROC_SERVER) {
+                    Ok(decoder) => decoder,
+                    // The WebP extension is optional, including on Windows Server.
+                    Err(_) if head.form == Form::Webp => return self.webp(bytes, room, go_on),
+                    Err(e) => return Err(e.into()),
+                };
             decoder.Initialize(&stream, WICDecodeMetadataCacheOnDemand)?;
             let frame = decoder.GetFrame(0)?;
             let mut size = (0, 0);
@@ -247,6 +253,41 @@ impl Maker {
                 _ => self.sized(&self.as_drawn(&source)?, size, to)?,
             };
             lines(&source, to, go_on)
+        }
+    }
+    /// Without the Windows extension, read just the first frame. Limit the
+    /// fallback more tightly because the codec and WIC both hold the frame.
+    fn webp(&self, bytes: &[u8], room: (u32, u32), go_on: &dyn Fn() -> bool) -> Made<Image> {
+        if bytes.len() as u64 > BYTES {
+            return Err(Miss::Large);
+        }
+        let mut decoder =
+            image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).map_err(|_| Miss::None)?;
+        let size @ (w, h) = decoder.dimensions();
+        fits(size, true)?;
+        if u64::from(w) * u64::from(h) > MUCH {
+            return Err(Miss::Large);
+        }
+        if !go_on() {
+            return Err(Miss::Over);
+        }
+        let (format, stride) = if decoder.has_alpha() {
+            (GUID_WICPixelFormat32bppRGBA, w * 4)
+        } else {
+            (GUID_WICPixelFormat24bppRGB, w * 3)
+        };
+        let mut data = vec![0; decoder.output_buffer_size().ok_or(Miss::Large)?];
+        decoder.read_image(&mut data).map_err(|_| Miss::None)?;
+        if !go_on() {
+            return Err(Miss::Over);
+        }
+        let to = fit(size, room);
+        unsafe {
+            let frame = self
+                .0
+                .CreateBitmapFromMemory(w, h, &format, stride, &data)?;
+            let source = self.as_drawn(&frame.cast()?)?;
+            lines(&self.sized(&source, size, to)?, to, go_on)
         }
     }
     unsafe fn as_drawn(&self, from: &IWICBitmapSource) -> Result<IWICBitmapSource> {
@@ -354,7 +395,9 @@ mod tests {
         made(|m| {
             for form in ALL {
                 let bytes = sample::image(form, (640, 480), 3).unwrap();
-                let image = m.image(&bytes, BOX, &on).unwrap();
+                let image = m
+                    .image(&bytes, BOX, &on)
+                    .unwrap_or_else(|e| panic!("{form:?}: {e:?}"));
                 if form == Form::Webp {
                     assert_eq!((image.width, image.height), (1, 1));
                     continue;
@@ -370,6 +413,17 @@ mod tests {
                     )
                 }
             }
+        })
+    }
+    #[test]
+    fn webp_without_the_windows_extension() {
+        made(|m| {
+            let bytes = sample::image(Form::Webp, (1, 1), 0).unwrap();
+            let image = m.webp(&bytes, BOX, &on).unwrap();
+            assert_eq!((image.width, image.height), (1, 1));
+            assert_eq!(image.pixels[3], 255);
+            assert_eq!(m.webp(&bytes, BOX, &|| false).err(), Some(Miss::Over));
+            assert_eq!(m.webp(&bytes[..20], BOX, &on).err(), Some(Miss::None));
         })
     }
     #[test]

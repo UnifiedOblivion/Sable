@@ -471,6 +471,7 @@ fn saved_at_the_bin(room: &Room, fails: u64) -> Rules {
 /// W11: a file keeps the letters of its name, however it was asked for.
 #[test]
 fn w11_a_name_keeps_its_letters() {
+    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
     use windows::{core::HSTRING, Win32::Storage::FileSystem::GetShortPathNameW};
     let long = "a rather long name.txt";
     let all = [
@@ -485,18 +486,30 @@ fn w11_a_name_keeps_its_letters() {
     };
     for rules in [plain_rules, two_drives] {
         for moving in [true, false] {
-            let (room, w) = world("w11", &all, rules);
+            let room = Room::new("w11");
+            files(&room, &all);
             let mut short = [0; 400];
             let path = HSTRING::from(room.at("a").join(long).as_os_str());
             let n = unsafe { GetShortPathNameW(&path, Some(&mut short)) } as usize;
-            let short = PathBuf::from(String::from_utf16_lossy(&short[..n]));
-            let from = vec![room.at("a/readme.txt"), short];
+            assert!(n > 0 && n < short.len());
+            // Windows shortens the room too. Keep the root the guard knows.
+            let short = PathBuf::from(OsString::from_wide(&short[..n]));
+            let mut leaf = short.file_name().unwrap();
+            let mut rules = rules(&room);
+            if leaf == long {
+                // A volume with short names switched off.
+                rules.short = Some(("ARATHE~1.TXT", long));
+                leaf = "ARATHE~1.TXT".as_ref();
+            }
+            let w = World::new(&room, rules).unwrap();
+            let from = vec![room.at("a/readme.txt"), room.at("a").join(leaf)];
             let ask = if moving {
                 Ask::Move(from, room.at("b"))
             } else {
                 Ask::Copy(from, room.at("b"), false)
             };
             let r = w.job(&ask, replace).unwrap();
+            assert!(r.not.is_empty() && r.all_done(), "{r:?}");
             assert_eq!(there(&room), [long, "ReadMe.TXT"], "{r:?}");
         }
     }

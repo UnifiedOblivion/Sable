@@ -14,7 +14,7 @@ use super::{
 use platform_win::{
     insides::{self, pages, Document, Film},
     pictures,
-    pipe::{self, Pipe},
+    pipe::Pipe,
     Apartment,
 };
 use render::Image;
@@ -308,13 +308,11 @@ impl Held {
 }
 
 pub fn role() -> crate::AnyResult<()> {
-    if pipe::elevated() {
-        return Err("Other makers' code never runs as an administrator".into());
-    }
     let name = std::env::args().nth(2).ok_or("Files starts this one")?;
     run(&name)
 }
 pub fn run(name: &str) -> crate::AnyResult<()> {
+    keeper::require_user()?;
     end::begins();
     // The list that is looked at goes first.
     let _ = unsafe { SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS) };

@@ -306,14 +306,12 @@ fn stay(hall: &Hall) {
     }
 }
 pub fn role() -> crate::AnyResult<()> {
-    if pipe::elevated() {
-        return Err("Other makers' code never runs as an administrator".into());
-    }
     let name = std::env::args().nth(2).ok_or("Files starts this one")?;
     run(&name)
 }
 /// `name` is the pipe that Files waits at.
 pub fn run(name: &str) -> crate::AnyResult<()> {
+    super::keeper::require_user()?;
     end::begins();
     let pipe = pipe::Pipe::connect(name, Instant::now() + COMES)?;
     let (files, told) = (pipe.other, pipe::End::new()?);

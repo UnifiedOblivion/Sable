@@ -1960,6 +1960,7 @@ impl<'a> Run<'a> {
     /// cut is ours only if it has this number.
     fn make_these(&mut self, all: &[usize]) -> Go {
         let mut free = vec![];
+        let mut flushed = HashSet::new();
         for n in all.iter().copied() {
             let to = self.to(n);
             let above = match self.folder(to.folder, Will::Change)? {
@@ -1984,6 +1985,12 @@ impl<'a> Run<'a> {
                                 self.fail(n, f);
                                 continue;
                             }
+                        }
+                        // Repair removed the old staging folders together.
+                        // Flush once per drive so a cut cannot bring one
+                        // back after Safe records its replacement's ID.
+                        if flushed.insert(above.volume.id) {
+                            self.flush_names(&above)?;
                         }
                     }
                     free.push((n, above, to.name))

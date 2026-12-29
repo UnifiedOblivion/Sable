@@ -307,6 +307,22 @@ fn a_power_cut_while_repairing_a_cross_drive_undo() {
 }
 
 #[test]
+fn a_power_cut_while_replacing_a_staged_folder_during_undo() {
+    // Lose the same directory entries around the write and flush of the
+    // replacement folders' IDs. The first interruption left both staged.
+    for second in 55..=58 {
+        cross_drive_repair(
+            Kind::Undo,
+            51,
+            710_620_205_777,
+            second,
+            710_620_205_832,
+            true,
+        );
+    }
+}
+
+#[test]
 fn two_power_cuts_during_a_cross_drive_copy() {
     // Keep the same pattern of lost directory entries as the second
     // interruption moves through the retry and its journal write.

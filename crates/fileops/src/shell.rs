@@ -14,7 +14,7 @@ use crate::{
 use platform_win::turn::Turn;
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -347,35 +347,58 @@ fn text(it: Option<&IShellItem>, form: SIGDN) -> Option<PathBuf> {
 }
 struct Log {
     /// Items still to be told of, by their path.
-    wait: HashMap<Vec<u16>, Vec<usize>>,
+    wait: HashMap<Vec<u16>, VecDeque<usize>>,
     said: Vec<Option<Said>>,
     shared: Arc<Shared>,
 }
 impl Log {
-    /// Windows says a path of 260 letters and more with `\\?\` before it,
-    /// whatever it was asked with.
+    /// Windows may add `\\?\` to a long path.
     fn key(path: &Path) -> Vec<u16> {
         fold(&wide(plain(path).as_os_str()))
     }
-    fn say(&mut self, item: &Ref<IShellItem>, hr: HRESULT, new: Option<PathBuf>) {
-        let Some(path) = text(item.as_ref(), SIGDN_FILESYSPATH) else {
-            return;
-        };
-        // What lies inside of an item is told of too, and is not asked about.
-        if let Some(n) = self.wait.get_mut(&Self::key(&path)).and_then(Vec::pop) {
-            if let Some(said) = self.said.get_mut(n) {
-                *said = Some((hr, new));
-                self.shared.said.fetch_add(1, Relaxed);
-                self.shared.row.saw(hr.is_err().then_some(hr.0 as u32));
+    /// A long path can also come back with short names. Ask the very item
+    /// queued, while even a file about to be moved is still there.
+    fn expect(&mut self, n: usize, path: &Path, item: &IShellItem) {
+        let key = Self::key(path);
+        if key.len() >= MAX_PATH as usize {
+            if let Some(other) = text(Some(item), SIGDN_FILESYSPATH).map(|p| Self::key(&p)) {
+                if other != key {
+                    self.wait.entry(other).or_default().push_back(n);
+                }
             }
+        }
+        self.wait.entry(key).or_default().push_back(n);
+    }
+    fn waiting(&mut self, path: &Path) -> Option<usize> {
+        let wait = self.wait.get_mut(&Self::key(path))?;
+        // Its other name may already have answered for this order.
+        while let Some(n) = wait.pop_front() {
+            if self.said[n].is_none() {
+                return Some(n);
+            }
+        }
+        None
+    }
+    fn say(&mut self, item: &Ref<IShellItem>, hr: HRESULT, new: Option<PathBuf>) {
+        // What lies inside of an item is told of too, and is not asked about.
+        let mut paths = [SIGDN_FILESYSPATH, SIGDN_DESKTOPABSOLUTEPARSING]
+            .into_iter()
+            .filter_map(|form| text(item.as_ref(), form));
+        if let Some(n) = paths.find_map(|p| self.waiting(&p)) {
+            self.said[n] = Some((hr, new));
+            self.shared.said.fetch_add(1, Relaxed);
+            self.shared.row.saw(hr.is_err().then_some(hr.0 as u32));
         }
     }
 }
 #[implement(IFileOperationProgressSink)]
 struct Sink(Rc<RefCell<Log>>);
 impl Sink {
-    fn post(&self, item: &Ref<IShellItem>, hr: HRESULT, new: &Ref<IShellItem>) -> Result<()> {
-        let new = text(new.as_ref(), SIGDN_FILESYSPATH);
+    fn named(&self, item: &Ref<IShellItem>, hr: HRESULT, new: &Ref<IShellItem>) -> Result<()> {
+        // Only the new name matters here. Asking for the whole path can
+        // shorten it too, including the temporary name we need to check.
+        let new = text(new.as_ref(), SIGDN_PARENTRELATIVEPARSING)
+            .or_else(|| text(new.as_ref(), SIGDN_FILESYSPATH));
         self.0.borrow_mut().say(item, hr, new);
         Ok(())
     }
@@ -401,19 +424,19 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         self.pre()
     }
     fn PostRenameItem(&self, _: u32, i: R, _: &PCWSTR, hr: HRESULT, new: R) -> Result<()> {
-        self.post(&i, hr, &new)
+        self.named(&i, hr, &new)
     }
     fn PreMoveItem(&self, _: u32, _: R, _: R, _: &PCWSTR) -> Result<()> {
         self.pre()
     }
     fn PostMoveItem(&self, _: u32, i: R, _: R, _: &PCWSTR, hr: HRESULT, new: R) -> Result<()> {
-        self.post(&i, hr, &new)
+        self.named(&i, hr, &new)
     }
     fn PreCopyItem(&self, _: u32, _: R, _: R, _: &PCWSTR) -> Result<()> {
         self.pre()
     }
     fn PostCopyItem(&self, _: u32, i: R, _: R, _: &PCWSTR, hr: HRESULT, new: R) -> Result<()> {
-        self.post(&i, hr, &new)
+        self.named(&i, hr, &new)
     }
     /// The last moment to say no. Without this mark the item would not go to
     /// the bin but be destroyed, whatever was asked for.
@@ -425,7 +448,9 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
         self.pre()
     }
     fn PostDeleteItem(&self, _: u32, i: R, hr: HRESULT, new: R) -> Result<()> {
-        self.post(&i, hr, &new)
+        let new = text(new.as_ref(), SIGDN_FILESYSPATH);
+        self.0.borrow_mut().say(&i, hr, new);
+        Ok(())
     }
     fn PreNewItem(&self, _: u32, _: R, _: &PCWSTR) -> Result<()> {
         Ok(())
@@ -509,12 +534,8 @@ impl IOperationsProgressDialog_Impl for Unseen_Impl {
 
 /// One queue on this thread. No answer for an item means it was never begun.
 fn perform(items: &[Item], asking: bool, shared: &Arc<Shared>) -> Vec<Option<Said>> {
-    let mut wait: HashMap<_, Vec<usize>> = HashMap::new();
-    for (n, item) in items.iter().enumerate().rev() {
-        wait.entry(Log::key(&item.from)).or_default().push(n);
-    }
     let log = Rc::new(RefCell::new(Log {
-        wait,
+        wait: HashMap::new(),
         said: vec![None; items.len()],
         shared: shared.clone(),
     }));
@@ -551,6 +572,7 @@ fn perform(items: &[Item], asking: bool, shared: &Arc<Shared>) -> Vec<Option<Sai
                 let name = HSTRING::from_wide(&item.name);
                 let mut queue = || -> Result<()> {
                     let from = parse(&item.from)?;
+                    log.borrow_mut().expect(n, &item.from, &from);
                     let to = match &item.to {
                         Some(to) if !folders.contains_key(&**to) => {
                             folders.entry(to).or_insert(parse(to)?).clone()
@@ -612,6 +634,33 @@ mod tests {
     use super::*;
     use crate::lab::Room;
 
+    /// Give the sink a short spelling even on volumes without DOS aliases.
+    #[test]
+    fn two_spellings_give_one_answer_per_order() {
+        let room = Room::new("sink-long");
+        let short = room.at("LETTER~1.TXT");
+        let long = room.at(&"folder\\".repeat(40)).join("a letter.txt");
+        std::fs::write(&short, b"x").unwrap();
+        let _own = apartment();
+        let item: IShellItem =
+            unsafe { SHCreateItemFromParsingName(&HSTRING::from(short.as_os_str()), None) }
+                .unwrap();
+        let mut log = Log {
+            wait: HashMap::new(),
+            said: vec![None; 2],
+            shared: Shared::new(Arc::new(|| true), Arc::default()),
+        };
+        log.expect(0, &long, &item);
+        log.expect(1, &long, &item);
+        let log = Rc::new(RefCell::new(log));
+        let sink: IFileOperationProgressSink = Sink(log.clone()).into();
+        unsafe { sink.PostCopyItem(0, &item, None, PCWSTR::null(), E_FAIL, None) }.unwrap();
+        let mut log = log.borrow_mut();
+        assert_eq!(log.said, [Some((E_FAIL, None)), None]);
+        assert_eq!(log.waiting(&long.join("child")), None);
+        assert_eq!(log.waiting(&verbatim(&long).unwrap()), Some(1));
+    }
+
     /// The last net before a file is destroyed in place of going to the bin.
     /// The sink is asked just as Windows' engine asks it, and nothing goes
     /// anywhere. That Windows does ask it is in `tests::measure`.
@@ -622,7 +671,7 @@ mod tests {
         std::fs::write(&at, b"x").unwrap();
         let _own = apartment();
         let log = Rc::new(RefCell::new(Log {
-            wait: HashMap::from([(Log::key(&at), vec![0])]),
+            wait: HashMap::from([(Log::key(&at), [0].into())]),
             said: vec![None],
             shared: Shared::new(Arc::new(|| true), Arc::default()),
         }));
@@ -648,7 +697,7 @@ mod tests {
         let _own = apartment();
         let keys = paths.iter().enumerate();
         let log = Rc::new(RefCell::new(Log {
-            wait: keys.map(|(n, p)| (Log::key(p), vec![n])).collect(),
+            wait: keys.map(|(n, p)| (Log::key(p), [n].into())).collect(),
             said: vec![None; many],
             shared: Shared::new(Arc::new(|| true), Arc::default()),
         }));

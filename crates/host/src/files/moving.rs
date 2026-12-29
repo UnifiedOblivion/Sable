@@ -86,6 +86,8 @@ struct Mine {
     since: f64,
     /// When it had its last word.
     over: Option<f64>,
+    /// The request whose "Show that job" button led here.
+    return_to: Option<u128>,
     /// To ask for once more what was not done.
     ask: Option<Ask>,
     /// The number the window knows new names by.
@@ -689,9 +691,18 @@ impl Manager {
         let missing = missing(over);
         let left = names.as_ref().is_some_and(|n| !n.1.is_empty());
         let (kind, trouble) = (job.kind, job.has_trouble() || left);
-        if !trouble && moving.first == Some(number) {
-            // It was looked for because of another one, which waits.
-            moving.first = None
+        if moving.first == Some(number) {
+            // Wait for the blocker to finish before offering Retry. A warning
+            // from cancelling it stays on the board, reachable through More.
+            if let Some(waiting) = mine
+                .return_to
+                .take()
+                .filter(|n| moving.jobs.board.job(*n).is_some())
+            {
+                moving.first = Some(waiting)
+            } else if !trouble {
+                moving.first = None
+            }
         }
         let (mut settled, mut led, mut after_all) = (None, None, vec![]);
         if let Over::Done(report) = over {
@@ -839,6 +850,9 @@ impl Manager {
                 let job = moving.jobs.board.job(number);
                 let other = job.and_then(|j| asks::in_the_way(j, &moving.jobs.board));
                 moving.first = other.map(|j| j.number);
+                if let Some(mine) = moving.first.and_then(|n| moving.mine.get_mut(&n)) {
+                    mine.return_to = Some(number);
+                }
                 for w in &mut self.windows {
                     w.files.unsay(Some(number));
                     w.dirty = true

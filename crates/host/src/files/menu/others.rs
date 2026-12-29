@@ -230,28 +230,41 @@ impl Manager {
             }
             Do::Whole => {
                 let k = open.scale;
+                let corner = open.corner;
                 let (owner, wish) = (open.owner, open.menu.wish.clone());
                 open.asking.number = None;
                 self.close_menu(true);
-                self.show_whole(owner, wish, k, Some(number))
+                self.show_whole(owner, wish, k, Some((number, corner)))
             }
             _ => return false,
         }
         true
     }
     /// Have the guest show Windows' whole menu where ours would stand.
-    /// `number` is that of ours, if one was open.
-    pub fn show_whole(&mut self, owner: HWND, wish: Wish, scale: f32, number: Option<u128>) {
+    /// A replacement inherits the card's actual corner. It may have moved
+    /// away from the click to stay inside the monitor's work area.
+    pub fn show_whole(
+        &mut self,
+        owner: HWND,
+        wish: Wish,
+        scale: f32,
+        replacing: Option<(u128, (i32, i32))>,
+    ) {
         let can = self.can();
         let bit = |(i, what): (usize, &Do)| u8::from(model::is_able(can, what)) << i;
         let others = &mut self.menus.others;
         let (Some(guest), Some(on)) = (&others.guest, target(&wish.on)) else {
             return;
         };
-        let px = |u: f32| (u * scale).round() as i32;
-        let (x, y) = frame::on_screen(owner, (px(wish.at.x), px(wish.at.y)));
+        let (number, at) = if let Some((number, (x, y))) = replacing {
+            (Some(number), [x, y, x, y])
+        } else {
+            let px = |u: f32| (u * scale).round() as i32;
+            let (x, y) = frame::on_screen(owner, (px(wish.at.x), px(wish.at.y)));
+            (None, [x, y, x + px(wish.at.w), y + px(wish.at.h)])
+        };
         let look = Look {
-            at: [x, y, x + px(wish.at.w), y + px(wish.at.h)],
+            at,
             keys: wish.keys,
             shift: wish.whole,
             dark: !self.menus.skin.skin.light,

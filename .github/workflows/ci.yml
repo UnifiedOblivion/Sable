@@ -34,6 +34,8 @@ jobs:
           "TMP=C:/sable-temp" >> $env:GITHUB_ENV
           "TEMP=C:/sable-temp" >> $env:GITHUB_ENV
           "CARGO_BUILD_JOBS=3" >> $env:GITHUB_ENV
+          "CARGO_PROFILE_DEV_DEBUG=0" >> $env:GITHUB_ENV
+          "CARGO_PROFILE_TEST_DEBUG=0" >> $env:GITHUB_ENV
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -71,7 +73,22 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run workspace tests
-        run: cargo test --locked --workspace --no-fail-fast -- --test-threads=1
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: pwsh -NoProfile -NonInteractive -File C:/sable-build/scripts/ci-windows-test.ps1
+        run: |
+          # The host and its guest load per-user COM handlers on a private desktop.
+          if ((Get-Service seclogon).StartType -eq 'Disabled') {
+            Set-Service seclogon -StartupType Manual
+          }
+          Start-Service seclogon
+          icacls.exe C:/sable-build /grant '*S-1-5-32-545:(OI)(CI)RX'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Check the guest account and per-user extension before the long suite.
+          cargo build --locked -p sable --example odd_menu
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked -p sable --bin sable -- --test-threads=1 files::guest::tests::a_guest_has_the_lowest_rights_that_do files::guest::tests::whole::the_whole_menu_is_windows_own_with_others_in_it
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo test --locked --workspace --no-fail-fast -- --test-threads=1
 
       - name: Exercise updater handoff on disposable test copies
         run: cargo test --locked -p sable --bin sable -- --ignored --exact updates::tests::running_binary_can_be_replaced
