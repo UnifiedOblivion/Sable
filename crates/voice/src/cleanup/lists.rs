@@ -379,7 +379,30 @@ pub(super) fn implicit(line: &str) -> Option<String> {
     } else {
         sentences
     };
-    if pieces.len() < 3 || !pieces.iter().all(|p| action(p.trim())) {
+    let questions = body.trim_end().ends_with('?')
+        && pieces.iter().all(|p| {
+            let mut words = p.split_whitespace();
+            let first = words.next().unwrap_or_default().to_ascii_lowercase();
+            matches!(
+                first.as_str(),
+                "is" | "are"
+                    | "do"
+                    | "does"
+                    | "did"
+                    | "can"
+                    | "could"
+                    | "will"
+                    | "would"
+                    | "should"
+                    | "what"
+                    | "when"
+                    | "where"
+                    | "who"
+                    | "why"
+                    | "how"
+            ) && words.count() >= 2
+        });
+    if pieces.len() < 3 || !questions && !pieces.iter().all(|p| action(p.trim())) {
         return None;
     }
     let mut out = if intro.is_empty() {
@@ -393,8 +416,30 @@ pub(super) fn implicit(line: &str) -> Option<String> {
         }
         out.push_str("• ");
         out.push_str(&capital(piece.trim()));
+        if questions && !piece.trim_end().ends_with('?') {
+            out.push('?');
+        }
     }
     Some(out)
+}
+
+/// Make a note of each sentence, keeping existing list items and headings.
+pub(super) fn notes(text: &str) -> String {
+    let mut lines = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if item(line).is_some()
+            || line.starts_with("- ")
+            || line.starts_with("* ")
+            || line.ends_with(':')
+        {
+            lines.push(line.to_owned());
+        } else {
+            for point in super::guard::sentences(line) {
+                lines.push(format!("• {}", capital(point.trim())));
+            }
+        }
+    }
+    lines.join("\n")
 }
 
 pub(super) fn action(s: &str) -> bool {

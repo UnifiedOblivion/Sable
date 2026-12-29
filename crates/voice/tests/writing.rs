@@ -85,6 +85,98 @@ fn repair_is_shared_but_raw_and_intentional_words_survive() {
 }
 
 #[test]
+fn spoken_restarts_leave_real_clause_boundaries_alone() {
+    let c = ScreenContext::default();
+    let p = Preferences::default();
+    let code = |s: &str| cleanup::dictation(s, CleanupStyle::Code, &c, &p);
+    for (said, want) in [
+        ("Right now it, it feels warm.", "Right now it feels warm."),
+        (
+            "The fan shouldn't, it shouldn't stop.",
+            "The fan shouldn't stop.",
+        ),
+        (
+            "For tonight we need to, we need to book seats.",
+            "For tonight we need to book seats.",
+        ),
+        ("It didn't, didn't arrive.", "It didn't arrive."),
+        (
+            "After that it does nothing, it does nothing and exits.",
+            "After that it does nothing and exits.",
+        ),
+        ("Blue and and orange.", "Blue and orange."),
+        (
+            "They get lost, they get lost and nobody checks.",
+            "They get lost and nobody checks.",
+        ),
+        (
+            "Give me ten percent off, off this ticket.",
+            "Give me ten percent off this ticket.",
+        ),
+        (
+            "Also können wir, ähm, können wir am Montag, nein, am Freitag kommen?",
+            "Also können wir am Freitag kommen?",
+        ),
+        (
+            "Auf Mittwoch verschieben, nein, auf Freitag?",
+            "Auf Freitag verschieben?",
+        ),
+    ] {
+        assert_eq!(code(said), want, "{said}");
+    }
+    for said in [
+        "If you like it, it stays.",
+        "We shouldn't, it shouldn't stop either.",
+        "I can't tell you what we need to, we need to be careful.",
+        "It didn't, didn't it?",
+        "You asked what it does, it does nothing.",
+        "Say 'and' and 'or'.",
+        "If they get lost, they get lost and that's it.",
+        "It's off, off we go.",
+        "Kommen wir um sieben Uhr?",
+        "Nein, am Donnerstag nicht.",
+    ] {
+        assert_eq!(code(said), said);
+    }
+}
+
+#[test]
+fn coding_commands_notes_and_questions_have_safe_local_forms() {
+    let mut c = ScreenContext {
+        app: "Windows Terminal".into(),
+        style: AppStyle::Technical,
+        ..Default::default()
+    };
+    let mut p = Preferences::default();
+    let code = |s: &str| cleanup::dictation(s, CleanupStyle::Code, &c, &p);
+    assert_eq!(
+        code("git commit dash m restore window title"),
+        "git commit -m \"restore window title\""
+    );
+    assert_eq!(code("git commit dash m $title"), "git commit dash m $title");
+    assert_eq!(
+        code("three things, first read, second write, third test"),
+        "Three things, first read, second write, third test"
+    );
+    assert_eq!(code("git status"), "git status");
+    let notes = "First draft ready. Wait for the review.";
+    assert!(!cleanup::dictation(notes, CleanupStyle::Notes, &c, &p).contains('\n'));
+    c = ScreenContext::default();
+    assert_eq!(
+        cleanup::dictation(notes, CleanupStyle::Notes, &c, &p),
+        "• First draft ready.\n• Wait for the review."
+    );
+    let ask = "Is the room free, how many people fit, and can we set up early?";
+    let list = cleanup::dictation(ask, CleanupStyle::Email, &c, &p);
+    assert_eq!(list.matches("• ").count(), 3, "{list}");
+    assert_eq!(list.matches('?').count(), 3, "{list}");
+    p.spoken_lists = false;
+    for (say, style) in [(notes, CleanupStyle::Notes), (ask, CleanupStyle::Email)] {
+        assert!(!cleanup::dictation(say, style, &c, &p).contains('•'));
+    }
+}
+
+#[test]
 fn terms_and_layout_follow_meaning_and_destination() {
     let mut screen = ScreenContext {
         app: "T3 Code".into(),
@@ -93,6 +185,31 @@ fn terms_and_layout_follow_meaning_and_destination() {
     };
     let mut p = Preferences::default();
     let style = CleanupStyle::ConciseCode;
+    for (raw, want) in [
+        (
+            "Set it to extra high and run the tests.",
+            "Set it to xhigh and run the tests.",
+        ),
+        ("Run Atlas on x high.", "Run Atlas on xhigh."),
+        ("We need extra high shelves.", "We need extra high shelves."),
+        (
+            "The box is X high and Y wide.",
+            "The box is X high and Y wide.",
+        ),
+    ] {
+        for s in [style, CleanupStyle::Clean] {
+            assert_eq!(cleanup::dictation(raw, s, &screen, &p), want);
+        }
+    }
+    let neutral = ScreenContext::default();
+    assert_eq!(
+        cleanup::dictation("With Atlas on x high.", CleanupStyle::Clean, &neutral, &p),
+        "With Atlas on xhigh."
+    );
+    assert_eq!(
+        cleanup::dictation("Set it to extra high.", CleanupStyle::Clean, &neutral, &p),
+        "Set it to extra high."
+    );
     for s in ["X high", "x-high", "extra high", "Xhigh"] {
         let raw = format!("{s} effort for the reviewer.");
         assert_eq!(

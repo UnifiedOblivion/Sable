@@ -99,6 +99,17 @@ pub(super) fn direct(s: &str) -> String {
     let mut out = String::new();
     for sentence in guard::sentences(s) {
         let body = request(sentence);
+        let body = if body == sentence {
+            [
+                "There's a couple of things I noticed, ",
+                "There are a couple of things I noticed, ",
+            ]
+            .iter()
+            .find_map(|prefix| sentence.strip_prefix(prefix))
+            .map_or(body, request)
+        } else {
+            body
+        };
         if body != sentence && lists::action(body) && !body.trim_end().ends_with('?') {
             out.push_str(&lists::capital(body));
         } else {

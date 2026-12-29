@@ -1455,7 +1455,8 @@ fn line(raw: &str, rules: Rules) -> String {
     let (mut hinted, mut chatty) = (false, false);
     let mut tokens = raw.split_whitespace().peekable();
     while let Some(word) = tokens.next() {
-        if is_filler(word.trim_end_matches(['…', '—', '–']))
+        if matches!(key_slice(word), "ähm" | "Ähm" | "äh" | "Äh")
+            || is_filler(word.trim_end_matches(['…', '—', '–']))
             // "Uh huh" and "uh oh" are words.
             && !tokens
                 .peek()
@@ -1507,6 +1508,48 @@ fn line(raw: &str, rules: Rules) -> String {
             String::new()
         };
     }
+    // A repeated preposition with an explicit replacement weekday.
+    // "Nein, am Donnerstag nicht" on its own is not a correction.
+    if said.keys.iter().any(|&k| key_at(&said.buf, k) == "nein") {
+        let day = |s: &str| {
+            matches!(
+                s,
+                "montag"
+                    | "dienstag"
+                    | "mittwoch"
+                    | "donnerstag"
+                    | "freitag"
+                    | "samstag"
+                    | "sonntag"
+            )
+        };
+        for i in (2..said.len()).rev() {
+            if said.k(i) != "nein" || !said.ends(i, &[',']) || !day(said.k(i + 2)) {
+                continue;
+            }
+            let verb = usize::from(said.k(i - 1) == "verschieben");
+            if let Some(start) = i.checked_sub(2 + verb) {
+                if matches!(said.k(start), "auf" | "am")
+                    && day(said.k(start + 1))
+                    && said.k(start) == said.k(i + 1)
+                    && said.ends(i - 1, &[','])
+                {
+                    said.words.swap(start + 1, i + 2);
+                    said.keys.swap(start + 1, i + 2);
+                    if verb == 1 {
+                        let punctuation = said.words[start + 1]
+                            .trim_end_matches(['.', '!', '?'])
+                            .len();
+                        let end = said.words[start + 1][punctuation..].to_owned();
+                        said.bare(start + 1, &['.', '!', '?']);
+                        said.bare(i - 1, &[',']);
+                        said.words[i - 1].to_mut().push_str(&end);
+                    }
+                    said.cut(i, i + 3);
+                }
+            }
+        }
+    }
     if hinted {
         said.correct();
     }
@@ -1556,6 +1599,7 @@ fn opens_clause(out: &[Cow<'_, str>], norm: &[KeySpan], at: usize, buf: &str) ->
                 | "said"
                 | "hope"
                 | "guess"
+                | "now"
         )
 }
 
@@ -1578,6 +1622,24 @@ fn without_restarts(said: Line<'_>) -> Line<'_> {
         let last = end.checked_sub(1).map(|j| out[j].as_ref()).unwrap_or("");
         let pause = stop || last.ends_with([',', '.', '…', '—', '–']);
         let ki = key_at(&key_buf, keys[i]);
+        // "The worker shouldn't, it shouldn't hang." Keep the named
+        // subject. Do not cross a stop, switch speakers or lose a hedge.
+        if end >= 2
+            && last.ends_with(',')
+            && ki == "it"
+            && i + 2 < keys.len()
+            && matches!(
+                key_at(&key_buf, norm[end - 1]),
+                "shouldn't" | "wouldn't" | "couldn't" | "doesn't" | "can't" | "mustn't"
+            )
+            && key_at(&key_buf, norm[end - 1]) == key_at(&key_buf, keys[i + 1])
+            && !speaker(key_at(&key_buf, norm[end - 2]))
+            && !speaker(key_at(&key_buf, keys[i + 2]))
+        {
+            out.truncate(end - 1);
+            norm.truncate(end - 1);
+            continue;
+        }
         if pause {
             // An abandoned opening with no object can be restated in a
             // different tense. Require the same speaker and a correction or
@@ -1632,7 +1694,8 @@ fn without_restarts(said: Line<'_>) -> Line<'_> {
             && key_at(&key_buf, norm[end - 1]) == ki
             && i + 1 < keys.len()
             && (stop || last.ends_with([',', '…', '—', '–']))
-            && super::dup_word_key(ki).is_some()
+            && (super::dup_word_key(ki).is_some()
+                || ki == "off" && matches!(key_at(&key_buf, keys[i + 1]), "this" | "that" | "the"))
             && (!speaker(ki) || opens_clause(&out, &norm, end - 1, &key_buf))
             // "You don't, don't you?"
             && (speaker(ki)
@@ -1678,6 +1741,12 @@ fn without_restarts(said: Line<'_>) -> Line<'_> {
                 let closed = words[i + n - 1].ends_with([',', '.', '?', '!', ';', ':']);
                 let opens =
                     at == 0 || out[at - 1].ends_with([',', '.', '?', '!', ':', ';', '…', '—', '–']);
+                let resumes = n >= 3
+                    && !closed
+                    && (tail == "to" && asks_for_to(key_at(&key_buf, phrase[n - 2]))
+                        || keys
+                            .get(i + n)
+                            .is_some_and(|&k| key_at(&key_buf, k) == "and"));
                 if last.ends_with('.') && !last.ends_with("..") {
                     // "Stay where you are. You are welcome." and "I don't
                     // know if I can. If I can, I will." The stop was meant,
@@ -1702,6 +1771,7 @@ fn without_restarts(said: Line<'_>) -> Line<'_> {
                             )
                         || n <= 3
                             && speaker(key_at(&key_buf, phrase[0]))
+                            && !resumes
                             && !(opens
                                 || matches!(
                                     key_at(&key_buf, norm[at - 1]),
@@ -1758,8 +1828,9 @@ fn without_restarts(said: Line<'_>) -> Line<'_> {
                 out.truncate(end - n);
                 norm.truncate(end - n);
                 // Preserve the casing at the insertion point after a false stop.
-                if first.chars().all(char::is_lowercase)
+                if first.chars().all(char::is_alphabetic)
                     && starter
+                    && (at == 0 || first.chars().all(char::is_lowercase))
                     && !words[i].chars().skip(1).any(char::is_uppercase)
                 {
                     words[i] = first;
