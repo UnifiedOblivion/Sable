@@ -1,5 +1,5 @@
 //! Ultra-lightweight, zero-allocation `WH_KEYBOARD_LL` modifier-only chord engine
-//! and Settings shortcut recorder.
+//! with an opt-in Alt+Tab switcher and Settings shortcut recorder.
 //!
 //! Ordinary keystrokes with no modifiers held take a lock-free atomic fast path
 //! (~nanoseconds, zero heap allocations, zero locks) and return straight to
@@ -31,6 +31,10 @@ use windows::Win32::{
         },
     },
 };
+
+mod switcher;
+use switcher::Switcher;
+pub use switcher::{cancel_switcher, set_switcher, SwitchEvent};
 
 /// Unassigned virtual key code injected before releasing Win/Alt/Shift after a chord
 /// so Windows never opens the Start menu, focuses an app menu bar, or flips layouts.
@@ -252,6 +256,7 @@ pub struct ChordEngine {
     capture_vk: u16,
     swallowed: [u32; MAX_SWALLOWED],
     swallowed_len: usize,
+    switcher: Switcher,
 }
 
 impl Default for ChordEngine {
@@ -276,6 +281,7 @@ impl ChordEngine {
             capture_vk: 0,
             swallowed: [0; MAX_SWALLOWED],
             swallowed_len: 0,
+            switcher: Switcher::new(),
         }
     }
 
@@ -305,6 +311,11 @@ impl ChordEngine {
     }
 
     pub fn begin_capture(&mut self) {
+        self.switcher.cancel();
+        // Releases now go to the recorder, so do not leave an old Alt held in the engine.
+        self.phys = 0;
+        self.non_mod_down = false;
+        self.aborted_until_release = false;
         self.capturing = true;
         self.capture_phys = 0;
         self.capture_peak_phys = 0;
@@ -329,7 +340,11 @@ impl ChordEngine {
     }
 
     pub fn has_active_or_swallowed(&self) -> bool {
-        self.active.is_some() || self.swallowed_len > 0 || self.non_mod_down || self.mask_used
+        self.active.is_some()
+            || self.swallowed_len > 0
+            || self.non_mod_down
+            || self.mask_used
+            || self.switcher.pending()
     }
 
     fn swallow_add(&mut self, vk: u32) {
@@ -629,6 +644,7 @@ pub fn set_bindings(list: &[(HotkeyAction, Shortcut)]) {
 /// Enter Settings shortcut-recording mode on the hook.
 pub fn begin_capture() {
     let mut eng = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+    eng.switcher.dismiss(post_event);
     eng.begin_capture();
     sync_atomics(&eng);
 }
@@ -640,44 +656,52 @@ pub fn cancel_capture() {
     sync_atomics(&eng);
 }
 
+fn post_event((w, l): (usize, usize)) -> bool {
+    let tid = TARGET_TID.load(Ordering::Acquire);
+    let msg = TARGET_MSG.load(Ordering::Acquire);
+    tid != 0
+        && msg != 0
+        && unsafe { PostThreadMessageW(tid, msg, WPARAM(w), LPARAM(l as isize)).is_ok() }
+}
+
+fn physical_key(info: &KBDLLHOOKSTRUCT, msg: u32) -> Option<bool> {
+    if info.flags.0 & LLKHF_INJECTED.0 != 0 || info.vkCode == VK_DUMMY as u32 {
+        return None;
+    }
+    match msg {
+        WM_KEYDOWN | WM_SYSKEYDOWN => Some(true),
+        WM_KEYUP | WM_SYSKEYUP => Some(false),
+        _ => None,
+    }
+}
+
 unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 {
         let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-        let injected = (info.flags.0 & LLKHF_INJECTED.0) != 0;
-        if !injected && info.vkCode != VK_DUMMY as u32 {
-            let msg = wparam.0 as u32;
-            let down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
-            let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
-            if down || up {
-                let vk = info.vkCode;
-                // Lock-free fast path: ordinary typing with no held modifiers never takes a lock.
-                if mod_bit_of(vk) == 0
-                    && !CAPTURING.load(Ordering::Relaxed)
-                    && HELD_MODS.load(Ordering::Relaxed) == 0
-                    && !HAS_ACTIVE_OR_SWALLOWED.load(Ordering::Relaxed)
-                {
-                    return CallNextHookEx(None, code, wparam, lparam);
-                }
-                let outcome = {
-                    let mut eng = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
-                    let o = eng.on_key(vk, down, async_down);
-                    sync_atomics(&eng);
-                    o
-                };
-                if outcome.inject_mask {
-                    send_dummy_key();
-                }
-                let tid = TARGET_TID.load(Ordering::Acquire);
-                let msg_id = TARGET_MSG.load(Ordering::Acquire);
-                if tid != 0 && msg_id != 0 {
-                    for ev in outcome.events.into_iter().flatten() {
-                        let (w, l) = ev.encode();
-                        let _ = PostThreadMessageW(tid, msg_id, WPARAM(w), LPARAM(l as isize));
-                    }
-                }
-                if outcome.swallow {
-                    return LRESULT(1);
-                }
+        if let Some(down) = physical_key(info, wparam.0 as u32) {
+            let vk = info.vkCode;
+            // Lock-free fast path: ordinary typing with no held modifiers never takes a lock.
+            if mod_bit_of(vk) == 0
+                && !CAPTURING.load(Ordering::Relaxed)
+                && HELD_MODS.load(Ordering::Relaxed) == 0
+                && !HAS_ACTIVE_OR_SWALLOWED.load(Ordering::Relaxed)
+            {
+                return CallNextHookEx(None, code, wparam, lparam);
+            }
+            let outcome = {
+                let mut eng = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+                let o = eng.dispatch_key(vk, down, async_down, post_event);
+                sync_atomics(&eng);
+                o
+            };
+            if outcome.inject_mask {
+                send_dummy_key();
+            }
+            for event in outcome.events.into_iter().flatten() {
+                post_event(event.encode());
+            }
+            if outcome.swallow {
+                return LRESULT(1);
             }
         }
     }
@@ -692,7 +716,7 @@ pub struct ChordHook {
 }
 
 impl ChordHook {
-    /// Install `WH_KEYBOARD_LL` on a dedicated zero-idle-CPU thread posting `ChordEvent`s
+    /// Install `WH_KEYBOARD_LL` on a dedicated zero-idle-CPU thread posting chord and switch events
     /// as `(msg_id, WPARAM, LPARAM)` to `ui_thread`.
     pub fn start(ui_thread: u32, msg_id: u32) -> std::result::Result<Self, String> {
         TARGET_TID.store(ui_thread, Ordering::Release);
@@ -760,6 +784,9 @@ impl Drop for ChordHook {
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
+        let mut eng = ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+        eng.switcher = Switcher::new();
+        sync_atomics(&eng);
     }
 }
 
