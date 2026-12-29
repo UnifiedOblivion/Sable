@@ -146,6 +146,8 @@ fn compare(
     rewrite: bool,
     confidence: bool,
 ) -> Result<bool, &'static str> {
+    let unmarked = super::spelling::plain_for_check(old, new);
+    let new = unmarked.as_ref();
     protected(old, new)?;
     if new
         .split_whitespace()

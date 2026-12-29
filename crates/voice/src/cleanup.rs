@@ -13,6 +13,8 @@ mod revision;
 pub(crate) use review::Review;
 pub(crate) use revision::{check_edit, concern, reviewed, without_commentary};
 mod speech;
+mod spelling;
+pub(crate) use spelling::{draft, markup};
 mod tokens;
 mod tongue;
 pub use guard::{accepts, keeps_what_was_said, numbers_kept, preserves_intent, unwrapped};
@@ -953,11 +955,7 @@ pub(crate) fn spelled(
     screen: &ScreenContext,
     prefs: &Preferences,
 ) -> String {
-    let coding = style.coding()
-        || matches!(
-            screen.app.to_ascii_lowercase().trim_end_matches(".exe"),
-            "t3 code" | "t3code" | "claude" | "codex" | "chatgpt" | "cursor"
-        );
+    let coding = spelling::coding(style, screen);
     let written = rewrite(raw, &screen.terms, Some(prefs), coding);
     if screen.permits_lines() {
         written
@@ -1306,9 +1304,10 @@ fn developer_term(before: &str, tail: &str, coding: bool) -> Option<(usize, &'st
                 {
                     continue;
                 }
-                set && !before
-                    .clone()
-                    .any(|w| matches!(w, "fan" | "heat" | "volume" | "speed"))
+                (set || matches!(before.clone().next(), Some("on" | "at" | "to" | "with")))
+                    && !before
+                        .clone()
+                        .any(|w| matches!(w, "fan" | "heat" | "volume" | "speed"))
             } else {
                 coding || named
             };

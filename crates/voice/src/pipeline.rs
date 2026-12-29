@@ -1167,6 +1167,7 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
         };
     };
     let rewrite = style != CleanupStyle::Clean || !instructions.is_empty();
+    let reply = cleanup::draft(&local, &reply, style, &screen, prefs);
     let check = |source: &str, answer: &str| {
         cleanup::reviewed(
             source,
@@ -1200,6 +1201,7 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
         if let Ok(response) = transport.writing(body, left) {
             if let Some(fixed) = crate::http::edit_response(&response, &local) {
                 if let Some(candidate) = doubts.answer(&reply, &fixed) {
+                    let candidate = cleanup::draft(&local, &candidate, style, &screen, prefs);
                     let (replacement, decision, _) = check(&local, &candidate);
                     if decision == "used" && doubts.accepts(&local, &replacement) {
                         result = replacement;
@@ -1307,6 +1309,7 @@ pub fn edit_selection(
             new = candidate;
         }
         new = cleanup::without_commentary(selection, &new).to_owned();
+        new = cleanup::markup(selection, &new, config.cleanup_style, &config.screen, wish);
         let lower = wish.to_lowercase();
         if selection.trim_end().ends_with(char::is_alphanumeric)
             && new.trim_end().ends_with(['.', '!', '?'])

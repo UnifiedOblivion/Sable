@@ -511,7 +511,7 @@ fn restarts_after_a_negative_answer_preserve_the_negative() {
     );
 }
 
-struct Draft(&'static str, Mutex<Vec<Value>>);
+struct Draft<'a>(&'a str, Mutex<Vec<Value>>);
 
 #[test]
 fn local_repairs_preserve_directions_uncertainty_and_negated_corrections() {
@@ -562,7 +562,7 @@ fn commands_keep_their_arguments_and_effort_has_a_domain() {
         plain
     );
 }
-impl Transport for Draft {
+impl Transport for Draft<'_> {
     fn transcribe(&self, _: &SttRequest<'_>) -> Result<String, VoiceError> {
         unreachable!()
     }
@@ -754,5 +754,119 @@ fn a_positive_verdict_only_clears_a_named_wording_difference() {
             "{concern}"
         );
         assert_eq!(written.status == "used", allowed, "{source}");
+    }
+}
+
+#[test]
+fn the_source_distinguishes_a_physical_height_from_effort() {
+    let c = PipelineConfig {
+        cleanup_style: CleanupStyle::Code,
+        ..Default::default()
+    };
+    for (said, answer, want) in [
+        (
+            "The rail is X high. Please measure it.",
+            "The rail is xhigh. Please measure it.",
+            "The rail is X high. Please measure it.",
+        ),
+        (
+            "The fence is X high. Use x high effort.",
+            "The fence is xhigh. Use xhigh effort.",
+            "The fence is X high. Use xhigh effort.",
+        ),
+        (
+            "Keep it on extra high and send the results.",
+            "Keep it on extra high and send the results.",
+            "Keep it on xhigh and send the results.",
+        ),
+        (
+            "Switch to extra high pressure.",
+            "Switch to extra high pressure.",
+            "Switch to extra high pressure.",
+        ),
+        (
+            "Put the projector on the extra high table.",
+            "Put the projector on the extra high table.",
+            "Put the projector on the extra high table.",
+        ),
+    ] {
+        let model = Draft(answer, Default::default());
+        let out = clean_dictation(said, &c, &model);
+        assert_eq!(out.text, want, "{said}");
+        assert_eq!(out.status, "used", "{said}");
+        assert!(model.1.lock().unwrap().is_empty(), "{said}");
+    }
+}
+#[test]
+fn only_an_agent_chat_keeps_added_code_markup() {
+    use platform_win::insert::FieldLines;
+    let mut c = PipelineConfig {
+        cleanup_style: CleanupStyle::Code,
+        ..Default::default()
+    };
+    c.screen.field_lines = FieldLines::Multiple;
+    let said = "Check exportCsv in src/table.ts before merging.";
+    let draft = "Check `exportCsv` in `src/table.ts` before **merging**.";
+    for (app, want) in [
+        ("VS Code", said),
+        ("Windows Terminal", said),
+        (
+            "T3 Code",
+            "Check `exportCsv` in `src/table.ts` before merging.",
+        ),
+    ] {
+        c.screen.app = app.into();
+        let model = Draft(draft, Default::default());
+        let out = clean_dictation(said, &c, &model);
+        assert_eq!(
+            (out.status, out.text.as_str()),
+            ("used", want),
+            "{app} {}",
+            out.reason
+        );
+        assert!(model.1.lock().unwrap().is_empty(), "{app}");
+    }
+    c.screen.single_line = true;
+    assert_eq!(
+        clean_dictation(said, &c, &Draft(draft, Default::default())).text,
+        said
+    );
+    c.screen.single_line = false;
+    c.cleanup_style = CleanupStyle::Concise;
+    assert_eq!(
+        clean_dictation(said, &c, &Draft(draft, Default::default())).text,
+        said
+    );
+    let wrong = "Check `exportCsv` in `src/tables.ts` before merging.";
+    assert_ne!(
+        clean_dictation(said, &c, &Draft(wrong, Default::default())).status,
+        "used"
+    );
+}
+#[test]
+fn a_model_cannot_join_a_spoken_word_to_a_number() {
+    let c = PipelineConfig {
+        cleanup_style: CleanupStyle::Concise,
+        ..Default::default()
+    };
+    for (said, draft, want) in [
+        (
+            "Wir fahren um halb elf nach Hause.",
+            "Wir fahren um halb11 nach Hause.",
+            "Wir fahren um halb 11 nach Hause.",
+        ),
+        (
+            "I think the garden is ready.",
+            "I think thegarden is ready.",
+            "I think the garden is ready.",
+        ),
+        (
+            "We can wait for version 12.",
+            "We can wait for version12.",
+            "We can wait for version 12.",
+        ),
+    ] {
+        let out = clean_dictation(said, &c, &Draft(draft, Default::default()));
+        assert_eq!(out.text, want, "{said}");
     }
 }
