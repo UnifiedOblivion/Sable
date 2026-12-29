@@ -75,6 +75,7 @@ pub struct ScreenContext {
     pub app: String,
     /// Local insertion constraint. Never sent as screen data.
     pub single_line: bool,
+    pub field_lines: platform_win::insert::FieldLines,
     pub selection: String,
     /// Ephemeral UI Automation identity. Never included in the model prompt.
     pub edit_field: Vec<i32>,
@@ -88,7 +89,9 @@ pub struct ScreenContext {
 impl ScreenContext {
     pub fn permits_lines(&self) -> bool {
         !self.single_line
-            && !platform_win::insert::line_sensitive(&self.app)
+            && !self
+                .field_lines
+                .restricts(&self.app, self.selection.contains(['\r', '\n']))
             && !(self.app.is_empty() && self.style == AppStyle::Technical)
     }
     pub fn from_crop(crop: Crop) -> Self {
@@ -294,6 +297,7 @@ fn snapshot(p: &Preferences, exe: &str, title: &str, before: &str, visible: &str
         state: ScreenContextState::Active,
         app: app.chars().take(18).collect(),
         single_line: platform_win::insert::line_sensitive(exe),
+        field_lines: Default::default(),
         selection: String::new(),
         edit_field: Vec::new(),
         edit_offset: None,
@@ -402,10 +406,7 @@ pub(crate) fn capture_for(
     target: Option<&(isize, u32, String)>,
     edit: bool,
 ) -> ScreenContext {
-    if crate::simulated()
-        || p.screen_context_mode == ScreenContextMode::Off
-        || BUSY.swap(true, Ordering::AcqRel)
-    {
+    if crate::simulated() || BUSY.swap(true, Ordering::AcqRel) {
         return ScreenContext::default();
     }
     struct Guard(bool);
@@ -418,6 +419,13 @@ pub(crate) fn capture_for(
         }
     }
     let guard = Guard(unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok());
+    if p.screen_context_mode == ScreenContextMode::Off {
+        let mut screen = ScreenContext::default();
+        if guard.0 && target.is_some() {
+            screen.field_lines = platform_win::insert::focused_lines();
+        }
+        return screen;
+    }
     target
         .and_then(|t| {
             if guard.0 {
@@ -611,14 +619,11 @@ unsafe fn read_window(
             .unwrap_or_default()
             .to_string()
             .to_ascii_lowercase();
-        context.single_line |= class.contains("terminal")
-            || class.contains("xterm")
-            || aria.contains("multiline=false")
-            || focus.CurrentControlType().ok() == Some(UIA_EditControlTypeId)
-                && !aria.contains("multiline=true")
-                && focus
-                    .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
-                    .is_err();
+        context.field_lines = platform_win::insert::FieldLines::classify(
+            &class,
+            &aria,
+            focus.CurrentControlType().ok() == Some(UIA_EditControlTypeId),
+        );
         context
     };
     if edit {

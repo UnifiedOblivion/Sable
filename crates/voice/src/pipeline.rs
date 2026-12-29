@@ -316,8 +316,10 @@ pub enum VoiceEvent {
     CopyEdit {
         text: String,
         expected: Option<u32>,
+        note: Option<&'static str>,
     },
     Dictated {
+        multiline_selection: bool,
         /// Only a completed Dictate take contributes to activity. Edited
         /// selections use the same delivery event, but contribute zero.
         words: u64,
@@ -532,7 +534,7 @@ impl Engine {
         let reference = self.has_reference();
         if capture && !reference {
             self.screen = Default::default();
-            if p.screen_context_mode != ScreenContextMode::Off
+            if (p.screen_context_mode != ScreenContextMode::Off || self.mode == Some(Mode::Dictate))
                 && !matches!(self.mode, Some(Mode::EditClipboard(_)))
             {
                 let (screen, p, tx, wake) = (
@@ -1134,7 +1136,7 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
     }
     let (mut screen, prefs) = (config.screen.clone(), &config.preferences);
     if let Some((_, _, process)) = &config.edit_target {
-        screen.single_line |= platform_win::insert::line_sensitive(process);
+        screen.single_line |= screen.field_lines.restricts(process, false);
     }
     let local = cleanup::laid_out(text, style, &screen, prefs);
     let written = |s: &str| cleanup::finish_dictation(s, style, &screen, prefs);
@@ -1152,7 +1154,7 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
         raw: &local,
         style,
         strength: prefs.cleanup_strength,
-        spoken_lists: prefs.spoken_lists,
+        spoken_lists: prefs.spoken_lists || style == CleanupStyle::Notes,
         private: prefs.ask_private_hosts,
     };
     let started = Instant::now();
@@ -1172,7 +1174,7 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
             &screen,
             prefs.cleanup_strength,
             rewrite,
-            prefs.spoken_lists,
+            prefs.spoken_lists || style == CleanupStyle::Notes,
         )
     };
     let (mut result, mut status, reason) = check(&local, &reply);
@@ -1194,7 +1196,7 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
             &concern,
             prefs.ask_private_hosts,
         );
-        if let Ok(response) = transport.chat(body, left, &mut |_| true) {
+        if let Ok(response) = transport.writing(body, left) {
             if let Some(fixed) = crate::http::edit_response(&response, &local) {
                 let ok = fixed.trim().eq_ignore_ascii_case("OK");
                 let (replacement, decision, remaining) = if ok {
@@ -1213,7 +1215,11 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
         result = cleanup::keep_opening(&local, &result);
     }
     Writing {
-        text: written(&result),
+        text: if status == "used" {
+            cleanup::spelled(&result, style, &screen, prefs)
+        } else {
+            written(&result)
+        },
         status,
         reason,
     }
@@ -1229,10 +1235,12 @@ pub fn edit_selection(
 ) -> Writing {
     let selection = &config.screen.selection;
     let single_line = !config.screen.permits_lines()
-        || config
-            .edit_target
-            .as_ref()
-            .is_some_and(|(_, _, app)| platform_win::insert::line_sensitive(app));
+        || config.edit_target.as_ref().is_some_and(|(_, _, app)| {
+            config
+                .screen
+                .field_lines
+                .restricts(app, selection.contains(['\r', '\n']))
+        });
     let asked = cleanup::prepare(text, CleanupStyle::Clean, &config.preferences);
     let wish = if asked.trim().is_empty() {
         text
@@ -1278,8 +1286,7 @@ pub fn edit_selection(
             )
             .into();
         }
-        let Ok(reply) = transport.chat(body, seconds, &mut |_| !cancel.load(Ordering::Acquire))
-        else {
+        let Ok(reply) = transport.writing(body, seconds) else {
             if reason.is_empty() {
                 reason = "Edit transport failed";
             }
@@ -1365,20 +1372,19 @@ pub fn edit_selection(
 }
 
 fn review_note(reason: &str) -> &'static str {
-    if reason.contains("number") || reason.contains("date") || reason.contains("currency") {
-        "Check names and numbers"
-    } else if reason.contains("condition") || reason.contains("priority") {
-        "Check conditions"
-    } else if reason.contains("negation") {
-        "Check the negation"
-    } else if reason.contains("code") || reason.contains("flags") || reason.contains("command") {
-        "Check the code"
-    } else if reason.contains("question") {
-        "Check the questions"
-    } else if reason.contains("certainty") {
-        "Check the wording"
+    if reason.contains("number") || reason.contains("currency") {
+        "Check the numbers."
+    } else if reason.contains("condition") || reason.contains("negation") {
+        "Check conditions and negations."
+    } else if ["name", "code", "flags", "command", "link", "Markdown"]
+        .iter()
+        .any(|s| reason.contains(s))
+    {
+        "Check code, links and names."
+    } else if reason.contains("date") || reason.contains("deadline") {
+        "Check the date or deadline."
     } else {
-        "Check for missing details"
+        "Check this draft against the original."
     }
 }
 
@@ -1465,7 +1471,7 @@ fn retranscribe_with(
 fn run_pipeline(
     capture: CaptureResult,
     mode: Mode,
-    config: PipelineConfig,
+    mut config: PipelineConfig,
     writer: Option<Writer>,
     transport: Arc<dyn Transport>,
     spectrum: Arc<LiveSpectrum>,
@@ -1598,8 +1604,11 @@ fn run_pipeline(
             let review = mode == Mode::Edit && config.preferences.review_edits;
             let mut doubt = None;
             let cleaned = if mode.editing() {
+                if matches!(mode, Mode::EditClipboard(_)) {
+                    config.preferences.review_edits = true;
+                }
                 let edit = edit_selection(&text, &config, transport.as_ref(), &cancel);
-                if edit.status == "refused" || edit.status == "review" && !review {
+                if edit.status == "refused" {
                     emit(
                         tx,
                         wake,
@@ -1628,6 +1637,7 @@ fn run_pipeline(
                     VoiceEvent::CopyEdit {
                         text: cleaned,
                         expected: Some(seq),
+                        note: doubt,
                     },
                 );
                 emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
@@ -1710,6 +1720,7 @@ fn run_pipeline(
                                 VoiceEvent::CopyEdit {
                                     text: cleaned,
                                     expected: None,
+                                    note: None,
                                 },
                             ),
                             EditChoice::Cancel => {}
@@ -1732,6 +1743,8 @@ fn run_pipeline(
                 tx,
                 wake,
                 VoiceEvent::Dictated {
+                    multiline_selection: mode == Mode::Edit
+                        && config.screen.selection.contains(['\r', '\n']),
                     words: dictated_words(mode, &cleaned),
                     text: cleaned,
                     artifact,
@@ -2906,7 +2919,7 @@ mod tests {
                         reviewed = true;
                         reply.send(decision).unwrap();
                     }
-                    VoiceEvent::CopyEdit { text, expected } => {
+                    VoiceEvent::CopyEdit { text, expected, .. } => {
                         copied = true;
                         assert_eq!(text, "Selected phrase.");
                         assert_eq!(expected, if mode == Mode::Edit { None } else { Some(44) });

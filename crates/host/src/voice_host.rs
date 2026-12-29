@@ -1243,7 +1243,11 @@ impl App {
                     self.island_state(State::Active);
                     self.mark_notches();
                 }
-                VoiceEvent::CopyEdit { text, expected } => {
+                VoiceEvent::CopyEdit {
+                    text,
+                    expected,
+                    note,
+                } => {
                     self.clear_active_voice_notch();
                     let result = if !self.bar.writable {
                         Ok(false)
@@ -1255,7 +1259,11 @@ impl App {
                     match result {
                         Ok(true) => {
                             self.cue(Cue::Success);
-                            self.notice("Revision copied");
+                            if let Some(note) = note {
+                                self.notice(&format!("Revision copied. {note}"));
+                            } else {
+                                self.notice("Revision copied");
+                            }
                         }
                         Ok(false) => self.notice("Clipboard changed. Edit cancelled."),
                         Err(_) => {
@@ -1275,6 +1283,7 @@ impl App {
                     self.keep_failed(message, duration_ms, app, wav)
                 }
                 VoiceEvent::Dictated {
+                    multiline_selection,
                     text,
                     artifact,
                     words,
@@ -1300,8 +1309,13 @@ impl App {
                     self.bar.shelf.copied = Some(shelf::Copied::Text(text.clone()));
                     self.clear_active_voice_notch();
                     if self.bar.writable {
-                        let outcome =
-                            insert::insert_text(self.search.hwnd(), target.as_ref(), &text, mode);
+                        let outcome = insert::insert_text(
+                            self.search.hwnd(),
+                            target.as_ref(),
+                            &text,
+                            mode,
+                            multiline_selection,
+                        );
                         self.voice_last_insert = Some(outcome);
                         self.cue(Cue::Success);
                         self.notice(outcome.notice());

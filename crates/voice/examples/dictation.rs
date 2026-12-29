@@ -90,7 +90,7 @@ impl Recorder {
         meter.record(reserve, "reserve");
         let start = Instant::now();
         let reply = if edit {
-            WinHttpTransport.chat(body, limit.as_secs(), &mut |_| true)
+            WinHttpTransport.writing(body, limit.as_secs())
         } else {
             http::raw_cleanup(body, limit)
         };
@@ -167,6 +167,14 @@ fn config(take: &Value) -> PipelineConfig {
         .unwrap_or("");
     assert!(!app.contains(['/', '\\']), "Use synthetic display names");
     c.screen.app = app.into();
+    // These synthetic desktop chat cases describe the composer. Unknown
+    // fields and embedded terminals can be exercised separately.
+    c.screen.field_lines = match take["field"].as_str() {
+        Some("terminal") => platform_win::insert::FieldLines::Single,
+        Some("multiline") => platform_win::insert::FieldLines::Multiple,
+        None if app.eq_ignore_ascii_case("T3 Code") => platform_win::insert::FieldLines::Multiple,
+        _ => platform_win::insert::FieldLines::Unknown,
+    };
     c.screen.style = match app.to_ascii_lowercase().trim_end_matches(".exe") {
         "t3code" | "t3 code" | "vs code" | "code" | "powershell" | "windows terminal"
         | "windowsterminal" => AppStyle::Technical,

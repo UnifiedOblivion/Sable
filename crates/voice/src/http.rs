@@ -676,6 +676,11 @@ pub enum Piece<'a> {
 /// Injectable transport trait so tests and `--phase2-proof` verify the complete
 /// dictation / Ask / Web Search state machine without making live paid calls.
 pub trait Transport: Send + Sync {
+    /// Noninteractive writing needs a wall-clock deadline even if no
+    /// response headers arrive. Scripted transports answer synchronously.
+    fn writing(&self, body: Value, seconds: u64) -> Result<Value, VoiceError> {
+        self.chat(body, seconds, &mut |_| true)
+    }
     fn transcribe(&self, req: &SttRequest<'_>) -> Result<String, VoiceError>;
     fn ask(&self, req: &AskRequest<'_>) -> Result<AskReply, VoiceError>;
     fn complete(&self, _body: Value, _delta: &mut dyn FnMut(&str)) -> Result<Value, VoiceError> {
@@ -1055,9 +1060,9 @@ impl CleanupRequest<'_> {
             .max(self.raw.chars().count() / 6) as u64;
         Duration::from_millis(
             if self.style == CleanupStyle::Clean && self.instructions.is_empty() {
-                (3_500 + 35 * words).min(45_000)
+                (3_500 + 35 * words).min(15_000)
             } else {
-                (6_000 + 40 * words).min(60_000)
+                (6_000 + 40 * words).min(25_000)
             },
         )
     }
@@ -1194,7 +1199,15 @@ fn a_cleanup_request_is_quick_and_opens_the_same_way_every_time() {
         ..request(CleanupStyle::Clean, CleanupStrength::Balanced)
     };
     assert!(default.patience() < Duration::from_secs(4));
-    assert_eq!(slow.patience(), Duration::from_secs(45));
+    assert_eq!(slow.patience(), Duration::from_secs(15));
+    assert_eq!(
+        CleanupRequest {
+            style: CleanupStyle::Code,
+            ..slow
+        }
+        .patience(),
+        Duration::from_secs(25)
+    );
     assert!(
         request(CleanupStyle::Email, CleanupStrength::Balanced).patience() > default.patience()
     );
@@ -1569,6 +1582,11 @@ pub(crate) fn chat_at(
 }
 
 impl Transport for WinHttpTransport {
+    fn writing(&self, body: Value, seconds: u64) -> Result<Value, VoiceError> {
+        within(Duration::from_secs(seconds), move || {
+            WinHttpTransport.chat(body, seconds, &mut |_| true)
+        })
+    }
     fn lanes(&self) -> usize {
         4
     }

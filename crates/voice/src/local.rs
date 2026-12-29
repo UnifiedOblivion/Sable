@@ -515,12 +515,23 @@ pub fn label_and_fallback(p: &Preferences) -> (&'static str, bool) {
         Engine::LocalServer => ("Local Server", false),
     }
 }
+#[derive(Clone)]
 pub struct Local {
     pub prefs: Preferences,
     pub screen: ScreenContext,
     pub stop: Arc<AtomicBool>,
 }
 impl Transport for Local {
+    fn writing(
+        &self,
+        body: serde_json::Value,
+        seconds: u64,
+    ) -> Result<serde_json::Value, VoiceError> {
+        let server = self.clone();
+        http::within(std::time::Duration::from_secs(seconds), move || {
+            server.chat(body, seconds, &mut |_| true)
+        })
+    }
     fn complete(
         &self,
         body: serde_json::Value,
