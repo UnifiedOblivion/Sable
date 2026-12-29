@@ -188,7 +188,8 @@ impl menu::Hands for Stand {
 }
 #[test]
 fn the_bin_is_read_and_its_acts_are_asked_of_the_engine() {
-    on_stage(|| {
+    let has_folder = !platform_win::listing::bin_folders().is_empty();
+    on_stage(move || {
         let hwnd = begin(Ask::Place(ask::Place::Bin), Preferences::default());
         assert!(until(10_000, is_there));
         let count = manager(|m| {
@@ -199,7 +200,24 @@ fn the_bin_is_read_and_its_acts_are_asked_of_the_engine() {
             f.list.len()
         });
         println!("{} in the bin", count.unwrap());
-        assert!(until(5000, |m| m.watched.iter().any(Watched::is_on)));
+        assert!(until(5000, |m| m.watched.iter().any(Watched::hears_bin)));
+        if has_folder {
+            assert!(manager(|m| m.watched.iter().any(Watched::is_on)).unwrap());
+        }
+        // Deliver the first change without putting anything in the real bin.
+        let list = |m: &Manager| {
+            m.windows[0]
+                .files
+                .pane()
+                .folder
+                .as_ref()
+                .unwrap()
+                .list
+                .clone()
+        };
+        let (hub, before) = manager(|m| (HWND(m.post.hub as _), list(m))).unwrap();
+        frame::tell(hub, frame::Event::Bin);
+        assert!(until(5000, |m| is_there(m) && !Arc::ptr_eq(&before, &list(m))));
         // Another bin, made by hand, so that nothing here is anybody's.
         let answer = |m: &mut Manager| {
             let w = &mut m.windows[0];

@@ -33,6 +33,7 @@ impl Manager {
             Event::Drives if self.at(hwnd) == Some(0) => return self.work.drives(),
             Event::Drives => return,
             Event::Types => return self.new_types(),
+            Event::Bin => return self.post.send(News::Changed(Place::Bin.path())),
             Event::Copied => return self.clip_changed(),
             Event::Tick => return self.tick(),
             Event::Asked => return self.answer_access(hwnd),

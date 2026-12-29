@@ -47,7 +47,9 @@ fn key(hwnd: HWND, key: VIRTUAL_KEY) {
 fn row(m: &Manager, i: usize) -> (i32, i32) {
     let f = &m.windows[0].files;
     let l = &f.layout.panes[0];
-    let at = (l.names[i] - 4., f.place(0, i).y + 10.);
+    // Only the visible rows have measured names. place takes a list index.
+    assert!(l.rows.contains(&i), "row {i} is outside {:?}", l.rows);
+    let at = (l.names[i - l.rows.start] - 4., f.place(0, i).y + 10.);
     ((at.0 * f.scale) as i32, (at.1 * f.scale) as i32)
 }
 fn right_click(hwnd: HWND, at: (i32, i32)) {

@@ -24,6 +24,8 @@ pub const CLASS: PCWSTR = w!("Sable.Files");
 pub const NEWS: u32 = WM_APP + 1;
 /// A type of file was given to another program.
 pub const TYPES: u32 = WM_APP + 2;
+/// A Shell change in the Recycle Bin, even on a drive without a bin yet.
+pub const BIN: u32 = WM_APP + 3;
 /// The least a window can be, in units.
 const LEAST: (f32, f32) = (480., 320.);
 
@@ -71,6 +73,7 @@ pub enum Event {
     /// A drive came or went.
     Drives,
     Types,
+    Bin,
     /// Something was copied, in whatever program.
     Copied,
     /// Windows moves or sizes the window in a loop of its own, or no longer.
@@ -585,6 +588,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         }
         NEWS => return tell(hwnd, Event::News),
         TYPES => return tell(hwnd, Event::Types),
+        BIN => {
+            platform_win::recycle::Watch::take(w, l);
+            return tell(hwnd, Event::Bin);
+        }
         WM_CLIPBOARDUPDATE => return tell(hwnd, Event::Copied),
         WM_TIMER => return tell(hwnd, Event::Tick),
         access::ASK => return tell(hwnd, Event::Asked),

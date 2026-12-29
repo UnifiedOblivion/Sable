@@ -257,7 +257,12 @@ fn a_tour_in_a_process_of_its_own() {
             settle(80)
         }
         after("the keyboard");
-        let of = |i: usize| manager(|m| row(m, i)).unwrap();
+        let of = |i: usize| {
+            assert!(until(2000, |m| m.windows[0].files.layout.panes[0]
+                .rows
+                .contains(&i)));
+            manager(|m| row(m, i)).unwrap()
+        };
         // Our menu for the type that has them all, with what others add.
         let z = manager(|m| {
             let f = m.windows[0].files.pane().folder.as_ref().unwrap();
@@ -302,6 +307,8 @@ fn a_tour_in_a_process_of_its_own() {
         manager(|m| m.work.open(hwnd, vec![dir.0.join("to z.lnk")]));
         assert!(opened(2));
         after("opening a file");
+        // The folder may have scrolled out of sight on the way to z.
+        key(hwnd, VK_HOME);
         right_click(hwnd, of(0));
         settle(1500);
         key(sheet(), VK_ESCAPE);

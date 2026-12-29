@@ -60,7 +60,12 @@ pub enum News {
     /// Only the guest may open this one.
     OpensInside(isize, PathBuf),
     Paste(isize, String),
-    Watching(PathBuf, Option<Whereabouts>, Vec<Watch>),
+    Watching(
+        PathBuf,
+        Option<Whereabouts>,
+        Vec<Watch>,
+        Option<platform_win::recycle::Watch>,
+    ),
     /// Something changed in a folder.
     Changed(PathBuf),
     /// Windows says from now on when a type gets another icon.
@@ -93,6 +98,7 @@ pub struct Watched {
     /// Held for as long as the folder is in sight. None yet, one, or for the
     /// bin one on each drive.
     watch: Vec<Watch>,
+    bin: Option<platform_win::recycle::Watch>,
     /// When it was last read, and how long that took.
     read: (f64, f64),
     /// Something changed since.
@@ -102,6 +108,10 @@ impl Watched {
     #[cfg(test)]
     pub fn is_on(&self) -> bool {
         !self.watch.is_empty()
+    }
+    #[cfg(test)]
+    pub fn hears_bin(&self) -> bool {
+        self.bin.is_some()
     }
     #[cfg(test)]
     pub fn read_at(&self) -> f64 {
@@ -255,12 +265,13 @@ impl Manager {
                     self.serve(hwnd)
                 }
             }
-            News::Watching(path, at, watch) => {
+            News::Watching(path, at, watch, bin) => {
                 // Nobody may look at it any more by now, or it is another
                 // folder with this name.
                 let mut all = self.watched.iter_mut();
                 if let Some(w) = all.find(|w| w.path == path && w.at == at) {
-                    w.watch = watch
+                    w.watch = watch;
+                    w.bin = bin
                 }
             }
             News::Changed(path) => {
@@ -467,6 +478,7 @@ impl Manager {
             path,
             at,
             watch: vec![],
+            bin: None,
             read,
             due: false,
         })

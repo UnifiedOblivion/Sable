@@ -398,17 +398,21 @@ impl Work {
                 let (to, changed) = (post.clone(), path.clone());
                 move || to.send(News::Changed(changed.clone()))
             };
-            let all = if Place::of(&path) == Some(Place::Bin) {
+            let (all, shell) = if Place::of(&path) == Some(Place::Bin) {
+                // Until the first item is recycled on a drive, this user has
+                // no directory there to watch. Listen to the virtual bin too.
+                let hub = HWND(post.hub as _);
+                let shell = platform_win::recycle::Watch::new(hub, frame::BIN);
                 let one = |bin: PathBuf| {
                     let since = written(&bin);
                     let read = read(&bin, &AtomicBool::new(false), |_| ());
                     watch(&bin, read.ok().and_then(|r| r.1), since, tell())
                 };
-                bin_folders().into_iter().filter_map(one).collect()
+                (bin_folders().into_iter().filter_map(one).collect(), shell)
             } else {
-                watch(&path, at, since, tell()).into_iter().collect()
+                (watch(&path, at, since, tell()).into_iter().collect(), None)
             };
-            post.send(News::Watching(path, at, all))
+            post.send(News::Watching(path, at, all, shell))
         })
     }
     /// What stands at the side and on the pages. A drive that does not answer
