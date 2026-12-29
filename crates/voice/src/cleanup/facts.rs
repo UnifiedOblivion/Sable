@@ -1,7 +1,7 @@
 //! Checks that survive a change of wording or order. A search for another
 //! look is different from a positive finding that a fact changed.
 use super::{
-    guard, lists,
+    changes, guard, lists,
     tokens::{tokens, Token},
     tongue::Lexicon,
 };
@@ -13,10 +13,9 @@ const NEGATION: &str = "Keep the negation on the same action";
 const QUESTION: &str = "Keep each question as a question, with no answer";
 const NAME: &str = "Keep names and dates unchanged";
 const DOUBT: &str = "Keep the speaker's degree of certainty";
-const DETAIL: &str = "Keep the original detail and who it belongs to";
 const REQUEST: &str = "Keep each request and its context";
 
-fn plain(s: &str) -> String {
+pub(super) fn plain(s: &str) -> String {
     s.lines()
         .map(|line| {
             let line = line.trim_start();
@@ -67,8 +66,39 @@ fn quantities(a: &[Token], b: &[Token], same: bool) -> Result<(), &'static str> 
     // amounts in both directions, including a percent sign or symbol.
     fn units(ts: &[Token]) -> HashSet<(&str, &str)> {
         ts.windows(2)
-            .filter(|p| p[0].number && p[1].word.unit)
-            .map(|p| (p[0].key.as_str(), p[1].key.as_str()))
+            .filter(|p| {
+                p[0].number
+                    && (p[1].word.unit
+                        || matches!(
+                            p[1].key.as_str(),
+                            "am" | "pm"
+                                | "mg"
+                                | "g"
+                                | "ml"
+                                | "kg"
+                                | "km"
+                                | "miles"
+                                | "hours"
+                                | "days"
+                                | "weeks"
+                                | "months"
+                                | "years"
+                                | "minutes"
+                                | "seconds"
+                                | "milliseconds"
+                                | "millisecond"
+                                | "ms"
+                        ))
+            })
+            .map(|p| {
+                (
+                    p[0].key.as_str(),
+                    match p[1].key.as_str() {
+                        "milliseconds" | "millisecond" => "ms",
+                        u => u,
+                    },
+                )
+            })
             .collect()
     }
     if units(a) != units(b) {
@@ -173,8 +203,17 @@ fn names(a: &[Token], b: &[Token], lex: &Lexicon) -> bool {
         b.iter()
             .any(|t| t.key == w.key || lex.same_letters(&t.key, &w.key))
     };
-    a.iter().all(|w| {
+    a.iter().enumerate().all(|(i, w)| {
         !w.cap
+            || changes::date(&w.key).is_some()
+            || a.get(i + 1).is_some_and(|t| {
+                matches!(
+                    t.key.as_str(),
+                    "format" | "pattern" | "style" | "design" | "layout" | "spelling"
+                )
+            }) && !b
+                .windows(2)
+                .any(|pair| pair[0].cap && pair[1].key == a[i + 1].key && pair[0].key != w.key)
             || !w.word.content()
             || w.number
             || w.word.aside
@@ -206,7 +245,33 @@ fn kind(w: &Token) -> Option<&'static str> {
 
 // Treat a marked correction as a withdrawal, never as a negated
 // instruction. A real "no wait at the counter" has no such boundaries.
-fn corrections(source: &str) -> String {
+pub(super) fn corrections(source: &str) -> String {
+    let mut source = source.to_owned();
+    // A restarted question can explicitly withdraw the first question.
+    // Require the same beginning on both sides of the aside.
+    for cue in [", no actually ", ", no wait ", ", no sorry "] {
+        if let Some((left, rest)) = source.split_once(cue) {
+            if let Some((aside, right)) = rest.split_once(", ") {
+                let before = left
+                    .rsplit(['.', '!', '?'])
+                    .next()
+                    .unwrap_or("")
+                    .trim_start();
+                if aside.contains("doesn't matter")
+                    && before.split_whitespace().count() >= 3
+                    && before
+                        .split_whitespace()
+                        .take(3)
+                        .zip(right.split_whitespace())
+                        .filter(|(a, b)| a.eq_ignore_ascii_case(b))
+                        .count()
+                        == 3
+                {
+                    source = format!("{}{right}", &left[..left.len() - before.len()]);
+                }
+            }
+        }
+    }
     let words = source.split_whitespace().collect::<Vec<_>>();
     let mut kept = Vec::new();
     let mut i = 0;
@@ -260,6 +325,9 @@ fn explicit_negatives(source: &str, draft: &str) -> String {
         .map(|token| {
             let word = token.trim_end_matches(|c: char| !c.is_alphabetic());
             let key = word.to_lowercase();
+            if matches!(key.as_str(), "taken" | "occupied" | "busy") && lower.contains("not free") {
+                return format!("not free{}", &token[word.len()..]);
+            }
             if !matches!(
                 key.as_str(),
                 "invaluable" | "inflammable" | "infamous" | "inhabitable"
@@ -312,7 +380,12 @@ fn qualifiers(a: &[Token], b: &[Token], confidence: bool) -> Result<(), &'static
             .enumerate()
             .any(|(i, w)| kind(w) == Some("if") && !indirect(ts, i))
     };
-    if condition(a) && !condition(b) {
+    if condition(a)
+        && !condition(b)
+        && !b.windows(3).any(|p| {
+            matches!(p[0].key.as_str(), "me" | "us") && p[1].key == "know" && p[2].key == "if"
+        })
+    {
         return Err(CONDITION);
     }
     for k in ["unless", "except", "until"] {
@@ -419,86 +492,6 @@ fn qualifiers(a: &[Token], b: &[Token], confidence: bool) -> Result<(), &'static
         })
     {
         return Err(DOUBT);
-    }
-    Ok(())
-}
-
-// Compare close copies by their concrete differences. In a single
-// otherwise identical clause a missing adjective, reversed roles or an
-// extra promise is a real change. This is not a word-order requirement
-// on a passage rewritten from scratch.
-fn close_copy(a: &[Token], b: &[Token], lex: &Lexicon) -> Result<(), &'static str> {
-    // A second negative can reverse permission or a request while the
-    // original one still belongs to a different clause.
-    let negatives = |ts: &[Token]| ts.iter().filter(|t| kind(t) == Some("not")).count();
-    if negatives(b) > negatives(a) {
-        return Err(NEGATION);
-    }
-    let groups = |ts: &[Token]| {
-        ts.iter()
-            .filter_map(|t| {
-                lex.groups.iter().enumerate().find_map(|(g, group)| {
-                    group
-                        .iter()
-                        .position(|words| words.contains(&t.key.as_str()))
-                        .map(|i| (g, i))
-                })
-            })
-            .collect::<Vec<_>>()
-    };
-    let (x, y) = (groups(a), groups(b));
-    if x.len() == y.len() && x != y {
-        return Err("Keep the tense and direction");
-    }
-    if a.iter()
-        .any(|w| w.word.person.is_some() && !b.iter().any(|t| t.word.person == w.word.person))
-    {
-        return Err("Keep the original speaker and recipient");
-    }
-    let terms = |ts: &[Token]| {
-        ts.iter()
-            .filter(|t| t.word.content() || t.word.person.is_some() || t.word.kind.is_some())
-            .map(|t| t.key.clone())
-            .collect::<Vec<_>>()
-    };
-    let (old, new) = (terms(a), terms(b));
-    if old == new {
-        if a.iter()
-            .any(|w| w.word.glue && !b.iter().any(|t| t.key == w.key))
-            && b.iter()
-                .any(|w| w.word.glue && !a.iter().any(|t| t.key == w.key))
-        {
-            return Err("Keep the tense and direction");
-        }
-        return Ok(());
-    }
-    let gone = old.iter().filter(|w| !new.contains(w)).count();
-    let added = new.iter().filter(|w| !old.contains(w)).count();
-    // Moving a whole condition from the end to the front does not
-    // transpose the subjects within either clause.
-    if gone == 0
-        && added == 0
-        && old.len() == new.len()
-        && old.iter().enumerate().any(|(i, w)| {
-            matches!(
-                w.as_str(),
-                "if" | "unless" | "when" | "before" | "after" | "until" | "because"
-            ) && new.iter().eq(old[i..].iter().chain(&old[..i]))
-        })
-    {
-        return Ok(());
-    }
-    if gone == 0 && added == 0 && !b.iter().any(|w| w.asks) {
-        return Err("Keep the original roles, order and attributes");
-    }
-    if added > gone && added > 0 {
-        return Err("Do not add a promise, action or detail");
-    }
-    if gone > 0 && added == 0 {
-        return Err(DETAIL);
-    }
-    if gone <= 2 && added <= 2 {
-        return Err(DETAIL);
     }
     Ok(())
 }
@@ -651,6 +644,43 @@ fn preference(ts: &[Token]) -> Option<&str> {
         .map(|w| w.key.as_str())
 }
 
+pub(super) fn requested(
+    old: &str,
+    new: &str,
+    wish: &str,
+    translation: bool,
+) -> Result<bool, &'static str> {
+    let source = Lexicon::of(old);
+    let target = Lexicon::of(new);
+    let a = tokens(&plain(old), &source);
+    let b = tokens(&plain(new), &target);
+    let (left, right) = (changes::dates(old), changes::dates(new));
+    let named = changes::dates(wish);
+    let spelling = wish.contains("spelling") || wish.contains("typo");
+    if left != right
+        && !(spelling && left.is_empty())
+        && (right.is_subset(&left) || !right.difference(&left).all(|k| named.contains(k)))
+    {
+        return Err("Keep dates and deadlines unchanged");
+    }
+    let n = tokens(wish, &Lexicon::of(wish));
+    if quantities(&a, &b, false).is_err()
+        && !amounts(&b)
+            .iter()
+            .any(|(_, k)| n.iter().any(|w| w.key == *k) && !a.iter().any(|w| w.key == *k))
+    {
+        return Err(NUMBER);
+    }
+    if !translation
+        && !wish.contains("say ")
+        && !wish.contains("answer ")
+        && !wish.contains("remove ")
+    {
+        qualifiers(&a, &b, false)?;
+    }
+    Ok(true)
+}
+
 pub(super) fn inspect(
     old: &str,
     new: &str,
@@ -679,6 +709,20 @@ pub(super) fn inspect(
     }
     let (a, b) = (tokens(&old, lex), tokens(&new, lex));
     quantities(&a, &b, aligned || guard::numbers_kept(&old, &new))?;
+    if changes::final_dates(&old) != changes::dates(&new) {
+        return Err("Keep dates and deadlines unchanged");
+    }
+    if changes::swapped(&a, &b) && !b.iter().any(|t| t.asks) {
+        return Err("Keep the original roles, order and attributes");
+    }
+    if !confidence && !a.iter().enumerate().any(|(i, _)| indirect(&a, i)) {
+        if let Some(reason) = changes::relations(&a, &b, lex) {
+            return Err(reason);
+        }
+    }
+    if changes::opposite(&a, &b) {
+        return Err("Keep the same meaning and direction");
+    }
     anchors(&old, &new, confidence)?;
     if preference(&a)
         .zip(preference(&b))
@@ -695,16 +739,12 @@ pub(super) fn inspect(
     if !names(&a, &b, lex) {
         return Err(NAME);
     }
-    let (was, now) = (facts(&a), facts(&b));
-    let kept = was.intersection(&now).count();
-    if a.len() >= 5
-        && (b.len() * 4 < a.len()
-            || b.len() > a.len() * 2
-            || kept * 4 < was.len() && was.len() >= 3 && a.len() <= 24)
-    {
-        return Err("Keep the language and full meaning");
-    }
+    let now = facts(&b);
     qualifiers(&a, &b, confidence)?;
+    let negatives = |ts: &[Token]| ts.iter().filter(|t| kind(t) == Some("not")).count();
+    if negatives(&a) != negatives(&b) && a.len().abs_diff(b.len()) <= 2 && a.len() <= 30 {
+        return Err(NEGATION);
+    }
     if let Some(start) = a.first().filter(|t| {
         matches!(
             t.key.as_str(),
@@ -740,36 +780,6 @@ pub(super) fn inspect(
         && b.first().is_none_or(|t| t.key != a[0].key)
     {
         return Err(QUESTION);
-    }
-    if b.len() > a.len()
-        && a.iter().zip(&b).all(|(s, t)| s.key == t.key)
-        && b[a.len()..].iter().any(|t| t.word.content())
-    {
-        return Err("Do not add a promise, action or detail");
-    }
-    let lone = a.iter().all(|t| t.sentence == 0) && b.iter().all(|t| t.sentence == 0);
-    let direct_question = b.iter().any(|t| t.asks)
-        && a.iter().enumerate().any(|(i, _)| indirect(&a, i))
-        && a.iter()
-            .skip_while(|t| !matches!(t.key.as_str(), "if" | "ob"))
-            .skip(1)
-            .filter(|t| t.word.content())
-            .all(|t| now.contains(t.key.as_str()));
-    let less_tentative = confidence
-        && a.iter().any(|w| kind(w) == Some("doubt"))
-        && a.iter()
-            .filter(|t| {
-                t.word.content() && !matches!(t.key.as_str(), "feel" | "suppose" | "believe")
-            })
-            .all(|w| now.contains(w.key.as_str()));
-    if lone
-        && !direct_question
-        && !less_tentative
-        && !old.contains('\n')
-        && !new.contains('\n')
-        && a.len() <= 24
-    {
-        close_copy(&a, &b, lex)?;
     }
     // New context introduced by an adjective or a preposition must
     // not disappear when a polite introduction is shortened.
@@ -809,5 +819,5 @@ pub(super) fn inspect(
             }
         }
     }
-    Ok(kept * 2 >= was.len())
+    Ok(changes::compare(&old, &new, lex).message.is_empty())
 }

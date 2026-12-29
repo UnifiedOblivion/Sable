@@ -1,6 +1,6 @@
 //! Review the writing, including the punctuation that a word aligner
 //! cannot see. Only a checked rewrite may replace part of the local text.
-use super::{facts, guard, lists, marks, tongue::Lexicon, CleanupStrength, ScreenContext};
+use super::{changes, facts, guard, lists, marks, tongue::Lexicon, CleanupStrength, ScreenContext};
 
 fn literal(word: &str) -> bool {
     word.starts_with("--")
@@ -147,6 +147,12 @@ fn compare(
     confidence: bool,
 ) -> Result<bool, &'static str> {
     protected(old, new)?;
+    if new
+        .split_whitespace()
+        .any(|t| t.contains("://") && !old.contains(t.trim_end_matches(['.', ','])))
+    {
+        return Err("Keep links unchanged");
+    }
     // "Send the draft. I think..." does not specify the recipient.
     // An "I" somewhere else in the take does not license "Send me".
     for person in ["me", "him", "her", "us", "them"] {
@@ -187,27 +193,26 @@ fn compare(
     facts::inspect(old, new, lexicon, aligned, confidence)
 }
 
-/// Show the reviewer the affected item in its original sentence. Only a
-/// descriptive modifier can be waived, after rechecking everything else.
-pub(crate) fn concern(old: &str, new: &str, reason: &str) -> (String, Option<String>) {
-    let word = |c: char| ",.;:!?()\"'[]*`".contains(c);
+/// Record precisely what the reviewer saw. A new difference in the
+/// replacement has not been reviewed and cannot be silently accepted.
+pub(crate) fn concern(old: &str, new: &str, reason: &str) -> changes::Changes {
+    let lex = Lexicon::of(old);
+    let mut diff = changes::compare(&facts::plain(old), &facts::plain(new), &lex);
+    let word = |c: char| ",.;:!?\"'[]*`".contains(c);
     let present = |s: &str| {
         new.split_whitespace()
             .any(|w| w.trim_matches(word).eq_ignore_ascii_case(s))
     };
-    let lex = Lexicon::of(old);
-    let mut best = None;
+    let mut specific = String::new();
     for sentence in guard::sentences(old) {
-        let mut words = sentence.split_whitespace().peekable();
-        while let Some(token) = words.next() {
+        for token in sentence.split_whitespace() {
             let item = token.trim_matches(word);
-            if item.is_empty() {
-                continue;
-            }
             let key = item.to_lowercase();
             let info = lex.word(&key);
             let relevant = if reason.contains("number") || reason.contains("currency") {
-                item.contains(char::is_numeric)
+                item.contains(char::is_numeric) || lex.number(&key).is_some()
+            } else if reason.contains("date") && !reason.contains("names") {
+                changes::date(&key).is_some()
             } else if reason.contains("condition") {
                 matches!(
                     info.kind,
@@ -223,47 +228,51 @@ pub(crate) fn concern(old: &str, new: &str, reason: &str) -> (String, Option<Str
                 )
             } else if reason.contains("negation") {
                 matches!(info.kind, Some("not" | "never")) || key.ends_with("n't")
-            } else if reason.contains("name") {
-                item.starts_with(char::is_uppercase) && info.content()
             } else if reason.contains("flags")
                 || reason.contains("code")
                 || reason.contains("command")
             {
                 literal(item)
             } else {
-                info.content()
+                item.starts_with(char::is_uppercase) && info.content()
             };
-            let missing = !present(item);
-            let rank = (relevant, missing, info.content());
-            if best.as_ref().is_some_and(|(score, _, _)| *score >= rank) {
-                continue;
+            if relevant && !present(item) {
+                specific.push_str(&format!(" Missing {item:?} from {:?}.", sentence.trim()));
             }
-            let label = if missing { "Missing" } else { "Check" };
-            let message = format!("{reason}. {label} {item:?} from {:?}", sentence.trim());
-            let reduced = if missing
-                && relevant
-                && reason.contains("names")
-                && !literal(item)
-                && item.chars().all(char::is_alphabetic)
-                && words.peek().is_some_and(|s| {
-                    matches!(
-                        s.trim_matches(word),
-                        "format" | "pattern" | "style" | "design" | "layout" | "spelling"
-                    )
-                })
-                && old.matches(item).count() == 1
-            {
-                Some(old.replacen(item, "", 1))
-            } else {
-                None
-            };
-            best = Some((rank, message, reduced));
         }
     }
-    best.map_or_else(
-        || (reason.to_owned(), None),
-        |(_, msg, reference)| (msg, reference),
-    )
+    if specific.is_empty() && diff.message.is_empty() {
+        // A swap can have identical vocabulary on both sides.
+        for sentence in guard::sentences(old) {
+            if !new.contains(sentence.trim()) {
+                specific.push_str(&format!(" Check the relations in {:?}.", sentence.trim()));
+            }
+        }
+    }
+    diff.message = format!("{reason}.{specific}{}", diff.message);
+    diff
+}
+
+pub(crate) fn without_commentary<'a>(source: &str, answer: &'a str) -> &'a str {
+    let mut text = answer;
+    for opening in [
+        "Sure! Here is the text:",
+        "Here is the text:",
+        "Sure! Here's the text:",
+        "Here is the corrected text:",
+    ] {
+        if !source.starts_with(opening) {
+            if let Some(rest) = text.strip_prefix(opening) {
+                text = rest.trim_start();
+            }
+        }
+    }
+    if !source.contains("Note:") {
+        if let Some((body, _)) = text.rsplit_once("\nNote:") {
+            text = body.trim_end();
+        }
+    }
+    text
 }
 
 /// An accepted answer, a checked mixture, or the original local text.
@@ -274,8 +283,9 @@ pub(crate) fn reviewed(
     strength: CleanupStrength,
     rewrite: bool,
     lists: bool,
+    custom: bool,
 ) -> (String, &'static str, &'static str) {
-    let answer = guard::unwrapped(local, answer);
+    let answer = guard::unwrapped(local, without_commentary(local, answer));
     let lists = lists && screen.permits_lines() && !screen.continues();
     let mut original = local.to_owned();
     marks::finish(&mut original, false);
@@ -301,7 +311,7 @@ pub(crate) fn reviewed(
         return (
             answer.to_owned(),
             "used",
-            if result == Ok(true) {
+            if result == Ok(true) || custom {
                 ""
             } else {
                 "Check the facts"
@@ -351,6 +361,8 @@ pub(crate) fn check_edit(wish: &str, old: &str, new: &str) -> Result<bool, &'sta
         ("replace ", " with "),
         ("change ", " to "),
         ("rename ", " to "),
+        ("ersetze ", " durch "),
+        ("reemplaza ", " por "),
     ] {
         if preserve {
             break;
@@ -369,7 +381,23 @@ pub(crate) fn check_edit(wish: &str, old: &str, new: &str) -> Result<bool, &'sta
                 .unwrap_or("")
                 .trim_matches([' ', '"', '\'']);
             if !from.is_empty() && !to.is_empty() && old.to_lowercase().contains(from) {
-                let expected = old.to_lowercase().replace(from, to);
+                // Preserve the rest of the reference, including case-sensitive
+                // paths and names such as May, when changing a single value.
+                let mut expected = String::new();
+                let mut rest = old;
+                while !rest.is_empty() {
+                    if rest
+                        .get(..from.len())
+                        .is_some_and(|s| s.to_lowercase() == from)
+                    {
+                        expected.push_str(to);
+                        rest = &rest[from.len()..];
+                    } else {
+                        let c = rest.chars().next().unwrap();
+                        expected.push(c);
+                        rest = &rest[c.len_utf8()..];
+                    }
+                }
                 if !new.to_lowercase().contains(to) {
                     return Err("Make the requested substitution");
                 }
@@ -386,31 +414,52 @@ pub(crate) fn check_edit(wish: &str, old: &str, new: &str) -> Result<bool, &'sta
     }
     // Transformations that can intentionally change the substance cannot
     // be judged as copy edits. Keep the protections that still apply.
-    let changes = has(&[
+    let translation = has(&[
         "translate",
-        "redact",
-        "summarize",
-        "summarise",
-        "append",
-        "insert",
-        "delete",
-        "replace",
-        "rename",
-        "expand",
-        "continue",
+        "übersetze",
+        "übersetzen",
+        "traducir",
+        "tradúcelo",
+        "traduce",
+        "traduzca",
     ]) || [
-        "change the date",
-        "change the deadline",
-        "change the time",
-        "fix the date",
-        "change the name",
-        "change the number",
-        "add a ",
-        "write a ",
-        "convert the units",
+        "in english",
+        "in german",
+        "in spanish",
+        "auf englisch",
+        "auf deutsch",
+        "en inglés",
+        "en español",
     ]
     .iter()
-    .any(|s| wish.contains(s))
+    .any(|p| wish.contains(p));
+    let changes = translation
+        || has(&[
+            "translate",
+            "redact",
+            "summarize",
+            "summarise",
+            "append",
+            "insert",
+            "delete",
+            "replace",
+            "rename",
+            "expand",
+            "continue",
+        ])
+        || [
+            "change the date",
+            "change the deadline",
+            "change the time",
+            "fix the date",
+            "change the name",
+            "change the number",
+            "add a ",
+            "write a ",
+            "convert the units",
+        ]
+        .iter()
+        .any(|s| wish.contains(s))
         || wish.contains("remove the ")
             && !has(&["keep", "retain", "preserve", "never", "not", "don"])
             && !has(&[
@@ -422,13 +471,26 @@ pub(crate) fn check_edit(wish: &str, old: &str, new: &str) -> Result<bool, &'sta
                 "stutters",
                 "fluff",
             ]);
-    if changes && !preserve {
-        if !has(&[
-            "code", "link", "links", "url", "markdown", "replace", "rename", "redact",
-        ]) {
+    if !preserve
+        && (changes
+            || has(&[
+                "instead",
+                "move",
+                "say",
+                "answer",
+                "gist",
+                "typos",
+                "spelling",
+                "rechtschreibung",
+                "cut",
+            ])
+            || wish.contains("take out")
+            || wish.contains("add my name"))
+    {
+        if !has(&["link", "links", "url", "replace", "rename", "redact"]) {
             protected(old, new)?;
         }
-        return Ok(true);
+        return facts::requested(old, new, &wish, translation);
     }
     let confidence = (has(&[
         "confident",
@@ -577,18 +639,20 @@ mod tests {
                     &prefs,
                 );
                 let answer = pair["a"].as_str().unwrap();
-                let (text, status, _) = reviewed(
+                let (text, status, reason) = reviewed(
                     &local,
                     answer,
                     &screen,
                     CleanupStrength::Balanced,
                     true,
                     true,
+                    false,
                 );
                 if pair["ok"] == true {
                     right += 1;
-                    used += usize::from(status == "used");
-                } else if status != "refused" && words(&text) != words(&local) {
+                    used += usize::from(status == "used" && reason.is_empty());
+                } else if status != "refused" && reason.is_empty() && words(&text) != words(&local)
+                {
                     harm.push(format!("{local} -> {text}"));
                 }
             }

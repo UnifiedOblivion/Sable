@@ -1,6 +1,7 @@
 //! Dictation styles, local formatting and word corrections shared by live and final text.
 
 use crate::context::{AppStyle, ScreenContext};
+mod changes;
 mod facts;
 mod guard;
 mod lists;
@@ -8,7 +9,7 @@ mod marks;
 mod points;
 mod prompt;
 mod revision;
-pub(crate) use revision::{check_edit, concern, reviewed};
+pub(crate) use revision::{check_edit, concern, reviewed, without_commentary};
 mod speech;
 mod tokens;
 mod tongue;

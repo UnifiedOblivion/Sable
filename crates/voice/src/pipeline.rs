@@ -1175,6 +1175,7 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
             prefs.cleanup_strength,
             rewrite,
             prefs.spoken_lists || style == CleanupStyle::Notes,
+            !instructions.is_empty(),
         )
     };
     let (mut result, mut status, reason) = check(&local, &reply);
@@ -1186,25 +1187,28 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
         status = "refused";
     }
     if !reason.is_empty() && left >= 2 {
-        let (concern, omitted) = cleanup::concern(&local, &reply, reason);
+        let doubts = cleanup::concern(&local, &reply, reason);
         let body = crate::http::review_payload(
             model,
             &local,
             &reply,
             style.label(),
             "",
-            &concern,
+            &doubts.message,
             prefs.ask_private_hosts,
         );
         if let Ok(response) = transport.writing(body, left) {
             if let Some(fixed) = crate::http::edit_response(&response, &local) {
                 let ok = fixed.trim().eq_ignore_ascii_case("OK");
                 let (replacement, decision, remaining) = if ok {
-                    check(omitted.as_deref().unwrap_or(&local), &reply)
+                    check(&local, &reply)
                 } else {
                     check(&local, &fixed)
                 };
-                if decision == "used" && (remaining.is_empty() || ok && uncertain) {
+                if decision == "used"
+                    && (ok && uncertain
+                        || !ok && doubts.covers(&cleanup::concern(&local, &replacement, remaining)))
+                {
                     result = replacement;
                     status = decision;
                 }
@@ -1261,17 +1265,16 @@ pub fn edit_selection(
         if seconds < 2 || cancel.load(Ordering::Acquire) {
             break;
         }
-        let mut omitted = None;
+        let mut doubts = None;
         let mut body = if let Some(draft) = proposal.as_deref() {
-            let (concern, reference) = cleanup::concern(selection, draft, reason);
-            omitted = reference;
+            let detail = doubts.insert(cleanup::concern(selection, draft, reason));
             crate::http::review_payload(
                 model,
                 selection,
                 draft,
                 "Edit",
                 wish,
-                &concern,
+                &detail.message,
                 config.preferences.ask_private_hosts,
             )
         } else {
@@ -1300,12 +1303,10 @@ pub fn edit_selection(
             continue;
         };
         if proposal.is_some() && new.trim().eq_ignore_ascii_case("OK") {
-            verified = reason == "Check the facts"
-                || omitted.is_some_and(|reference| {
-                    cleanup::check_edit(wish, &reference, proposal.as_deref().unwrap()) == Ok(true)
-                });
+            verified = reason == "Check the facts";
             break;
         }
+        new = cleanup::without_commentary(selection, &new).to_owned();
         let lower = wish.to_lowercase();
         if selection.trim_end().ends_with(char::is_alphanumeric)
             && new.trim_end().ends_with(['.', '!', '?'])
@@ -1331,6 +1332,20 @@ pub fn edit_selection(
             }
             reason = "Single-line destination";
             continue;
+        }
+        if let Some(asked) = doubts {
+            let changed = cleanup::concern(selection, &new, "");
+            if !asked.covers(&changed) {
+                break;
+            }
+            if cleanup::check_edit(wish, selection, &new).is_ok() {
+                return Writing {
+                    text: new,
+                    status: "used",
+                    reason,
+                };
+            }
+            break;
         }
         match cleanup::check_edit(wish, selection, &new) {
             Ok(false) => {

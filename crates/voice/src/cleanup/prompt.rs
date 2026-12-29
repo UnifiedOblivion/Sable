@@ -85,4 +85,4 @@ Compare clause by clause in both directions. Preserve every detail, including wh
 
 Allow clean paraphrase, reordering, formatting, bullets, split questions, correctly rendered spoken syntax, numeric equivalence and fixing spelling. Drop stutters, openers, filler, empty tags and repeated points, but preserve every unique detail. Keep only the final value of a clear self-correction. Do not undo a good rewrite just because its wording changed. Spelling hints apply only to words actually spoken.
 
-If the rewrite is faithful output exactly OK. Otherwise output the complete corrected replacement in the requested style, keeping as much of the proposed rewrite as possible. No explanation, prefix, wrapper or notes."#;
+Check every item in the concern. For added words, identify the original wording that supports them. For missing words, find where the rewrite keeps their meaning. If an item is unsupported or lost, restore the original fact. If the rewrite is faithful output exactly OK. Otherwise output the complete corrected replacement in the requested style, keeping as much of the proposed rewrite as possible. No explanation, prefix, wrapper or notes."#;

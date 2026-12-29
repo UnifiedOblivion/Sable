@@ -63,8 +63,15 @@ impl Recorder {
     fn send(&self, body: Value, limit: Duration, edit: bool) -> Result<Value, VoiceError> {
         let mut run = self.0.lock().unwrap();
         let index = run.calls.len();
-        let Some(meter) = &mut run.meter else {
-            let call = run.replay.get(index).cloned().ok_or(VoiceError::NoKey)?;
+        let concern = body["messages"][1]["content"]
+            .as_str()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok())
+            .and_then(|v| v.get("concern").cloned());
+        if run.meter.is_none() || index < run.replay.len() {
+            let mut call = run.replay.get(index).cloned().ok_or(VoiceError::NoKey)?;
+            if let Some(item) = concern {
+                call["concern"] = item;
+            }
             let reply = call["response"].clone();
             run.calls.push(call);
             return if reply.is_null() {
@@ -72,7 +79,8 @@ impl Recorder {
             } else {
                 Ok(reply)
             };
-        };
+        }
+        let meter = run.meter.as_mut().unwrap();
         assert_eq!(body["model"], MODEL);
         assert_eq!(body["reasoning"]["effort"], "none");
         let input = body.to_string().len() as f64 + 512.;
@@ -110,7 +118,7 @@ impl Recorder {
                 !usage["cost"].is_number()
             ),
         );
-        run.calls.push(json!({"response":response,"ms":ms,"cost":cost,"estimated":!usage["cost"].is_number(),
+        run.calls.push(json!({"response":response,"concern":concern,"ms":ms,"cost":cost,"estimated":!usage["cost"].is_number(),
             "input":tokens_in,"output":tokens_out,"error":reply.as_ref().err().map(|e| match e {
                 VoiceError::NoKey=>"No key", VoiceError::Unauthorized=>"Unauthorized", VoiceError::NoCredits=>"No credits",
                 VoiceError::NoHost{..}=>"No host", VoiceError::Api(..)=>"API", _=>"Transport"
@@ -213,11 +221,12 @@ fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let [mode, input, output, ledger, versions, repeats] = &args[..] else {
         panic!(
-            "--live-synthetic|--replay input.json output.json ledger|- new|both|old repetitions"
+            "--live-synthetic|--review-synthetic|--replay input.json output.json ledger|- new|both|old repetitions"
         );
     };
     let replay = mode == "--replay";
-    assert!(replay || mode == "--live-synthetic");
+    let review = mode == "--review-synthetic";
+    assert!(replay || review || mode == "--live-synthetic");
     let takes: Vec<Value> = serde_json::from_slice(&fs::read(input).unwrap()).unwrap();
     let repeat: usize = repeats.parse().unwrap();
     assert!((1..=10).contains(&repeat) && matches!(&versions[..], "new" | "old" | "both"));
@@ -229,7 +238,7 @@ fn main() {
     }));
     let mut rows = vec![];
     for row in &takes {
-        let take = if replay { &row["take"] } else { row };
+        let take = if replay || review { &row["take"] } else { row };
         let c = config(take);
         let text = take
             .get("wish")
@@ -248,7 +257,10 @@ fn main() {
                 {
                     continue;
                 }
-                if replay {
+                if review {
+                    assert!(row["calls"][0]["response"].is_object());
+                    recorder.0.lock().unwrap().replay = vec![row["calls"][0].clone()];
+                } else if replay {
                     recorder.0.lock().unwrap().replay = row["calls"].as_array().unwrap().clone();
                 }
                 let start = Instant::now();
