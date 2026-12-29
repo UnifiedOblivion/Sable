@@ -63,6 +63,17 @@ fn amounts(ts: &[Token]) -> Vec<(usize, &str)> {
 
 fn quantities(a: &[Token], b: &[Token], same: bool) -> Result<(), &'static str> {
     let (x, y) = (amounts(a), amounts(b));
+    // "Thirty a month" doesn't specify a currency. Match units to
+    // amounts in both directions, including a percent sign or symbol.
+    fn units(ts: &[Token]) -> HashSet<(&str, &str)> {
+        ts.windows(2)
+            .filter(|p| p[0].number && p[1].word.unit)
+            .map(|p| (p[0].key.as_str(), p[1].key.as_str()))
+            .collect()
+    }
+    if units(a) != units(b) {
+        return Err("Keep each unit or currency with its amount. Do not infer a currency");
+    }
     if !same {
         for (i, n) in &x {
             if !y.iter().any(|(_, v)| n == v)
@@ -306,6 +317,12 @@ fn qualifiers(a: &[Token], b: &[Token]) -> Result<(), &'static str> {
 // extra promise is a real change. This is not a word-order requirement
 // on a passage rewritten from scratch.
 fn close_copy(a: &[Token], b: &[Token], lex: &Lexicon) -> Result<(), &'static str> {
+    // A second negative can reverse permission or a request while the
+    // original one still belongs to a different clause.
+    let negatives = |ts: &[Token]| ts.iter().filter(|t| kind(t) == Some("not")).count();
+    if negatives(b) > negatives(a) {
+        return Err(NEGATION);
+    }
     let groups = |ts: &[Token]| {
         ts.iter()
             .filter_map(|t| {

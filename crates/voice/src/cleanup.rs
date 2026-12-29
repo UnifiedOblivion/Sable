@@ -14,8 +14,8 @@ mod tokens;
 mod tongue;
 pub use guard::{accepts, keeps_what_was_said, numbers_kept, preserves_intent, unwrapped};
 use platform_win::preferences::{CleanupStrength, CleanupStyle, Preferences};
-pub(crate) use prompt::EDIT;
 pub use prompt::{cleanup_prompt, prompt_for, POLISH};
+pub(crate) use prompt::{EDIT, REVIEW};
 
 /// Human-readable label shown in the Active Notch live dictation chip and Settings.
 pub fn style_label(style: CleanupStyle) -> &'static str {
@@ -1159,7 +1159,13 @@ fn developer_term(before: &str, tail: &str, coding: bool) -> Option<(usize, &'st
                         | "priority"
                 )
             });
-            if measure {
+            let dimension = before
+                .clone()
+                .next()
+                .is_some_and(|w| matches!(w, "is" | "are" | "was" | "were"))
+                && !before.clone().any(|w| level(w) || agent(w))
+                && !after.clone().take(2).any(level);
+            if measure || dimension {
                 continue;
             }
             let named =

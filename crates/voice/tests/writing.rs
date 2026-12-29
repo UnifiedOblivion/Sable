@@ -170,6 +170,13 @@ fn coding_commands_notes_and_questions_have_safe_local_forms() {
     let list = cleanup::dictation(ask, CleanupStyle::Email, &c, &p);
     assert_eq!(list.matches("• ").count(), 3, "{list}");
     assert_eq!(list.matches('?').count(), 3, "{list}");
+    let three = cleanup::dictation(
+        "What's the price and which seats are free and is food included?",
+        CleanupStyle::Clean,
+        &c,
+        &p,
+    );
+    assert_eq!(three.matches("• ").count(), 3, "{three}");
     p.spoken_lists = false;
     for (say, style) in [(notes, CleanupStyle::Notes), (ask, CleanupStyle::Email)] {
         assert!(!cleanup::dictation(say, style, &c, &p).contains('•'));
@@ -341,11 +348,22 @@ fn edit_repairs_one_failure_and_keeps_all_wishes() {
         );
     }
     let twice = Answers("Send 15 boxes to Mo.", Default::default());
+    c.preferences.review_edits = false;
     let out = edit_selection("Make this concise.", &c, &twice, &AtomicBool::new(false));
     assert_eq!(out.status, "refused");
     assert_eq!(out.text, c.screen.selection);
     assert_eq!(twice.1.lock().unwrap().len(), 2);
+    c.preferences.review_edits = true;
+    for reply in ["OK", "Send 12 boxes to Mo before Saturday."] {
+        let repair = Answers(reply, Default::default());
+        let out = edit_selection("Make this concise.", &c, &repair, &AtomicBool::new(false));
+        assert_eq!(out.status, "review");
+        assert!(out.reason.contains("number"));
+        assert_eq!(out.text, "Send 15 boxes to Mo.");
+        assert_eq!(repair.1.lock().unwrap().len(), 2);
+    }
     c.screen.single_line = true;
+    c.preferences.review_edits = false;
     let multiline = Answers("Send 12 boxes to Mo\nbefore Friday.", Default::default());
     let out = edit_selection(
         "Make this concise.",
@@ -355,5 +373,53 @@ fn edit_repairs_one_failure_and_keeps_all_wishes() {
     );
     assert_eq!(out.status, "refused");
     assert_eq!(out.text, c.screen.selection);
-    assert_eq!(out.reason, "Single-line destination");
+    // The first, single-line proposal still has the wrong number. A
+    // multiline second answer cannot replace it in this destination.
+    assert!(out.reason.contains("number"));
+}
+
+#[test]
+fn one_repair_must_keep_the_other_facts_too() {
+    struct Model(&'static str, Mutex<u8>);
+    impl Transport for Model {
+        fn transcribe(&self, _: &SttRequest<'_>) -> Result<String, VoiceError> {
+            unreachable!()
+        }
+        fn ask(&self, _: &AskRequest<'_>) -> Result<AskReply, VoiceError> {
+            unreachable!()
+        }
+        fn cleanup(&self, _: &CleanupRequest<'_>) -> Result<String, VoiceError> {
+            Ok("Send 8 tickets to Nola on Monday.".into())
+        }
+        fn chat(
+            &self,
+            body: Value,
+            seconds: u64,
+            _: &mut dyn FnMut(voice::http::Piece<'_>) -> bool,
+        ) -> Result<Value, VoiceError> {
+            *self.1.lock().unwrap() += 1;
+            assert!(seconds <= 7);
+            let input: Value =
+                serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+            assert!(input["concern"].as_str().unwrap().contains("number"));
+            assert!(input["source"].as_str().unwrap().contains("6 tickets"));
+            assert!(input["rewrite"].as_str().unwrap().contains("8 tickets"));
+            Ok(json!({"choices":[{"finish_reason":"stop","message":{"content":self.0}}]}))
+        }
+    }
+    let c = PipelineConfig {
+        cleanup_style: CleanupStyle::Code,
+        ..Default::default()
+    };
+    for (answer, status) in [
+        ("OK", "refused"),
+        ("Send 6 tickets to Nora on Monday.", "refused"),
+        ("Send 6 tickets to Nola on Monday.", "used"),
+    ] {
+        let model = Model(answer, Mutex::new(0));
+        let out = clean_dictation("Please send 6 tickets to Nola on Monday.", &c, &model);
+        assert_eq!(out.status, status, "{answer} {}", out.reason);
+        assert!(out.text.contains("6 tickets to Nola on Monday."));
+        assert_eq!(*model.1.lock().unwrap(), 1);
+    }
 }

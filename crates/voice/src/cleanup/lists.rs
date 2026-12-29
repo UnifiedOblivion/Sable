@@ -379,29 +379,41 @@ pub(super) fn implicit(line: &str) -> Option<String> {
     } else {
         sentences
     };
-    let questions = body.trim_end().ends_with('?')
-        && pieces.iter().all(|p| {
-            let mut words = p.split_whitespace();
-            let first = words.next().unwrap_or_default().to_ascii_lowercase();
-            matches!(
-                first.as_str(),
-                "is" | "are"
-                    | "do"
-                    | "does"
-                    | "did"
-                    | "can"
-                    | "could"
-                    | "will"
-                    | "would"
-                    | "should"
-                    | "what"
-                    | "when"
-                    | "where"
-                    | "who"
-                    | "why"
-                    | "how"
-            ) && words.count() >= 2
-        });
+    let question = |p: &str| {
+        let mut words = p.split_whitespace();
+        let first = words.next().unwrap_or_default().to_ascii_lowercase();
+        matches!(
+            first.split(['\'', '’']).next().unwrap_or_default(),
+            "is" | "are"
+                | "do"
+                | "does"
+                | "did"
+                | "can"
+                | "could"
+                | "will"
+                | "would"
+                | "should"
+                | "what"
+                | "which"
+                | "when"
+                | "where"
+                | "who"
+                | "why"
+                | "how"
+        ) && words.count() >= 2
+    };
+    let mut pieces = pieces;
+    let asks = body.trim_end().ends_with('?');
+    if asks && pieces.len() < 3 {
+        let linked = body
+            .split(" and ")
+            .map(|p| p.trim_end_matches(','))
+            .collect::<Vec<_>>();
+        if linked.len() >= 3 && linked.iter().all(|p| question(p)) {
+            pieces = linked;
+        }
+    }
+    let questions = asks && pieces.iter().all(|p| question(p.trim()));
     if pieces.len() < 3 || !questions && !pieces.iter().all(|p| action(p.trim())) {
         return None;
     }

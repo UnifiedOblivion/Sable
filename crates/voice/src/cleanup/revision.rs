@@ -358,6 +358,19 @@ mod tests {
     #[test]
     fn moving_a_fact_is_different_from_reassigning_it() {
         let wish = "Make this clearer";
+        assert!(check_edit(
+            wish,
+            "A ticket is 34 per person.",
+            "A ticket is $34 per person."
+        )
+        .is_err());
+        assert!(check_edit(wish, "Tickets are 80 euros each.", "Tickets are €80 each.").is_ok());
+        assert!(check_edit(
+            wish,
+            "You can take a seat if nobody arrives.",
+            "You cannot take a seat if nobody arrives."
+        )
+        .is_err());
         for (old, good, bad) in [
             (
                 "Keep 40 blue cards. Keep 12 green cards.",

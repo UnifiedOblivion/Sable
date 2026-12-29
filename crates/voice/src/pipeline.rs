@@ -1145,7 +1145,7 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
             reason: "No model needed",
         };
     }
-    let reply = transport.cleanup(&CleanupRequest {
+    let req = CleanupRequest {
         instructions,
         screen: &screen,
         model,
@@ -1154,7 +1154,9 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
         strength: prefs.cleanup_strength,
         spoken_lists: prefs.spoken_lists,
         private: prefs.ask_private_hosts,
-    });
+    };
+    let started = Instant::now();
+    let reply = transport.cleanup(&req);
     let Ok(reply) = reply else {
         return Writing {
             text: written(&local),
@@ -1163,14 +1165,41 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
         };
     };
     let rewrite = style != CleanupStyle::Clean || !instructions.is_empty();
-    let (mut result, status, reason) = cleanup::reviewed(
-        &local,
-        &reply,
-        &screen,
-        prefs.cleanup_strength,
-        rewrite,
-        prefs.spoken_lists,
-    );
+    let check = |answer: &str| {
+        cleanup::reviewed(
+            &local,
+            answer,
+            &screen,
+            prefs.cleanup_strength,
+            rewrite,
+            prefs.spoken_lists,
+        )
+    };
+    let (mut result, mut status, reason) = check(&reply);
+    let budget = req.patience() * if config.local_ai { 3 } else { 1 };
+    let left = budget.saturating_sub(started.elapsed()).as_secs();
+    if !reason.is_empty() && left >= 2 {
+        let body = crate::http::review_payload(
+            model,
+            &local,
+            &reply,
+            style.label(),
+            "",
+            reason,
+            prefs.ask_private_hosts,
+        );
+        if let Ok(response) = transport.chat(body, left, &mut |_| true) {
+            if let Some(fixed) = crate::http::edit_response(&response, &local) {
+                if !fixed.trim().eq_ignore_ascii_case("OK") {
+                    let (replacement, decision, _) = check(&fixed);
+                    if decision == "used" {
+                        result = replacement;
+                        status = decision;
+                    }
+                }
+            }
+        }
+    }
     if !rewrite || screen.continues() {
         result = cleanup::keep_opening(&local, &result);
     }
@@ -1181,8 +1210,8 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
     }
 }
 
-/// One retry after a rejected revision, sharing a deadline with the first
-/// attempt. Never send a rejected revision back as part of the instruction.
+/// A doubtful proposal can be shown in review. Only a checked one may
+/// replace text without review. The two attempts share one deadline.
 pub fn edit_selection(
     text: &str,
     config: &PipelineConfig,
@@ -1203,16 +1232,33 @@ pub fn edit_selection(
     };
     let task = cleanup::polish_request(wish).unwrap_or(wish);
     let model = cleanup_plan(config).0;
-    let budget =
-        (12 + selection.chars().count() as u64 / 110).min(60) * if config.local_ai { 3 } else { 1 };
+    let budget = std::time::Duration::from_secs(
+        (12 + selection.chars().count() as u64 / 110).min(60) * if config.local_ai { 3 } else { 1 },
+    );
     let start = Instant::now();
     let mut reason = "";
+    let mut proposal = None;
+    let mut verified = false;
     for attempt in 0..2 {
-        let seconds = budget.saturating_sub(start.elapsed().as_secs());
+        let seconds = budget.saturating_sub(start.elapsed()).as_secs();
         if seconds < 2 || cancel.load(Ordering::Acquire) {
             break;
         }
-        let mut body = crate::http::build_edit_payload(model, task, selection);
+        let mut body = if let Some(draft) = proposal.as_deref() {
+            crate::http::review_payload(
+                model,
+                selection,
+                draft,
+                "Edit",
+                wish,
+                reason,
+                config.preferences.ask_private_hosts,
+            )
+        } else {
+            let mut body = crate::http::build_edit_payload(model, task, selection);
+            crate::http::settle(&mut body, config.preferences.ask_private_hosts);
+            body
+        };
         if single_line {
             let system = body["messages"][0]["content"].as_str().unwrap_or_default();
             body["messages"][0]["content"] = format!(
@@ -1220,26 +1266,35 @@ pub fn edit_selection(
             )
             .into();
         }
-        if attempt > 0 {
-            let system = body["messages"][0]["content"].as_str().unwrap_or_default();
-            body["messages"][0]["content"] = format!("{system}\nThe previous edit failed this check: {reason}. Try again using the original selection.").into();
-        }
-        crate::http::settle(&mut body, config.preferences.ask_private_hosts);
-        let Ok(reply) = transport.chat(body, seconds, &mut |_| true) else {
+        let Ok(reply) = transport.chat(body, seconds, &mut |_| !cancel.load(Ordering::Acquire))
+        else {
             if reason.is_empty() {
                 reason = "Edit transport failed";
             }
             break;
         };
         let Some(new) = crate::http::edit_response(&reply, selection) else {
+            if proposal.is_some() {
+                break;
+            }
             reason = "Return the complete replacement without commentary";
             continue;
         };
+        if proposal.is_some() && new.trim().eq_ignore_ascii_case("OK") {
+            break;
+        }
         if single_line && new.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}']) {
+            if proposal.is_some() {
+                break;
+            }
             reason = "Single-line destination";
             continue;
         }
         match cleanup::check_edit(wish, selection, &new) {
+            Ok(false) if attempt == 0 => {
+                verified = true;
+                reason = "Check the facts";
+            }
             Ok(quick) => {
                 return Writing {
                     text: new,
@@ -1247,13 +1302,46 @@ pub fn edit_selection(
                     reason: if quick { reason } else { "Check the facts" },
                 }
             }
-            Err(check) => reason = check,
+            Err(check) => {
+                if proposal.is_some() {
+                    break;
+                }
+                reason = check;
+            }
+        }
+        proposal = Some(new);
+    }
+    if let Some(text) = proposal {
+        if verified || config.preferences.review_edits {
+            return Writing {
+                text,
+                status: if verified { "used" } else { "review" },
+                reason,
+            };
         }
     }
     Writing {
         text: selection.clone(),
         status: "refused",
         reason,
+    }
+}
+
+fn review_note(reason: &str) -> &'static str {
+    if reason.contains("number") || reason.contains("date") || reason.contains("currency") {
+        "Check names and numbers"
+    } else if reason.contains("condition") || reason.contains("priority") {
+        "Check conditions"
+    } else if reason.contains("negation") {
+        "Check the negation"
+    } else if reason.contains("code") || reason.contains("flags") || reason.contains("command") {
+        "Check the code"
+    } else if reason.contains("question") {
+        "Check the questions"
+    } else if reason.contains("certainty") {
+        "Check the wording"
+    } else {
+        "Check for missing details"
     }
 }
 
@@ -1470,9 +1558,11 @@ fn run_pipeline(
                     },
                 );
             }
+            let review = mode == Mode::Edit && config.preferences.review_edits;
+            let mut doubt = None;
             let cleaned = if mode.editing() {
                 let edit = edit_selection(&text, &config, transport.as_ref(), &cancel);
-                if edit.status == "refused" {
+                if edit.status == "refused" || edit.status == "review" && !review {
                     emit(
                         tx,
                         wake,
@@ -1481,6 +1571,9 @@ fn run_pipeline(
                     emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
                     emit(tx, wake, VoiceEvent::Done);
                     return;
+                }
+                if edit.status == "review" {
+                    doubt = Some(review_note(edit.reason));
                 }
                 edit.text
             } else {
@@ -1504,7 +1597,6 @@ fn run_pipeline(
                 emit(tx, wake, VoiceEvent::Done);
                 return;
             }
-            let review = mode == Mode::Edit && config.preferences.review_edits;
             if config.live_preview && !review {
                 emit(
                     tx,
@@ -1546,7 +1638,8 @@ fn run_pipeline(
                         VoiceEvent::ReviewEdit {
                             original: config.screen.selection.clone(),
                             revision: cleaned.clone(),
-                            instruction: text,
+                            instruction: doubt
+                                .map_or_else(|| text.clone(), |note| format!("{note} · {text}")),
                             numbers_changed: numbers_changed(&config.screen.selection, &cleaned),
                             reply,
                         },

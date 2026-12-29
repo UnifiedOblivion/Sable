@@ -34,7 +34,7 @@ A rule acts only when its pattern is clear. If a phrase could be read two ways, 
 
 - **Correct yourself.** “Send it Tuesday, no wait, Wednesday” becomes “Send it Wednesday.” Sable also understands “sorry”, “I mean”, “actually” and “scratch that” when the replacement is clear.
 - **Say a mark.** Use “comma”, “period”, “question mark”, “semicolon”, “new line”, “new paragraph”, or “quote” and “end quote”. “Remove the comma” stays as words.
-- **Lists and paragraphs.** Say “first”, “second” and “third” to number steps, or “bullet” to mark items. Sable also looks for three or more separate requests. Short groups such as “red, white and blue” stay together. Turn off **Turn spoken lists into lists** to keep requests in prose. A change of subject can start a paragraph.
+- **Lists and paragraphs.** Say “first”, “second” and “third” to number steps, or “bullet” to mark items. Sable also looks for three or more separate requests or questions. Short groups such as “red, white and blue” stay together. **Notes** gives each idea a bullet. Turn off **Turn spoken lists into lists** to keep requests in prose. A change of subject can start a paragraph.
 - **Where line breaks go.** Desktop chats such as T3 Code and Claude can take lists. Sable pastes one line into recognized terminals, editors that can contain a terminal, and detected single-line fields. Copy-only keeps the original line breaks in Raw.
 - **Developer terms.** “X high” and “extra high” become `xhigh` when they name an effort level. “Node dot JS” becomes `Node.js`. These spellings run on this PC after cleanup. Dictionary entries and on-screen terms take priority.
 - **Ask a question.** A clear question gets its question mark. Sable doesn't add a final period to a fragment, a terminal line or a sentence that is already open on screen.
@@ -43,11 +43,11 @@ A rule acts only when its pattern is clear. If a phrase could be read two ways, 
 
 In Cloud mode, **Default** can also send takes of eight words or more to the cleanup model (**Voice & Assistant → Writing → Polish with the cleanup model**). The model gets the text after the local rules have run. Shorter takes skip this step.
 
-Sable checks model replies for changes to names, numbers, questions, conditions and certainty. If a sentence fails, Sable tries combining the good sentences with your original wording and checks the result again. If that fails or the model takes too long, you get the local text. Cloud cleanup waits up to 45 seconds for Default without custom instructions and 60 seconds for other styles. Short takes have shorter limits. Local models get three times as long.
+Sable checks model replies for changes to names, numbers, questions, conditions and certainty. If a detail looks wrong, Sable can ask the same model to check the draft and correct it once. Sable checks the result again. If a problem remains, you get the local text. **Default** can also restore whole sentences and keep the rest of a checked draft. Cloud cleanup waits up to 45 seconds for Default without custom instructions and 60 seconds for other styles, including the second check. Short takes have shorter limits. Local models get three times as long.
 
 Personal spellings and snippets are applied on your PC afterward and never go to the cleanup model. Cloud transcription can still send audio to your provider.
 
-In **Edit**, select text and ask for a change such as “Make this more concise and keep the deadline” or “Turn this into bullets.” Sable can rearrange paragraphs and lists. It checks rewrites for changed facts, links and code and can try once more if a check fails. Review the result before applying it.
+In **Edit**, select text and ask for a change such as “Make this more concise and keep the deadline” or “Turn this into bullets.” Sable can rearrange paragraphs and lists. It checks rewrites for changed facts, links and code and can try once more. If a detail still looks wrong, the review tells you what to check. With review off, Sable leaves the selection unchanged in that case.
 
 ## Choose how Sable hears and speaks
 

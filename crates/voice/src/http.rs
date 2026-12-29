@@ -967,6 +967,29 @@ pub fn edit_response(resp: &Value, original: &str) -> Option<String> {
     Some(format!("{left}{text}{right}"))
 }
 
+/// The same model and privacy policy as the first attempt. No tools,
+/// conversation, screen contents or local spelling rules in this call.
+pub(crate) fn review_payload(
+    model: &str,
+    source: &str,
+    rewrite: &str,
+    style: &str,
+    wish: &str,
+    concern: &str,
+    private: bool,
+) -> Value {
+    let mut body = json!({
+        "model":model, "temperature":0, "max_tokens":(source.chars().count()+300).clamp(600,16_384),
+        "messages":[
+            {"role":"system","content":cleanup::REVIEW},
+            {"role":"user","content":json!({"source":source, "rewrite":rewrite,"style":style,"wish":wish,"concern":concern}).to_string()}
+        ]
+    });
+    thinking(&mut body, Think::Not);
+    settle(&mut body, private);
+    body
+}
+
 #[test]
 fn edits_reject_partial_answers_and_keep_boundary_whitespace() {
     for reason in ["length", "content_filter", "tool_calls", "error"] {
@@ -1058,7 +1081,7 @@ pub fn build_cleanup_payload(model: &str, raw: &str, style: CleanupStyle) -> Val
 /// English has three words in four tokens, and every one of these is English.
 #[test]
 fn no_text_request_is_short_enough_to_be_garbled() {
-    let mut systems = vec![cleanup::EDIT.to_owned()];
+    let mut systems = vec![cleanup::EDIT.to_owned(), cleanup::REVIEW.to_owned()];
     for style in CleanupStyle::ALL {
         for strength in CleanupStrength::ALL {
             if *style != CleanupStyle::Raw {

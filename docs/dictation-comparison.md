@@ -30,3 +30,5 @@ target/debug/examples/dictation.exe --replay target/results.json target/rechecke
 ```
 
 Choose `new`, `old` or `both`. The last number sets repetitions. Two passes reverse the order on the second pass. The example saves the input, decision, reason, final text, elapsed milliseconds and each response with its token counts and cost. Replay consumes the recorded responses for that version without network access. It cannot invent an additional retry. Only compare checks offline when the prompts and model inputs are unchanged.
+
+The decision `used` means a whole draft passed. A reason on a successful retry identifies what triggered the extra call. Only Default can return `partial` with original sentences restored. For an edit, `review` means the output is a proposal requiring explicit review. It cannot be applied automatically. A refused edit returns the original selection. A refused dictation returns local cleanup.
