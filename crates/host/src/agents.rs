@@ -245,8 +245,25 @@ impl App {
     }
     pub fn sync_agents(&mut self) {
         let now = transport::seconds();
+        let current = |a: &island::Approval| {
+            self.bar.writable && self.bar.prefs.agent_approvals && a.current(&self.agents.rows, now)
+        };
+        if self
+            .side_notch
+            .approval
+            .as_ref()
+            .is_some_and(|a| !current(a))
+        {
+            self.side_notch.set_approval(None);
+            self.side.dirty = true;
+        }
         for screen in &mut self.screens {
             if let Some((surface, i)) = &mut screen.notch {
+                if i.agents.approval.as_ref().is_some_and(|a| !current(a)) {
+                    i.agents.approval = None;
+                    i.pressed = None;
+                    surface.dirty = true;
+                }
                 let was = in_ear(i);
                 let mut landed = false;
                 let rows_changed = !Arc::ptr_eq(&i.agents.rows, &self.agents.rows);
@@ -334,53 +351,101 @@ impl App {
             timeout
         }
     }
+    fn decide_agent(&mut self, session: &AgentSession, yes: bool) {
+        if !self.bar.writable || !self.bar.prefs.agent_approvals || session.request().is_none() {
+            return;
+        }
+        // The store checks the entire record again and never overwrites a decision.
+        if Store::local()
+            .and_then(|store| store.decide(session, yes))
+            .is_err()
+        {
+            self.notice("The request has changed. Review it in its own app.")
+        }
+        self.refresh_agents()
+    }
+    pub fn review_agent(&mut self, index: usize, side: bool) {
+        let Some(s) = self.agents.rows.get(index) else {
+            return;
+        };
+        if !self.bar.writable
+            || !self.bar.prefs.agent_approvals
+            || s.request().is_none()
+            || s.expires() <= transport::seconds()
+        {
+            return;
+        }
+        let (width, rows) = if side {
+            if !self.side_notch.open || self.side_notch.view != SideView::Live {
+                return;
+            }
+            self.side_notch.review_size()
+        } else {
+            if self.island().state != State::Expanded || self.island().tab != 3 {
+                return;
+            }
+            (420., 5)
+        };
+        let delay = Duration::from_millis(u64::from(unsafe { GetDoubleClickTime() }).max(400));
+        let review = island::Approval::new(&self.renderer, s.clone(), width, rows, delay);
+        if access::listening() {
+            self.announce(&review.words, true);
+        }
+        if side {
+            self.side_notch.set_approval(Some(review));
+            self.side.dirty = true;
+        } else {
+            let n = self.island_mut();
+            n.agents.approval = Some(review);
+            n.hover.target = None;
+            n.pressed = None;
+            self.screens[self.notch_at].notch_surface_mut().dirty = true;
+        }
+    }
+    pub fn review_press(&mut self, action: island::Review, side: bool) {
+        use island::Review::*;
+        let review = if side {
+            self.side.dirty = true;
+            if !self.side_notch.open || self.side_notch.view != SideView::Live {
+                return;
+            }
+            self.side_notch.take_approval()
+        } else {
+            self.screens[self.notch_at].notch_surface_mut().dirty = true;
+            let n = self.island_mut();
+            if n.state != State::Expanded || n.tab != 3 {
+                return;
+            }
+            n.agents.approval.take()
+        };
+        let Some(mut review) = review else { return };
+        if !review.current(&self.agents.rows, transport::seconds()) {
+            return;
+        }
+        match action {
+            Cancel => return,
+            Back | Next => review.turn(action == Next),
+            Confirm if review.can_confirm(std::time::Instant::now()) => {
+                return self.decide_agent(&review.session, true)
+            }
+            Confirm => {}
+        }
+        if side {
+            self.side_notch.set_approval(Some(review));
+        } else {
+            self.island_mut().agents.approval = Some(review);
+        }
+    }
     pub fn agent_action(&mut self, index: usize, approve: Option<bool>) {
         let Some(s) = self.agents.rows.get(index) else {
             return;
         };
-        if let Some(yes) = approve {
-            if !self.bar.writable || !self.bar.prefs.agent_approvals || s.request().is_none() {
-                return;
-            }
-            // Text length does not predict clipping with a proportional font.
-            if yes {
-                let Some(p) = &s.pending_prompt else {
-                    self.notice("Couldn’t show all of it here. Review it in its own app.");
-                    return;
-                };
-                if p.len() > 1000
-                    || p.contains('\0')
-                    || s.project.contains('\0')
-                    || p.trim().is_empty()
-                {
-                    self.notice("Couldn’t show all of it here. Review it in its own app.");
-                    return;
-                }
-                let body = windows::core::HSTRING::from(format!(
-                    "{} in {}\n\n{p}",
-                    s.harness.label(),
-                    s.project
-                ));
-                if unsafe {
-                    MessageBoxW(
-                        None,
-                        &body,
-                        windows::core::w!("Approve this request?"),
-                        MB_YESNO | MB_DEFBUTTON2,
-                    )
-                } != IDYES
-                {
-                    return;
-                }
-            }
-            if Store::local()
-                .and_then(|store| store.decide(s, yes))
-                .is_err()
-            {
-                self.notice("The request has changed. Review it in its own app.")
-            }
-            self.refresh_agents()
-        } else if if s.observed() {
+        match approve {
+            Some(true) => return self.review_agent(index, false),
+            Some(false) => return self.decide_agent(&s.clone(), false),
+            None => {}
+        }
+        let opened = if s.observed() {
             let session = s.clone();
             let apps = self.bar.inventory.apps.clone();
             native::hand_off(move || {
@@ -388,17 +453,16 @@ impl App {
             })
         } else {
             transport::focus(s, &self.bar.inventory.apps)
-        } {
-            if self
-                .screens
-                .get(self.notch_at)
-                .and_then(|screen| screen.notch.as_ref())
-                .is_some_and(|(_, i)| i.state == State::Expanded && i.tab == 3)
-            {
-                self.island_state(State::Rest)
-            }
-        } else {
+        };
+        if !opened {
             self.notice("Couldn’t find its window. Open the app and try again.")
+        } else if self
+            .screens
+            .get(self.notch_at)
+            .and_then(|screen| screen.notch.as_ref())
+            .is_some_and(|(_, i)| i.state == State::Expanded && i.tab == 3)
+        {
+            self.island_state(State::Rest)
         }
     }
     pub fn open_dispatch(&mut self, h: AgentHarness) -> Result<()> {

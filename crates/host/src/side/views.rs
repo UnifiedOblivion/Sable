@@ -235,6 +235,9 @@ impl App {
     pub(crate) fn open_side_page(&mut self, view: SideView) {
         let n = &mut self.side_notch;
         let same = n.open && n.view == view;
+        if !same {
+            n.set_approval(None);
+        }
         n.turn_to(view);
         if same {
             n.page.go(0.);
@@ -603,6 +606,22 @@ impl Side {
         let at @ (x, top) = (self.left(), self.crown());
         if parts.still() {
             self.draw_head(c, look, at)
+        }
+        if let Some(a) = &self.approval {
+            if parts.still() {
+                a.draw(c, skin, x + PLATE, top + HEAD);
+                for (key, (dx, dy, w, h)) in a.buttons() {
+                    self.button(
+                        c,
+                        look,
+                        Hit::Review(key),
+                        (x + PLATE + dx, top + HEAD + dy, w, h),
+                        (key.label(), None),
+                        key == island::Review::Cancel,
+                    )
+                }
+            }
+            return;
         }
         let now = Shown {
             below: self.below(),

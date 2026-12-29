@@ -447,6 +447,51 @@ pub const WHITE: u32 = 0xf4f4f6;
 pub const DIM: u32 = 0xa6a6ae;
 /// Keep the field on one line even for a long pasted path.
 pub const INPUT_WIDTH: f32 = 4_194_304.;
+
+/// A measured, unabridged paragraph. Paging and painting use the same
+/// DirectWrite layout, including fallback fonts and long unbroken words.
+pub struct Paragraph {
+    layout: IDWriteTextLayout,
+    pub lines: usize,
+}
+impl Paragraph {
+    pub const STEP: f32 = 18.;
+    pub fn new(r: &Renderer, text: &str, width: f32) -> Option<Self> {
+        let format = r.format(13., 0).ok()?;
+        let height = (text.encode_utf16().count() + 1) as f32 * Self::STEP;
+        with_utf16(text, |wide| unsafe {
+            let layout = r
+                .write
+                .CreateTextLayout(wide, &format, width, height)
+                .ok()?;
+            layout.SetTrimming(&DWRITE_TRIMMING::default(), None).ok()?;
+            layout.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP).ok()?;
+            layout
+                .SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)
+                .ok()?;
+            layout
+                .SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, Self::STEP, 14.)
+                .ok()?;
+            let mut metrics = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut metrics).ok()?;
+            (metrics.width <= width + 0.5 && metrics.height <= height && metrics.lineCount > 0)
+                .then_some(Self {
+                    layout,
+                    lines: metrics.lineCount as usize,
+                })
+        })
+    }
+    pub fn draw(&self, c: &Canvas, x: f32, y: f32, first: usize) {
+        unsafe {
+            c.rt.DrawTextLayout(
+                pt(x, y - first as f32 * Self::STEP),
+                &self.layout,
+                c.words(WHITE),
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
+            )
+        }
+    }
+}
 #[derive(Clone, Copy, Debug)]
 pub enum GpuPolicy {
     ImmediateRelease,

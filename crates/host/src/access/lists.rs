@@ -356,6 +356,9 @@ pub fn side_list(n: &side::Side, frame: Frame) -> Tree {
     use side::{Hit, VIEWS};
     let mut list = List::new(Part::Pane, "Side Notch", frame);
     let (x, y, w, _, _) = n.shape();
+    if let Some(a) = &n.approval {
+        list.text(0, "request", &a.words, (x, y + 52., w, a.height()));
+    }
     let views = SideView::ALL;
     let mut words = false;
     for s in spots(n.area(), (6., 6.), |x, y| n.hit(x, y)) {
@@ -397,6 +400,12 @@ pub fn side_list(n: &side::Side, frame: Frame) -> Tree {
                 ) {
                     e.help = joined([e.help.as_str(), "Press to stop"])
                 }
+            }
+            Hit::Review(action) => {
+                let Some(a) = &n.approval else { continue };
+                let e = list.spot(0, Part::Button, what, action.name().into(), &s);
+                e.id = number(&format!("review {:?} {action:?}", a.session.request()));
+                e.help = a.words.clone();
             }
             Hit::Decide(i, yes) => {
                 let title = n.items.get(i).map_or("", |i| &i.title);

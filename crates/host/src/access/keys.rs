@@ -452,6 +452,28 @@ impl App {
         let Some(tree) = self.keys_tree() else { return };
         let Some(k) = &self.access.keys else { return };
         let (id, was) = (k.id, k.at);
+        // During the first frames of an expanding card, its buttons can
+        // still be outside the panel. Wait for Cancel rather than moving
+        // to the nearest tab (or the button at the previous location).
+        let reviewing = match k.place {
+            Place::Notch(s) => self.screens[s].island().agents.approval.is_some(),
+            Place::Side => self.side_notch.approval.is_some(),
+            _ => false,
+        };
+        if reviewing && tree.find(id).is_none() {
+            if let Some(cancel) = tree.items.iter().find(|e| {
+                matches!(
+                    e.what,
+                    Some(
+                        What::Notch(Control::Review(island::Review::Cancel))
+                            | What::Side(side::Hit::Review(island::Review::Cancel))
+                    )
+                )
+            }) {
+                self.keys_to(&tree, cancel);
+            }
+            return;
+        }
         if id == 0 {
             return self.keys_aim(None);
         }
@@ -599,6 +621,25 @@ impl App {
             return Ok(());
         };
         let (what, preview) = (k.what, k.preview);
+        let review = match k.place {
+            Place::Notch(s) if self.screens[s].island().agents.approval.is_some() => Some(false),
+            Place::Side if self.side_notch.approval.is_some() => Some(true),
+            _ => None,
+        };
+        if let Some(side) = review {
+            let action = match key {
+                VK_ESCAPE => Some(island::Review::Cancel),
+                VK_NEXT => Some(island::Review::Next),
+                VK_PRIOR => Some(island::Review::Back),
+                _ => None,
+            };
+            if let Some(action) = action {
+                self.review_press(action, side);
+                self.keys_settle();
+                self.keys_told();
+                return Ok(());
+            }
+        }
         match key {
             VK_ESCAPE if preview.is_some() => {
                 self.keys_preview_done();
@@ -778,6 +819,7 @@ impl App {
                     | Control::PowerChoice(_)
                     | Control::AgentPage
                     | Control::Decision(..)
+                    | Control::Review(_)
                     | Control::History(_)
                     | Control::EditCompare
                     | Control::VoiceEngine
@@ -797,6 +839,7 @@ impl App {
                 | Hit::Start(_)
                 | Hit::Halt
                 | Hit::Decide(..)
+                | Hit::Review(_)
                 | Hit::Choose(..) => true,
                 Hit::Row(i) => {
                     let n = &self.side_notch;

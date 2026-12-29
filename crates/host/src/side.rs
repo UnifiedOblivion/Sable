@@ -182,6 +182,7 @@ pub enum Hit {
     Row(usize),
     /// Answer the row that waits: no or yes.
     Decide(usize, bool),
+    Review(island::Review),
     /// One of the buttons of Ask's row.
     Choose(usize, u8),
     /// Keep the panel open after the pointer leaves.
@@ -340,6 +341,7 @@ pub struct OverlayKey {
 }
 pub struct Side {
     pub items: Vec<Item>,
+    pub approval: Option<island::Approval>,
     seats: Vec<Seat>,
     leaving: Vec<Leaving>,
     /// Counts changes of the list, so a picture of it can be told from the
@@ -454,6 +456,7 @@ impl Default for Side {
     fn default() -> Self {
         Self {
             items: Vec::new(),
+            approval: None,
             seats: Vec::new(),
             leaving: Vec::new(),
             rev: 0,
@@ -553,6 +556,22 @@ pub fn remaining(ms: u64) -> String {
 
 /// What is at work, and what of it moves.
 impl Side {
+    pub(super) fn review_size(&self) -> (f32, usize) {
+        let rows = ((self.high - HEAD - 126.) / Paragraph::STEP).clamp(4., 10.);
+        (self.panel - 2. * PLATE, rows as usize)
+    }
+    pub(super) fn set_approval(&mut self, review: Option<island::Approval>) {
+        if self.approval.is_some() || review.is_some() {
+            self.rev = self.rev.wrapping_add(1);
+            self.pressed = None;
+            self.over = None;
+            self.approval = review;
+        }
+    }
+    pub(super) fn take_approval(&mut self) -> Option<island::Approval> {
+        self.rev = self.rev.wrapping_add(1);
+        self.approval.take()
+    }
     /// Whether the Side Notch belongs on screen now.
     pub fn wanted(&self) -> bool {
         !self.away && (self.always || !self.items.is_empty() || self.pinned)
@@ -588,7 +607,7 @@ impl Side {
         if !self.open {
             return &self.items[..count.min(LIGHTS)];
         }
-        if self.view != SideView::Live || count == 0 {
+        if self.approval.is_some() || self.view != SideView::Live || count == 0 {
             return &[];
         }
         if self.page.slots.len() != count {
@@ -768,6 +787,9 @@ impl Side {
     }
     /// How tall the panel wants to be.
     fn panel_height(&self) -> f32 {
+        if let Some(a) = &self.approval {
+            return HEAD + a.height() + PLATE;
+        }
         let page = self.blank().map_or(self.page.seen, |b| b.height());
         HEAD + page + self.below() + FOOT
     }
@@ -859,6 +881,12 @@ impl Side {
             Some((s.x, HEAD + s.y - self.page.scroll.x, s.w, s.h))
         };
         match hit {
+            Hit::Review(k) => self
+                .approval
+                .as_ref()?
+                .buttons()
+                .find(|(b, _)| *b == k)
+                .map(|(_, (x, y, w, h))| (PLATE + x, HEAD + y, w, h)),
             Hit::Row(i) => slot(i),
             Hit::Decide(i, _) | Hit::Choose(i, _) => {
                 let (_, y, ..) = slot(i)?;
@@ -900,6 +928,9 @@ impl Side {
         let on = |hit: Hit| self.target_box(hit).is_some_and(|b| inside(b, at));
         Some(if at.1 < HEAD {
             self.head_hit(at)
+        } else if let Some(a) = &self.approval {
+            a.hit(at.0 - PLATE, at.1 - HEAD)
+                .map_or(Hit::Panel, Hit::Review)
         } else if at.1 >= h - FOOT {
             let pages = self.page.over();
             let turn = [Hit::Previous, Hit::Next];
@@ -981,6 +1012,15 @@ impl Side {
         let wanted = self.wanted();
         if !wanted {
             self.open = false
+        }
+        if !self.open
+            || self.view != SideView::Live
+            || self
+                .approval
+                .as_ref()
+                .is_some_and(|a| a.width != self.panel - 2. * PLATE)
+        {
+            self.set_approval(None);
         }
         // The tab takes its size at once while it is out of sight, and
         // glides to a new one while it shows.
@@ -2165,6 +2205,12 @@ impl App {
     /// The wheel over the open panel takes its rows on by one.
     pub fn side_wheel(&mut self, notches: f32) {
         let n = &mut self.side_notch;
+        if let Some(a) = &mut n.approval {
+            a.turn(notches < 0.);
+            n.rev = n.rev.wrapping_add(1);
+            self.side.dirty = true;
+            return;
+        }
         if n.open && n.settled() && n.page.over() && notches != 0. {
             self.side.dirty |= n.page.nudge(notches < 0.)
         }
@@ -2177,6 +2223,7 @@ impl App {
         match hit {
             Hit::Tab => {
                 if n.open {
+                    n.set_approval(None);
                     n.open = false;
                     n.pinned = false
                 } else {
@@ -2201,9 +2248,14 @@ impl App {
             }
             Hit::Decide(i, yes) => {
                 if let Some(Target::Agent(k)) = n.items.get(i).map(|i| i.target.clone()) {
-                    self.agent_action(k, Some(yes))
+                    if yes {
+                        self.review_agent(k, true)
+                    } else {
+                        self.agent_action(k, Some(false))
+                    }
                 }
             }
+            Hit::Review(action) => self.review_press(action, true),
             Hit::Choose(_, k) => self.deed_pick(k.into()),
             Hit::Foot => self.side_foot()?,
             Hit::Write => self.keys_on(access::Place::Side, access::What::Side(Hit::Write))?,

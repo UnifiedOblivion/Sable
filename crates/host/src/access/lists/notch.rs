@@ -138,6 +138,11 @@ fn words(list: &mut List, n: &Island) {
                     let empty = "Drop files here, or capture a region";
                     list.text(0, "empty", empty, body)
                 }
+                3 if n.agents.approval.is_some() => {
+                    if let Some(a) = &n.agents.approval {
+                        list.text(0, "request", &a.words, body)
+                    }
+                }
                 3 if n.agents.rows.is_empty() => {
                     let empty = if n.agents.paused {
                         "Monitoring is paused"
@@ -294,6 +299,12 @@ fn add(list: &mut List, n: &Island, s: &Spot<Control>) {
             e.id = number(&format!("agent {}", a.id));
             e.help = joined([a.harness.label(), a.project.as_str(), a.detail.as_str()]);
             e.place = Some((i as i32 + 1, n.agents.rows.len() as i32))
+        }
+        Review(action) => {
+            let Some(a) = &n.agents.approval else { return };
+            let at = button(None, action.name());
+            list.items[at].id = number(&format!("review {:?} {action:?}", a.session.request()));
+            list.items[at].help = a.words.clone();
         }
         Decision(i, yes) => {
             let Some(a) = n.agents.rows.get(i) else {

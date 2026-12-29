@@ -82,7 +82,9 @@ impl App {
         }
         self.preview_wheel = Some((time, raw, delta));
         let island = self.screens[s].island_mut();
-        if island.state == State::Steps {
+        if let Some(a) = &mut island.agents.approval {
+            a.turn(delta < 0.);
+        } else if island.state == State::Steps {
             island.scroll_steps(delta)
         } else {
             island.scroll_preview(delta)
@@ -102,6 +104,7 @@ impl App {
                 if let Some((surface, island)) = screen.notch.as_mut().filter(|_| s != at) {
                     if matches!(island.state, State::Active | State::Expanded) {
                         island.hover.target = None;
+                        island.agents.approval = None;
                         island.state = State::Rest;
                         surface.dirty = true
                     }
@@ -114,6 +117,7 @@ impl App {
             island.alternate_hub = false;
         }
         if state != State::Expanded {
+            island.agents.approval = None;
             // The power choices never wait behind a closed panel.
             island.tray.power = false;
             island.tray.armed = None;
@@ -1097,6 +1101,9 @@ impl App {
             }
             Control::Tab(i) => {
                 let island = self.island_mut();
+                if i != 3 {
+                    island.agents.approval = None;
+                }
                 island.tab = i;
                 island.tray.power = false;
                 island.tray.armed = None;
@@ -1124,6 +1131,7 @@ impl App {
                 a.page = (a.page + 1) % a.pages()
             }
             Control::Decision(at, yes) => self.agent_action(at, Some(yes)),
+            Control::Review(action) => self.review_press(action, false),
             Control::WriteDecision(approve) => self.decide_write(approve),
             Control::FocusAgent(at) => self.agent_action(at, None),
             Control::Item(i) => return self.shelf_menu(self.notch_at, i),
@@ -2198,7 +2206,8 @@ impl App {
                             mouse_told = true;
                             if let Some(s) = self.listener() {
                                 let surface = self.screens[s].notch_surface();
-                                if self.screens[s].island().live_preview.is_some()
+                                if (self.screens[s].island().live_preview.is_some()
+                                    || self.screens[s].island().agents.approval.is_some())
                                     && WindowFromPoint(msg.pt) == surface.hwnd()
                                 {
                                     if let Some(delta) = edges::raw_wheel(msg.lParam) {
