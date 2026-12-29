@@ -273,6 +273,48 @@ pub(super) fn swapped(a: &[Token], b: &[Token]) -> bool {
         })
 }
 
+/// In a near-copy, moving a name or noun across a verb can reverse the
+/// roles even when pronouns, filler or verb endings also changed. Ask for
+/// review. Reordering intact sentences is still allowed.
+pub(super) fn reordered_content(old: &[Token], new: &[Token]) -> bool {
+    fn anchors(text: &[Token]) -> impl Iterator<Item = &Token> {
+        text.iter()
+            .filter(|t| t.word.content() && !t.word.hollow && !t.word.aside && !t.ordinal)
+    }
+    let (mut a, mut b) = (anchors(old), anchors(new));
+    let mut changed = Vec::new();
+    loop {
+        match (a.next(), b.next()) {
+            (Some(x), Some(y)) if x.key == y.key => continue,
+            (Some(x), Some(y)) => {
+                let (left, right) = (guard::stem(&x.key), guard::stem(&y.key));
+                if left != right {
+                    changed.push(((left, x.sentence), (right, y.sentence)));
+                    if changed.len() > 4 {
+                        return false;
+                    }
+                }
+            }
+            (None, None) => break,
+            _ => return false,
+        }
+    }
+    if changed.len() < 2 {
+        return false;
+    }
+    changed.iter().enumerate().any(|(i, (x, y))| {
+        changed[i + 1..]
+            .iter()
+            .any(|(u, v)| x.0 == v.0 && y.0 == u.0 && (x.1 == u.1 || y.1 == v.1))
+    }) || {
+        // Moving a subject to the following sentence can leave the
+        // other words in order, displaced by one place.
+        let first = &changed[0].0;
+        let last = &changed[changed.len() - 1].1;
+        first.0 == last.0 && first.1 != last.1 && changed.windows(2).all(|p| p[0].1 == p[1].0)
+    }
+}
+
 /// In a close copy the surrounding sentence identifies the role, even if
 /// its subject or modifier still appears in another sentence.
 pub(super) fn relations(old: &[Token], new: &[Token], lex: &Lexicon) -> Option<&'static str> {

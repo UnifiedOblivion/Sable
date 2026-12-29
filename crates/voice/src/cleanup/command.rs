@@ -181,8 +181,13 @@ fn line(s: &str) -> bool {
         || first.ends_with(".exe")
         || first.starts_with("./")
         || first.starts_with(".\\");
-    let verb = first.split('-').next().unwrap_or_default();
-    let cmdlet = [
+    let cmdlet = cmdlet_verb(first.split('-').next().unwrap_or_default())
+        && (matches!(next.as_str(), "dash" | "hyphen") || first.contains('-'));
+    !s.contains(['\r', '\n']) && (tool || cmdlet)
+}
+
+fn cmdlet_verb(verb: &str) -> bool {
+    [
         "get",
         "set",
         "write",
@@ -209,8 +214,6 @@ fn line(s: &str) -> bool {
         "convertfrom",
     ]
     .contains(&verb)
-        && (matches!(next.as_str(), "dash" | "hyphen") || first.contains('-'));
-    !s.contains(['\r', '\n']) && (tool || cmdlet)
 }
 
 fn sign(w: &str) -> Option<&'static str> {
@@ -337,10 +340,59 @@ fn row(text: &str, spoken: bool, joined: bool, grouped: bool) -> Vec<String> {
     out
 }
 
+// Only restore word boundaries after the symbols have matched. A literal
+// flag, a quoted argument or text after a shell operator is not a cue.
+fn boundaries(source: &str, answer: &str) -> String {
+    let lower = source.to_ascii_lowercase();
+    let mut spoken = lower.split_whitespace();
+    let tool = spoken.next().unwrap_or_default();
+    let (first, tail) = answer
+        .split_once(char::is_whitespace)
+        .unwrap_or((answer, ""));
+    if cmdlet_verb(tool)
+        && tool.eq_ignore_ascii_case(first)
+        && matches!(spoken.next(), Some("dash" | "hyphen"))
+    {
+        if let Some(rest) = tail.trim_start().strip_prefix('-') {
+            let noun = rest.split_whitespace().next().unwrap_or_default();
+            if noun.len() > 1
+                && rest.starts_with(noun)
+                && noun.chars().all(|c| c.is_ascii_alphabetic())
+            {
+                return format!("{first}-{}{}", rest[..1].to_ascii_uppercase(), &rest[1..]);
+            }
+        }
+    }
+    if answer.contains(['\'', '"', '|', '&', ';', '>', '<', '`']) {
+        return answer.into();
+    }
+    if matches!(tool, "cargo" | "npm" | "pnpm" | "yarn")
+        && (lower.contains(" dash dash dash dash ") || lower.contains(" double dash double dash "))
+        && !lower.contains("----")
+    {
+        return answer.replace(" ----", " -- --");
+    }
+    if lower.starts_with("git log ") && lower.contains(" dash n ") {
+        if let Some((before, count)) = answer.rsplit_once("-n ") {
+            let option = before.split_whitespace().next_back().unwrap_or_default();
+            if option.starts_with("--")
+                && before.ends_with(option)
+                && count
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|n| n.parse::<u32>().is_ok())
+            {
+                return format!("{before} -n {count}");
+            }
+        }
+    }
+    answer.into()
+}
+
 pub(crate) fn check(source: &str, answer: &str) -> (String, &'static str, &'static str) {
     let answer = answer.trim();
     if matches(source, &super::spelling::plain_for_check(source, answer)) {
-        (answer.into(), "used", "")
+        (boundaries(source, answer), "used", "")
     } else {
         (
             source.into(),

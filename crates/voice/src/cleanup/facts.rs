@@ -847,7 +847,7 @@ pub(super) fn inspect(
     {
         return Err("Keep the same choice");
     }
-    let doubt = wording_changed(&a, &b);
+    let doubt = wording_changed(&a, &b) || changes::reordered_content(&a, &b);
     if aligned {
         return Ok(!doubt);
     }

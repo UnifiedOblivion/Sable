@@ -1153,6 +1153,87 @@ fn spoken_command_comparison_uses_the_whole_original() {
     }
 }
 #[test]
+fn spoken_separators_keep_command_boundaries() {
+    let config = PipelineConfig {
+        cleanup_style: CleanupStyle::Code,
+        ..Default::default()
+    };
+    for (said, answer, expected) in [
+        (
+            "cargo fmt dash dash dash dash check",
+            "cargo fmt ----check",
+            "cargo fmt -- --check",
+        ),
+        (
+            "npm run test double dash double dash silent",
+            "npm run test ----silent",
+            "npm run test -- --silent",
+        ),
+        (
+            "get dash content report dot txt",
+            "Get -content report.txt",
+            "Get-Content report.txt",
+        ),
+        (
+            "write dash output hello pipe measure dash object",
+            "Write -Output hello | Measure-Object",
+            "Write-Output hello | Measure-Object",
+        ),
+        (
+            "git log dash dash oneline dash n 12",
+            "git log --oneline-n 12",
+            "git log --oneline -n 12",
+        ),
+        (
+            "git log --stat-n 3",
+            "git log --stat-n 3",
+            "git log --stat-n 3",
+        ),
+        (
+            "cargo run ----custom",
+            "cargo run ----custom",
+            "cargo run ----custom",
+        ),
+        (
+            "git commit dash m test dash n 12",
+            "git commit -m \"test -n 12\"",
+            "git commit -m \"test -n 12\"",
+        ),
+    ] {
+        let out = clean_dictation(said, &config, &Draft(answer, Default::default()));
+        assert_eq!(out.text, expected, "{said}: {}", out.reason);
+    }
+}
+
+#[test]
+fn changing_who_acts_triggers_a_check_even_after_removing_fillers() {
+    let cfg = PipelineConfig::default();
+    for (said, answer) in [
+        (
+            "My cousin asked me to come early. I agreed to help.",
+            "I asked my cousin to come early. I agreed to help.",
+        ),
+        (
+            "The hosts brought their own tools. We paid for the food.",
+            "We brought our own tools. The hosts paid for the food.",
+        ),
+        (
+            "Well, I think Bea should drive and Luis should read the map.",
+            "I think Luis should drive and Bea should read the map.",
+        ),
+        (
+            "Meine Tante hat meinem Bruder das Rad geliehen. Jetzt streiten sie.",
+            "Mein Bruder hat meiner Tante das Rad geliehen. Jetzt streiten sie.",
+        ),
+    ] {
+        let model = Draft(answer, Default::default());
+        let out = clean_dictation(said, &cfg, &model);
+        assert!(!out.reason.is_empty(), "{said} -> {answer}");
+        assert_eq!(model.1.lock().unwrap().len(), 1);
+    }
+}
+
+#[test]
 fn commands_are_converted_in_full_or_left_spoken() {
     let local = |said| {
         cleanup::dictation(
