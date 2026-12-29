@@ -22,7 +22,7 @@ cargo rustc --locked -p voice --example dictation -- --cfg dictation_083
 
 ## Run and replay
 
-Only run live with permission to spend. Use a fresh results filename and the same ledger for all live runs sharing the budget. The example uses only `deepseek/deepseek-v4.1-flash-1214` and the saved provider key. It reserves each call against a total of USD 0.12 using the router price ceilings before sending. It records the returned usage cost or estimates it at USD 0.012 per million input tokens and USD 0.12 per million output tokens. Missing token counts use the request size plus padding and the maximum allowed output. A crash leaves the reservation in place.
+Only run live with permission to spend. Use a fresh results filename and the same ledger for all live runs sharing the budget. The example uses only `deepseek/deepseek-v4.1-flash-1214` and the saved provider key. It reserves each call against a total of USD 0.1257 using the router price ceilings before sending. It records the returned usage cost or estimates it at USD 0.012 per million input tokens and USD 0.12 per million output tokens. Missing token counts use the request size plus padding and the maximum allowed output. A crash leaves the reservation in place.
 
 ```sh
 target/debug/examples/dictation.exe --live-synthetic crates/voice/tests/cleanup_writing.json target/results.json target/spend.txt both 2
