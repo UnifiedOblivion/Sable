@@ -276,7 +276,7 @@ impl Target {
         self.app = match self.kind {
             KindOf::Web => association("https", ASSOCSTR_FRIENDLYAPPNAME),
             KindOf::Folder => association("Directory", ASSOCSTR_FRIENDLYAPPNAME),
-            KindOf::File if page(&ext) && browser().is_some() => {
+            KindOf::File if ext == "url" || (page(&ext) && browser().is_some()) => {
                 association("https", ASSOCSTR_FRIENDLYAPPNAME)
             }
             KindOf::File if !ext.is_empty() => {
@@ -319,7 +319,7 @@ impl Target {
             "on this PC"
         };
         let how = if self.kind == KindOf::Unchecked {
-            if ext.is_empty() {
+            if ext.is_empty() || ext == "lnk" {
                 "Not checked  ·  May start a program".into()
             } else {
                 "Not checked".into()
@@ -328,7 +328,12 @@ impl Target {
             "Runs this program".to_owned()
         } else if self.folder() {
             format!("Opens in {}", app.unwrap_or("File Explorer"))
-        } else if self.dangerous && item == "File" {
+        } else if ext == "url" {
+            format!("Opens in {}", app.unwrap_or("your default browser"))
+        } else if ext == "lnk"
+            || self.dangerous && item == "File"
+            || item == "Script" && app.is_none()
+        {
             "May start a program".into()
         } else if let Some(app) = app {
             format!("Opens in {app}")
@@ -589,6 +594,24 @@ mod tests {
                 "{ext:?}: {detail}"
             );
         }
+    }
+    #[test]
+    fn third_shortcuts_never_promise_an_app_picker() {
+        let mut link = Target::parse(r"C:\Studio\tool.lnk").unwrap();
+        link.kind = KindOf::File;
+        link.dangerous = true;
+        assert_eq!(link.detail(), "Shortcut on this PC  ·  May start a program");
+        let mut url = Target::parse(r"C:\Studio\site.URL").unwrap();
+        url.kind = KindOf::File;
+        url.dangerous = true;
+        assert_eq!(
+            url.detail(),
+            "Shortcut on this PC  ·  Opens in your default browser"
+        );
+        let checked = url.clone().inspect();
+        assert_eq!(checked.app, association("https", ASSOCSTR_FRIENDLYAPPNAME));
+        url.app = Some("Browser".to_owned());
+        assert_eq!(url.detail(), "Shortcut on this PC  ·  Opens in Browser");
     }
     #[test]
     fn second_unknown_file_does_not_open_in_pick_an_app() {
