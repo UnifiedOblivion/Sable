@@ -35,6 +35,74 @@ pub enum InsertMode {
     CopyOnly,
 }
 
+/// Clipboard paste can submit a command even though Sable sends no Return
+/// key. Editors with embedded consoles are ambiguous at the window level.
+pub fn line_sensitive(process: &str) -> bool {
+    let exe = process
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        exe.strip_suffix(".exe").unwrap_or(&exe),
+        "cmd"
+            | "conhost"
+            | "openconsole"
+            | "windowsterminal"
+            | "windowsterminalpreview"
+            | "windows terminal"
+            | "wt"
+            | "pwsh"
+            | "powershell"
+            | "powershell_ise"
+            | "bash"
+            | "wsl"
+            | "mintty"
+            | "wezterm"
+            | "wezterm-gui"
+            | "alacritty"
+            | "warp"
+            | "warpterminal"
+            | "putty"
+            | "kitty"
+            | "conemu"
+            | "conemu64"
+            | "hyper"
+            | "tabby"
+            | "ssh"
+            | "code"
+            | "vs code"
+            | "code - insiders"
+            | "vscodium"
+            | "codium"
+            | "cursor"
+            | "windsurf"
+            | "cursor nightly"
+            | "cursor - insiders"
+            | "zed"
+            | "devenv"
+            | "idea64"
+            | "pycharm64"
+            | "rustrover64"
+            | "rider64"
+            | "clion64"
+            | "goland64"
+            | "webstorm64"
+            | "phpstorm64"
+            | "studio64"
+            | "antigravity"
+            | "kiro"
+    )
+}
+
+pub fn one_line(text: &str) -> String {
+    text.split(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
+        .map(str::trim_end)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl From<InsertBehavior> for InsertMode {
     fn from(b: InsertBehavior) -> Self {
         match b {
@@ -220,6 +288,9 @@ fn inspect_window(hwnd: HWND) -> Option<WindowIdentity> {
 /// Injectable OS boundary so gated insertion is unit-tested and proven without
 /// ever touching the real desktop clipboard or sending real keystrokes.
 pub trait InsertBackend {
+    fn single_line_field(&self) -> bool {
+        false
+    }
     fn self_is_elevated(&self) -> bool;
     fn current_window(&self) -> Option<WindowIdentity>;
     fn wait_modifiers_released(&mut self) -> bool;
@@ -304,6 +375,17 @@ pub fn insert_with_backend(
         });
     }
 
+    // The target may have changed since transcription, and a snippet or
+    // even a Raw take can carry a line break. Copy-only keeps the original.
+    let flat;
+    let text = if text.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+        && (line_sensitive(&current.process) || backend.single_line_field())
+    {
+        flat = one_line(text);
+        flat.as_str()
+    } else {
+        text
+    };
     let snap = backend.snapshot_clipboard();
     if !backend.write_clipboard(text, true) {
         return InsertOutcome::Copied(CopyReason::ClipboardBusy);
@@ -365,6 +447,28 @@ struct WinInsertBackend {
 }
 
 impl InsertBackend for WinInsertBackend {
+    fn single_line_field(&self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetClassNameW, GetGUIThreadInfo, GetWindowLongW, ES_MULTILINE, GUITHREADINFO, GWL_STYLE,
+        };
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            if GetGUIThreadInfo(0, &mut info).is_err() || info.hwndFocus.is_invalid() {
+                return false;
+            }
+            let mut buf = [0u16; 32];
+            let n = GetClassNameW(info.hwndFocus, &mut buf) as usize;
+            let class = String::from_utf16_lossy(&buf[..n]).to_ascii_lowercase();
+            matches!(
+                class.as_str(),
+                "consolewindowclass" | "cascadia_hosting_window_class" | "mintty"
+            ) || (class == "edit" || class.starts_with("richedit"))
+                && GetWindowLongW(info.hwndFocus, GWL_STYLE) & ES_MULTILINE == 0
+        }
+    }
     fn self_is_elevated(&self) -> bool {
         self_elevated()
     }
@@ -544,6 +648,35 @@ mod tests {
             process: r"C:\Windows\System32\notepad.exe".into(),
             elevated,
             focus_target: None,
+        }
+    }
+
+    #[test]
+    fn pasting_into_a_shell_never_sends_a_line_break() {
+        for app in [
+            "cmd.exe",
+            "WindowsTerminal.exe",
+            "pwsh",
+            "wezterm-gui",
+            "Code.exe",
+            "T3 Code",
+            "Claude",
+            "Codex",
+            "ChatGPT",
+        ] {
+            let mut target = sample_window(1, 42, false);
+            target.process = app.into();
+            let mut b = MockBackend::new(Some(target.clone()), "");
+            b.bump_seq_on_paste = true;
+            let text = "one\r\ntwo\nthree\u{2028}four";
+            let desktop = matches!(app, "T3 Code" | "Claude" | "Codex" | "ChatGPT");
+            insert_with_backend(Some(&target), text, InsertMode::Paste, &mut b);
+            assert_eq!(
+                b.clipboard_text,
+                if desktop { text } else { "one two three four" }
+            );
+            insert_with_backend(Some(&target), text, InsertMode::CopyOnly, &mut b);
+            assert_eq!(b.clipboard_text, text);
         }
     }
 

@@ -73,6 +73,8 @@ pub struct ScreenContext {
     pub crop: Option<Crop>,
     pub state: ScreenContextState,
     pub app: String,
+    /// Local insertion constraint. Never sent as screen data.
+    pub single_line: bool,
     pub selection: String,
     /// Ephemeral UI Automation identity. Never included in the model prompt.
     pub edit_field: Vec<i32>,
@@ -84,6 +86,11 @@ pub struct ScreenContext {
 }
 
 impl ScreenContext {
+    pub fn permits_lines(&self) -> bool {
+        !self.single_line
+            && !platform_win::insert::line_sensitive(&self.app)
+            && !(self.app.is_empty() && self.style == AppStyle::Technical)
+    }
     pub fn from_crop(crop: Crop) -> Self {
         Self {
             crop: Some(crop),
@@ -286,6 +293,7 @@ fn snapshot(p: &Preferences, exe: &str, title: &str, before: &str, visible: &str
         crop: None,
         state: ScreenContextState::Active,
         app: app.chars().take(18).collect(),
+        single_line: platform_win::insert::line_sensitive(exe),
         selection: String::new(),
         edit_field: Vec::new(),
         edit_offset: None,
@@ -592,6 +600,27 @@ unsafe fn read_window(
     if !safe() {
         return None;
     }
+    let field = |mut context: ScreenContext| {
+        let aria = focus
+            .CurrentAriaProperties()
+            .unwrap_or_default()
+            .to_string()
+            .to_ascii_lowercase();
+        let class = focus
+            .CurrentClassName()
+            .unwrap_or_default()
+            .to_string()
+            .to_ascii_lowercase();
+        context.single_line |= class.contains("terminal")
+            || class.contains("xterm")
+            || aria.contains("multiline=false")
+            || focus.CurrentControlType().ok() == Some(UIA_EditControlTypeId)
+                && !aria.contains("multiline=true")
+                && focus
+                    .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                    .is_err();
+        context
+    };
     if edit {
         // WebView and Chromium often focus a child while the text provider
         // belongs to the surrounding document. Keep both identities for Apply.
@@ -625,12 +654,12 @@ unsafe fn read_window(
         if !safe() {
             return None;
         }
-        return Some(ScreenContext {
+        return Some(field(ScreenContext {
             selection,
             edit_offset,
             edit_field: identity,
             ..snapshot(p, exe, "", "", "")
-        });
+        }));
     }
     let before = caret(&focus).unwrap_or_default();
     let mut visible = String::new();
@@ -702,7 +731,7 @@ unsafe fn read_window(
             visible.push_str(&text)
         }
     }
-    safe().then(|| snapshot(p, exe, &title, &before, &visible))
+    safe().then(|| field(snapshot(p, exe, &title, &before, &visible)))
 }
 
 unsafe fn caret(el: &IUIAutomationElement) -> Result<String> {
