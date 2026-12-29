@@ -3,31 +3,31 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Sable 0.8</title>
+<title>Sable 0.9.0</title>
+<meta name="description" content="One Windows 11 desktop, built natively in Rust and Direct2D across Sable, Dither, and Focus." />
 <link rel="icon" href="media/sable-icon-256.png" />
 <style>
-/* Everything here is a picture or a film the shell drew of itself. The page
-   stands back, and takes on the style that is chosen. */
+/* Use the same base as a new desktop, including before the controls load. */
 :root {
-  --sheet: #171128;
-  --ink: #f5f3fc;
-  --soft: #bdb6d6;
-  --line: rgb(255 255 255 / 0.14);
-  --accent: #b3a6ff;
-  --key: rgb(255 255 255 / 0.12);
-  --round: 16px;
-  --edge: clamp(16px, 4vw, 56px);
-  --out: cubic-bezier(0.16, 1, 0.3, 1);
-  --face: 'Geist Variable', 'Segoe UI Variable Display', 'Segoe UI', system-ui, -apple-system, sans-serif;
-  color-scheme: dark;
-}
-:root:has(#to-dither:checked) {
   --sheet: #08080a;
   --ink: #f4f4f6;
   --soft: #a8a8b4;
   --line: rgb(255 255 255 / 0.13);
   --key: #1c1c22;
   --round: 10px;
+  --accent: #b3a6ff;
+  --edge: clamp(16px, 4vw, 56px);
+  --face: 'Geist Variable', 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+  --mono: 'Cascadia Mono', 'Geist Mono', ui-monospace, monospace;
+  color-scheme: dark;
+}
+:root:has(#to-sable:checked) {
+  --sheet: #171128;
+  --ink: #f5f3fc;
+  --soft: #bdb6d6;
+  --line: rgb(255 255 255 / 0.14);
+  --key: rgb(255 255 255 / 0.12);
+  --round: 16px;
 }
 :root:has(#to-focus:checked) {
   --sheet: #f0f0f2;
@@ -40,100 +40,149 @@
   color-scheme: light;
 }
 *, *::before, *::after { box-sizing: border-box; }
-html { background: var(--sheet); scrollbar-color: var(--line) var(--sheet); }
-body { margin: 0; overflow-x: clip; background: var(--sheet); color: var(--ink); font: 400 16px/1.5 var(--face); -webkit-font-smoothing: antialiased; }
+html { background: var(--sheet); scrollbar-color: var(--soft) var(--sheet); scroll-padding-top: 20px; }
+body { max-width: 1640px; margin: auto; background: var(--sheet); color: var(--ink); font: 400 16px/1.5 var(--face); -webkit-font-smoothing: antialiased; }
 ::selection { background: var(--accent); color: var(--sheet); }
-img, video { display: block; width: 100%; height: auto; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+a { color: inherit; text-decoration-color: var(--soft); text-underline-offset: 4px; }
+a:hover, summary:hover { color: var(--accent); }
+img, video, canvas { display: block; width: 100%; height: auto; }
 h1, h2 { margin: 0; font-weight: 600; text-wrap: balance; }
 h2 { font-size: clamp(30px, 4.4vw, 60px); line-height: 1.05; letter-spacing: -0.03em; }
+summary { cursor: pointer; padding-block: 12px; }
+summary::marker { color: var(--accent); }
 
-/* The desktop fills the first view, down to the switch. It takes the whole
-   width where that leaves room for the switch, and else stands as a screen
-   does, with the page on both sides. */
-.desktop { display: grid; justify-items: center; }
-.desktop figure { margin: 0; display: grid; width: 100%; overflow: hidden; }
-.desktop figure img { grid-area: 1 / 1; aspect-ratio: 16 / 9; visibility: hidden; }
-@media (min-aspect-ratio: 1605 / 1000) {
-  .desktop figure { width: min(100vw - 2 * var(--edge), (100svh - 90px) * 16 / 9); border-radius: 0 0 var(--round) var(--round); }
-}
-:root:has(#to-sable:checked) .of-sable,
-:root:has(#to-dither:checked) .of-dither,
-:root:has(#to-focus:checked) .of-focus { visibility: visible; }
-.name { width: 100%; height: 90px; padding: 0 var(--edge); display: flex; align-items: center; }
-.name img { width: auto; height: 44px; }
-.name span { margin-left: 22px; color: var(--soft); font-size: 17px; font-weight: 400; }
+/* Fit one entire film frame and the controls, including on a laptop. */
+.cinema { width: min(100% - 2 * var(--edge), max(58vw, (100svh - 154px) * 16 / 9)); margin: auto; }
+header, .name, nav, .caption, .comparison { display: flex; align-items: center; }
+header, .caption, .comparison { justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; }
+header { position: relative; padding-block: 20px; }
+.name { gap: 14px; }
+.name img { width: auto; height: 38px; }
+.name span { color: var(--soft); font: 500 15px/1 var(--mono); }
 .name .pale { display: none; }
 :root:has(#to-focus:checked) .name .pale { display: block; }
 :root:has(#to-focus:checked) .name .dark { display: none; }
+nav { flex-wrap: wrap; gap: 0 clamp(14px, 2vw, 32px); }
+nav a { padding: 10px 0; font-weight: 500; text-decoration: none; }
+nav a:last-child { color: var(--accent); }
+nav a:hover { text-decoration: underline; }
+.cinema video { aspect-ratio: 16 / 9; background: #000; border-radius: var(--round); }
+.caption { padding-block: 8px; border-bottom: 1px solid var(--line); color: var(--soft); font-size: 15px; }
+.caption > a { color: var(--ink); padding-block: 11px; text-decoration: none; }
+.caption > a:hover { color: var(--accent); }
+.caption svg { width: 15px; height: 15px; vertical-align: -2px; margin-left: 6px; }
+.caption details[open] { flex-basis: 100%; border-top: 1px solid var(--line); }
+.caption ol { padding: 0; margin: 0 0 18px; list-style: none; display: grid; gap: 12px 30px; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); }
+.caption li { position: relative; padding-left: 58px; overflow-wrap: anywhere; }
+.caption time { position: absolute; left: 0; top: 0; font: 500 14px/1.6 var(--mono); color: var(--accent); }
+.caption b { display: block; color: var(--ink); font-weight: 600; }
+
+/* Still images open at their original size, also when the file is opened offline. */
+.features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding-inline: var(--edge); column-gap: clamp(28px, 4vw, 60px); }
+.features section { margin-top: clamp(64px, 7vw, 108px); }
+.features a { display: block; border-radius: var(--round); cursor: zoom-in; }
+.features img { border-radius: inherit; aspect-ratio: 16 / 9; }
+.features .head { margin: 22px 0 0; gap: 12px 18px; align-items: center; }
+.features h2 { font-size: clamp(28px, 3vw, 44px); }
+.features strong { color: var(--ink); font-weight: 500; }
+
+.desktop { width: min(100%, max(62vw, (100svh - 196px) * 16 / 9 + 2 * var(--edge))); margin-inline: auto; }
+.comparison { margin-bottom: clamp(20px, 2vw, 32px); }
+.comparison h2 { max-width: 19ch; font-size: clamp(30px, 3.4vw, 50px); }
+.desktop figure { margin: 0; display: grid; overflow: hidden; border-radius: var(--round); }
+.desktop figure img { grid-area: 1 / 1; aspect-ratio: 16 / 9; visibility: hidden; }
+.desktop figure .of-dither { visibility: visible; }
+:root:has(#to-sable:checked, #to-focus:checked) .desktop .of-dither { visibility: hidden; }
+:root:has(#to-sable:checked) .desktop .of-sable,
+:root:has(#to-focus:checked) .desktop .of-focus { visibility: visible; }
 
 /* The one switch. A choice is a raised piece of glass in Sable, a flat key
    with a printed edge in Dither and a line in Focus. */
-.styles { position: fixed; z-index: 2; left: 50%; bottom: 19px; translate: -50% 0; margin: 0; padding: 4px; border: 0; display: flex; border-radius: 14px; background: rgb(38 30 62 / 0.72); box-shadow: inset 0 0 0 1px var(--line), 0 12px 32px -12px rgb(0 0 0 / 0.5); backdrop-filter: blur(20px) saturate(1.5); }
+.styles { min-inline-size: 0; margin: 0; padding: 4px; border: 0; display: flex; border-radius: 14px; background: #261e3e; box-shadow: inset 0 0 0 1px var(--line); }
 .styles legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-.styles label { position: relative; min-width: 92px; padding: 10px 18px; border-radius: 10px; color: var(--soft); font-weight: 500; line-height: 24px; text-align: center; cursor: pointer; transition: color 0.16s; }
+.styles label { position: relative; flex: 1; padding: 10px clamp(12px, 2vw, 24px); border-radius: 10px; color: var(--soft); font-weight: 500; line-height: 24px; text-align: center; cursor: pointer; transition: color 0.16s; }
 .styles label:hover { color: var(--ink); }
-.styles input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.styles input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
 .styles label:has(:checked) { color: var(--ink); }
 .styles label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 :root:has(#to-sable:checked) .styles label:has(:checked) { background: linear-gradient(rgb(255 255 255 / 0.24), rgb(255 255 255 / 0.1)); box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.42), inset 0 0 0 1px rgb(255 255 255 / 0.12), 0 2px 6px rgb(0 0 0 / 0.28); }
-:root:has(#to-dither:checked) .styles { background: #0f0f12; border-radius: 10px; backdrop-filter: none; }
+:root:has(#to-dither:checked) .styles { background: #0f0f12; border-radius: 10px; }
 :root:has(#to-dither:checked) .styles label { border-radius: 7px; }
 :root:has(#to-dither:checked) .styles label:has(:checked) { background: radial-gradient(circle, var(--accent) 1px, transparent 1.4px) 0 100% / 5px 5px repeat-x, var(--key); }
 :root:has(#to-focus:checked) .styles { background: rgb(255 255 255 / 0.94); border-radius: 10px; }
 :root:has(#to-focus:checked) .styles label { border-radius: 6px; }
 :root:has(#to-focus:checked) .styles label:has(:checked) { box-shadow: inset 0 -2px 0 var(--ink); border-radius: 0; }
 
-/* The light comes out of the sun, as it does in the film. */
+/* The style change radiates from the sun on this desktop. */
 ::view-transition-old(root) { animation: none; }
 ::view-transition-new(root) { animation: dawn 0.95s cubic-bezier(0.5, 0, 0.3, 1); mix-blend-mode: normal; }
 @keyframes dawn { from { clip-path: circle(0 at var(--sun-x) var(--sun-y)); } to { clip-path: circle(var(--reach) at var(--sun-x) var(--sun-y)); } }
 
 /* Each part of the shell stands on the page where it stands on a screen. */
-main { padding-bottom: 150px; }
+main { padding-bottom: 80px; }
 section { margin-top: clamp(84px, 11vw, 176px); }
 .head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 24px; margin-bottom: clamp(20px, 2.6vw, 36px); }
 .head p { flex-basis: 100%; max-width: 62ch; margin: 0; color: var(--soft); font-size: clamp(16px, 1.3vw, 19px); text-wrap: pretty; }
 .keys { display: flex; gap: 6px; }
-kbd { min-width: 30px; padding: 3px 9px; border-radius: 6px; background: var(--key); box-shadow: inset 0 0 0 1px var(--line); color: var(--soft); font: 500 14px/22px var(--face); text-align: center; }
+kbd { min-width: 30px; padding: 3px 9px; border-radius: 6px; background: var(--key); box-shadow: inset 0 0 0 1px var(--line); color: var(--soft); font: 500 14px/22px var(--mono); text-align: center; }
 .wide { padding: 0 var(--edge); }
-.wide > :is(img, video) { border-radius: var(--round); }
-.wide > img + img { margin-top: clamp(12px, 1.6vw, 24px); }
-.film video { background: #000; aspect-ratio: 16 / 9; }
+.wide > :is(img, canvas) { border-radius: var(--round); }
+.wide > :is(img, canvas) + img { margin-top: clamp(12px, 1.6vw, 24px); }
 
 /* The Dock has the whole foot of the screen. */
 .foot .head { padding: 0 var(--edge); }
-.foot > img + img { width: calc(100% - 2 * var(--edge)); margin: clamp(12px, 1.6vw, 24px) auto 0; border-radius: var(--round); }
+.foot > :is(img, canvas) + img { width: calc(100% - 2 * var(--edge)); margin: clamp(12px, 1.6vw, 24px) auto 0; border-radius: var(--round); }
 
 /* The Notch hangs from an edge, and its name stands beside it. */
 .top { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2.2fr); align-items: end; padding: 0 var(--edge); gap: var(--edge); }
-.top img { border-radius: 0 0 var(--round) var(--round); }
+.top :is(img, canvas) { border-radius: 0 0 var(--round) var(--round); }
 .top .head, .left .head { flex-direction: column; margin: 0; gap: 16px; }
 .top .head p, .left .head p { flex-basis: auto; }
 
 /* The Side Notch comes out of the left edge. */
 .left { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr); align-items: center; gap: var(--edge); padding-right: var(--edge); }
-.left img { border-radius: 0 var(--round) var(--round) 0; }
+.left :is(img, canvas) { border-radius: 0 var(--round) var(--round) 0; }
 
 /* Search twice: as it is typed into, and what it finds. */
 .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: clamp(12px, 1.6vw, 24px); align-items: start; padding: 0 var(--edge); }
 .pair .head { grid-column: 1 / -1; margin-bottom: clamp(8px, 1vw, 12px); }
-.pair img { border-radius: var(--round); }
+.pair :is(img, canvas) { border-radius: var(--round); }
 
 .numbers { max-width: 1100px; margin-inline: auto; padding: 0 var(--edge); }
 .numbers .pale { display: none; }
 :root:has(#to-focus:checked) .numbers .pale { display: block; }
 :root:has(#to-focus:checked) .numbers .dark { display: none; }
 
+@media (min-width: 761px) and (max-width: 1024px) {
+  .features .head { align-items: flex-start; flex-direction: column; }
+  .features .head p { flex-basis: auto; }
+}
 @media (max-width: 760px) {
-  .name { height: 108px; flex-direction: column; justify-content: center; gap: 6px; }
-  .name span { margin: 0; font-size: 15px; }
-  .name img { height: 38px; }
-  .styles { bottom: 14px; }
-  .styles label { min-width: 84px; padding: 9px 12px; }
+  header { padding-block: 16px 8px; gap: 8px; }
+  nav { width: 100%; gap: 0 8px; font-size: 14px; justify-content: space-between; }
+  nav a:last-child { position: absolute; right: 0; top: 14px; }
+  nav a:first-child span { display: none; }
+  .cinema { width: calc(100% - 2 * var(--edge)); }
+  .caption { gap: 0 12px; }
+  .caption > a { font-size: 14px; }
+  .features { grid-template-columns: minmax(0, 1fr); }
+  .features .head { margin-top: 16px; }
+  .desktop { width: 100%; }
+  .comparison { align-items: flex-start; flex-direction: column; gap: 20px; }
+  .styles { width: min(100%, 340px); }
   .top, .left, .pair { grid-template-columns: minmax(0, 1fr); gap: 20px; }
   .top .head, .left .head { flex-direction: row; order: -1; }
   .top .head p, .left .head p { flex-basis: 100%; }
   .left .head { padding-left: var(--edge); }
+}
+@media (max-width: 389px) {
+  nav { font-size: 13px; }
+  .caption a span { display: none; }
+}
+@media (forced-colors: active) {
+  .styles label:has(:checked) { outline: 2px solid Highlight; outline-offset: -4px; }
+  .styles label:has(:focus-visible) { outline: 2px dashed CanvasText; outline-offset: 1px; }
 }
 @media (prefers-reduced-motion: reduce) {
   ::view-transition-new(root) { animation: none; }
@@ -142,76 +191,140 @@ kbd { min-width: 30px; padding: 3px 9px; border-radius: 6px; background: var(--k
 </style>
 </head>
 <body>
-<header class="desktop">
-  <figure>
-    <img class="of-sable" src="media/styles-sable.webp" width="1920" height="1080" alt="The desktop in the Sable style: glass surfaces over a lake at dusk" />
-    <img class="of-dither" src="media/styles-dither.webp" width="1920" height="1080" alt="The same desktop in the Dither style: black surfaces, and the lake printed in points of light" />
-    <img class="of-focus" src="media/styles-focus.webp" width="1920" height="1080" alt="The same desktop in the Focus style: white surfaces, and the lake drawn in lines" />
-  </figure>
+<header class="cinema">
   <h1 class="name">
     <img class="dark" src="media/sable-lockup-dark.png" alt="Sable" />
     <img class="pale" src="media/sable-lockup-light.png" alt="Sable" />
-    <span>One Windows 11 desktop, in three styles.</span>
+    <span>0.9.0</span>
   </h1>
+  <nav>
+    <a href="#files"><span>Sable </span>Files</a>
+    <a href="#switcher">Window switcher</a>
+    <a href="#tray">Notch Tray</a>
+    <a href="#captures">Captures</a>
+    <a href="#style">Style</a>
+  </nav>
 </header>
 
-<form>
-  <fieldset class="styles">
-    <legend>Style</legend>
-    <label><input type="radio" name="style" id="to-sable" checked />Sable</label>
-    <label><input type="radio" name="style" id="to-dither" />Dither</label>
-    <label><input type="radio" name="style" id="to-focus" />Focus</label>
-  </fieldset>
-</form>
-
 <main>
-  <section class="wide film" aria-label="Film">
-    <video src="media/sable-v08-tour.mp4" poster="media/tour-poster.webp" controls preload="none" playsinline></video>
+  <section class="cinema" aria-label="Film">
+    <video src="media/sable-v09-launch.mp4" poster="media/film-poster-v09.webp" controls preload="metadata" playsinline
+      width="1920" height="1080" aria-label="Sable 0.9.0 Launch Film" aria-details="transcript"></video>
+    <div class="caption">
+      <a href="media/sable-v09-launch.mp4">Watch the 40-second film<span> (1080p MP4)</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13 13 3M4 3h9v9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+      <details id="transcript">
+        <summary>Transcript</summary>
+        <ol>
+          <li><time datetime="PT0S">00:00</time><b>Sable 0.9 · for Windows 11</b>The Marten wakes a native Rust desktop shell across every edge.</li>
+          <li><time datetime="PT4S">00:04</time><b>Dock below, Notch above</b>Hover icons for live previews and open the Notch with Alt+`.</li>
+          <li><time datetime="PT8S">00:08</time><b>Alt+Space · Instant Search</b>Launch apps, calculate math, and stream local files from one bar.</li>
+          <li><time datetime="PT12S">00:12</time><b>Sable Files · Ctrl+\ · Tabs, split panes, and session restore</b>Work across native tabs, side-by-side splits, and optional 32-tab session restore.</li>
+          <li><time datetime="PT16S">00:16</time><b>Filter folders · Ctrl+F · ext:jpg,png · Alt+1 – Alt+9 · Peek inside ZIPs · Space</b>Inspect up to 2,000 ZIP entries with arrow keys before extracting.</li>
+          <li><time datetime="PT20S">00:20</time><b>Left Alt+Tab · Find an app or title · Space</b>Enable Replace Alt+Tab in Settings → Dock → Previews. To find a window, keep holding Left Alt in the switcher, press Space and type letters A–Z or digits.</li>
+          <li><time datetime="PT24S">00:24</time><b>Your tray, right up top</b>Star favorite tray apps, reorder them, or hide extras inside Sable.</li>
+          <li><time datetime="PT28S">00:28</time><b>Ctrl+Shift+4 · Ctrl+Shift+5 · Captures gallery</b>Frame any region, record MP4 clips, and zoom shots in Settings.</li>
+          <li><time datetime="PT32S">00:32</time><b>Dictate anywhere · Ctrl+Win · Approve agents</b>Hold Ctrl+Win to dictate and review Claude Code or Codex requests.</li>
+          <li><time datetime="PT36S">00:36</time><b>Sable 0.9 · Free, open source · github.com/UnifiedOblivion/Sable</b>Download the Windows 11 installer or portable ZIP on GitHub.</li>
+        </ol>
+      </details>
+    </div>
+  </section>
+
+  <div class="features">
+    <section id="files">
+      <a href="media/sable-files.webp"><img src="media/sable-files.webp" width="1920" height="1080" loading="lazy" alt="Sable Files with split panes" /></a>
+      <div class="head">
+        <h2>Sable Files</h2>
+        <span class="keys"><kbd>Ctrl</kbd><kbd>\</kbd></span>
+        <p>Work across native tabs, side-by-side splits, and optional 32-tab session restore. Press Ctrl+F for structured filters and Space for read-only ZIP previews.</p>
+      </div>
+    </section>
+    <section id="switcher">
+      <a href="media/window-switcher.webp"><img src="media/window-switcher.webp" width="1920" height="1080" loading="lazy" alt="Themed Left Alt+Tab window switcher" /></a>
+      <div class="head">
+        <h2>Window switcher</h2>
+        <span class="keys"><kbd>Left Alt</kbd><kbd>Tab</kbd></span>
+        <p>Enable <strong>Replace Alt+Tab</strong> in <strong>Settings → Dock → Previews</strong>. Group windows by app, then tap Space to filter open windows.</p>
+      </div>
+    </section>
+    <section id="tray">
+      <a href="media/notch-tray.webp"><img src="media/notch-tray.webp" width="1920" height="1080" loading="lazy" alt="Notch Tray" /></a>
+      <div class="head">
+        <h2>Notch Tray</h2>
+        <span class="keys"><kbd>Alt</kbd><kbd>`</kbd></span>
+        <p>The Notch <strong>Tray</strong> tab shows verified pinned and available live hidden icons. Star favorite tray apps, reorder them, or hide extras inside Sable.</p>
+      </div>
+    </section>
+    <section id="captures">
+      <a href="media/captures-gallery.webp"><img src="media/captures-gallery.webp" width="1920" height="1080" loading="lazy" alt="Captures gallery" /></a>
+      <div class="head">
+        <h2>Captures</h2>
+        <span class="keys"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>4</kbd></span>
+        <p>Search (Ctrl+F), zoom shots, and play MP4 clips in <strong>Settings → Captures</strong>, with save folder and hover-only recording controls in <strong>Saving &amp; recording</strong>.</p>
+      </div>
+    </section>
+  </div>
+
+  <section id="style" class="wide desktop">
+    <div class="comparison">
+      <h2>One Windows 11 desktop, in three styles.</h2>
+      <fieldset class="styles">
+        <legend>Style</legend>
+        <label><input type="radio" name="style" id="to-dither" checked />Dither</label>
+        <label><input type="radio" name="style" id="to-sable" />Sable</label>
+        <label><input type="radio" name="style" id="to-focus" />Focus</label>
+      </fieldset>
+    </div>
+    <figure>
+      <img class="of-sable" src="media/styles-sable.webp" loading="lazy" width="1920" height="1080" alt="The desktop in the Sable style, glass surfaces over a lake at dusk" />
+      <img class="of-dither" src="media/styles-dither.webp" loading="lazy" width="1920" height="1080" alt="The same desktop in the Dither style, black surfaces, and the lake printed in points of light" />
+      <img class="of-focus" src="media/styles-focus.webp" loading="lazy" width="1920" height="1080" alt="The same desktop in the Focus style, white surfaces, and the lake drawn in lines" />
+    </figure>
   </section>
 
   <section class="foot">
     <div class="head"><h2>Dock</h2><p>Icons lift under the pointer, and window previews grow straight out of them. Marks beneath each icon tell open, launching, active and waiting apps apart by shape.</p></div>
-    <img class="moves" src="media/dock.webp" loading="lazy" alt="Icons on the Dock rise under the pointer, and a window preview grows out of one of them" />
-    <img src="media/dock-marks.webp" loading="lazy" alt="The Dock in three styles, with the marks under its icons for windows that are open, starting or asking for attention, and an agent at work on one icon" />
+    <img class="moves" src="media/dock.webp" width="1244" height="510" loading="lazy" alt="Icons on the Dock rise under the pointer, and a window preview grows out of one of them" />
+    <img src="media/dock-marks.webp" width="1640" height="744" loading="lazy" alt="The Dock in three styles, with the marks under its icons for windows that are open, starting or asking for attention, and an agent at work on one icon" />
   </section>
 
   <section class="top">
     <div class="head"><h2>Notch</h2><span class="keys"><kbd>Ctrl</kbd><kbd>Win</kbd></span><p>Quiet at the top edge until you reach for it. Hold Ctrl+Win to dictate word by word into any app.</p></div>
-    <img class="moves" src="media/notch.webp" loading="lazy" alt="The Notch opens, listens, and writes down a spoken sentence word by word" />
+    <img class="moves" src="media/notch.webp" width="1224" height="692" loading="lazy" alt="The Notch opens, listens, and writes down a spoken sentence word by word" />
   </section>
 
   <section class="left">
-    <img class="moves" src="media/side-notch.webp" loading="lazy" alt="The Side Notch opens at the edge of the screen, an agent's question is approved, and its work is done" />
+    <img class="moves" src="media/side-notch.webp" width="1178" height="722" loading="lazy" alt="The Side Notch opens at the edge of the screen, an agent's question is approved, and its work is done" />
     <div class="head"><h2>Side Notch</h2><p>Tucked into the left or right edge for coding agents, notes and saved answers. Approve or deny requests without leaving the panel.</p></div>
   </section>
 
   <section class="pair">
     <div class="head"><h2>Search</h2><span class="keys"><kbd>Alt</kbd><kbd>Space</kbd></span><p>Press Alt+Space for apps, answers and streaming local files. Filter by category or preview a file without losing your query.</p></div>
-    <img class="moves" src="media/search.webp" loading="lazy" alt="Search grows out of its field as a word is typed, and lists the files with it in their names" />
-    <img src="media/files.webp" loading="lazy" alt="Search in the Dither style with five results for one word: a PDF, a picture, a table, a film and a drawing" />
+    <img class="moves" src="media/search.webp" width="1170" height="766" loading="lazy" alt="Search grows out of its field as a word is typed, and lists the files with it in their names" />
+    <img src="media/files.webp" width="1560" height="1020" loading="lazy" alt="Search in the Dither style with five results for one word: a PDF, a picture, a table, a film and a drawing" />
   </section>
 
   <section class="wide">
     <div class="head"><h2>Capture</h2><p>Freeze every display, frame a region with a pixel magnifier and adjust it with the mouse or arrow keys. Each shot flies to where it is kept.</p></div>
-    <img class="moves" src="media/capture.webp" loading="lazy" alt="A part of the screen is framed and copied, and the picture flies into the Notch" />
+    <img class="moves" src="media/capture.webp" width="1260" height="708" loading="lazy" alt="A part of the screen is framed and copied, and the picture flies into the Notch" />
   </section>
 
   <section class="wide">
     <div class="head"><h2>Widgets</h2><p>Ten kinds and 30 faces across the desktop, Dock and Hub. Desktop widgets stop reading and drawing whenever a window covers them.</p></div>
-    <img class="moves" src="media/widgets.webp" loading="lazy" alt="Six widgets turn to other faces one after another, and a timer runs out" />
-    <img src="media/widget-faces.webp" loading="lazy" alt="Six kinds of widget in three rows, each row in another style and each widget with another face" />
+    <img class="moves" src="media/widgets.webp" width="1210" height="652" loading="lazy" alt="Six widgets turn to other faces one after another, and a timer runs out" />
+    <img src="media/widget-faces.webp" width="1747" height="889" loading="lazy" alt="Six kinds of widget in three rows, each row in another style and each widget with another face" />
   </section>
 
   <section class="wide">
     <div class="head"><h2>Settings</h2><p>Every preview is drawn by the desktop’s own code. Switch styles, compare materials or change a setting straight from search.</p></div>
-    <img class="moves" src="media/settings.webp" loading="lazy" alt="Settings changes from Sable to Dither to Focus and back" />
-    <img src="media/looks.webp" loading="lazy" alt="Weather and clock widgets in seven looks side by side" />
+    <img class="moves" src="media/settings.webp" width="1560" height="960" loading="lazy" alt="Settings changes from Sable to Dither to Focus and back" />
+    <img src="media/looks.webp" width="1792" height="588" loading="lazy" alt="Weather and clock widgets in seven looks side by side" />
   </section>
 
   <section class="numbers">
-    <div class="head"><h2>Performance</h2><p>Measured across the whole shell on Windows 11 Pro.</p></div>
-    <img class="dark" src="media/benchmarks.svg" loading="lazy" alt="Measured performance" />
-    <img class="pale" src="media/benchmarks-light.svg" loading="lazy" alt="Measured performance" />
+    <div class="head"><h2><a href="performance.md">Performance</a></h2><p>Measured across the whole shell on Windows 11 Pro.</p></div>
+    <img class="dark" src="media/benchmarks.svg" width="960" height="572" loading="lazy" alt="Measured performance" />
+    <img class="pale" src="media/benchmarks-light.svg" width="960" height="572" loading="lazy" alt="Measured performance" />
   </section>
 </main>
 
@@ -220,15 +333,25 @@ kbd { min-width: 30px; padding: 3px 9px; border-radius: 6px; background: var(--k
 const still = matchMedia('(prefers-reduced-motion: reduce)')
 const root = document.documentElement
 const styles = [...document.querySelectorAll('[name=style]')]
-// showcase.html#focus opens in Focus.
-let shown = styles.find(s => s.id === 'to-' + location.hash.slice(1)) ?? styles[0]
+// A local link can open a specific style directly.
+function fromHash() {
+  return styles.find(s => s.id === 'to-' + location.hash.slice(1))
+}
+let shown = fromHash() ?? styles[0]
 shown.checked = true
+if (fromHash()) document.querySelector('.desktop').scrollIntoView()
+addEventListener('hashchange', () => {
+  if (!fromHash()) return
+  shown = fromHash()
+  shown.checked = true
+  document.querySelector('.desktop').scrollIntoView()
+})
 
-/** Where the sun is on the page: in the picture, or behind the switch once the picture is out of sight. */
+/** Fall back to the selected button if the sun is off screen. */
 function sun() {
   const picture = document.querySelector('.desktop figure').getBoundingClientRect()
   const at = [picture.left + picture.width * 0.548, picture.top + picture.height * 0.467]
-  if (at[1] > 0) return at
+  if (at[1] > 0 && at[1] < innerHeight) return at
   const button = shown.parentElement.getBoundingClientRect()
   return [button.left + button.width / 2, button.top + button.height / 2]
 }
@@ -244,26 +367,29 @@ document.querySelector('.styles').addEventListener('change', e => {
   root.style.setProperty('--sun-x', x + 'px')
   root.style.setProperty('--sun-y', y + 'px')
   root.style.setProperty('--reach', Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y)) + 'px')
-  document.startViewTransition(() => { next.checked = true })
+  document.startViewTransition(() => { shown.checked = true })
 })
 
-/** Whoever asked for less motion sees the first picture of each loop. */
-function hold(image) {
+// Canvas draws the first frame of an animated image. Keep native lazy
+// loading, and put the loops back if the preference changes.
+for (const image of document.querySelectorAll('.moves')) {
   const first = document.createElement('canvas')
-  first.width = image.naturalWidth
-  first.height = image.naturalHeight
-  first.getContext('2d').drawImage(image, 0, 0)
-  first.setAttribute('role', 'img')
-  first.setAttribute('aria-label', image.alt)
-  first.style.cssText = 'display:block;width:100%;height:auto'
-  image.replaceWith(first)
-}
-if (still.matches) {
-  for (const image of document.querySelectorAll('.moves')) {
-    image.loading = 'eager'
-    if (image.complete && image.naturalWidth) hold(image)
-    else image.addEventListener('load', () => hold(image), { once: true })
+  function motion() {
+    if (!still.matches) {
+      if (first.isConnected) first.replaceWith(image)
+      return
+    }
+    if (!image.complete || !image.naturalWidth || !image.isConnected) return
+    first.width = image.naturalWidth
+    first.height = image.naturalHeight
+    first.getContext('2d').drawImage(image, 0, 0)
+    first.setAttribute('role', 'img')
+    first.setAttribute('aria-label', image.alt)
+    image.replaceWith(first)
   }
+  image.addEventListener('load', motion)
+  still.addEventListener('change', motion)
+  motion()
 }
 </script>
 </body>
