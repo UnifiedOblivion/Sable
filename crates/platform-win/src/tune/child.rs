@@ -395,7 +395,9 @@ pub fn elevated(s: &Setting, state: &str) -> Res<()> {
     let exe = std::env::current_exe().map_err(|_| Fault::Page)?;
     let exe = HSTRING::from(exe.as_path());
     let args = HSTRING::from(format!("{FLAG} admin {} \"{state}\"", s.id));
+    let owner = crate::shell::Owner::new(crate::shell::Prompt::Setting);
     let mut how = SHELLEXECUTEINFOW {
+        hwnd: owner.0,
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
         lpVerb: w!("runas"),

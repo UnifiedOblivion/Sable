@@ -112,6 +112,113 @@ fn plain(w: f32, h: f32) -> Frame {
 }
 
 #[test]
+#[ignore = "writes pictures to SABLE_STILLS"]
+fn review_direct_approval() {
+    let dir = std::path::PathBuf::from(std::env::var_os("SABLE_STILLS").unwrap());
+    assert!(platform_win::files::allowed(&dir));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = shell(Some(false));
+    let delay = Duration::from_millis(500);
+    let body = (1..=14)
+        .map(|i| format!("{i}. Compare the two local drafts and save the changes for review.\n"))
+        .collect::<String>();
+    let request = AgentSession {
+        id: "sample".into(),
+        harness: AgentHarness::Codex,
+        state: AgentStatus::Waiting,
+        approval_id: Some("review".into()),
+        pending_prompt: Some(format!("{body}Keep the originals.")),
+        project: "Studio / Field notes".into(),
+        ..Default::default()
+    };
+    for style in [
+        InterfaceStyle::Dither,
+        InterfaceStyle::Sable,
+        InterfaceStyle::Focus,
+    ] {
+        for (name, material) in [
+            ("dark", Material::PitchObsidian),
+            ("light", Material::LightLiquidGlass),
+        ] {
+            let app = &mut s.app;
+            let prefs = &mut app.bar.prefs;
+            prefs.interface_style = style;
+            prefs.material = material;
+            prefs.looks.notch.inherit = true;
+            prefs.focus_desktop = true;
+            app.layout().unwrap();
+            let p = app.palettes[NOTCH];
+            let r = &app.renderer;
+            let mut n = hub(3);
+            App::style_island(
+                &mut n,
+                &app.bar.prefs,
+                app.bar.prefs.accent_on(SurfaceId::Notch),
+            );
+            n.agents.rows = [request.clone()].into();
+            n.agents.approval = Some(island::Approval::new(r, request.clone(), 420., 5, delay));
+            let mut n = settled(n);
+            let first = r.snapshot(500., 250., 1., |c| n.draw(c, p)).unwrap();
+            for _ in 0..100 {
+                n.agents.approval.as_mut().unwrap().turn(true);
+            }
+            let waiting = r.snapshot(500., 250., 1., |c| n.draw(c, p)).unwrap();
+            let now = || Instant::now() + delay;
+            assert!(n.agents.approval.as_mut().unwrap().tick(now()));
+            let last = r.snapshot(500., 250., 1., |c| n.draw(c, p)).unwrap();
+            let side = &mut app.side_notch;
+            (side.away, side.open, side.view, side.always) = (false, true, SideView::Live, true);
+            for _ in 0..60 {
+                side.update(1. / 60., true);
+            }
+            let (width, rows) = side.review_size();
+            side.set_approval(Some(island::Approval::new(
+                r,
+                request.clone(),
+                width,
+                rows,
+                delay,
+            )));
+            for _ in 0..60 {
+                side.update(1. / 60., true);
+            }
+            let (w, h) = side.area();
+            for _ in 0..100 {
+                side.approval.as_mut().unwrap().turn(true);
+            }
+            let locked = r
+                .snapshot(w, h, 1., |c| side.draw(c, reading(p), side.tint))
+                .unwrap();
+            assert!(side.unlock_review(now()));
+            let edge = r
+                .snapshot(w, h, 1., |c| side.draw(c, reading(p), side.tint))
+                .unwrap();
+            let height = (2. * h).max(780.);
+            let sheet = r
+                .snapshot(500. + w, height, 1., |c| {
+                    c.fill(
+                        0.,
+                        0.,
+                        500. + w,
+                        height,
+                        0.,
+                        if p.light { 0xc6d1e3 } else { 0x31364c },
+                        1.,
+                    );
+                    let top = (height - 750.) / 4.;
+                    c.image(&first, 0., top, 500., 250.);
+                    c.image(&waiting, 0., 2. * top + 250., 500., 250.);
+                    c.image(&last, 0., 3. * top + 500., 500., 250.);
+                    c.image(&locked, 500., 0., w, h);
+                    c.image(&edge, 500., height - h, w, h);
+                })
+                .unwrap();
+            let path = dir.join(format!("approval-{style:?}-{name}.png"));
+            std::fs::write(path, render::encode_png(&sheet).unwrap()).unwrap();
+        }
+    }
+}
+#[test]
 #[ignore = "writes pictures to SABLE_REVIEW"]
 fn review_access() {
     let Some(dir) = std::env::var_os("SABLE_REVIEW").map(std::path::PathBuf::from) else {

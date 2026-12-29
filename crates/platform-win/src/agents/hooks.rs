@@ -829,6 +829,14 @@ fn ingest(
             Status::Working => "In progress".into(),
             Status::Waiting if tool == "AskUserQuestion" => "Answer in host".into(),
             Status::Waiting if tool == "ExitPlanMode" => "Review the plan in host".into(),
+            Status::Waiting
+                if event == "PermissionRequest"
+                    && (prompt.len() > 1000
+                        || prompt.trim().is_empty()
+                        || prompt.contains('\0')) =>
+            {
+                "Full request only in host".into()
+            }
             Status::Waiting => "Review in host".into(),
             Status::Completed => "Completed".into(),
             Status::Error => "Check the host app".into(),
@@ -840,7 +848,7 @@ fn ingest(
             && live.is_some()
             && v["interactive"] != false
             && matches!(h, AgentHarness::Claude | AgentHarness::Codex)
-            && !prompt.is_empty()
+            && !prompt.trim().is_empty()
             && prompt.len() <= 1000
             && !prompt.contains('\0');
         s.pending_prompt = interactive.then_some(prompt);
@@ -1156,6 +1164,12 @@ mod tests {
             started
         );
         // A question is answered in the host: no Approve, and no hook left waiting.
+        send(
+            "PermissionRequest",
+            json!({"pending_prompt": "x".repeat(1001)}),
+        );
+        assert_eq!(row().detail, "Full request only in host");
+        assert!(row().request().is_none() && row().pending_prompt.is_none());
         send(
             "PermissionRequest",
             json!({"tool_name":"AskUserQuestion","tool_input":{"questions":[]}}),
@@ -1484,6 +1498,29 @@ mod tests {
             drop(watch);
             while take() {}
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn a_stale_or_expired_review_cannot_answer() {
+        let dir = temp();
+        let store = Store::at(dir.clone()).unwrap();
+        let mut row = Session {
+            id: "session".into(),
+            approval_id: Some("first".into()),
+            pending_prompt: Some("Run the tests".into()),
+            state: Status::Waiting,
+            updated_at: seconds(),
+            ..Default::default()
+        };
+        store.save(&row).unwrap();
+        let was = row.clone();
+        row.pending_prompt = Some("Run another test".into());
+        store.save(&row).unwrap();
+        assert!(store.decide(&was, true).is_err());
+        row.updated_at = seconds() - 601;
+        store.save(&row).unwrap();
+        assert!(store.decide(&row, true).is_err());
+        assert!(!dir.join("decisions").exists());
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

@@ -785,6 +785,14 @@ pub fn suite_items(i: usize) -> Vec<Item> {
     }
     items
 }
+pub fn file_items() -> Vec<Item> {
+    let mut items = generic_items(true);
+    items.insert(
+        1,
+        Item::new(Location, "Show in folder", Glyph::FolderOpen, ""),
+    );
+    items
+}
 pub fn generic_items(file: bool) -> Vec<Item> {
     vec![
         Item::new(Primary, "Open", Glyph::External, "Enter"),

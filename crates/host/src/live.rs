@@ -292,6 +292,7 @@ impl App {
         }
     }
     pub fn receive_files(&mut self) {
+        self.search.dirty |= self.bar.check_destination();
         let Some(worker) = &mut self.bar.files else {
             return;
         };

@@ -82,7 +82,9 @@ impl App {
         }
         self.preview_wheel = Some((time, raw, delta));
         let island = self.screens[s].island_mut();
-        if island.state == State::Steps {
+        if let Some(a) = &mut island.agents.approval {
+            a.turn(delta < 0.);
+        } else if island.state == State::Steps {
             island.scroll_steps(delta)
         } else {
             island.scroll_preview(delta)
@@ -102,6 +104,7 @@ impl App {
                 if let Some((surface, island)) = screen.notch.as_mut().filter(|_| s != at) {
                     if matches!(island.state, State::Active | State::Expanded) {
                         island.hover.target = None;
+                        island.agents.approval = None;
                         island.state = State::Rest;
                         surface.dirty = true
                     }
@@ -114,6 +117,7 @@ impl App {
             island.alternate_hub = false;
         }
         if state != State::Expanded {
+            island.agents.approval = None;
             // The power choices never wait behind a closed panel.
             island.tray.power = false;
             island.tray.armed = None;
@@ -338,11 +342,18 @@ impl App {
     }
     fn app_action(&mut self, a: &discovery::Application, action: Action, args: &str) -> bool {
         let ok = match action {
-            Action::New => a.invoke(true, args),
-            Action::Admin => a.elevate(args),
+            Action::Primary | Action::New | Action::Admin => {
+                let (a, args) = (a.clone(), args.to_owned());
+                hand_off(move || {
+                    if action == Action::Admin {
+                        a.elevate(&args)
+                    } else {
+                        a.invoke(action == Action::New, &args)
+                    }
+                })
+            }
             Action::Quit => a.close_windows() > 0,
             Action::Location => a.reveal(),
-            Action::Primary => a.invoke(false, args),
             _ => false,
         };
         if !ok {
@@ -454,6 +465,35 @@ impl App {
             self.bar.status = format!("Dock full ({} items)", storage::MAX_PINS)
         }
     }
+    // A browser handoff has no voice job to wait for or finish.
+    pub(super) fn search_web(&mut self, open: impl FnOnce(&str, &str) -> bool) -> Result<()> {
+        // The row under the results searches for what was typed.
+        // The command found by name asks for a term first.
+        if self.bar.argument.is_none() && !self.bar.web_row {
+            self.bar.argument = Some(String::new());
+            return Ok(());
+        }
+        let term = self
+            .bar
+            .argument
+            .as_deref()
+            .unwrap_or(&self.bar.query)
+            .trim();
+        if term.is_empty() {
+            self.bar.status = "Enter a search term".into();
+            return Ok(());
+        }
+        let encoded = term
+            .bytes()
+            .map(|b| format!("%{b:02X}"))
+            .collect::<String>();
+        if !open(&format!("https://www.bing.com/search?q={encoded}"), "") {
+            self.bar.status = "Browser unavailable".into();
+            return Ok(());
+        }
+        self.bar.remember();
+        self.close(false, false)
+    }
     fn invoke(&mut self, action: Action) -> Result<()> {
         use Action::*;
         self.search.dirty = true;
@@ -520,7 +560,7 @@ impl App {
             };
             return self.copy_result(&text, false, true);
         }
-        if action == Location && e.file_info.is_some() {
+        if action == Location && self.bar.file_actions(e) {
             if !folders::reveal(std::path::Path::new(&*e.target)) {
                 self.bar.status = "Unable to show this file in its folder".into();
                 return Ok(());
@@ -614,35 +654,7 @@ impl App {
                     self.toggle_voice_click(voice::pipeline::Mode::Ask { web_search: true });
                     return Ok(());
                 }
-                "web" => {
-                    // The row under the results searches for what was typed.
-                    // The command found by name asks for a term first.
-                    if self.bar.argument.is_none() && !self.bar.web_row {
-                        self.bar.argument = Some(String::new());
-                        return Ok(());
-                    }
-                    let term = self
-                        .bar
-                        .argument
-                        .as_deref()
-                        .unwrap_or(&self.bar.query)
-                        .trim();
-                    if term.is_empty() {
-                        self.bar.status = "Enter a search term".into();
-                        return Ok(());
-                    }
-                    let encoded = term
-                        .bytes()
-                        .map(|b| format!("%{b:02X}"))
-                        .collect::<String>();
-                    if !launch(&format!("https://www.bing.com/search?q={encoded}"), "") {
-                        self.bar.status = "Browser unavailable".into();
-                        return Ok(());
-                    }
-                    self.voice(avatar::Mood::Searching);
-                    self.bar.remember();
-                    return self.close(false, false);
-                }
+                "web" => return self.search_web(launch),
                 "hub" => self.open_default_tab(),
                 target @ ("capture" | "screen" | "ocr") => {
                     let mode = match target {
@@ -698,7 +710,16 @@ impl App {
             self.change_control(i, value);
             return Ok(());
         }
-        if !launch(&e.target, "") {
+        if self.bar.missing(e) {
+            self.bar.refresh();
+            return Ok(());
+        }
+        let opened = if self.bar.file_actions(e) {
+            self.bar.open_file(e)
+        } else {
+            launch(&e.target, "")
+        };
+        if !opened {
             self.bar.status = "Unable to open on this PC".into();
             return Ok(());
         }
@@ -736,7 +757,11 @@ impl App {
         Ok(())
     }
     fn tab(&mut self) -> Result<()> {
-        if self.bar.selected().is_some_and(|e| e.file_info.is_some()) {
+        if self
+            .bar
+            .selected()
+            .is_some_and(|e| self.bar.file_actions(e))
+        {
             return Ok(());
         }
         if self.bar.selected().is_none() && self.bar.answer.is_none() {
@@ -1076,6 +1101,9 @@ impl App {
             }
             Control::Tab(i) => {
                 let island = self.island_mut();
+                if i != 3 {
+                    island.agents.approval = None;
+                }
                 island.tab = i;
                 island.tray.power = false;
                 island.tray.armed = None;
@@ -1103,6 +1131,7 @@ impl App {
                 a.page = (a.page + 1) % a.pages()
             }
             Control::Decision(at, yes) => self.agent_action(at, Some(yes)),
+            Control::Review(action) => self.review_press(action, false),
             Control::WriteDecision(approve) => self.decide_write(approve),
             Control::FocusAgent(at) => self.agent_action(at, None),
             Control::Item(i) => return self.shelf_menu(self.notch_at, i),
@@ -2113,6 +2142,7 @@ impl App {
                         WM_QUIT => return Ok(()),
                         WEB_MESSAGE => self.settings_messages()?,
                         agents::CHANGED => self.refresh_agents(),
+                        agents::DISPATCHED => self.dispatched(),
                         EDITOR_EVENT => self.editor_messages()?,
                         RECORD_EVENT => self.record_messages(),
                         RESCAN => self.scan(),
@@ -2122,6 +2152,31 @@ impl App {
                             self.sync_hub()
                         }
                         FILES_READY => self.receive_files(),
+                        OPEN_FAILED => {
+                            self.notice("Couldn’t open it. Check the path or the default app.")
+                        }
+                        WINDOWS_PROMPT => {
+                            use platform_win::shell::Prompt;
+                            let says = if msg.wParam.0 == Prompt::Security as usize {
+                                "Windows is waiting for an answer."
+                            } else {
+                                "Windows is asking for administrator permission."
+                            };
+                            // While Ask is changing a setting its progress
+                            // occupies the place where a notice would go.
+                            if msg.wParam.0 == Prompt::Setting as usize
+                                && self.deed_steps().running()
+                                && !self.deed_steps().asks()
+                            {
+                                self.deed_now(voice::acts::Line {
+                                    says: says.into(),
+                                    app: None,
+                                    at: voice::acts::At::Doing,
+                                })
+                            } else {
+                                self.notice(says)
+                            }
+                        }
                         BIN_CHANGED => self.bin_changed(),
                         UPDATE_READY => self.update_ready(),
                         media::READY => self.media_ready(),
@@ -2151,7 +2206,8 @@ impl App {
                             mouse_told = true;
                             if let Some(s) = self.listener() {
                                 let surface = self.screens[s].notch_surface();
-                                if self.screens[s].island().live_preview.is_some()
+                                if (self.screens[s].island().live_preview.is_some()
+                                    || self.screens[s].island().agents.approval.is_some())
                                     && WindowFromPoint(msg.pt) == surface.hwnd()
                                 {
                                     if let Some(delta) = edges::raw_wheel(msg.lParam) {

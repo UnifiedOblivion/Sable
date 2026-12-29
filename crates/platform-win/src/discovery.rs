@@ -4,8 +4,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+#[cfg(test)]
+use windows::core::{w, PCWSTR};
 use windows::{
-    core::{w, Interface, BOOL, GUID, HSTRING, PCWSTR, PWSTR},
+    core::{Interface, BOOL, GUID, HSTRING, PWSTR},
     Win32::{
         Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
         Storage::{
@@ -79,7 +81,7 @@ impl Application {
     }
     pub fn reveal(&self) -> bool {
         let path = Path::new(&self.target);
-        self.source != "MSIX" && path.is_absolute() && path.exists() && folders::reveal(path)
+        self.source != "MSIX" && path.is_absolute() && folders::reveal(path)
     }
     pub fn close_windows(&self) -> usize {
         self.windows
@@ -120,22 +122,7 @@ impl Application {
                 })
                 .is_ok();
             }
-            let cwd = HSTRING::from(&self.cwd);
-            let dir = if self.cwd.is_empty() {
-                PCWSTR::null()
-            } else {
-                PCWSTR(cwd.as_ptr())
-            };
-            ShellExecuteW(
-                None,
-                if elevate { w!("runas") } else { w!("open") },
-                &HSTRING::from(&self.target),
-                &HSTRING::from(args.trim()),
-                dir,
-                SW_SHOWNORMAL,
-            )
-            .0 as isize
-                > 32
+            crate::shell::open(&self.target, args.trim(), &self.cwd, elevate).is_ok()
         }
     }
 }

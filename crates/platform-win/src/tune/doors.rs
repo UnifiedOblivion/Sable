@@ -167,21 +167,10 @@ pub fn system32(name: &str) -> std::path::PathBuf {
 /// Open something of Windows: a page, or a program of its own folder.
 pub fn start(what: &str, args: &str) -> Res<()> {
     may()?;
-    let args = HSTRING::from(args);
-    let done = unsafe {
-        ShellExecuteW(
-            None,
-            w!("open"),
-            &HSTRING::from(what),
-            &args,
-            None,
-            SW_SHOWNORMAL,
-        )
-    };
-    match done.0 as isize {
-        n if n > 32 => Ok(()),
-        5 => Err(Fault::Refused),
-        n => Err(Fault::Failed(n as u32)),
+    match crate::shell::open(what, args, "", false) {
+        Ok(()) => Ok(()),
+        Err(e) if e.code() == ERROR_ACCESS_DENIED.to_hresult() => Err(Fault::Refused),
+        Err(e) => Err(e.into()),
     }
 }
 

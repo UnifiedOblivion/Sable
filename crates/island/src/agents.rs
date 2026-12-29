@@ -13,6 +13,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub struct Agents {
     pub rows: Arc<[AgentSession]>,
+    pub approval: Option<Approval>,
     pub now: u64,
     pub time: f32,
     pub page: usize,
@@ -232,6 +233,9 @@ impl Agents {
     /// The top of the line under the rows. The fullest page sets it, so the
     /// way on does not move as the pages turn.
     pub(super) fn foot(&self) -> f32 {
+        if let Some(a) = &self.approval {
+            return FIRST + a.height() - FOOT;
+        }
         if self.rows.is_empty() {
             return FIRST + 76.;
         }
@@ -306,6 +310,9 @@ impl Agents {
             .map(|slot| (slot, &self.rows[slot.index]))
     }
     pub(super) fn visible_states(&self) -> (bool, bool, bool) {
+        if self.approval.is_some() {
+            return (false, false, false);
+        }
         let (mut working, mut waiting, mut completed) = (false, false, false);
         let mut mark = |state: AgentStatus| match state {
             AgentStatus::Working => working = true,
@@ -358,6 +365,9 @@ impl Agents {
         [(left - 8. - no, top, no, h), (left, top, yes, h)]
     }
     pub(super) fn control(&self, x: f32, y: f32) -> Option<Control> {
+        if let Some(a) = &self.approval {
+            return a.hit(x - LEFT, y - FIRST).map(Control::Review);
+        }
         let foot = self.foot();
         let key = |(l, w): (f32, f32)| within((l, foot, w, FOOT), x, y);
         if key(DISPATCH) {
@@ -798,6 +808,26 @@ impl Island {
     }
     pub(super) fn agent_rows(&self, c: &Canvas, p: Palette) {
         let a = &self.agents;
+        if let Some(review) = &a.approval {
+            review.draw(c, p, LEFT, FIRST);
+            for (action, (x, y, w, h)) in review.buttons() {
+                let k = Control::Review(action);
+                let bounds = (LEFT + x, FIRST + y, w, h);
+                c.fade(review.opacity(action), || {
+                    self.button(c, k, bounds, c.pill(h), || {
+                        self.answer(
+                            c,
+                            p,
+                            bounds,
+                            action.label(),
+                            action == Review::Cancel,
+                            self.heat(k),
+                        )
+                    })
+                });
+            }
+            return;
+        }
         if a.rows.is_empty() {
             let (title, hint) = if a.paused {
                 (

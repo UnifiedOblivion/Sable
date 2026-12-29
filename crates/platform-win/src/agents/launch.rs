@@ -525,17 +525,7 @@ impl Task {
             store.save(&row)?;
         }
         if let Some(url) = link {
-            let result = unsafe {
-                windows::Win32::UI::Shell::ShellExecuteW(
-                    None,
-                    windows::core::w!("open"),
-                    &HSTRING::from(url),
-                    None,
-                    &HSTRING::from(self.project.as_os_str()),
-                    SW_SHOWNORMAL,
-                )
-            };
-            if result.0 as isize > 32 {
+            if crate::shell::open(&url, "", &row.project, false).is_ok() {
                 return Ok(());
             }
             row.state = Status::Error;

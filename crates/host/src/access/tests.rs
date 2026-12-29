@@ -1030,6 +1030,228 @@ impl Shell {
     }
 }
 #[test]
+fn direct_web_search_finishes_at_handoff() {
+    let mut s = shell(Some(false));
+    for named_command in [false, true] {
+        s.app.visible = true;
+        s.app.bar.set("ab");
+        s.app.bar.web_row = !named_command;
+        if named_command {
+            s.app.bar.argument = Some("ab".into());
+        }
+        s.app.search_web(|_, _| false).unwrap();
+        assert_eq!(s.app.bar.status, "Browser unavailable");
+        assert!(s.app.visible);
+        s.app
+            .search_web(|url, args| {
+                assert!(url.ends_with("?q=%61%62") && args.is_empty());
+                true
+            })
+            .unwrap();
+        assert!(!s.app.visible);
+        assert_eq!(s.app.island().state, State::Rest);
+    }
+}
+#[test]
+fn direct_approval_keeps_the_shell_running() {
+    let mut s = shell(Some(false));
+    s.app.agents.rows = [AgentSession {
+        id: "review".into(),
+        state: AgentStatus::Waiting,
+        project: "Studio".into(),
+        approval_id: Some("request".into()),
+        updated_at: platform_win::agents::seconds(),
+        pending_prompt: Some("Build the index\nand check the results".into()),
+        ..Default::default()
+    }]
+    .into();
+    s.app.sync_agents();
+    // The attention sign and the Agents tab lead to the same controls.
+    s.app.island_mut().agents.paused = false;
+    s.app.island_mut().agents.priority = platform_win::preferences::AgentEarPriority::AlwaysShow;
+    s.app.open_default_tab();
+    assert_eq!(s.app.island().tab, 3);
+    s.settle();
+    s.app.bar.prefs.agent_approvals = true;
+    let place = Place::Notch(s.app.notch_at);
+    s.app
+        .keys_on(place, What::Notch(Control::Decision(0, true)))
+        .unwrap();
+    s.app.bar.writable = true;
+    s.press(VK_RETURN);
+    s.app.bar.writable = false;
+    s.settle();
+    let tree = notch(s.app.island());
+    named(&tree, "Cancel");
+    assert!(
+        !named(&tree, "Confirm approval").reachable(),
+        "Approve is still locked"
+    );
+    assert!(named(&tree, "Confirm approval")
+        .help
+        .contains("and check the results"));
+    let point = named(&tree, "Confirm approval").point;
+    let (window, root) = given(tree);
+    let root: IRawElementProviderFragmentRoot = root.cast().unwrap();
+    let approve: IRawElementProviderSimple =
+        unsafe { root.ElementProviderFromPoint(point.x as f64, point.y as f64) }
+            .unwrap()
+            .cast()
+            .unwrap();
+    let enabled = || {
+        bool::try_from(&unsafe { approve.GetPropertyValue(UIA_IsEnabledPropertyId) }.unwrap())
+            .unwrap()
+    };
+    assert!(!enabled());
+    let invoke: IInvokeProvider = unsafe { approve.GetPatternProvider(UIA_InvokePatternId) }
+        .unwrap()
+        .cast()
+        .unwrap();
+    assert_eq!(
+        unsafe { invoke.Invoke() }.unwrap_err().code().0 as u32,
+        UIA_E_ELEMENTNOTENABLED
+    );
+    assert_eq!(
+        s.at(),
+        Some((place, What::Notch(Control::Review(island::Review::Cancel))))
+    );
+    // A second click landing on the new button cannot consume the review.
+    s.app
+        .island_click(Control::Review(island::Review::Confirm))
+        .unwrap();
+    assert!(s.app.island().agents.approval.is_some());
+    // A worker wakes the same queue as the live event loop. While the
+    // question waits we can drain it, edit Search and tick the other surfaces.
+    let ready = crate::native::FILES_READY;
+    let task = crate::live::Worker::start(ready, || 7).unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(3);
+    while !unsafe { PeekMessageW(&mut MSG::default(), None, ready, ready, PM_REMOVE).as_bool() } {
+        assert!(std::time::Instant::now() < until);
+        std::thread::yield_now();
+    }
+    s.app.receive_files();
+    assert_eq!(task.join(), Some(7));
+    s.app.bar.set("clock");
+    s.app.dock_mut().update(1., true);
+    s.settle();
+    assert_eq!(s.app.bar.query, "clock");
+    assert!(s.app.island().agents.approval.is_some());
+    let at = s.app.notch_at;
+    s.app.screens[at].notch_surface_mut().dirty = false;
+    let deadline = s
+        .app
+        .island()
+        .agents
+        .approval
+        .as_ref()
+        .unwrap()
+        .deadline()
+        .unwrap();
+    assert!(s.app.agent_timeout(30.) < 30.);
+    s.app.review_clock(deadline);
+    assert!(s.app.screens[at].notch_surface().dirty);
+    let tree = notch(s.app.island());
+    assert!(named(&tree, "Confirm approval").reachable());
+    assert!(named(&tree, "Deny").reachable());
+    known(window.hwnd()).unwrap().give(Arc::new(tree));
+    assert!(enabled());
+    unsafe { invoke.Invoke() }.unwrap();
+    assert_eq!(held(&known(window.hwnd()).unwrap().state).jobs.len(), 1);
+    s.press(VK_ESCAPE);
+    assert!(s.app.island().agents.approval.is_none());
+    assert_eq!(s.app.island().state, State::Expanded);
+}
+#[test]
+fn direct_review_on_the_side_tracks_the_exact_request() {
+    let mut s = shell(Some(false));
+    let row = AgentSession {
+        id: "review".into(),
+        state: AgentStatus::Waiting,
+        project: "Studio".into(),
+        approval_id: Some("request".into()),
+        updated_at: platform_win::agents::seconds(),
+        pending_prompt: Some(format!(
+            "{}\nLast line",
+            "Review the local draft.\n".repeat(26)
+        )),
+        ..Default::default()
+    };
+    s.app.agents.rows = [row.clone()].into();
+    s.app.side_notch.items = vec![side::Item {
+        tone: side::Tone::Waiting,
+        target: side::Target::Agent(0),
+        title: "Review".into(),
+        asks: true,
+        ..Default::default()
+    }];
+    s.app.open_side_page(SideView::Live);
+    s.settle();
+    s.app
+        .keys_on(Place::Side, What::Side(side::Hit::Decide(0, true)))
+        .unwrap();
+    s.app.bar.prefs.agent_approvals = true;
+    s.app.bar.writable = true;
+    s.press(VK_RETURN);
+    s.settle();
+    let list = |s: &Shell| {
+        let n = &s.app.side_notch;
+        side_list(n, frame(n.area().0, n.area().1))
+    };
+    assert!(named(&list(&s), "Next").help.ends_with("Last line"));
+    assert_eq!(
+        s.at(),
+        Some((
+            Place::Side,
+            What::Side(side::Hit::Review(island::Review::Cancel))
+        ))
+    );
+    for _ in 0..8 {
+        s.press(VK_NEXT);
+    }
+    assert!(!named(&list(&s), "Confirm approval").enabled);
+    assert!(!named(&list(&s), "Deny").enabled);
+    s.app.agents.rows = [AgentSession {
+        updated_at: row.updated_at + 1,
+        activity: "Checking".into(),
+        ..row.clone()
+    }]
+    .into();
+    s.app.sync_agents();
+    s.app.side.dirty = false;
+    let deadline = s
+        .app
+        .side_notch
+        .approval
+        .as_ref()
+        .unwrap()
+        .deadline()
+        .unwrap();
+    assert!(s.app.agent_timeout(30.) < 30.);
+    s.app.review_clock(deadline);
+    assert!(s.app.side.dirty);
+    assert!(named(&list(&s), "Confirm approval").reachable());
+    assert!(named(&list(&s), "Deny").reachable());
+    assert_eq!(
+        s.at(),
+        Some((
+            Place::Side,
+            What::Side(side::Hit::Review(island::Review::Cancel))
+        ))
+    );
+    s.app.agents.rows = [AgentSession {
+        pending_prompt: Some("Changed".into()),
+        ..row
+    }]
+    .into();
+    s.app.sync_agents();
+    assert!(s.app.side_notch.approval.is_none());
+    s.app.review_agent(0, true);
+    assert!(s.app.side_notch.approval.is_some());
+    s.app.side_press(side::Hit::Tab).unwrap();
+    assert!(s.app.side_notch.approval.is_none());
+    s.app.bar.writable = false;
+}
+#[test]
 fn the_shortcut_goes_round_the_surfaces_and_esc_goes_back() {
     let mut s = shell(Some(false));
     let dock = Place::Dock(s.app.dock_at);
