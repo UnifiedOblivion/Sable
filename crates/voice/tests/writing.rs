@@ -331,6 +331,21 @@ fn times_and_units_keep_the_same_values() {
     };
     for (said, answer, wrong) in [
         (
+            "Le cours commence à cinq heures et demie dans la grande salle.",
+            "Le cours commence à 5 h 30 dans la grande salle.",
+            "Le cours commence à 5 h 15 dans la grande salle.",
+        ),
+        (
+            "Der Markt öffnet am dritten Juni um zehn Uhr.",
+            "Der Markt öffnet am 3. Juni um 10 Uhr.",
+            "Der Markt öffnet am 4. Juni um 10 Uhr.",
+        ),
+        (
+            "Change the delay from fifteen minutes to five minutes.",
+            "Change the delay from 15 minutes to 5 minutes.",
+            "Change the delay from 15 minutes to 6 minutes.",
+        ),
+        (
             "It starts at ten past four.",
             "It starts at 4:10.",
             "It starts at 4:15.",

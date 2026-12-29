@@ -41,10 +41,9 @@ fn facts(text: &[Token]) -> HashSet<&str> {
 
 // A day belongs to its month, even when the draft reverses their order.
 fn month(ts: &[Token], i: usize) -> Option<usize> {
-    let number = &ts[i];
-    let month = |j| {
+    // A dot after a day (German "3. Mai") can end a token sentence.
+    let month = |j: usize| {
         ts.get(j)
-            .filter(|w: &&Token| w.sentence == number.sentence)
             .and_then(|t| changes::date(&t.key))
             .filter(|d| *d >= 10)
     };
@@ -166,6 +165,8 @@ fn quantities(a: &[Token], b: &[Token], same: bool) -> Result<(), &'static str> 
                     "mg" | "milligram" | "milligrams" => "mg",
                     "kg" | "kilogram" | "kilograms" => "kg",
                     "km" | "kilometre" | "kilometres" | "kilometer" | "kilometers" => "km",
+                    // Between a clock hour and minutes, French h stands for a colon.
+                    "h" if ts.get(i + 2).is_some_and(|m| m.number) => return None,
                     "h" | "hour" | "hours" => "h",
                     "milliseconds" | "millisecond" | "ms" => "ms",
                     // In German "um sieben am Bahnhof", am is a preposition.
