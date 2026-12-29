@@ -180,9 +180,10 @@ impl Target {
             let decoded = unescape(q[7..].split(['?', '#']).next()?)?;
             if let Some(local) = decoded.strip_prefix('/') {
                 local.to_owned()
-            } else if starts(&decoded, "localhost/") {
+            } else if starts(&decoded, "localhost/") && Path::new(&decoded[10..]).is_absolute() {
                 decoded[10..].to_owned()
             } else {
+                // A share, even on localhost, is a network destination.
                 format!("//{decoded}")
             }
         } else if let Some(var) = q.strip_prefix('%') {
@@ -502,6 +503,7 @@ mod tests {
             (r#" "C:/Work/A B.txt" "#, r"C:\Work\A B.txt"),
             (r"\\server\share\notes.htm", r"\\server\share\notes.htm"),
             ("file://server/share/a%20b", r"\\server\share\a b"),
+            ("file://localhost/C:/Work/a%20b", r"C:\Work\a b"),
             ("www.example.org", "https://www.example.org"),
             ("http://example.org/x", "http://example.org/x"),
         ] {
@@ -540,6 +542,7 @@ mod tests {
             r"\\server\share\sample.txt",
             "file://host@80/share/x",
             r"\\localhost\X$\app.exe",
+            "file://localhost/X$/app.exe",
         ] {
             let t = Target::parse(name).unwrap();
             assert_eq!(
@@ -594,6 +597,10 @@ mod tests {
         let checked = t.inspect();
         assert!(checked.app.is_none());
         assert!(checked.detail().contains("Windows will ask"));
+        let mut flagged = checked;
+        flagged.dangerous = true;
+        flagged.app = Some("Registered app".into());
+        assert!(flagged.detail().contains("May start a program"));
     }
     #[test]
     fn direct_cloud_placeholders_are_not_junctions() {
