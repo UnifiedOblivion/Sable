@@ -1,7 +1,7 @@
 <div align="center">
 
 <h1>
-  <a href="https://cdn.jsdelivr.net/gh/UnifiedOblivion/Sable@ed432d155bdf3fc578f9180abbf0d9b277297494/docs/media/sable-v09-launch.mp4">
+  <a href="https://cdn.jsdelivr.net/gh/UnifiedOblivion/Sable@09c7e68745795eed1fff744f06a51c1a7f97e91d/docs/media/sable-v09-launch.mp4">
     <picture>
       <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/film-poster-v09.webp" />
       <img src="docs/media/hero-v09.webp" width="100%" alt="Looping Dither avatar beside the Sable 0.9 for Windows 11 title, linking to the launch film." />
@@ -11,15 +11,17 @@
 
 **A native Windows 11 desktop shell built in Rust and Direct2D with a Dock, Notch, Side Notch, Files, widgets, Search, voice and capture.**
 
-[**Download Sable Setup (8.73 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · [**Download EXE (16.05 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · [**Download Portable ZIP (9.05 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip)
+[**Download Sable v0.8.3 Setup (stable)**](https://github.com/UnifiedOblivion/Sable/releases/download/v0.8.3/Sable-Setup-x64.exe) · [All v0.8.3 stable downloads](https://github.com/UnifiedOblivion/Sable/releases/tag/v0.8.3) · [Try v0.9.0 prerelease](https://github.com/UnifiedOblivion/Sable/releases/tag/v0.9.0)
+
+The features, stills and film below show the v0.9.0 prerelease. [13 hosted Windows runner tests failed on the v0.9.0 tag despite passing locally on Windows 11.](https://github.com/UnifiedOblivion/Sable/actions/runs/52616793008)
 
 Windows 11 x64 · [Release notes (v0.9.0)](https://github.com/UnifiedOblivion/Sable/releases/tag/v0.9.0) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md) · [Accessibility](docs/accessibility.md)
 
-[**Watch the 40-second film (1080p 60fps with music)**](https://cdn.jsdelivr.net/gh/UnifiedOblivion/Sable@ed432d155bdf3fc578f9180abbf0d9b277297494/docs/media/sable-v09-launch.mp4) · [Download the 1080p 60fps MP4](https://github.com/UnifiedOblivion/Sable/releases/download/v0.9.0/Sable-0.9.0-Launch-1080p60.mp4) · [Interactive local showcase](docs/showcase.html) <em>(open locally after cloning)</em>
+[**Watch the 40-second film (1080p 60fps with music)**](https://cdn.jsdelivr.net/gh/UnifiedOblivion/Sable@09c7e68745795eed1fff744f06a51c1a7f97e91d/docs/media/sable-v09-launch.mp4) · [Download the 1080p 60fps MP4](https://github.com/UnifiedOblivion/Sable/releases/download/v0.9.0/Sable-0.9.0-Launch-1080p60.mp4) · [Interactive local showcase](docs/showcase.html) <em>(open locally after cloning)</em>
 
 </div>
 
-## New in Sable 0.9
+## New in Sable 0.9.0 prerelease
 
 <table>
   <tr>
@@ -335,18 +337,24 @@ Measured with release builds on Windows 11 Pro (build 26300) with an AMD Ryzen 7
 
 ## Downloads and first steps
 
+[**Download Sable v0.8.3 Setup (stable)**](https://github.com/UnifiedOblivion/Sable/releases/download/v0.8.3/Sable-Setup-x64.exe) · [All v0.8.3 stable downloads](https://github.com/UnifiedOblivion/Sable/releases/tag/v0.8.3)
+
+**v0.9.0 prerelease** · [13 hosted Windows runner tests failed on the v0.9.0 tag despite passing locally on Windows 11.](https://github.com/UnifiedOblivion/Sable/actions/runs/52616793008)
+
+A separate later `main` workflow run on the same application code ([run 52620257524](https://github.com/UnifiedOblivion/Sable/actions/runs/52620257524)) repeated those 13 failures and identified one additional failing test, which also reproduced locally with the same simulation inputs. In that test, a simulated interruption during a cross-drive Undo followed by another interruption during recovery left a temporary folder behind, while the content check passed.
+
 All three Windows 11 x64 downloads ship the same **16.05 MiB** native executable. Downloads are unsigned, so Windows SmartScreen may prompt on first run.
 
-| Windows 11 x64 download | Size | Install and profile |
+| v0.9.0 prerelease download (Windows 11 x64) | Size | Install and profile |
 | --- | ---: | --- |
-| [**Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) | 8.73 MiB | Per-user installer with no admin prompt. Installs to `%LOCALAPPDATA%\Programs\Sable` and keeps your profile in `%LOCALAPPDATA%\Sable`. |
-| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) | 16.05 MiB | Run `sable.exe` from a writable local folder. Uses `%LOCALAPPDATA%\Sable`. |
-| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) | 9.05 MiB | Extract the full folder outside drive `D:` and keep `sable.portable` beside `sable.exe`. Creates an isolated `Data` folder beside it. |
+| [**Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/download/v0.9.0/Sable-Setup-x64.exe) | 8.73 MiB | Per-user installer with no admin prompt. Installs to `%LOCALAPPDATA%\Programs\Sable` and keeps your profile in `%LOCALAPPDATA%\Sable`. |
+| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/download/v0.9.0/sable.exe) | 16.05 MiB | Run `sable.exe` from a writable local folder. Uses `%LOCALAPPDATA%\Sable`. |
+| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/download/v0.9.0/Sable-portable-x64.zip) | 9.05 MiB | Extract the full folder outside drive `D:` and keep `sable.portable` beside `sable.exe`. Creates an isolated `Data` folder beside it. |
 
 1. Run **Sable Setup**, or quit any running copy and launch `sable.exe` from a writable local folder.
 2. Press <kbd>Alt</kbd>+<kbd>Space</kbd>, then <kbd>Ctrl</kbd>+<kbd>,</kbd> to open Settings and pick your style, displays and widgets.
 3. Open **Voice & Assistant** to set up local dictation or add a cloud key. The Dock, Notch, Side Notch, widgets, Search and capture all work without an AI account.
-4. To update from v0.2.0 or later, open **Settings → General & Updates → Check now** (portable updates keep `sable.portable` and `Data`).
+4. The in-app updater checks stable releases only. To update from v0.2.0 or later, open **Settings → General & Updates → Check now** (portable updates keep `sable.portable` and `Data`).
 
 ---
 
