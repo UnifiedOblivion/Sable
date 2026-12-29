@@ -1,9 +1,10 @@
 //! Review the writing, including the punctuation that a word aligner
 //! cannot see. Only a checked rewrite may replace part of the local text.
-use super::{guard, lists, marks, tongue::Lexicon, CleanupStrength, ScreenContext};
+use super::{facts, guard, lists, marks, tongue::Lexicon, CleanupStrength, ScreenContext};
 
 fn literal(word: &str) -> bool {
     word.starts_with("--")
+        || word.len() == 2 && word.starts_with('-') && word.ends_with(char::is_alphabetic)
         || word.contains(['_', '/', '\\', '@', '=', '#', '+'])
         || word.contains("::")
         || word.contains('.') && word.contains(char::is_alphabetic)
@@ -11,6 +12,9 @@ fn literal(word: &str) -> bool {
 }
 
 fn protected(old: &str, new: &str) -> Result<(), &'static str> {
+    if old.starts_with("git commit -m \"") && old.ends_with('"') && old != new {
+        return Err("Keep the exact command and quoted argument");
+    }
     let words = |c: char| ",;:!?()\"'[]*".contains(c);
     for word in old.split_whitespace() {
         let word = word.trim_end_matches('.').trim_matches(words);
@@ -140,7 +144,7 @@ fn compare(
     lexicon: &Lexicon,
     strength: CleanupStrength,
     rewrite: bool,
-) -> Result<(), &'static str> {
+) -> Result<bool, &'static str> {
     protected(old, new)?;
     // "Send the draft. I think..." does not specify the recipient.
     // An "I" somewhere else in the take does not license "Send me".
@@ -149,19 +153,37 @@ fn compare(
             s.split_whitespace()
                 .any(|w| super::strip_edge_punct(w).eq_ignore_ascii_case(person))
         };
-        if contains(new) && !contains(old) {
+        if contains(new)
+            && !contains(old)
+            && new
+                .to_lowercase()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|w| {
+                    matches!(
+                        w[0],
+                        "to" | "tell"
+                            | "send"
+                            | "ask"
+                            | "give"
+                            | "show"
+                            | "email"
+                            | "notify"
+                            | "call"
+                    ) && super::strip_edge_punct(w[1]) == person
+                })
+        {
             return Err("Do not add a recipient");
         }
     }
-    let checked = guard::check(old, new, strength, lexicon);
-    if !rewrite || checked.is_ok() {
-        return checked;
-    }
-    let (a, b) = (prose(old), prose(new));
-    if a == old && b == new {
-        return checked;
-    }
-    guard::check(&a, &b, CleanupStrength::Thorough, lexicon)
+    let aligned = guard::check(old, new, strength, lexicon).is_ok()
+        || rewrite && {
+            let (a, b) = (prose(old), prose(new));
+            (a != old || b != new)
+                && guard::check(&a, &b, CleanupStrength::Thorough, lexicon).is_ok()
+        };
+    facts::inspect(old, new, lexicon, aligned)
 }
 
 /// An accepted answer, a checked mixture, or the original local text.
@@ -177,7 +199,7 @@ pub(crate) fn reviewed(
     let lists = lists && screen.permits_lines() && !screen.continues();
     let mut original = local.to_owned();
     marks::finish(&mut original, false);
-    let canonical = |text: &str| super::correct_terms(text, &screen.terms);
+    let canonical = |text: &str| super::rewrite(text, &screen.terms, None, true);
     let check = |a: &str, b: &str, lex: &Lexicon| {
         if !lists && b.lines().any(marked) && !a.lines().any(marked) {
             return Err("Lists disabled for this field");
@@ -187,17 +209,30 @@ pub(crate) fn reviewed(
         }
         compare(&canonical(a), &canonical(b), lex, strength, rewrite)
     };
-    let Err(reason) = check(&original, answer, &Lexicon::of(&original)) else {
+    let result = check(&original, answer, &Lexicon::of(&original));
+    let Err(reason) = result else {
         let text = if lists {
             super::with_lists(answer)
         } else {
             None
         };
-        return (text.unwrap_or_else(|| answer.to_owned()), "used", "");
+        return (
+            text.unwrap_or_else(|| answer.to_owned()),
+            "used",
+            if result == Ok(true) {
+                ""
+            } else {
+                "Check the facts"
+            },
+        );
     };
-    if let Some(part) = guard::patch_with(&original, answer, |a, b, lex| check(a, b, lex).is_ok()) {
-        if part != original {
-            return (part, "partial", reason);
+    if !rewrite && !original.lines().any(marked) && !answer.lines().any(marked) {
+        if let Some(part) =
+            guard::patch_with(&original, answer, |a, b, lex| check(a, b, lex) == Ok(true))
+        {
+            if part != original {
+                return (part, "partial", reason);
+            }
         }
     }
     (local.into(), "refused", reason)
@@ -205,7 +240,7 @@ pub(crate) fn reviewed(
 
 /// A rewrite preserves the selection's facts. A request to change content
 /// (for example "replace May with June") is a different kind of edit.
-pub(crate) fn check_edit(wish: &str, old: &str, new: &str) -> Result<(), &'static str> {
+pub(crate) fn check_edit(wish: &str, old: &str, new: &str) -> Result<bool, &'static str> {
     let wish = wish.to_lowercase();
     let has = |words: &[&str]| {
         wish.split(|c: char| !c.is_alphabetic())
@@ -256,7 +291,13 @@ pub(crate) fn check_edit(wish: &str, old: &str, new: &str) -> Result<(), &'stati
                 if !new.to_lowercase().contains(to) {
                     return Err("Make the requested substitution");
                 }
-                return guard::check(&expected, new, CleanupStrength::Thorough, &Lexicon::of(old));
+                return compare(
+                    &expected,
+                    new,
+                    &Lexicon::of(old),
+                    CleanupStrength::Thorough,
+                    true,
+                );
             }
         }
     }
@@ -304,7 +345,7 @@ pub(crate) fn check_edit(wish: &str, old: &str, new: &str) -> Result<(), &'stati
         ]) {
             protected(old, new)?;
         }
-        return Ok(());
+        return Ok(true);
     }
     compare(old, new, &Lexicon::of(old), CleanupStrength::Thorough, true)
 }
@@ -313,6 +354,51 @@ pub(crate) fn check_edit(wish: &str, old: &str, new: &str) -> Result<(), &'stati
 mod tests {
     use super::*;
     use platform_win::preferences::{CleanupStyle, Preferences};
+
+    #[test]
+    fn moving_a_fact_is_different_from_reassigning_it() {
+        let wish = "Make this clearer";
+        for (old, good, bad) in [
+            (
+                "Keep 40 blue cards. Keep 12 green cards.",
+                "Keep 12 green cards and 40 blue cards.",
+                "Keep 12 blue cards and 40 green cards.",
+            ),
+            (
+                "Send the receipt if Kim agrees.",
+                "If Kim agrees, send the receipt.",
+                "Unless Kim agrees, send the receipt.",
+            ),
+            (
+                "For the new handbook we need help. Please send the photos by Monday.",
+                "Please send the photos for the new handbook by Monday.",
+                "Please send the photos by Monday.",
+            ),
+            (
+                "Bring a map. Leave the lamp. We cannot promise a refund.",
+                "Bring a map and leave the lamp. We cannot promise a refund.",
+                "Bring a map and leave the lamp. We promise a refund.",
+            ),
+            (
+                "When is the train and which platform should I use?",
+                "When is the train? Which platform should I use?",
+                "The train leaves now. Use the first platform.",
+            ),
+        ] {
+            assert!(
+                check_edit(wish, old, good).is_ok(),
+                "{old} -> {good}: {:?}",
+                check_edit(wish, old, good)
+            );
+            assert!(check_edit(wish, old, bad).is_err(), "{old} -> {bad}");
+        }
+        assert!(check_edit(
+            wish,
+            "git commit -m \"update the tests\"",
+            "git commit -m update the tests"
+        )
+        .is_err());
+    }
 
     #[test]
     fn edits_keep_markup_code_and_untouched_facts() {

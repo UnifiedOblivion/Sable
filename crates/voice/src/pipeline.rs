@@ -1226,7 +1226,9 @@ pub fn edit_selection(
         }
         crate::http::settle(&mut body, config.preferences.ask_private_hosts);
         let Ok(reply) = transport.chat(body, seconds, &mut |_| true) else {
-            reason = "Edit transport failed";
+            if reason.is_empty() {
+                reason = "Edit transport failed";
+            }
             break;
         };
         let Some(new) = crate::http::edit_response(&reply, selection) else {
@@ -1238,11 +1240,11 @@ pub fn edit_selection(
             continue;
         }
         match cleanup::check_edit(wish, selection, &new) {
-            Ok(()) => {
+            Ok(quick) => {
                 return Writing {
                     text: new,
                     status: "used",
-                    reason,
+                    reason: if quick { reason } else { "Check the facts" },
                 }
             }
             Err(check) => reason = check,

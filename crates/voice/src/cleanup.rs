@@ -1,6 +1,7 @@
 //! Dictation styles, local formatting and word corrections shared by live and final text.
 
 use crate::context::{AppStyle, ScreenContext};
+mod facts;
 mod guard;
 mod lists;
 mod marks;
@@ -1219,7 +1220,7 @@ fn rewrite(input: &str, terms: &[String], prefs: Option<&Preferences>, coding: b
         .collect();
     let rules = prefs.map(compiled_rules);
     let has_rules = rules.as_ref().is_some_and(|r| r.has_rules);
-    if !has_rules && terms.is_empty() && prefs.is_none() {
+    if !has_rules && terms.is_empty() && prefs.is_none() && !coding {
         return input.into();
     }
     let mut output = String::with_capacity(input.len());
@@ -1287,15 +1288,13 @@ fn rewrite(input: &str, terms: &[String], prefs: Option<&Preferences>, coding: b
                     continue;
                 }
             }
-            if let Some(prefs) = prefs.filter(|_| matches!(lead, 'x' | 'e' | 'n')) {
+            if (prefs.is_some() || coding) && matches!(lead, 'x' | 'e' | 'n') {
                 if let Some((n, spelling)) =
                     developer_term(&input[..input.len() - tail.len()], tail, coding)
                 {
                     let key = normalized(spelling);
                     let personal = prefs
-                        .dictionary
-                        .iter()
-                        .find(|p| normalized(&p.spoken) == key);
+                        .and_then(|p| p.dictionary.iter().find(|w| normalized(&w.spoken) == key));
                     let screen = terms.iter().find(|t| t.key == key);
                     output.push_str(
                         personal

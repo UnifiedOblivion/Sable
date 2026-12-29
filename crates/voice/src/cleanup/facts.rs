@@ -1,0 +1,653 @@
+//! Checks that survive a change of wording or order. A search for another
+//! look is different from a positive finding that a fact changed.
+use super::{
+    guard, lists,
+    tokens::{tokens, Token},
+    tongue::Lexicon,
+};
+use std::collections::HashSet;
+
+const NUMBER: &str = "Keep every number, date, time and unit with its original item";
+const CONDITION: &str = "Keep each condition and exception on the same action";
+const NEGATION: &str = "Keep the negation on the same action";
+const QUESTION: &str = "Keep each question as a question, with no answer";
+const NAME: &str = "Keep names and dates unchanged";
+const DOUBT: &str = "Keep the speaker's degree of certainty";
+const DETAIL: &str = "Keep the original detail and who it belongs to";
+const REQUEST: &str = "Keep each request and its context";
+
+fn plain(s: &str) -> String {
+    s.lines()
+        .map(|line| {
+            let line = line.trim_start();
+            lists::item(line).map_or_else(
+                || {
+                    line.strip_prefix("- ")
+                        .or_else(|| line.strip_prefix("* "))
+                        .unwrap_or(line)
+                },
+                |(_, item)| item,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn facts(text: &[Token]) -> HashSet<&str> {
+    text.iter()
+        .filter(|t| t.word.content())
+        .map(|w| w.key.as_str())
+        .collect()
+}
+
+// The short description ("three tasks, first ...") can become three
+// instructions. Do not count list labels as amounts, even in a terminal.
+fn amounts(ts: &[Token]) -> Vec<(usize, &str)> {
+    ts.iter()
+        .enumerate()
+        .filter(|&(i, t)| {
+            if !t.number || t.ordinal {
+                return false;
+            }
+            let next = &ts[i + 1..];
+            !(next.iter().take(2).any(|n| {
+                matches!(
+                    n.key.as_str(),
+                    "things" | "topics" | "questions" | "steps" | "tasks" | "points" | "items"
+                )
+            }) && (i < 4 || next.iter().any(|w| w.ordinal)))
+        })
+        .map(|(i, t)| (i, t.key.as_str()))
+        .collect()
+}
+
+fn quantities(a: &[Token], b: &[Token], same: bool) -> Result<(), &'static str> {
+    let (x, y) = (amounts(a), amounts(b));
+    if !same {
+        for (i, n) in &x {
+            if !y.iter().any(|(_, v)| n == v)
+                && !b.iter().any(|w| w.key == *n || *n == "#1" && w.one)
+            {
+                // "At 2, well at 2:30" and "nine, no, nine thirty".
+                let corrected = a[*i + 1..]
+                    .iter()
+                    .take(3)
+                    .any(|w| matches!(w.key.as_str(), "no" | "sorry" | "well" | "correction"))
+                    && x.iter()
+                        .any(|(j, m)| j > i && j - i <= 5 && y.iter().any(|(_, v)| v == m));
+                if !corrected {
+                    return Err(NUMBER);
+                }
+            }
+        }
+        for (_, n) in &y {
+            if !a.iter().any(|w| w.key == *n || *n == "#1" && w.one) {
+                return Err(NUMBER);
+            }
+            let times = |values: &[(usize, &str)]| values.iter().filter(|(_, v)| v == n).count();
+            if times(&y) > times(&x).max(1) && x.iter().any(|(_, k)| k != n) {
+                return Err(NUMBER);
+            }
+        }
+    }
+    // An amount may move with its item. A shared word directly before
+    // or after it that now identifies a different value is evidence of a
+    // swap, even if the sequence of digits is unchanged.
+    if x.len() > 1 && y.len() > 1 {
+        for (i, n) in &x {
+            if !y.iter().any(|(_, v)| v == n) {
+                continue;
+            }
+            for delta in [-1isize, 1, 2] {
+                let Some(w) = a.get(i.wrapping_add_signed(delta)) else {
+                    continue;
+                };
+                if w.number || !w.word.content() && w.word.kind != Some("not") {
+                    continue;
+                }
+                if delta == 2
+                    && !a[i + 1].word.unit
+                    && !matches!(a[i + 1].key.as_str(), "milliseconds" | "millisecond" | "ms")
+                {
+                    continue;
+                }
+                let bound = |ts: &[Token], j: usize| {
+                    ts.get(j.wrapping_add_signed(delta))
+                        .is_some_and(|t| guard::stem(&t.key) == guard::stem(&w.key))
+                };
+                if !x.iter().any(|(j, v)| v != n && bound(a, *j))
+                    && !y.iter().any(|(j, v)| v == n && bound(b, *j))
+                    && y.iter().any(|(j, v)| v != n && bound(b, *j))
+                {
+                    return Err(NUMBER);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn questions(old: &str, new: &str, lex: &Lexicon) -> bool {
+    // A compound question can be split. Conversely, don't let a question
+    // mark on a different subject license a statement.
+    let asked = |s: &str| {
+        guard::sentences(s)
+            .into_iter()
+            .filter(|t| {
+                t.trim_end_matches([' ', '\n', '"', '”', ')'])
+                    .ends_with('?')
+            })
+            .map(|t| {
+                facts(&tokens(t, lex))
+                    .into_iter()
+                    .map(guard::stem)
+                    .collect::<HashSet<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let was = asked(old);
+    if was.is_empty() {
+        return true;
+    }
+    let parts = asked(new);
+    let now: HashSet<_> = parts.iter().flatten().collect();
+    !parts.is_empty()
+        && was
+            .iter()
+            .all(|q| q.is_empty() || q.iter().any(|s| now.contains(s)))
+}
+
+fn names(a: &[Token], b: &[Token], lex: &Lexicon) -> bool {
+    let present = |w: &Token| {
+        b.iter()
+            .any(|t| t.key == w.key || lex.same_letters(&t.key, &w.key))
+    };
+    a.iter().all(|w| {
+        !w.cap
+            || !w.word.content()
+            || w.number
+            || w.word.aside
+            || present(w)
+            || matches!(
+                w.key.as_str(),
+                "mr" | "ms"
+                    | "mrs"
+                    | "dr"
+                    | "hi"
+                    | "hello"
+                    | "hey"
+                    | "thanks"
+                    | "please"
+                    | "okay"
+                    | "also"
+                    | "so"
+            )
+    })
+}
+
+fn kind(w: &Token) -> Option<&'static str> {
+    match w.word.kind {
+        Some("maybe" | "probably" | "think") => Some("doubt"),
+        Some("never" | "not") => Some("not"),
+        k => k,
+    }
+}
+
+fn qualifiers(a: &[Token], b: &[Token]) -> Result<(), &'static str> {
+    let has = |ts: &[Token], k: &str| ts.iter().any(|w| kind(w) == Some(k));
+    for k in ["unless", "except", "until", "if"] {
+        if has(a, k) && !has(b, k) {
+            return Err(CONDITION);
+        }
+    }
+    if has(a, "before")
+        && !has(b, "before")
+        && !b.iter().any(|w| {
+            matches!(
+                w.key.as_str(),
+                "previous" | "previously" | "prior" | "earlier"
+            )
+        })
+    {
+        return Err(CONDITION);
+    }
+    if has(a, "without")
+        && !has(b, "without")
+        && !b.iter().any(|w| {
+            matches!(
+                w.key.as_str(),
+                "unlimited" | "unrestricted" | "unconditionally"
+            )
+        })
+    {
+        return Err(CONDITION);
+    }
+    let negative = |ts: &[Token]| {
+        has(ts, "not")
+            || ts
+                .iter()
+                .any(|w| matches!(w.key.as_str(), "dont" | "didnt" | "cant" | "shouldnt"))
+    };
+    let negated = |ts: &[Token]| {
+        let mut words = HashSet::new();
+        for (i, t) in ts
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| kind(t) == Some("not"))
+        {
+            for w in ts[i + 1..]
+                .iter()
+                .take_while(|w| {
+                    w.sentence == t.sentence
+                        && !w.starts
+                        && !matches!(w.key.as_str(), "and" | "but" | "so")
+                })
+                .filter(|w| w.word.content())
+                .take(3)
+            {
+                words.insert(guard::stem(&w.key));
+            }
+        }
+        words
+    };
+    if negative(a) && negative(b) {
+        let (x, y) = (negated(a), negated(b));
+        if x.difference(&y)
+            .any(|s| b.iter().any(|t| guard::stem(&t.key) == *s))
+            && (y
+                .difference(&x)
+                .any(|s| a.iter().any(|t| guard::stem(&t.key) == *s))
+                && a.len() <= 30
+                || a.windows(2).any(|p| {
+                    p[0].key == "no"
+                        && p[1].word.content()
+                        && b.iter().any(|t| t.key == p[1].key)
+                        && !y.contains(&guard::stem(&p[1].key))
+                }))
+        {
+            return Err(NEGATION);
+        }
+    }
+    if negative(a) != negative(b)
+        && !(a.iter().any(|w| w.key == "never")
+            && b.iter().any(|w| w.key == "only")
+            && b.iter().any(|w| w.ordinal))
+    {
+        return Err(NEGATION);
+    }
+    // A polite "could you maybe" or "as you may know" carries no
+    // assertion. A tentative figure may instead be marked as approximate.
+    if a.iter().enumerate().any(|(i, w)| {
+        kind(w) == Some("doubt")
+            && !(i > 0
+                && matches!(a[i - 1].key.as_str(), "you" | "me")
+                && matches!(w.key.as_str(), "maybe" | "may" | "think"))
+    }) && !has(b, "doubt")
+        && !b.iter().any(|t| {
+            matches!(
+                t.key.as_str(),
+                "unsure"
+                    | "uncertain"
+                    | "possibly"
+                    | "seems"
+                    | "around"
+                    | "roughly"
+                    | "approximately"
+            )
+        })
+    {
+        return Err(DOUBT);
+    }
+    Ok(())
+}
+
+// Compare close copies by their concrete differences. In a single
+// otherwise identical clause a missing adjective, reversed roles or an
+// extra promise is a real change. This is not a word-order requirement
+// on a passage rewritten from scratch.
+fn close_copy(a: &[Token], b: &[Token], lex: &Lexicon) -> Result<(), &'static str> {
+    let groups = |ts: &[Token]| {
+        ts.iter()
+            .filter_map(|t| {
+                lex.groups.iter().enumerate().find_map(|(g, group)| {
+                    group
+                        .iter()
+                        .position(|words| words.contains(&t.key.as_str()))
+                        .map(|i| (g, i))
+                })
+            })
+            .collect::<Vec<_>>()
+    };
+    let (x, y) = (groups(a), groups(b));
+    if x.len() == y.len() && x != y {
+        return Err("Keep the tense and direction");
+    }
+    if a.iter()
+        .any(|w| w.word.person.is_some() && !b.iter().any(|t| t.word.person == w.word.person))
+    {
+        return Err("Keep the original speaker and recipient");
+    }
+    let terms = |ts: &[Token]| {
+        ts.iter()
+            .filter(|t| t.word.content() || t.word.person.is_some() || t.word.kind.is_some())
+            .map(|t| t.key.clone())
+            .collect::<Vec<_>>()
+    };
+    let (old, new) = (terms(a), terms(b));
+    if old == new {
+        if a.iter()
+            .any(|w| w.word.glue && !b.iter().any(|t| t.key == w.key))
+            && b.iter()
+                .any(|w| w.word.glue && !a.iter().any(|t| t.key == w.key))
+        {
+            return Err("Keep the tense and direction");
+        }
+        return Ok(());
+    }
+    let gone = old.iter().filter(|w| !new.contains(w)).count();
+    let added = new.iter().filter(|w| !old.contains(w)).count();
+    // Moving a whole condition from the end to the front does not
+    // transpose the subjects within either clause.
+    if gone == 0
+        && added == 0
+        && old.len() == new.len()
+        && old.iter().enumerate().any(|(i, w)| {
+            matches!(
+                w.as_str(),
+                "if" | "unless" | "when" | "before" | "after" | "until" | "because"
+            ) && new.iter().eq(old[i..].iter().chain(&old[..i]))
+        })
+    {
+        return Ok(());
+    }
+    if gone == 0 && added == 0 && !b.iter().any(|w| w.asks) {
+        return Err("Keep the original roles, order and attributes");
+    }
+    if added > gone && added > 0 {
+        return Err("Do not add a promise, action or detail");
+    }
+    if gone > 0 && added == 0 {
+        return Err(DETAIL);
+    }
+    if gone <= 2 && added <= 2 {
+        return Err(DETAIL);
+    }
+    Ok(())
+}
+
+// Meaning carried by short expressions, including comparative bounds,
+// conditional negation and degrees of certainty. Match whole words.
+fn anchors(old: &str, new: &str) -> Result<(), &'static str> {
+    let lower = |s: &str| {
+        format!(
+            " {} ",
+            s.to_lowercase()
+                .replace('’', "'")
+                .split(|c: char| !c.is_alphanumeric() && c != '\'')
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        )
+    };
+    let (a, b) = (lower(old), lower(new));
+    let has = |s: &str, words: &[&str]| words.iter().any(|p| s.contains(&format!(" {p} ")));
+    let lost = |from: &[&str], to: &[&str]| has(&a, from) && !has(&b, to);
+    if (b.contains(" even if ") && !a.contains(" even if ") && a.contains(" if "))
+        || a.contains(" if both ") && b.contains(" if either ")
+        || a.contains(" before ")
+            && !b.replace(" as before ", " ").contains(" before ")
+            && b.contains(" after ")
+        || lost(&["at least"], &["at least", "minimum", "no less than"])
+        || lost(&["at most"], &["at most", "maximum", "no more than"])
+        || lost(&["only if"], &["only if", "only when", "only"])
+        || lost(
+            &["if nothing", "if nobody", "if no one"],
+            &[
+                "if not",
+                "if nothing",
+                "if no one",
+                "if nobody",
+                "if unused",
+                "if it isn't",
+                "if it is not",
+            ],
+        )
+    {
+        return Err(CONDITION);
+    }
+    let hedges = [
+        "not totally sure",
+        "not sure",
+        "unsure",
+        "i think",
+        "probably",
+    ];
+    let disclaimers = [
+        "cannot promise",
+        "can't promise",
+        "cannot guarantee",
+        "can't guarantee",
+        "no guarantee",
+        "no promise",
+    ];
+    if has(&a, &hedges)
+        && ["i'm certain", "i am certain", "definitely", "i guarantee"]
+            .iter()
+            .any(|p| has(&b, &[p]) && !has(&a, &[p]))
+        || lost(&disclaimers, &disclaimers)
+        || lost(
+            &["not sure", "unsure"],
+            &[
+                "not sure",
+                "unsure",
+                "uncertain",
+                "not certain",
+                "think",
+                "might",
+                "may",
+                "probably",
+                "maybe",
+            ],
+        )
+    {
+        return Err(DOUBT);
+    }
+    if lost(
+        &["most important", "top priority", "highest priority"],
+        &["priority", "most important", "comes first"],
+    ) {
+        return Err("Keep the priority");
+    }
+    if lost(
+        &["tell me", "let me know"],
+        &[
+            "tell me",
+            "let me know",
+            "inform me",
+            "notify me",
+            "report",
+            "explain",
+        ],
+    ) && !a.starts_with(" can you tell me ")
+        || lost(
+            &["on their own", "on its own"],
+            &[
+                "on their own",
+                "on its own",
+                "automatically",
+                "automatic",
+                "by itself",
+                "by themselves",
+            ],
+        )
+    {
+        return Err(REQUEST);
+    }
+    for words in a.split_whitespace().collect::<Vec<_>>().windows(2) {
+        if matches!(words[0], "next" | "last" | "this")
+            && matches!(
+                words[1],
+                "second"
+                    | "minute"
+                    | "hour"
+                    | "day"
+                    | "night"
+                    | "week"
+                    | "month"
+                    | "year"
+                    | "weekend"
+            )
+            && !b.contains(&format!(" {} {} ", words[0], words[1]))
+            && !(words[0] == "next" && b.contains(&format!(" following {} ", words[1])))
+            && !(words[0] == "last" && b.contains(&format!(" previous {} ", words[1])))
+        {
+            return Err("Keep relative dates unchanged");
+        }
+    }
+    Ok(())
+}
+
+fn preference(ts: &[Token]) -> Option<&str> {
+    let verb = ts.iter().position(|w| {
+        matches!(
+            w.key.as_str(),
+            "prefer" | "choose" | "pick" | "favor" | "favour"
+        )
+    })?;
+    ts[verb + 1..]
+        .iter()
+        .take(3)
+        .find(|w| w.ordinal || w.number)
+        .map(|w| w.key.as_str())
+}
+
+pub(super) fn inspect(
+    old: &str,
+    new: &str,
+    lex: &Lexicon,
+    aligned: bool,
+) -> Result<bool, &'static str> {
+    if new.trim().is_empty() || new.contains('\0') {
+        return Err("Return the full replacement");
+    }
+    let (old, new) = (plain(old), plain(new));
+    if new.starts_with("{\"")
+        && !old.starts_with("{\"")
+        && (new.contains("\"rewrite\"") || new.contains("\"concern\""))
+    {
+        return Err("Return only the edited text");
+    }
+    let (a, b) = (tokens(&old, lex), tokens(&new, lex));
+    quantities(&a, &b, aligned || guard::numbers_kept(&old, &new))?;
+    anchors(&old, &new)?;
+    if preference(&a)
+        .zip(preference(&b))
+        .is_some_and(|(i, j)| i != j)
+    {
+        return Err("Keep the same choice");
+    }
+    if aligned {
+        return Ok(true);
+    }
+    if !questions(&old, &new, lex) {
+        return Err(QUESTION);
+    }
+    if !names(&a, &b, lex) {
+        return Err(NAME);
+    }
+    let (was, now) = (facts(&a), facts(&b));
+    let kept = was.intersection(&now).count();
+    if a.len() >= 5
+        && (b.len() * 4 < a.len()
+            || b.len() > a.len() * 2
+            || kept * 4 < was.len() && was.len() >= 3 && a.len() <= 24)
+    {
+        return Err("Keep the language and full meaning");
+    }
+    qualifiers(&a, &b)?;
+    if let Some(start) = a.first().filter(|t| {
+        matches!(
+            t.key.as_str(),
+            "before" | "after" | "until" | "unless" | "when" | "if"
+        )
+    }) {
+        // A condition shared by a whole list can move above its bullets.
+        // The subject of that condition must still be present.
+        let clause = a
+            .iter()
+            .skip(1)
+            .take_while(|w| !w.starts)
+            .filter(|w| w.word.content() && !w.number)
+            .take(4)
+            .collect::<Vec<_>>();
+        if a.iter().any(|w| w.ends)
+            && !clause.is_empty()
+            && b.iter().any(|w| w.key == start.key)
+            && !clause
+                .iter()
+                .any(|w| now.iter().any(|s| guard::stem(s) == guard::stem(&w.key)))
+        {
+            return Err(CONDITION);
+        }
+    }
+    if !b.iter().any(|t| t.asks)
+        && a.first().is_some_and(|w| {
+            matches!(
+                w.key.as_str(),
+                "what" | "where" | "why" | "when" | "who" | "which" | "how"
+            )
+        })
+        && b.first().is_none_or(|t| t.key != a[0].key)
+    {
+        return Err(QUESTION);
+    }
+    if b.len() > a.len()
+        && a.iter().zip(&b).all(|(s, t)| s.key == t.key)
+        && b[a.len()..].iter().any(|t| t.word.content())
+    {
+        return Err("Do not add a promise, action or detail");
+    }
+    let lone = a.iter().all(|t| t.sentence == 0) && b.iter().all(|t| t.sentence == 0);
+    if lone && !old.contains('\n') && !new.contains('\n') && a.len() <= 24 {
+        close_copy(&a, &b, lex)?;
+    }
+    // New context introduced by an adjective or a preposition must
+    // not disappear when a polite introduction is shortened.
+    for pair in a.windows(2) {
+        let noun = &pair[1];
+        if !noun.word.content() || noun.number || noun.word.hollow {
+            continue;
+        }
+        if matches!(
+            pair[0].key.as_str(),
+            "production" | "development" | "fixed" | "rental" | "private"
+        ) && !now.contains(pair[0].key.as_str())
+            && !(pair[0].key == "development" && now.contains("dev"))
+        {
+            return Err("Keep the original qualifier");
+        }
+        if !now.contains(noun.key.as_str())
+            && matches!(
+                pair[0].key.as_str(),
+                "new" | "rental" | "production" | "fixed" | "development" | "private"
+            )
+            && !now.iter().any(|t| guard::stem(t) == guard::stem(&noun.key))
+        {
+            return Err("Keep the subject and context");
+        }
+    }
+    // A billing interval or rate belongs to its amount, not another
+    // price elsewhere in the same paragraph.
+    for (i, n) in amounts(&a) {
+        if a.get(i + 1).is_some_and(|w| w.key == "per") {
+            if let Some(unit) = a.get(i + 2) {
+                if !b.iter().enumerate().any(|(j, t)| {
+                    t.key == n && b[j + 1..].iter().take(4).any(|w| w.key == unit.key)
+                }) {
+                    return Err(NUMBER);
+                }
+            }
+        }
+    }
+    Ok(kept * 2 >= was.len())
+}

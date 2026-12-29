@@ -262,15 +262,22 @@ fn main() {
                 let failed = calls.iter().any(|call| !call["error"].is_null());
                 rows.push(json!({"take":take,"version":version,"pass":if replay {row["pass"].clone()} else {pass.into()},
                     "status":written.status,"reason":written.reason,"final":written.text,"ms":ms,"calls":calls}));
-                use std::io::Seek;
-                file.rewind().unwrap();
-                serde_json::to_writer_pretty(&mut file, &rows).unwrap();
-                file.flush().unwrap();
+                // Only a paid run needs a checkpoint after every request.
+                if !replay {
+                    use std::io::Seek;
+                    file.rewind().unwrap();
+                    serde_json::to_writer_pretty(&mut file, &rows).unwrap();
+                    file.flush().unwrap();
+                }
                 assert!(
                     !failed || replay,
                     "Transport failed. Results saved up to the failed call"
                 );
             }
         }
+    }
+    if replay {
+        serde_json::to_writer_pretty(&mut file, &rows).unwrap();
+        file.flush().unwrap();
     }
 }

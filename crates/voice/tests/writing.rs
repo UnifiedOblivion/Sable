@@ -278,6 +278,11 @@ fn one_dubious_sentence_does_not_discard_the_rest() {
         };
         c.preferences.voice_polish = true;
         let written = clean_dictation(raw, &c, &Answers(reply, Default::default()));
+        if style != CleanupStyle::Clean {
+            assert_eq!(written.status, "refused", "{style:?} {}", written.text);
+            assert!(written.text.contains("12 copies"));
+            continue;
+        }
         assert_eq!(
             written.status, "partial",
             "{style:?} {} {}",
