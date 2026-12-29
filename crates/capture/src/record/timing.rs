@@ -71,6 +71,51 @@ pub(super) enum Pick {
     Stale,
 }
 
+/// The device position says whether two packets are consecutive. Their
+/// wall-clock timestamps may wobble even when no samples were skipped.
+#[derive(Default)]
+pub(super) struct PacketClock {
+    next: Option<u64>,
+    offset: i64,
+    pub idle: bool,
+}
+
+impl PacketClock {
+    /// Filter only small deviations on an uninterrupted run. A missing
+    /// timestamp after silence has to be estimated from when the packet was
+    /// received, since the writer deliberately trails by up to 100 ms.
+    pub fn observe(
+        &mut self,
+        rate: u32,
+        written: i64,
+        position: Option<u64>,
+        count: u32,
+        stamp: Option<i64>,
+        now: i64,
+    ) -> Option<i64> {
+        let idle = std::mem::take(&mut self.idle);
+        let contiguous = !idle && position.is_some() && position == self.next;
+        self.next = position.and_then(|start| start.checked_add(u64::from(count)));
+        let expected = ticks(written, rate);
+        if let Some(t) = stamp {
+            let delta = t - expected;
+            if contiguous && written != 0 && delta.abs() <= SECOND / 125 {
+                // A single late timestamp must not insert silence followed
+                // immediately by an equal cut. Sustained drift still resyncs.
+                self.offset += (delta - self.offset) / 8;
+                if self.offset.abs() <= SECOND / 500 {
+                    return None;
+                }
+            }
+            self.offset = 0;
+            Some(t)
+        } else {
+            self.offset = 0;
+            idle.then(|| expected.max(now - ticks(i64::from(count), rate)))
+        }
+    }
+}
+
 /// Treat small differences between the device clock and QPC as jitter.
 /// For a real gap, pad up to the packet's start. After a discontinuity or
 /// overlap, discard only the prefix that has already been written.
@@ -137,6 +182,57 @@ mod tests {
         assert_eq!(clock.select(3 * SECOND + 10_000), Some(3 * SECOND));
         assert_eq!(clock.select(3 * SECOND + 329_000), Some(ticks(91, 30)));
         assert_eq!(clock.select(3600 * SECOND), Some(3600 * SECOND));
+    }
+
+    #[test]
+    fn consecutive_device_frames_ignore_short_clock_spikes_but_not_real_gaps() {
+        for rate in [44_100, 48_000] {
+            let count = rate / 100;
+            let mut clock = PacketClock::default();
+            for i in 0..100 {
+                let written = i * i64::from(count);
+                let t = ticks(written, rate);
+                let jitter = [0, 30_000, 0, -40_000][i as usize % 4];
+                let stamp = clock.observe(
+                    rate,
+                    written,
+                    Some(written as u64),
+                    count,
+                    Some(t + jitter),
+                    t + SECOND / 100,
+                );
+                assert_eq!(packet_start(written, rate, stamp), written);
+            }
+            let t = SECOND + 30_000;
+            for position in [None, Some(u64::from(rate) + 200)] {
+                let stamp = clock.observe(
+                    rate,
+                    rate.into(),
+                    position,
+                    count,
+                    Some(t),
+                    t + SECOND / 100,
+                );
+                assert_eq!(packet_start(rate.into(), rate, stamp), frames(t, rate));
+            }
+        }
+    }
+
+    #[test]
+    fn the_first_unstamped_packet_after_idle_ends_where_the_next_one_starts() {
+        for rate in [44_100, 48_000] {
+            let count = rate / 100;
+            let written = frames(SECOND - SECOND / 10, rate);
+            let mut clock = PacketClock {
+                idle: true,
+                ..Default::default()
+            };
+            let stamp = clock.observe(rate, written, None, count, None, SECOND);
+            let end = packet_start(written, rate, stamp) + i64::from(count);
+            assert_eq!(end, i64::from(rate));
+            assert_eq!(clock.observe(rate, end, None, count, None, SECOND), None);
+            assert_eq!(packet_start(end, rate, Some(SECOND)), end);
+        }
     }
 
     #[test]

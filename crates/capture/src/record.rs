@@ -36,8 +36,9 @@ use windows::Win32::Graphics::Imaging::{
 };
 use windows::Win32::Media::Audio::{
     eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
-    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED,
-    AUDCLNT_STREAMFLAGS_LOOPBACK, WAVEFORMATEXTENSIBLE,
+    AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT,
+    AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
+    WAVEFORMATEXTENSIBLE,
 };
 use windows::Win32::Media::MediaFoundation::{
     IMFByteStream, IMFMediaBuffer, IMFSinkWriter, MFAudioFormat_AAC, MFAudioFormat_PCM,
@@ -835,6 +836,7 @@ struct Loopback {
     ch_in: u16,
     float: bool,
     track: AudioTrack,
+    clock: timing::PacketClock,
     pcm: Vec<i16>,
 }
 
@@ -922,6 +924,7 @@ impl Loopback {
             cap,
             ch_in,
             float,
+            clock: Default::default(),
             track: AudioTrack {
                 rate,
                 channels: ch_in.min(2),
@@ -945,9 +948,16 @@ impl Loopback {
             let mut count = 0u32;
             let mut flags = 0u32;
             let mut qpc = 0u64;
+            let mut position = 0u64;
             if self
                 .cap
-                .GetBuffer(&mut data, &mut count, &mut flags, None, Some(&mut qpc))
+                .GetBuffer(
+                    &mut data,
+                    &mut count,
+                    &mut flags,
+                    Some(&mut position),
+                    Some(&mut qpc),
+                )
                 .is_err()
                 || count == 0
             {
@@ -975,6 +985,15 @@ impl Loopback {
                 && qpc > 0
                 && qpc <= (t0 + now + SECOND / 10) as u64)
                 .then(|| qpc as i64 - t0);
+            let continuity = flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 == 0;
+            let stamp = self.clock.observe(
+                self.track.rate,
+                self.track.written,
+                (continuity && stamp.is_some()).then_some(position),
+                count,
+                stamp,
+                now,
+            );
             self.track.packet(mp4, &self.pcm, stamp, limit)?;
         }
 
@@ -985,6 +1004,7 @@ impl Loopback {
         } else {
             frames(now - SECOND / 10, self.track.rate)
         };
+        self.clock.idle |= until > self.track.written;
         self.track.pad(mp4, until)
     }
 }
