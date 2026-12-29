@@ -1,13 +1,17 @@
 <script lang="ts">
-  /** One capture in the gallery: its picture, as wide as its shape asks for, the time under it, and
+  /** One capture in the gallery: its picture, in the place its shape was given, the time under it, and
    *  what can be done with it once the pointer or the keyboard is there. */
   import { untrack } from 'svelte'
   import Icon from './Icon.svelte'
   import { gallery, describe, lengthOf, when } from './captures.svelte'
+  import { shapeOf } from './captureShelves'
   import { settings } from './settings'
   import type { Capture } from './shell'
-  let { shot, stop, short, watch, open }: {
+  let { shot, x, y, w, nth, of, stop, short, watch, open }: {
     shot: Capture
+    x: number; y: number; w: number
+    /** Its place under the heading, since most of the others are not in the page. */
+    nth: number; of: number
     /** Tab stops here. The arrows reach the others. */
     stop: boolean
     /** The heading has said the day. */
@@ -22,13 +26,12 @@
   const shown = $derived(near ? gallery.thumb(shot.id) : undefined)
   // One that was here already stands at once. One that arrives comes in.
   const fresh = untrack(() => !gallery.thumb(shot.id))
-  // A very long or tall one keeps a width that can be pressed and stands whole in it, as does one smaller than its card.
-  const ratio = $derived(shot.w && shot.h ? shot.w / shot.h : 16 / 9), shape = $derived(Math.min(2.6, Math.max(.72, ratio)))
-  const whole = $derived(shape !== ratio || (shot.w > 0 && shot.w < 200))
+  // One too long or too tall for its card stands whole in it, as does one smaller than its card.
+  const whole = $derived(shot.w > 0 && shot.h > 0 && (shapeOf(shot) !== shot.w / shot.h || shot.w < 200))
   const format = $derived(s.prefs.clock_format)
 </script>
 
-<div class="tile" role="listitem" style:--shape={shape} {@attach node => watch(node, on => { near = on; gallery.pass(shot.id, on) })}>
+<div class="tile" role="listitem" aria-posinset={nth} aria-setsize={of} style:left="{x}px" style:top="{y}px" style:width="{w}px" {@attach node => watch(node, on => { near = on; gallery.pass(shot.id, on) })}>
   <button class="picture" class:whole class:bare={!shown?.url} data-shot={shot.id} tabindex={stop ? 0 : -1} aria-label={describe(shot, format, shown?.gone)} onclick={open}>
     {#if shown?.url}<img src={shown.url} alt="" draggable="false" decoding="async" class:fresh/>
     {:else if shown}<span class="none"><Icon name={shown.gone ? 'alert' : shot.kind === 'Clip' ? 'film' : 'image'} size={20} plain/>{shown.gone ? 'Missing' : 'No preview'}</span>{/if}
@@ -44,9 +47,8 @@
 </div>
 
 <style>
-  /* A row keeps one height and its cards share the width by their shapes. The size is known before
-     the picture is, so nothing moves when it comes and a card out of sight costs nothing. */
-  .tile {position:relative;flex:var(--shape) 1 calc(var(--shape) * var(--tall));min-width:0;max-width:100%;height:calc(var(--tall) + 24px);content-visibility:auto}
+  /* The size is known before the picture is, so nothing moves when it comes. */
+  .tile {position:absolute;height:calc(var(--tall) + 24px);contain:strict}
   .picture {--round:min(var(--c-lg),12px);position:relative;display:block;width:100%;height:var(--tall);overflow:hidden;border-radius:var(--round);background:var(--bg-well)}
   .picture:hover:not(:disabled) {background-color:var(--bg-well)}
   .picture:active:not(:disabled) {transform:scale(.985)}

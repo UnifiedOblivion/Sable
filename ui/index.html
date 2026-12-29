@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https://sable-captures.invalid; font-src data:; media-src https://sable-captures.invalid">
 <script>window.addEventListener('error', e => window.chrome.webview.postMessage({startup_error:e.message}));</script>
 <title>Sable Settings</title>
 <script>(()=>{const w=window.chrome?.webview;if(!w)return;const q=[];const h=e=>q.push(e.data);w.addEventListener('message',h);window.__sableBoot={take:()=>{w.removeEventListener('message',h);return q}};w.postMessage({cmd:'hydrate'})})()</script></head>

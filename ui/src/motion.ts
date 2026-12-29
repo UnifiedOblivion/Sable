@@ -163,6 +163,16 @@ export function flip(node: HTMLElement, way: number) {
     { duration: ms * .55, easing: world === 'dither' ? `steps(${soft ? 3 : 4},jump-start)` : OUT })
 }
 
+/** A picture is brought nearer or further. It stands as in `now` already, and comes from `was`. */
+export function zoom(node: HTMLElement, was: { w: number; x: number; y: number }, now: { w: number; x: number; y: number }) {
+  const frame = frameOf(node)
+  if (!frame || !now.w || (was.w === now.w && was.x === now.x && was.y === now.y)) return
+  const { world, ms, soft } = frame
+  const comes = node.animate([{ transform: `translate(${was.x}px,${was.y}px) scale(${was.w / now.w})` }, { transform: `translate(${now.x}px,${now.y}px)` }],
+    { duration: ms * .5, easing: world === 'dither' ? `steps(${soft ? 4 : 6},jump-start)` : OUT })
+  begin(node, () => comes.cancel())
+}
+
 /** A picture gives way to another in the same place: it melts into it in Sable, comes through in
  *  growing points in Dither, and is wiped over in Focus. `was` is a copy of the old one. */
 export function change(now: HTMLElement, was: HTMLElement) {

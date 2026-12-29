@@ -299,16 +299,24 @@ impl Folder {
     }
     /// The filter keeps one of these out of sight.
     pub(crate) fn hides(&self, files: &[u32]) -> bool {
-        if self.filter.is_empty() {
-            return false;
-        }
         let seen = self.choices.seen();
-        let mut out: HashSet<u32> = files.iter().copied().collect();
-        out.retain(|i| seen.takes(&self.list, *i as usize));
-        for i in self.rows.iter() {
-            out.remove(i);
+        let shown = files
+            .iter()
+            .copied()
+            .filter(|i| seen.takes(&self.list, *i as usize));
+        !self.filter.is_empty() && !self.shows_all(shown)
+    }
+    pub(crate) fn shows_all(&self, files: impl Iterator<Item = u32>) -> bool {
+        let mut out: HashSet<u32> = files.collect();
+        if out.len() <= 1 {
+            return out.iter().all(|i| self.row_of(*i).is_some());
         }
-        !out.is_empty()
+        for i in self.rows.iter() {
+            if out.remove(i) && out.is_empty() {
+                return true;
+            }
+        }
+        false
     }
     /// Other files are to be shown, or their names in another way.
     pub fn choose_other(&mut self, choices: Choices) {
@@ -318,13 +326,24 @@ impl Folder {
             self.only_visible()
         }
     }
-    pub(crate) fn only_visible(&mut self) {
-        if self.chosen.count() > 0 {
-            let old = std::mem::take(&mut self.chosen);
-            for i in self.rows.iter().filter(|i| old.has(**i)) {
-                self.chosen.set(&self.list, *i, true)
+    /// Keep the visible selection and return its first entry in display order.
+    fn keep_visible(&mut self) -> Option<u32> {
+        if self.chosen.count() == 0 {
+            return None;
+        }
+        let old = std::mem::take(&mut self.chosen);
+        let mut first = None;
+        for &i in self.rows.iter().filter(|i| old.has(**i)) {
+            first.get_or_insert(i);
+            self.chosen.set(&self.list, i, true);
+            if self.chosen.count() == old.count() {
+                break;
             }
         }
+        first
+    }
+    pub(crate) fn only_visible(&mut self) {
+        self.keep_visible();
         if self.cursor.is_some_and(|c| self.row_of(c).is_none()) {
             self.cursor = self.rows.first().copied()
         }
@@ -641,11 +660,21 @@ impl Folder {
             }
         };
         let names: Vec<(String, String)> = names.iter().map(split).collect();
-        let mut found: Vec<Option<u32>> = names
-            .iter()
-            .map(|(way, name)| self.list.find_at(way.as_bytes(), name.as_bytes()))
-            .map(|i| i.map(|i| i as u32))
-            .collect();
+        // A handful of direct lookups cost less than hashing every entry.
+        // For larger selections walk the listing just once.
+        let mut found = if names.len() <= 6 {
+            names
+                .iter()
+                .map(|(way, name)| {
+                    self.list
+                        .find_at(way.as_bytes(), name.as_bytes())
+                        .map(|i| i as u32)
+                })
+                .collect()
+        } else {
+            let entries = (0..self.list.len()).map(|i| (self.list.way(i), self.list.name(i)));
+            find_many(&names, entries)
+        };
         let low = |(way, name): (&str, &str)| (way.to_lowercase(), name.to_lowercase());
         let missing: HashMap<(String, String), usize> = (0..names.len())
             .filter(|at| found[*at].is_none())
@@ -677,15 +706,17 @@ impl Folder {
         places.iter().map(|p| last.get(&low(p)).copied()).collect()
     }
     pub fn choose_names(&mut self, names: &[OsString]) {
-        self.chosen.clear();
         let found: Vec<u32> = self.find_names(names).into_iter().flatten().collect();
         self.unfold_for(&found);
-        for i in &found {
-            self.chosen.set(&self.list, *i, true)
+        self.choose_found(&found)
+    }
+    pub(crate) fn choose_found(&mut self, found: &[u32]) {
+        self.chosen.clear();
+        for &i in found {
+            self.chosen.set(&self.list, i, true)
         }
-        let first = found.iter().filter_map(|i| self.row_of(*i)).min();
-        self.stand(first.and_then(|r| self.entry(r)));
-        self.only_visible()
+        let first = self.keep_visible();
+        self.stand(first)
     }
     /// The next file whose name begins with what was typed, from a row on
     /// and round the end.
@@ -696,6 +727,28 @@ impl Folder {
             .map(|i| (from + i) % n)
             .find(|r| begins(self.called_now(self.rows[*r]), &wanted))
     }
+}
+/// Index only the requested names. The first exact match wins, even when a
+/// search lists a file twice or the same name is requested more than once.
+fn find_many<'a>(
+    names: &[(String, String)],
+    entries: impl Iterator<Item = (&'a [u8], &'a [u8])>,
+) -> Vec<Option<u32>> {
+    let keys = names
+        .iter()
+        .map(|(way, name)| (way.as_bytes(), name.as_bytes()));
+    let mut wanted: HashMap<_, Option<u32>> = keys.clone().map(|key| (key, None)).collect();
+    let mut left = wanted.len();
+    for (i, key) in entries.enumerate() {
+        if let Some(slot) = wanted.get_mut(&key).filter(|slot| slot.is_none()) {
+            *slot = Some(i as u32);
+            left -= 1;
+            if left == 0 {
+                break;
+            }
+        }
+    }
+    keys.map(|key| wanted[&key]).collect()
 }
 fn begins(name: &[u8], wanted: &[char]) -> bool {
     let plain = name.len() >= wanted.len()
@@ -984,6 +1037,121 @@ pub mod tests {
         ctrl: true,
         ..SHIFT
     };
+    #[test]
+    fn a_thousand_names_take_one_pass_up_to_the_last_match() {
+        let names: Vec<_> = (0..10_000)
+            .map(|i| (String::new(), format!("file {i}")))
+            .collect();
+        let mut visited = 0;
+        let entries = names
+            .iter()
+            .map(|(way, name)| (way.as_bytes(), name.as_bytes()))
+            .inspect(|_| visited += 1);
+        let mut wanted = names[8000..9000].to_vec();
+        wanted.reverse();
+        let found = find_many(&wanted, entries);
+        assert_eq!(visited, 9000);
+        assert!(found.into_iter().eq((8000..9000).rev().map(Some)));
+    }
+    #[test]
+    #[ignore = "Compare median exact-name lookup times on a large listing in a release build"]
+    fn time_of_restoring_names() {
+        let names: Vec<_> = (0..10_000)
+            .map(|i| (String::new(), format!("file {i}")))
+            .collect();
+        let listing = Listing::sample(names.iter().map(|(_, name)| (name.as_str(), 1, 1, 0)));
+        for count in [2, 10, 100, 1000] {
+            let requested = &names[9000 - count..9000];
+            let each = || {
+                requested
+                    .iter()
+                    .map(|(way, name)| {
+                        listing
+                            .find_at(way.as_bytes(), name.as_bytes())
+                            .map(|i| i as u32)
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let batch = || {
+                find_many(
+                    requested,
+                    (0..listing.len()).map(|i| (listing.way(i), listing.name(i))),
+                )
+            };
+            assert_eq!(each(), batch());
+            let mut separate = Vec::new();
+            let mut together = Vec::new();
+            let time = |work: &dyn Fn() -> Vec<Option<u32>>| {
+                let start = std::time::Instant::now();
+                std::hint::black_box(work());
+                start.elapsed()
+            };
+            for i in 0..15 {
+                if i % 2 == 0 {
+                    separate.push(time(&each));
+                    together.push(time(&batch));
+                } else {
+                    together.push(time(&batch));
+                    separate.push(time(&each));
+                }
+            }
+            separate.sort_unstable();
+            together.sort_unstable();
+            println!(
+                "{count} exact names, separate {:?}, batch {:?}",
+                separate[7], together[7]
+            );
+        }
+    }
+
+    #[test]
+    fn a_batch_keeps_each_path_and_prefers_the_first_exact_match() {
+        let list = Listing::sample_below([
+            ("", "same.txt", 1, 0, 0),
+            ("Old", "same.txt", 2, 0, 0),
+            ("Old", "Same.txt", 3, 0, 0),
+            ("Old", "Same.txt", 4, 0, 0),
+            (r"Old\Photos", "same.txt", 5, 0, 0),
+        ]);
+        let f = Folder::new(laid(list, Sort::default()), Choices::default());
+        let names = [
+            r"Old\Same.txt",
+            "same.txt",
+            r"old\SAME.TXT",
+            r"Old\Photos\same.txt",
+            r"Old\Same.txt",
+            r"Other\same.txt",
+            r"Old\same.txt",
+        ]
+        .map(OsString::from);
+        let expected = [Some(2), Some(0), Some(1), Some(4), Some(2), None, Some(1)];
+        assert_eq!(f.find_names(&names[..6]), expected[..6]);
+        assert_eq!(f.find_names(&names), expected);
+    }
+    #[test]
+    fn restored_names_start_at_the_first_visible_row() {
+        let files = [
+            ("z.txt", 8, 0, 0),
+            ("away.png", 32, 0, 0),
+            ("a.txt", 4, 0, 0),
+            ("hidden.txt", 1, 0, 2),
+            ("b.txt", 16, 0, 0),
+        ];
+        let mut f = Folder::new(loaded(&files, Sort::default()), Choices::default());
+        f.set_filter("txt");
+        let names =
+            ["z.txt", "away.png", "hidden.txt", "a.txt", "a.txt", "gone"].map(OsString::from);
+        f.choose_names(&names);
+        assert_eq!(picked(&f), ["a.txt", "z.txt"]);
+        assert_eq!(
+            (f.chosen.count(), f.chosen.bytes(), f.cursor),
+            (2, 12, Some(2))
+        );
+        f.press(1, SHIFT);
+        assert_eq!(picked(&f), ["a.txt", "b.txt"]);
+        f.choose_names(&names[1..3]);
+        assert_eq!((f.chosen.count(), f.cursor, f.anchor), (0, None, None));
+    }
     #[test]
     fn a_choice_is_made_as_in_explorer() {
         let mut f = folder(&["a", "b", "c", "d", "e", "f"]);

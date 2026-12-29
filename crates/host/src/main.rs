@@ -526,6 +526,31 @@ const BEGIN: [Step; 6] = [
     }),
     ("updates", true, App::automatic_updates),
 ];
+/// Once the stores are open, read settings while DirectWrite starts up.
+/// If the windows are ready first, start the read there instead so that
+/// held notes and held settings can wait at the same time.
+fn open_profile<W, S: Send>(
+    windows: impl FnOnce() -> Result<W>,
+    stores: impl Fn() -> S + Sync,
+    read: impl Fn() -> Option<Vec<u8>> + Sync,
+) -> Result<(W, S, Option<Vec<u8>>)> {
+    let state = std::sync::OnceLock::new();
+    let (app, opened) = std::thread::scope(|scope| -> Result<_> {
+        let task = std::thread::Builder::new().spawn_scoped(scope, || {
+            let opened = stores();
+            state.get_or_init(&read);
+            opened
+        });
+        let app = windows()?;
+        state.get_or_init(&read);
+        let opened = match task {
+            Ok(task) => task.join().unwrap(),
+            Err(_) => stores(),
+        };
+        Ok((app, opened))
+    })?;
+    Ok((app, opened, state.into_inner().unwrap()))
+}
 impl App {
     fn new(live: bool) -> Result<Self> {
         let mut app = Self::create(live)?;
@@ -545,27 +570,23 @@ impl App {
         Ok(app)
     }
     /// Only after claiming the profile. Let the app scan and the icon cache
-    /// get under way while DirectWrite and Direct2D start up. Notes and
-    /// memory share a wait for held files, independent of the settings wait.
+    /// get under way while DirectWrite and Direct2D start up.
     fn interactive() -> Result<(Self, Option<Vec<u8>>)> {
         let search = Self::anchor()?;
         let started = now();
         let scan = live::first_scan();
         let icons = live::icons(None);
-        std::thread::scope(|scope| {
-            let read = || (notebook::Notebook::open(true), memory::Store::open(true));
-            let stores = std::thread::Builder::new().spawn_scoped(scope, read);
-            let mut app = Self::windows(true, search)?;
-            app.take_first_scan(scan, started);
-            app.bar.icons = Some(icons);
-            let state = app.settings_at_start();
-            // The Side Notch needs its timers on the very first layout.
-            (app.notebook, app.memory) = match stores {
-                Ok(task) => task.join().unwrap(),
-                Err(_) => read(),
-            };
-            Ok((app, state))
-        })
+        let (mut app, stores, state) = open_profile(
+            || Self::windows(true, search),
+            || (notebook::Notebook::open(true), memory::Store::open(true)),
+            storage::read_state,
+        )?;
+        app.take_first_scan(scan, started);
+        app.bar.icons = Some(icons);
+        // The Side Notch needs its timers on the very first layout.
+        (app.notebook, app.memory) = stores;
+        app.check_start_settings(state.as_deref());
+        Ok((app, state))
     }
     // Keep the desktop hidden until the shell knows which displays, style
     // and accessibility settings to use. Proofs start with the sample layout.
@@ -705,15 +726,17 @@ impl App {
         }
         self.layout()
     }
-    /// The user's settings, or nothing for a new profile. Nothing as well
-    /// while another program holds them. They may have turned off what is on
-    /// by default, so none of that starts before they are read: see
-    /// `ask_again`.
-    fn settings_at_start(&mut self) -> Option<Vec<u8>> {
-        let state = storage::read_state();
+    /// A new profile and settings held by another program both come back
+    /// empty. Only a new profile may start what is on by default.
+    fn check_start_settings(&mut self, state: Option<&[u8]>) {
         if state.is_none() && storage::held() {
             self.bar.prefs = Preferences::cautious()
         }
+    }
+    #[cfg(test)]
+    fn settings_at_start(&mut self) -> Option<Vec<u8>> {
+        let state = storage::read_state();
+        self.check_start_settings(state.as_deref());
         state
     }
     /// The rest of the start, with the first layout in place. Settings that

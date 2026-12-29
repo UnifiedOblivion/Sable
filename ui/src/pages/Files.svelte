@@ -106,8 +106,8 @@
   <!-- It opens whatever Windows does with folders, so it can be tried before anything is changed. -->
   <div class="row lead" id="s-sable_files" class:found={s.found === 'sable_files'}>
     <SettingIcon name="folder" size={36}/>
-    <div>Sable Files<small>Open Sable’s built-in file manager right away without changing how Windows opens folders.{opening?.on ? '' : ' You can use Sable Files anytime on its own, or turn on Open folders in Sable below to make it your default for folders and Windows + E.'}</small></div>
-    <button class="add primary" data-tip="Open a Sable Files window without changing your default file manager" onclick={() => send('open_files')}>Open Sable Files</button>
+    <div>Sable Files<small>{#if opening?.elevated}Sable Files isn’t available while Sable runs as administrator. Restart Sable normally to use it.{:else}Open Sable’s built-in file manager right away without changing how Windows opens folders.{opening?.on ? '' : ' You can use Sable Files anytime on its own, or turn on Open folders in Sable below to make it your default for folders and Windows + E.'}{/if}</small></div>
+    <button class="add primary" disabled={!!opening?.elevated} data-tip={opening?.elevated ? 'Unavailable while running as administrator' : 'Open a Sable Files window without changing your default file manager'} onclick={() => send('open_files')}>Open Sable Files</button>
   </div>
   <!-- Both rows stay readable when they cannot be turned on, because they say why. -->
   <Row id="open_folders" label="Open folders in Sable" off={!snapshot.writable} hint={opening?.why_not

@@ -369,11 +369,20 @@ fn parse_link(
         if !crate::files::allowed(file) {
             return None;
         }
-        if !(dropped && file.is_absolute() && file.exists()
-            || !dropped && ext(file, "exe") && file.is_file() && wanted(&stem(file)))
-        {
-            return None;
-        }
+        // Only a dropped shortcut can point to a folder. Check each target
+        // on disk once, after ruling out links the Start menu scan ignores.
+        let source = if dropped {
+            if fs::metadata(file).ok()?.is_dir() {
+                "Folder"
+            } else {
+                "Dock"
+            }
+        } else {
+            if !ext(file, "exe") || !wanted(&stem(file)) || !file.is_file() {
+                return None;
+            }
+            "Start Menu"
+        };
         let name = display(path);
         if !dropped && !wanted(&name) {
             return None;
@@ -383,13 +392,6 @@ fn parse_link(
             .GetArguments(buf)
             .map(|_| wide(buf))
             .unwrap_or_default();
-        let source = if file.is_dir() {
-            "Folder"
-        } else if dropped {
-            "Dock"
-        } else {
-            "Start Menu"
-        };
         let mut app = Application::desktop(name, target, args, source);
         buf[0] = 0;
         app.cwd = link
@@ -409,15 +411,16 @@ pub fn dropped(path: &Path) -> Option<Application> {
     if !crate::files::allowed(path) {
         return None;
     }
-    if path.is_dir() || (ext(path, "exe") && path.is_file()) {
+    let info = fs::metadata(path).ok()?;
+    if info.is_dir() || (ext(path, "exe") && info.is_file()) {
         return Some(Application::desktop(
             display(path),
             path.to_str()?.into(),
             String::new(),
-            if path.is_dir() { "Folder" } else { "Dock" },
+            if info.is_dir() { "Folder" } else { "Dock" },
         ));
     }
-    if !ext(path, "lnk") || !path.is_file() {
+    if !ext(path, "lnk") || !info.is_file() {
         return None;
     }
     shortcut(path, true)
@@ -625,6 +628,16 @@ fn epic(text: &str) -> Option<Application> {
         ..Default::default()
     })
 }
+/// Steam normally lists its own folder too. Walk each library once, in
+/// manifest order, keeping the installation as a fallback for older lists.
+fn steam_libraries(root: &Path, text: &str) -> impl Iterator<Item = PathBuf> {
+    let mut seen = HashSet::new();
+    vdf(text, "path")
+        .into_iter()
+        .map(PathBuf::from)
+        .chain([root.to_owned()])
+        .filter(move |lib| seen.insert(lib.clone()))
+}
 fn games(out: &mut Vec<Application>) {
     if let Some(root) = reg(HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath")
         .map(PathBuf::from)
@@ -632,11 +645,7 @@ fn games(out: &mut Vec<Application>) {
     {
         let libs =
             fs::read_to_string(root.join("steamapps/libraryfolders.vdf")).unwrap_or_default();
-        for lib in vdf(&libs, "path")
-            .into_iter()
-            .map(PathBuf::from)
-            .chain([root.clone()])
-        {
+        for lib in steam_libraries(&root, &libs) {
             for p in entries(&lib.join("steamapps"))
                 .filter(|p| ext(p, "acf") && stem(p).starts_with("appmanifest_"))
             {
@@ -774,7 +783,7 @@ pub fn discover() -> Inventory {
         FOLDERID_Music,
         FOLDERID_Videos,
     ] {
-        if let Some(dir) = folder(&id).filter(|p| p.is_dir()) {
+        if let Some(dir) = folder(&id) {
             apps.push(Application::desktop(
                 display(&dir),
                 dir.to_string_lossy().into_owned(),
@@ -1471,10 +1480,20 @@ mod tests {
             link.SetArguments(w!("--profile Work")).unwrap();
             link.SetIconLocation(&target, 7).unwrap();
             let app = parse_link(&link, &mut buf, Path::new("Demo.lnk"), false).unwrap();
+            assert_eq!(app.source, "Start Menu");
             assert_eq!(app.args, "--profile Work");
             assert_eq!(app.icon_location.unwrap().1, 7);
+            let dir = HSTRING::from(path.parent().unwrap().as_os_str());
+            link.SetPath(&dir).unwrap();
+            let shortcut = Path::new("Folder.lnk");
+            assert!(parse_link(&link, &mut buf, shortcut, false).is_none());
+            assert_eq!(
+                parse_link(&link, &mut buf, shortcut, true).unwrap().source,
+                "Folder"
+            );
             link.SetPath(w!("C:\\Missing\\Unavailable.exe")).unwrap();
             assert!(parse_link(&link, &mut buf, Path::new("Broken.lnk"), false).is_none());
+            assert!(parse_link(&link, &mut buf, Path::new("Broken.lnk"), true).is_none());
             drop(link);
             CoUninitialize()
         }
@@ -1578,6 +1597,20 @@ mod tests {
         assert!(!is_protected_process(
             r"C:\Program Files\Google\Chrome\Application\chrome.exe"
         ));
+    }
+    #[test]
+    fn each_steam_library_is_walked_once_in_manifest_order() {
+        let root = Path::new("C:/Steam");
+        let games = Path::new("C:/Games");
+        let libraries = |text| steam_libraries(root, text).collect::<Vec<_>>();
+        let list = r#"
+            "path" "C:\\Games"
+            "path" "C:\\Steam"
+            "path" "C:/Games/"
+        "#;
+        assert_eq!(libraries(list), [games, root]);
+        assert_eq!(libraries(r#""path" "C:/Games""#), [games, root]);
+        assert_eq!(libraries(""), [root]);
     }
     #[test]
     fn manifests() {

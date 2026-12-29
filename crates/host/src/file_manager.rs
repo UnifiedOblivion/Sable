@@ -360,6 +360,7 @@ impl App {
         .map(|(class, what)| serde_json::json!({"what":what,"name":who(class)}));
         serde_json::json!({
             "on":on,
+            "elevated":platform_win::pipe::elevated(),
             "busy":self.handover.work.is_some(),
             "why_not":files::take::may_hold(&exe, false).err(),
             "trouble":self.handover.trouble.or(since),

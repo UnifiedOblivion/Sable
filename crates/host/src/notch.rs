@@ -285,7 +285,8 @@ impl App {
                 }
             }
             if changed || screen.record_hover != self.bar.prefs.record_hover {
-                self.show_screen(s);
+                // Render newly visible controls in this same input turn.
+                let _ = self.reveal(s);
             }
         }
     }

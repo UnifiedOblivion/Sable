@@ -11,6 +11,7 @@
     ticks = [],
     format,
     width = 240,
+    disabled = false,
     onchange,
     oninput,
   }: {
@@ -22,6 +23,7 @@
     ticks?: { at: number; text: string }[];
     format?: (v: number) => string;
     width?: number;
+    disabled?: boolean;
     onchange?: (v: number) => void;
     /** Hears every step on the way. `onchange` then waits until the slider is let go. */
     oninput?: (v: number) => void;
@@ -35,6 +37,7 @@
     {min}
     {max}
     {step}
+    {disabled}
     bind:value
     style:--v={share}
     aria-label={label}
@@ -80,6 +83,7 @@
   input:hover::-webkit-slider-thumb {transform:scale(1.1)}
   input:active::-webkit-slider-thumb {transform:scale(1.13,.97);box-shadow:var(--knob-edge),0 0 0 5px var(--live-wash)}
   input:focus-visible {outline:2px solid var(--focus-ring);outline-offset:3px;border-radius:var(--c-xs)}
+  input:disabled {opacity:.4;cursor:default}
 
   /* Dither: bars, full height up to the value and short after it. A thin needle stands between. */
   :global(.dither) input {--tw:5px}

@@ -48,8 +48,12 @@
   }
   function focus(e: FocusEvent) {
     const at = (e.target as Element).closest?.<HTMLElement>(TIPS)
-    if (!at || !(e.target as Element).matches(':focus-visible')) return
-    hide(); owner = at; show(at)
+    // Someone who writes looks at the words, and not at what the field is for.
+    if (!at || !(e.target as Element).matches(':focus-visible:not(input:not([type=range]),textarea)')) return
+    hide()
+    owner = at
+    // A menu that closes hands the focus back while it still closes, and nothing else can open until it has.
+    wait = window.setTimeout(() => { if (owner === at) show(at) })
   }
 </script>
 

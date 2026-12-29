@@ -187,6 +187,111 @@ fn twice(some: usize, every: u64) -> (u64, u64) {
     });
     (first.into_inner(), count)
 }
+fn stopped_copy() -> (&'static Case, Set) {
+    let copy = CASES.iter().find(|c| c.name == "copy both").unwrap();
+    let set = set(copy, Kind::Copy);
+    let first = go(
+        copy,
+        Kind::Copy,
+        &set,
+        Rules {
+            stop: Some(Stop::Middle(60)),
+            ..(copy.rules)(&set.room)
+        },
+    )
+    .unwrap();
+    assert!(first.lab.stopped());
+    (copy, set)
+}
+
+#[test]
+fn a_second_interruption_while_recreating_a_staged_folder() {
+    // A folder got an ID before the first stop. Its replacement does not
+    // yet have one on record at the second stop.
+    let mut unstamped = false;
+    for second in 47..=56 {
+        let (copy, set) = stopped_copy();
+        let repair = World::new(
+            &set.room,
+            Rules {
+                stop: Some(Stop::Middle(second)),
+                ..(copy.rules)(&set.room)
+            },
+        )
+        .unwrap();
+        let _ = repair.repair(copy.answer);
+        assert!(repair.lab.stopped());
+        drop(repair);
+        // A new check can shift the stop by a call. Make sure at least
+        // one run really stops between creation and the new Safe record.
+        let interrupted = World::new(&set.room, (copy.rules)(&set.room)).unwrap();
+        let job = interrupted.engine.jobs().pop().unwrap();
+        let temp = set.room.at("b/dir").join(temporary(job.id, 1).os());
+        unstamped |= job.state[1].safe.is_none() && temp.is_dir();
+        drop(interrupted);
+        repaired(copy.gone, copy, &set).unwrap();
+        came_to_its_end(copy, &set, Kind::Copy).unwrap();
+    }
+    assert!(unstamped);
+}
+
+#[test]
+fn a_strangers_empty_directory_under_the_staged_name_survives_repair() {
+    use crate::guard::Will;
+    let (copy, set) = stopped_copy();
+    let world = World::new(&set.room, (copy.rules)(&set.room)).unwrap();
+    let job = world.engine.jobs().pop().unwrap();
+    let parent = set.room.at("b/dir");
+    let name = temporary(job.id, 1);
+    let path = parent.join(name.os());
+    let identity = || {
+        let dir = world.lab.folder(&parent, Will::Read).unwrap();
+        world.lab.open(&dir, &name, How::Look).unwrap().stamp().id
+    };
+    let original = job.state[1].safe.unwrap().id;
+    assert_ne!(original, 0);
+    assert_eq!(identity(), original);
+    // Keep the old directory alive so Windows cannot reuse its ID.
+    std::fs::rename(&path, set.room.at("old")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let foreign = identity();
+    assert_ne!(foreign, original);
+    world.repair(copy.answer).unwrap();
+    assert_eq!(identity(), foreign);
+    assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
+}
+
+#[test]
+fn a_power_cut_while_repairing_a_cross_drive_undo() {
+    let case = CASES.iter().find(|c| c.name == "to another drive").unwrap();
+    let cut = Cut {
+        case,
+        part: Kind::Undo,
+        stop: Stop::After(51),
+        seed: 804_247_683_973,
+        deaf: false,
+    };
+    let set = set_torn(case, cut.part);
+    let before = until_it_stops(&cut, &set, None);
+    assert!(before.stopped());
+    let lab = Lab::new(
+        set.room.path(),
+        Rules {
+            stop: Some(Stop::After(49)),
+            memory: before.disk.clone(),
+            ..forgetful(case, &set.room, cut.seed + 49)
+        },
+    );
+    drop(before);
+    if let Ok(world) = World::over(lab.clone()) {
+        let _ = world.repair(case.answer);
+    }
+    assert!(lab.stopped());
+    lab.lose();
+    in_one_of_two_places(case, &set).unwrap();
+    well_again(case, cut.part, &set).unwrap();
+}
+
 #[test]
 fn a_power_cut_in_some_repairs() {
     let (first, count) = twice(41, 50);

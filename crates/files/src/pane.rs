@@ -310,8 +310,7 @@ impl Pane {
         // A folded group or a filter would keep them out of sight.
         let found: Vec<u32> = found.into_iter().flatten().collect();
         f.unfold_for(&found);
-        let shown = |i: &u32| f.row_of(*i).is_some();
-        if !f.filter.is_empty() && !found.iter().all(shown) {
+        if !f.filter.is_empty() && !f.shows_all(found.iter().copied()) {
             if self.below.is_some() {
                 // They are looked for by other words. The folder has them.
                 return false;
@@ -319,7 +318,7 @@ impl Pane {
             self.filter = Field::default();
             f.set_filter("")
         }
-        f.choose_names(names);
+        f.choose_found(&found);
         self.glide = None;
         self.slide = None;
         if let Some(at) = f.cursor_row() {
@@ -872,6 +871,23 @@ mod tests {
         let wants = p.go(path.into(), vec![], View::default(), 0.);
         assert!(matches!(wants.last(), Some(Want::Read { .. })));
         p.arrive(Ok(files(names)), Choices::default(), ROWS);
+    }
+    #[test]
+    fn pointing_out_several_names_keeps_a_filter_until_it_hides_one() {
+        let mut p = Pane::new();
+        go(&mut p, r"C:\work", &["z.txt", "b.png", "a.txt"]);
+        p.folder.as_mut().unwrap().set_filter("txt");
+        assert!(p.point_out(&["z.txt".into(), "a.txt".into()], ROWS));
+        let f = p.folder.as_ref().unwrap();
+        assert_eq!(f.filter, "txt");
+        assert_eq!(f.picked(), [2, 0]);
+        assert!(!p.point_out(&["a.txt".into(), "missing".into()], ROWS));
+        assert_eq!(p.folder.as_ref().unwrap().picked(), [2, 0]);
+        assert!(p.point_out(&["z.txt".into(), "b.png".into()], ROWS));
+        let f = p.folder.as_ref().unwrap();
+        assert!(f.filter.is_empty());
+        assert_eq!(f.picked(), [1, 0]);
+        assert_eq!(f.cursor, Some(1));
     }
     #[test]
     fn a_way_back_leads_to_what_was_there() {

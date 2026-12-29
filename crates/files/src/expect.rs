@@ -109,13 +109,7 @@ impl Pane {
                     self.filter = Field::default();
                     f.set_filter("")
                 }
-                f.chosen.clear();
-                for i in &found {
-                    f.chosen.set(&f.list, *i, true)
-                }
-                let first = f.rows.iter().position(|i| f.chosen.has(*i));
-                f.stand(first.and_then(|r| f.entry(r)));
-                f.only_visible()
+                f.choose_found(&found)
             }
             What::Next => {
                 if f.chosen.count() > 0 {

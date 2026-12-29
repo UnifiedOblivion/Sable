@@ -664,7 +664,12 @@ impl Job {
             Record::Direct(i) => each!(alone(i), |s, ()| s.direct = true),
             Record::Stray(i) => each!(alone(i), |s, ()| s.stray = true),
             Record::Noted(i) => each!(i, |s, notes| s.notes = notes),
-            Record::Making(i) => each!(alone(i), |s, ()| s.making = true),
+            Record::Making(i) => each!(alone(i), |s, ()| {
+                // A retry creates a different directory. Until Safe records
+                // its ID, a second repair must treat it like a first attempt.
+                s.making = true;
+                s.safe = None;
+            }),
             Record::NotGone(i) => each!(alone(i), |s, ()| (s.to_bin, s.bin) = (false, None)),
             Record::Broken(i) => each!(i, |s, why| s.broken = Some(why)),
             Record::Waiting(i) => each!(i, |s, clash| s.waiting = Some(clash)),

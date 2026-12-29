@@ -79,6 +79,22 @@ fn system(data: &Path) -> Option<Real> {
     Some(Real::new(Guard::owner(never.collect())))
 }
 
+/// Browsing an existing folder never probes its write permissions or creates a file.
+pub fn browse_folder(custom: &str) -> Option<PathBuf> {
+    let path = folder(custom)?;
+    if listing::out_of_reach(&path) {
+        return None;
+    }
+    if !path.is_dir() {
+        if !custom.is_empty() {
+            return None;
+        }
+        let data = storage::data_dir()?;
+        destination(&system(&data)?, &data.join("artifacts"), &path, true)?;
+    }
+    Some(path)
+}
+
 /// Check a picker result with the same permissions as a save. Only the
 /// default folder is created automatically. A missing custom folder may be
 /// on a removable drive or in a directory the user renamed.
@@ -281,82 +297,89 @@ pub fn recording(
         fallback: custom.is_some(),
     };
     if let Some(to) = custom.and_then(|p| Target::open(writer, p)) {
-        to.recording(writer, &mut saved, info.len())?;
+        to.recording(writer, &mut saved, info.len());
     }
     Some(saved)
 }
 
+impl Saved {
+    // After append the live index names the published file, even if the
+    // subsequent flush fails. Only a durable entry permits deleting a copy.
+    fn published(&mut self, indexed: Artifact, flush: std::io::Result<()>) -> bool {
+        self.artifact = indexed;
+        self.fallback = false;
+        flush.is_ok()
+    }
+}
+
 impl Target {
-    fn recording(&self, writer: &Writer, saved: &mut Saved, bytes: u64) -> Option<()> {
+    fn recording(&self, writer: &Writer, saved: &mut Saved, bytes: u64) {
         let path = writer.dir(saved.artifact.id);
         let Ok(from) = self.sys.folder(&path, Will::Take) else {
-            return Some(());
+            return;
         };
-        let clip = Name::text("clip.mp4").ok()?;
+        let Ok(clip) = Name::text("clip.mp4") else {
+            return;
+        };
         let Ok(source) = self.sys.open(&from, &clip, How::Ours) else {
-            return Some(());
+            return;
         };
         let look = source.look;
         if look.link() || look.directory() || look.links > 1 || look.stamp.size != bytes {
-            return Some(());
+            return;
         }
         let filename = format!("{}.mp4", saved.artifact.title);
         if from.volume.id == self.dir.volume.id {
             let Some(path) = self.publish(&source, &filename) else {
-                return Some(());
+                return;
             };
             let mut indexed = saved.artifact.clone();
             indexed.file = Some(path);
             let Some(index) = append(writer, &indexed) else {
-                // If the index is full, try to restore its first, valid entry.
-                self.sys.rename(&source, &from, &clip).ok()?;
-                return Some(());
+                // Restore the staged entry if possible. If the move cannot
+                // be undone, keep the real location available on the live Shelf.
+                if self.sys.rename(&source, &from, &clip).is_err() {
+                    saved.artifact = indexed;
+                    saved.fallback = false;
+                    if let Some(index) = append(writer, &saved.artifact) {
+                        let _ = index.sync_all();
+                    }
+                }
+                return;
             };
-            index.sync_all().ok()?;
-            saved.artifact = indexed;
+            saved.published(indexed, index.sync_all());
         } else {
-            return self.copy_recording(writer, saved, source, &filename);
+            self.copy_recording(writer, saved, source, &filename);
         }
-        saved.fallback = false;
-        Some(())
     }
 
-    fn copy_recording(
-        &self,
-        writer: &Writer,
-        saved: &mut Saved,
-        source: File,
-        filename: &str,
-    ) -> Option<()> {
+    fn copy_recording(&self, writer: &Writer, saved: &mut Saved, source: File, filename: &str) {
         // Only our encoder's single stream is expected. Never discard an
         // unexpected stream, including one added while copying.
         let Ok(streams) = self.sys.streams(&source) else {
-            return Some(());
+            return;
         };
         if !matches!(&streams[..], [s] if s.main() && s.size == source.stamp().size) {
-            return Some(());
+            return;
         }
         let Some((path, published)) = self.write(filename, |out, name| {
             self.copy_and_check(&source, out, name)
         }) else {
-            return Some(());
+            return;
         };
         let mut indexed = saved.artifact.clone();
         indexed.file = Some(path);
         let Some(index) = append(writer, &indexed) else {
             // The original is still there, already indexed. Don't remove a
             // finished file in the user's folder, even on an index error.
-            return Some(());
+            return;
         };
-        index.sync_all().ok()?;
-        saved.artifact = indexed;
-        saved.fallback = false;
-        if self.sys.flush(&published, Flush::Disk).is_ok()
+        if saved.published(indexed, index.sync_all())
+            && self.sys.flush(&published, Flush::Disk).is_ok()
             && self.sys.flush_folder(&self.dir).is_ok()
         {
             let _ = self.sys.remove(source, Some(&streams));
         }
-        Some(())
     }
 
     /// A bounded copy and byte-for-byte readback past the Windows cache.
@@ -454,6 +477,19 @@ mod tests {
             Guard::only(&self.root).unwrap();
             fs::remove_dir_all(&self.root).unwrap();
         }
+    }
+
+    #[test]
+    fn browsing_uses_an_existing_folder_and_never_recreates_a_custom_path() {
+        let room = Room::new();
+        assert_eq!(
+            browse_folder(room.out.to_str().unwrap()),
+            Some(room.out.clone())
+        );
+        assert_eq!(fs::read_dir(&room.out).unwrap().count(), 0);
+        let absent = room.out.join("missing");
+        assert_eq!(browse_folder(absent.to_str().unwrap()), None);
+        assert!(!absent.exists());
     }
 
     #[test]
@@ -619,11 +655,32 @@ mod tests {
             .share_mode(FILE_SHARE_READ.0)
             .open(room.writer.root().join("index.jsonl"))
             .unwrap();
-        target.recording(&room.writer, &mut saved, 5).unwrap();
+        target.recording(&room.writer, &mut saved, 5);
         drop(held);
         assert_eq!(room.reopen().get(clip.id), Some(&clip));
         assert_eq!(fs::read(clip.file.unwrap()).unwrap(), b"movie");
         assert_eq!(fs::read_dir(&room.out).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_failed_final_flush_keeps_the_live_path_and_prevents_staging_cleanup() {
+        let room = Room::new();
+        let clip = room.clip(b"movie");
+        let mut saved = recording(&room.writer, clip.clone(), 5, None).unwrap();
+        saved.fallback = true;
+        let mut indexed = clip.clone();
+        let dest = room.out.join("movie.mp4");
+        fs::copy(clip.file.as_ref().unwrap(), &dest).unwrap();
+        indexed.file = Some(dest.clone());
+        let _index = append(&room.writer, &indexed).unwrap();
+        assert!(!saved.published(indexed, Err(std::io::Error::other("flush failed"))));
+        assert!(!saved.fallback);
+        assert_eq!(saved.artifact.file.as_ref(), Some(&dest));
+        assert_eq!(room.reopen().get(clip.id), Some(&saved.artifact));
+        assert_eq!(
+            fs::read(dest).unwrap(),
+            fs::read(clip.file.unwrap()).unwrap()
+        );
     }
 
     #[test]
@@ -641,9 +698,7 @@ mod tests {
             .sys
             .open(&dir, &Name::text("clip.mp4").unwrap(), How::Ours)
             .unwrap();
-        target
-            .copy_recording(&room.writer, &mut saved, source, "test.mp4")
-            .unwrap();
+        target.copy_recording(&room.writer, &mut saved, source, "test.mp4");
         let dest = room.out.join("test.mp4");
         assert_eq!(saved.artifact.file.as_ref(), Some(&dest));
         assert_eq!(fs::read(dest).unwrap(), data);

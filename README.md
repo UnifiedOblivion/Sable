@@ -196,7 +196,8 @@ Freeze every display at once, drag a region on any display or across monitors, a
 
 - **OCR and pinning:** Extract text with Windows OCR (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>2</kbd>) or pin captures above open windows.
 - **Annotation Editor:** Mark up shots with arrows, shapes, freehand ink, text and privacy blur.
-- **H.264 MP4 recording:** Record a region (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>5</kbd>) or display (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>6</kbd>) directly to your Shelf.
+- **Record a region** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>5</kbd>) or display (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>6</kbd>) as an H.264 MP4 in your capture folder. Turn on **Hide recording controls until hover** under **Settings → Captures → Saving & recording** to keep the Notch bar out of the way until the pointer reaches the top edge of the screen.
+- Open **Settings → Captures** to browse, filter and search screenshots and recordings. Play recordings in place or zoom and pan screenshots. New captures save to `Pictures\Sable\Captures` (`Data\Captures` for portable copies). Choose another folder under **Saving & recording**. Existing captures stay where they were saved.
 
 ---
 
@@ -282,7 +283,7 @@ Measured with release builds on Windows 11 Pro (build 26300) with an AMD Ryzen 7
 <br />
 
 - **Requirements:** 64-bit Windows 11 (x64) on a writable local drive other than drive `D:`. Settings and the Annotation Editor start Microsoft Edge WebView2 (preinstalled on Windows 11) only while open and release every browser process on close.
-- **Local storage:** Installed and standard copies keep settings, Shelf captures, Notes & Alerts, Ask history, dictation counts and Dictation history in `%LOCALAPPDATA%\Sable`. Portable copies keep a `Data` folder beside `sable.exe` when `sable.portable` is present.
+- **Installed and standard copies** keep settings, Shelf thumbnails and index entries, Notes & Alerts, Ask history, dictation counts and Dictation history in `%LOCALAPPDATA%\Sable`. New screenshots and recordings save to `Pictures\Sable\Captures` by default. If the save folder is unavailable, Sable tries to keep the capture on the Shelf. **Portable copies** keep a `Data` folder beside `sable.exe` when `sable.portable` is present, saving new captures to `Data\Captures` by default.
 - **Voice and cloud privacy:** Audio is never saved to disk unless you enable **Keep recordings** (16 kHz mono WAVs with optional expiry). Dictation works offline with Windows recognition or downloaded Whisper and Parakeet models. Cloud transcription, cloud polish, Ask web search and cloud speech need your own API key, send only the relevant audio, text or image crop to your provider, and may incur provider charges.
 - **Credentials and memory:** API keys stay in Windows Credential Manager (separate entries for portable copies). Assistant Memory is encrypted for your Windows account, and sharing memories with cloud Ask is opt-in.
 - **Updates:** Optional checks query the latest stable GitHub release at startup and every 12 hours, verifying the asset name (`sable.exe`), architecture, size and SHA-256 digest before restarting. Downloads are unsigned, so Windows SmartScreen may ask before the first run.

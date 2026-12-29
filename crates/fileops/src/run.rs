@@ -1965,7 +1965,24 @@ impl<'a> Run<'a> {
                 }
             };
             match self.there(&above, &to.name) {
-                Ok(None) => free.push((n, above, to.name)),
+                Ok(None) => {
+                    // Making retires the previous ID. Only do that after the
+                    // old staging name is free. A replacement stays put.
+                    if self.job.state[n].making && above.volume.lasting_ids() {
+                        match self.there(&above, &temporary(self.job.id, n)) {
+                            Ok(None) => {}
+                            Ok(Some(_)) => {
+                                self.fail(n, Trouble::Taken);
+                                continue;
+                            }
+                            Err(f) => {
+                                self.fail(n, f);
+                                continue;
+                            }
+                        }
+                    }
+                    free.push((n, above, to.name))
+                }
                 // Another folder came first. It is used, and it is not ours.
                 Ok(Some(l)) if l.folder() => {}
                 Ok(Some(_)) => self.fail(n, Trouble::Taken),
@@ -1985,6 +2002,12 @@ impl<'a> Run<'a> {
             }
             let temp = temporary(self.job.id, n);
             let r = self.sys.make_folder(&above, &temp);
+            // An existing directory was never ours to remove, even if it
+            // appeared between the check above and the create.
+            if r.as_ref().is_err_and(|f| f.why() == Why::Taken) {
+                self.fail(n, Trouble::Taken);
+                continue;
+            }
             match r.and_then(|()| self.sys.open(&above, &temp, How::Rename)) {
                 Ok(folder) => new.push((n, above, name, folder)),
                 Err(f) => {

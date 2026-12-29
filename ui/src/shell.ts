@@ -439,6 +439,8 @@ export type FolderOpening = {
   repair: boolean
   /** Nobody uninstalls this copy of Sable: its folder is deleted. */
   portable: boolean
+  /** Sable runs as administrator, where it opens no window of Files. */
+  elevated?: boolean
   /** What opens each kind of place now. No name is File Explorer. */
   who: { what: string; name?: string | null }[]
 }
@@ -472,14 +474,26 @@ export type FilesPage = {
 }
 /** A screenshot or a recording on this PC. `at` is when it was made and `title` is its file name. A size or a length nobody knows is 0. */
 export type Capture = { id: string; kind: 'Shot' | 'Clip'; at: number; title: string; w: number; h: number; dur_ms: number }
-/** What the gallery is sent (`webview_settings/gallery.rs`). These two are told apart by `type`, where the rest of
+/** What the gallery is sent (`webview_settings/gallery.rs`). These are told apart by `type`, where the rest of
  *  `Incoming` goes by which key is there: `capture` was taken by the pictures the shell makes of this window. */
-export type CaptureList = { type: 'captures'; request: number; rows: Capture[]; total: number; folder: string; custom: boolean; error?: string }
+export type CaptureList = {
+  type: 'captures'; request: number
+  /** From `offset` on, counted from the newest. `total` is all there are. */
+  rows: Capture[]; offset?: number; total: number
+  folder: string; custom: boolean; error?: string
+}
+/** Something was taken, changed or deleted. It comes once, and again only after the list has been asked for. */
+export type CapturesChanged = { type: 'captures_changed' }
 export type CaptureReply = {
-  type: 'capture'; action: 'thumb' | 'preview' | 'open' | 'reveal' | 'choose' | 'reset' | 'folder'; id: string
+  type: 'capture'; id: string
+  action: 'thumb' | 'preview' | 'open' | 'reveal' | 'choose' | 'reset' | 'folder' | 'play' | 'detail' | 'stop' | 'copy' | 'edit'
   /** The picture, or the first frame of a recording. Without it and without an error there is none to be had. */
   image?: string
+  /** Where a recording is played from, or a screenshot is read in full, until it is stopped. */
+  src?: string
   error?: string
+  /** With an error: whether the file is not there any more. Otherwise the shell was busy or could not do it, and may another time. */
+  gone?: boolean
   /** After a new folder was set. A picker that was closed sends neither of these nor an error. */
   folder?: string; custom?: boolean
 }

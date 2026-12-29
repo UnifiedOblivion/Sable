@@ -542,6 +542,7 @@ impl App {
     /// The store changed: the Notches and Search follow it.
     pub fn shelf_changed(&mut self) {
         self.ui.invalidate_imports();
+        self.ui.captures_changed();
         if self.side_notch.open && self.side_notch.view == SideView::Ask {
             self.refresh_side_page();
         }
@@ -945,17 +946,21 @@ impl App {
     }
     /// The same, and with `cut` whoever pastes them is to move them.
     fn clip_files(&mut self, files: Vec<PathBuf>, cut: bool) {
+        let busy = !self.put_files_on_clipboard(files, cut);
+        self.notice(match (busy, cut) {
+            (true, _) => "Clipboard busy. Try again.",
+            (_, true) => CUT,
+            _ => "Copied",
+        })
+    }
+    pub(crate) fn put_files_on_clipboard(&mut self, files: Vec<PathBuf>, cut: bool) -> bool {
         let owner = self.search.hwnd();
         let busy = self.bar.writable && clipboard::files_for(owner, &files, cut).is_err();
         self.bar.shelf.copied = Some(match cut {
             true => Copied::Cut(files),
             false => Copied::Files(files),
         });
-        self.notice(match (busy, cut) {
-            (true, _) => "Clipboard busy. Try again.",
-            (_, true) => CUT,
-            _ => "Copied",
-        })
+        !busy
     }
     fn clip_text(&mut self, text: &str) {
         self.bar.shelf.copied = Some(Copied::Text(text.to_owned()));

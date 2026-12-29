@@ -3,6 +3,9 @@
 //! a browser environment or waits for its initialization on the render loop.
 use super::*;
 mod gallery;
+mod playback;
+#[cfg(test)]
+mod video_test;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -52,12 +55,7 @@ impl Drop for WriteOnlySecret {
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 enum Message {
     Hydrate,
-    Captures {
-        kind: gallery::Filter,
-        since: u64,
-        limit: usize,
-        request: u64,
-    },
+    Captures(gallery::Query),
     Capture {
         action: gallery::Action,
         #[serde(default)]
@@ -408,7 +406,7 @@ impl Message {
             self,
             Memory { .. }
                 | Answer { .. }
-                | Captures { .. }
+                | Captures(_)
                 | Capture { .. }
                 | Dictations { .. }
                 | Dictation { .. }
@@ -509,6 +507,8 @@ struct Session {
 pub struct Settings {
     session: Option<Session>,
     gallery: Option<gallery::Worker>,
+    // A folder chosen in the native picker must survive switching Settings tabs.
+    capture_destination: Option<live::Worker<(Option<String>, Value)>>,
     // Installed voices can change while Sable stays open. Start each window
     // with a fresh list, and share that list across its preference changes.
     voices: std::sync::Arc<std::sync::OnceLock<Vec<String>>>,
@@ -1349,7 +1349,7 @@ impl App {
     }
     pub fn settings_messages(&mut self) -> Result<()> {
         use Message::*;
-        self.finish_capture_destination();
+        self.finish_capture_actions();
         self.ui.finish_import_counts();
         while let Some(session) = self.ui.session.as_mut() {
             let msg = match session.inbox.try_recv() {
@@ -1396,22 +1396,12 @@ impl App {
                     let message = self.answer_action(id, &action, &route);
                     self.ui.send(json!({"reader":{"message":message}}))
                 }
-                Captures {
-                    kind,
-                    since,
-                    limit,
-                    request,
-                } => self.gallery_request(gallery::Job::List {
-                    kind,
-                    since,
-                    limit,
-                    request,
-                }),
+                Captures(query) => self.gallery_request(gallery::Job::List(query)),
                 Capture {
                     action: gallery::Action::Reset,
                     ..
-                } => self.gallery_request(gallery::Job::Destination(Some(PathBuf::new()))),
-                CaptureFolder { path } => self.gallery_request(gallery::Job::Destination(path)),
+                } => self.choose_capture_folder(Some(PathBuf::new())),
+                CaptureFolder { path } => self.choose_capture_folder(path),
                 Capture { action, id } => self.gallery_request(gallery::Job::Item { action, id }),
                 Dictations { query, show, limit } => self.list_dictations(query, show, limit),
                 Dictation { id, action } => self.dictation_action(id, &action),
@@ -1998,6 +1988,18 @@ struct IncomingMeta {
     focus: bool,
     hotkey_ended: bool,
     to_page: bool,
+    clip_source: Option<ClipSource>,
+}
+
+// Only the native gallery worker supplies this. The page sees a local
+// media URL after the Settings process has opened the capture.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct ClipSource {
+    id: String,
+    file: PathBuf,
+    #[serde(default)]
+    detail: bool,
 }
 
 #[derive(Deserialize)]
@@ -2077,9 +2079,13 @@ impl<'de> Deserialize<'de> for IncomingMeta {
                     match key.as_ref() {
                         "close" => meta.close = map.next_value::<BoolOnly>()?.0,
                         "focus" => meta.focus = map.next_value::<BoolOnly>()?.0,
+                        "clip_source" => meta.clip_source = Some(map.next_value()?),
                         "type" => {
                             let name = map.next_value::<std::borrow::Cow<'de, str>>()?;
-                            meta.to_page |= matches!(name.as_ref(), "capture" | "captures");
+                            meta.to_page |= matches!(
+                                name.as_ref(),
+                                "capture" | "captures" | "captures_changed"
+                            );
                         }
                         "hotkey_capture" => {
                             meta.to_page = true;
@@ -2130,6 +2136,11 @@ impl<'de> Deserialize<'de> for IncomingMeta {
 }
 
 enum HostCommand {
+    Clip {
+        id: String,
+        action: gallery::Action,
+        clip: Option<playback::Clip>,
+    },
     Shell {
         meta: IncomingMeta,
         payload: Option<HSTRING>,
@@ -2140,6 +2151,43 @@ enum HostCommand {
         payload: HSTRING,
     },
     Eof,
+}
+
+// Called by the native pipe reader. Consume private grants before routing
+// normal page messages, including in proof mode which otherwise sees all.
+fn from_shell(line: &str, proof: bool) -> Option<HostCommand> {
+    let mut meta = serde_json::from_str::<IncomingMeta>(line).ok()?;
+    if let Some(ClipSource { id, file, detail }) = meta.clip_source.take() {
+        if proof {
+            return None;
+        }
+        let (action, clip) = if detail {
+            (gallery::Action::Detail, playback::detail(&id, file))
+        } else {
+            (gallery::Action::Play, playback::open(&id, file))
+        };
+        return Some(HostCommand::Clip { id, action, clip });
+    }
+    let payload =
+        (!meta.close && !meta.focus && (proof || meta.to_page)).then(|| HSTRING::from(line));
+    Some(HostCommand::Shell { meta, payload })
+}
+
+// Settle even a cancelled request. The viewer counts outstanding replies per
+// recording so that a quick return to the same clip waits for its new grant.
+fn media_response(
+    action: gallery::Action,
+    current: &str,
+    id: &str,
+    grant: impl FnOnce() -> Option<String>,
+) -> Value {
+    let mut reply = json!({"type":"capture","action":action,"id":id});
+    if let Some(src) = (!id.is_empty() && id == current).then(grant).flatten() {
+        reply["src"] = src.into();
+    } else if action == gallery::Action::Play {
+        reply["error"] = gallery::CANNOT_PLAY.into();
+    }
+    reply
 }
 
 pub fn host() -> AnyResult<()> {
@@ -2168,10 +2216,8 @@ pub fn host() -> AnyResult<()> {
             .lines()
             .map_while(std::result::Result::ok)
         {
-            if let Ok(meta) = serde_json::from_str::<IncomingMeta>(&line) {
-                let payload = (!meta.close && !meta.focus && (proof_mode || meta.to_page))
-                    .then(|| HSTRING::from(line.as_str()));
-                if commands.send(HostCommand::Shell { meta, payload }).is_err() {
+            if let Some(command) = from_shell(&line, proof_mode) {
+                if commands.send(command).is_err() {
                     return;
                 }
                 unsafe {
@@ -2351,6 +2397,15 @@ pub fn host() -> AnyResult<()> {
         )?;
         let ctl = Controller(rx.recv()?.ok_or("WebView2 controller missing")?);
         let core = ctl.0.CoreWebView2()?;
+        // A WebView without resource interception can still use Open.
+        let player = playback::install(&core, &env).ok();
+        let playing = std::cell::RefCell::new(String::new());
+        let clear_player = || {
+            playing.borrow_mut().clear();
+            if let Some(p) = &player {
+                p.clear();
+            }
+        };
         ctl.0
             .cast::<ICoreWebView2Controller2>()?
             .SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
@@ -2459,6 +2514,17 @@ pub fn host() -> AnyResult<()> {
             for cmd in incoming.try_iter() {
                 match cmd {
                     HostCommand::Eof => return Ok(true),
+                    HostCommand::Clip { id, action, clip } => {
+                        // A response for an earlier viewer must never take
+                        // over the current recording or revive a closed one.
+                        if !hydrated {
+                            continue;
+                        }
+                        let reply = media_response(action, &playing.borrow(), &id, || {
+                            player.as_ref().and_then(|p| p.grant(&id, clip))
+                        });
+                        core.PostWebMessageAsJson(&HSTRING::from(reply.to_string()))?;
+                    }
                     HostCommand::Worker {
                         connector_job,
                         voice_job_done,
@@ -2559,6 +2625,9 @@ pub fn host() -> AnyResult<()> {
             }
             for event in events.try_iter() {
                 use Message::*;
+                if matches!(&event, Page { tab } if *tab != CAPTURES_PAGE) {
+                    clear_player();
+                }
                 match event {
                     WindowClose => break 'host,
                     WindowDrag => {
@@ -2604,6 +2673,29 @@ pub fn host() -> AnyResult<()> {
                         )?;
                     }
                     Capture {
+                        action: action @ (gallery::Action::Play | gallery::Action::Detail),
+                        ref id,
+                    } => {
+                        clear_player();
+                        if proof.is_none() && player.is_some() && id.parse::<u64>().is_ok() {
+                            playing.borrow_mut().clone_from(id);
+                            emit(event);
+                        } else {
+                            let reply = media_response(action, "", id, || None);
+                            core.PostWebMessageAsJson(&HSTRING::from(reply.to_string()))?;
+                        }
+                    }
+                    Capture {
+                        action: gallery::Action::Stop,
+                        id,
+                    } => {
+                        if id == *playing.borrow() {
+                            clear_player();
+                        }
+                        let reply = json!({"type":"capture","action":"stop","id":id});
+                        core.PostWebMessageAsJson(&HSTRING::from(reply.to_string()))?;
+                    }
+                    Capture {
                         action: gallery::Action::Choose,
                         ..
                     } => {
@@ -2615,7 +2707,10 @@ pub fn host() -> AnyResult<()> {
                     }
                     Capture {
                         action:
-                            gallery::Action::Open | gallery::Action::Reveal | gallery::Action::Folder,
+                            gallery::Action::Open
+                            | gallery::Action::Reveal
+                            | gallery::Action::Folder
+                            | gallery::Action::Edit,
                         ..
                     } if proof.is_none() => {
                         let _ = AllowSetForegroundWindow(ASFW_ANY);
@@ -2968,6 +3063,7 @@ pub fn host() -> AnyResult<()> {
         }
         core.remove_WebMessageReceived(token)?;
         core.remove_NavigationStarting(nav_token)?;
+        drop(player);
         drop(core);
         drop(ctl);
         drop(env);
@@ -3071,6 +3167,56 @@ mod tests {
             assert_eq!(state["capture_portable"], false);
             assert!(state["folder_opening"].is_null());
         }
+    }
+
+    #[test]
+    fn a_cancelled_play_is_acknowledged_without_granting_access() {
+        for current in ["", "19"] {
+            let reply = media_response(gallery::Action::Play, current, "87", || {
+                panic!("revived a cancelled clip")
+            });
+            assert_eq!(reply["id"], "87");
+            assert_eq!(reply["action"], "play");
+            assert_eq!(reply["error"], gallery::CANNOT_PLAY);
+            assert!(reply.get("src").is_none());
+        }
+        let reply = media_response(gallery::Action::Play, "87", "87", || Some("active".into()));
+        assert_eq!(reply["src"], "active");
+        assert!(reply.get("error").is_none());
+        let preview = media_response(gallery::Action::Detail, "87", "87", || None);
+        assert_eq!(
+            preview,
+            json!({"type":"capture","action":"detail","id":"87"})
+        );
+    }
+
+    #[test]
+    fn leaving_captures_does_not_cancel_a_chosen_folder() {
+        let _com = events::Apartment::enter();
+        let mut app = App::new(false).unwrap();
+        app.bar.writable = false; // Exercise the preference change without writing a profile.
+        app.ui.tab = CAPTURES_PAGE;
+        let (send, receive) = mpsc::channel();
+        app.ui.capture_destination = Some(
+            live::Worker::start(native::WEB_MESSAGE, move || {
+                (
+                    receive.recv_timeout(std::time::Duration::from_secs(5)).ok(),
+                    json!({}),
+                )
+            })
+            .unwrap(),
+        );
+        app.finish_capture_actions();
+        assert!(app.ui.capture_destination.is_some());
+        app.ui.tab = FILES_PAGE;
+        app.ui.gallery = None;
+        send.send("new folder".to_owned()).unwrap();
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.ui.capture_destination.is_some() && std::time::Instant::now() < by {
+            app.finish_capture_actions();
+            std::thread::yield_now();
+        }
+        assert_eq!(app.bar.prefs.capture_folder, "new folder");
     }
 
     #[test]
@@ -4042,6 +4188,27 @@ mod tests {
             assert_eq!(direct, roundtripped, "{patch}");
         }
     }
+    #[test]
+    fn a_local_media_grant_never_crosses_into_the_page() {
+        let line = r#"{"type":"capture","clip_source":{"id":"87","file":"relative.mp4"}}"#;
+        assert!(from_shell(line, true).is_none());
+        assert!(
+            matches!(from_shell(line,false),Some(HostCommand::Clip{ id,action:gallery::Action::Play,clip:None }) if id == "87")
+        );
+        let detail = r#"{"clip_source":{"id":"123","file":"relative.png","detail":true}}"#;
+        assert!(from_shell(detail, true).is_none());
+        assert!(matches!(
+            from_shell(detail, false),
+            Some(HostCommand::Clip {
+                action: gallery::Action::Detail,
+                clip: None,
+                ..
+            })
+        ));
+        assert!(serde_json::from_str::<Message>(line).is_err());
+        assert!(from_shell(r#"{"type":"capture","clip_source":true}"#, false).is_none());
+    }
+
     #[test]
     fn incoming_meta_matches_value_routing() {
         let cases = [

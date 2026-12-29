@@ -51,6 +51,14 @@ A **color theme** sets a material and an accent and leaves the style alone. **Ec
 - **Drawing without a GPU:** WebView2 runs in software here. Pictures are made once on the CPU and kept. Do not use WebGL, large CSS blurs or animated filters.
 - **High contrast:** Under Windows high contrast the system colors draw every choice, slider and focus ring. Only pictures of a look keep their own colors.
 
+The **Captures** gallery reserves each date group's height up front and renders only the rows near the viewport. The gallery requests up to 5,000 entries at a time and loads thumbnails on demand.
+
+The preview dialog keeps focus inside and shows a thumbnail until the 1,440 px preview decodes. `Esc` returns focus to the last viewed card. Zooming a screenshot (`+`, `-`, `1`, `0`, wheel, pinch or double-click) requests the full-size PNG on demand through the shell's private local stream and releases the file handle when leaving the capture, closing the preview, or opening, revealing or editing the file.
+
+Recordings show a still frame until Play (`Space` or click) opens the private stream. Playback controls sit below the frame. `J` and `L` step 5 seconds, `M` mutes, and arrows step 1 second on the seek slider. Pausing cancels `requestVideoFrameCallback`. Playback unloads when another capture opens or the preview closes.
+
+Background refreshes preserve scroll position, keyboard focus and playback. A banner announces newer captures out of sight. Cards use a roving `tabindex` with arrow keys, `Home` and `End` across rows. `Ctrl+F` focuses gallery search first and Settings search on a second press. When zoomed, arrows pan and `PageUp` and `PageDown` step between captures. `say()` announces filter results, arrivals, navigation, zoom changes and errors. Forced-colors mode draws borders and active indicators in system colors.
+
 ## Saved settings
 
 An older build must be able to read a newer file. 0.6.0 and earlier reset the whole file at a choice they do not know, so a new value for an old setting gets its own key, and the old key holds the nearest value those builds have (`visualizer` and `voice_visual`). From this version on, a setting that cannot be read returns to its default alone.

@@ -9,7 +9,7 @@ use windows::{
 };
 
 pub const LOADER: PCWSTR = w!(
-    r#"<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:"><script>
+    r#"<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https://sable-captures.invalid; font-src data:; media-src https://sable-captures.invalid"><script>
 const port = window.chrome.webview;
 function install(event) {
     if (typeof event.data !== "string") return;

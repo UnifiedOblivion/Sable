@@ -271,6 +271,45 @@ fn style() -> Preferences {
         ..Default::default()
     }
 }
+/// Gate each side of startup in turn. The settings read has to begin on
+/// the other side before the gate can open, even when it returns nothing.
+#[test]
+fn settings_are_read_once_while_windows_or_stores_are_still_opening() {
+    for held_stores in [false, true] {
+        let main = std::thread::current().id();
+        let (send, receive) = std::sync::mpsc::channel();
+        let gate = std::sync::Mutex::new(receive);
+        let wait = || {
+            let reader = gate
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10))
+                .unwrap();
+            assert_eq!(reader == main, held_stores);
+        };
+        let expected = held_stores.then(|| b"{}".to_vec());
+        let (_, _, state) = open_profile(
+            || {
+                if !held_stores {
+                    wait()
+                }
+                Ok(())
+            },
+            || {
+                if held_stores {
+                    wait()
+                }
+            },
+            || {
+                send.send(std::thread::current().id()).unwrap();
+                expected.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(state, expected);
+        assert!(gate.into_inner().unwrap().try_recv().is_err());
+    }
+}
 /// A slow first catalog must not cost a blank Dock on either display, or a
 /// Search drawing before the first idle pass. No real apps or profile.
 #[test]
