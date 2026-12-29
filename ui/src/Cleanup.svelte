@@ -41,7 +41,7 @@
       <output>{count(written)} of {SAID} words</output>
     </div>
   </div>
-  <Toggle field="spoken_lists" label="Turn spoken lists into lists" off={raw} hint="Give three or more steps or requests their own lines. Short phrases stay together."/>
+  <Toggle field="spoken_lists" label="Format lists automatically" off={raw} hint="Give three or more steps, questions or requests their own lines. Short phrases stay together."/>
 </section>
 
 <style>

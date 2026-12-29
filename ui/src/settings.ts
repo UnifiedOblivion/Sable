@@ -162,7 +162,7 @@ export const INDEX: Find[] = [
   [4, 'concise_coding', 'Use Concise coding in coding apps', 'writing automatic editors terminals agents code'],
   [4, 'style_instructions', 'Style instructions', 'writing custom prompt tone rules per style cleanup'],
   [4, 'cleanup_strength', 'Cleanup strength', 'light balanced thorough filler repeats redundancy rephrase tidy dictation polish'],
-  [4, 'spoken_lists', 'Turn spoken lists into lists', 'dictation bullets numbered steps first second format'],
+  [4, 'spoken_lists', 'Format lists automatically', 'dictation bullets numbered steps first second format'],
   [0, 'interface_style', 'Interface style', 'focus sable dither linear minimal quiet navigation appearance layout halftone'],
   [0, 'dither_strength', 'Dither intensity', 'halftone strength dot texture'],
   [0, 'print_pattern', 'Print pattern', 'dither halftone dots bayer pixels lines weave glyphs characters cells squares texture'],

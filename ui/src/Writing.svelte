@@ -14,7 +14,7 @@
   const styles: {value:Style;label:string;icon:string;hint:string;example:string}[]=[
     {value:'Clean',label:'Default',icon:'wave',hint:'Remove filler, false starts and repeated points while keeping your phrasing.',example:'Let’s check the ElevenLabs update before Friday.'},
     {value:'Code',label:'Coding',icon:'code',hint:'Keep paths, identifiers and symbols intact.',example:'Run npm test before changing src/lib.rs.'},
-    {value:'ConciseCode',label:'Concise coding',icon:'code',hint:'Lead with the request. Keep conditions, names, paths and flags.',example:'Check parseRow in src/table.ts before merging.'},
+    {value:'ConciseCode',label:'Concise coding',icon:'code',hint:'Short, ordered coding prompts. Keep names, paths, flags and conditions.',example:'Check parseRow in src/table.ts before merging.'},
     {value:'Email',label:'Email',icon:'mail',hint:'Break greetings, body and sign-offs into paragraphs.',example:'Hi Jo,\n\nCould you review the update by Friday?'},
     {value:'Casual',label:'Casual',icon:'chat',hint:'Keep contractions and skip the last period in short chats.',example:'Looks good, let’s check on Friday'},
     {value:'Concise',label:'Concise',icon:'concise',hint:'Trim repetition and focus on the request.',example:'Check the update by Friday.'},
@@ -255,7 +255,7 @@
     <Switch label="Automatic styles" checked={prefs.automatic_styles} onchange={v=>onchange({automatic_styles:v})}/>
   </div>
   <div class="row" id="s-concise_coding" class:found={found==='concise_coding'} class:off={!prefs.automatic_styles} inert={!prefs.automatic_styles}>
-    <div>Use Concise coding in coding apps<small>Switch editors, terminals and coding agents from Coding to Concise coding. Your app assignments stay the same.</small></div>
+    <div>Use Concise coding in coding apps<small>Use it instead of Coding in editors, terminals and coding agents. Your app choices stay the same.</small></div>
     <Switch label="Use Concise coding in coding apps" checked={prefs.concise_coding} onchange={v=>onchange({concise_coding:v})}/>
   </div>
   <div class="findApp">
