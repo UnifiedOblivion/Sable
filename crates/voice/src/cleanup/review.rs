@@ -87,10 +87,7 @@ mod tests {
         let s = "Please take a seat.";
         let draft = "Please sit down.";
         let check = Review::new(s, draft, "Check the facts");
-        assert_eq!(
-            check.answer(draft, "faithful PASS").as_deref(),
-            Some(draft)
-        );
+        assert_eq!(check.answer(draft, "faithful PASS").as_deref(), Some(draft));
         for answer in [
             "REJECT",
             "OK",

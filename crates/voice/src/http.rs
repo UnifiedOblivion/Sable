@@ -3480,6 +3480,48 @@ mod tests {
     const DONE: &str = r#"{"choices":[{"message":{"content":"Done."}}]}"#;
 
     #[test]
+    fn a_silent_review_cannot_outlive_the_remaining_budget() {
+        use platform_win::preferences::{LocalLlmMode, Preferences};
+        use std::sync::{atomic::AtomicBool, Arc};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let (send, heard) = std::sync::mpsc::channel();
+        let (finish, hold) = std::sync::mpsc::channel::<()>();
+        let handler = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            assert!(request(&mut socket).is_some());
+            send.send(()).unwrap();
+            // Deliberately send no headers. End the wait after four
+            // seconds even if the client fails to enforce its deadline.
+            let _ = hold.recv_timeout(Duration::from_secs(4));
+        });
+        let local = crate::local::Local {
+            prefs: Preferences {
+                local_llm_mode: LocalLlmMode::LocalServer,
+                local_llm_url: url,
+                ..Default::default()
+            },
+            screen: Default::default(),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let start = Instant::now();
+        let result = local.writing(
+            json!({"messages":[{"role":"user","content":"Check the draft."}]}),
+            1,
+        );
+        let elapsed = start.elapsed();
+        println!("One second remaining, silent review took {elapsed:?}");
+        heard.try_recv().expect("server never received the review");
+        let _ = finish.send(());
+        handler.join().unwrap();
+        assert!(result.is_err());
+        assert!(
+            elapsed >= Duration::from_millis(900) && elapsed < Duration::from_millis(1800),
+            "{elapsed:?}"
+        );
+    }
+
+    #[test]
     fn a_slow_cleanup_gives_up_in_time_even_when_the_answer_trickles() {
         // The first never answers. The second sends a byte at a time.
         let silent = server(|mut s| {
