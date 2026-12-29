@@ -6,80 +6,30 @@ use windows::{
     Win32::UI::Accessibility::*,
 };
 
+mod providers;
+mod registered;
+use providers::{Icon, Key};
+
 fn with_explorer<T>(read: impl FnOnce(&IUIAutomation) -> Result<T>) -> Result<T> {
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         let result =
-            CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+            CoCreateInstance::<_, IUIAutomation>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
                 .and_then(|uia| {
-                    if let Ok(a) = uia.cast::<IUIAutomation2>() {
-                        let _ = a.SetConnectionTimeout(800);
-                        let _ = a.SetTransactionTimeout(800);
-                        // On by default, and gives the keyboard to the
-                        // taskbar for every icon that is worked.
-                        let _ = a.SetAutoSetFocus(false);
-                    }
+                    let a = uia.cast::<IUIAutomation2>()?;
+                    a.SetConnectionTimeout(800)?;
+                    a.SetTransactionTimeout(800)?;
+                    // On by default, and gives the keyboard to the
+                    // taskbar for every icon that is worked.
+                    a.SetAutoSetFocus(false)?;
                     read(&uia)
                 });
         CoUninitialize();
         result
     }
 }
-fn elements(
-    a: &IUIAutomation,
-    mut visit: impl FnMut(IUIAutomationElement, bool, bool, HWND),
-) -> Result<()> {
-    unsafe {
-        let condition = a.CreateTrueCondition()?;
-        for (class, overflow) in [
-            (w!("Shell_TrayWnd"), false),
-            (w!("TopLevelWindowForOverflowXamlIsland"), true),
-            (w!("NotifyIconOverflowWindow"), true),
-        ] {
-            let Ok(h) = FindWindowW(class, PCWSTR::null()) else {
-                continue;
-            };
-            let bridge = FindWindowExW(
-                Some(h),
-                None,
-                w!("Windows.UI.Composition.DesktopWindowContentBridge"),
-                PCWSTR::null(),
-            )
-            .ok();
-            let legacy = FindWindowExW(Some(h), None, w!("TrayNotifyWnd"), PCWSTR::null()).ok();
-            if !overflow && bridge.is_none() && legacy.is_none() {
-                continue;
-            }
-            let Ok(root) = a.ElementFromHandle(bridge.or(legacy).unwrap_or(h)) else {
-                continue;
-            };
-            let Ok(list) = root.FindAll(TreeScope_Descendants, &condition) else {
-                continue;
-            };
-            for i in 0..list.Length()?.min(512) {
-                if let Ok(el) = list.GetElement(i) {
-                    visit(
-                        el,
-                        bridge.is_none()
-                            && (legacy.is_some() || class == w!("NotifyIconOverflowWindow")),
-                        overflow,
-                        h,
-                    );
-                }
-            }
-        }
-        Ok(())
-    }
-}
 
 pub const READY: u32 = WM_APP + 34;
-#[derive(Clone, PartialEq, Eq)]
-struct Key {
-    name: String,
-    id: String,
-    overflow: bool,
-    chevron: bool,
-}
 // Read only the visible Explorer-owned icon cell. Never use a desktop crop:
 // the UIA tree may be stale or another window may cover the taskbar.
 fn explorer_icon(el: &IUIAutomationElement, hwnd: HWND) -> Option<std::sync::Arc<Image>> {
@@ -181,7 +131,7 @@ fn icon_cell(pixels: &[u8], edge: usize) -> Option<Image> {
 }
 /// Explorer can hide its taskbar or render it through a compositor that has
 /// no GDI bitmap. Its per-user icon snapshots are a second source of pixels.
-/// Use the cache for images only, never to decide what is running or clickable.
+/// A snapshot alone says nothing about whether the app still has an icon.
 struct CachedIcon {
     subkey: String,
     tooltip: String,
@@ -219,12 +169,12 @@ impl CachedIcon {
         }
     }
 }
-fn tray_snapshots(rows: &mut IconList) {
+fn tray_snapshots(rows: &mut IconList, mut hidden: Option<registered::Hidden>) {
     use windows::{
         core::{HSTRING, PWSTR},
         Win32::System::Registry::*,
     };
-    if rows.iter().all(|r| r.1.is_some()) {
+    if hidden.is_none() && rows.iter().all(|r| r.1.is_some()) {
         return;
     }
     unsafe {
@@ -285,7 +235,36 @@ fn tray_snapshots(rows: &mut IconList) {
                 .and_then(|s| s.to_str())
                 .unwrap_or_default()
                 .to_lowercase();
-            let tooltip = label(&get(w!("InitialTooltip"))).to_lowercase();
+            let name = get(w!("InitialTooltip"));
+            let tooltip = label(&name).to_lowercase();
+            if let Some(hidden) = &mut hidden {
+                let number = |field: PCWSTR| {
+                    let mut value = 0u32;
+                    let mut bytes = 4;
+                    RegGetValueW(
+                        root,
+                        &HSTRING::from(&subkey),
+                        field,
+                        RRF_RT_REG_DWORD,
+                        None,
+                        Some((&raw mut value).cast()),
+                        Some(&mut bytes),
+                    )
+                    .is_ok()
+                    .then_some(value)
+                };
+                hidden.add(
+                    rows,
+                    registered::Candidate {
+                        subkey: &subkey,
+                        name: &name,
+                        path: &path,
+                        guid: &get(w!("IconGuid")),
+                        uid: number(w!("UID")),
+                        promoted: number(w!("IsPromoted")) == Some(1),
+                    },
+                );
+            }
             index.push(CachedIcon {
                 subkey,
                 stem,
@@ -295,7 +274,16 @@ fn tray_snapshots(rows: &mut IconList) {
         for (item, img) in rows.iter_mut().filter(|r| r.1.is_none()) {
             let Some((_, best)) = index
                 .iter()
-                .map(|c| (c.score(&item.name), c))
+                .map(|c| {
+                    (
+                        if item.registration.is_some() {
+                            usize::from(c.subkey == item.id)
+                        } else {
+                            c.score(&item.name)
+                        },
+                        c,
+                    )
+                })
                 .filter(|(s, _)| *s > 0)
                 .max_by_key(|(s, _)| *s)
             else {
@@ -346,100 +334,100 @@ enum Job {
     Hidden,
     Activate(Key, bool),
 }
-fn run(job: Job) -> Result<IconList> {
-    with_explorer(|a| unsafe {
-        let mut icons = vec![];
-        elements(a, |el, legacy, overflow, hwnd| {
-            let class = el.CurrentClassName().unwrap_or_default().to_string();
-            let id = el.CurrentAutomationId().unwrap_or_default().to_string();
-            let button = class == "SystemTray.NormalButton" || class == "SystemTray.NotifyIconView";
-            let chevron = !overflow
-                && ((button && id == "SystemTrayIcon")
-                    || class == "SystemTray.ChevronIconView"
-                    || (legacy && id == "1502"));
-            let item = (button && (id == "NotifyItemIcon" || overflow))
-                || (legacy && el.CurrentControlType().ok() == Some(UIA_ButtonControlTypeId));
-            if (!item && !chevron) || el.CurrentIsEnabled().is_ok_and(|v| !v.as_bool()) {
-                return;
-            }
-            let name = el.CurrentName().unwrap_or_default().to_string();
-            if name.trim().is_empty() && !chevron {
-                return;
-            }
-            icons.push((
-                Key {
-                    name,
-                    id,
-                    overflow,
-                    chevron,
-                },
-                (el, hwnd),
-            ));
-        })?;
-        let mut menu = false;
-        let selected = match job {
-            Job::List => {
-                let mut rows: IconList = icons
-                    .into_iter()
-                    .filter(|(k, _)| !k.chevron)
-                    .map(|(k, (el, hwnd))| (k, explorer_icon(&el, hwnd)))
-                    .collect();
-                tray_snapshots(&mut rows);
-                return Ok(rows);
-            }
-            Job::Hidden => icons.iter().position(|(k, _)| k.chevron),
-            Job::Activate(ref key, context) => {
-                menu = context;
-                let mut matches = icons.iter().enumerate().filter(|(_, (k, _))| k == key);
-                matches
-                    .next()
-                    .filter(|_| matches.next().is_none())
-                    .map(|(i, _)| i)
-            }
-        };
-        let Some(i) = selected else {
-            return Err(E_FAIL.into());
-        };
-        let el = &icons[i].1 .0;
+fn rows(icons: Vec<Icon>) -> IconList {
+    let hidden = registered::Hidden::before_opening(&icons);
+    let mut rows: IconList = icons
+        .into_iter()
+        .filter(|icon| !icon.key.chevron)
+        .map(|icon| (icon.key, explorer_icon(&icon.element, icon.hwnd)))
+        .collect();
+    tray_snapshots(&mut rows, hidden);
+    rows
+}
+
+fn invoke(el: &IUIAutomationElement, menu: bool) -> Result<()> {
+    unsafe {
         // The person has just clicked in Sable, so Sable may let the app of
         // this icon come forward. A menu that is not in front does not close
         // with a click beside it.
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         if menu {
-            if el
-                .cast::<IUIAutomationElement3>()
-                .and_then(|v| v.ShowContextMenu())
-                .is_err()
-            {
-                // Some providers only implement the keyboard context menu. Never
-                // send the key unless the icon actually owns keyboard focus.
-                el.SetFocus()?;
-                if !a.CompareElements(el, &a.GetFocusedElement()?)?.as_bool() {
-                    return Err(E_FAIL.into());
-                }
-                let keys = [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP].map(|flags| INPUT {
-                    r#type: INPUT_KEYBOARD,
-                    Anonymous: INPUT_0 {
-                        ki: KEYBDINPUT {
-                            wVk: VK_APPS,
-                            dwFlags: flags,
-                            ..Default::default()
-                        },
-                    },
-                });
-                if SendInput(&keys, size_of::<INPUT>() as i32) != 2 {
-                    return Err(E_FAIL.into());
-                }
-            }
+            // A stale icon or a refused menu must never redirect an Apps
+            // key to whatever window happens to have the keyboard now.
+            el.cast::<IUIAutomationElement3>()?.ShowContextMenu()
         } else if let Ok(pattern) =
             el.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId)
         {
-            pattern.Invoke()?;
+            pattern.Invoke()
         } else {
             el.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(
                 UIA_LegacyIAccessiblePatternId,
             )?
-            .DoDefaultAction()?;
+            .DoDefaultAction()
+        }
+    }
+}
+
+fn reveal(a: &IUIAutomation, icons: Vec<Icon>) -> Result<Vec<Icon>> {
+    // Only after a click on Hidden icons or on a verified hidden app.
+    // Do not toggle an already open overflow shut.
+    if icons
+        .iter()
+        .any(|i| i.key.overflow && unsafe { IsWindowVisible(i.hwnd) }.as_bool())
+    {
+        return Ok(icons);
+    }
+    invoke(providers::target(&icons, None)?, false)?;
+    // Explorer builds this tree in stages. Wait for the same set on two
+    // reads before fetching pictures, not just the first icon.
+    let mut last = Vec::<Icon>::new();
+    for _ in 0..6 {
+        std::thread::sleep(Duration::from_millis(70));
+        let Ok(next) = providers::scan(a) else {
+            continue;
+        };
+        if !next.iter().any(|i| i.key.overflow) {
+            continue;
+        }
+        let ready = providers::settled(last.iter().map(|i| &i.key), next.iter().map(|i| &i.key));
+        last = next;
+        if ready {
+            break;
+        }
+    }
+    if last.is_empty() {
+        return Err(E_FAIL.into());
+    }
+    Ok(last)
+}
+
+fn run(job: Job) -> Result<IconList> {
+    with_explorer(|a| {
+        let icons = providers::scan(a)?;
+        match job {
+            Job::List => return Ok(rows(icons)),
+            Job::Hidden => return Ok(rows(reveal(a, icons)?)),
+            Job::Activate(key, menu) => {
+                if !icons.iter().any(|i| i.key.explorer == key.explorer) {
+                    return Err(E_FAIL.into());
+                }
+                if let Some(reg) = key.registration {
+                    if reg.rect().is_none() {
+                        return Err(E_FAIL.into());
+                    }
+                    let open = reveal(a, icons)?;
+                    invoke(registered::target(&open, &key)?, menu)?;
+                } else {
+                    // Clicking the Notch can dismiss Explorer's flyout.
+                    // Re-open it only on request and recheck the same ID.
+                    let icons = if key.overflow && !icons.iter().any(|i| i.key.overflow) {
+                        reveal(a, icons)?
+                    } else {
+                        icons
+                    };
+                    invoke(providers::target(&icons, Some(&key))?, menu)?;
+                }
+            }
         }
         Ok(Vec::new())
     })
@@ -545,17 +533,7 @@ impl App {
         if matches!(job, Job::Hidden) {
             // Opening the overflow is always a user action. Keep the notch available
             // for its newly exposed entries while the native menu is present.
-            self.area.worker = Some(items::spawn(READY, move || {
-                run(Job::Hidden)?;
-                for _ in 0..5 {
-                    std::thread::sleep(Duration::from_millis(70));
-                    let rows = run(Job::List)?;
-                    if rows.iter().any(|(k, _)| k.overflow) {
-                        return Ok(rows);
-                    }
-                }
-                run(Job::List)
-            }));
+            self.area.worker = Some(items::spawn(READY, || run(Job::Hidden)));
         } else if matches!(job, Job::Activate(_, true)) {
             // The app's own menu opens beside the Notch, which stays as it
             // is. Most apps open it at the pointer; one that opens it at its
@@ -628,10 +606,11 @@ impl App {
             return;
         };
         let Some(Ok(keys)) = task.join() else {
-            if self.island().state == State::Expanded && self.island().tab == 4 {
+            let on_tray = self.island().state == State::Expanded && self.island().tab == 4;
+            if on_tray && self.island().tray.rows.is_empty() {
                 self.island_mut().tray.status = "Windows tray unavailable";
                 self.mark_notches();
-            } else if self.island().state == State::Rest {
+            } else if on_tray || self.island().state == State::Rest {
                 self.notice("Couldn’t reach that tray icon. Try again.");
             }
             return;
@@ -751,13 +730,33 @@ fn notification_crop_skips_blank_cells() {
 #[test]
 #[ignore = "Requires Explorer's notification area"]
 fn inspect_notification_providers() {
+    let start = std::time::Instant::now();
     let rows = run(Job::List).unwrap();
     assert!(rows
         .iter()
         .all(|(row, _)| !row.chevron && !label(&row.name).is_empty()));
+    // Check an expected app without writing a list of running apps to the log.
+    if let Ok(needle) = std::env::var("SABLE_EXPECT_TRAY_ICON") {
+        let matching = rows
+            .iter()
+            .filter(|(key, _)| {
+                label(&key.name)
+                    .to_lowercase()
+                    .contains(&needle.to_lowercase())
+            })
+            .collect::<Vec<_>>();
+        assert!(!matching.is_empty(), "expected tray icon is missing");
+        println!(
+            "Expected app matches {} · with image {}",
+            matching.len(),
+            matching.iter().filter(|r| r.1.is_some()).count()
+        );
+    }
     println!(
-        "Explorer icons {} · native images {}",
+        "Explorer icons {} · native images {} · live registrations {} · time {:?}",
         rows.len(),
-        rows.iter().filter(|r| r.1.is_some()).count()
+        rows.iter().filter(|r| r.1.is_some()).count(),
+        rows.iter().filter(|r| r.0.registration.is_some()).count(),
+        start.elapsed()
     );
 }
