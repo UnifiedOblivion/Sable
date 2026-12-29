@@ -219,6 +219,23 @@ fn files_are_pointed_out_where_their_folder_is_open() {
     assert!(s.f.pane().back.is_empty())
 }
 #[test]
+fn pointing_at_a_hidden_file_cannot_open_it_with_enter() {
+    let mut s = Stage::new();
+    let work = Path::new(r"C:\work");
+    s.f.show(work, vec![".hidden".into()]);
+    s.answer(&FEW);
+    assert!(s.chosen().is_empty());
+    assert_eq!(s.f.pane().folder.as_ref().unwrap().cursor, None);
+    s.key(Key::Enter, NONE);
+    assert!(s.f.wants().is_empty());
+
+    // A visible file in the same request still gets the keyboard.
+    s.f.show(work, vec![".hidden".into(), "b.txt".into()]);
+    s.answer(&FEW);
+    assert_eq!(s.chosen(), ["b.txt"]);
+    assert_eq!(s.f.pane().folder.as_ref().unwrap().cursor_row(), Some(2));
+}
+#[test]
 fn a_day_with_the_keyboard() {
     let mut s = Stage::new();
     s.show(r"C:\work", &FEW);
@@ -909,11 +926,40 @@ fn many_files_are_opened_only_after_a_yes() {
     s.key(Key::Enter, NONE);
     assert!(s.f.wants().is_empty());
     assert!(s.f.status().0.starts_with("Open 40 items?"));
+    assert!(!s.f.accepts_folder());
     s.key(Key::Escape, NONE);
     assert!(s.f.question().is_none() && s.chosen().len() == 40);
+    assert!(s.f.accepts_folder());
     s.key(Key::Enter, NONE);
     s.key(Key::Enter, NONE);
     assert!(matches!(&s.f.wants()[..], [Want::Open(f)] if f.len() == 40))
+}
+#[test]
+fn confirming_many_items_keeps_each_folder_in_its_own_tab() {
+    let mut s = Stage::new();
+    let root = Path::new(r"C:\work");
+    let folders: Vec<_> = (0..=MANY).map(|i| format!("Folder {i:02}")).collect();
+    let mut items: Vec<File<'_>> = folders.iter().map(|f| (f.as_str(), 0, 1, 0x10)).collect();
+    items.push(("notes.txt", 1, 1, 0));
+    s.show(r"C:\work", &items);
+    s.key(Key::Letter('A'), CTRL);
+    s.key(Key::Enter, NONE);
+    assert!(s.f.question().is_some());
+    assert_eq!(s.f.tabs.len(), 1);
+    assert!(s.f.wants().is_empty());
+    s.key(Key::Enter, NONE);
+    assert_eq!(s.f.tab, 0);
+    assert_eq!(s.f.pane().path, root);
+    assert_eq!(s.f.tabs.len(), folders.len() + 1);
+    // Only the document is handed to Windows. The tabs read on demand.
+    assert!(
+        matches!(&s.f.wants()[..], [Want::Open(paths)] if paths.as_slice() == [root.join("notes.txt")])
+    );
+    for (i, folder) in folders.iter().enumerate() {
+        s.f.choose_tab(i + 1);
+        assert_eq!(s.answer(&FEW), root.join(folder));
+        assert!(s.f.pane().back.is_empty())
+    }
 }
 /// What the page in sight has on it.
 fn on_page(s: &Stage) -> Vec<&str> {

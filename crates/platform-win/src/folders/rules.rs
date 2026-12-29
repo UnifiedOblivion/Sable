@@ -46,7 +46,9 @@ pub fn place(name: &str, attributes: u32, path: Option<&str>) -> Option<Place> {
         return Some(Place::Home);
     }
     let folder = attributes & (FOLDER | ON_DISK | STREAM) == FOLDER | ON_DISK;
-    path.filter(|p| folder && Path::new(p).is_absolute())
+    // A folder on an excluded drive belongs to Explorer even where it came
+    // straight from another app and no --open process marked it for us.
+    path.filter(|p| folder && Path::new(p).is_absolute() && !crate::apart::holds(Path::new(p)))
         .map(|p| Place::Folder(p.into()))
 }
 /// Whether a shell name is of the Control Panel, one of its pages or one of
@@ -456,6 +458,13 @@ mod tests {
     }
     fn run(fake: &mut Fake) -> End {
         hand_over(fake, &guard())
+    }
+    #[test]
+    fn the_watch_leaves_excluded_folders_in_explorer() {
+        let letter = crate::apart::always()[0];
+        for path in [format!(r"{letter}:\Work"), format!(r"\\?\{letter}:\Work")] {
+            assert_eq!(place(&path, 0x6000_0000, Some(&path)), None);
+        }
     }
     #[test]
     fn a_folder_goes_over_once_its_list_is_full() {

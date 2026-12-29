@@ -378,8 +378,8 @@ pub struct Files {
     /// What the last command has changed, for whoever does not see it. Read
     /// once by whoever has somebody to tell it to.
     pub told: Option<String>,
-    /// Files that wait for a yes before they are opened.
-    asking: Option<Vec<PathBuf>>,
+    /// Folders and files that wait for a yes before they are opened.
+    asking: Option<keys::Opening>,
     /// Files that are dragged over it.
     drag: Option<drag::Over>,
     /// The job in the line at the foot, and what stands before it.

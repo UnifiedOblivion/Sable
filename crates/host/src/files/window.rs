@@ -147,6 +147,11 @@ struct Win {
     log: Vec<(f64, f64)>,
 }
 impl Win {
+    /// Changing the active tab would commit a half-written name or discard a
+    /// batch rename. A request from outside must also stay on this desktop.
+    fn can_receive(&self) -> bool {
+        self.files.accepts_folder() && !frame::is_elsewhere(self.hwnd)
+    }
     /// Somebody outside waits for it, and only for so long.
     fn waits_for(&mut self, asked: Arc<Asked>) {
         let left = asked.by.saturating_duration_since(Instant::now());
@@ -479,18 +484,20 @@ impl Manager {
         };
         let w = &mut self.windows[i];
         let hwnd = w.hwnd;
+        if w.waits.is_none() && !asked.may_show(hwnd) {
+            return;
+        }
         w.errand = None;
         w.files.now = now();
         w.dirty = true;
-        let in_time = w.waits.is_some() || asked.may_show(hwnd);
         if there.is_some() {
             w.files.point_out(&folder, names);
-        } else if in_time {
+        } else {
             w.files.open_tab_with(&folder, names, false)
         }
         if w.waits.is_some() {
             w.waits_for(asked)
-        } else if in_time {
+        } else {
             self.touched = now();
             if self.show == SW_SHOWNORMAL {
                 frame::to_front(hwnd)
@@ -502,7 +509,7 @@ impl Manager {
     /// The window that shows a folder in one of its tabs: rather the one in
     /// use, and rather in the tab that is in sight.
     fn showing(&self, folder: &Path) -> Option<usize> {
-        let open = |w: &Win| w.files.shows(folder);
+        let open = |w: &Win| w.files.shows(folder).filter(|_| w.can_receive());
         let all = self.windows.iter().enumerate();
         let best = all.filter_map(|(i, w)| Some((open(w)?, w.files.active, i)));
         best.max().map(|(_, _, i)| i)
@@ -512,7 +519,7 @@ impl Manager {
     fn used_last(&self) -> Option<usize> {
         let all = self.windows.iter().enumerate();
         let for_somebody = |w: &Win| w.waits.is_none() || w.own || !w.asked.is_empty();
-        let here = all.filter(|(_, w)| for_somebody(w) && !frame::is_elsewhere(w.hwnd));
+        let here = all.filter(|(_, w)| for_somebody(w) && w.can_receive());
         here.max_by(|a, b| a.1.used.total_cmp(&b.1.used))
             .map(|(i, _)| i)
     }

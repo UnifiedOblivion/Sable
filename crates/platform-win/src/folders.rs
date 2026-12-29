@@ -331,7 +331,11 @@ fn wait(milliseconds: u32) {
 pub fn open(folder: &Path) -> bool {
     let folder = folder.to_path_buf();
     folder.is_absolute()
+        && !crate::apart::holds(&folder)
         && apart(move || {
+            if crate::listing::out_of_reach(&folder) {
+                return;
+            }
             let own = here().is_some() && FileManager::current().is_some_and(|m| m.own);
             let shown = if own {
                 told_here(Some(&folder), None).is_some()
@@ -350,6 +354,7 @@ pub fn reveal(path: &Path) -> bool {
     let path = path.to_path_buf();
     path.is_absolute()
         && whole(&path.to_string_lossy())
+        && !crate::apart::holds(&path)
         && apart(move || {
             reveal_on_worker(&path);
         })
@@ -371,7 +376,7 @@ pub fn reveal_on_worker(path: &Path) -> bool {
 fn show_if_present(path: &Path, show: impl FnOnce(&Path) -> bool) -> bool {
     path.is_absolute()
         && whole(&path.to_string_lossy())
-        && !crate::apart::holds(path)
+        && !crate::listing::out_of_reach(path)
         && path.exists()
         && show(path)
 }

@@ -4,6 +4,13 @@ use crate::{
     Row, Seen, Shape, Spot, Want, Whole,
 };
 use platform_win::listing::{By, Place, Sort, Trouble, FOLDER};
+use std::path::PathBuf;
+
+/// Confirmation must keep folders for tabs and files for their applications.
+pub(super) struct Opening {
+    folders: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+}
 
 impl Deed {
     /// It changes what lies in the bin, which is for the engine to do.
@@ -150,10 +157,10 @@ impl Files {
             // Whoever writes means what is written, and no file.
             return;
         }
-        if let Some(paths) = self.asking.take() {
+        if let Some(opening) = self.asking.take() {
             // The question is about these files only while it is in sight.
             match key {
-                Key::Enter if !again => return self.want(Want::Open(paths)),
+                Key::Enter if !again => return self.open_group(opening),
                 Key::Escape => return,
                 _ => {}
             }
@@ -474,26 +481,30 @@ impl Files {
         let folders: Vec<_> = folders.into_iter().map(|i| f.path_of(i)).collect();
         let files: Vec<_> = files.into_iter().map(|i| f.path_of(i)).collect();
         if folders.len() + files.len() > crate::MANY {
-            let mut all = folders;
-            all.extend(files);
-            self.asking = Some(all);
-            return;
+            self.asking = Some(Opening { folders, files });
+        } else if folders.len() == 1 && files.is_empty() && !new_tab {
+            self.show(&folders[0], vec![])
+        } else {
+            self.open_group(Opening { folders, files })
         }
-        match &folders[..] {
-            [one] if files.is_empty() && !new_tab => self.show(one, vec![]),
-            all => {
-                for path in all {
-                    self.open_tab(path, true)
-                }
-                if !files.is_empty() {
-                    self.want(Want::Open(files))
-                }
+    }
+    fn open_group(&mut self, Opening { folders, files }: Opening) {
+        if folders.len() > crate::MANY {
+            self.open_unread(folders)
+        } else {
+            for path in folders {
+                self.open_tab(&path, true)
             }
+        }
+        if !files.is_empty() {
+            self.want(Want::Open(files))
         }
     }
     /// The question in the status line, if there is one.
     pub fn question(&self) -> Option<String> {
-        self.asking.as_ref().map(|a| words::open_many(a.len()))
+        self.asking
+            .as_ref()
+            .map(|a| words::open_many(a.folders.len() + a.files.len()))
     }
 
     pub fn act(&mut self, deed: Deed) {

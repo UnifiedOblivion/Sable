@@ -1,7 +1,10 @@
 //! Tabs, and the two panes a tab can have.
 use crate::{is_root, words, Files, Pane, Part, Want, Whole};
 use platform_win::listing::Place;
-use std::{ffi::OsString, path::Path};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 pub struct Tab {
     /// One, or two side by side.
@@ -56,6 +59,11 @@ impl Files {
         };
         at(self.tab).or_else(|| (0..self.tabs.len()).find_map(at))
     }
+    /// An outside request must not finish an edit, answer a question about
+    /// another selection or put the requested file behind a sheet.
+    pub fn accepts_folder(&self) -> bool {
+        !self.is_written_in() && self.asking.is_none() && self.ledger().is_none() && !self.peeks()
+    }
     /// Whether a folder is open here, and then whether it is in sight.
     pub fn shows(&self, folder: &Path) -> Option<bool> {
         self.find(folder).map(|(tab, _)| tab == self.tab)
@@ -107,21 +115,26 @@ impl Files {
     pub fn open_tab(&mut self, path: &Path, behind: bool) {
         self.open_tab_with(path, vec![], behind)
     }
+    /// Tabs opened one after another stand in that order.
+    fn behind(&self) -> usize {
+        self.grown
+            .filter(|g| *g > self.tab && *g <= self.tabs.len())
+            .unwrap_or(self.tab + 1)
+    }
+    /// A large selection must not start a worker for every folder at once.
+    pub(crate) fn open_unread(&mut self, folders: Vec<PathBuf>) {
+        let at = self.behind();
+        self.grown = Some(at + folders.len());
+        let tabs = folders.into_iter().map(|path| Tab::new(Pane::unread(path)));
+        self.tabs.splice(at..at, tabs);
+    }
     /// The same, with some of its files chosen.
     pub fn open_tab_with(&mut self, path: &Path, names: Vec<OsString>, behind: bool) {
         let mut pane = Pane::new();
         let view = self.shared.borrow_mut().views.of(path);
         self.wants
             .extend(pane.go(path.into(), names, view, self.now));
-        // Tabs opened one after another stand in that order.
-        let at = if behind {
-            let grown = self
-                .grown
-                .filter(|g| *g > self.tab && *g <= self.tabs.len());
-            grown.unwrap_or(self.tab + 1)
-        } else {
-            self.tab + 1
-        };
+        let at = if behind { self.behind() } else { self.tab + 1 };
         self.tabs.insert(at, Tab::new(pane));
         if behind {
             self.grown = Some(at + 1)

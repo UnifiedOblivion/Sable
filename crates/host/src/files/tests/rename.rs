@@ -105,6 +105,38 @@ fn focused(t: &Tree) -> &Element {
 }
 
 #[test]
+fn opening_a_folder_from_elsewhere_leaves_an_unfinished_name_alone() {
+    on_stage(|| {
+        let (dir, hwnd, changes) = begin(&["a.txt", "b.txt"], None);
+        press(hwnd, VK_DOWN);
+        press(hwnd, VK_F2);
+        assert!(until(2000, |m| written(m).is_some()));
+        write(hwnd, "draft");
+        assert!(until(2000, |m| written(m).as_deref() == Some("draft.txt")));
+        let post = manager(|m| {
+            m.chosen.tabs = true;
+            m.post.clone()
+        })
+        .unwrap();
+        // Both the matching folder and the last window would lead to the edit.
+        let select = Ask::Select {
+            folder: dir.0.clone(),
+            names: vec!["b.txt".into()],
+        };
+        let errand = Errand::within(Duration::from_secs(5));
+        let other = beside(|| post.show(select, errand)).unwrap();
+        assert_ne!(other, hwnd.0 as isize);
+        manager(|m| {
+            assert_eq!(written(m).as_deref(), Some("draft.txt"));
+            assert_eq!(m.windows[0].files.tabs.len(), 1);
+            assert_eq!(m.windows[1].hwnd.0 as isize, other)
+        });
+        assert_eq!(changes.get(), 0);
+        leave()
+    })
+}
+
+#[test]
 fn a_name_is_written_and_the_file_goes_to_its_new_place() {
     on_stage(|| {
         let (dir, hwnd, changes) = begin(&["a.txt", "b.txt", "c.txt", "d.txt"], None);
@@ -244,6 +276,10 @@ fn many_files_get_their_names_as_one_change() {
         put(0, "other");
         put(1, "2");
         drawn();
+        manager(|m| {
+            assert_eq!(m.showing(&dir.0), None);
+            assert_eq!(m.used_last(), None)
+        });
         let lines = |m: &Manager| {
             let t = heard(m);
             let list = t.items.iter().position(|e| e.id == NAMES);

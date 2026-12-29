@@ -142,6 +142,13 @@ impl Source for Explorer {
         place: &Place,
         chosen: Option<&Path>,
     ) -> Option<Box<dyn Started>> {
+        // Check links once, here on the worker, before the file manager can
+        // open a folder or inspect a selected file on a drive left alone.
+        if matches!(place, Place::Folder(path) if crate::listing::out_of_reach(path))
+            || chosen.is_some_and(crate::listing::out_of_reach)
+        {
+            return None;
+        }
         if manager.own {
             let folder = match place {
                 Place::Folder(folder) => Some(&**folder),

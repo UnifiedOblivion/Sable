@@ -209,6 +209,17 @@ impl Pane {
             below: None,
         }
     }
+    /// A background tab that will first read its folder when it wakes.
+    pub(crate) fn unread(path: PathBuf) -> Self {
+        Self {
+            rest: Some(Visit {
+                path: path.clone(),
+                ..Default::default()
+            }),
+            path,
+            ..Self::new()
+        }
+    }
     /// The same folder in another pane, which reads it for itself.
     pub fn twin(&self) -> Self {
         let mut rest = self.visit();
@@ -645,8 +656,11 @@ impl Pane {
                 f.choose_names(&going.visit.chosen);
                 if let Some(cursor) = &going.visit.cursor {
                     let bytes = cursor.to_string_lossy();
-                    if let Some(i) = f.list.find(bytes.as_bytes()) {
-                        f.cursor = Some(i as u32)
+                    // Restoring the cursor must not undo the visibility check
+                    // above. Enter would open a file with no row on screen.
+                    let entry = f.list.find(bytes.as_bytes()).map(|i| i as u32);
+                    if let Some(i) = entry.filter(|i| f.chosen.has(*i) || f.row_of(*i).is_some()) {
+                        f.cursor = Some(i)
                     }
                 }
                 let g = self.grid(room);

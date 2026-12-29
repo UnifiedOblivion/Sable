@@ -247,6 +247,8 @@ trait Look {
     fn is_file(&self, path: &Path) -> bool;
     /// A drive that wants its password first.
     fn is_locked(&self, path: &Path) -> bool;
+    /// A link on the way leads to a drive that Sable leaves alone.
+    fn leads_out(&self, path: &Path) -> bool;
 }
 struct Disk;
 impl Look for Disk {
@@ -261,6 +263,9 @@ impl Look for Disk {
     }
     fn is_locked(&self, path: &Path) -> bool {
         platform_win::folders::is_locked(path)
+    }
+    fn leads_out(&self, path: &Path) -> bool {
+        platform_win::listing::out_of_reach(&exact(path))
     }
 }
 /// The path as it is, in the plain way where Windows reads that the same.
@@ -300,7 +305,7 @@ fn found(ask: Ask, disk: &dyn Look) -> Result<Ask, Ask> {
     if !disk.is_near(&path) {
         return Ok(Ask::Folder(meant(path)));
     }
-    if disk.is_locked(&path) {
+    if disk.is_locked(&path) || disk.leads_out(&path) {
         return Err(Ask::Folder(path));
     }
     if disk.is_folder(&path) {
@@ -310,7 +315,7 @@ fn found(ask: Ask, disk: &dyn Look) -> Result<Ask, Ask> {
     let mut dotted = path.clone().into_os_string();
     dotted.push(".");
     let dotted = PathBuf::from(dotted);
-    if path.parent().is_some() && disk.is_folder(&dotted) {
+    if path.parent().is_some() && !disk.leads_out(&dotted) && disk.is_folder(&dotted) {
         return Ok(Ask::Folder(exact(&dotted)));
     }
     if disk.is_file(&path) {
@@ -635,6 +640,7 @@ mod tests {
     struct Fake {
         near: bool,
         locked: bool,
+        excluded: Option<&'static str>,
         folders: Vec<&'static str>,
         files: Vec<&'static str>,
         asked: std::cell::Cell<u32>,
@@ -644,6 +650,7 @@ mod tests {
             Self {
                 near: true,
                 locked: false,
+                excluded: None,
                 folders: folders.into(),
                 files: files.into(),
                 asked: Default::default(),
@@ -667,6 +674,36 @@ mod tests {
         fn is_locked(&self, _: &Path) -> bool {
             self.locked
         }
+        fn leads_out(&self, path: &Path) -> bool {
+            self.excluded.is_some_and(|link| path == Path::new(link))
+        }
+    }
+    #[test]
+    fn a_link_to_an_excluded_drive_is_never_probed() {
+        let path = r"C:\Work\link";
+        let mut disk = Fake::new(&[path], &[]);
+        disk.excluded = Some(path);
+        for ask in [
+            Ask::Folder(path.into()),
+            Ask::Select {
+                folder: path.into(),
+                names: vec!["a.txt".into()],
+            },
+        ] {
+            assert_eq!(found(ask.clone(), &disk), Err(ask));
+        }
+        assert_eq!(disk.asked.get(), 0);
+
+        // Windows can omit a trailing dot. A link under that other name
+        // must not be followed when trying to recover the original path.
+        let dotted = r"C:\Work\link.";
+        let mut disk = Fake::new(&[dotted], &[path]);
+        disk.excluded = Some(dotted);
+        assert!(matches!(
+            found(Ask::Folder(path.into()), &disk),
+            Ok(Ask::Select { .. })
+        ));
+        assert_eq!(disk.asked.get(), 2);
     }
     #[test]
     fn a_folder_whose_name_windows_cuts_is_found() {
