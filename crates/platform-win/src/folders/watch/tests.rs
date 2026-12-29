@@ -27,7 +27,7 @@ struct Fake {
     late: AtomicIsize,
     distrusts: AtomicBool,
     unsupported: AtomicBool,
-    started: Mutex<Vec<(Place, Option<PathBuf>)>>,
+    started: Mutex<Vec<(Place, Vec<PathBuf>)>>,
     /// The file manager takes its time: its windows come with `arrive`.
     slow: AtomicBool,
     shown: Mutex<Shown>,
@@ -120,10 +120,10 @@ impl Source for Own {
         &self,
         _: &FileManager,
         place: &Place,
-        chosen: Option<&Path>,
+        chosen: &[PathBuf],
     ) -> Option<Box<dyn Started>> {
         let mut started = self.0.started.lock().unwrap();
-        started.push((place.clone(), chosen.map(Path::to_path_buf)));
+        started.push((place.clone(), chosen.to_vec()));
         let window = MANAGER + started.len() as isize - 1;
         drop(started);
         if !self.0.slow.load(SeqCst) {
@@ -218,7 +218,7 @@ fn until(so: impl Fn() -> bool) -> bool {
 fn at(folder: &str) -> Look {
     Look::At {
         place: place(folder),
-        chosen: None,
+        chosen: vec![],
         full: true,
     }
 }
@@ -783,7 +783,7 @@ fn a_first_window_is_only_closed_for_a_second() {
         let (tell, told) = mpsc::channel();
         shared.apart(move |me| {
             let manager = FileManager::sample(r"C:\nowhere\fpilot.exe");
-            let file = Path::new(r"C:\Sable's tests\again\a.txt");
+            let file = PathBuf::from(r"C:\Sable's tests\again\a.txt");
             me.show_again(&manager, first, &place("again"), file);
             let _ = tell.send(End::Handed);
         });

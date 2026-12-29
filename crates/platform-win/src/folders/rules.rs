@@ -19,12 +19,12 @@ pub enum Place {
 pub enum Look {
     /// Nothing yet: it is still being made.
     Soon,
-    /// Something only Explorer has: Control Panel, a phone, a search.
+    /// Something only Explorer can show, including an unreadable selection.
     Other,
     At {
         place: Place,
-        /// The first file or folder selected in it.
-        chosen: Option<PathBuf>,
+        /// Every selected file or folder, in Explorer's order.
+        chosen: Vec<PathBuf>,
         /// Its list is complete, so a selection has had its chance.
         full: bool,
     },
@@ -200,7 +200,7 @@ pub trait Desk {
     fn sent(&mut self, _: &Place) -> bool {
         false
     }
-    fn start(&mut self, place: &Place, chosen: Option<&Path>) -> bool;
+    fn start(&mut self, place: &Place, chosen: &[PathBuf]) -> bool;
     /// The file manager has a window for it.
     fn arrived(&mut self) -> bool;
     fn close(&mut self);
@@ -243,10 +243,18 @@ pub fn hand_over(desk: &mut impl Desk, guard: &Guard) -> End {
         Ok(found) => found,
         Err(end) => return end,
     };
-    if desk.sent(&place) || !desk.ours() && !guard.admits(&place, desk.now()) {
+    if desk.sent(&place) {
         return End::Again;
     }
-    if !desk.start(&place, chosen.as_deref()) {
+    // Home cannot show a selection. Other managers are started with at
+    // most one file, and only Sable can take a list of names.
+    if !chosen.is_empty() && (place == Place::Home || !desk.ours() && chosen.len() > 1) {
+        return End::NotStarted;
+    }
+    if !desk.ours() && !guard.admits(&place, desk.now()) {
+        return End::Again;
+    }
+    if !desk.start(&place, &chosen) {
         return End::NotStarted;
     }
     let from = desk.now();
@@ -269,9 +277,19 @@ pub fn hand_over(desk: &mut impl Desk, guard: &Guard) -> End {
         match desk.look() {
             Look::At {
                 place: now,
-                chosen: file,
+                chosen: files,
                 ..
-            } if now == place && (!desk.in_sight() || file == chosen && !desk.typing()) => break,
+            } if now == place => {
+                // A hidden window can acquire a selection late. Sable must
+                // have received all of it, even when nobody could see it.
+                let visible = desk.in_sight();
+                if visible && desk.typing()
+                    || files != chosen && (visible || desk.ours() || files.len() > 1)
+                {
+                    return End::Changed;
+                }
+                break;
+            }
             Look::Soon if desk.now() - from < CHECK => {}
             _ => return End::Changed,
         }
@@ -292,7 +310,7 @@ pub fn hand_over(desk: &mut impl Desk, guard: &Guard) -> End {
     End::Handed
 }
 /// Where it is and what is selected there, once that can be relied on.
-fn read(desk: &mut impl Desk) -> std::result::Result<(Place, Option<PathBuf>), End> {
+fn read(desk: &mut impl Desk) -> std::result::Result<(Place, Vec<PathBuf>), End> {
     let start = desk.now();
     let limit = if desk.ours() { READ_OURS } else { READ };
     let mut at: Option<(Place, Instant)> = None;
@@ -326,7 +344,7 @@ fn read(desk: &mut impl Desk) -> std::result::Result<(Place, Option<PathBuf>), E
                 let ready = match place {
                     Place::Home => complete.is_some_and(|c| now - c >= SETTLED),
                     // Explorer selects a file only after its list has loaded.
-                    Place::Folder(_) => chosen.is_some() || full || now - since >= CHOOSE,
+                    Place::Folder(_) => !chosen.is_empty() || full || now - since >= CHOOSE,
                 };
                 if ready {
                     return Ok((place, chosen));
@@ -350,14 +368,14 @@ mod tests {
     fn at(chosen: Option<&str>, full: bool) -> Look {
         Look::At {
             place: Place::Folder(DIR.into()),
-            chosen: chosen.map(PathBuf::from),
+            chosen: chosen.into_iter().map(PathBuf::from).collect(),
             full,
         }
     }
     fn home(full: bool) -> Look {
         Look::At {
             place: Place::Home,
-            chosen: None,
+            chosen: vec![],
             full,
         }
     }
@@ -371,7 +389,7 @@ mod tests {
         arrives_after: Option<usize>,
         closes: bool,
         stop_at: Option<usize>,
-        started: Option<(Place, Option<PathBuf>)>,
+        started: Option<(Place, Vec<PathBuf>)>,
         waited: usize,
         closed: bool,
         tab: bool,
@@ -437,8 +455,8 @@ mod tests {
         fn sent(&mut self, place: &Place) -> bool {
             self.sent.take_if(|sent| sent == place).is_some()
         }
-        fn start(&mut self, place: &Place, chosen: Option<&Path>) -> bool {
-            self.started = Some((place.clone(), chosen.map(Path::to_path_buf)));
+        fn start(&mut self, place: &Place, chosen: &[PathBuf]) -> bool {
+            self.started = Some((place.clone(), chosen.to_vec()));
             self.starts
         }
         fn arrived(&mut self) -> bool {
@@ -470,7 +488,7 @@ mod tests {
     fn a_folder_goes_over_once_its_list_is_full() {
         let mut w = Fake::new(&[Look::Soon, at(None, false), at(None, false), at(None, true)]);
         assert_eq!(run(&mut w), End::Handed);
-        assert_eq!(w.started, Some((Place::Folder(DIR.into()), None)));
+        assert_eq!(w.started, Some((Place::Folder(DIR.into()), vec![])));
         assert!(w.closed);
     }
     #[test]
@@ -480,13 +498,44 @@ mod tests {
         looks.push(at(Some(file), false));
         let mut w = Fake::new(&looks);
         assert_eq!(run(&mut w), End::Handed);
-        assert_eq!(w.started.unwrap().1, Some(file.into()));
+        assert_eq!(w.started.unwrap().1, [PathBuf::from(file)]);
         // A list that never ends is not waited for without limit.
         let mut w = Fake::new(&[at(None, false)]);
         let start = w.time;
         assert_eq!(run(&mut w), End::Handed);
-        assert_eq!(w.started.unwrap().1, None);
+        assert!(w.started.unwrap().1.is_empty());
         assert!(w.time - start < CHOOSE + Duration::from_millis(100));
+    }
+    #[test]
+    fn only_sable_takes_a_whole_selection_and_only_if_it_stays_the_same() {
+        let folder = Path::new(DIR);
+        let selected = |second: &str| Look::At {
+            place: Place::Folder(folder.into()),
+            chosen: vec![folder.join("one"), folder.join(second)],
+            full: true,
+        };
+        let mut w = Fake::new(&[at(None, false), selected("two")]);
+        w.ours = true;
+        assert_eq!(run(&mut w), End::Handed);
+        assert_eq!(
+            w.started.unwrap().1,
+            [folder.join("one"), folder.join("two")]
+        );
+        assert!(w.closed);
+
+        for visible in [false, true] {
+            for then in [selected("three"), Look::Other] {
+                let mut w = Fake::new(&[selected("two")]);
+                w.ours = true;
+                w.in_sight = visible;
+                w.then = Some(then);
+                assert_eq!(run(&mut w), End::Changed);
+                assert!(w.started.is_some() && !w.closed);
+            }
+        }
+        let mut w = Fake::new(&[selected("two")]);
+        assert_eq!(run(&mut w), End::NotStarted);
+        assert!(w.started.is_none() && !w.closed);
     }
     /// Home at first sight is not believed: a window can pass through it.
     #[test]
@@ -494,14 +543,14 @@ mod tests {
         let mut w = Fake::new(&[home(false), home(true)]);
         let start = w.time;
         assert_eq!(run(&mut w), End::Handed);
-        assert_eq!(w.started, Some((Place::Home, None)));
+        assert_eq!(w.started, Some((Place::Home, vec![])));
         assert!(w.time - start >= SETTLED);
         // On its way to a folder, for a moment even complete.
         let mut looks = vec![home(true); 10];
         looks.extend([home(false), at(None, true)]);
         let mut w = Fake::new(&looks);
         assert_eq!(run(&mut w), End::Handed);
-        assert_eq!(w.started, Some((Place::Folder(DIR.into()), None)));
+        assert_eq!(w.started, Some((Place::Folder(DIR.into()), vec![])));
         // Never complete: something else is still to come.
         let mut w = Fake::new(&[home(false)]);
         assert_eq!(run(&mut w), End::Unreadable);
@@ -539,7 +588,7 @@ mod tests {
     fn a_window_that_was_used_meanwhile_is_not_closed() {
         let elsewhere = Look::At {
             place: Place::Folder(r"C:\Work".into()),
-            chosen: None,
+            chosen: vec![],
             full: true,
         };
         let file = Some(r"C:\Work\Plans\one.txt");
@@ -585,7 +634,7 @@ mod tests {
         // Another folder is not held back.
         let mut other = Fake::new(&[Look::At {
             place: Place::Folder(r"C:\Work".into()),
-            chosen: None,
+            chosen: vec![],
             full: true,
         }]);
         other.time = second.time;

@@ -9,9 +9,12 @@ use windows::{
     Win32::System::{Ole::READYSTATE_COMPLETE, SystemServices::SFGAO_FLAGS, Variant::VARIANT},
 };
 
-/// Once Explorer says that it is done, its list has to stand still for this
-/// long. A file it was asked to select is selected by then.
+/// Explorer can select the files one at a time as the list fills up.
 const STILL: Duration = Duration::from_millis(50);
+/// Reading each path takes two calls to the shell. Leave the whole selection
+/// with Explorer if there are too many, or the calls are taking too long.
+const MOST: i32 = 256;
+const READ_SELECTION: Duration = Duration::from_millis(200);
 
 /// One Explorer window, or one tab of it, as far as it has been found.
 pub struct Reader {
@@ -19,8 +22,8 @@ pub struct Reader {
     tab: Option<HWND>,
     list: Option<IShellWindows>,
     found: Option<(IWebBrowser2, IShellBrowser)>,
-    /// How many files were listed at the last look, and since when.
-    count: Option<(i32, Instant)>,
+    /// How many files were listed and selected at the last look, and since when.
+    count: Option<(i32, i32, Instant)>,
 }
 impl Reader {
     pub fn new(window: HWND, tab: Option<HWND>) -> Self {
@@ -54,16 +57,24 @@ impl Reader {
             return Ok(Look::Soon);
         }
         let count = unsafe { view.ItemCount(SVGIO_ALLVIEW)? };
+        let selected = unsafe { view.ItemCount(SVGIO_SELECTION)? };
         let since = match self.count {
-            Some((last, since)) if last == count => since,
+            Some((last, marked, since)) if last == count && marked == selected => since,
             _ => Instant::now(),
         };
-        self.count = Some((count, since));
+        self.count = Some((count, selected, since));
+        let still = since.elapsed() >= STILL;
+        if selected > 0 && !still {
+            return Ok(Look::Soon);
+        }
+        let Some(chosen) = chosen_in(&view, selected) else {
+            return Ok(Look::Other);
+        };
         let done = unsafe { browser.ReadyState() }.is_ok_and(|s| s == READYSTATE_COMPLETE);
         Ok(Look::At {
             place,
-            chosen: chosen_in(&view),
-            full: done && since.elapsed() >= STILL,
+            chosen,
+            full: done && still,
         })
     }
     fn find(&mut self) -> Result<Option<(IWebBrowser2, IShellBrowser)>> {
@@ -164,10 +175,84 @@ fn path_of(item: &IShellItem) -> Option<String> {
         .ok()
         .map(discovery::take)
 }
-fn chosen_in(view: &IFolderView2) -> Option<PathBuf> {
-    unsafe {
+fn chosen_in(view: &IFolderView2, selected: i32) -> Option<Vec<PathBuf>> {
+    let by = Instant::now() + READ_SELECTION;
+    selection(selected, by, || unsafe {
         let all = view.GetSelection(false).ok()?;
-        let first = all.GetItemAt(0).ok()?;
-        path_of(&first).map(PathBuf::from)
+        if Instant::now() >= by {
+            return None;
+        }
+        let count = all.GetCount().ok()?;
+        Some((count, move |i| {
+            let item = all.GetItemAt(i).ok()?;
+            if Instant::now() >= by {
+                return None;
+            }
+            path_of(&item).map(PathBuf::from)
+        }))
+    })
+}
+
+/// Only a known empty selection means "open the folder". If the list has
+/// changed since it was counted, or any one item is missing, give it back.
+fn selection<F: FnMut(u32) -> Option<PathBuf>>(
+    selected: i32,
+    by: Instant,
+    items: impl FnOnce() -> Option<(u32, F)>,
+) -> Option<Vec<PathBuf>> {
+    if selected == 0 {
+        return Some(vec![]);
     }
+    if !(1..=MOST).contains(&selected) {
+        return None;
+    }
+    let (count, mut item) = items()?;
+    if count != selected as u32 {
+        return None;
+    }
+    let mut chosen = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        if Instant::now() >= by {
+            return None;
+        }
+        let path = item(i)?;
+        // A stream cannot be named as a file in Sable's selection.
+        if !path.is_absolute() || path.file_name()?.to_str()?.contains(':') {
+            return None;
+        }
+        chosen.push(path);
+    }
+    (Instant::now() < by).then_some(chosen)
+}
+
+#[test]
+fn only_a_complete_selection_is_read() {
+    let by = Instant::now() + Duration::from_secs(5);
+    let files = [r"C:\a\one", r"C:\a\two", r"C:\a\three"].map(PathBuf::from);
+    let item = |i: u32| files.get(i as usize).cloned();
+    assert_eq!(selection(3, by, || Some((3, item))).unwrap(), files);
+    // A missing middle item, a changing count and a failed call are not
+    // the same as an empty selection.
+    let missing = |i| if i == 1 { None } else { item(i) };
+    assert_eq!(selection(3, by, || Some((3, missing))), None);
+    assert_eq!(selection(3, by, || Some((2, item))), None);
+    assert_eq!(
+        selection::<fn(u32) -> Option<PathBuf>>(3, by, || None),
+        None
+    );
+    assert_eq!(selection(1, by, || Some((1, |_| Some("".into())))), None);
+}
+
+#[test]
+fn large_or_slow_selections_stay_in_explorer() {
+    let by = Instant::now() + Duration::from_secs(5);
+    type Item = fn(u32) -> Option<PathBuf>;
+    let never = || -> Option<(u32, Item)> { panic!("should not ask Explorer for the items") };
+    assert_eq!(selection(0, by, never), Some(vec![]));
+    assert_eq!(selection(-1, by, never), None);
+    assert_eq!(selection(MOST + 1, by, never), None);
+    let slow = || -> Option<(u32, Item)> {
+        Some((1, |_| panic!("asked for another item after the deadline")))
+    };
+    assert_eq!(selection(1, Instant::now(), slow), None);
 }

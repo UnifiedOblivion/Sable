@@ -35,7 +35,7 @@ pub trait Source: Send + Sync + 'static {
         &self,
         manager: &FileManager,
         place: &Place,
-        chosen: Option<&Path>,
+        chosen: &[PathBuf],
     ) -> Option<Box<dyn Started>>;
     fn shown(&self) -> Shown;
     /// Something was sent to Explorer a moment ago. A new window may be that.
@@ -140,28 +140,9 @@ impl Source for Explorer {
         &self,
         manager: &FileManager,
         place: &Place,
-        chosen: Option<&Path>,
+        chosen: &[PathBuf],
     ) -> Option<Box<dyn Started>> {
-        // Check links once, here on the worker, before the file manager can
-        // open a folder or inspect a selected file on a drive left alone.
-        if matches!(place, Place::Folder(path) if crate::listing::out_of_reach(path))
-            || chosen.is_some_and(crate::listing::out_of_reach)
-        {
-            return None;
-        }
-        if manager.own {
-            let folder = match place {
-                Place::Folder(folder) => Some(&**folder),
-                Place::Home => None,
-            };
-            return Some(Box::new(Told(told_here(folder, chosen)?)));
-        }
-        let process = match (place, chosen) {
-            (Place::Home, _) => manager.open_home(),
-            (Place::Folder(_), Some(file)) => manager.show(file),
-            (Place::Folder(folder), None) => manager.open(folder),
-        }?;
-        Some(Box::new(Kin::new(manager.clone(), process)))
+        start_in(manager, place, chosen, crate::listing::out_of_reach)
     }
     fn shown(&self) -> Shown {
         shown()
@@ -172,6 +153,43 @@ impl Source for Explorer {
     fn sent(&self, place: &Place) -> bool {
         self.0.as_ref().is_some_and(|marks| marks.takes(place))
     }
+}
+
+/// Check links once, here on the worker, before the file manager can open a
+/// folder or inspect a selected file on a drive left alone. Sable gets only
+/// names, so every one must be a direct child of the folder it will show.
+fn start_in(
+    manager: &FileManager,
+    place: &Place,
+    chosen: &[PathBuf],
+    out_of_reach: impl Fn(&Path) -> bool,
+) -> Option<Box<dyn Started>> {
+    let folder = match place {
+        Place::Folder(folder) => Some(folder.as_path()),
+        Place::Home if chosen.is_empty() => None,
+        Place::Home => return None,
+    };
+    if folder.is_some_and(&out_of_reach)
+        || chosen
+            .iter()
+            .any(|file| file.parent() != folder || out_of_reach(file))
+    {
+        return None;
+    }
+    if manager.own {
+        let names = chosen
+            .iter()
+            .map(|file| file.file_name().map(OsString::from))
+            .collect::<Option<Vec<_>>>()?;
+        return Some(Box::new(Told(here()?(folder, &names)?)));
+    }
+    let process = match (place, chosen) {
+        (Place::Home, []) => manager.open_home(),
+        (Place::Folder(_), [file]) => manager.show(file),
+        (Place::Folder(folder), []) => manager.open(folder),
+        _ => None,
+    }?;
+    Some(Box::new(Kin::new(manager.clone(), process)))
 }
 
 /// Whether a window that was given the keyboard has it. Its program has to
@@ -220,6 +238,39 @@ pub fn open_windows(class: &str) -> Vec<HWND> {
 /// The tabs of a folder window, in no order that means anything.
 pub fn tabs(window: HWND, class: &str) -> Vec<HWND> {
     children(Some(window), class)
+}
+
+#[test]
+fn sable_gets_every_name_in_order_or_no_request() {
+    let _alone = veil::alone();
+    let mut manager = FileManager::sample(r"C:\Tools\sable.exe");
+    manager.own = true;
+    let folder = Path::new(r"C:\Plans");
+    let place = Place::Folder(folder.into());
+    let files = [
+        folder.join("two words.txt"),
+        folder.join("一"),
+        folder.join("three"),
+    ];
+    let told = Arc::new(Mutex::new(vec![]));
+    let got = told.clone();
+    show_here(Some(Arc::new(move |folder, names| {
+        got.lock()
+            .unwrap()
+            .push((folder.map(Path::to_owned), names.to_vec()));
+        Some(7)
+    })));
+    let allowed = |_: &Path| false;
+    let start = start_in(&manager, &place, &files, allowed);
+    let blocked = start_in(&manager, &place, &files, |path| path == files[1]);
+    let elsewhere = [files[0].clone(), folder.join(r"other\one")];
+    let mixed = start_in(&manager, &place, &elsewhere, allowed);
+    let home = start_in(&manager, &Place::Home, &files, allowed);
+    show_here(None);
+    assert_eq!(start.unwrap().window(), Some(7));
+    assert!(blocked.is_none() && mixed.is_none() && home.is_none());
+    let names = vec![OsString::from("two words.txt"), "一".into(), "three".into()];
+    assert_eq!(*told.lock().unwrap(), [(Some(folder.into()), names)]);
 }
 
 #[test]

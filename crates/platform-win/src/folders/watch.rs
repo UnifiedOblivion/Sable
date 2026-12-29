@@ -318,7 +318,7 @@ impl Desk for OnItsWay {
     fn sent(&mut self, place: &Place) -> bool {
         self.shared.source.sent(place)
     }
-    fn start(&mut self, place: &Place, chosen: Option<&Path>) -> bool {
+    fn start(&mut self, place: &Place, chosen: &[PathBuf]) -> bool {
         let Some(manager) = &self.manager else {
             return false;
         };
@@ -562,16 +562,16 @@ impl Shared {
                     Some((m, Place::Folder(folder), file))
                 });
                 if let Some((manager, place, file)) = asked {
-                    me.show_again(&manager, raw, &place, &file)
+                    me.show_again(&manager, raw, &place, file)
                 }
             });
         }
     }
     /// Open the folder of a window that has just opened again, with this file
     /// selected, and close the first window once there is a second one.
-    fn show_again(&self, manager: &FileManager, first: isize, place: &Place, file: &Path) {
+    fn show_again(&self, manager: &FileManager, first: isize, place: &Place, file: PathBuf) {
         let (before, front) = (self.source.shown(), self.source.front());
-        let Some(started) = self.source.start(manager, place, Some(file)) else {
+        let Some(started) = self.source.start(manager, place, &[file]) else {
             return;
         };
         let mut coming = Coming::new(place, before, front, started);
