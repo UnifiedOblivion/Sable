@@ -1602,6 +1602,95 @@ fn direct_review_on_the_side_tracks_the_exact_request() {
     s.app.bar.writable = false;
 }
 #[test]
+fn recording_and_voice_take_turns_in_the_same_notch() {
+    let mut s = shell(Some(false));
+    let app = &mut s.app;
+    let at = app.notch_at;
+    app.voice_start = 11.;
+    app.recording_panel(None, None);
+    assert!(app.island().recording_controls());
+    assert_eq!(app.voice_start, 11.);
+    // There is no child on this desktop. Its two buttons must not take
+    // either of the voice paths, even when the child has already gone.
+    for control in [Control::Close, Control::Accept] {
+        app.island_click(control).unwrap();
+        assert!(app.island().recording_controls());
+    }
+    app.island_mut().pressed = Some(Control::Close);
+    app.island_mut().recording_saving = true;
+    app.voice(avatar::Mood::Listening);
+    let start = app.voice_start;
+    app.island_mut().elapsed = 2.;
+    app.island_mut().live_preview = Some(LivePreview::default());
+    assert!(app.island().pressed.is_none());
+    assert!(!app.island().recording && !app.island().recording_saving);
+    // Starting the recorder during a take, or visiting the Notch by
+    // keyboard, must leave the take and its clock alone.
+    for key in [None, Some(at)] {
+        app.recording_panel(None, key);
+        assert_eq!(app.voice_state(), Voice::Listening);
+        assert_eq!((app.voice_start, app.island().elapsed), (start, 2.));
+        assert!(app.island().live_preview.is_some());
+    }
+    app.island_mut().pressed = Some(Control::Accept);
+    app.clear_active_voice_notch();
+    app.recording_panel(None, None);
+    assert!(app.island().recording_controls());
+    assert!(app.island().pressed.is_none());
+    assert_eq!(app.voice_start, start);
+    app.island_state(State::Expanded);
+    assert!(!app.island().recording_controls());
+    app.island_click(Control::Close).unwrap();
+    assert_eq!(app.island().state, State::Rest);
+}
+
+#[test]
+fn recording_controls_stay_for_a_press_and_the_keyboard() {
+    let mut s = shell(Some(false));
+    let at = s.app.notch_at;
+    let rect = s.app.screens[at].rect;
+    let top = POINT {
+        x: (rect.left + rect.right) / 2,
+        y: rect.top,
+    };
+    s.app.bar.prefs.record_hover = true;
+    s.app.screens[at].record_hover = true;
+    for full in [false, true, false, true] {
+        s.app.screens[at].fullscreen = full;
+        assert!(!s.app.screens[at].notch_visible());
+    }
+    s.app.recording_panel(Some(top), None);
+    assert!(s.app.screens[at].notch_visible());
+    s.app.island_mut().pressed = Some(Control::Accept);
+    s.app.recording_panel(None, None);
+    assert!(s.app.island().recording_controls());
+    s.app.island_mut().pressed = None;
+    s.app.recording_panel(None, None);
+    assert_eq!(s.app.island().state, State::Rest);
+    assert!(s.app.sync_recording().is_infinite());
+
+    // Enter through the same path as the Reach shortcut, without taking
+    // the keyboard or registering a key. Save is reached before Discard.
+    s.app.recording_panel(None, Some(at));
+    s.settle();
+    let tree = notch(s.app.island());
+    let place = Place::Notch(at);
+    let mut keys = Keys::on_element(place, &tree, named(&tree, "Discard recording"));
+    keys.id = 0;
+    s.app.access.keys = Some(keys);
+    s.app.keys_settle();
+    assert_eq!(s.at(), Some((place, What::Notch(Control::Accept))));
+    s.app.recording_panel(None, None);
+    assert!(s.app.island().recording_controls());
+    s.app.keys_leave(false);
+    s.app.recording_panel(None, None);
+    assert_eq!(s.app.island().state, State::Rest);
+    s.app.screens[at].notch_wanted = false;
+    s.app.recording_panel(Some(top), None);
+    assert!(s.app.listener().is_none());
+}
+
+#[test]
 fn the_shortcut_goes_round_the_surfaces_and_esc_goes_back() {
     let mut s = shell(Some(false));
     let dock = Place::Dock(s.app.dock_at);

@@ -130,11 +130,30 @@ export type Print = {
 }
 const clamp = (v: number, lo = 0, hi = 1) => v < lo ? lo : v > hi ? hi : v
 
-/** Make one print. Resolves to null when the scene could not be read. */
-export async function print(order: Print): Promise<ImageData | null> {
-  if (order.ink === 'Plain') return raster(order.tone, Math.max(1, Math.round(order.w * order.scale)), Math.max(1, Math.round(order.h * order.scale)), true)
-  const source = await plate(order.tone)
-  return source && compose(order, source)
+/** Finished prints, the one used last at the end. A page that is opened again has its pictures at once. */
+const finished = new Map<string, ImageData>()
+const ROOM = 12 << 20, LARGEST = 4 << 20
+let held = 0
+function keep(key: string, made: ImageData) {
+  if (made.data.length > LARGEST || finished.has(key)) return
+  finished.set(key, made)
+  held += made.data.length
+  for (const [old, image] of finished) {
+    if (held <= ROOM) break
+    finished.delete(old)
+    held -= image.data.length
+  }
+}
+/** Make one print. Resolves to null when the scene could not be read. `passing` marks a size that
+ *  is only on its way to another, which is not worth keeping. */
+export async function print(order: Print, passing = false): Promise<ImageData | null> {
+  const { tone, ink, w, h, scale, strength, sweep, paper } = order
+  const key = sweep ? '' : [tone, ink, w, h, scale, strength, !!paper].join(), known = finished.get(key)
+  if (known) { finished.delete(key); finished.set(key, known); return known }
+  const source = ink === 'Plain' ? null : await plate(tone)
+  const made = ink === 'Plain' ? await raster(tone, Math.max(1, Math.round(w * scale)), Math.max(1, Math.round(h * scale)), true) : source && compose(order, source)
+  if (made && key && !passing) keep(key, made)
+  return made
 }
 /** Put a print on its canvas. */
 export function lay(canvas: HTMLCanvasElement, image: ImageData) {
@@ -197,6 +216,10 @@ function compose({ tone, ink, w, h, scale, strength, sweep, paper }: Print, sour
     put(o, r + (pr - r) * strength, gr + (pg - gr) * strength, b + (pb - b) * strength)
   }
 
+  /** The same for a cell that is all one colour: worked out once, at a pixel the cell then covers. */
+  const whole = new Uint32Array(px.buffer)
+  const flat = (o: number, n: number, l: number, a: number, dim?: number) => { mark(o * 4, n, l, a, dim); return whole[o] }
+
   if (ink === 'Contour') {
     // Lines of equal light, as on a map. Every fourth is heavier.
     const ground = paper ? .955 : .072, line = paper ? .42 : .74, levels = 13
@@ -241,18 +264,46 @@ function compose({ tone, ink, w, h, scale, strength, sweep, paper }: Print, sour
       const l = clamp(shade * (1 + glow) + glow * .06), t = turn(i, j)
       const sign = signs ? SIGNS[Math.min(SIGNS.length - 1, Math.floor(clamp((l - .03) * 1.12) * (SIGNS.length - 1) + t * .9))] : SIGNS[0]
       const full = l * 1.06 > .1 + t * .74, waits = l > .035 + t * .09
+      const o = j * tallCell * W + i * wideCell, bare = flat(o, n, l, 0, .13), rimmed = signs || full ? bare : flat(o, n, l, .3, .13)
+      const inked = signs || full ? flat(o, n, l, signs ? .42 + .58 * l : .5 + .5 * l, .13) : bare
       for (let y = 0; y < tallCell; y++) for (let x = 0; x < wideCell; x++) {
         const X = i * wideCell + x, Y = j * tallCell + y
         if (X >= W || Y >= H) continue
-        let a = 0
+        let to = bare
         if (signs) {
           const col = Math.floor((x - dot) / dot), line = Math.floor((y - dot) / dot)
-          if (col >= 0 && col < 3 && line >= 0 && line < 5 && sign[line] >> (2 - col) & 1) a = .42 + .58 * l
+          if (col >= 0 && col < 3 && line >= 0 && line < 5 && sign[line] >> (2 - col) & 1) to = inked
         } else if (x < side && y < side) {
           const rim = x < edge || y < edge || x >= side - edge || y >= side - edge
-          a = full ? .5 + .5 * l : waits && rim ? .3 : 0
+          to = full ? inked : waits && rim ? rimmed : bare
         }
-        mark((Y * W + X) * 4, n, l, a, .13)
+        whole[Y * W + X] = to
+      }
+    }
+  } else if (ink === 'Dots') {
+    // Each dot takes one sample. Most of a cell is all ink or all ground, so only the pixels on a
+    // dot's edge are mixed one by one.
+    const pitch = cell * scale, half = pitch / 2, soft = .75, cells = Math.floor((W - 1) / pitch) + 1
+    const col = new Uint16Array(W), across = new Float64Array(W), starts = new Uint32Array(cells)
+    for (let x = W - 1; x >= 0; x--) { const i = col[x] = Math.floor(x / pitch); across[x] = (x + .5 - (i + .5) * pitch) ** 2; starts[i] = x }
+    const ground = new Uint32Array(cells), dot = new Uint32Array(cells), size = new Float64Array(cells), from = new Uint32Array(cells), shine = new Float64Array(cells)
+    for (let y = 0, row = -1; y < H; y++) {
+      const j = Math.floor(y / pitch), fy = y + .5 - (j + .5) * pitch, down = fy * fy
+      if (j !== row) {
+        row = j
+        const v = (j + .5) * pitch / H
+        for (let i = 0; i < cells; i++) {
+          const u = (i + .5) * pitch / W, k = at(u, v), o = y * W + starts[i]
+          const shade = pale ? clamp((1 - light[k]) * 3.4 + .04) : light[k], glow = lit(u, v), l = clamp(shade * (1 + glow) + glow * .06)
+          from[i] = k * 3; shine[i] = l; size[i] = Math.sqrt(l) * half * 1.24
+          ground[i] = flat(o, k * 3, l, 0); dot[i] = flat(o, k * 3, l, 1)
+        }
+      }
+      for (let x = 0, o = y * W; x < W; x++, o++) {
+        const i = col[x], a = (size[i] - Math.sqrt(across[x] + down)) / soft + .5
+        if (a <= 0) whole[o] = ground[i]
+        else if (a >= 1) whole[o] = dot[i]
+        else mark(o * 4, from[i], shine[i], a)
       }
     }
   } else {
@@ -260,15 +311,14 @@ function compose({ tone, ink, w, h, scale, strength, sweep, paper }: Print, sour
     for (let y = 0; y < H; y++) {
       const j = Math.floor(y / pitch), v = (j + .5) * pitch / H, fy = y + .5 - (j + .5) * pitch
       for (let x = 0; x < W; x++) {
-        const i = Math.floor(x / pitch), u = (i + .5) * pitch / W, fx = x + .5 - (i + .5) * pitch
-        // Dots take one sample each. Threads and lines follow the scene along their length.
-        const k = ink === 'Dots' ? at(u, v) : at((x + .5) / W, ink === 'Lines' ? v : (y + .5) / H)
+        const u = (Math.floor(x / pitch) + .5) * pitch / W
+        // Threads and lines follow the scene along their length.
+        const k = at((x + .5) / W, ink === 'Lines' ? v : (y + .5) / H)
         const shade = pale ? clamp((1 - light[k]) * 3.4 + .04) : light[k], glow = lit(u, v)
         const l = clamp(shade * (1 + glow) + glow * .06)
-        // The dot's edge in device pixels, from its share of the light.
+        // The edge of the mark in device pixels, from its share of the light.
         let edge: number
-        if (ink === 'Dots') edge = Math.sqrt(l) * half * 1.24 - Math.hypot(fx, fy)
-        else if (ink === 'Lines') {
+        if (ink === 'Lines') {
           const m = smooth((x + .5) / W, v)
           edge = ((pale ? clamp((1 - m) * 3.2) : m) * 1.02 + lit(x / W, v) * .3) * half - Math.abs(fy)
         } else {

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, sync_channel, Receiver};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use windows::core::{Interface, GUID, HSTRING, PCWSTR};
 use windows::Foundation::TypedEventHandler;
@@ -35,19 +36,20 @@ use windows::Win32::Graphics::Imaging::{
 };
 use windows::Win32::Media::Audio::{
     eConsole, eRender, IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator,
-    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    WAVEFORMATEXTENSIBLE,
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, AUDCLNT_SHAREMODE_SHARED,
+    AUDCLNT_STREAMFLAGS_LOOPBACK, WAVEFORMATEXTENSIBLE,
 };
 use windows::Win32::Media::MediaFoundation::{
-    IMFSinkWriter, MFAudioFormat_AAC, MFAudioFormat_PCM, MFCreateAttributes, MFCreateMediaType,
-    MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL, MFMediaType_Audio,
-    MFMediaType_Video, MFShutdown, MFStartup, MFVideoFormat_H264, MFVideoFormat_NV12,
-    MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransferMatrix_BT709,
-    MFSTARTUP_FULL, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
-    MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
-    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
-    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
-    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SINK_WRITER_DISABLE_THROTTLING, MF_VERSION,
+    IMFByteStream, IMFMediaBuffer, IMFSinkWriter, MFAudioFormat_AAC, MFAudioFormat_PCM,
+    MFCreateAttributes, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
+    MFCreateSinkWriterFromURL, MFMediaType_Audio, MFMediaType_Video, MFShutdown, MFStartup,
+    MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive, MFVideoPrimaries_BT709,
+    MFVideoTransferMatrix_BT709, MFSTARTUP_FULL, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+    MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS,
+    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
+    MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+    MF_SINK_WRITER_DISABLE_THROTTLING, MF_VERSION,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, CLSCTX_INPROC_SERVER,
@@ -58,6 +60,13 @@ use windows::Win32::System::WinRT::Direct3D11::{
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+
+mod nv12;
+#[cfg(test)]
+mod offline;
+mod timing;
+pub use nv12::bgra_to_nv12;
+use timing::{frames, packet_start, ticks, Cadence, SECOND};
 
 /// Commands sent from parent `sable.exe` to `--record-host` over stdin (JSON lines).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -320,20 +329,27 @@ unsafe fn record_session(
         None
     };
 
+    let _mf = MediaFoundation::start()?;
     let mut mp4 = Mp4::new(
         &cfg.out_path,
+        None,
         w,
         h,
         cfg.fps,
-        audio.as_ref().map(|a| (a.rate, a.ch_out)),
+        audio.as_ref().map(|a| (a.track.rate, a.track.channels)),
     )?;
 
-    let (ftx, frx) = sync_channel::<Direct3D11CaptureFrame>(2);
+    // Keep only the newest unconsumed surface. If the writer stalls, a
+    // FIFO would pin the whole WGC pool and play old captures on recovery.
+    let latest = Arc::new(Mutex::new(None::<Direct3D11CaptureFrame>));
+    let slot = latest.clone();
+    let (ftx, frx) = sync_channel(1);
     let handler = TypedEventHandler::new(
         move |p: windows::core::Ref<Direct3D11CaptureFramePool>, _| {
             if let Some(p) = p.as_ref() {
                 if let Ok(f) = p.TryGetNextFrame() {
-                    let _ = ftx.try_send(f);
+                    let _old = slot.lock().unwrap().replace(f);
+                    let _ = ftx.try_send(());
                 }
             }
             Ok(())
@@ -349,9 +365,8 @@ unsafe fn record_session(
         .StartCapture()
         .map_err(|e| format!("Recording could not start ({})", e.message()))?;
 
-    if let Some(a) = &audio {
-        let _ = a.client.Start();
-    }
+    let t0 = qpc_100ns();
+    audio = audio.filter(|a| mp4.audio.is_some() && a.client.Start().is_ok());
 
     emit(&RecordEvent::Started {
         w,
@@ -359,33 +374,55 @@ unsafe fn record_session(
         pid: std::process::id(),
     });
 
-    let interval = 10_000_000 / cfg.fps as i64;
-    let t0 = qpc_100ns();
-    let mut last_t: Option<i64> = None;
-    let mut buf = vec![0u8; w as usize * h as usize * 4];
-    let mut thumb_written = false;
+    let mut cadence = Cadence::new(cfg.fps);
+    let mut image = platform_win::icons::Image {
+        width: w,
+        height: h,
+        pixels: vec![0u8; w as usize * h as usize * 4],
+    };
+    let thumbnail = |img: &platform_win::icons::Image| {
+        if let Some(tp) = cfg.thumb_path.as_deref() {
+            let small = frame::downscale(img, 384, 240);
+            let _ = write_png_wic(tp, small.width, small.height, &small.pixels);
+        }
+    };
     let save = loop {
         if let Ok(s) = stop_rx.try_recv() {
-            break s;
+            break Ok(s);
         }
         let now_t = (qpc_100ns() - t0).max(0);
         if let Some(a) = audio.as_mut() {
-            a.pump(&mp4, now_t);
+            if let Err(e) = a.pump(&mp4, t0, now_t, false) {
+                break Err(e);
+            }
+        }
+        if let Err(e) = mp4.hold(now_t) {
+            break Err(e);
         }
         let wait_ms = if audio.is_some() { 10 } else { 25 };
-        let Ok(frame) = frx.recv_timeout(Duration::from_millis(wait_ms)) else {
+        let quiet = frx.recv_timeout(Duration::from_millis(wait_ms)).is_err();
+        let Some(frame) = latest.lock().unwrap().take() else {
             continue;
         };
         let ft = frame
             .SystemRelativeTime()
+            .ok()
             .map(|t| t.Duration)
-            .unwrap_or_else(|_| qpc_100ns());
-        let t = (ft - t0).max(0);
-        if let Some(prev) = last_t {
-            if t - prev < interval * 3 / 4 {
+            .filter(|t| *t > 0)
+            .unwrap_or_else(qpc_100ns);
+        let t = match cadence.pick((ft - t0).max(0), quiet.then(|| qpc_100ns() - t0)) {
+            timing::Pick::Show(t) => t,
+            timing::Pick::Stale => continue,
+            timing::Pick::Wait => {
+                // Reuse the single pending slot. The callback is free to
+                // replace it and may already have posted something newer.
+                let mut pending = latest.lock().unwrap();
+                if pending.is_none() {
+                    *pending = Some(frame);
+                }
                 continue;
             }
-        }
+        };
         let Ok(src) = frame
             .Surface()
             .and_then(|s| s.cast::<IDirect3DDxgiInterfaceAccess>())
@@ -407,7 +444,7 @@ unsafe fn record_session(
             back: 1,
         };
         ctx.CopySubresourceRegion(&staging, 0, 0, 0, 0, &src, 0, Some(&bx));
-        drop(frame);
+        drop((src, frame));
         let mut map = D3D11_MAPPED_SUBRESOURCE::default();
         if ctx
             .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut map))
@@ -418,38 +455,47 @@ unsafe fn record_session(
         let changed = copy_if_changed(
             map.pData as *const u8,
             map.RowPitch as usize,
-            &mut buf,
+            &mut image.pixels,
             w as usize,
             h as usize,
         );
         ctx.Unmap(&staging, 0);
 
-        if !thumb_written {
-            thumb_written = true;
-            if let Some(tp) = cfg.thumb_path.as_deref() {
-                let first = platform_win::icons::Image {
-                    width: w,
-                    height: h,
-                    pixels: buf.clone(),
-                };
-                let small = frame::downscale(&first, 384, 240);
-                let _ = write_png_wic(tp, small.width, small.height, &small.pixels);
-            }
-        }
-
-        if !changed && last_t.is_some() {
+        if mp4.pending.is_none() {
+            thumbnail(&image);
+        } else if !changed {
             continue;
         }
-        if mp4.write(&buf, w as usize, h as usize, t).is_ok() {
-            last_t = Some(t);
+        if let Err(e) = mp4.write(&image.pixels, w as usize, h as usize, t) {
+            break Err(e);
         }
     };
 
-    let end_t = (qpc_100ns() - t0).max(interval);
+    let last = mp4.pending.as_ref().map_or(0, |(t, _)| *t);
+    let end_t = (qpc_100ns() - t0).max(last + ticks(1, cfg.fps));
+    let _ = session.Close();
+    let _ = pool.Close();
+    if let Some(a) = &audio {
+        let _ = a.client.Stop();
+    }
+    if save != Ok(true) {
+        let _ = mp4.writer.Finalize();
+        drop(mp4);
+        save?;
+        let _ = std::fs::remove_file(&cfg.out_path);
+        if let Some(tp) = cfg.thumb_path.as_deref() {
+            let _ = std::fs::remove_file(tp);
+        }
+        return Ok(None);
+    }
+    if let Some(a) = &mut audio {
+        a.pump(&mp4, t0, end_t, true)?;
+    }
+    drop(audio);
 
     // Fallback if a completely static display did not deliver a WGC frame before stop:
     // grab one clean BitBlt snapshot of the region so the clip still encodes validly.
-    if save && last_t.is_none() {
+    if mp4.pending.is_none() {
         let screen_rect = Rect {
             l: mon.rect.l + area.l,
             t: mon.rect.t + area.t,
@@ -457,42 +503,18 @@ unsafe fn record_session(
             b: mon.rect.t + area.b,
         };
         if let Some(img) = frame::bitblt(screen_rect).and_then(|f| f.crop(screen_rect)) {
-            if img.width == w && img.height == h && img.pixels.len() == buf.len() {
-                buf.copy_from_slice(&img.pixels);
-                if !thumb_written {
-                    if let Some(tp) = cfg.thumb_path.as_deref() {
-                        let small = frame::downscale(&img, 384, 240);
-                        let _ = write_png_wic(tp, small.width, small.height, &small.pixels);
-                    }
-                }
-                if mp4.write(&buf, w as usize, h as usize, 0).is_ok() {
-                    last_t = Some(0);
-                }
+            if img.width == w && img.height == h && img.pixels.len() == image.pixels.len() {
+                thumbnail(&img);
+                mp4.write(&img.pixels, w as usize, h as usize, 0)?;
             }
         }
     }
 
-    let _ = session.Close();
-    let _ = pool.Close();
-    if let Some(a) = &audio {
-        let _ = a.client.Stop();
-    }
-    drop(audio);
-    let finalized = mp4.finish(end_t);
+    let has_video = mp4.pending.is_some();
+    mp4.finish(end_t)?;
     drop(mp4);
-    let _ = MFShutdown();
     drop((staging, ctx, d3d, item, pool, session));
-
-    if !save {
-        let _ = std::fs::remove_file(&cfg.out_path);
-        if let Some(tp) = cfg.thumb_path.as_deref() {
-            let _ = std::fs::remove_file(tp);
-        }
-        return Ok(None);
-    }
-
-    finalized?;
-    if last_t.is_none() {
+    if !has_video {
         let _ = std::fs::remove_file(&cfg.out_path);
         return Err("Nothing was recorded: no video frame arrived".into());
     }
@@ -604,13 +626,29 @@ unsafe fn copy_if_changed(
 // ---------------------------------------------------------------------------
 // Media Foundation IMFSinkWriter H.264 MP4 + AAC
 
+struct MediaFoundation;
+
+impl MediaFoundation {
+    unsafe fn start() -> Result<Self, String> {
+        mf(MFStartup(MF_VERSION, MFSTARTUP_FULL))?;
+        Ok(Self)
+    }
+}
+
+impl Drop for MediaFoundation {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = MFShutdown();
+        }
+    }
+}
+
 struct Mp4 {
     writer: IMFSinkWriter,
     video: u32,
     audio: Option<u32>,
-    interval: i64,
-    nv12: Vec<u8>,
-    last_t: Option<i64>,
+    fps: u32,
+    pending: Option<(i64, IMFMediaBuffer)>,
 }
 
 fn mf<T>(r: windows::core::Result<T>) -> Result<T, String> {
@@ -620,19 +658,23 @@ fn mf<T>(r: windows::core::Result<T>) -> Result<T, String> {
 impl Mp4 {
     unsafe fn new(
         path: &Path,
+        stream: Option<&IMFByteStream>,
         w: u32,
         h: u32,
         fps: u32,
         audio: Option<(u32, u16)>,
     ) -> Result<Self, String> {
-        mf(MFStartup(MF_VERSION, MFSTARTUP_FULL))?;
         let mut attrs = None;
         mf(MFCreateAttributes(&mut attrs, 2))?;
         let attrs = attrs.ok_or_else(|| "MF attributes missing".to_string())?;
         mf(attrs.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1))?;
         mf(attrs.SetUINT32(&MF_SINK_WRITER_DISABLE_THROTTLING, 1))?;
         let wp = HSTRING::from(path.as_os_str());
-        let writer = mf(MFCreateSinkWriterFromURL(PCWSTR(wp.as_ptr()), None, &attrs))?;
+        let writer = mf(MFCreateSinkWriterFromURL(
+            PCWSTR(wp.as_ptr()),
+            stream,
+            &attrs,
+        ))?;
 
         let size = ((w as u64) << 32) | h as u64;
         let rate = ((fps as u64) << 32) | 1;
@@ -695,98 +737,92 @@ impl Mp4 {
             writer,
             video,
             audio: audio_stream,
-            interval: 10_000_000 / fps as i64,
-            nv12: vec![0; (w as usize * h as usize * 3) / 2],
-            last_t: None,
+            fps,
+            pending: None,
         })
     }
 
-    fn write(&mut self, bgra: &[u8], w: usize, h: usize, t: i64) -> Result<(), String> {
-        bgra_to_nv12(bgra, w, h, &mut self.nv12);
-        unsafe { self.write_nv12_sample(t) }?;
-        self.last_t = Some(t);
+    /// Keep one converted frame until its successor gives us the exact
+    /// duration. The first image covers capture startup. Later images stay
+    /// on the recording clock, even if conversion or the writer fell behind.
+    unsafe fn write(&mut self, bgra: &[u8], w: usize, h: usize, t: i64) -> Result<(), String> {
+        let start = match &self.pending {
+            None => 0,
+            // A delayed surface can cross a still-image heartbeat. Replace
+            // that pending image instead of losing the change forever.
+            Some((prev, _)) if t <= *prev => *prev,
+            Some(_) => {
+                self.advance(t)?;
+                t
+            }
+        };
+        let len = w * h * 3 / 2;
+        let buf = mf(MFCreateMemoryBuffer(len as u32))?;
+        let mut p = std::ptr::null_mut();
+        mf(buf.Lock(&mut p, None, None))?;
+        // Convert directly into the sample. After Unlock we never mutate
+        // these pixels again, even when a still image spans several samples.
+        nv12::convert(bgra, w, h, p, len, true);
+        mf(buf.Unlock())?;
+        mf(buf.SetCurrentLength(len as u32))?;
+        self.pending = Some((start, buf));
         Ok(())
     }
 
-    unsafe fn write_nv12_sample(&self, t: i64) -> Result<(), String> {
-        let buf = mf(MFCreateMemoryBuffer(self.nv12.len() as u32))?;
+    unsafe fn advance(&mut self, end: i64) -> Result<(), String> {
+        if let Some((t, buf)) = &mut self.pending {
+            let sample = mf(MFCreateSample())?;
+            mf(sample.AddBuffer(&*buf))?;
+            mf(sample.SetSampleTime(*t))?;
+            mf(sample.SetSampleDuration(end - *t))?;
+            mf(self.writer.WriteSample(self.video, &sample))?;
+            *t = end;
+        }
+        Ok(())
+    }
+
+    /// Keep the muxer moving alongside audio when WGC stops delivering
+    /// frames. Leave room for a capture that's still in flight.
+    unsafe fn hold(&mut self, now: i64) -> Result<(), String> {
+        if let Some((t, _)) = &self.pending {
+            if now - t >= SECOND {
+                self.advance(ticks(frames(now, self.fps) - 2, self.fps))?;
+            }
+        }
+        Ok(())
+    }
+
+    unsafe fn write_audio(&self, pcm: &[i16], t: i64, dur: i64) -> Result<(), String> {
+        let Some(stream) = self.audio else {
+            return Ok(());
+        };
+        let len = std::mem::size_of_val(pcm);
+        let buf = mf(MFCreateMemoryBuffer(len as u32))?;
         let mut p = std::ptr::null_mut();
         mf(buf.Lock(&mut p, None, None))?;
-        std::ptr::copy_nonoverlapping(self.nv12.as_ptr(), p, self.nv12.len());
-        let _ = buf.Unlock();
-        mf(buf.SetCurrentLength(self.nv12.len() as u32))?;
+        std::ptr::copy_nonoverlapping(pcm.as_ptr().cast::<u8>(), p, len);
+        mf(buf.Unlock())?;
+        mf(buf.SetCurrentLength(len as u32))?;
         let sample = mf(MFCreateSample())?;
         mf(sample.AddBuffer(&buf))?;
         mf(sample.SetSampleTime(t))?;
-        mf(sample.SetSampleDuration(self.interval))?;
-        mf(self.writer.WriteSample(self.video, &sample))
+        mf(sample.SetSampleDuration(dur))?;
+        mf(self.writer.WriteSample(stream, &sample))
     }
 
-    unsafe fn write_audio(&self, pcm: &[i16], t: i64, dur: i64) {
-        let Some(stream) = self.audio else { return };
-        let bytes = std::slice::from_raw_parts(pcm.as_ptr().cast::<u8>(), pcm.len() * 2);
-        let Ok(buf) = MFCreateMemoryBuffer(bytes.len() as u32) else {
-            return;
-        };
-        let mut p = std::ptr::null_mut();
-        if buf.Lock(&mut p, None, None).is_err() {
-            return;
+    unsafe fn finish(&mut self, end: i64) -> Result<(), String> {
+        // Some encoders infer the last duration from the nominal rate. End
+        // a long still with one normal frame, never an overlapping duplicate.
+        let interval = ticks(1, self.fps);
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|(t, _)| end - t >= 2 * interval)
+        {
+            self.advance(end - interval)?;
         }
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
-        let _ = buf.Unlock();
-        let _ = buf.SetCurrentLength(bytes.len() as u32);
-        if let Ok(sample) = MFCreateSample() {
-            let _ = sample.AddBuffer(&buf);
-            let _ = sample.SetSampleTime(t);
-            let _ = sample.SetSampleDuration(dur);
-            let _ = self.writer.WriteSample(stream, &sample);
-        }
-    }
-
-    fn finish(&mut self, end: i64) -> Result<(), String> {
-        unsafe {
-            // Hold the last frame until `end` so a still screen produces a valid clip duration.
-            if let Some(last) = self.last_t {
-                if end - last > self.interval {
-                    let _ = self.write_nv12_sample((end - self.interval).max(last + self.interval));
-                }
-            }
-            mf(self.writer.Finalize())
-        }
-    }
-}
-
-/// Pure-Rust BT.709 limited-range BGRA -> NV12 converter (`w` and `h` must be even).
-pub fn bgra_to_nv12(src: &[u8], w: usize, h: usize, dst: &mut [u8]) {
-    let (yp, uv) = dst.split_at_mut(w * h);
-    let row = w * 4;
-    for ((pair, ys), uvr) in src
-        .chunks_exact(row * 2)
-        .zip(yp.chunks_exact_mut(w * 2))
-        .zip(uv.chunks_exact_mut(w))
-    {
-        let (top, bot) = pair.split_at(row);
-        let (y0, y1) = ys.split_at_mut(w);
-        let mut x = 0;
-        while x < w {
-            let t = &top[x * 4..x * 4 + 8];
-            let b = &bot[x * 4..x * 4 + 8];
-            y0[x] =
-                (((47 * t[2] as u32 + 157 * t[1] as u32 + 16 * t[0] as u32 + 128) >> 8) + 16) as u8;
-            y0[x + 1] =
-                (((47 * t[6] as u32 + 157 * t[5] as u32 + 16 * t[4] as u32 + 128) >> 8) + 16) as u8;
-            y1[x] =
-                (((47 * b[2] as u32 + 157 * b[1] as u32 + 16 * b[0] as u32 + 128) >> 8) + 16) as u8;
-            y1[x + 1] =
-                (((47 * b[6] as u32 + 157 * b[5] as u32 + 16 * b[4] as u32 + 128) >> 8) + 16) as u8;
-
-            let sb = (t[0] as i32 + t[4] as i32 + b[0] as i32 + b[4] as i32) / 4;
-            let sg = (t[1] as i32 + t[5] as i32 + b[1] as i32 + b[5] as i32) / 4;
-            let sr = (t[2] as i32 + t[6] as i32 + b[2] as i32 + b[6] as i32) / 4;
-            uvr[x] = (((-26 * sr - 87 * sg + 112 * sb + 128) >> 8) + 128).clamp(0, 255) as u8;
-            uvr[x + 1] = (((112 * sr - 102 * sg - 10 * sb + 128) >> 8) + 128).clamp(0, 255) as u8;
-            x += 2;
-        }
+        self.advance(end)?;
+        mf(self.writer.Finalize())
     }
 }
 
@@ -796,12 +832,55 @@ pub fn bgra_to_nv12(src: &[u8], w: usize, h: usize, dst: &mut [u8]) {
 struct Loopback {
     client: IAudioClient,
     cap: IAudioCaptureClient,
-    rate: u32,
     ch_in: u16,
-    ch_out: u16,
     float: bool,
-    written: u64,
+    track: AudioTrack,
     pcm: Vec<i16>,
+}
+
+struct AudioTrack {
+    rate: u32,
+    channels: u16,
+    written: i64,
+}
+
+impl AudioTrack {
+    unsafe fn write(&mut self, mp4: &Mp4, pcm: &[i16]) -> Result<(), String> {
+        let end = self.written + (pcm.len() / self.channels as usize) as i64;
+        let t = ticks(self.written, self.rate);
+        mp4.write_audio(pcm, t, ticks(end, self.rate) - t)?;
+        self.written = end;
+        Ok(())
+    }
+
+    unsafe fn pad(&mut self, mp4: &Mp4, until: i64) -> Result<(), String> {
+        const SILENCE: [i16; 4096] = [0; 4096];
+        let channels = self.channels as usize;
+        while self.written < until {
+            let count = ((until - self.written) as usize).min(SILENCE.len() / channels);
+            self.write(mp4, &SILENCE[..count * channels])?;
+        }
+        Ok(())
+    }
+
+    unsafe fn packet(
+        &mut self,
+        mp4: &Mp4,
+        pcm: &[i16],
+        stamp: Option<i64>,
+        limit: i64,
+    ) -> Result<(), String> {
+        let start = packet_start(self.written, self.rate, stamp);
+        self.pad(mp4, start.min(limit))?;
+        let channels = self.channels as usize;
+        let end = (start + (pcm.len() / channels) as i64).min(limit);
+        if end > self.written {
+            let from = (self.written - start) as usize * channels;
+            let to = (end - start) as usize * channels;
+            self.write(mp4, &pcm[from..to])?;
+        }
+        Ok(())
+    }
 }
 
 impl Loopback {
@@ -831,7 +910,7 @@ impl Loopback {
         );
         CoTaskMemFree(Some(fmt.cast()));
         init.map_err(err)?;
-        if !(float && bits == 32) && bits != 16 {
+        if ch_in == 0 || bits != if float { 32 } else { 16 } {
             return Err(format!("Unsupported loopback format ({bits}-bit)"));
         }
         if rate != 44_100 && rate != 48_000 {
@@ -841,37 +920,43 @@ impl Loopback {
         Ok(Self {
             client,
             cap,
-            rate,
             ch_in,
-            ch_out: ch_in.min(2),
             float,
-            written: 0,
+            track: AudioTrack {
+                rate,
+                channels: ch_in.min(2),
+                written: 0,
+            },
             pcm: Vec::new(),
         })
     }
 
-    unsafe fn pump(&mut self, mp4: &Mp4, now_t: i64) {
-        loop {
-            let Ok(next) = self.cap.GetNextPacketSize() else {
-                return;
-            };
+    unsafe fn pump(&mut self, mp4: &Mp4, t0: i64, now: i64, stopping: bool) -> Result<(), String> {
+        let limit = if stopping {
+            frames(now, self.track.rate)
+        } else {
+            i64::MAX
+        };
+        while let Ok(next) = self.cap.GetNextPacketSize() {
             if next == 0 {
                 break;
             }
             let mut data = std::ptr::null_mut();
-            let mut frames = 0u32;
+            let mut count = 0u32;
             let mut flags = 0u32;
+            let mut qpc = 0u64;
             if self
                 .cap
-                .GetBuffer(&mut data, &mut frames, &mut flags, None, None)
+                .GetBuffer(&mut data, &mut count, &mut flags, None, Some(&mut qpc))
                 .is_err()
+                || count == 0
             {
-                return;
+                break;
             }
             let silent = flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0;
             self.pcm.clear();
-            for f in 0..frames as usize {
-                for c in 0..self.ch_out as usize {
+            for f in 0..count as usize {
+                for c in 0..self.track.channels as usize {
                     let v = if silent {
                         0
                     } else if self.float {
@@ -884,24 +969,23 @@ impl Loopback {
                     self.pcm.push(v);
                 }
             }
-            self.emit_frames(mp4, frames);
-            let _ = self.cap.ReleaseBuffer(frames);
+            // Release the endpoint packet before the encoder can block.
+            let _ = self.cap.ReleaseBuffer(count);
+            let stamp = (flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 == 0
+                && qpc > 0
+                && qpc <= (t0 + now + SECOND / 10) as u64)
+                .then(|| qpc as i64 - t0);
+            self.track.packet(mp4, &self.pcm, stamp, limit)?;
         }
-        let expected = (now_t.max(0) as u64 * self.rate as u64) / 10_000_000;
-        let slack = self.rate as u64 / 10;
-        if expected > self.written + slack {
-            let frames = (expected - self.written - self.rate as u64 / 50) as u32;
-            self.pcm.clear();
-            self.pcm.resize(frames as usize * self.ch_out as usize, 0);
-            self.emit_frames(mp4, frames);
-        }
-    }
 
-    unsafe fn emit_frames(&mut self, mp4: &Mp4, frames: u32) {
-        let t = (self.written as i64 * 10_000_000) / self.rate as i64;
-        let dur = (frames as i64 * 10_000_000) / self.rate as i64;
-        mp4.write_audio(&self.pcm, t, dur);
-        self.written += frames as u64;
+        // An idle loopback device may supply no packets. Leave 100 ms for
+        // late packets while recording, then drain and pad to the video end.
+        let until = if stopping {
+            limit
+        } else {
+            frames(now - SECOND / 10, self.track.rate)
+        };
+        self.track.pad(mp4, until)
     }
 }
 

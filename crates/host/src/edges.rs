@@ -338,6 +338,9 @@ impl App {
         if unsafe { GetCursorPos(&mut pt) }.is_err() {
             return Ok(());
         }
+        if self.recorder.is_active() {
+            self.recording_panel(Some(pt), None);
+        }
         let waits = self.awaits_apps();
         for s in 0..self.screens.len() {
             let screen = &mut self.screens[s];
@@ -367,10 +370,13 @@ impl App {
             if settled {
                 continue;
             }
-            let active = screen
-                .notch
-                .as_ref()
-                .is_some_and(|n| n.1.state != State::Rest || n.1.dropping || n.1.steps.shows());
+            // The recorder hides its window outright. Leave it seated and
+            // ready for the pointer, with no slide running out of sight.
+            let active = screen.record_hover
+                || screen
+                    .notch
+                    .as_ref()
+                    .is_some_and(|n| n.1.state != State::Rest || n.1.dropping || n.1.steps.shows());
             let held = screen
                 .dock
                 .as_ref()

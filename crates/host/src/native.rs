@@ -11,8 +11,8 @@ pub const WEATHER_READY: u32 = WM_APP + 31;
 pub const CLOCK_CHANGED: u32 = WM_APP + 67;
 pub const UPDATE_READY: u32 = WM_APP + 45;
 pub const FILES_READY: u32 = WM_APP + 13;
-pub const OPEN_FAILED: u32 = WM_APP + 72;
-pub const WINDOWS_PROMPT: u32 = WM_APP + 73;
+pub const OPEN_FAILED: u32 = WM_APP + 76;
+pub const WINDOWS_PROMPT: u32 = WM_APP + 77;
 pub const HARDWARE_READY: u32 = WM_APP + 14;
 pub const HARDWARE_DONE: u32 = WM_APP + 15;
 pub const CONTROL_READY: u32 = WM_APP + 12;
@@ -471,6 +471,7 @@ pub fn launch(path: &str, args: &str) -> bool {
         shell::handled(shell::open(&path, &args, "", false))
     })
 }
+#[cfg(not(test))]
 pub fn show_in_folder(path: &std::path::Path) -> bool {
     let path = path.to_owned();
     path.is_absolute()
@@ -483,10 +484,13 @@ pub enum OpenFailure {
     Open,
     Window,
     Location,
+    Files,
 }
 impl OpenFailure {
     pub fn message(code: usize) -> &'static str {
-        if code == Self::Window as usize {
+        if code == Self::Files as usize {
+            "Couldn’t open Sable Files. Try again, or open the folder in your default file manager."
+        } else if code == Self::Window as usize {
             "Couldn’t find its window. Open the app and try again."
         } else if code == Self::Location as usize {
             "Unable to show this file in its folder"
@@ -494,6 +498,22 @@ impl OpenFailure {
             "Couldn’t open it. Check the path or the default app."
         }
     }
+}
+#[test]
+fn file_manager_events_do_not_consume_shell_replies() {
+    let mut messages = [
+        access::ASK,
+        file_manager::KEPT,
+        file_manager::FOLDERS,
+        files::page::NEWS,
+        steps::files::CHANGED,
+        looking::FOUND,
+        OPEN_FAILED,
+        WINDOWS_PROMPT,
+        agents::DISPATCHED,
+    ];
+    messages.sort_unstable();
+    assert!(messages.windows(2).all(|pair| pair[0] != pair[1]));
 }
 #[test]
 fn second_launch_errors_describe_the_action() {

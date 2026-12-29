@@ -259,6 +259,8 @@ export type Prefs = {
   dock_screens: Screens; notch_screens: Screens; search_screen: Screens; hide_on_fullscreen: boolean; hide_windows_taskbar: boolean
   /** Folders that still reach File Explorer go to `Snapshot.file_manager`. */
   replace_explorer: boolean
+  /** The recording controls stay out of sight until the pointer is at the top edge. */
+  record_hover: boolean
   material: string; glass_intensity: number; border_sheen: number; frost: number
   surface_overrides: boolean; looks: Record<SurfaceKey, Look>; accent: Accent
   hover_tint: string; reduced_motion: boolean; balanced_motion: boolean; fades: boolean
@@ -418,6 +420,9 @@ export type Snapshot = {
   file_manager?: { name: string; follows: boolean } | null
   /** Sable as the program Windows opens folders with. Nothing until the page of Files has asked. */
   folder_opening?: FolderOpening | null
+  /** For the gallery, on every page: folders open in Sable, and new captures go into the `Data` of a portable copy. */
+  capture_files?: boolean
+  capture_portable?: boolean
   files?: FilesPage | null
   player?: {title: string; artist: string; playing: boolean}
   weather: Weather | null; dock_pins: Pin[]; system_reduced: boolean; system_opaque:boolean; clock: string
@@ -464,6 +469,19 @@ export type FilesPage = {
   refused: boolean
   /** Who is left out of the menu, because it hung or ended the process. */
   out: { id: string; name: string; file: string }[]
+}
+/** A screenshot or a recording on this PC. `at` is when it was made and `title` is its file name. A size or a length nobody knows is 0. */
+export type Capture = { id: string; kind: 'Shot' | 'Clip'; at: number; title: string; w: number; h: number; dur_ms: number }
+/** What the gallery is sent (`webview_settings/gallery.rs`). These two are told apart by `type`, where the rest of
+ *  `Incoming` goes by which key is there: `capture` was taken by the pictures the shell makes of this window. */
+export type CaptureList = { type: 'captures'; request: number; rows: Capture[]; total: number; folder: string; custom: boolean; error?: string }
+export type CaptureReply = {
+  type: 'capture'; action: 'thumb' | 'preview' | 'open' | 'reveal' | 'choose' | 'reset' | 'folder'; id: string
+  /** The picture, or the first frame of a recording. Without it and without an error there is none to be had. */
+  image?: string
+  error?: string
+  /** After a new folder was set. A picker that was closed sends neither of these nor an error. */
+  folder?: string; custom?: boolean
 }
 export type Assets = { icons: Record<string, string>; wallpaper?: string | null }
 export type MemoryEntry = {id:number;body:string;topics:string;enabled:boolean;cloud:boolean;automatic:boolean}

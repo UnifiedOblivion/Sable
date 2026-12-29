@@ -7,7 +7,7 @@ use platform_win::agents::{
 };
 use std::sync::Arc;
 pub const CHANGED: u32 = WM_APP + 32;
-pub const DISPATCHED: u32 = WM_APP + 74;
+pub const DISPATCHED: u32 = WM_APP + 78;
 #[derive(Default)]
 pub struct Monitor {
     pub watch: Option<Watch>,

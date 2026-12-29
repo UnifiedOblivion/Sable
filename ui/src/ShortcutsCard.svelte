@@ -27,6 +27,7 @@
     { key: 'record_screen', label: 'Record Screen', hint: 'Start or stop full-screen H.264 MP4 recording.' },
   ]
 
+  const CAPTURE_ROWS: RowDef[] = ALL_ROWS.filter(r => r.key.startsWith('capture_') || r.key.startsWith('record_'))
   const VOICE_ROWS: RowDef[] = ALL_ROWS.filter(r => r.key === 'dictate' || r.key === 'ask' || r.key === 'edit' || r.key === 'circle')
 
   let {
@@ -45,7 +46,7 @@
     statuses?: Record<string, HotkeyStatus>
     writable?: boolean
     capture?: HotkeyCapture | null
-    mode?: 'all' | 'voice'
+    mode?: 'all' | 'voice' | 'capture'
     found?: string
     onstart: (action: HotkeyKey) => void
     oncancel: () => void
@@ -54,15 +55,15 @@
     onrestore?: (action: HotkeyKey) => void
   } = $props()
 
-  const rows = $derived(mode === 'voice' ? VOICE_ROWS : ALL_ROWS)
+  const rows = $derived(mode === 'voice' ? VOICE_ROWS : mode === 'capture' ? CAPTURE_ROWS : ALL_ROWS)
   const activeRecording = $derived(
     capture && !capture.done && !capture.cancelled ? capture.action : null,
   )
   const isCustom = $derived(
     (Object.keys(DEFAULT_HOTKEYS) as HotkeyKey[]).some(k => hotkeys[k] !== DEFAULT_HOTKEYS[k]),
   )
-  const sectionId = $derived(mode === 'voice' ? 's-voice_shortcuts' : 's-hotkey')
-  const isFound = $derived(mode === 'voice' ? found === 'voice_shortcuts' : found === 'hotkey')
+  const sectionId = $derived(mode === 'voice' ? 's-voice_shortcuts' : mode === 'capture' ? 's-capture_shortcuts' : 's-hotkey')
+  const isFound = $derived(found === sectionId.slice(2))
   const errorForSection = $derived(
     capture?.error && rows.some(r => r.key === capture.action) ? capture.error : null,
   )

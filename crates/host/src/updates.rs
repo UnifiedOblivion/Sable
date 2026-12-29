@@ -590,6 +590,7 @@ impl App {
     fn is_in_the_middle(&self) -> bool {
         self.voice_engine.is_active()
             || self.recorder.is_active()
+            || self.recorder.saving > 0
             || self.editor.visible()
             || capture::overlay::is_open()
             || self.edit_review.is_some()
@@ -740,6 +741,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn update_restart_waits_for_the_last_recording_to_be_published() {
+        let _com = crate::events::Apartment::enter();
+        let mut app = App::new(false).unwrap();
+        app.recorder.saving = 1;
+        assert!(app.is_in_the_middle());
+        app.recorder.saving = 0;
+        assert!(!app.is_in_the_middle());
+    }
     /// An old copy that has ended is no reason to go on beside anyone.
     #[test]
     fn only_a_previous_copy_that_runs_is_reported() {

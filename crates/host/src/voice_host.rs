@@ -339,8 +339,6 @@ impl App {
         island.scroll = None;
         island.context_icon = None;
         island.context_badge.clear();
-        island.recording = false;
-        island.recording_saving = false;
         island.live_preview = None;
         island.mood = avatar::Mood::Thinking;
         island.elapsed = 0.;
@@ -531,8 +529,6 @@ impl App {
                 island.style_reveal = Default::default();
                 island.scroll = None;
                 island.context_icon = None;
-                island.recording = false;
-                island.recording_saving = false;
                 island.mood = avatar::Mood::Listening;
                 island.elapsed = 0.;
                 island.spectrum = Some([0.; 28]);
@@ -908,6 +904,7 @@ impl App {
                 island.connector = None;
                 if island.state == State::Active && !island.recording {
                     island.hover.target = None;
+                    island.pressed = None;
                     island.state = State::Rest;
                     surface.dirty = true;
                 }

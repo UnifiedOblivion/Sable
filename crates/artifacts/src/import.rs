@@ -127,8 +127,30 @@ fn entry_id_timestamp(id: &str) -> Option<u64> {
     None
 }
 
+type Known = std::collections::HashSet<Box<str>>;
+
+/// Capture only a shared snapshot of known import ids on the window thread.
+/// Both the directory walk and the database scan run when the worker calls it.
+pub fn probe_defaults(
+    store: Option<&Store>,
+) -> impl FnOnce() -> (SourceProbe, SourceProbe) + use<> {
+    let keys = store.map(|s| s.source_keys.clone());
+    move || {
+        let sc = default_screencut_dir()
+            .map(|d| count_screencut(&d, keys.as_deref()))
+            .unwrap_or_default();
+        let ve = default_vellum_db()
+            .map(|p| count_vellum(&p, keys.as_deref()))
+            .unwrap_or_default();
+        (sc, ve)
+    }
+}
+
 /// Read-only probe of a ScreenCut `captures` folder. Never touches disk if disallowed.
 pub fn probe_screencut(captures_dir: &Path, store: Option<&Store>) -> SourceProbe {
+    count_screencut(captures_dir, store.map(|s| s.source_keys.as_ref()))
+}
+fn count_screencut(captures_dir: &Path, known: Option<&Known>) -> SourceProbe {
     if !allowed(captures_dir) || !captures_dir.is_dir() {
         return SourceProbe::default();
     }
@@ -155,7 +177,7 @@ pub fn probe_screencut(captures_dir: &Path, store: Option<&Store>) -> SourceProb
                 continue;
             };
             let key = format!("screencut:{id}");
-            if store.is_none_or(|s| !s.has_source_key(&key)) {
+            if known.is_none_or(|keys| !keys.contains(key.as_str())) {
                 importable += 1;
             }
         }
@@ -677,6 +699,9 @@ impl SqliteStmt<'_> {
 
 /// Read-only probe of a Vellum `history.db` SQLite database. Never writes or creates sidecars.
 pub fn probe_vellum(db_path: &Path, store: Option<&Store>) -> SourceProbe {
+    count_vellum(db_path, store.map(|s| s.source_keys.as_ref()))
+}
+fn count_vellum(db_path: &Path, known: Option<&Known>) -> SourceProbe {
     if !allowed(db_path) || !db_path.is_file() {
         return SourceProbe::default();
     }
@@ -708,7 +733,7 @@ pub fn probe_vellum(db_path: &Path, store: Option<&Store>) -> SourceProbe {
         }
         total += 1;
         let key = format!("vellum:{id}");
-        if store.is_none_or(|s| !s.has_source_key(&key)) {
+        if known.is_none_or(|keys| !keys.contains(key.as_str())) {
             importable += 1;
         }
     }

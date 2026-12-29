@@ -25,6 +25,7 @@ fn numbers(menu: &Menu) -> Vec<i32> {
 fn blank(id: i32, part: Part, name: &str) -> Element {
     Element {
         id,
+        enabled: true,
         parent: 0,
         part,
         name: name.into(),
@@ -90,6 +91,7 @@ pub fn tree(menu: &Menu, corner: (i32, i32), scale: f32) -> Tree {
         }
         if matches!(row.stand, Stand::Kept | Stand::Off) {
             // It is read, and there is nothing to press.
+            e.enabled = false;
             e.what = None
         }
         e.place = Some((place, all));

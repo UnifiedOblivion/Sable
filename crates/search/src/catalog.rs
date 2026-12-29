@@ -263,6 +263,16 @@ impl CatalogSnapshot {
                 "remember forget recall preferences personalize Ask",
             ),
             ("Voice Web Search", "voiceweb", "web ask"),
+            (
+                "Sable Files",
+                "sablefiles",
+                "sable files file manager folders browse explorer open window directory",
+            ),
+            (
+                "Captures",
+                "captures",
+                "captures screenshots recordings screen capture gallery media videos photos clips",
+            ),
             ("Capture Screen", "screen", "screenshot"),
             ("Record Screen", "record", "screen recording video"),
             ("Record Region", "recordregion", "record area clip"),

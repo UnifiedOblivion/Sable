@@ -63,12 +63,13 @@ export const PAGES: Page[] = [
   { title: 'Widgets', icon: 'grid', surface: 'dock' },
   { title: 'Ask', icon: 'sparkle', surface: 'all', before: 'what ask may do' },
   { title: 'Files', icon: 'folder', surface: 'all', before: 'file manager explorer' },
+  { title: 'Captures', icon: 'camera', surface: 'all', before: 'screenshots recordings screen capture gallery media' },
 ]
-export const SIDE = 14, WIDGETS = 15, ASK = 16, FILES = 17
+export const SIDE = 14, WIDGETS = 15, ASK = 16, FILES = 17, CAPTURES = 18
 export const GROUPS = [
   { name: 'Desktop', pages: [0, 1, 2, SIDE, WIDGETS, 3, FILES] },
   { name: 'Voice', pages: [4, ASK, 13, 11, 12] },
-  { name: 'Work', pages: [7, 8, 10] },
+  { name: 'Work', pages: [7, 8, 10, CAPTURES] },
   { name: 'System', pages: [5, 6, 9] },
 ]
 export const ORDER = GROUPS.flatMap(g => g.pages)
@@ -125,6 +126,10 @@ export const CHAPTERS: Record<number, Chapter[]> = {
     { name: 'Folders', icon: 'folder', ids: [] },
     { name: 'List', icon: 'sections', ids: ['files_rows', 'files_view', 'files_group', 'files_hidden', 'files_system', 'files_endings', 'files_windows_icons', 'files_pictures', 'files_network', 'files_online'] },
     { name: 'Protection', icon: 'shield', ids: ['files_never', 'files_out'] },
+  ],
+  18: [
+    { name: 'Gallery', icon: 'image', ids: [] },
+    { name: 'Saving & recording', icon: 'record', ids: ['capture_folder', 'record_hover', 'captures_files', 'capture_shortcuts'] },
   ],
 }
 /** The chapter a row is in, or the first one of its page. */
@@ -197,6 +202,12 @@ export const INDEX: Find[] = [
   [9, 'updates', 'Software update', 'github version check now install restart download sable'],
   [9, 'check_updates', 'Automatic update checks', 'release github start'],
   [9, 'start_at_sign_in', 'Start with Windows', 'startup boot sign in login launch autostart open automatically'],
+  [CAPTURES, 'captures_gallery', 'Captures gallery', 'captures screenshots recordings videos photos media history grid preview filter today month'],
+  [CAPTURES, 'capture_folder', 'Save folder', 'captures save folder path pictures sable captures directory location choose reset open shelf fallback'],
+  [CAPTURES, 'record_hover', 'Hide recording controls until hover', 'screen recording hide recording controls hover top edge notch bar save discard auto hide stop'],
+  [CAPTURES, 'captures_files', 'Open capture folders in Sable Files', 'sable files file manager explorer show in folder location enable windows'],
+  [CAPTURES, 'capture_shortcuts', 'Capture shortcuts', 'screenshot record region screen ocr hotkey keybind mp4'],
+  [FILES, 'sable_files', 'Sable Files', 'sable files file manager folders browse explorer open window directory try built in'],
   [FILES, 'open_folders', 'Open folders in Sable', 'file manager files default explorer windows e drives this pc recycle bin repair give back'],
   [FILES, 'folder_routes', 'What opens folders now', 'file manager files explorer routes windows e repair broken'],
   [FILES, 'replace_explorer', 'Replace File Explorer', 'file manager folders windows explorer default open redirect show in folder'],

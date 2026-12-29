@@ -17,6 +17,21 @@ const LOW: (u8, u8) = (20, 24);
 const NARROW: f32 = 150.;
 const SIGN: f32 = 54.;
 
+/// Enter at the top of this display. Once open, leave room for the whole
+/// recording head, including the gap above a floating Notch.
+fn recording_hit(pt: POINT, rect: RECT, work: RECT, scale: f32, band: u8, open: bool) -> bool {
+    let (width, height) = State::Active.size();
+    let bottom = if open {
+        work.top + ((height + island::GAP + 8.) * scale).ceil() as i32
+    } else {
+        rect.top + (f32::from(band) * scale).ceil() as i32
+    };
+    (rect.left..rect.right).contains(&pt.x)
+        && (rect.top..rect.bottom).contains(&pt.y)
+        && (pt.x - (work.left + work.right) / 2).abs() as f32 <= width * 0.5 * scale
+        && pt.y <= bottom
+}
+
 /// What a narrow tile says, under its name and its sign.
 fn under_sign(c: &Canvas, g: &Glance, (w, h): (f32, f32), p: Palette) {
     const IN: f32 = 12.;
@@ -191,10 +206,93 @@ impl App {
             }
         }
     }
-    /// A recording is told on every display, not only where it is stopped.
+    /// A single set of recording controls follows the pointer or keyboard.
+    /// Voice owns the active view until it has finished, including review.
+    fn recording_home(&self, pt: Option<POINT>, key: Option<usize>) -> Option<usize> {
+        let current = self.listener();
+        if self.voice_engine.is_active()
+            || current.is_some_and(|s| !self.screens[s].island().recording)
+        {
+            return None;
+        }
+        let available = |&s: &usize| {
+            let screen = &self.screens[s];
+            screen.connected
+                && screen.notch_wanted
+                && screen.notch.as_ref().is_some_and(|(_, n)| {
+                    !n.dropping
+                        && (n.recording_controls()
+                            || matches!(n.state, State::Rest | State::Glance))
+                })
+        };
+        let current = current.filter(available);
+        if self.recorder.is_stopping() {
+            return current;
+        }
+        if let Some(s) = key.filter(available) {
+            return Some(s);
+        }
+        if !self.bar.prefs.record_hover {
+            return current.or_else(|| {
+                // A focus-following Notch may have moved while the voice
+                // was on the old display. A brief notice gets to finish.
+                let at = self.notch_at;
+                if !self.screens[at].notch_wanted {
+                    return (0..self.screens.len()).find(available);
+                }
+                Some(at).filter(available).filter(|&s| {
+                    let n = self.screens[s].island();
+                    n.state != State::Glance || n.notice.is_none()
+                })
+            });
+        }
+        if let Some(s) = current {
+            if self.keyed(access::Place::Notch(s)) || self.screens[s].island().pressed.is_some() {
+                return Some(s);
+            }
+        }
+        let pt = pt?;
+        (0..self.screens.len()).filter(available).find(|&s| {
+            let screen = &self.screens[s];
+            recording_hit(
+                pt,
+                screen.rect,
+                screen.work,
+                screen.notch_surface().scale,
+                self.bar.prefs.edge_band,
+                current == Some(s),
+            )
+        })
+    }
+    /// Called on start, on keyboard entry and with the edge watcher's
+    /// existing pointer sample. No timer is needed to find a hidden Notch.
+    pub(super) fn recording_panel(&mut self, pt: Option<POINT>, key: Option<usize>) {
+        let home = self.recording_home(pt, key);
+        for s in 0..self.screens.len() {
+            let screen = &mut self.screens[s];
+            let Some((surface, island)) = &mut screen.notch else {
+                continue;
+            };
+            let show = home == Some(s);
+            let changed = island.recording_controls() != show;
+            if changed {
+                island.set_recording_controls(show, self.recorder.elapsed());
+                surface.dirty = true;
+                if show {
+                    self.notch_at = s;
+                    self.hover_open = None;
+                    self.hover_panel = None;
+                }
+            }
+            if changed || screen.record_hover != self.bar.prefs.record_hover {
+                self.show_screen(s);
+            }
+        }
+    }
+    /// A pinned recording is told on every display, not only where it is stopped.
     /// Returns the seconds until the figures change.
     pub fn sync_recording(&mut self) -> f64 {
-        let on = self.recorder.is_active();
+        let on = self.recorder.is_active() && !self.bar.prefs.record_hover;
         let seconds = if on { self.recorder.elapsed() } else { 0. };
         let mut wake = f64::INFINITY;
         for screen in &mut self.screens {
@@ -221,6 +319,31 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recording_hover_reaches_both_buttons_from_the_physical_edge() {
+        let rect = RECT {
+            left: -1920,
+            top: -1080,
+            right: 0,
+            bottom: 0,
+        };
+        let work = RECT {
+            left: -1820,
+            top: -1040,
+            ..rect
+        };
+        let hit = |x, y, open| recording_hit(POINT { x, y }, rect, work, 1.5, 4, open);
+        assert!(hit(-910, -1080, false));
+        assert!(hit(-910, -1074, false));
+        assert!(!hit(-910, -1073, false));
+        assert!(!hit(-910, -1081, true));
+        assert!(!hit(-500, -1080, false));
+        assert!(hit(-910, -1060, true));
+        assert!(hit(-750, -992, true));
+        assert!(hit(-658, -953, true));
+        assert!(!hit(-910, -900, true));
+    }
+
     fn power(charge: u8, plugged: bool) -> Option<Power> {
         Some(Power {
             charge,

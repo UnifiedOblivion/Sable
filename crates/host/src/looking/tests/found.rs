@@ -172,7 +172,8 @@ fn a_folder_that_was_found_opens_where_folders_do() {
         assert!(!r.app.visible)
     })
 }
-/// Somebody who has another file manager gets the Search there was.
+/// The 0.8.4 folder action works with every file manager. Only Sable
+/// offers the inline preview and uses Space to open it.
 #[test]
 fn search_is_as_it_was_for_others() {
     on_stage(|| {
@@ -186,7 +187,7 @@ fn search_is_as_it_was_for_others() {
         r.app.open(true).unwrap();
         find(&mut r, &files, "qz");
         choose(&mut r, "qz one.txt");
-        assert_eq!(rows(&mut r), [Primary, Name, Path]);
+        assert_eq!(rows(&mut r), [Primary, Location, Name, Path]);
         assert!(press(&mut r, VK_SPACE));
         assert!(!r.app.bar.is_looked_into());
         assert_eq!(r.app.bar.query, "qz ");

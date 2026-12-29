@@ -6,6 +6,8 @@
   import Row from '../Row.svelte'
   import Switch from '../Switch.svelte'
   import Segmented from '../Segmented.svelte'
+  import Pictures from '../Pictures.svelte'
+  import SettingIcon from '../SettingIcon.svelte'
   import Notice from '../Notice.svelte'
   import Icon from '../Icon.svelte'
   import { settings } from '../settings'
@@ -16,16 +18,20 @@
   const s = settings()
   const prefs = $derived(s.prefs), snapshot = $derived(s.snapshot), manager = $derived(snapshot.file_manager)
   const files = $derived(snapshot.files), opening = $derived(snapshot.folder_opening)
+  // Folders that are Sable's already have nowhere else to be sent.
+  const ours = $derived(!!opening?.on || manager?.name === 'Sable')
 
   // ---- Who opens folders ----
   // What the switch was moved to, until Windows has answered. It goes back by itself after a refusal.
   let wanted = $state<boolean>()
   $effect(() => { if (opening && !opening.busy) wanted = undefined })
   const take = (on: boolean) => { wanted = on; send('open_folders_here', { on }) }
+  /** Another file manager is not named here: it is whichever one Windows has as the default. */
+  const opener = (name: string | null | undefined, other: string) => !name ? 'File Explorer' : name === 'Sable' ? 'Sable' : other
   /** "Folders and Drives open in Sable. This PC opens in File Explorer." */
   function openers(who: FolderOpening['who']) {
     const by = new Map<string, string[]>()
-    for (const { what, name } of who) by.set(name || 'File Explorer', [...by.get(name || 'File Explorer') ?? [], what])
+    for (const { what, name } of who) { const to = opener(name, 'your default file manager'); by.set(to, [...by.get(to) ?? [], what]) }
     const list = new Intl.ListFormat('en', { type: 'conjunction' })
     return [...by].map(([name, what]) => `${list.format(what)} ${what.length > 1 || what[0].endsWith('s') ? 'open' : 'opens'} in ${name}.`).join(' ')
   }
@@ -80,6 +86,15 @@
   }
 </script>
 
+<!-- A window of Files, 76 by 48: its lines so far apart, or its pictures so large. -->
+{#snippet list(step: number)}
+  <svg class="look" viewBox="0 0 76 48">{#each Array(Math.ceil(44 / step)) as _, i}{@const y = 5 + i * step}<path class="sign" d="M7 {y}h4v4h-4z"/><path d="M15 {y + 1}h{[22, 16, 25, 19, 13][i % 5]}v2h-{[22, 16, 25, 19, 13][i % 5]}z"/><path class="more" d="M49 {y + 1}h8v2h-8zM62 {y + 1}h7v2h-7z"/>{/each}</svg>
+{/snippet}
+{#snippet tiles(size: number)}
+  {@const gap = size < 10 ? 5 : 6}{@const across = Math.floor((68 + gap) / (size + gap))}{@const left = (76 - across * (size + gap) + gap) / 2}
+  <svg class="look" viewBox="0 0 76 48">{#each Array(across * Math.ceil(44 / (size + gap + 2))) as _, i}{@const x = left + i % across * (size + gap)}{@const y = 5 + Math.floor(i / across) * (size + gap + 2)}<rect class="sign" {x} {y} width={size} height={size} rx={size < 10 ? 1 : 2}/><path d="M{x} {y + size + 2}h{size * .8}v1.5h-{size * .8}z"/>{/each}</svg>
+{/snippet}
+
 <!-- A drive may have been plugged in while another window was in use. -->
 <svelte:window onfocus={() => ask('look')}/>
 
@@ -88,9 +103,15 @@
 {#if chapter === 'Folders'}
 <h2>File manager</h2>
 <section>
+  <!-- It opens whatever Windows does with folders, so it can be tried before anything is changed. -->
+  <div class="row lead" id="s-sable_files" class:found={s.found === 'sable_files'}>
+    <SettingIcon name="folder" size={36}/>
+    <div>Sable Files<small>Open Sable’s built-in file manager right away without changing how Windows opens folders.{opening?.on ? '' : ' You can use Sable Files anytime on its own, or turn on Open folders in Sable below to make it your default for folders and Windows + E.'}</small></div>
+    <button class="add primary" data-tip="Open a Sable Files window without changing your default file manager" onclick={() => send('open_files')}>Open Sable Files</button>
+  </div>
   <!-- Both rows stay readable when they cannot be turned on, because they say why. -->
   <Row id="open_folders" label="Open folders in Sable" off={!snapshot.writable} hint={opening?.why_not
-    ?? 'Folders, drives, This PC, the Recycle Bin, and Windows + E open in Sable, including when opened by other apps. The desktop, Open and Save dialogs, Control Panel, phones, and ZIP files stay with File Explorer. While Sable is closed, or if you turn this off or uninstall Sable, folders open as before.'
+    ?? 'Folders, drives, This PC, the Recycle Bin, and Windows + E open in Sable Files, including when opened by other apps. The desktop, Open and Save dialogs, Control Panel, phones, and ZIP files stay in File Explorer. Turn this off or close Sable to restore your previous file manager.'
       + (opening?.portable ? ' This is a portable copy. If power is lost while it runs, start it once more before deleting it, or no folder will open on this PC.' : '')}>
     <Switch label="Open folders in Sable" disabled={!opening || opening.busy || (!!opening.why_not && !opening.on)} checked={wanted ?? !!opening?.on} onchange={take}/>
   </Row>
@@ -102,18 +123,18 @@
     <ul class="routes" aria-label="What opens folders now">
       {#each opening.who as { what, name } (what)}
         {@const here = name === 'Sable'}
-        <li class:here><Icon name={here ? 'check' : 'alert'} size={14}/><span>{what}</span><small>{name || 'File Explorer'}</small></li>
+        <li class:here><Icon name={here ? 'check' : 'alert'} size={14}/><span>{what}</span><small>{opener(name, 'Another app')}</small></li>
       {/each}
     </ul>
   {/if}
-  <Row id="replace_explorer" label="Replace File Explorer" off={!!opening?.on} hint={opening?.on
-    ? 'Sable already opens the folders that other apps send to File Explorer.'
+  <Row id="replace_explorer" label="Replace File Explorer" hint={ours
+    ? 'Sable Files already opens folders that other apps send to File Explorer. Turn off Open folders in Sable to use another file manager instead.'
     : !manager
-    ?'Windows opens your folders with File Explorer. Set another file manager as your default for folders to turn this on.'
+    ? 'Windows currently opens folders in File Explorer. Set another default file manager in Windows to use this option.'
     : manager.follows
-    ? `Windows opens your folders with ${manager.name}. Turn this on to send folders other apps open in File Explorer to ${manager.name} instead. Hold Shift to open a folder in File Explorer. Control Panel, the Recycle Bin, phones, and ZIP files stay in File Explorer.`
-    : `Windows opens your folders with ${manager.name}, but Sable can’t detect its windows. Folders that other apps open in File Explorer will stay in File Explorer.`}>
-    <Switch label="Replace File Explorer" disabled={!manager?.follows} checked={!!manager?.follows && prefs.replace_explorer} onchange={v => s.change({ replace_explorer: v })}/>
+    ? 'Windows opens folders with your default file manager. Turn this on to send folders that other apps open in File Explorer to it instead. Hold Shift to open a folder in File Explorer. Control Panel, the Recycle Bin, phones, and ZIP files stay in File Explorer.'
+    : 'Windows opens folders with your default file manager, but Sable can’t follow its windows. Folders that other apps open in File Explorer will stay in File Explorer.'}>
+    <Switch label="Replace File Explorer" disabled={ours || !manager?.follows} checked={!ours && !!manager?.follows && prefs.replace_explorer} onchange={v => s.change({ replace_explorer: v })}/>
   </Row>
 </section>
 
@@ -136,10 +157,14 @@
 <h2>The list</h2>
 <section>
   <Row id="files_rows" label="Row height" off={!files} hint="Applies to the file list and sidebar in every window.">
-    <Segmented label="Row height" value={chosen.rows} options={[{ value: 'low', label: 'Compact' }, { value: 'middle', label: 'Regular' }, { value: 'high', label: 'Spacious' }]} onchange={rows => choose({ rows })}/>
+    <span class="looks"><Pictures label="Row height" value={chosen.rows} options={[{ value: 'low', label: 'Compact' }, { value: 'middle', label: 'Regular' }, { value: 'high', label: 'Spacious' }]} onchange={rows => choose({ rows })}>
+      {#snippet art(value)}{@render list(({ low: 7, middle: 10, high: 14 })[value])}{/snippet}
+    </Pictures></span>
   </Row>
   <Row id="files_view" label="View for new folders" off={!files} hint="Used for folders you haven’t customized. Files remembers the view you set for each folder.">
-    <Segmented label="View for new folders" value={chosen.view} options={[{ value: 'details', label: 'Details' }, { value: 'small', label: 'Small' }, { value: 'medium', label: 'Medium' }, { value: 'large', label: 'Large' }]} onchange={view => choose({ view })}/>
+    <span class="looks"><Pictures label="View for new folders" value={chosen.view} options={[{ value: 'details', label: 'Details' }, { value: 'small', label: 'Small' }, { value: 'medium', label: 'Medium' }, { value: 'large', label: 'Large' }]} onchange={view => choose({ view })}>
+      {#snippet art(value)}{#if value === 'details'}{@render list(10)}{:else}{@render tiles(({ small: 8, medium: 14, large: 24 })[value])}{/if}{/snippet}
+    </Pictures></span>
   </Row>
   <Row id="files_group" label="Groups in new folders" off={!files} hint="Groups files under headings in folders you haven’t customized.">
     <Segmented label="Groups in new folders" value={chosen.group} options={[{ value: 'none', label: 'None' }, { value: 'type', label: 'Type' }, { value: 'date', label: 'Date' }, { value: 'size', label: 'Size' }]} onchange={group => choose({ group })}/>
@@ -220,5 +245,14 @@
   /* Rows part from one another by themselves, and here something stands between them. */
   section :global(.notice+.row::before),.routes+:global(.row::before) {content:"";position:absolute;inset:0 var(--row-x,16px) auto;border-top:1px solid var(--border-subtle)}
   @media (forced-colors:active) {li :global(svg),li.here :global(svg) {color:CanvasText}}
+  /* The words give way, so the picture and the button keep their places beside them. */
+  .lead {flex-wrap:nowrap;gap:14px}
+  .lead>div {flex:1;min-width:0}
+  .lead .add {flex:none;white-space:nowrap}
+  /* The words give way before a picture goes to a second line. */
+  .looks {flex:none;max-width:100%}
+  .look {position:absolute;inset:0;width:100%;height:100%;fill:#8d8d96}
+  .look .sign {fill:var(--live)}
+  .look .more {fill:#55555d}
   .fact {display:inline-flex;align-items:center;gap:6px;flex:none;color:var(--text-2);font-size:13px}
 </style>

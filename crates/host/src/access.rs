@@ -558,7 +558,11 @@ impl App {
     }
     fn voice_state(&self) -> Voice {
         let Some(island) = self.listener().map(|s| self.screens[s].island()) else {
-            return Voice::Quiet;
+            return if self.recorder.is_active() {
+                Voice::Recording
+            } else {
+                Voice::Quiet
+            };
         };
         use avatar::Mood;
         if island.recording {

@@ -48,6 +48,38 @@ fn late_replace_checks_the_identity_shown() {
     );
 }
 
+/// A folder dropped into itself is still a source. Neither a move nor
+/// a copy can replace its contents, but a new name there is fine.
+#[test]
+fn a_selected_destination_protects_its_contents_from_replace() {
+    let all = [("a/x", "new"), ("a/d/x", "old"), ("a/y", "other")];
+    for moving in [true, false] {
+        let (room, w) = world("selected-destination", &all, no_bin);
+        let request = if moving { moved } else { copy };
+        let ask = request(&room, &["a/x", "a/d", "a/y"], "a/d/");
+        let report = w.job(&ask, replace).unwrap();
+        assert!(
+            report
+                .not
+                .iter()
+                .any(|(_, e)| e.end == End::Failed(Trouble::Itself)),
+            "{report:?}"
+        );
+        assert!(
+            report
+                .not
+                .iter()
+                .any(|(_, e)| e.end == End::Failed(Trouble::Needed)),
+            "{report:?}"
+        );
+        assert_eq!(fs::read_to_string(room.at("a/x")).unwrap(), "new");
+        assert_eq!(fs::read_to_string(room.at("a/d/x")).unwrap(), "old");
+        assert_eq!(fs::read_to_string(room.at("a/d/y")).unwrap(), "other");
+        assert_eq!(room.at("a/y").exists(), !moving);
+        clean(&room).unwrap();
+    }
+}
+
 /// A second job wants to copy both the inner folder and the file in the
 /// outer one up one level. The first job already needs the latter's target.
 /// Its source must survive, just as when that copy fails during execution.

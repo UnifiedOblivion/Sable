@@ -529,12 +529,15 @@ impl<'a> Life<'a> {
             both,
             other_drive,
         };
-        // Not into itself, which the plan says no to.
-        for f in from
-            .iter()
-            .filter(|f| !(f.ends_with('/') && low(&to).starts_with(&low(f))))
-        {
-            way.bring(f, &Into::There(to.clone()), None)
+        // A folder cannot go into itself. It remains a selected source,
+        // so the other items cannot overwrite anything inside it either.
+        let mut protected = false;
+        for f in &from {
+            if f.ends_with('/') && low(&to).starts_with(&low(f)) {
+                protected = true;
+            } else {
+                way.bring(f, &Into::There(to.clone()), None)
+            }
         }
         if moving && !other_drive {
             way.given_up()
@@ -564,6 +567,9 @@ impl<'a> Life<'a> {
             }
             let (step, to) = (&way.steps[n], way.target(n));
             if let (Some(Answer::Replace), Some(old)) = (step.answer, &step.clash) {
+                if protected {
+                    continue;
+                }
                 gone.extend(now.remove(old).filter(|_| !self.bin(old)))
             }
             match step.what {

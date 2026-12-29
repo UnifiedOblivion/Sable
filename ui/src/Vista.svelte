@@ -42,9 +42,9 @@
   $effect(() => host && whenNear(host, () => near = true))
   // Settings text size zooms the page, which gives a page pixel more of the screen.
   const sharp = () => Math.min(2, (devicePixelRatio || 1) * (canvas?.currentCSSZoom ?? 1))
-  const make = () => print({ tone, ink, w, h, scale: sharp(), strength: ink === 'Contour' ? 1 : .35 + .65 * strength, sweep, paper })
-  async function draw(arriving = false) {
-    const mine = ++job, next = await make()
+  const make = (passing: boolean) => print({ tone, ink, w, h, scale: sharp(), strength: ink === 'Contour' ? 1 : .35 + .65 * strength, sweep, paper }, passing)
+  async function draw(arriving = false, passing = false) {
+    const mine = ++job, next = await make(passing)
     if (mine !== job || !canvas || !next) return
     const from = last
     last = next
@@ -57,10 +57,10 @@
     const look = [tone, ink, strength, paper].join(), resized = made && look === key
     const turned = turns && !calm && !resized && made
     key = look
-    // A smooth picture may stretch while its place changes size. It is made again once that ends.
-    if (resized && ink === 'Plain') { clearTimeout(settle); settle = window.setTimeout(draw, 140); return }
+    // A picture without marks may stretch while its place changes size. It is made again once that ends.
+    if (resized && !printed) { clearTimeout(settle); settle = window.setTimeout(() => draw(), 140); return }
     cancelAnimationFrame(frame)
-    draw(turned)
+    draw(turned, resized)
   })
   /** Run a short animation and stop. `step` gets how far along it is. */
   function play(ms: number, step: (u: number) => void) {

@@ -106,6 +106,7 @@ impl App {
                 if let Some((surface, island)) = screen.notch.as_mut().filter(|_| s != at) {
                     if matches!(island.state, State::Active | State::Expanded) {
                         island.hover.target = None;
+                        island.pressed = None;
                         island.agents.approval = None;
                         island.state = State::Rest;
                         surface.dirty = true
@@ -115,6 +116,13 @@ impl App {
         }
         let island = self.island_mut();
         island.hover.target = None;
+        if state == State::Active && (island.recording || island.recording_saving) {
+            // Voice takes the head, including on a display that was only
+            // showing the recorder's elapsed time.
+            island.pressed = None;
+            island.recording = false;
+            island.recording_saving = false;
+        }
         if state == State::Expanded && island.state != State::Expanded {
             island.alternate_hub = false;
         }
@@ -613,6 +621,16 @@ impl App {
                     self.close(true, false)?;
                     self.toggle_voice_click(voice::pipeline::Mode::Dictate);
                     return Ok(());
+                }
+                "sablefiles" => {
+                    self.bar.remember();
+                    self.close(false, false)?;
+                    self.open_sable_files();
+                    return Ok(());
+                }
+                "captures" => {
+                    self.bar.remember();
+                    return self.show_settings_tab(Some(webview_settings::CAPTURES_PAGE));
                 }
                 "memories" => {
                     self.bar.remember();
@@ -1201,6 +1219,13 @@ impl App {
                 self.hold_answer();
                 self.mark_notches();
             }
+            Control::Close | Control::Accept if self.island().recording_controls() => {
+                self.stop_recording(k == Control::Accept);
+            }
+            Control::Close if self.island().state != State::Active => {
+                self.island_state(State::Rest);
+            }
+            Control::Accept if self.island().state != State::Active => {}
             Control::Close => {
                 if self.island().is_reply() {
                     if self.voice_engine.is_active() {
@@ -1208,8 +1233,6 @@ impl App {
                     } else {
                         self.clear_active_voice_notch();
                     }
-                } else if self.recorder.is_active() {
-                    self.stop_recording(false);
                 } else if self.voice_engine.is_active() {
                     self.cancel_voice();
                 } else {
@@ -1227,8 +1250,6 @@ impl App {
                     }
                     .into();
                     self.mark_notches();
-                } else if self.recorder.is_active() {
-                    self.stop_recording(true);
                 } else if self.voice_engine.is_recording() {
                     self.finish_voice();
                 } else if self.voice_engine.is_active() {

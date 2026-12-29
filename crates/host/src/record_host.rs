@@ -33,12 +33,15 @@ struct RecordSession {
     writer: Writer,
     started_at: f64,
     started: bool,
-    stopping: bool,
+    /// None while recording, then the user's decision to save or discard.
+    stop: Option<bool>,
 }
 
 #[derive(Default)]
 pub struct Recorder {
     session: Option<RecordSession>,
+    /// Videos may still be crossing volumes after the encoder finishes.
+    pub saving: usize,
     pub last_saved_id: Option<u64>,
     pub last_error: Option<String>,
 }
@@ -50,6 +53,10 @@ impl Recorder {
 
     pub fn is_started(&self) -> bool {
         self.session.as_ref().is_some_and(|s| s.started)
+    }
+
+    pub fn is_stopping(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| s.stop.is_some())
     }
 
     pub fn elapsed(&self) -> f32 {
@@ -91,9 +98,6 @@ impl App {
     pub fn start_recording(&mut self, area: capture::Rect, audio: bool) -> AnyResult<()> {
         if self.recorder.is_active() {
             return Ok(());
-        }
-        if self.voice_engine.is_active() {
-            self.cancel_voice();
         }
         let Some(writer) = self.bar.shelf.writer() else {
             self.notice("Couldn’t open the Shelf. Restart Sable and try again.");
@@ -164,7 +168,7 @@ impl App {
             writer,
             started_at,
             started: false,
-            stopping: false,
+            stop: None,
         });
 
         let cmd = RecordCmd::Start {
@@ -185,14 +189,15 @@ impl App {
             capture::rim::show(&self.renderer, area)
         }
 
-        self.aim_notch();
-        self.voice_start = started_at;
-        let island = self.island_mut();
-        island.recording = true;
-        island.recording_saving = false;
-        island.live_preview = None;
-        island.elapsed = 0.0;
-        self.island_state(State::Active);
+        if !self.voice_engine.is_active() && self.listener().is_none() {
+            // A Hub left open before the shortcut must not occupy the
+            // recording controls' place for the whole clip.
+            if self.island().state == State::Expanded && self.island().agents.approval.is_none() {
+                self.island_state(State::Rest);
+            }
+            self.aim_notch();
+        }
+        self.recording_panel(None, None);
         Ok(())
     }
 
@@ -227,17 +232,18 @@ impl App {
         let Some(sess) = self.recorder.session.as_mut() else {
             return;
         };
-        if sess.stopping {
+        if sess.stop.is_some() {
             return;
         }
-        sess.stopping = true;
+        sess.stop = Some(save);
         capture::rim::hide();
         let _ = self.recorder.send_cmd(&RecordCmd::Stop { save });
-        if let Some((surface, island)) = self.screens[self.notch_at].notch.as_mut() {
-            if island.recording {
-                island.recording_saving = save;
-                surface.dirty = true;
-            }
+        if let Some(s) = self
+            .listener()
+            .filter(|&s| self.screens[s].island().recording_controls())
+        {
+            self.screens[s].island_mut().recording_saving = save;
+            self.screens[s].notch_surface_mut().dirty = true;
         }
     }
 
@@ -254,13 +260,12 @@ impl App {
         capture::rim::hide();
         for screen in &mut self.screens {
             if let Some((surface, island)) = &mut screen.notch {
-                if island.recording {
+                if island.recording_controls() {
+                    island.set_recording_controls(false, 0.);
+                    surface.dirty = true;
+                } else if island.recording {
                     island.recording = false;
                     island.recording_saving = false;
-                    if island.state == State::Active {
-                        island.hover.target = None;
-                        island.state = State::Rest;
-                    }
                     surface.dirty = true;
                 }
             }
@@ -273,8 +278,9 @@ impl App {
     /// Drain events from `--record-host` and finalize `Kind::Clip` artifacts cleanly.
     pub fn record_messages(&mut self) {
         enum Outcome {
-            Saved(PathBuf, u32, u32, u32),
+            Saved(PathBuf, u32, u32, u32, u64),
             Cancelled,
+            Disconnected,
             Error(String),
         }
         let mut finished: Option<Outcome> = None;
@@ -284,13 +290,20 @@ impl App {
                     Ok(RecordEvent::Started { .. }) => {
                         session.started = true;
                         session.started_at = now();
-                        self.voice_start = session.started_at;
                         capture::rim::live(&self.renderer)
                     }
                     Ok(RecordEvent::Saved {
-                        path, w, h, dur_ms, ..
+                        path,
+                        w,
+                        h,
+                        dur_ms,
+                        bytes,
                     }) => {
-                        finished = Some(Outcome::Saved(path, w, h, dur_ms));
+                        finished = Some(match session.stop {
+                            Some(true) => Outcome::Saved(path, w, h, dur_ms, bytes),
+                            Some(false) => Outcome::Cancelled,
+                            None => Outcome::Disconnected,
+                        });
                         break;
                     }
                     Ok(RecordEvent::Cancelled) => {
@@ -303,7 +316,11 @@ impl App {
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
-                        finished = Some(Outcome::Cancelled);
+                        finished = Some(if session.stop == Some(false) {
+                            Outcome::Cancelled
+                        } else {
+                            Outcome::Disconnected
+                        });
                         break;
                     }
                 }
@@ -318,11 +335,17 @@ impl App {
             return;
         };
         drop(sess.child.stdin.take());
-        let _ = sess.child.wait();
+        // The terminal event is emitted after the MP4 writer releases the
+        // file. Dropping a Windows process handle does not create a zombie.
+        // Only the isolated resource proof needs to measure after exit.
+        if !self.bar.writable {
+            let _ = sess.child.wait();
+        }
         self.clear_recording_notch();
 
         match outcome {
-            Outcome::Saved(path, w, h, dur_ms) => {
+            Outcome::Saved(path, w, h, dur_ms, bytes) => {
+                self.recorder.saving += 1;
                 let artifact = Artifact {
                     id: sess.artifact_id,
                     kind: Made::Clip,
@@ -338,19 +361,40 @@ impl App {
                     source_key: None,
                     carry: None,
                 };
-                if sess.writer.commit(&artifact).is_ok() {
-                    let id = artifact.id;
-                    if let Some(store) = &mut self.bar.shelf.store {
-                        store.insert(artifact);
+                if let Some(custom) = self.capture_save_preference() {
+                    let (writer, clip) = (sess.writer.clone(), artifact.clone());
+                    if !self.bar.shelf.try_spawn(move |tx| {
+                        let saved = capture_storage::recording(&writer, clip, bytes, Some(&custom));
+                        let _ = tx.send(shelf::Ready::Recorded(saved));
+                    }) {
+                        // The child has already done all the encoding. Even if
+                        // no worker can start, index its file where it stands.
+                        let mut saved =
+                            capture_storage::recording(&sess.writer, artifact, bytes, None);
+                        if let Some(saved) = &mut saved {
+                            saved.fallback = true;
+                        }
+                        self.recording_saved(saved);
                     }
-                    self.recorder.last_saved_id = Some(id);
-                    self.shelf_changed();
-                    self.notice(format!("Saved recording {}", format_duration(dur_ms)));
                 } else {
-                    let _ = std::fs::remove_dir_all(&sess.dir);
-                    self.recorder.last_error = Some("Could not index recording".into());
-                    self.notice("Couldn’t save the recording. Check your free disk space.");
+                    self.recording_saved(capture_storage::recording(
+                        &sess.writer,
+                        artifact,
+                        bytes,
+                        None,
+                    ));
                 }
+            }
+            Outcome::Disconnected => {
+                // No acknowledgement. A completed file may still be in
+                // staging, so never run the destructive discard path here.
+                let msg = if sess.stop == Some(true) {
+                    "Couldn’t finish saving the recording. The recorder closed unexpectedly."
+                } else {
+                    "Recording stopped unexpectedly and couldn’t be saved."
+                };
+                self.recorder.last_error = Some(msg.into());
+                self.notice(msg);
             }
             Outcome::Cancelled => {
                 let _ = std::fs::remove_dir_all(&sess.dir);
@@ -364,12 +408,69 @@ impl App {
         }
         self.trim_at = Some(now() + 2.0);
     }
+
+    pub fn recording_saved(&mut self, saved: Option<capture_storage::Saved>) {
+        self.recorder.saving = self.recorder.saving.saturating_sub(1);
+        if let Some(saved) = saved {
+            let (id, dur_ms) = (saved.artifact.id, saved.artifact.dur_ms);
+            if let Some(store) = &mut self.bar.shelf.store {
+                store.insert(saved.artifact);
+            }
+            self.recorder.last_saved_id = Some(id);
+            self.shelf_changed();
+            if saved.fallback {
+                self.notice(capture_storage::FALLBACK);
+            } else {
+                self.notice(format!("Saved recording {}", format_duration(dur_ms)));
+            }
+        } else {
+            // Never discard completed footage because its index write failed.
+            self.recorder.last_error = Some("Could not index recording".into());
+            self.notice("Couldn’t save the recording. Check your free disk space.");
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn loss_of_recorder_is_not_a_discard_request() {
+        let _com = events::Apartment::enter();
+        let mut app = App::new(false).unwrap();
+        let scratch = crate::files_window::stage::Scratch::new("record-exit");
+        let writer = artifacts::Store::open(&scratch.0, storage::save)
+            .unwrap()
+            .writer();
+        for stop in [None, Some(true), Some(false)] {
+            let (artifact_id, dir) = writer.reserve().unwrap();
+            let file = dir.join("clip.mp4");
+            std::fs::write(&file, b"staged").unwrap();
+            let child = Command::new("cmd")
+                .args(["/c", "exit"])
+                .creation_flags(CREATE_NO_WINDOW.0)
+                .spawn()
+                .unwrap();
+            let (send, inbox) = mpsc::channel();
+            app.recorder.last_error = None;
+            app.recorder.session = Some(RecordSession {
+                child,
+                inbox,
+                artifact_id,
+                dir,
+                writer: writer.clone(),
+                started_at: now(),
+                started: true,
+                stop,
+            });
+            drop(send);
+            app.record_messages();
+            assert!(!app.recorder.is_active());
+            assert_eq!(file.is_file(), stop != Some(false));
+            assert_eq!(app.recorder.last_error.is_some(), stop != Some(false));
+        }
+    }
     #[test]
     fn duration_formatting_and_idle_recorder_state() {
         assert_eq!(format_duration(0), "0:01");

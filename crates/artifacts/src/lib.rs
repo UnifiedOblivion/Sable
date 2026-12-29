@@ -15,13 +15,13 @@
 //! taken earlier waits in the index until the drive may be used again.
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{BTreeMap, HashSet, VecDeque},
     fs,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf, Prefix},
     sync::{
         atomic::{AtomicU64, Ordering},
-        OnceLock,
+        Arc, OnceLock,
     },
 };
 
@@ -216,6 +216,25 @@ pub struct Writer {
     root: PathBuf,
 }
 impl Writer {
+    /// Read the entire capture history without compacting or writing to the
+    /// live index. The Shelf itself only keeps the newest KEEP entries.
+    pub fn captures(&self) -> io::Result<Vec<Artifact>> {
+        if !allowed(&self.root) {
+            return Err(refused("A store on this drive"));
+        }
+        let text = match read_index(&self.root.join(INDEX)) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let (live, _, _) = replay(&text);
+        Ok(live
+            .into_iter()
+            .filter(|a| {
+                matches!(a.kind, Kind::Shot | Kind::Clip) && a.file.as_deref().is_some_and(allowed)
+            })
+            .collect())
+    }
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -363,50 +382,62 @@ pub struct Store {
     /// Records in the index, in memory or not.
     total: usize,
     /// Stable external origin keys across the whole index, for idempotent import.
-    source_keys: HashSet<Box<str>>,
+    source_keys: Arc<HashSet<Box<str>>>,
+}
+/// Updates and duplicates overwrite a previous id only. A full scan of the
+/// history for every Add made sign-in quadratic for a long-lived profile.
+fn replay(text: &[u8]) -> (Vec<Artifact>, Vec<&[u8]>, usize) {
+    let mut live = BTreeMap::new();
+    let mut newer = Vec::new();
+    let mut lines = 0;
+    let split = text.split(|b| *b == b'\n').map(<[u8]>::trim_ascii);
+    for line in split.filter(|l| !l.is_empty()) {
+        lines += 1;
+        match serde_json::from_slice::<Line>(line) {
+            Ok(Line::Add { a }) => {
+                live.insert(a.id, a);
+            }
+            Ok(Line::Edit { a }) => {
+                if let Some(old) = live.get_mut(&a.id) {
+                    *old = a;
+                }
+            }
+            Ok(Line::Del { id }) => {
+                live.remove(&id);
+            }
+            Err(_) if whole(line) => newer.push(line),
+            Err(_) => {}
+        }
+    }
+    (live.into_values().collect(), newer, lines)
 }
 impl Store {
     /// Open the store in `root`, reading its index and rewriting it without
     /// the lines that no longer count. A root that may not be used is
     /// refused before the disk is touched.
     pub fn open(root: &Path, save: Save) -> io::Result<Self> {
+        Self::open_with(root, save, read_index)
+    }
+    /// Let the shell use its longer, shared startup retry budget on this
+    /// read, without reading and discarding the entire index first.
+    pub fn open_with(
+        root: &Path,
+        save: Save,
+        read: fn(&Path) -> io::Result<Vec<u8>>,
+    ) -> io::Result<Self> {
         if !allowed(root) {
             return Err(refused("A store on this drive"));
         }
         fs::create_dir_all(root)?;
         let index = root.join(INDEX);
-        let text = match read_index(&index) {
+        let text = match read(&index) {
             Ok(text) => text,
             Err(e) if e.kind() == io::ErrorKind::NotFound => vec![],
             Err(e) => return Err(e),
         };
-        let mut live: Vec<Artifact> = vec![];
-        // Lines of a newer build. They are kept as they are.
-        let mut newer: Vec<&[u8]> = vec![];
-        let mut lines = 0;
-        let split = text.split(|b| *b == b'\n').map(<[u8]>::trim_ascii);
-        for line in split.filter(|l| !l.is_empty()) {
-            lines += 1;
-            // A line cut short by a crash is skipped, and gone after this.
-            // The cut can fall inside a letter: each line is read alone.
-            match serde_json::from_slice::<Line>(line) {
-                Ok(Line::Add { a }) => {
-                    live.retain(|x| x.id != a.id);
-                    live.push(a)
-                }
-                Ok(Line::Edit { a }) => {
-                    if let Some(old) = live.iter_mut().find(|x| x.id == a.id) {
-                        *old = a
-                    }
-                }
-                Ok(Line::Del { id }) => live.retain(|x| x.id != id),
-                Err(_) if whole(line) => newer.push(line),
-                Err(_) => {}
-            }
-        }
+        let (mut live, newer, lines) = replay(&text);
         // A record whose file is nowhere it could ever be is not kept.
         live.retain(|a| a.file.as_deref().is_none_or(|f| letter(f).is_some()));
-        live.sort_by_key(|a| a.id);
         let may = |a: &Artifact| a.file.as_deref().is_none_or(allowed);
         let (mut live, waits): (Vec<_>, Vec<_>) = live.into_iter().partition(may);
         if lines != live.len() + waits.len() + newer.len() {
@@ -431,7 +462,7 @@ impl Store {
             writer: Writer { root: root.into() },
             rows,
             total,
-            source_keys,
+            source_keys: Arc::new(source_keys),
         })
     }
     /// A store of these records alone, kept nowhere, to draw a picture with.
@@ -442,7 +473,7 @@ impl Store {
             },
             rows: VecDeque::new(),
             total: 0,
-            source_keys: HashSet::new(),
+            source_keys: Arc::default(),
         };
         rows.into_iter().for_each(|a| store.insert(a));
         store
@@ -486,7 +517,7 @@ impl Store {
             return;
         }
         if let Some(key) = &a.source_key {
-            self.source_keys.insert(key.clone());
+            Arc::make_mut(&mut self.source_keys).insert(key.clone());
         }
         let at = self.rows.partition_point(|x| x.id < a.id);
         self.rows.insert(at, a);
@@ -539,7 +570,7 @@ impl Store {
         self.writer.append(&Line::Del { id })?;
         if let Some(removed) = self.rows.remove(at) {
             if let Some(key) = removed.source_key {
-                self.source_keys.remove(&key);
+                Arc::make_mut(&mut self.source_keys).remove(&key);
             }
         }
         self.total -= 1;
@@ -600,6 +631,70 @@ mod tests {
             title: title.into(),
             ..Default::default()
         }
+    }
+    #[test]
+    fn captures_read_past_the_shelf_without_rewriting() {
+        let root = root("capture-history");
+        let mut store = Store::open(&root, save).unwrap();
+        let mut first = store
+            .add(Draft {
+                kind: Some(Kind::Shot),
+                file: Some(root.join("older.png")),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut log = fs::read(root.join(INDEX)).unwrap();
+        let mut add = |op: Line| {
+            serde_json::to_writer(&mut log, &op).unwrap();
+            log.push(b'\n');
+        };
+        first.title = "Edited".into();
+        add(Line::Edit { a: first.clone() });
+        for n in 1..=KEEP as u64 + 2 {
+            let mut other = first.clone();
+            other.id += n;
+            other.kind = if n == 1 { Kind::Clip } else { Kind::Text };
+            add(Line::Add { a: other });
+        }
+        add(Line::Del { id: first.id + 1 });
+        // A late edit never resurrects a deleted record.
+        let mut late = first.clone();
+        late.id += 1;
+        add(Line::Edit { a: late });
+        log.extend_from_slice(b"{\"op\":\"unfinished");
+        fs::write(root.join(INDEX), &log).unwrap();
+        assert_eq!(store.writer().captures().unwrap(), [first.clone()]);
+        assert_eq!(fs::read(root.join(INDEX)).unwrap(), log);
+        let reloaded = Store::open(&root, save).unwrap();
+        assert!(reloaded.get(first.id).is_none());
+        assert_eq!(reloaded.writer().captures().unwrap(), [first]);
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    #[ignore = "Measures the same local index at several history sizes"]
+    fn bench_history_open() {
+        let root = root("history-speed");
+        let mut store = Store::open(&root, save).unwrap();
+        let mut row = store.add(note("test record")).unwrap();
+        for count in [256, 5_000, 20_000] {
+            let mut bytes = Vec::new();
+            for id in 1..=count {
+                row.id = id;
+                serde_json::to_writer(&mut bytes, &Line::Add { a: row.clone() }).unwrap();
+                bytes.push(b'\n');
+            }
+            fs::write(root.join(INDEX), bytes).unwrap();
+            let mut samples = [0; 5];
+            for time in &mut samples {
+                let start = std::time::Instant::now();
+                let reopened = Store::open(&root, save).unwrap();
+                *time = start.elapsed().as_micros();
+                assert_eq!(reopened.total(), count as usize);
+            }
+            samples.sort_unstable();
+            eprintln!("{count} records, median {} us ({samples:?})", samples[2]);
+        }
+        fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn records_survive_a_reload() {

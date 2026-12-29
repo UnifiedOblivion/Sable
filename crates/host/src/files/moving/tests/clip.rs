@@ -321,15 +321,22 @@ fn a_promised_name_that_leads_somewhere_else_is_refused_with_all_of_them() {
     apart(|| {
         let room = Room::new("hostile");
         room.file("here/x.txt", "x");
-        let all = ["good.txt>good".into(), r"..\..\..\bad.txt>bad".into()];
+        // The parent is the shared Windows temp directory. An existing
+        // file there belongs to somebody else and says nothing about this paste.
+        let name = format!(
+            "bad-{:08x}.txt",
+            windows::core::GUID::new().unwrap().to_u128() as u32
+        );
+        let outside = format!(r"..\..\..\{name}");
+        let all = ["good.txt>good".into(), format!("{outside}>bad").into()];
         let _other = Other::new("promises", &all);
         open_here(&room, "here");
         key(Key::Letter('V'), CTRL);
         comes(says("Close"));
         let line = manager(line_of).unwrap().unwrap();
-        assert!(line.contains(r"..\..\..\bad.txt"), "{line}");
+        assert!(line.contains(&outside), "{line}");
         assert_eq!(room.names("here"), ["x.txt"]);
-        assert!(!room.at("bad.txt").exists() && !room.at("../bad.txt").exists());
+        assert!(!room.at(&name).exists() && !room.at(&format!("../{name}")).exists());
         assert!(room.names("home-arriving").is_empty());
         close(&room)
     })

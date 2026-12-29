@@ -2,6 +2,7 @@
 //! typed JSON crosses the pipes. The shell owns preferences and never loads
 //! a browser environment or waits for its initialization on the render loop.
 use super::*;
+mod gallery;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -51,6 +52,21 @@ impl Drop for WriteOnlySecret {
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 enum Message {
     Hydrate,
+    Captures {
+        kind: gallery::Filter,
+        since: u64,
+        limit: usize,
+        request: u64,
+    },
+    Capture {
+        action: gallery::Action,
+        #[serde(default)]
+        id: String,
+    },
+    /// Only the native picker in the Settings process can emit this.
+    CaptureFolder {
+        path: Option<PathBuf>,
+    },
     Memory {
         op: memory::Edit,
     },
@@ -245,6 +261,7 @@ enum Message {
         on: bool,
     },
     RepairFolders,
+    OpenFiles,
     /// Something on the page of Files.
     Files {
         change: file_manager::FilesChange,
@@ -305,8 +322,10 @@ pub(super) fn patched(old: &Preferences, patch: Value) -> Option<Preferences> {
     let mut v = serde_json::to_value(old).ok()?;
     let mut check_hotkeys = false;
     for (key, value) in patch.as_object()? {
-        if matches!(key.as_str(), "excluded_dirs" | "connectors")
-            || v.get(key).is_none()
+        if matches!(
+            key.as_str(),
+            "excluded_dirs" | "connectors" | "capture_folder"
+        ) || v.get(key).is_none()
             || !preferences::reads_all(key, value)
         {
             return None;
@@ -389,6 +408,8 @@ impl Message {
             self,
             Memory { .. }
                 | Answer { .. }
+                | Captures { .. }
+                | Capture { .. }
                 | Dictations { .. }
                 | Dictation { .. }
                 | DictationPurge { .. }
@@ -403,6 +424,7 @@ impl Message {
                 | StartAtSignIn { .. }
                 | OpenFoldersHere { .. }
                 | RepairFolders
+                | OpenFiles
                 | Files { .. }
                 | PreviewNotchState { .. }
                 | Hardware { .. }
@@ -445,6 +467,11 @@ struct CredentialsCache {
     has_token: std::collections::BTreeMap<String, bool>,
 }
 
+type ImportCounts = (
+    artifacts::import::SourceProbe,
+    artifacts::import::SourceProbe,
+);
+
 /// Cached OS/disk/SQLite/CredMan state for an open Settings window, invalidated
 /// on page switches, explicit actions, and external mutations so rapid slider
 /// drags never stall the UI thread with blocking I/O.
@@ -457,10 +484,9 @@ struct SettingsCache {
     file_manager: Option<Option<folders::FileManager>>,
     /// Who opens folders, and whether Sable may.
     folder_opening: Option<Value>,
-    imports: Option<(
-        artifacts::import::SourceProbe,
-        artifacts::import::SourceProbe,
-    )>,
+    imports: Option<ImportCounts>,
+    recount: bool,
+    counting: Option<live::Worker<ImportCounts>>,
     search_env: Option<(Vec<PathBuf>, Vec<PathBuf>, bool)>,
     writing: Option<(
         std::collections::BTreeMap<String, String>,
@@ -482,6 +508,7 @@ struct Session {
 #[derive(Default)]
 pub struct Settings {
     session: Option<Session>,
+    gallery: Option<gallery::Worker>,
     // Installed voices can change while Sable stays open. Start each window
     // with a fresh list, and share that list across its preference changes.
     voices: std::sync::Arc<std::sync::OnceLock<Vec<String>>>,
@@ -515,6 +542,26 @@ impl Settings {
     }
     pub fn invalidate_imports(&mut self) {
         self.cache.imports = None;
+        self.cache.counting = None;
+    }
+    /// A scan can finish after leaving Voice. Keep its result for this
+    /// window, but don't repaint another page to deliver it.
+    fn finish_import_counts(&mut self) {
+        if self
+            .cache
+            .counting
+            .as_ref()
+            .is_some_and(live::Worker::is_finished)
+        {
+            let counts = self
+                .cache
+                .counting
+                .take()
+                .and_then(live::Worker::join)
+                .unwrap_or_default();
+            self.dirty |= self.tab == VOICE_PAGE && self.cache.imports.as_ref() != Some(&counts);
+            self.cache.imports = Some(counts);
+        }
     }
     /// Other drives may be searched than before.
     pub fn search_elsewhere(&mut self) {
@@ -896,15 +943,14 @@ impl App {
             self.ui.cache.folder_opening = Some(self.folder_opening());
         }
         let b = &self.bar;
-        if b.writable && self.ui.tab == VOICE_PAGE && self.ui.cache.imports.is_none() {
-            let store_ref = b.shelf.store.as_ref();
-            let sc = artifacts::import::default_screencut_dir()
-                .map(|d| artifacts::import::probe_screencut(&d, store_ref))
-                .unwrap_or_default();
-            let ve = artifacts::import::default_vellum_db()
-                .map(|p| artifacts::import::probe_vellum(&p, store_ref))
-                .unwrap_or_default();
-            self.ui.cache.imports = Some((sc, ve));
+        if b.writable
+            && self.ui.tab == VOICE_PAGE
+            && (self.ui.cache.imports.is_none() || self.ui.cache.recount)
+            && self.ui.cache.counting.is_none()
+        {
+            let probe = artifacts::import::probe_defaults(b.shelf.store.as_ref());
+            self.ui.cache.counting = live::Worker::start(native::WEB_MESSAGE, probe).ok();
+            self.ui.cache.recount = false;
         }
         if self.ui.cache.search_env.is_none() {
             self.ui.cache.search_env = Some((files::drives(), files::folders(), files::running()));
@@ -1052,25 +1098,12 @@ impl App {
         } else {
             self.hotkey.as_str()
         };
-        let (sc_probe, vellum_probe) = if b.writable && self.ui.tab == VOICE_PAGE {
-            if let Some((sc, ve)) = &cache.imports {
-                (sc.clone(), ve.clone())
-            } else {
-                let store_ref = b.shelf.store.as_ref();
-                let sc = artifacts::import::default_screencut_dir()
-                    .map(|d| artifacts::import::probe_screencut(&d, store_ref))
-                    .unwrap_or_default();
-                let ve = artifacts::import::default_vellum_db()
-                    .map(|p| artifacts::import::probe_vellum(&p, store_ref))
-                    .unwrap_or_default();
-                (sc, ve)
-            }
-        } else {
-            (
-                artifacts::import::SourceProbe::default(),
-                artifacts::import::SourceProbe::default(),
-            )
-        };
+        let (sc_probe, vellum_probe) = cache
+            .imports
+            .as_ref()
+            .filter(|_| b.writable && self.ui.tab == VOICE_PAGE)
+            .cloned()
+            .unwrap_or_default();
         let show_activity = b.prefs.agent_activity;
         let sessions=self.agents.rows.iter().map(|s|json!({
             "id":s.id,"harness":s.harness,"state":s.state,"project":s.project_name(),"host":s.host_name(),
@@ -1084,7 +1117,7 @@ impl App {
             "dock_motion_defaults":Preferences::dock_motion_defaults(),
             "update":self.updates.state(),
             "start_at_sign_in":start_at_sign_in,
-            "file_manager":cache.file_manager.iter().flatten().next().map(|m| json!({"name":m.name,"follows":m.follows})),
+            "file_manager":cache.file_manager.iter().flatten().next().map(|m| json!({"name":m.name,"follows":m.follows && !m.own})),
             "folder_opening":cache.folder_opening,
             "materials":materials,"ramp":b.prefs.accent.ramp(),
             "hardware":self.hardware_json(),
@@ -1134,6 +1167,9 @@ impl App {
         state["state"]["deeds"] = json!(self.deeds.records);
         state["state"]["activity"] = self.activity.snapshot();
         state["state"]["files"] = self.file_page();
+        state["state"]["capture_files"] = self.uses_files().into();
+        state["state"]["capture_portable"] =
+            (b.writable && platform_win::storage::portable()).into();
         state["state"]["left_alone"] = json!(platform_win::apart::now());
         state["state"]["search_depths"] = json!({
             "Quick":SearchScopePreset::Quick.default_depth(),
@@ -1313,11 +1349,14 @@ impl App {
     }
     pub fn settings_messages(&mut self) -> Result<()> {
         use Message::*;
+        self.finish_capture_destination();
+        self.ui.finish_import_counts();
         while let Some(session) = self.ui.session.as_mut() {
             let msg = match session.inbox.try_recv() {
                 Ok(msg) => msg,
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
+                    self.ui.gallery = None;
                     self.ui.turns.clear();
                     self.ui.reader_generation = self.ui.reader_generation.wrapping_add(1);
                     self.ui.tab = 0;
@@ -1357,6 +1396,23 @@ impl App {
                     let message = self.answer_action(id, &action, &route);
                     self.ui.send(json!({"reader":{"message":message}}))
                 }
+                Captures {
+                    kind,
+                    since,
+                    limit,
+                    request,
+                } => self.gallery_request(gallery::Job::List {
+                    kind,
+                    since,
+                    limit,
+                    request,
+                }),
+                Capture {
+                    action: gallery::Action::Reset,
+                    ..
+                } => self.gallery_request(gallery::Job::Destination(Some(PathBuf::new()))),
+                CaptureFolder { path } => self.gallery_request(gallery::Job::Destination(path)),
+                Capture { action, id } => self.gallery_request(gallery::Job::Item { action, id }),
                 Dictations { query, show, limit } => self.list_dictations(query, show, limit),
                 Dictation { id, action } => self.dictation_action(id, &action),
                 DictationPurge { what, older } => self.purge_dictations(what, older),
@@ -1604,7 +1660,9 @@ impl App {
                         _ if !turned => {}
                         3 => self.ui.cache.search_env = None,
                         VOICE_PAGE => {
-                            self.ui.cache.imports = None;
+                            // Keep the previous figures visible while a
+                            // single scan refreshes them in the background.
+                            self.ui.cache.recount = self.ui.cache.counting.is_none();
                             self.ui.cache.credentials = None;
                             self.ui.cache.library = None;
                         }
@@ -1618,6 +1676,9 @@ impl App {
                     }
                     if tab != FILES_PAGE {
                         self.sync_file_page(false)
+                    }
+                    if tab != CAPTURES_PAGE {
+                        self.ui.gallery = None;
                     }
                     self.request_answers();
                     // Dictation history asks for its own list when it opens.
@@ -1676,6 +1737,7 @@ impl App {
                 }
                 OpenFoldersHere { on } => self.open_folders_here(on),
                 RepairFolders => self.repair_folders(),
+                OpenFiles => self.open_sable_files(),
                 Files { change } => self.change_files(change),
                 ReorderPin { id, to } => {
                     if let Some(from) = self.bar.pins.position(&id) {
@@ -1716,6 +1778,9 @@ impl App {
 }
 
 fn pick(owner: HWND) -> Option<PathBuf> {
+    pick_directory(owner).filter(|path| files::local(path))
+}
+fn pick_directory(owner: HWND) -> Option<PathBuf> {
     unsafe {
         let d: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -1727,8 +1792,7 @@ fn pick(owner: HWND) -> Option<PathBuf> {
         let name = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
         let value = name.to_string();
         CoTaskMemFree(Some(name.0.cast()));
-        let path = PathBuf::from(value.ok()?);
-        files::local(&path).then_some(path)
+        Some(PathBuf::from(value.ok()?))
     }
 }
 
@@ -1764,8 +1828,9 @@ pub const WIDGETS_PAGE: usize = 15;
 pub const ASK_PAGE: usize = 16;
 /// Sable's own file manager, and who opens folders.
 pub const FILES_PAGE: usize = 17;
+pub const CAPTURES_PAGE: usize = 18;
 /// Settings pages in stable capture order.
-pub const PAGES: [&str; 18] = [
+pub const PAGES: [&str; 19] = [
     "appearance",
     "dock",
     "notch",
@@ -1784,6 +1849,7 @@ pub const PAGES: [&str; 18] = [
     "widgets",
     "ask",
     "files",
+    "captures",
 ];
 /// The variable the shell names the window's size in: `1040x820`.
 const WINDOW_SIZE: &str = "SABLE_SETTINGS_SIZE";
@@ -2011,6 +2077,10 @@ impl<'de> Deserialize<'de> for IncomingMeta {
                     match key.as_ref() {
                         "close" => meta.close = map.next_value::<BoolOnly>()?.0,
                         "focus" => meta.focus = map.next_value::<BoolOnly>()?.0,
+                        "type" => {
+                            let name = map.next_value::<std::borrow::Cow<'de, str>>()?;
+                            meta.to_page |= matches!(name.as_ref(), "capture" | "captures");
+                        }
                         "hotkey_capture" => {
                             meta.to_page = true;
                             let end = map.next_value::<HotkeyEnded>()?;
@@ -2533,6 +2603,24 @@ pub fn host() -> AnyResult<()> {
                             LPARAM(GetMessagePos() as isize),
                         )?;
                     }
+                    Capture {
+                        action: gallery::Action::Choose,
+                        ..
+                    } => {
+                        if proof.is_none() {
+                            emit(CaptureFolder {
+                                path: pick_directory(hwnd),
+                            })
+                        }
+                    }
+                    Capture {
+                        action:
+                            gallery::Action::Open | gallery::Action::Reveal | gallery::Action::Folder,
+                        ..
+                    } if proof.is_none() => {
+                        let _ = AllowSetForegroundWindow(ASFW_ANY);
+                        emit(event)
+                    }
                     PickFolder if proof.is_none() => {
                         if let Some(path) = pick(hwnd) {
                             emit(Patch {
@@ -2567,7 +2655,7 @@ pub fn host() -> AnyResult<()> {
                             }
                         }
                     }
-                    AddApp => {
+                    AddApp | OpenFiles => {
                         // Search opens in the shell's own process. This
                         // window has the focus, so it is the one that may
                         // hand it over.
@@ -2923,6 +3011,7 @@ mod tests {
         let (window, _says) = window(&mut app);
         for (tab, item) in [
             (Some(DOCK_PAGE), None),
+            (Some(CAPTURES_PAGE), None),
             (Some(answers::PAGE), Some(7)),
             (Some(10), Some(0)),
             (None, None),
@@ -2968,6 +3057,50 @@ mod tests {
             let kept = app.ui.cache.credentials.is_some() && app.ui.cache.library.is_some();
             assert_eq!((app.ui.dirty, kept), (again, !again), "{tab}")
         }
+    }
+    #[test]
+    fn captures_can_show_the_folder_route_without_opening_files_settings() {
+        let _com = events::Apartment::enter();
+        let mut app = App::new(false).unwrap();
+        app.ui.tab = CAPTURES_PAGE;
+        app.refresh_settings_cache();
+        for active in [false, true] {
+            app.handover.pretends = active;
+            let state = &app.settings_state()["state"];
+            assert_eq!(state["capture_files"], active);
+            assert_eq!(state["capture_portable"], false);
+            assert!(state["folder_opening"].is_null());
+        }
+    }
+
+    #[test]
+    fn a_slow_history_count_never_holds_page_changes() {
+        let mut settings = Settings {
+            tab: VOICE_PAGE,
+            ..Default::default()
+        };
+        let (send, receive) = mpsc::channel();
+        settings.cache.counting = Some(
+            live::Worker::start(native::WEB_MESSAGE, move || {
+                receive
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap_or_default()
+            })
+            .unwrap(),
+        );
+        settings.finish_import_counts();
+        assert!(settings.cache.counting.is_some());
+        settings.tab = FILES_PAGE;
+        send.send(ImportCounts::default()).unwrap();
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while settings.cache.counting.is_some() && std::time::Instant::now() < by {
+            settings.finish_import_counts();
+            std::thread::yield_now();
+        }
+        assert!(settings.cache.imports.is_some());
+        assert!(!settings.dirty);
+        settings.invalidate_imports();
+        assert!(settings.cache.imports.is_none());
     }
     #[test]
     fn bridge_patch() {
@@ -3574,7 +3707,8 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Message>(bad).is_err(), "{bad}")
         }
-        assert_eq!(PAGES.len(), 18);
+        assert_eq!(PAGES.len(), 19);
+        assert_eq!(PAGES[CAPTURES_PAGE], "captures");
         assert_eq!(PAGES[FILES_PAGE], "files");
         // What the page of Files sends, and nothing that only looks like it.
         for (text, ok) in [

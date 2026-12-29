@@ -271,6 +271,49 @@ fn style() -> Preferences {
         ..Default::default()
     }
 }
+/// A slow first catalog must not cost a blank Dock on either display, or a
+/// Search drawing before the first idle pass. No real apps or profile.
+#[test]
+fn first_layout_draws_only_the_visible_surfaces() {
+    let _ole = Ole::start();
+    let mut app = App::create(false).unwrap();
+    app.displays = Some(displays());
+    let prefs = Preferences {
+        material: Material::Graphite,
+        surface_overrides: false,
+        dock_screens: platform_win::preferences::Screens::All,
+        ..style()
+    };
+    let state = serde_json::to_vec(&prefs).unwrap();
+    let expected = Preferences::restore(&state);
+    let (send, receive) = std::sync::mpsc::channel();
+    let scan = live::Worker::start(native::CATALOG_READY, move || {
+        receive
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap_or_default()
+    })
+    .unwrap();
+    app.take_first_scan(scan, now());
+    app.first_layout(Some(&state)).unwrap();
+    assert_eq!(app.layouts, 1);
+    assert_eq!(app.screens.len(), 2);
+    for screen in &app.screens {
+        assert!(screen.notch_surface().shown && screen.notch_surface().cache.is_some());
+        assert!(!screen.dock_surface().shown && screen.dock_surface().cache.is_none());
+        assert_eq!(screen.dock().prefs, expected);
+    }
+    assert!(app.search.cache.is_none());
+    // The loop's idle pass can draw the right size even before discovery
+    // returns. The window stays hidden and the deadline stays put.
+    let deadline = app.apps_by;
+    app.rest(SEARCH).unwrap();
+    assert!(app.search.cache.is_some() && !app.search.shown);
+    assert_eq!(app.apps_by, deadline);
+    app.bar.writable = false;
+    send.send(discovery::Inventory::default()).unwrap();
+    app.finish_scan();
+    assert!(!app.awaits_apps() && app.scan.is_none());
+}
 /// The shell on those displays, and the timer its loop waits on.
 fn desk(style: Preferences) -> (App, Process) {
     // Refused where an earlier test in this process has asked already.

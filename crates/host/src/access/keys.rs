@@ -246,7 +246,11 @@ impl App {
                 .or_else(|| order.iter().copied().find(|s| has(*s)))
         };
         let dock = on(&|s| self.screens[s].dock.is_some() && self.screens[s].dock_wanted);
-        let notch = on(&|s| self.screens[s].notch.is_some() && self.screens[s].notch_wanted);
+        let has_notch = |s: usize| self.screens[s].notch.is_some() && self.screens[s].notch_wanted;
+        let notch = self
+            .listener()
+            .filter(|&s| has_notch(s))
+            .or_else(|| on(&has_notch));
         let side = self.bar.prefs.side_notch && self.side_notch.wanted();
         [
             dock.map(Place::Dock),
@@ -306,6 +310,9 @@ impl App {
             Place::Notch(s) => {
                 self.notch_at = s;
                 self.hover_panel = None;
+                if self.recorder.is_active() {
+                    self.recording_panel(None, Some(s));
+                }
                 let rest = matches!(self.island().state, State::Rest | State::Glance);
                 let steps = &self.island().steps;
                 if rest && steps.shows() {
@@ -366,7 +373,10 @@ impl App {
         let Some(tree) = self.keys_tree() else { return };
         // While the Notch opens, its controls appear from the middle out. The
         // keyboard waits for the tab instead of taking whichever is first, and
-        // under a question for the safe answer.
+        // under a question for the safe answer. Wait for Save even if
+        // Discard comes into reach a frame earlier.
+        let recording = matches!(k_place(self), Some(Place::Notch(s)) if
+            self.screens[s].island().recording_controls());
         let tabbed = matches!(k_place(self), Some(Place::Notch(s)) if {
             let island = self.screens[s].island();
             island.state == State::Expanded
@@ -377,6 +387,7 @@ impl App {
             // even where the clock stands before it.
             let first = |e: &Element| {
                 (e.part == Part::Tab && e.chosen == Some(true))
+                    || recording && e.what == Some(What::Notch(Control::Accept))
                     || matches!(
                         e.what,
                         Some(What::Tile(_) | What::Notch(Control::Answer(0)))
@@ -385,7 +396,7 @@ impl App {
             let mut all = (1..tree.items.len()).filter(|i| tree.items[*i].reachable());
             all.clone()
                 .find(|i| first(&tree.items[*i]))
-                .or_else(|| all.next().filter(|_| !tabbed))
+                .or_else(|| all.next().filter(|_| !tabbed && !recording))
         };
         if let Some(i) = to.and_then(|id| tree.find(id)).or_else(start) {
             self.keys_to(&tree, &tree.items[i])

@@ -539,7 +539,8 @@ pub struct Island {
     pub notice: Option<String>,
     /// A file is being dragged over the notch.
     pub dropping: bool,
-    /// True while out-of-process screen recording (`--record-host`) is active.
+    /// The recording controls, or a recording indicator on the resting line.
+    /// The active voice view never borrows the screen recorder's clock.
     pub recording: bool,
     /// True briefly while `--record-host` is finalizing the MP4 after Stop.
     pub recording_saving: bool,
@@ -862,6 +863,22 @@ impl Island {
             None
         } else {
             self.signal_time(seconds)
+        }
+    }
+    pub fn recording_controls(&self) -> bool {
+        self.state == State::Active && self.recording
+    }
+    /// The voice and recording views share two button positions. A press
+    /// that began on one must never finish on the other.
+    pub fn set_recording_controls(&mut self, show: bool, seconds: f32) {
+        self.hover.target = None;
+        self.pressed = None;
+        self.recording = show;
+        self.recording_saving = false;
+        self.state = if show { State::Active } else { State::Rest };
+        if show {
+            self.live_preview = None;
+            self.elapsed = seconds;
         }
     }
     /// What the pointer is on. Drawing asks the same places.

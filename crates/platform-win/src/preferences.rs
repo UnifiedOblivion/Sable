@@ -1564,6 +1564,10 @@ pub struct Preferences {
     pub window_tinting: bool,
     pub dock_visibility: DockVisibility,
     pub notch_visibility: NotchVisibility,
+    /// Keep recording controls at the edge until the pointer returns.
+    pub record_hover: bool,
+    /// Empty uses the current Pictures folder, or the portable data folder.
+    pub capture_folder: String,
     pub notch_width: u16,
     pub edge_ms: u16,
     pub edge_band: u8,
@@ -2058,6 +2062,8 @@ impl Default for Preferences {
             fades: true,
             dock_visibility: DockVisibility::Smart,
             notch_visibility: NotchVisibility::Always,
+            record_hover: false,
+            capture_folder: String::new(),
             notch_width: 164,
             edge_ms: 230,
             edge_band: 4,

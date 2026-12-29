@@ -104,7 +104,7 @@ pub fn turned(
             item.from
                 .as_ref()
                 .or(item.to.as_ref())
-                .map(&shown)
+                .map(shown)
                 .unwrap_or_default()
         };
         // Written by Windows' engine where only an administrator may write.

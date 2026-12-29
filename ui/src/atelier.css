@@ -7,6 +7,12 @@
    one on this container. Inside it a hundredth of the height is --vh and of the width is cqw. */
 /* Where the seam between two looks on the stage stands, from 0 to 100, so it can slide. */
 @property --cut {syntax:'<number>';inherits:true;initial-value:100}
+/* Measured places, each read only by the element it is set on. Kept out of what is inherited, so a
+   new one does not have everything inside worked out again. */
+@property --ox {syntax:'<length>';inherits:false;initial-value:0px}
+@property --oy {syntax:'<length>';inherits:false;initial-value:0px}
+@property --scale {syntax:'<number>';inherits:false;initial-value:1}
+@property --fall {syntax:'<length>';inherits:false;initial-value:0px}
 .page {zoom:var(--zoom,1);height:calc(100vh / var(--zoom,1));--vh:calc(1vh / var(--zoom,1));container:page / inline-size}
 .window {
   --rail:236px;
@@ -124,8 +130,8 @@
 .window nav button {position:relative;scroll-margin-block:calc(var(--nav-height) + 6px);width:100%;height:var(--nav-height);margin:0;justify-content:start;gap:12px;padding:0 8px;white-space:nowrap;text-align:left;
   color:var(--text-2);font-size:13px;font-weight:480;letter-spacing:-.008em;border-radius:var(--c-md)}
 .window nav button:hover:not(:disabled) {background-color:var(--rail-row-hover)}
-.window nav button:active:not(:disabled) {transform:none}
-.window nav button.current:hover {background-color:transparent}
+.window nav button:active:not(:disabled) {transform:none;background-color:var(--rail-row-active)}
+.window nav button.current:is(:hover,:active) {background-color:transparent}
 .window nav button:is(.current,:hover,:focus-visible) {color:var(--text)}
 .window nav button.current {font-weight:590}
 .window nav button:focus-visible {outline-offset:-2px}
@@ -201,6 +207,8 @@
 .window main:focus-visible {outline:2px solid var(--selection);outline-offset:-3px;border-radius:var(--r-sheet)}
 /* A wider window gives the settings more room, up to a line that still reads across. */
 .window .column {width:min(100% - 48px,clamp(820px,58cqw,960px));margin:0 auto}
+/* What the page holds is told by a class on the window and never asked with :has(). A question put to
+   the window makes every turn of a page work out the style of all of it again. */
 /* A wide window sets the desktop preview beside the settings, where it stays whole while the
    page scrolls. App.svelte reads the same width to stop the preview shrinking. */
 @media(min-width:1500px){
@@ -208,13 +216,13 @@
  /* Folded away it leaves the page its whole width. */
  .window .column.beside:has(.stage.closed) {display:block;width:min(100% - 64px,960px)}
  .window .column.beside .stage.closed {position:static;margin-bottom:14px}
- .window.chaptered:has(.stage.closed) .chapters {width:min(100% - 64px,960px)!important}
+ .window.shut .chapters {width:min(100% - 64px,960px)!important}
  /* The widgets are shown as large as they are, so they take the width. */
- .window .column.broad {width:min(100% - 64px,1320px)}
+ .window .column.broad,.window.broad .chapters {width:min(100% - 64px,1320px)}
  .window .column.beside > * {grid-column:1}
  .window .column.beside > .stage {grid-column:2;grid-row:1 / span 3}
  .window main:has(.column.beside) {scroll-padding-top:24px}
- .window.chaptered:has(.column.beside) .chapters {width:min(100% - 64px,1756px)}
+ .window.beside .chapters {width:min(100% - 64px,1756px)}
 }
 /* How a page arrives is in motion.ts: it depends on which way it lies and on the style. */
 .window article {position:relative;isolation:isolate;margin:0 0 44px}

@@ -117,6 +117,25 @@ impl Handover {
     }
 }
 impl App {
+    /// The same Files window and settings as Win+E, without taking over
+    /// associations or starting the Explorer watcher.
+    pub fn open_sable_files(&mut self) {
+        if !self.bar.writable || cfg!(test) {
+            return;
+        }
+        if platform_win::pipe::elevated() {
+            self.notice("Sable Files isn’t available while Sable runs as administrator.");
+            return;
+        }
+        if !native::hand_off(native::OpenFailure::Files, || {
+            let request = files::serve::Errand::within(files::serve::LIMIT);
+            files::show::show_alone(&files::ask::Ask::Home, request.number)
+        }) {
+            self.notice(native::OpenFailure::message(
+                native::OpenFailure::Files as usize,
+            ));
+        }
+    }
     /// Folders open in Sable, for somebody who chose that. What only a file
     /// manager in the shell can do is there for them and unseen by others.
     pub fn uses_files(&self) -> bool {

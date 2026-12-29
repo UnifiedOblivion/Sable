@@ -1844,6 +1844,8 @@ impl Launcher {
                 "dispatch" => return c.brand(self.prefs.default_agent_harness.into(), x, y, w),
                 "answers" => return tool(Glyph::Reply),
                 "memories" => return tool(Glyph::Memory),
+                "sablefiles" => return tool(Glyph::FolderOpen),
+                "captures" => return tool(Glyph::Camera),
                 "circle" => return tool(Glyph::Lasso),
                 "ocr" => return tool(Glyph::TextScan),
                 "recordregion" => return tool(Glyph::Video),

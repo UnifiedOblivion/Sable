@@ -14,7 +14,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         atomic::{AtomicUsize, Ordering},
-        mpsc,
+        mpsc, Arc,
     },
 };
 use webview2_com::{self as wv, Microsoft::Web::WebView2::Win32::*};
@@ -58,6 +58,7 @@ struct EditorSession {
     parent_id: Option<u64>,
     title: String,
     init_payload: Option<Value>,
+    saving: Option<Arc<()>>,
 }
 
 #[derive(Default)]
@@ -160,6 +161,7 @@ impl Editor {
                 parent_id,
                 title,
                 init_payload: None,
+                saving: None,
             }),
             ..Default::default()
         };
@@ -284,6 +286,7 @@ impl App {
                 sess.parent_id = parent_id;
                 sess.title = title;
                 sess.init_payload = Some(payload.clone());
+                sess.saving = None;
             }
             self.editor.send(json!({ "focus": true }));
             self.editor.send(payload);
@@ -357,12 +360,12 @@ impl App {
                         .send(json!({ "saved": { "action": "copy", "ok": ok } }));
                 }
                 SavePng { data } => {
-                    let (parent_id, base_title) = self
-                        .editor
-                        .session
-                        .as_ref()
-                        .map(|s| (s.parent_id, s.title.clone()))
-                        .unwrap_or((None, "Screenshot".into()));
+                    if session.saving.is_some() {
+                        continue;
+                    }
+                    let ticket = Arc::new(());
+                    session.saving = Some(ticket.clone());
+                    let (parent_id, base_title) = (session.parent_id, session.title.clone());
                     let title = if base_title.starts_with("Annotated ") {
                         base_title
                     } else if base_title.is_empty() {
@@ -370,33 +373,66 @@ impl App {
                     } else {
                         format!("Annotated {base_title}")
                     };
-                    let saved = base64_decode(&data)
-                        .and_then(|png| render::decode_png(&png))
-                        .and_then(|img| {
-                            let writer = self.bar.shelf.writer()?;
-                            shelf::save_shot_with_meta(&writer, &img, parent_id, Some(&title))
+                    let reply = ticket.clone();
+                    let writer = self.bar.shelf.writer();
+                    let custom = self.capture_save_preference();
+                    if !self.bar.shelf.try_spawn(move |tx| {
+                        let saved = writer.and_then(|writer| {
+                            let png = base64_decode(&data)?;
+                            let img = render::decode_png(&png)?;
+                            let (saved, _) = shelf::save_shot_with_meta(
+                                &writer,
+                                &img,
+                                parent_id,
+                                Some(&title),
+                                custom.as_deref(),
+                            )?;
+                            Some(saved)
                         });
-                    if let Some((artifact, _)) = saved {
-                        let id = artifact.id;
-                        if let Some(store) = &mut self.bar.shelf.store {
-                            store.insert(artifact);
-                        }
-                        self.editor.last_saved_id = Some(id);
-                        self.shelf_changed();
-                        self.notice("Saved annotated to Shelf");
-                        self.editor
-                            .send(json!({ "saved": { "action": "save", "ok": true, "id": id } }));
-                        self.editor.send(json!({ "close": true }));
-                    } else {
-                        self.editor
-                            .send(json!({ "saved": { "action": "save", "ok": false } }));
-                        self.notice("Couldn’t save your changes. Check your free disk space.");
+                        let _ = tx.send(shelf::Ready::Edited(reply, saved));
+                    }) {
+                        self.editor_saved(ticket, None);
                     }
                 }
                 WindowClose | WindowDrag | WindowMinimize | Rendered => {}
             }
         }
         Ok(())
+    }
+
+    /// The user may have opened another image while the disk was busy.
+    /// Finish the Shelf entry in either case, but only close its own editor.
+    pub fn editor_saved(&mut self, ticket: Arc<()>, saved: Option<capture_storage::Saved>) {
+        let current = self.editor.session.as_mut().is_some_and(|session| {
+            session
+                .saving
+                .take_if(|t| Arc::ptr_eq(t, &ticket))
+                .is_some()
+        });
+        if let Some(saved) = saved {
+            let id = saved.artifact.id;
+            if let Some(store) = &mut self.bar.shelf.store {
+                store.insert(saved.artifact);
+            }
+            self.shelf_changed();
+            self.notice(if saved.fallback {
+                capture_storage::FALLBACK
+            } else {
+                "Saved annotated to Shelf"
+            });
+            if current {
+                self.editor.last_saved_id = Some(id);
+                self.editor
+                    .send(json!({ "saved": { "action": "save", "ok": true, "id": id } }));
+                self.editor.send(json!({ "close": true }));
+            }
+        } else {
+            if current {
+                self.editor
+                    .send(json!({ "saved": { "action": "save", "ok": false } }));
+            }
+            self.notice("Couldn’t save your changes. Check your free disk space.");
+        }
     }
 }
 

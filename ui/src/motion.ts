@@ -73,6 +73,13 @@ function overlay(host: Element, css: string, under?: Element) {
   return canvas
 }
 
+/** What is still on its way over a node. The next journey takes its place, so fast clicks never pile up. */
+const under = new WeakMap<Element, () => void>()
+function begin(node: Element, end: () => void) {
+  under.get(node)?.()
+  under.set(node, end)
+}
+
 export type Span = [start: number, length: number]
 /** Carry a thumb from one place to another along its track. The node already stands at `to`.
  *  `line` marks a thumb that is only a line, which is drawn out and in whatever the style. */
@@ -87,6 +94,7 @@ export function travel(node: HTMLElement, axis: 'x' | 'y', from: Span, to: Span,
     const host = node.parentElement!, cell = 4, cross = axis === 'y' ? node.offsetWidth : node.offsetHeight
     const canvas = overlay(host, axis === 'y' ? `left:${node.offsetLeft}px;top:${whole[0]}px;width:${cross}px;height:${whole[1]}px`
       : `left:${node.offsetLeft + whole[0]}px;top:${node.offsetTop}px;width:${whole[1]}px;height:${cross}px`, node)
+    begin(node, () => canvas.remove())
     const along = Math.ceil(whole[1] / cell), over = Math.ceil(cross / cell)
     const colour = getComputedStyle(frame.root).getPropertyValue('--live-2').trim() || '#fff'
     cells(canvas, axis === 'y' ? over : along, axis === 'y' ? along : over, colour, ms * 1.1, soft, (col, row, u) => {
@@ -116,7 +124,9 @@ export function arrive(article: HTMLElement, way: number, turned: boolean) {
     const w = article.offsetWidth, h = Math.min(article.offsetHeight, room)
     if (h < size) return
     const cols = Math.ceil(w / size), rows = Math.ceil(h / size)
-    cells(overlay(article, `inset:0 auto auto 0;width:${cols * size}px;height:${rows * size}px;z-index:3`), cols, rows, getComputedStyle(root).backgroundColor, ms * .95, soft, (col, row, u) => {
+    const cover = overlay(article, `inset:0 auto auto 0;width:${cols * size}px;height:${rows * size}px;z-index:3`)
+    begin(article, () => cover.remove())
+    cells(cover, cols, rows, getComputedStyle(root).backgroundColor, ms * .95, soft, (col, row, u) => {
       const p = turned ? (col + .5) / cols : (row + .5) / rows, late = way > 0 ? p : 1 - p
       // Some of the page shows from the first frame. At half rate each cell thins before it goes,
       // so the few steps there are run into each other.
@@ -131,11 +141,26 @@ export function arrive(article: HTMLElement, way: number, turned: boolean) {
     rule.style.cssText = 'position:absolute;left:0;right:0;top:0;height:1px;background:var(--selection);transform-origin:' + (way > 0 ? '0 0' : '100% 0')
     article.append(rule)
     rule.animate([{ transform: 'scaleX(0)', opacity: 1 }, { transform: 'scaleX(1)', opacity: 1, offset: .6 }, { transform: 'scaleX(1)', opacity: 0 }], { duration: ms * 1.1, easing: OUT }).onfinish = () => rule.remove()
-    article.animate([{ opacity: .35 }, { opacity: 1 }], { duration: ms * .5, easing: OUT })
+    const shows = article.animate([{ opacity: .35 }, { opacity: 1 }], { duration: ms * .5, easing: OUT })
+    begin(article, () => { rule.remove(); shows.cancel() })
     return
   }
   const shift = turned ? `translateX(${way * 18}px)` : `translateY(${way * 14}px)`
-  article.animate([{ opacity: .1, transform: shift + ' scale(.988)' }, ...(soft ? [] : [{ opacity: 1, transform: 'scale(1.002)', offset: .72 }]), { opacity: 1, transform: 'none' }], { duration: ms * .85, easing: OUT })
+  const comes = article.animate([{ opacity: .1, transform: shift + ' scale(.988)' }, ...(soft ? [] : [{ opacity: 1, transform: 'scale(1.002)', offset: .72 }]), { opacity: 1, transform: 'none' }], { duration: ms * .85, easing: OUT })
+  begin(article, () => comes.cancel())
+}
+
+/** The next picture of a row that is flipped through. `way` is 1 for the one after, -1 for the one
+ *  before and 0 for the first to open. Large pictures pass here, and fast, so nothing is blurred or
+ *  masked: they only move a little and come in. */
+export function flip(node: HTMLElement, way: number) {
+  const frame = frameOf(node)
+  if (!frame) return
+  const { world, ms, soft } = frame
+  if (world === 'focus') return node.animate([{ opacity: .3 }, { opacity: 1 }], { duration: ms * .4, easing: OUT })
+  const from = way ? `translateX(${way * (world === 'dither' ? 16 : 22)}px)` : 'scale(.985)'
+  node.animate([{ opacity: world === 'dither' ? .4 : .2, transform: from }, { opacity: 1, transform: 'none' }],
+    { duration: ms * .55, easing: world === 'dither' ? `steps(${soft ? 3 : 4},jump-start)` : OUT })
 }
 
 /** A picture gives way to another in the same place: it melts into it in Sable, comes through in

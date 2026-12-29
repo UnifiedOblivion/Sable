@@ -4,6 +4,8 @@ mod access;
 mod acts;
 mod agents;
 mod answers;
+mod capture_poster;
+mod capture_storage;
 mod cards;
 #[cfg(test)]
 mod cards_review;
@@ -184,6 +186,8 @@ pub struct Screen {
     /// The settings put a Dock, a Notch, on this display.
     pub dock_wanted: bool,
     pub notch_wanted: bool,
+    /// Hold the resting line off screen between visits to the recorder.
+    record_hover: bool,
     /// This display's Dock: its window, and its own view of the shared
     /// pins. The pointer on one display's Dock moves nothing on another's.
     pub dock: Option<(Surface, Dock)>,
@@ -211,6 +215,7 @@ impl Screen {
             notch_clock: Default::default(),
             dock_wanted: false,
             notch_wanted: false,
+            record_hover: false,
             dock: None,
             notch: None,
             dock_lights: None,
@@ -263,8 +268,8 @@ impl Screen {
     pub fn notch_visible(&self) -> bool {
         self.connected
             && self.notch_wanted
-            && (self.edges.top.x > 0. || self.notch_says())
-            && !(self.fullscreen && !self.notch_says())
+            && (self.notch_says()
+                || !self.fullscreen && !self.record_hover && self.edges.top.x > 0.)
     }
     /// The Notch has more to show than what it rests with.
     pub fn notch_says(&self) -> bool {
@@ -527,10 +532,44 @@ impl App {
         app.layout()?;
         Ok(app)
     }
+    /// Create the message queue before any worker can post to it. Search
+    /// owns this window even when every display is unplugged.
+    fn anchor() -> Result<Surface> {
+        live::keep_components();
+        Surface::new(true)
+    }
+    fn create(live: bool) -> Result<Self> {
+        let mut app = Self::windows(live, Self::anchor()?)?;
+        app.notebook = notebook::Notebook::open(live);
+        app.memory = memory::Store::open(live);
+        Ok(app)
+    }
+    /// Only after claiming the profile. Let the app scan and the icon cache
+    /// get under way while DirectWrite and Direct2D start up. Notes and
+    /// memory share a wait for held files, independent of the settings wait.
+    fn interactive() -> Result<(Self, Option<Vec<u8>>)> {
+        let search = Self::anchor()?;
+        let started = now();
+        let scan = live::first_scan();
+        let icons = live::icons(None);
+        std::thread::scope(|scope| {
+            let read = || (notebook::Notebook::open(true), memory::Store::open(true));
+            let stores = std::thread::Builder::new().spawn_scoped(scope, read);
+            let mut app = Self::windows(true, search)?;
+            app.take_first_scan(scan, started);
+            app.bar.icons = Some(icons);
+            let state = app.settings_at_start();
+            // The Side Notch needs its timers on the very first layout.
+            (app.notebook, app.memory) = match stores {
+                Ok(task) => task.join().unwrap(),
+                Err(_) => read(),
+            };
+            Ok((app, state))
+        })
+    }
     // Keep the desktop hidden until the shell knows which displays, style
     // and accessibility settings to use. Proofs start with the sample layout.
-    fn create(live: bool) -> Result<Self> {
-        live::keep_components();
+    fn windows(live: bool, search: Surface) -> Result<Self> {
         Ok(Self {
             access: Default::default(),
             agents: Default::default(),
@@ -539,10 +578,10 @@ impl App {
             hover_panel: None,
             meter: None,
             voice_start: 0.,
-            notebook: notebook::Notebook::open(live),
+            notebook: Default::default(),
             activity: dictation_activity::Activity::default(),
             dictations: Default::default(),
-            memory: memory::Store::open(live),
+            memory: Default::default(),
             acts: Default::default(),
             deeds: Default::default(),
             quits: vec![],
@@ -557,7 +596,7 @@ impl App {
             screens: vec![],
             dock_at: 0,
             notch_at: 0,
-            search: Surface::new(true)?,
+            search,
             caret: false,
             caret_at: 0.,
             menu: Surface::new(true)?,
@@ -1315,6 +1354,12 @@ impl App {
         self.place_search(self.search_monitor());
         if !self.visible && !self.closing {
             self.bar.reveal = Spring::new(if self.reduce { 1. } else { 0. });
+            // The loop prepares Search at the first idle pass. Until then
+            // open() can draw it on demand. Spare a blank full-size frame
+            // and its glass while the desktop is still coming in.
+            if self.search.cache.is_none() && self.awaits_apps() {
+                return Ok(());
+            }
             // Keep the correctly sized buffer ready for the first transparent
             // frame. Opening without a fade draws the current results in open().
             self.renderer.frame(
@@ -1509,6 +1554,7 @@ impl App {
     /// its glass, and one whose display is gone gives up its picture too.
     fn show_screen(&mut self, s: usize) {
         let screen = &mut self.screens[s];
+        screen.record_hover = self.bar.prefs.record_hover && self.recorder.is_active();
         let (dock_on, notch_on) = (screen.dock_visible(), screen.notch_visible());
         let keep = screen.connected;
         let mut hidden = vec![];
@@ -2612,10 +2658,10 @@ fn run() -> AnyResult<()> {
             }
         }
     }
-    let mut app = if flag.is_none() {
-        App::create(true)?
+    let (mut app, state) = if let Some(flag) = &flag {
+        (App::new(flag != "--phase0-proof")?, None)
     } else {
-        App::new(flag.as_deref() != Some(std::ffi::OsStr::new("--phase0-proof")))?
+        App::interactive()?
     };
     app.hotkeys = keys;
     app.sync_hotkeys();
@@ -2645,12 +2691,7 @@ fn run() -> AnyResult<()> {
             if let Some(dir) = storage::data_dir().filter(|_| asked || cfg!(debug_assertions)) {
                 voice::trace::to(dir.join("ask-trace.tsv"))
             }
-            // Start the same background work while the main thread loads
-            // the saved layout. Results arrive via the window message queue.
-            app.watch(None);
-            app.scan();
             app.read_settings();
-            let state = app.settings_at_start();
             app.first_layout(state.as_deref())?;
             app.start(state.is_some());
             app.take_drops();

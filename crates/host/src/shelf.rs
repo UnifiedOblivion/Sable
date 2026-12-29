@@ -70,10 +70,12 @@ pub enum Ready {
     /// goes to the clipboard too, and the part of the screen it is of. `pin`
     /// is the pinned capture it came from.
     Saved {
-        artifact: Artifact,
+        saved: capture_storage::Saved,
         copy: Option<(Image, Vec<u8>, capture::Rect)>,
         pin: Option<isize>,
     },
+    Edited(Arc<()>, Option<capture_storage::Saved>),
+    Recorded(Option<capture_storage::Saved>),
     /// The PNG of the picture last put on the clipboard.
     Png(Vec<u8>),
     /// A Shelf cell's picture, cut to the cell.
@@ -318,31 +320,36 @@ pub fn cover(img: &Image, w: u32, h: u32) -> Image {
         h,
     )
 }
-/// Write a capture into the store: its picture, a small one beside it,
-/// then its line in the index. Run on a worker.
+/// Proofs write only to their own store.
 pub fn save_shot(writer: &Writer, image: &Image) -> Option<(Artifact, Vec<u8>)> {
-    save_shot_with_meta(writer, image, None, None)
+    let (saved, png) = save_shot_with_meta(writer, image, None, None, None)?;
+    Some((saved.artifact, png))
 }
-/// Write a capture into the store with optional `parent` link and custom `title`.
+/// Run on a worker. A title may come from an import, so it is never a path.
 pub fn save_shot_with_meta(
     writer: &Writer,
     image: &Image,
     parent: Option<u64>,
     title: Option<&str>,
-) -> Option<(Artifact, Vec<u8>)> {
+    custom: Option<&str>,
+) -> Option<(capture_storage::Saved, Vec<u8>)> {
+    use std::io::Write;
+    if !capture_storage::allowed(writer.root()) {
+        return None;
+    }
+    let name = format!("Screenshot {}", stamp());
     let png = render::encode_png(image)?;
     let (id, dir) = writer.reserve().ok()?;
     let file = dir.join("shot.png");
-    let kept = std::fs::write(&file, &png).is_ok();
     let small = capture::frame::downscale(image, THUMB.0, THUMB.1);
     if let Some(bytes) = render::encode_png(&small) {
-        let _ = std::fs::write(dir.join("thumb.png"), bytes);
+        let _ = std::fs::File::create_new(dir.join("thumb.png"))
+            .and_then(|mut file| file.write_all(&bytes));
     }
     let heading = title
         .map(str::trim)
         .filter(|t| !t.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("Screenshot {}", stamp()));
+        .unwrap_or(&name);
     let artifact = Artifact {
         id,
         kind: Made::Shot,
@@ -358,12 +365,9 @@ pub fn save_shot_with_meta(
         source_key: None,
         carry: None,
     };
-    if !kept || writer.commit(&artifact).is_err() {
-        // Nothing half made is left behind.
-        let _ = std::fs::remove_dir_all(dir);
-        return None;
-    }
-    Some((artifact, png))
+    let saved =
+        capture_storage::screenshot(writer, artifact, &png, &format!("{name}.png"), custom)?;
+    Some((saved, png))
 }
 fn is_picture(path: &Path) -> bool {
     path.extension()
@@ -456,6 +460,12 @@ impl Shelf {
     /// Run `work` on a thread of its own. What it sends is taken on the
     /// thread that owns the Shelf, which is woken when the work ends.
     pub fn spawn(&self, work: impl FnOnce(&mpsc::Sender<Ready>) + Send + 'static) {
+        if !self.try_spawn(work) {
+            let _ = self.tx.send(Ready::Failed("The Shelf is busy"));
+        }
+    }
+    /// Saves have their own reply to make if the thread could not start.
+    pub fn try_spawn(&self, work: impl FnOnce(&mpsc::Sender<Ready>) + Send + 'static) -> bool {
         struct Alive;
         impl Drop for Alive {
             fn drop(&mut self) {
@@ -475,9 +485,7 @@ impl Shelf {
                     let _ = PostThreadMessageW(thread, ARTIFACT_READY, WPARAM(0), LPARAM(0));
                 }
             });
-        if made.is_err() {
-            let _ = self.tx.send(Ready::Failed("The Shelf is busy"));
-        }
+        made.is_ok()
     }
     /// Drop the pictures of the cells. True if there were any.
     pub fn drop_cells(&mut self) -> bool {
@@ -503,12 +511,7 @@ impl App {
     /// Open the store in `root` and listen for what captures decide. The
     /// shell keeps the store beside its settings; a proof names its own.
     pub fn shelf_open(&mut self, root: &Path) {
-        // The store waits for a list that is held on its own, each time it
-        // is asked. This wait is shared, and over once Sable has started.
-        let held = storage::read_once(&root.join("index.jsonl"))
-            .err()
-            .filter(|e| e.kind() != std::io::ErrorKind::NotFound);
-        match held.map_or_else(|| Store::open(root, storage::save), Err) {
+        match Store::open_with(root, storage::save, storage::read_once) {
             Ok(store) => self.bar.shelf.store = Some(store),
             Err(e) => eprintln!("Shelf: {e}"),
         }
@@ -702,14 +705,10 @@ impl App {
     pub fn drain_shelf(&mut self) -> Result<()> {
         while let Ok(ready) = self.bar.shelf.rx.try_recv() {
             match ready {
-                Ready::Saved {
-                    artifact,
-                    copy,
-                    pin,
-                } => {
-                    let id = artifact.id;
+                Ready::Saved { saved, copy, pin } => {
+                    let id = saved.artifact.id;
                     if let Some(store) = &mut self.bar.shelf.store {
-                        store.insert(artifact)
+                        store.insert(saved.artifact)
                     }
                     if let Some((image, png, from)) = copy {
                         self.clip_image(&image, Some(&png));
@@ -722,8 +721,14 @@ impl App {
                         capture::pin::set_source(pin, id)
                     }
                     self.shelf_changed();
-                    self.notice("Saved to Shelf")
+                    self.notice(if saved.fallback {
+                        capture_storage::FALLBACK
+                    } else {
+                        "Saved to Shelf"
+                    })
                 }
+                Ready::Edited(ticket, saved) => self.editor_saved(ticket, saved),
+                Ready::Recorded(saved) => self.recording_saved(saved),
                 Ready::Png(png) => {
                     if self.bar.writable {
                         clipboard::add_png(self.search.hwnd(), &png);
@@ -1098,13 +1103,15 @@ impl App {
         let Some(writer) = self.bar.shelf.writer() else {
             return self.notice("Couldn’t open the Shelf. Restart Sable and try again.");
         };
+        let custom = self.capture_save_preference();
         self.bar.shelf.spawn(move |tx| unsafe {
             let initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
             let ready = capture::shot(area)
                 .and_then(|(image, _)| {
-                    let (artifact, png) = save_shot(&writer, &image)?;
+                    let (saved, png) =
+                        save_shot_with_meta(&writer, &image, None, None, custom.as_deref())?;
                     Some(Ready::Saved {
-                        artifact,
+                        saved,
                         copy: Some((image, png, area)),
                         pin: None,
                     })
@@ -1116,15 +1123,23 @@ impl App {
             let _ = tx.send(ready);
         })
     }
+    /// Snapshot the choice when Save is pressed. A proof must not even
+    /// resolve the user's Pictures folder.
+    pub fn capture_save_preference(&self) -> Option<String> {
+        self.bar
+            .writable
+            .then(|| self.bar.prefs.capture_folder.clone())
+    }
     /// Keep a picture on the Shelf. `pin` is the pinned capture it is.
     pub fn keep_shot(&mut self, image: Image, pin: Option<isize>) {
         let Some(writer) = self.bar.shelf.writer() else {
             return self.notice("Couldn’t open the Shelf. Restart Sable and try again.");
         };
+        let custom = self.capture_save_preference();
         self.bar.shelf.spawn(move |tx| {
-            let ready = match save_shot(&writer, &image) {
-                Some((artifact, _)) => Ready::Saved {
-                    artifact,
+            let ready = match save_shot_with_meta(&writer, &image, None, None, custom.as_deref()) {
+                Some((saved, _)) => Ready::Saved {
+                    saved,
                     copy: None,
                     pin,
                 },

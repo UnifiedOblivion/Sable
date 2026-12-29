@@ -62,18 +62,35 @@ pub fn worker<T: Send + 'static>(
         result
     })
 }
+/// Start watching before enumerating, on the same apartment that will look
+/// through the Start menu. Even finding its two folders can take time.
+pub(super) fn first_scan() -> Worker<discovery::Inventory> {
+    let id = unsafe { GetCurrentThreadId() };
+    worker(CATALOG_READY, COINIT_APARTMENTTHREADED, move || {
+        discovery::watch(id, RESCAN);
+        discovery::discover()
+    })
+}
+pub(super) fn icons(proof_dir: Option<&std::path::Path>) -> platform_win::icons::Cache {
+    platform_win::icons::Cache::new(
+        unsafe { GetCurrentThreadId() },
+        ICON_READY,
+        proof_dir.is_some(),
+        proof_dir
+            .map(std::path::Path::to_owned)
+            .or_else(storage::data_dir),
+    )
+}
 impl App {
     pub fn watch(&mut self, proof_dir: Option<&std::path::Path>) {
-        let id = unsafe { GetCurrentThreadId() };
-        discovery::watch(id, RESCAN);
-        self.bar.icons = Some(platform_win::icons::Cache::new(
-            id,
-            ICON_READY,
-            proof_dir.is_some(),
-            proof_dir
-                .map(std::path::Path::to_owned)
-                .or_else(storage::data_dir),
-        ));
+        discovery::watch(unsafe { GetCurrentThreadId() }, RESCAN);
+        self.bar.icons = Some(icons(proof_dir));
+    }
+    /// The interactive scan starts before the saved layout makes the bar
+    /// writable. Count the time spent building it towards the same limit.
+    pub(super) fn take_first_scan(&mut self, scan: Worker<discovery::Inventory>, started: f64) {
+        self.scan = Some(scan);
+        self.apps_by = Some(started + APPS_WAIT);
     }
     pub fn scan(&mut self) {
         if self.scan.is_some() {
@@ -653,13 +670,16 @@ fn the_dock_comes_in_with_its_apps() {
         s.dock = None
     }
     let found = vec![one("open"), one("pinned")];
-    app.scan = Some(worker(CATALOG_READY, COINIT_MULTITHREADED, || {
+    let scan = worker(CATALOG_READY, COINIT_MULTITHREADED, || {
         discovery::Inventory {
             apps: found,
             ..Default::default()
         }
-    }));
-    app.apps_by = Some(now() + 60.);
+    });
+    let started = now();
+    assert!(!app.bar.writable);
+    app.take_first_scan(scan, started);
+    assert_eq!(app.apps_by, Some(started + APPS_WAIT));
     app.layout().unwrap();
     let s = app.dock_at;
     // A sample keeps still at the edges of the screen, and saves nothing.

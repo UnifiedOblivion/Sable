@@ -29,6 +29,7 @@
   import Widgets from './pages/Widgets.svelte'
   import Ask from './pages/Ask.svelte'
   import Files from './pages/Files.svelte'
+  import Captures from './pages/Captures.svelte'
   import { describe } from './drawn.svelte'
   import Voice from './Voice.svelte'
   import Agents from './Agents.svelte'
@@ -42,7 +43,7 @@
   import AskHistory from './AskHistory.svelte'
   import { apply, ramp } from './accent'
   import { patchOf, sceneFor, themeAt, themeOf, worn } from './themes'
-  import { ASK, CHAPTERS, FILES, GROUPS, ORDER, PAGES, SIDE, WIDGETS, chapterFor, lookUp, placeOf, provideSettings, type Find, type Patch } from './settings'
+  import { ASK, CAPTURES, CHAPTERS, FILES, GROUPS, ORDER, PAGES, SIDE, WIDGETS, chapterFor, lookUp, placeOf, provideSettings, type Find, type Patch } from './settings'
   import { DEFAULT_HOTKEYS, clockText, everyMinute, send, tempo, web, type ConnectorJob, type HotkeyCapture, type HotkeyKey, type Incoming, type Prefs, type Snapshot, type VoiceJob } from './shell'
 
   const tints: Record<string, number> = { Whisper: .5, Balanced: 1, Defined: 1.7 }
@@ -107,6 +108,9 @@
   // A wide window sets the desktop preview beside the settings: the two-column rule in atelier.css.
   const wide = $derived(room >= 1500)
   const low = $derived(tall < 600)
+  /** The preview is folded away. It is open again on the next page that has one. */
+  let shut = $state(false)
+  $effect(() => { if (!showPreview) shut = false })
   const still = $derived(calm || !prefs?.fades)
   const opaque = $derived(!!prefs?.reduce_transparency || !!(prefs?.follow_windows_transparency && snapshot?.system_opaque))
   const look = $derived(prefs && snapshot ? describe(prefs, snapshot.weather, opaque) : '')
@@ -334,7 +338,7 @@
     const row = document.getElementById('s-' + id)
     const details = row?.closest('details')
     if (details) details.open = true
-    row?.scrollIntoView({ block: ['hotkey', 'app_styles', 'voice_shortcuts'].includes(id) ? 'start' : 'center', behavior: still ? 'auto' : 'smooth' })
+    row?.scrollIntoView({ block: ['hotkey', 'app_styles', 'voice_shortcuts', 'capture_shortcuts'].includes(id) ? 'start' : 'center', behavior: still ? 'auto' : 'smooth' })
     // Someone who came by keyboard goes on from the control they looked for.
     if (keyed) (row?.querySelector<HTMLElement>('button:enabled:not([tabindex="-1"]),input:enabled,select:enabled,textarea') ?? main)?.focus({ preventScroll: true })
     found = id
@@ -395,7 +399,8 @@
       (e.target instanceof HTMLSelectElement && e.target.matches(':is(:open)'))) return
     if (e.key === 'F6') {
       e.preventDefault()
-      const regions = [field, rail?.querySelector<HTMLElement>('button.current'), main]
+      // A capture that is open stands where the page does.
+      const regions = [field, rail?.querySelector<HTMLElement>('button.current'), document.querySelector<HTMLElement>('.window>.viewer') ?? main]
       const current = e.target === field ? 0 : rail?.contains(e.target as Node) ? 1 : 2
       regions[(current + (e.shiftKey ? 2 : 1)) % 3]?.focus({ preventScroll: true })
     } else if (e.altKey && !typing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
@@ -530,9 +535,8 @@
 <div class="window" class:sable class:focus class:dither class:light class:collapsed class:narrow class:drawer={narrow && drawer} class:still class:solid={opaque} class:inset={prefs.inset_sidebar}
   class:mono={iconStyle === 'Outline'} class:tint-icons={iconStyle === 'Accent'} class:tinted={prefs.window_tinting} class:contrast={prefs.increase_contrast}
   class:desktop-focus={focus && prefs.focus_desktop} class:balanced={prefs.balanced_motion} class:animated-icons={prefs.icon_micro_animations && !still} class:steady={prefs.icon_motion === 'Subtle'}
-  class:chaptered={!!chapters} class:reading={scrolled} class:lit={sable && !firm && !!backdrop}
+  class:chaptered={!!chapters} class:shut={shut && showPreview} class:beside={wide && showPreview && !!shown} class:broad={wide && (page === WIDGETS || page === CAPTURES)} class:reading={scrolled} class:lit={sable && !firm && !!backdrop}
   style:--backdrop={sable && backdrop ? `url(${backdrop.url})` : undefined} style:--ground={sable && !firm && backdrop ? backdrop.ground : undefined}
-  style:--ox="{ox}px" style:--oy="{oy}px"
   data-widget-icons={!prefs.widget_icons || prefs.widget_icons === 'Theme' ? (focus && prefs.focus_desktop ? prefs.focus_icons : 'Color') : prefs.widget_icons}
   data-tone={focus ? prefs.focus_tone : undefined} data-edges={focus ? prefs.focus_edges : undefined} data-pattern={dither ? prefs.print_pattern : undefined}
   data-spacing={prefs.settings_density} data-corners={prefs.corner_style}
@@ -603,10 +607,10 @@
   {#if narrow && drawer}<button class="scrim" tabindex="-1" aria-label="Collapse sidebar" onclick={() => drawer = false}></button>{/if}
 
   <main tabindex="-1" bind:this={main} aria-label={PAGES[page].title} bind:clientHeight={view} onscroll={() => scrolled = (main?.scrollTop ?? 0) > 40}>
-    <div class="column" bind:this={column} class:beside={wide && showPreview && !!shown} class:broad={wide && page === WIDGETS}>
+    <div class="column" bind:this={column} class:beside={wide && showPreview && !!shown} class:broad={wide && (page === WIDGETS || page === CAPTURES)}>
       {#if showPreview && shown}
-        <Stage overview={page === 0} tone={beside ? tone : trying?.tone ?? tone} trying={!!trying} versus={beside} agentPage={page === 7} connectorPage={page === 8} snapshot={beside && effective ? effective : shown} {icons} {wallpaper} {time} {light}
-          bind:scene bind:surface scrolled={!wide && scrolled && prefs.preview_layout === 'Automatic'} compact={!wide && prefs.preview_layout === 'Automatic' && (page === 4 || low)} side={wide} room={view} calm={still}
+        <Stage overview={page === 0} tone={beside ? tone : trying?.tone ?? tone} trying={!!trying} versus={beside} agentPage={page === 7} connectorPage={page === 8} snapshot={beside && effective ? effective : shown} {icons} {wallpaper} {time} {light} {ox} {oy}
+          bind:scene bind:surface bind:closed={shut} scrolled={!wide && scrolled && prefs.preview_layout === 'Automatic'} compact={!wide && prefs.preview_layout === 'Automatic' && (page === 4 || low)} side={wide} room={view} calm={still}
           onscene={play} onvoice={page === 4 ? change : undefined}/>
       {:else}<div class="stage absent"></div>{/if}
       {#key page}
@@ -647,6 +651,8 @@
             <Ask/>
           {:else if page === FILES}
             <Files {chapter}/>
+          {:else if page === CAPTURES}
+            <Captures {chapter} {capture} {startCapture} {cancelCapture} {resetKey}/>
           {:else if page === 11}
             <AskHistory bind:this={reader} {prefs} {found} onchange={change}/>
           {:else if page === 12}

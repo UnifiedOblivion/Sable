@@ -331,6 +331,7 @@ impl Long for Rows {
 fn blank(id: i32, part: Part, name: impl Into<String>) -> Element {
     Element {
         id,
+        enabled: true,
         parent: 0,
         part,
         name: name.into(),
