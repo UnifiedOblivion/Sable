@@ -428,6 +428,21 @@ impl App {
     pub fn deed_now(&mut self, line: Line) {
         self.deed_step(line, At::Doing, false)
     }
+    /// A Windows question temporarily takes the place of the setting
+    /// being changed. A result that has arrived meanwhile takes priority.
+    pub(super) fn restore_prompt_step(&mut self, text: &str, step: Step) {
+        let steps = self.deed_steps_mut();
+        if steps.running()
+            && !steps.asks()
+            && steps
+                .run
+                .last()
+                .is_some_and(|s| s.mark == At::Doing && s.says == text)
+        {
+            steps.step_instead(step);
+            self.deed_shown();
+        }
+    }
     /// With `keep` the step before it stays on the list.
     fn deed_step(&mut self, line: Line, mark: At, keep: bool) {
         let face = self.deed_face(line.app.as_deref(), None);

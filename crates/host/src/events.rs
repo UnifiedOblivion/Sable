@@ -2157,28 +2157,7 @@ impl App {
                         }
                         FILES_READY => self.receive_files(),
                         OPEN_FAILED => self.launch_notice(OpenFailure::message(msg.wParam.0)),
-                        WINDOWS_PROMPT => {
-                            use platform_win::shell::Prompt;
-                            let says = if msg.wParam.0 == Prompt::Security as usize {
-                                "A Windows prompt is waiting for you."
-                            } else {
-                                "A Windows prompt is asking for administrator permission."
-                            };
-                            // While Ask is changing a setting its progress
-                            // occupies the place where a notice would go.
-                            if msg.wParam.0 == Prompt::Setting as usize
-                                && self.deed_steps().running()
-                                && !self.deed_steps().asks()
-                            {
-                                self.deed_now(voice::acts::Line {
-                                    says: says.into(),
-                                    app: None,
-                                    at: voice::acts::At::Doing,
-                                })
-                            } else {
-                                self.launch_notice(says)
-                            }
-                        }
+                        WINDOWS_PROMPT => self.windows_prompt(msg.lParam.0, msg.wParam.0),
                         BIN_CHANGED => self.bin_changed(),
                         UPDATE_READY => self.update_ready(),
                         media::READY => self.media_ready(),
@@ -2747,7 +2726,7 @@ impl App {
             self.desk.next(next, self.bar.prefs.light_steps()),
             self.instruments_due(),
             self.extras.next(),
-            self.bar.shelf.notice_until,
+            self.bar.shelf.notice_deadline(),
             self.side_open_at,
             self.side_close_at,
             self.access.look_at,

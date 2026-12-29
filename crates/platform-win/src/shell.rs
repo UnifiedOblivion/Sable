@@ -1,6 +1,9 @@
 //! Shell calls can wait for a person (elevation or a security warning).
 //! Call from a worker, keeping its owner alive through the handoff.
-use std::sync::OnceLock;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    OnceLock,
+};
 use windows::{
     core::{w, Result, HSTRING, PCWSTR},
     Win32::{
@@ -21,12 +24,13 @@ pub enum Prompt {
     Security,
     Administrator,
     Setting,
+    Ended,
 }
 
-fn prompting(kind: Prompt) {
+fn prompting(kind: Prompt, owner: usize) {
     if let Some(&(thread, msg)) = PROMPT.get() {
         unsafe {
-            let _ = PostThreadMessageW(thread, msg, WPARAM(kind as usize), LPARAM(0));
+            let _ = PostThreadMessageW(thread, msg, WPARAM(kind as usize), LPARAM(owner as isize));
         }
     }
 }
@@ -42,7 +46,7 @@ unsafe extern "system" fn owner_message(
     _: usize,
 ) -> LRESULT {
     if msg == WM_ENABLE && w.0 == 0 {
-        prompting(Prompt::Security);
+        prompting(Prompt::Security, id);
     }
     unsafe {
         if msg == WM_NCDESTROY {
@@ -55,9 +59,13 @@ unsafe extern "system" fn owner_message(
 /// A dialog must not disable the Dock, or depend on Search staying visible.
 /// Its owner lives on the calling STA. Only take activation for an explicit
 /// elevation request, while Windows still recognises the initiating click.
-pub(crate) struct Owner(pub HWND);
+pub(crate) struct Owner(pub HWND, usize);
 impl Owner {
     pub fn new(kind: Prompt) -> Self {
+        // Windows can reuse a window handle before the host handles the
+        // close. Keep each question paired with its own completion.
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
         unsafe {
             let window = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
@@ -75,21 +83,22 @@ impl Owner {
             )
             .unwrap_or_default();
             if !matches!(kind, Prompt::Security) {
-                prompting(kind);
+                prompting(kind, id);
                 if !window.is_invalid() {
                     let _ = ShowWindow(window, SW_SHOW);
                     let _ = SetForegroundWindow(window);
                 }
             } else if !window.is_invalid() {
-                let _ = SetWindowSubclass(window, Some(owner_message), 1, 0);
+                let _ = SetWindowSubclass(window, Some(owner_message), id, 0);
                 let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
             }
-            Self(window)
+            Self(window, id)
         }
     }
 }
 impl Drop for Owner {
     fn drop(&mut self) {
+        prompting(Prompt::Ended, self.1);
         if !self.0.is_invalid() {
             unsafe {
                 let _ = DestroyWindow(self.0);

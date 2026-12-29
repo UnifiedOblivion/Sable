@@ -118,6 +118,13 @@ pub enum Copied {
     Image(u32, u32),
     Files(Vec<PathBuf>),
 }
+struct PromptNotice {
+    owner: isize,
+    screen: usize,
+    text: &'static str,
+    until: f64,
+    step: Option<island::steps::Step>,
+}
 pub struct Shelf {
     pub store: Option<Store>,
     /// The pictures of the cells a Notch shows, by artifact.
@@ -144,7 +151,9 @@ pub struct Shelf {
     pub notice_until: Option<f64>,
     /// The display whose Notch shows the notice, and how it stood before.
     pub notice_on: Option<(usize, State)>,
-    pending_launch: Option<(usize, &'static str)>,
+    pending_launch: Option<(usize, &'static str, f64)>,
+    prompts: Vec<PromptNotice>,
+    showing_prompt: Option<isize>,
     /// A Shelf cell is held down: the display, the cell and where.
     pub held: Option<(usize, usize, f32, f32)>,
     /// A Notch opened for files held over it: how it stood before.
@@ -175,11 +184,22 @@ impl Default for Shelf {
             notice_until: None,
             notice_on: None,
             pending_launch: None,
+            prompts: Vec::new(),
+            showing_prompt: None,
             held: None,
             drop_from: None,
             copied: None,
             opened: None,
         }
+    }
+}
+impl Shelf {
+    pub(super) fn notice_deadline(&self) -> Option<f64> {
+        self.notice_until
+            .into_iter()
+            .chain(self.pending_launch.map(|(_, _, until)| until))
+            .chain(self.prompts.iter().map(|p| p.until))
+            .reduce(f64::min)
     }
 }
 /// What an artifact is, in a word, as its Shelf cell says it.
@@ -860,12 +880,7 @@ impl App {
         if self.bar.shelf.notice_until.is_some_and(|at| at <= t) {
             self.end_notice()
         }
-        if let Some((s, text)) = self.bar.shelf.pending_launch {
-            if !self.notice_blocked(s) {
-                self.bar.shelf.pending_launch = None;
-                self.show_notice(s, text.into());
-            }
-        }
+        self.launch_notices(t);
         Ok(())
     }
 
@@ -1447,15 +1462,103 @@ impl App {
             .and_then(|screen| screen.notch.as_ref())
             .is_some_and(|(_, i)| matches!(i.state, State::Active | State::Expanded | State::Steps))
     }
-    /// Speak at once. If another activity owns the Notch, keep only the
-    /// latest launch message to paint when it becomes free.
+    /// The owner can go away before a busy Notch even has room to
+    /// display the question. Its completion belongs to that owner alone.
+    pub(super) fn windows_prompt(&mut self, owner: isize, kind: usize) {
+        use platform_win::shell::Prompt;
+        let at = now();
+        let found = self.bar.shelf.prompts.iter().position(|p| p.owner == owner);
+        if kind == Prompt::Ended as usize {
+            if let Some(i) = found {
+                self.finish_prompt(i);
+                self.launch_notices(at);
+            }
+            return;
+        }
+        if found.is_some() {
+            return;
+        }
+        let text = if kind == Prompt::Security as usize {
+            "A Windows prompt is waiting for you."
+        } else {
+            "A Windows prompt is asking for administrator permission."
+        };
+        let steps = self.deed_steps();
+        let step = if kind == Prompt::Setting as usize && steps.running() && !steps.asks() {
+            steps
+                .run
+                .last()
+                .filter(|s| s.mark == island::steps::At::Doing)
+                .cloned()
+        } else {
+            None
+        };
+        if step.is_some() {
+            self.deed_now(voice::acts::Line {
+                says: text.into(),
+                app: None,
+                at: voice::acts::At::Doing,
+            });
+        } else {
+            self.announce(&island::notice::spoken(text), false);
+        }
+        let screen = self.notice_screen();
+        self.bar.shelf.prompts.push(PromptNotice {
+            owner,
+            screen,
+            text,
+            until: at + 60.,
+            step,
+        });
+        self.launch_notices(at);
+    }
+    fn finish_prompt(&mut self, index: usize) {
+        let prompt = self.bar.shelf.prompts.remove(index);
+        if let Some(step) = prompt.step {
+            self.restore_prompt_step(prompt.text, step);
+        }
+        if self.bar.shelf.showing_prompt == Some(prompt.owner) {
+            self.end_notice();
+        }
+    }
+    fn launch_notices(&mut self, t: f64) {
+        while let Some(i) = self.bar.shelf.prompts.iter().position(|p| p.until <= t) {
+            self.finish_prompt(i);
+        }
+        self.bar
+            .shelf
+            .pending_launch
+            .take_if(|(_, _, until)| *until <= t);
+        // The most recent unanswered question takes precedence. If two
+        // overlap, closing the second brings back the first.
+        if let Some(p) = self
+            .bar
+            .shelf
+            .prompts
+            .iter()
+            .rev()
+            .find(|p| p.step.is_none() && !self.notice_blocked(p.screen))
+        {
+            if self.bar.shelf.showing_prompt != Some(p.owner) {
+                let (owner, screen, text, until) = (p.owner, p.screen, p.text, p.until);
+                self.show_notice(screen, text.into());
+                self.bar.shelf.showing_prompt = Some(owner);
+                self.bar.shelf.notice_until = Some(until);
+            }
+        } else if let Some((s, text, _)) = self.bar.shelf.pending_launch {
+            if !self.notice_blocked(s) {
+                self.bar.shelf.pending_launch = None;
+                self.show_notice(s, text.into());
+            }
+        }
+    }
+    /// Speak at once. A queued launch failure is useful only briefly.
     pub fn launch_notice(&mut self, text: &'static str) {
         let s = self.notice_screen();
         self.announce(&island::notice::spoken(text), false);
-        self.bar.shelf.pending_launch = self.notice_blocked(s).then_some((s, text));
-        if self.bar.shelf.pending_launch.is_none() {
-            self.show_notice(s, text.into());
-        }
+        let at = now();
+        self.bar.shelf.pending_launch = Some((s, text, at + 10.));
+        self.launch_notices(at);
     }
     /// Say something on a resting Notch for a moment: `Saved to Shelf`,
     /// `Copied text`, `Pinned`. A Notch that is open or listening keeps
@@ -1476,6 +1579,7 @@ impl App {
             return;
         }
         let shelf = &mut self.bar.shelf;
+        shelf.showing_prompt = None;
         if shelf.notice_on.is_none() {
             shelf.notice_on = Some((s, island.state))
         }
@@ -1490,6 +1594,7 @@ impl App {
     }
     /// Take the notice down, and put the Notch back as it stood.
     pub fn end_notice(&mut self) {
+        self.bar.shelf.showing_prompt = None;
         self.bar.shelf.notice_until = None;
         let Some((s, before)) = self.bar.shelf.notice_on.take() else {
             return;

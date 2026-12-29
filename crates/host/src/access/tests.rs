@@ -1069,6 +1069,84 @@ fn second_finished_dispatch_survives_a_lost_message() {
 }
 
 #[test]
+fn third_old_launch_failure_does_not_appear_late() {
+    let mut s = shell(Some(false));
+    s.app.island_mut().state = State::Expanded;
+    s.app.launch_notice("Launch failed");
+    s.app.island_mut().state = State::Rest;
+    s.app.shelf_tick(now() + 10.).unwrap();
+    assert!(s.app.island().notice.is_none());
+}
+#[test]
+fn third_finished_prompt_cannot_outlive_its_owner() {
+    use platform_win::shell::Prompt;
+    let mut s = shell(Some(false));
+    s.app.island_mut().state = State::Expanded;
+    s.app.windows_prompt(1, Prompt::Administrator as usize);
+    s.app.windows_prompt(1, Prompt::Ended as usize);
+    s.app.island_mut().state = State::Rest;
+    s.app.shelf_tick(now()).unwrap();
+    assert!(s.app.island().notice.is_none());
+    s.app.windows_prompt(2, Prompt::Security as usize);
+    s.app.windows_prompt(3, Prompt::Administrator as usize);
+    s.app.windows_prompt(2, Prompt::Ended as usize);
+    assert!(s
+        .app
+        .island()
+        .notice
+        .as_deref()
+        .unwrap()
+        .contains("administrator"));
+    s.app.windows_prompt(3, Prompt::Ended as usize);
+    assert!(s.app.island().notice.is_none());
+    s.app.windows_prompt(4, Prompt::Security as usize);
+    s.app.windows_prompt(5, Prompt::Administrator as usize);
+    s.app.windows_prompt(5, Prompt::Ended as usize);
+    assert!(s
+        .app
+        .island()
+        .notice
+        .as_deref()
+        .unwrap()
+        .contains("waiting"));
+    s.app.windows_prompt(4, Prompt::Ended as usize);
+    assert!(s.app.island().notice.is_none());
+}
+#[test]
+fn third_prompt_temporarily_replaces_only_its_own_progress_line() {
+    use platform_win::shell::Prompt;
+    let mut s = shell(Some(false));
+    let line = |says: &str| voice::acts::Line {
+        says: says.into(),
+        app: None,
+        at: voice::acts::At::Doing,
+    };
+    s.app.deed_now(line("Checking"));
+    s.app.windows_prompt(1, Prompt::Setting as usize);
+    assert!(s.app.deed_steps().words().contains("administrator"));
+    s.app.windows_prompt(1, Prompt::Ended as usize);
+    assert_eq!(s.app.deed_steps().words(), "Checking");
+    s.app.windows_prompt(2, Prompt::Setting as usize);
+    s.app.deed_now(line("Next step"));
+    s.app.windows_prompt(2, Prompt::Ended as usize);
+    assert_eq!(s.app.deed_steps().words(), "Next step");
+}
+#[test]
+fn third_prompt_lasts_until_answer_or_timeout() {
+    use platform_win::shell::Prompt;
+    let mut s = shell(Some(false));
+    s.app.windows_prompt(4, Prompt::Security as usize);
+    s.app.shelf_tick(now() + 30.).unwrap();
+    assert!(s.app.island().notice.is_some());
+    s.app.shelf_tick(now() + 60.).unwrap();
+    assert!(s.app.island().notice.is_none());
+    s.app.island_mut().state = State::Steps;
+    s.app.windows_prompt(5, Prompt::Administrator as usize);
+    s.app.island_mut().state = State::Rest;
+    s.app.shelf_tick(now() + 60.).unwrap();
+    assert!(s.app.island().notice.is_none());
+}
+#[test]
 fn second_launch_notice_waits_for_a_resting_notch() {
     let mut s = shell(Some(false));
     for state in [State::Expanded, State::Active, State::Steps] {
