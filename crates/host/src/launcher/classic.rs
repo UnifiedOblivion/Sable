@@ -23,7 +23,11 @@ impl Launcher {
     }
     fn classic_head(&self, c: &Canvas, i: usize, e: &Entry, y: f32, p: Palette) {
         let secondary = p.secondary_ink();
-        let own = kind_heading(e.kind, self.pinning.is_some());
+        let own = if self.direct(e).is_some_and(direct::Target::web) {
+            "WEB"
+        } else {
+            kind_heading(e.kind, self.pinning.is_some())
+        };
         let label = self.sections.get(i).copied().unwrap_or(own);
         if p.focus {
             return c.text(section_title(label), 26., y - 12., 260., 12., 1, secondary);
@@ -59,6 +63,13 @@ impl Launcher {
         }
         if app.is_some_and(|a| !a.windows.is_empty()) {
             c.running(18., mid, 16., true, f32::from(selected), p)
+        }
+        if let Some(d) = self.direct(e) {
+            let x = if compact { 62. } else { 72. };
+            let room = left - x - 65.;
+            c.text(&e.title, x, mid - 8., room, 13.5, 1, WHITE);
+            c.text(&d.detail(), x, mid + 8., room, 12., 0, secondary);
+            return;
         }
         if let Some(info) = e.file_info.as_deref() {
             return self.classic_file(c, e, info, mid, p);

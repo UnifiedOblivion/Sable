@@ -11,6 +11,8 @@ pub const WEATHER_READY: u32 = WM_APP + 31;
 pub const CLOCK_CHANGED: u32 = WM_APP + 67;
 pub const UPDATE_READY: u32 = WM_APP + 45;
 pub const FILES_READY: u32 = WM_APP + 13;
+pub const OPEN_FAILED: u32 = WM_APP + 72;
+pub const WINDOWS_PROMPT: u32 = WM_APP + 73;
 pub const HARDWARE_READY: u32 = WM_APP + 14;
 pub const HARDWARE_DONE: u32 = WM_APP + 15;
 pub const CONTROL_READY: u32 = WM_APP + 12;
@@ -451,17 +453,25 @@ pub fn gpu_probe() -> Result<Window> {
     Ok(win)
 }
 pub fn launch(path: &str, args: &str) -> bool {
-    unsafe {
-        let result = ShellExecuteW(
-            None,
-            w!("open"),
-            &HSTRING::from(path),
-            &HSTRING::from(args),
-            None,
-            SW_SHOWNORMAL,
-        );
-        result.0 as isize > 32
-    }
+    let (path, args) = (path.to_owned(), args.to_owned());
+    hand_off(move || shell::open(&path, &args, "", false).is_ok())
+}
+/// Report failure back to the shell even when the initiating window has
+/// closed by the time Windows answers.
+pub fn hand_off(open: impl FnOnce() -> bool + Send + 'static) -> bool {
+    let thread = unsafe { GetCurrentThreadId() };
+    std::thread::Builder::new()
+        .name("open".into())
+        .spawn(move || unsafe {
+            let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            if !initialized || !open() {
+                let _ = PostThreadMessageW(thread, OPEN_FAILED, WPARAM(0), LPARAM(0));
+            }
+            if initialized {
+                CoUninitialize()
+            }
+        })
+        .is_ok()
 }
 pub fn next_minute() -> f64 {
     let t = unsafe { GetLocalTime() };

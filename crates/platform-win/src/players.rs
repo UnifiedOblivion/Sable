@@ -15,7 +15,7 @@ use windows::{
     core::{HSTRING, PCWSTR, PWSTR},
     Foundation::Uri,
     System::{Launcher, LauncherOptions},
-    Win32::UI::{Shell::*, WindowsAndMessaging::SW_SHOWNORMAL},
+    Win32::UI::Shell::*,
 };
 
 /// What goes on where a list or a song is over.
@@ -361,17 +361,7 @@ pub fn open(app: &Application, link: &str, stopped: &dyn Fn() -> bool) -> bool {
     if own.is_empty() || theirs != Some(own) {
         return false;
     }
-    let done = unsafe {
-        ShellExecuteW(
-            None,
-            windows::core::w!("open"),
-            &HSTRING::from(link),
-            None,
-            None,
-            SW_SHOWNORMAL,
-        )
-    };
-    done.0 as isize > 32
+    crate::shell::open(link, "", "", false).is_ok()
 }
 
 #[cfg(test)]

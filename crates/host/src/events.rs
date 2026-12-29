@@ -338,11 +338,18 @@ impl App {
     }
     fn app_action(&mut self, a: &discovery::Application, action: Action, args: &str) -> bool {
         let ok = match action {
-            Action::New => a.invoke(true, args),
-            Action::Admin => a.elevate(args),
+            Action::Primary | Action::New | Action::Admin => {
+                let (a, args) = (a.clone(), args.to_owned());
+                hand_off(move || {
+                    if action == Action::Admin {
+                        a.elevate(&args)
+                    } else {
+                        a.invoke(action == Action::New, &args)
+                    }
+                })
+            }
             Action::Quit => a.close_windows() > 0,
             Action::Location => a.reveal(),
-            Action::Primary => a.invoke(false, args),
             _ => false,
         };
         if !ok {
@@ -520,7 +527,7 @@ impl App {
             };
             return self.copy_result(&text, false, true);
         }
-        if action == Location && e.file_info.is_some() {
+        if action == Location && self.bar.file_actions(e) {
             if !folders::reveal(std::path::Path::new(&*e.target)) {
                 self.bar.status = "Unable to show this file in its folder".into();
                 return Ok(());
@@ -639,7 +646,6 @@ impl App {
                         self.bar.status = "Browser unavailable".into();
                         return Ok(());
                     }
-                    self.voice(avatar::Mood::Searching);
                     self.bar.remember();
                     return self.close(false, false);
                 }
@@ -698,7 +704,16 @@ impl App {
             self.change_control(i, value);
             return Ok(());
         }
-        if !launch(&e.target, "") {
+        if self.bar.missing(e) {
+            self.bar.refresh();
+            return Ok(());
+        }
+        let opened = if self.bar.file_actions(e) {
+            launcher::direct::open_file(e.target.to_string(), self.bar.is_folder(e))
+        } else {
+            launch(&e.target, "")
+        };
+        if !opened {
             self.bar.status = "Unable to open on this PC".into();
             return Ok(());
         }
@@ -736,7 +751,11 @@ impl App {
         Ok(())
     }
     fn tab(&mut self) -> Result<()> {
-        if self.bar.selected().is_some_and(|e| e.file_info.is_some()) {
+        if self
+            .bar
+            .selected()
+            .is_some_and(|e| self.bar.file_actions(e))
+        {
             return Ok(());
         }
         if self.bar.selected().is_none() && self.bar.answer.is_none() {
@@ -2113,6 +2132,7 @@ impl App {
                         WM_QUIT => return Ok(()),
                         WEB_MESSAGE => self.settings_messages()?,
                         agents::CHANGED => self.refresh_agents(),
+                        agents::DISPATCHED => self.dispatched(),
                         EDITOR_EVENT => self.editor_messages()?,
                         RECORD_EVENT => self.record_messages(),
                         RESCAN => self.scan(),
@@ -2122,6 +2142,12 @@ impl App {
                             self.sync_hub()
                         }
                         FILES_READY => self.receive_files(),
+                        OPEN_FAILED => {
+                            self.notice("Couldn’t open it. Check the path or the default app.")
+                        }
+                        WINDOWS_PROMPT => {
+                            self.notice("Windows is asking for administrator permission.")
+                        }
                         BIN_CHANGED => self.bin_changed(),
                         UPDATE_READY => self.update_ready(),
                         media::READY => self.media_ready(),

@@ -11,6 +11,9 @@ pub mod actor;
 mod answers;
 mod cards;
 mod classic;
+pub(crate) mod direct;
+// Room for a full Windows path in UTF-8, including quoted or encoded names.
+const QUERY_LIMIT: usize = 128 * 1024;
 pub mod keys;
 mod places;
 #[cfg(test)]
@@ -99,6 +102,8 @@ pub struct Launcher {
     pub blink: f32,
     pub scrollbar: f32,
     pub files: Option<crate::live::FileWorker>,
+    destination: Option<direct::Target>,
+    checks: direct::Checks,
     pub(super) file_elapsed: f32,
     live: bool,
     pub search: Search,
@@ -265,6 +270,8 @@ impl Launcher {
             blink: 0.,
             scrollbar: 0.,
             files: None,
+            destination: None,
+            checks: Default::default(),
             file_elapsed: 0.,
             live,
             search,
@@ -469,12 +476,13 @@ impl Launcher {
     /// files arrive. A request to Sable goes before every result.
     pub fn place_web_row(&mut self) {
         let wanted = self.live
+            && self.destination.as_ref().is_none_or(direct::Target::web)
             && self.category == SearchCategory::All
             && self.pinning.is_none()
             && self.answer.is_none()
             && self.query.trim().chars().count() >= 2;
         let web = self.offered("web", wanted, self.web_row);
-        let ask = self.offered(ASK, wanted, self.ask_row);
+        let ask = self.offered(ASK, wanted && self.destination.is_none(), self.ask_row);
         (self.web_row, self.ask_row) = (web.is_some(), ask.is_some());
         let (first, ask) = match ask {
             Some(id) if self.request => (Some(id), None),
@@ -675,7 +683,7 @@ impl Launcher {
         let capacity = if let Some(arg) = &self.argument {
             512usize.saturating_sub(arg.len())
         } else {
-            192usize.saturating_sub(self.query.len() - range.len())
+            QUERY_LIMIT.saturating_sub(self.query.len() - range.len())
         };
         let mut chunk = String::new();
         for ch in text.chars() {
@@ -686,6 +694,10 @@ impl Launcher {
                 c => c,
             };
             if chunk.len() + c.len_utf8() > capacity {
+                if self.argument.is_none() {
+                    self.status = "Too long to paste into Search".into();
+                    return;
+                }
                 break;
             }
             chunk.push(c)
@@ -728,7 +740,8 @@ impl Launcher {
         if let Some(ch) = ch {
             self.select_all = false;
             self.anchor = None;
-            if self.query.len() + ch.len_utf8() > 192 {
+            if self.query.len() + ch.len_utf8() > QUERY_LIMIT {
+                self.status = "Search is full".into();
                 return;
             }
             self.query.insert(self.byte(), ch);
@@ -830,11 +843,24 @@ impl Launcher {
         self.scroll = Spring::default();
         self.scroll_to = 0.;
         let had_result = self.full_answer();
-        self.work_out();
+        self.destination = direct::Target::parse(&self.query).filter(|d| {
+            self.live
+                && self.pinning.is_none()
+                && (self.category == SearchCategory::All
+                    || (self.category == SearchCategory::Files && !d.web()))
+        });
+        if self.destination.is_some() {
+            self.answer = None;
+        } else {
+            self.work_out();
+        }
         if !had_result && self.full_answer() {
             self.result_in = Spring::default();
         }
-        if let Some(kinds) = category_kinds(self.category).filter(|_| self.query.trim().is_empty())
+        if self.destination.is_some() {
+            self.put_destination();
+        } else if let Some(kinds) =
+            category_kinds(self.category).filter(|_| self.query.trim().is_empty())
         {
             self.search.browse(kinds);
         } else {
@@ -848,7 +874,7 @@ impl Launcher {
             self.group()
         }
         (self.web_row, self.ask_row) = (false, false);
-        self.request = self.is_request();
+        self.request = self.destination.is_none() && self.is_request();
         self.place_web_row();
         self.file_elapsed = 0.;
         if let Some(worker) = &mut self.files {
@@ -856,6 +882,7 @@ impl Launcher {
                 self.search.generation,
                 // No file search for a sum, nor while picking for the Dock.
                 if self.answer.is_some()
+                    || self.destination.is_some()
                     || self.pinning.is_some()
                     || !matches!(self.category, SearchCategory::All | SearchCategory::Files)
                 {
@@ -1042,11 +1069,9 @@ impl Launcher {
                         .is_some_and(|e| a.id == e.target.as_ref())
                 }) {
                     cache.request(app, true)
-                } else if let Some(e) = self
-                    .search
-                    .entry(hit.id)
-                    .filter(|e| e.kind == Kind::File && !e.target.is_empty())
-                {
+                } else if let Some(e) = self.search.entry(hit.id).filter(|e| {
+                    self.destination.is_none() && e.kind == Kind::File && !e.target.is_empty()
+                }) {
                     cache.request(
                         &Application {
                             id: e.target.to_string(),
@@ -1134,6 +1159,8 @@ impl Launcher {
                 menu::setting_items(self.primary())
             } else if let Some(a) = self.artifact(e) {
                 menu::shelf_items(a.kind)
+            } else if self.file_actions(e) {
+                menu::file_items()
             } else {
                 menu::generic_items(e.kind == Kind::File)
             }
@@ -1188,6 +1215,9 @@ impl Launcher {
         };
         if self.pinning.is_some() {
             return if self.pinned(e) { "Pinned" } else { "Add" };
+        }
+        if self.missing(e) {
+            return "Retry";
         }
         if self.app(e).is_some_and(|a| !a.windows.is_empty()) {
             return "Switch";
@@ -1404,7 +1434,7 @@ impl Launcher {
         !(0.0..0.08).contains(&self.file_elapsed)
     }
     fn has_file(&self) -> bool {
-        self.selected().is_some_and(|e| e.file_info.is_some()) && self.answer.is_none()
+        self.selected().is_some_and(|e| self.file_actions(e)) && self.answer.is_none()
     }
     fn search_progress(&self, c: &Canvas, p: Palette, x: f32, w: f32) -> bool {
         if !self.show_activity() {
@@ -1583,7 +1613,7 @@ impl Launcher {
                         return Some(Hit::Button(*act));
                     }
                 }
-            } else if e.file_info.is_some() {
+            } else if self.file_actions(e) {
                 if self.prefs.preview_paths
                     && inside(self.left() + 17., 242.5, width - self.left() - 34., 35.)
                 {
@@ -1717,6 +1747,9 @@ impl Launcher {
         )
     }
     pub fn state(&self, e: &Entry) -> String {
+        if let Some(d) = self.direct(e) {
+            return d.detail();
+        }
         if e.target.as_ref() == "ms-settings:network-ethernet" {
             return self
                 .network
@@ -1735,6 +1768,22 @@ impl Launcher {
         }
     }
     fn icon(&self, c: &Canvas, e: &Entry, (x, y, w): (f32, f32, f32), sheen: f32, p: Palette) {
+        if let Some(d) = self.direct(e) {
+            if d.web() {
+                return c.meridian_globe(x, y, w, 0.6, self.hue);
+            }
+            return c.glyph(
+                if d.folder() {
+                    Glyph::Folder
+                } else {
+                    Glyph::File
+                },
+                x,
+                y,
+                w,
+                self.hue,
+            );
+        }
         let amp = (std::f32::consts::PI * sheen).sin().max(0.);
         if self
             .artifact(e)
@@ -2215,7 +2264,7 @@ impl Launcher {
                     secondary,
                 )
             } else {
-                c.text(&self.query, x, 31., 8192., 21., 0, WHITE)
+                c.text(&self.query, x, 31., render::INPUT_WIDTH, 21., 0, WHITE)
             }
             if caret && self.has_caret() {
                 self.draw_caret(c, x, hue)
@@ -2716,6 +2765,35 @@ impl Launcher {
                     }
                 };
                 self.button(c, self.control_origin() + dx, bw, act, title);
+            }
+        } else if let Some(d) = self.direct(e) {
+            c.text_center(
+                &d.detail(),
+                x + 12.,
+                212.,
+                w - 24.,
+                12.,
+                0,
+                p.secondary_ink(),
+            );
+            if d.web() {
+                self.button(c, mid - 95., 190., Action::Primary, "Open")
+            } else {
+                if self.prefs.preview_paths {
+                    self.preview_row(
+                        c,
+                        0,
+                        "Path",
+                        &short(&e.target, chars.saturating_sub(5)),
+                        true,
+                    );
+                }
+                if let Some(img) = picture {
+                    let (width, height) = img.original;
+                    self.preview_row(c, 1, "Dimensions", &format!("{width} × {height}"), false)
+                }
+                self.button(c, mid - 135., 112., Action::Primary, self.primary());
+                self.button(c, mid - 15., 150., Action::Location, "Show in folder")
             }
         } else if let Some(info) = e.file_info.as_deref() {
             let mut row = 0;
@@ -3491,7 +3569,7 @@ mod interactions {
         b.paste("文\r\n本");
         assert_eq!((b.query.as_str(), b.cursor), ("a文 本z", 4));
         b.paste(&"😀".repeat(512));
-        assert!(b.query.len() <= 192 && b.query.ends_with('z'));
+        assert_eq!(b.query, format!("a文 本{}z", "😀".repeat(512)));
         b.select_all = true;
         b.paste("");
         assert!(b.select_all);
@@ -3642,6 +3720,22 @@ mod interactions {
         b.leave_pin_mode();
         b.clear_session();
         assert!(b.search.scope.is_none() && b.category == SearchCategory::All);
+    }
+    #[test]
+    fn direct_target_precedes_web_search() {
+        let mut b = populated();
+        b.set(r#"  "C:\Work\Notes for 東京.html"  "#);
+        assert_eq!(
+            b.selected().unwrap().target.as_ref(),
+            r"C:\Work\Notes for 東京.html"
+        );
+        let long = format!("C:/{}notes.html", "illustrations/".repeat(18));
+        b.select_all = true;
+        b.paste(&long);
+        assert_eq!(b.query, long);
+        b.set("https://example.org/notes");
+        assert_eq!(b.selected().unwrap().target.as_ref(), b.query);
+        assert!(b.web_row);
     }
     #[test]
     fn web_row_and_preview_default() {

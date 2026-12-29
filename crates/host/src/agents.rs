@@ -7,6 +7,7 @@ use platform_win::agents::{
 };
 use std::sync::Arc;
 pub const CHANGED: u32 = WM_APP + 32;
+pub const DISPATCHED: u32 = WM_APP + 74;
 #[derive(Default)]
 pub struct Monitor {
     pub watch: Option<Watch>,
@@ -14,6 +15,7 @@ pub struct Monitor {
     pub t3: Option<transport::t3::Observer>,
     pub t3_status: &'static str,
     pub inventory: Inventory,
+    dispatch: Option<live::Worker<std::io::Result<&'static str>>>,
     pub draft: Option<AgentHarness>,
     pub notice: Option<(bool, String)>,
     pub enabled: Vec<AgentHarness>,
@@ -378,9 +380,15 @@ impl App {
                 self.notice("The request has changed. Review it in its own app.")
             }
             self.refresh_agents()
-        } else if (s.observed() && transport::t3::open_thread(s))
-            || transport::focus(s, &self.bar.inventory.apps)
-        {
+        } else if if s.observed() {
+            let session = s.clone();
+            let apps = self.bar.inventory.apps.clone();
+            native::hand_off(move || {
+                transport::t3::open_thread(&session) || transport::focus(&session, &apps)
+            })
+        } else {
+            transport::focus(s, &self.bar.inventory.apps)
+        } {
             if self
                 .screens
                 .get(self.notch_at)
@@ -431,35 +439,47 @@ impl App {
         }
     }
     pub fn dispatch_agent_task(&mut self, task: Task) {
-        if !self.bar.writable || self.ui.tab != webview_settings::AGENTS_PAGE {
+        if !self.bar.writable
+            || self.ui.tab != webview_settings::AGENTS_PAGE
+            || self.agents.dispatch.is_some()
+        {
             return;
         }
-        self.agents.notice = Some(
-            match Store::local().and_then(|store| {
-                task.dispatch(
-                    &self.agents.inventory,
-                    store,
-                    self.agents.t3_status.starts_with("Connected"),
-                )
-            }) {
-                Ok(()) => {
-                    self.agents.draft = None;
-                    self.refresh_agents();
-                    (
-                        true,
-                        format!(
-                            "Dispatched to {}",
-                            if task.host == AgentHost::T3Code {
-                                "T3 Code"
-                            } else {
-                                task.harness.label()
-                            }
-                        ),
-                    )
-                }
-                Err(e) => (false, e.to_string()),
+        let tools = self.agents.inventory.clone();
+        let connected = self.agents.t3_status.starts_with("Connected");
+        self.agents.dispatch = Some(live::worker(
+            DISPATCHED,
+            COINIT_APARTMENTTHREADED,
+            move || {
+                task.dispatch(&tools, Store::local()?, connected)?;
+                Ok(if task.host == AgentHost::T3Code {
+                    "T3 Code"
+                } else {
+                    task.harness.label()
+                })
             },
-        );
+        ));
+    }
+    pub fn dispatched(&mut self) {
+        if !self
+            .agents
+            .dispatch
+            .as_ref()
+            .is_some_and(live::Worker::is_finished)
+        {
+            return;
+        }
+        let Some(done) = self.agents.dispatch.take().and_then(live::Worker::join) else {
+            return;
+        };
+        self.agents.notice = Some(match done {
+            Ok(name) => {
+                self.agents.draft = None;
+                self.refresh_agents();
+                (true, format!("Dispatched to {name}"))
+            }
+            Err(e) => (false, e.to_string()),
+        });
         self.ui.dirty = true
     }
 }

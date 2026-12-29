@@ -445,6 +445,8 @@ pub const VIOLET: u32 = 0x8b7af0;
 pub const LIGHT: u32 = 0xd5d5dc;
 pub const WHITE: u32 = 0xf4f4f6;
 pub const DIM: u32 = 0xa6a6ae;
+/// Keep the field on one line even for a long pasted path.
+pub const INPUT_WIDTH: f32 = 4_194_304.;
 #[derive(Clone, Copy, Debug)]
 pub enum GpuPolicy {
     ImmediateRelease,
@@ -1012,7 +1014,7 @@ impl Renderer {
         }
         let format = self.format(21., 0)?;
         let layout = with_utf16(text, |wide| unsafe {
-            self.write.CreateTextLayout(wide, &format, 8192., 40.)
+            self.write.CreateTextLayout(wide, &format, INPUT_WIDTH, 40.)
         })?;
         *self.input_layout.borrow_mut() = Some((text.to_owned(), layout.clone()));
         Ok(layout)
