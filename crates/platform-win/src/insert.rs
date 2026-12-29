@@ -579,6 +579,8 @@ mod tests {
         ctrl_v_calls: u32,
         restored: bool,
         bump_seq_on_paste: bool,
+        pasted: Option<String>,
+        single_line: bool,
     }
 
     impl MockBackend {
@@ -593,11 +595,16 @@ mod tests {
                 ctrl_v_calls: 0,
                 restored: false,
                 bump_seq_on_paste: false,
+                pasted: None,
+                single_line: false,
             }
         }
     }
 
     impl InsertBackend for MockBackend {
+        fn single_line_field(&self) -> bool {
+            self.single_line
+        }
         fn self_is_elevated(&self) -> bool {
             self.self_elevated
         }
@@ -631,6 +638,7 @@ mod tests {
         }
         fn send_ctrl_v(&mut self) -> bool {
             self.ctrl_v_calls += 1;
+            self.pasted = Some(self.clipboard_text.clone());
             if self.bump_seq_on_paste {
                 self.seq += 1;
                 self.clipboard_text = "user copied something else".into();
@@ -667,16 +675,20 @@ mod tests {
             let mut target = sample_window(1, 42, false);
             target.process = app.into();
             let mut b = MockBackend::new(Some(target.clone()), "");
-            b.bump_seq_on_paste = true;
             let text = "one\r\ntwo\nthree\u{2028}four";
             let desktop = matches!(app, "T3 Code" | "Claude" | "Codex" | "ChatGPT");
             insert_with_backend(Some(&target), text, InsertMode::Paste, &mut b);
             assert_eq!(
-                b.clipboard_text,
-                if desktop { text } else { "one two three four" }
+                b.pasted.as_deref(),
+                Some(if desktop { text } else { "one two three four" })
             );
+            assert!(b.restored);
+            b.single_line = true;
+            insert_with_backend(Some(&target), text, InsertMode::Paste, &mut b);
+            assert_eq!(b.pasted.as_deref(), Some("one two three four"));
             insert_with_backend(Some(&target), text, InsertMode::CopyOnly, &mut b);
             assert_eq!(b.clipboard_text, text);
+            assert_eq!(b.ctrl_v_calls, 2);
         }
     }
 
