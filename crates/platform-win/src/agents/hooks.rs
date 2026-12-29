@@ -483,6 +483,53 @@ pub fn run(name: &str) -> io::Result<()> {
     }
     Ok(())
 }
+fn permission_text(v: &Value) -> String {
+    use std::fmt::Write;
+    let prompt = v["pending_prompt"].as_str();
+    let input = &v["tool_input"];
+    let name = v["tool_name"].as_str().filter(|s| !s.trim().is_empty());
+    if input.is_null() && name.is_none() {
+        return prompt.unwrap_or_default().to_owned();
+    }
+    let name = name.unwrap_or("Tool");
+    let mut text = name.to_owned();
+    if let Some(prompt) = prompt {
+        let _ = write!(text, "\n{prompt}");
+    }
+    if let Some(fields) = input.as_object().filter(|f| !f.is_empty()) {
+        // A command alone describes these two shells only when no other
+        // options (such as running outside the sandbox) affect the call.
+        if prompt.is_none()
+            && matches!(name, "Bash" | "PowerShell")
+            && fields
+                .keys()
+                .all(|k| matches!(k.as_str(), "command" | "description" | "timeout"))
+            && fields.get("description").is_none_or(Value::is_string)
+            && fields.get("timeout").is_none_or(Value::is_number)
+        {
+            if let Some(command) = input["command"].as_str() {
+                return command.to_owned();
+            }
+        }
+        for (key, value) in fields {
+            // Retain JSON escaping for multiline strings and unusual keys.
+            if !key.is_empty()
+                && key
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+            {
+                let _ = write!(text, "\n{key}: {value}");
+            } else {
+                let _ = write!(text, "\n{}: {value}", json!(key));
+            }
+        }
+    } else if !input.is_null() {
+        let _ = write!(text, "\n{input}");
+    } else if prompt.is_none() {
+        return String::new();
+    }
+    text
+}
 fn ingest(
     store: &Store,
     h: AgentHarness,
@@ -812,17 +859,11 @@ fn ingest(
     // A question or a plan is answered where it was asked. There is nothing
     // to approve or deny from here.
     let in_host = matches!(tool, "AskUserQuestion" | "ExitPlanMode");
-    let prompt = v["pending_prompt"]
-        .as_str()
-        .or(v["tool_input"]["command"].as_str())
-        .map(String::from)
-        .unwrap_or_else(|| {
-            format!(
-                "{} {}",
-                v["tool_name"].as_str().unwrap_or("Tool"),
-                v["tool_input"]
-            )
-        });
+    let prompt = if event == "PermissionRequest" {
+        permission_text(v)
+    } else {
+        String::new()
+    };
     if !preserve_waiting {
         s.detail = match s.state {
             Status::Working if !s.model.is_empty() => s.model.clone(),
@@ -1524,6 +1565,46 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
+    fn second_permission_names_the_tool_and_includes_every_option() {
+        for name in ["Bash", "PowerShell"] {
+            let mut v = json!({"tool_name":name, "tool_input":{"command":"cargo test","timeout":100,"description":"Check"}});
+            assert_eq!(permission_text(&v), "cargo test");
+            v["tool_input"]["dangerouslyDisableSandbox"] = json!(true);
+            let text = permission_text(&v);
+            assert!(text.starts_with(&format!("{name}\n")), "{text}");
+            for key in [
+                "timeout",
+                "command",
+                "description",
+                "dangerouslyDisableSandbox",
+            ] {
+                assert!(text.contains(&format!("\n{key}: ")), "{text}");
+            }
+            assert!(text.contains("dangerouslyDisableSandbox: true"));
+        }
+        let mut v = json!({"tool_name":"mcp__service__restart", "tool_input":{"host":"production", "command":"restart"}});
+        let text = permission_text(&v);
+        assert!(
+            text.starts_with("mcp__service__restart\n")
+                && text.contains("host: ")
+                && text.contains("production")
+        );
+        v["pending_prompt"] = json!("Check this");
+        v["tool_input"]["options"] = json!({"targets":[1,2]});
+        let full = permission_text(&v);
+        assert!(
+            full.contains("Check this")
+                && full.contains("production")
+                && full.contains(r#""targets":[1,2]"#)
+        );
+        v["tool_input"]["options"] = json!("x".repeat(1001));
+        assert!(permission_text(&v).len() > 1000);
+        assert_eq!(
+            permission_text(&json!({"pending_prompt":"Run tests"})),
+            "Run tests"
+        );
+    }
+    #[test]
     fn roundtrip() {
         for allow in [false, true] {
             check_reply(allow);
@@ -1532,7 +1613,7 @@ mod tests {
     fn check_reply(allow: bool) {
         let dir = temp();
         let store = Store::at(dir.clone()).unwrap();
-        let data = json!({"session_id":"test","hook_event_name":"PermissionRequest","tool_input":{"command":"cargo test"},"cwd":"C:/Project"});
+        let data = json!({"session_id":"test","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"cargo test"},"cwd":"C:/Project"});
         let stop = Process(unsafe { CreateEventW(None, true, false, None).unwrap() });
         let handle = stop.0 .0 as usize;
         let remote = store.clone();
