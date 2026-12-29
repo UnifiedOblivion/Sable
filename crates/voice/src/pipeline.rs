@@ -1114,59 +1114,145 @@ fn polishes(config: &PipelineConfig) -> bool {
         && config.preferences.voice_mode == VoiceMode::Cloud
 }
 
-/// A dictation's text as it is written: by the model where the style asks
-/// for one and its answer keeps the numbers and the meaning, and by the
-/// local rules otherwise.
-fn clean_dictation(
+/// The same decision the comparison runner records. No take or model
+/// answer is logged by the app.
+pub struct Writing {
+    pub text: String,
+    pub status: &'static str,
+    pub reason: &'static str,
+}
+
+pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Transport) -> Writing {
+    let (model, instructions, ai) = cleanup_plan(config);
+    let style = config.cleanup_style;
+    if style == CleanupStyle::Raw {
+        return Writing {
+            text: cleanup::apply_local(text, style),
+            status: "local",
+            reason: "Raw",
+        };
+    }
+    let (mut screen, prefs) = (config.screen.clone(), &config.preferences);
+    if let Some((_, _, process)) = &config.edit_target {
+        screen.single_line |= platform_win::insert::line_sensitive(process);
+    }
+    let local = cleanup::laid_out(text, style, &screen, prefs);
+    let written = |s: &str| cleanup::finish_dictation(s, style, &screen, prefs);
+    if !ai || too_short(text, config, instructions) || local.is_empty() {
+        return Writing {
+            text: written(&local),
+            status: "local",
+            reason: "No model needed",
+        };
+    }
+    let reply = transport.cleanup(&CleanupRequest {
+        instructions,
+        screen: &screen,
+        model,
+        raw: &local,
+        style,
+        strength: prefs.cleanup_strength,
+        spoken_lists: prefs.spoken_lists,
+        private: prefs.ask_private_hosts,
+    });
+    let Ok(reply) = reply else {
+        return Writing {
+            text: written(&local),
+            status: "refused",
+            reason: "Transport or incomplete answer",
+        };
+    };
+    let rewrite = style != CleanupStyle::Clean || !instructions.is_empty();
+    let (mut result, status, reason) = cleanup::reviewed(
+        &local,
+        &reply,
+        &screen,
+        prefs.cleanup_strength,
+        rewrite,
+        prefs.spoken_lists,
+    );
+    if !rewrite || screen.continues() {
+        result = cleanup::keep_opening(&local, &result);
+    }
+    Writing {
+        text: written(&result),
+        status,
+        reason,
+    }
+}
+
+/// One retry after a rejected revision, sharing a deadline with the first
+/// attempt. Never send a rejected revision back as part of the instruction.
+pub fn edit_selection(
     text: &str,
     config: &PipelineConfig,
     transport: &dyn Transport,
-    model: &str,
-    instructions: &str,
-    ai: bool,
-) -> String {
-    let style = config.cleanup_style;
-    if style == CleanupStyle::Raw {
-        return cleanup::apply_local(text, style);
-    }
-    let (screen, prefs) = (&config.screen, &config.preferences);
-    let written = |text: &str| cleanup::rewrite_dictation(text, screen, prefs);
-    let ask = |raw: &str| {
-        transport
-            .cleanup(&CleanupRequest {
-                instructions,
-                screen,
-                model,
-                raw,
-                style,
-                strength: prefs.cleanup_strength,
-                private: prefs.ask_private_hosts,
-            })
-            .ok()
+    cancel: &AtomicBool,
+) -> Writing {
+    let selection = &config.screen.selection;
+    let single_line = !config.screen.permits_lines()
+        || config
+            .edit_target
+            .as_ref()
+            .is_some_and(|(_, _, app)| platform_win::insert::line_sensitive(app));
+    let asked = cleanup::prepare(text, CleanupStyle::Clean, &config.preferences);
+    let wish = if asked.trim().is_empty() {
+        text
+    } else {
+        &asked
     };
-    let laid = cleanup::laid_out(text, style, screen, prefs);
-    if !ai || too_short(text, config, instructions) {
-        return written(&laid);
-    }
-    if style == CleanupStyle::Clean && instructions.is_empty() {
-        // The Default style: the local rules lay the take out, the model
-        // takes out what was never meant to be written, and each sentence
-        // of the result is used only if what was said is still in it.
-        return match ask(&laid).and_then(|s| cleanup::accepted(&laid, &s, prefs.cleanup_strength)) {
-            Some(better) => written(&cleanup::keep_opening(&laid, &better)),
-            None => written(&laid),
+    let task = cleanup::polish_request(wish).unwrap_or(wish);
+    let model = cleanup_plan(config).0;
+    let budget =
+        (12 + selection.chars().count() as u64 / 110).min(60) * if config.local_ai { 3 } else { 1 };
+    let start = Instant::now();
+    let mut reason = "";
+    for attempt in 0..2 {
+        let seconds = budget.saturating_sub(start.elapsed().as_secs());
+        if seconds < 2 || cancel.load(Ordering::Acquire) {
+            break;
+        }
+        let mut body = crate::http::build_edit_payload(model, task, selection);
+        if single_line {
+            let system = body["messages"][0]["content"].as_str().unwrap_or_default();
+            body["messages"][0]["content"] = format!(
+                "{system}\nThe destination accepts just one line. Do not insert line breaks."
+            )
+            .into();
+        }
+        if attempt > 0 {
+            let system = body["messages"][0]["content"].as_str().unwrap_or_default();
+            body["messages"][0]["content"] = format!("{system}\nThe previous edit failed this check: {reason}. Try again using the original selection.").into();
+        }
+        crate::http::settle(&mut body, config.preferences.ask_private_hosts);
+        let Ok(reply) = transport.chat(body, seconds, &mut |_| true) else {
+            reason = "Edit transport failed";
+            break;
         };
+        let Some(new) = crate::http::edit_response(&reply, selection) else {
+            reason = "Return the complete replacement without commentary";
+            continue;
+        };
+        if single_line && new.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}']) {
+            reason = "Single-line destination";
+            continue;
+        }
+        match cleanup::check_edit(wish, selection, &new) {
+            Ok(()) => {
+                return Writing {
+                    text: new,
+                    status: "used",
+                    reason,
+                }
+            }
+            Err(check) => reason = check,
+        }
     }
-    let prepared = cleanup::prepare(text, style, prefs);
-    ask(&prepared)
-        .as_deref()
-        .map(|s| cleanup::unwrapped(&prepared, s))
-        .filter(|s| {
-            !s.is_empty()
-                && cleanup::numbers_kept(&prepared, s)
-                && cleanup::preserves_intent(&prepared, s)
-        })
-        .map_or_else(|| written(&laid), written)
+    Writing {
+        text: selection.clone(),
+        status: "refused",
+        reason,
+    }
 }
 
 /// The space a take needs before it, so it does not run into the word or
@@ -1244,8 +1330,7 @@ fn retranscribe_with(
     if heard.is_empty() {
         return Err("Nothing was heard in this recording.".into());
     }
-    let (model, instructions, ai) = cleanup_plan(config);
-    let cleaned = clean_dictation(&heard, config, transport, model, instructions, ai);
+    let cleaned = clean_dictation(&heard, config, transport).text;
     Ok((heard, cleaned))
 }
 
@@ -1354,7 +1439,7 @@ fn run_pipeline(
     let style_chip = cleanup::style_label(config.cleanup_style).to_owned();
     match mode {
         Mode::Dictate | Mode::Edit | Mode::EditClipboard(_) => {
-            let (model, instructions, ai) = cleanup_plan(&config);
+            let (_, instructions, ai) = cleanup_plan(&config);
             let ai = ai && !too_short(&text, &config, instructions);
             if config.live_preview && (ai || mode.editing()) {
                 emit(
@@ -1384,44 +1469,20 @@ fn run_pipeline(
                 );
             }
             let cleaned = if mode.editing() {
-                // "Polish this" stands for the full polish a dictation gets.
-                // Any other instruction goes out without its own stumbles, so
-                // "make it shorter, no wait, longer" asks for one thing.
-                let selection = &config.screen.selection;
-                let polish = cleanup::polish_request(&text);
-                let asked = cleanup::prepare(&text, CleanupStyle::Clean, &config.preferences);
-                let asked = if asked.trim().is_empty() {
-                    text.as_str()
-                } else {
-                    asked.as_str()
-                };
-                let mut body =
-                    crate::http::build_edit_payload(model, polish.unwrap_or(asked), selection);
-                crate::http::settle(&mut body, config.preferences.ask_private_hosts);
-                match transport
-                    .complete(body, &mut |_| {})
-                    .ok()
-                    .and_then(|r| crate::http::edit_response(&r, selection))
-                    .and_then(|new| match polish {
-                        // A polish changes nothing that was meant, so it is
-                        // held to what a dictation is.
-                        Some(_) => cleanup::polished(selection, &new),
-                        None => Some(new),
-                    }) {
-                    Some(result) => result,
-                    _ => {
-                        emit(
-                            tx,
-                            wake,
-                            VoiceEvent::Error("Edit failed. Original unchanged.".into()),
-                        );
-                        emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
-                        emit(tx, wake, VoiceEvent::Done);
-                        return;
-                    }
+                let edit = edit_selection(&text, &config, transport.as_ref(), &cancel);
+                if edit.status == "refused" {
+                    emit(
+                        tx,
+                        wake,
+                        VoiceEvent::Error("Edit failed. Original unchanged.".into()),
+                    );
+                    emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
+                    emit(tx, wake, VoiceEvent::Done);
+                    return;
                 }
+                edit.text
             } else {
-                clean_dictation(&text, &config, transport.as_ref(), model, instructions, ai)
+                clean_dictation(&text, &config, transport.as_ref()).text
             };
             if cancel.load(Ordering::Acquire) {
                 emit(tx, wake, VoiceEvent::Phase(Phase::Idle));
@@ -2295,8 +2356,7 @@ mod tests {
             change(&mut config);
             let sent = Arc::new(Mutex::new(vec![]));
             let transport = Polisher(reply, sent.clone());
-            let (model, instructions, ai) = cleanup_plan(&config);
-            let out = clean_dictation(text, &config, &transport, model, instructions, ai);
+            let out = clean_dictation(text, &config, &transport).text;
             let calls = sent.lock().unwrap().len();
             (out, calls)
         };
@@ -2655,7 +2715,7 @@ mod tests {
     fn review_requires_a_choice_and_only_replaces_the_same_field() {
         let saved = ScreenContext {
             edit_field: vec![4, 15],
-            selection: "selected phrase".into(),
+            selection: "The selected phrase.".into(),
             ..Default::default()
         };
         assert!(same_selection(&saved, &saved));
@@ -2681,7 +2741,7 @@ mod tests {
             let worker = std::thread::spawn(move || {
                 let transport = Arc::new(ScriptedTransport {
                     transcript: "Make this shorter".into(),
-                    answer: "Revision".into(),
+                    answer: "Selected phrase.".into(),
                     log: Default::default(),
                 });
                 let wake: WakeFn = Arc::new(|| {});
@@ -2710,13 +2770,13 @@ mod tests {
                     } => {
                         assert!(!copied);
                         assert_eq!(original, saved.selection);
-                        assert_eq!(revision, "Revision");
+                        assert_eq!(revision, "Selected phrase.");
                         reviewed = true;
                         reply.send(decision).unwrap();
                     }
                     VoiceEvent::CopyEdit { text, expected } => {
                         copied = true;
-                        assert_eq!(text, "Revision");
+                        assert_eq!(text, "Selected phrase.");
                         assert_eq!(expected, if mode == Mode::Edit { None } else { Some(44) });
                     }
                     VoiceEvent::Notice(s) => stale = s.contains("Selection changed"),
@@ -2736,11 +2796,11 @@ mod tests {
     }
     #[test]
     fn editing_never_searches_and_refuses_missing_or_changed_selections() {
-        for selection in ["", "selected phrase"] {
+        for selection in ["", "The selected phrase."] {
             let log = Arc::new(Mutex::new(Vec::new()));
             let transport = Arc::new(ScriptedTransport {
                 transcript: "Make this shorter".into(),
-                answer: "Revised".into(),
+                answer: "Selected phrase.".into(),
                 log: log.clone(),
             });
             let mut cfg = PipelineConfig::default();

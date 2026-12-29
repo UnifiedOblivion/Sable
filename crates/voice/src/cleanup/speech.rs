@@ -964,6 +964,28 @@ impl<'a> Line<'a> {
     fn drop_tics(&mut self) {
         let mut i = 0;
         while i < self.len() {
+            // The tag has to end a thought or an aside. "Or whatever
+            // format works" and "or something like that one" have objects.
+            let tag = match (self.k(i), self.k(i + 1)) {
+                ("and", "whatnot") | ("or", "whatever") => 2,
+                ("or", "something") if self.k(i + 2) == "like" && self.k(i + 3) == "that" => 4,
+                _ => 0,
+            };
+            if tag > 0 && i > 0 && !self.ends(i - 1, &['.', '!', '?', ':']) {
+                let end = i + tag;
+                let mark = self.words[end - 1]
+                    .chars()
+                    .last()
+                    .filter(|c| ".,!?;".contains(*c));
+                if end == self.len() || mark.is_some() {
+                    self.bare(i - 1, &[',']);
+                    if let Some(c) = mark {
+                        self.words[i - 1].to_mut().push(c);
+                    }
+                    self.cut(i, end);
+                    continue;
+                }
+            }
             let pair = matches!((self.k(i), self.k(i + 1)), ("you", "know") | ("i", "mean"));
             let single = matches!(self.k(i), "like" | "basically");
             if !(pair || single) {
@@ -1466,7 +1488,10 @@ fn line(raw: &str, rules: Rules) -> String {
                 | "rather"
                 | "on"
         );
-        chatty |= matches!(key, "know" | "mean" | "like" | "basically");
+        chatty |= matches!(
+            key,
+            "know" | "mean" | "like" | "basically" | "whatever" | "whatnot"
+        );
     }
     if said.len() == 0 {
         // "Hmm." can be the whole answer. "Um." never is.
@@ -1482,15 +1507,13 @@ fn line(raw: &str, rules: Rules) -> String {
             String::new()
         };
     }
-    if !rules.light() {
-        if hinted {
-            said.correct();
-        }
-        if chatty {
-            said.drop_tics();
-        }
+    if hinted {
+        said.correct();
     }
-    let mut said = without_restarts(said, rules);
+    if chatty {
+        said.drop_tics();
+    }
+    let mut said = without_restarts(said);
     if rules.smooth && !rules.light() {
         said.join_stops();
     }
@@ -1539,7 +1562,7 @@ fn opens_clause(out: &[Cow<'_, str>], norm: &[KeySpan], at: usize, buf: &str) ->
 /// Work backwards from each possible join. Only discard an exact first
 /// copy, or a clause that stopped before it said anything. Keep the final
 /// copy's punctuation and any newly supplied detail.
-fn without_restarts(said: Line<'_>, rules: Rules) -> Line<'_> {
+fn without_restarts(said: Line<'_>) -> Line<'_> {
     let Line {
         buf: key_buf,
         mut words,
@@ -1555,7 +1578,7 @@ fn without_restarts(said: Line<'_>, rules: Rules) -> Line<'_> {
         let last = end.checked_sub(1).map(|j| out[j].as_ref()).unwrap_or("");
         let pause = stop || last.ends_with([',', '.', '…', '—', '–']);
         let ki = key_at(&key_buf, keys[i]);
-        if !rules.light() && pause {
+        if pause {
             // An abandoned opening with no object can be restated in a
             // different tense. Require the same speaker and a correction or
             // cut-off. Never carry this across a name, negation or condition.
@@ -1625,11 +1648,7 @@ fn without_restarts(said: Line<'_>, rules: Rules) -> Line<'_> {
             norm.push(keys[i]);
             continue;
         }
-        let limit = if rules.light() {
-            0
-        } else {
-            end.min(keys.len() - i).min(24)
-        };
+        let limit = end.min(keys.len() - i).min(24);
         if !last.ends_with(['?', '!', ':', ';']) {
             for n in (2..=limit).rev() {
                 let phrase = &keys[i..i + n];
@@ -1762,11 +1781,7 @@ pub(super) fn repair(raw: &str, rules: Rules) -> String {
     let thorough = rules.strength == CleanupStrength::Thorough;
     let one = |raw: &str| {
         let text = line(raw, rules);
-        if thorough {
-            super::points::merge(text)
-        } else {
-            text
-        }
+        super::points::merge(text, thorough)
     };
     if !raw.contains('\n') {
         return one(raw);

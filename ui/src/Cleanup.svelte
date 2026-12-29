@@ -13,11 +13,11 @@
   const level = $derived(LEVELS.indexOf(s.prefs.cleanup_strength))
   /** Runs of the take, each with the first strength that drops it. */
   const HEARD: [text: string, from?: number][] = [
-    ['Um,', 0], ['send it'], ['Tuesday, no wait,', 1], ['Wednesday.'], ['We,', 0], ['we need the samples.', 2], ['We need the print samples first.'],
+    ['Um,', 0], ['send it'], ['Tuesday, no wait,', 0], ['Wednesday.'], ['We,', 0], ['we need the samples.', 2], ['We need the print samples first.'],
   ]
   // The words as `voice::cleanup` writes them, which `cleanup_corpus.rs` checks.
   const WRITTEN: Record<Strength, string> = {
-    Light: 'Send it Tuesday, no wait, Wednesday. We need the samples. We need the print samples first.',
+    Light: 'Send it Wednesday. We need the samples. We need the print samples first.',
     Balanced: 'Send it Wednesday. We need the samples. We need the print samples first.',
     Thorough: 'Send it Wednesday. We need the print samples first.',
   }
@@ -29,7 +29,7 @@
 <h2>Cleanup<span>Runs on this PC in every style except Raw</span></h2>
 <section>
   <Choice field="cleanup_strength" label="Cleanup strength" off={raw} items={[['Light', 'Light'], ['Balanced', 'Balanced'], ['Thorough', 'Thorough']]}
-    hint={['Drop fillers and stutters. Fix capitals and end punctuation.', 'Also apply your corrections and drop abandoned starts.', 'Also merge a point you made twice, with the details from both.'][level]}/>
+    hint={['Remove filler, false starts and repeats. Keep your corrections and phrasing.', 'Also join thoughts split by a pause.', 'Also combine repeated points that add detail.'][level]}/>
   <div class="take" class:raw>
     <div class="line">
       <b><Icon name="mic" size={14}/>Heard</b>
@@ -41,7 +41,7 @@
       <output>{count(written)} of {SAID} words</output>
     </div>
   </div>
-  <Toggle field="spoken_lists" label="Turn spoken lists into lists" off={raw} hint="“First, milk. Second, bread. Third, eggs.” becomes a numbered list. Three or more items count as one."/>
+  <Toggle field="spoken_lists" label="Turn spoken lists into lists" off={raw} hint="Give three or more steps or requests their own lines. Short phrases stay together."/>
 </section>
 
 <style>

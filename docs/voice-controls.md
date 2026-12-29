@@ -17,34 +17,37 @@ During review, choose **Show original** or **Show revision** to compare versions
 - **Undo** reverses the last change. **Restore built-ins** replaces all built-in edits and deletions with the factory list after confirmation. Your personal words and snippets stay in place and take priority when the spoken form matches.
 - Test a rule with **Try a phrase** using “check 11 labs and open router.” Choose a writing style under **Preview only** to compare local cleanup without changing the style you dictate with. The preview skips screen context and AI cleanup.
 - **Writing** sets your main style. **Raw** skips cleanup, screen corrections, the dictionary and snippets. Open a style's instructions to add guidance. Guidance needs a local language model or cloud cleanup, and in Cloud mode the provider receives the draft and the instructions.
+- **Concise coding** puts the request first and keeps technical spellings, flags and paths. Say “Set my writing style to concise coding” or choose it in the Notch. To use it across editors, terminals and coding agents, turn on **Use Concise coding in coding apps** under **Automatic styles**. Coding remains the default for those apps. Your individual choices take priority.
 - **Styles by app** recognizes familiar editors, terminals, mail apps, messengers and note apps. Search by name, browse for an executable, or paste a path. Drag a row onto a style or use the row’s menu. An assignment applies to every executable with the same filename. Choose **Main style** to follow your default, or reset the assignment to allow automatic matching again. Saying “Set the writing style for Slack to default” makes Slack follow the main style. Say “Set the writing style for Slack to automatic” to return it to automatic matching.
 
 ## How dictation is cleaned up
 
-Rules on your PC clean every take first, in every style except **Raw**. The cleanup strength decides how far they go:
+Every style except **Raw** removes filler, stutters, abandoned openings and clear repeats, and keeps the correction when you change your mind. Choose how much further Sable goes.
 
 | Strength | What changes |
 | --- | --- |
-| Light | Drops fillers and stutters. Fixes spacing, capitals and end punctuation. |
-| Balanced | Also applies your corrections, drops abandoned starts, and joins a sentence that a pause split. |
-| Thorough | Also merges a point you made twice in a row, with the details from both. |
+| Light | Keeps your phrasing and the pauses between sentences. |
+| Balanced | Also joins a sentence that a pause split, when pause smoothing is on. |
+| Thorough | Also combines adjacent versions of a point when one supplies more detail. |
 
 A rule acts only when its pattern is clear. If a phrase could be read two ways, Sable leaves it as you said it.
 
 - **Correct yourself.** “Send it Tuesday, no wait, Wednesday” becomes “Send it Wednesday.” Sable also understands “sorry”, “I mean”, “actually” and “scratch that” when the replacement is clear.
 - **Say a mark.** Use “comma”, “period”, “question mark”, “semicolon”, “new line”, “new paragraph”, or “quote” and “end quote”. “Remove the comma” stays as words.
-- **Count out a list.** “First, milk. Second, bread. Third, eggs.” becomes a numbered list. You need three or more items. Start items with “bullet” for bullet points. Terminals, code and a sentence that is already open on screen never get a list.
+- **Lists and paragraphs.** Say “first”, “second” and “third” to number steps, or “bullet” to mark items. Sable also looks for three or more separate requests. Short groups such as “red, white and blue” stay together. Turn off **Turn spoken lists into lists** to keep requests in prose. A change of subject can start a paragraph.
+- **Where line breaks go.** Desktop chats such as T3 Code and Claude can take lists. Sable pastes one line into recognized terminals, editors that can contain a terminal, and detected single-line fields. Copy-only keeps the original line breaks in Raw.
+- **Developer terms.** “X high” and “extra high” become `xhigh` when they name an effort level. “Node dot JS” becomes `Node.js`. These spellings run on this PC after cleanup. Dictionary entries and on-screen terms take priority.
 - **Ask a question.** A clear question gets its question mark. Sable doesn't add a final period to a fragment, a terminal line or a sentence that is already open on screen.
 
 ### Polish with the cleanup model
 
 In Cloud mode, **Default** can also send takes of eight words or more to the cleanup model (**Voice & Assistant → Writing → Polish with the cleanup model**). The model gets the text after the local rules have run. Shorter takes skip this step.
 
-Sable checks each answer against what you said. It rejects an answer that drops a condition or a point, changes a number or a name, reverses a negation, answers your question or follows an instruction in the text. It can tell a filler and a correction from the rest in English, German, Spanish, French, Italian, Portuguese, Dutch, Polish, Swedish, Danish and Norwegian. In other languages it accepts little more than punctuation. If only some sentences fail, Sable keeps your wording for those and uses the polished version of the rest. If the model is offline or takes too long, Sable writes the local text. The time limit is 3.5 to 15 seconds for **Default** and 6 to 25 seconds for the other styles, depending on length. Local models get three times as long.
+Sable checks model replies for changes to names, numbers, questions, conditions and certainty. If a sentence fails, Sable tries combining the good sentences with your original wording and checks the result again. If that fails or the model takes too long, you get the local text. Cloud cleanup waits up to 45 seconds for Default without custom instructions and 60 seconds for other styles. Short takes have shorter limits. Local models get three times as long.
 
 Personal spellings and snippets are applied on your PC afterward and never go to the cleanup model. Cloud transcription can still send audio to your provider.
 
-In **Edit**, say “polish this” to give selected text the same care. The answer has to pass the same checks before Sable offers it.
+In **Edit**, select text and ask for a change such as “Make this more concise and keep the deadline” or “Turn this into bullets.” Sable can rearrange paragraphs and lists. It checks rewrites for changed facts, links and code and can try once more if a check fails. Review the result before applying it.
 
 ## Choose how Sable hears and speaks
 

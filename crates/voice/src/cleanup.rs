@@ -6,6 +6,8 @@ mod lists;
 mod marks;
 mod points;
 mod prompt;
+mod revision;
+pub(crate) use revision::{check_edit, reviewed};
 mod speech;
 mod tokens;
 mod tongue;
@@ -357,6 +359,9 @@ fn tidy_words(input: &str, drop_hedges: bool, preserve_case: bool) -> String {
         }
         joined_raw.push_str(word);
     }
+    if preserve_case && !drop_hedges {
+        return joined_raw;
+    }
     let joined = fix_punctuation_spacing(&joined_raw);
     let cleaned = if drop_hedges {
         let hedged = remove_phrase_hedges(&joined);
@@ -450,6 +455,12 @@ pub fn laid_out(
     {
         let stops = screen.style == AppStyle::Neutral && style != CleanupStyle::Casual;
         marks::finish(&mut text, stops);
+    }
+    if !screen.permits_lines() {
+        return platform_win::insert::one_line(&text);
+    }
+    if !screen.continues() {
+        text = lists::paragraphs(text);
     }
     text
 }
@@ -572,22 +583,9 @@ fn style_words(raw: &str, style: CleanupStyle) -> String {
         CleanupStyle::Concise => tidy_words(raw, true, false),
         CleanupStyle::Email => format_email_layout(&tidy_words(raw, false, false)),
         CleanupStyle::Formal => tidy_words(raw, true, false),
-        CleanupStyle::Notes => tidy_words(raw, false, false)
-            .split_inclusive(['.', '!', '?'])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| format!("• {s}"))
-            .collect::<Vec<_>>()
-            .join("\n"),
+        CleanupStyle::Notes => tidy_words(raw, false, false),
         CleanupStyle::Code | CleanupStyle::ConciseCode => {
-            let foreign = speech::foreign(raw);
-            format_code_spoken_tokens(
-                &collapse_whitespace(raw)
-                    .split_whitespace()
-                    .filter(|w| foreign || !is_filler(w))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            )
+            format_code_spoken_tokens(&tidy_words(raw, false, true))
         }
     }
 }
@@ -742,7 +740,7 @@ pub(crate) fn prepare(raw: &str, style: CleanupStyle, prefs: &Preferences) -> St
 }
 
 fn repaired(raw: &str, style: CleanupStyle, rules: speech::Rules) -> String {
-    if matches!(style, CleanupStyle::Raw | CleanupStyle::Code) {
+    if style == CleanupStyle::Raw {
         return raw.into();
     }
     speech::repair(raw, rules)
@@ -781,7 +779,25 @@ pub fn dictation(
     if style == CleanupStyle::Raw {
         return apply_local(raw, style);
     }
-    rewrite_dictation(&laid_out(raw, style, screen, prefs), screen, prefs)
+    finish_dictation(&laid_out(raw, style, screen, prefs), style, screen, prefs)
+}
+
+pub(crate) fn finish_dictation(
+    raw: &str,
+    style: CleanupStyle,
+    screen: &ScreenContext,
+    prefs: &Preferences,
+) -> String {
+    if style != CleanupStyle::ConciseCode || screen.continues() {
+        return rewrite_dictation(raw, screen, prefs);
+    }
+    let mut direct = revision::direct(raw);
+    if prefs.spoken_lists && screen.permits_lines() {
+        if let Some(list) = with_lists(&direct) {
+            direct = list;
+        }
+    }
+    rewrite_dictation(&direct, screen, prefs)
 }
 
 /// The words so far, while the speaker is still talking. Only a finished
@@ -801,7 +817,12 @@ pub fn dictation_so_far(
 }
 
 pub fn rewrite_dictation(raw: &str, screen: &ScreenContext, prefs: &Preferences) -> String {
-    rewrite(raw, &screen.terms, Some(prefs))
+    let written = rewrite(raw, &screen.terms, Some(prefs));
+    if screen.permits_lines() {
+        written
+    } else {
+        platform_win::insert::one_line(&written)
+    }
 }
 
 fn layout_line(
@@ -843,8 +864,7 @@ fn layout(raw: &str, style: CleanupStyle, screen: &ScreenContext, lists: bool) -
     let continued = screen.continues();
     // A new line runs a command in a terminal, and a list cannot start in
     // the middle of a sentence.
-    let lists =
-        lists && !continued && screen.style != AppStyle::Technical && style != CleanupStyle::Code;
+    let lists = lists && !continued && screen.permits_lines();
     let style = if style == CleanupStyle::Clean && screen.style == AppStyle::Email {
         CleanupStyle::Email
     } else {
@@ -888,7 +908,12 @@ fn layout(raw: &str, style: CleanupStyle, screen: &ScreenContext, lists: bool) -
             }
             Some((mark, item)) => {
                 out.push_str(mark);
-                out.push_str(&layout_line(item, 0, false, CleanupStyle::Clean, screen));
+                let item_style = if style.coding() {
+                    style
+                } else {
+                    CleanupStyle::Clean
+                };
+                out.push_str(&layout_line(item, 0, false, item_style, screen));
             }
             None => out.push_str(&layout_line(line, i, continued, style, screen)),
         }
@@ -900,13 +925,15 @@ fn with_lists(text: &str) -> Option<String> {
     let mut found = false;
     let lines: Vec<_> = text
         .split('\n')
-        .map(|line| match lists::lay_out(line) {
-            Some(laid) => {
-                found = true;
-                std::borrow::Cow::Owned(laid)
-            }
-            None => line.into(),
-        })
+        .map(
+            |line| match lists::lay_out(line).or_else(|| lists::implicit(line)) {
+                Some(laid) => {
+                    found = true;
+                    std::borrow::Cow::Owned(laid)
+                }
+                None => line.into(),
+            },
+        )
         .collect();
     found.then(|| lines.join("\n"))
 }
@@ -1035,6 +1062,60 @@ fn compiled_rules(prefs: &Preferences) -> std::sync::Arc<CompiledRules> {
     compiled
 }
 
+/// Only unambiguous spoken spellings. A height or a grade is not an
+/// effort setting. Look no farther than the neighbouring clause.
+fn developer_term(before: &str, tail: &str) -> Option<(usize, &'static str)> {
+    for (spoken, written) in [
+        ("node dot js", "Node.js"),
+        ("x high", "xhigh"),
+        ("x-high", "xhigh"),
+        ("xhigh", "xhigh"),
+        ("extra high", "xhigh"),
+        ("extra-high", "xhigh"),
+    ] {
+        if !tail
+            .get(..spoken.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(spoken))
+        {
+            continue;
+        }
+        let rest = &tail[spoken.len()..];
+        if rest.starts_with(|c: char| c.is_alphanumeric() || "_-/\\@".contains(c))
+            || rest
+                .strip_prefix('.')
+                .is_some_and(|s| s.starts_with(char::is_alphanumeric))
+        {
+            continue;
+        }
+        if written == "xhigh" {
+            let boundary = ['.', '\n', '?', '!', ';'];
+            let left = before.rsplit(boundary).next()?.to_ascii_lowercase();
+            let right = rest.split(boundary).next()?.to_ascii_lowercase();
+            let before = left.split_whitespace().rev().take(6).map(strip_edge_punct);
+            let after = right.split_whitespace().take(4).map(strip_edge_punct);
+            let level = |w: &str| matches!(w, "effort" | "reasoning");
+            let agent =
+                |w: &str| matches!(w, "agent" | "agents" | "subagent" | "subagents" | "codex");
+            let mode = before.clone().take(4).any(level) || after.clone().take(2).any(level);
+            let setting = before
+                .clone()
+                .next()
+                .is_some_and(|w| matches!(w, "at" | "on" | "use" | "to" | "with" | "using"))
+                && before.clone().any(agent);
+            let subject = after
+                .clone()
+                .next()
+                .is_some_and(|w| agent(w) || matches!(w, "for" | "on" | "with"))
+                && after.clone().any(agent);
+            if !(mode || setting || subject) {
+                continue;
+            }
+        }
+        return Some((spoken.len(), written));
+    }
+    None
+}
+
 // Explicit entries take precedence over inferred spellings. Write each
 // replacement straight to output so it can never trigger a second expansion.
 fn rewrite(input: &str, terms: &[String], prefs: Option<&Preferences>) -> String {
@@ -1063,7 +1144,7 @@ fn rewrite(input: &str, terms: &[String], prefs: Option<&Preferences>) -> String
         .collect();
     let rules = prefs.map(compiled_rules);
     let has_rules = rules.as_ref().is_some_and(|r| r.has_rules);
-    if !has_rules && terms.is_empty() {
+    if !has_rules && terms.is_empty() && prefs.is_none() {
         return input.into();
     }
     let mut output = String::with_capacity(input.len());
@@ -1126,6 +1207,27 @@ fn rewrite(input: &str, terms: &[String], prefs: Option<&Preferences>) -> String
             {
                 if let Some((n, replacement)) = screen_match(tail, &terms, &mut screen_key) {
                     output.push_str(replacement);
+                    tail = &tail[n..];
+                    boundary = false;
+                    continue;
+                }
+            }
+            if let Some(prefs) = prefs.filter(|_| matches!(lead, 'x' | 'e' | 'n')) {
+                if let Some((n, spelling)) =
+                    developer_term(&input[..input.len() - tail.len()], tail)
+                {
+                    let key = normalized(spelling);
+                    let personal = prefs
+                        .dictionary
+                        .iter()
+                        .find(|p| normalized(&p.spoken) == key);
+                    let screen = terms.iter().find(|t| t.key == key);
+                    output.push_str(
+                        personal
+                            .map(|p| p.written.as_str())
+                            .or_else(|| screen.map(|t| t.text))
+                            .unwrap_or(spelling),
+                    );
                     tail = &tail[n..];
                     boundary = false;
                     continue;
