@@ -361,7 +361,12 @@ class Player : Window
             Word("Delete “" + song.Title + "” from Library", "„" + song.Title + "“ löschen"),
             delegate { Say("DELETED"); }));
         if (Touch("menu"))
+        {
+            // The player can try Add before Share. Dismiss either submenu on
+            // opening, even if the dispatcher's 60 ms timer has not run yet.
             share.SubmenuOpened += delegate { menu.IsOpen = false; };
+            add.SubmenuOpened += delegate { menu.IsOpen = false; };
+        }
     }
 
     // ---- Pages ----
