@@ -534,7 +534,17 @@ pub fn permission_text(harness: AgentHarness, v: &Value) -> String {
             if codex && key == "description" && input["command"].is_string() {
                 text.push('\n');
             }
-            if !key.is_empty()
+            // A plain name for the three fields of a file edit, unless the
+            // tool has a field of that very name.
+            let plain = match key.as_str() {
+                "file_path" => "File",
+                "old_string" => "Old",
+                "new_string" => "New",
+                _ => key.as_str(),
+            };
+            if plain != key && !fields.contains_key(plain) {
+                let _ = write!(text, "\n{plain}:");
+            } else if !key.is_empty()
                 && key
                     .chars()
                     .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
@@ -545,7 +555,7 @@ pub fn permission_text(harness: AgentHarness, v: &Value) -> String {
             }
             match value {
                 // Align continuation lines under the field. Even a line
-                // beginning with "new_string:" is then part of this value.
+                // beginning with "New:" is then part of this value.
                 Value::String(s) if s.contains(['\r', '\n']) => {
                     for line in s.replace("\r\n", "\n").replace('\r', "\n").split('\n') {
                         let _ = write!(text, "\n    {line}");
@@ -1633,16 +1643,24 @@ mod tests {
         let v = json!({"tool_name":"Edit","tool_input":{
             "file_path":r"C:\Studio\draft.txt",
             "new_string":"new \"title\"",
-            "old_string":"one\r\nnew_string: still old\rthree\n",
+            "old_string":"one\r\nNew: still old\rthree\n",
             "also":false,"empty":null,"change":{"keep":["a","b"]}
         }});
         assert_eq!(
             permission_text(AgentHarness::Claude, &v),
             concat!(
-                "Edit\nfile_path: C:\\Studio\\draft.txt\n",
-                "old_string:\n    one\n    new_string: still old\n    three\n    \n",
-                "new_string: new \"title\"\nalso: false\nchange: {\"keep\":[\"a\",\"b\"]}"
+                "Edit\nFile: C:\\Studio\\draft.txt\n",
+                "Old:\n    one\n    New: still old\n    three\n    \n",
+                "New: new \"title\"\nalso: false\nchange: {\"keep\":[\"a\",\"b\"]}"
             )
+        );
+    }
+    #[test]
+    fn a_plain_label_never_doubles_a_field_of_that_name() {
+        let v = json!({"tool_name":"Edit","tool_input":{"old_string":"a","Old":"b"}});
+        assert_eq!(
+            permission_text(AgentHarness::Claude, &v),
+            "Edit\nold_string: a\nOld: b"
         );
     }
     #[test]
