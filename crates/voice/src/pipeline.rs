@@ -1177,7 +1177,7 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
     };
     let reply = prepare_answer(&reply);
     let check = |source: &str, answer: &str| {
-        if command {
+        if command || cleanup::command::introduced(source, answer, &screen) {
             return cleanup::command::check(source, answer);
         }
         cleanup::reviewed(

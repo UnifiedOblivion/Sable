@@ -2,13 +2,95 @@
 //! options. The model can resolve grouping, but cannot add a symbol.
 use super::{CleanupStyle, ScreenContext};
 
+fn prose(s: &str) -> bool {
+    let mut words = s.split_whitespace();
+    let first = words.next().unwrap_or_default().to_ascii_lowercase();
+    let second = words.next().unwrap_or_default().to_ascii_lowercase();
+    matches!(
+        second.as_str(),
+        "is" | "are" | "was" | "were" | "has" | "can" | "should"
+    ) || "i i'm we you the a please why what how can could would when which where if
+    explain tell show help summarize describe check review fix find look read write keep add
+    change update make use do don't first then list delete run open compare rename build
+    generate test give bring send let implement refactor"
+        .split_whitespace()
+        .any(|w| w == first.trim_end_matches([',', ':']))
+        || s.ends_with(['?', '!'])
+        || s.contains(". ")
+        || s.contains(", ")
+        || words.any(|w| {
+            matches!(
+                w,
+                "please"
+                    | "the"
+                    | "my"
+                    | "can"
+                    | "should"
+                    | "is"
+                    | "are"
+                    | "what"
+                    | "before"
+                    | "because"
+            )
+        })
+}
+
+fn terminal(screen: &ScreenContext) -> bool {
+    platform_win::insert::line_sensitive(&screen.app)
+        || (screen.field_lines == platform_win::insert::FieldLines::Single || screen.single_line)
+            && (screen.app.is_empty() || platform_win::insert::embedded_terminal(&screen.app))
+}
+
 pub(crate) fn active(s: &str, style: CleanupStyle, screen: &ScreenContext) -> bool {
-    (style.coding() || !screen.permits_lines()) && line(s)
+    if s.is_empty() || s.contains(['\n', '\r']) {
+        return false;
+    }
+    if line(s) {
+        return true;
+    }
+    !prose(s)
+        && (terminal(screen)
+            || style.coding()
+                && s.split_whitespace().skip(1).any(|w| {
+                    w.starts_with('-')
+                        || matches!(w, "dash" | "hyphen" | "backslash" | "slash" | "pipe")
+                }))
+}
+
+// A free-form prompt can be polished at a terminal. It cannot turn
+// into a command or acquire a new switch, path, wildcard or operator.
+pub(crate) fn introduced(source: &str, answer: &str, screen: &ScreenContext) -> bool {
+    if !terminal(screen) {
+        return false;
+    }
+    if line(answer) || !prose(answer) && !answer.ends_with('.') {
+        return true;
+    }
+    let syntax = |s: &str| {
+        s.split_whitespace()
+            .filter(|w| {
+                let word = w.trim_end_matches(['.', ',', '!', '?']);
+                word.contains([
+                    '/', '\\', '@', '=', '*', '&', '|', '~', '>', '<', '$', ';', '%', '^', '#',
+                    '+', '_', '.', '\x60',
+                ]) || word.starts_with('-')
+                    || word.contains(':') && !word.ends_with(':')
+            })
+            .map(|w| w.trim_end_matches(['.', ',', '!', '?']).to_lowercase())
+            .collect::<Vec<_>>()
+    };
+    syntax(source) != syntax(answer)
 }
 fn line(s: &str) -> bool {
     let mut words = s.split_whitespace();
     let first = words.next().unwrap_or_default().to_ascii_lowercase();
     let next = words.next().unwrap_or_default().to_ascii_lowercase();
+    if matches!(
+        next.as_str(),
+        "is" | "are" | "was" | "were" | "has" | "should"
+    ) {
+        return false;
+    }
     let tool = [
         "git",
         "rm",
@@ -46,6 +128,19 @@ fn line(s: &str) -> bool {
         "grep",
         "findstr",
         "uname",
+        "sudo",
+        "kubectl",
+        "terraform",
+        "helm",
+        "winget",
+        "systemctl",
+        "chmod",
+        "chown",
+        "del",
+        "rmdir",
+        "scp",
+        "netstat",
+        "taskkill",
     ]
     .contains(&first.as_str())
         || first == "go"
@@ -156,9 +251,9 @@ pub(crate) fn spoken(text: String) -> String {
     text
 }
 
-// Keep arguments as separate words. Only punctuation ignores surrounding
-// spaces. A second reading permits CamelCase cmdlets and grouped short flags.
-fn row(text: &str, spoken: bool, camel: bool, grouped: bool) -> Vec<String> {
+// Keep the program name and signs. Arguments can be joined, and the
+// second reading permits internal hyphens and grouped short flags.
+fn row(text: &str, spoken: bool, joined: bool, grouped: bool) -> Vec<String> {
     let mut out = Vec::new();
     let mut input = text.split_whitespace().peekable();
     while let Some(word) = input.next() {
@@ -190,20 +285,23 @@ fn row(text: &str, spoken: bool, camel: bool, grouped: bool) -> Vec<String> {
             continue;
         }
         let mut start = 0;
-        let mut lower = false;
+
         for (i, c) in word.char_indices() {
             let symbol = !c.is_alphanumeric();
-            if symbol || camel && lower && c.is_uppercase() {
+            if symbol {
                 if start < i {
                     out.push(word[start..i].to_lowercase())
                 }
                 start = i;
-                if symbol {
+                if !(joined
+                    && c == '-'
+                    && word[..i].ends_with(char::is_alphanumeric)
+                    && word[i + 1..].starts_with(char::is_alphanumeric))
+                {
                     out.push(c.to_string());
-                    start += c.len_utf8();
                 }
+                start += c.len_utf8();
             }
-            lower = c.is_lowercase();
         }
         if start < word.len() {
             out.push(word[start..].to_lowercase())
@@ -245,15 +343,15 @@ fn matches(source: &str, answer: &str) -> bool {
     if answer.is_empty() || answer.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}']) {
         return false;
     }
-    for (camel, grouped) in [(false, false), (true, false), (false, true), (true, true)] {
-        let old = row(source, true, camel, false);
-        let mut new = row(answer, false, camel, grouped);
+    for (joined, grouped) in [(false, false), (true, false), (false, true), (true, true)] {
+        let old = row(source, true, joined, false);
+        let mut new = row(answer, false, joined, grouped);
         for quote in ["\"", "'"] {
             if !old.iter().any(|w| w == quote) && quotes_wrap_arguments(answer, quote) {
                 new.retain(|w| w != quote)
             }
         }
-        if old == new {
+        if old.first() == new.first() && old.concat() == new.concat() {
             return true;
         }
     }
@@ -308,6 +406,12 @@ pub(crate) fn local(s: &str) -> String {
             && next.len() == 1
             && next.starts_with(char::is_alphabetic)
         {
+            if lower
+                .get(i + 2)
+                .is_some_and(|w| w.len() == 1 && w.starts_with(char::is_alphabetic))
+            {
+                return s.into();
+            }
             out.push(format!("-{}", words[i + 1]));
             i += 2;
             if words.starts_with(&["git", "commit"]) && next == "m" {

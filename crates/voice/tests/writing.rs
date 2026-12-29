@@ -301,6 +301,55 @@ fn one_dubious_sentence_does_not_discard_the_rest() {
     }
 }
 #[test]
+fn terminal_prompts_stay_prose_and_never_gain_commands() {
+    let mut cfg = PipelineConfig {
+        cleanup_style: CleanupStyle::Code,
+        ..Default::default()
+    };
+    cfg.screen.app = "WindowsTerminal.exe".into();
+    for (said, wrong) in [
+        ("delete the temp folder", "rm -rf temp"),
+        ("list the files", "ls -la"),
+        ("project-tool show", "project-tool show -A"),
+        ("orion convert source", "orion convert source/*"),
+        ("orion copy notes", "orion copy /notes"),
+        ("orion show status", "orion clear status"),
+        ("Please check the build", "Please check the build | more"),
+        ("Please print the logs", "Please print the logs > out.log"),
+    ] {
+        let out = clean_dictation(said, &cfg, &Draft(wrong, Default::default()));
+        assert_eq!(out.status, "refused", "{said} -> {wrong}");
+        assert_eq!(out.text, said);
+        assert_eq!(out.reason, "Keep the exact command and options");
+    }
+    for said in [
+        "please explain the warnings",
+        "review the changes before we merge",
+        "what went wrong with the deployment",
+        "can you show me the tests",
+        "find the first failing example",
+        "summarize the last three commits",
+        "the output has a typo",
+        "refactor this function without changing behavior",
+        "write a test for this case",
+        "do not change the default",
+    ] {
+        let end = if said.starts_with("what ") || said.starts_with("can ") {
+            "?"
+        } else {
+            "."
+        };
+        let good = format!("{}{}{end}", said[0..1].to_ascii_uppercase(), &said[1..]);
+        let out = clean_dictation(said, &cfg, &Draft(&good, Default::default()));
+        assert_eq!(out.status, "used", "{said}: {}", out.reason);
+        assert_eq!(out.text, good);
+    }
+    let said = "Python is my favourite language dash I love it.";
+    assert!(
+        !cleanup::dictation(said, cfg.cleanup_style, &cfg.screen, &cfg.preferences).contains("-I")
+    );
+}
+#[test]
 fn writing_and_paste_agree_about_the_focused_field() {
     use platform_win::insert::FieldLines;
     for (app, class, native_single, multiple) in [
