@@ -1199,7 +1199,7 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
         );
         if let Ok(response) = transport.writing(body, left) {
             if let Some(fixed) = crate::http::edit_response(&response, &local) {
-                if let Some(candidate) = doubts.answer(&reply, &fixed, false) {
+                if let Some(candidate) = doubts.answer(&reply, &fixed) {
                     let (replacement, decision, _) = check(&local, &candidate);
                     if decision == "used" && doubts.accepts(&local, &replacement) {
                         result = replacement;
@@ -1297,7 +1297,7 @@ pub fn edit_selection(
             continue;
         };
         if let (Some(draft), Some(asked)) = (proposal.as_deref(), doubts.as_ref()) {
-            let Some(candidate) = asked.answer(draft, &new, true) else {
+            let Some(candidate) = asked.answer(draft, &new) else {
                 break;
             };
             if candidate == draft && reason == "Check the facts" {

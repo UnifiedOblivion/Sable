@@ -582,7 +582,7 @@ impl Transport for Draft {
         {
             self.0
         } else {
-            "SAME"
+            "faithful PASS"
         };
         calls.push(body);
         Ok(json!({"choices":[{"message":{"content":answer},"finish_reason":"stop"}]}))
@@ -699,7 +699,7 @@ fn a_correction_does_not_negate_a_later_action() {
 }
 
 #[test]
-fn only_a_named_minor_omission_can_be_cleared_by_ok() {
+fn a_positive_verdict_only_clears_a_named_wording_difference() {
     let c = PipelineConfig {
         cleanup_style: CleanupStyle::Code,
         ..Default::default()

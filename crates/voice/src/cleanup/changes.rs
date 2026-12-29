@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub(crate) struct Changes {
     pub message: String,
+    pub by_sentence: String,
     differences: HashSet<String>,
     pub orphan: bool,
 }
@@ -20,7 +21,7 @@ impl Changes {
         !revision.orphan && revision.differences.is_subset(&self.differences)
     }
 
-    fn record(&mut self, kind: &str, items: &[String], source: &str) {
+    fn record(&mut self, kind: &str, items: &[String], context: Option<&Sentence<'_>>) {
         if items.is_empty() {
             return;
         }
@@ -30,6 +31,20 @@ impl Changes {
             .map(|word| format!("{word:?}"))
             .collect::<Vec<_>>();
         if !changed.is_empty() {
+            let source = context.map_or("no matching source sentence", |s| s.text);
+            let location = context.map_or_else(
+                || "no matching sentence".into(),
+                |s| format!("source sentence {}", s.number),
+            );
+            let side = if kind == "Missing" {
+                "source"
+            } else {
+                "rewrite"
+            };
+            self.by_sentence.push_str(&format!(
+                " Near {location}, {side} only: {}.",
+                changed.join(", ")
+            ));
             self.message.push_str(&format!(
                 " {kind} {} from {:?}.",
                 changed.join(", "),
@@ -85,6 +100,7 @@ fn key(t: &Token) -> String {
 }
 
 struct Sentence<'a> {
+    number: usize,
     text: &'a str,
     words: Vec<(String, String)>,
 }
@@ -97,7 +113,7 @@ impl<'a> Lines<'a> {
     fn new(text: &'a str, lex: &Lexicon) -> Self {
         let mut rows = Vec::new();
         let mut index: HashMap<String, Vec<usize>> = HashMap::new();
-        for s in guard::sentences(text) {
+        for (index_in_text, s) in guard::sentences(text).into_iter().enumerate() {
             let mut words = Vec::new();
             let mut clause = s.trim().to_lowercase();
             for phrase in [
@@ -141,7 +157,11 @@ impl<'a> Lines<'a> {
                 words.push((k, t.key.trim_start_matches('#').to_owned()));
             }
             if !words.is_empty() {
-                rows.push(Sentence { text: s, words });
+                rows.push(Sentence {
+                    number: index_in_text + 1,
+                    text: s,
+                    words,
+                });
             }
         }
         Self { rows, index }
@@ -177,11 +197,7 @@ pub(super) fn compare(source: &str, draft: &str, lex: &Lexicon) -> Changes {
             if other.is_none() && kind == "Added" {
                 result.orphan = true;
             }
-            let context = if kind == "Added" {
-                other.map_or("no matching source sentence", |p| p.text)
-            } else {
-                s.text
-            };
+            let context = if kind == "Added" { other } else { Some(s) };
             result.record(kind, &unmatched, context);
         }
     }

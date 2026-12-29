@@ -21,9 +21,20 @@ impl Review {
         style: &str,
         wish: &str,
     ) -> (&'static str, Value, usize) {
-        let data = json!({"source":source,"rewrite":rewrite,"style":style,"wish":wish,"concern":self.changes.message});
+        // Repeating excerpts can obscure the clauses between them. Keep
+        // the full source once and point to the relevant sentence instead.
+        let clues = if self.soft
+            && self.changes.message.len() > 1024
+            && !self.changes.by_sentence.is_empty()
+        {
+            &self.changes.by_sentence
+        } else {
+            &self.changes.message
+        };
+        let data =
+            json!({"source":source,"rewrite":rewrite,"style":style,"wish":wish,"concern":clues});
         if self.soft {
-            (VERDICT, data, 12)
+            (VERDICT, data, 100)
         } else {
             (
                 REVIEW,
@@ -32,11 +43,16 @@ impl Review {
             )
         }
     }
-    pub fn answer(&self, draft: &str, response: &str, _edit: bool) -> Option<String> {
+    pub fn answer(&self, draft: &str, response: &str) -> Option<String> {
         if self.soft {
-            return (response.trim() == "SAME").then(|| draft.to_owned());
+            // The explanation is never a replacement, even if it quotes the text.
+            let line = response.trim();
+            return (line.lines().count() == 1
+                && line.split_whitespace().next_back() == Some("PASS")
+                && !line.contains("REJECT"))
+            .then(|| draft.to_owned());
         }
-        (!matches!(response.trim(), "OK" | "SAME" | "DIFFERENT")).then(|| response.to_owned())
+        (!matches!(response.trim(), "OK" | "PASS" | "REJECT")).then(|| response.to_owned())
     }
     pub fn accepts(&self, source: &str, revision: &str) -> bool {
         self.soft || self.changes.covers(&concern(source, revision, ""))
@@ -47,21 +63,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn long_comparisons_keep_the_full_source_once() {
+        let context =
+            "The painter worked on the north wall of the building until the sun went down, "
+                .repeat(10);
+        let source = format!("Call me. {context}then packed his brushes.");
+        let draft = format!("Call me. {context}then gathered his equipment.");
+        let review = Review::new(&source, &draft, "Check the facts");
+        let (_, data, _) = review.request(&source, &draft, "Default", "");
+        assert_eq!(data["source"], source);
+        let clues = data["concern"].as_str().unwrap();
+        assert!(
+            clues.contains("source sentence 2")
+                && clues.contains("brushes")
+                && clues.contains("equipment"),
+            "{clues}"
+        );
+        assert!(!clues.contains("north wall"));
+    }
+
+    #[test]
     fn a_verdict_never_supplies_new_words() {
         let s = "Please take a seat.";
         let draft = "Please sit down.";
         let check = Review::new(s, draft, "Check the facts");
-        assert_eq!(check.answer(draft, "SAME", false).as_deref(), Some(draft));
-        for answer in ["DIFFERENT", "OK", "SAME\nextra", "Same.", s, ""] {
-            assert_eq!(check.answer(draft, answer, false), None);
+        assert_eq!(
+            check.answer(draft, "faithful PASS").as_deref(),
+            Some(draft)
+        );
+        for answer in [
+            "REJECT",
+            "OK",
+            "PASS\nextra",
+            "REJECT PASS",
+            "Total loss BYPASS",
+            s,
+            "",
+        ] {
+            assert_eq!(check.answer(draft, answer), None);
         }
         let hard = Review::new(
             "Ask Mel on Monday.",
             "Ask Mel on Sunday.",
             "Keep dates and deadlines unchanged",
         );
-        for answer in ["OK", "SAME", "DIFFERENT"] {
-            assert_eq!(hard.answer("Ask Mel on Sunday.", answer, true), None);
+        for answer in ["OK", "PASS", "REJECT"] {
+            assert_eq!(hard.answer("Ask Mel on Sunday.", answer), None);
         }
     }
 }
