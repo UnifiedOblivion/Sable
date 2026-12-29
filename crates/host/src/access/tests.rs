@@ -1307,6 +1307,58 @@ fn direct_approval_keeps_the_shell_running() {
     assert_eq!(s.app.island().state, State::Expanded);
 }
 #[test]
+fn third_next_keeps_keyboard_focus_until_the_last_page() {
+    let mut s = shell(Some(false));
+    let row = AgentSession {
+        id: "review".into(),
+        state: AgentStatus::Waiting,
+        project: "Studio".into(),
+        approval_id: Some("request".into()),
+        updated_at: platform_win::agents::seconds(),
+        pending_prompt: Some("One more line.\n".repeat(14)),
+        ..Default::default()
+    };
+    s.app.agents.rows = [row.clone()].into();
+    s.app.sync_agents();
+    s.app.island_mut().tab = 3;
+    s.app.island_state(State::Expanded);
+    let card = island::Approval::new(&s.app.renderer, row, 420., 5, Duration::from_millis(500));
+    s.app.island_mut().agents.approval = Some(card);
+    s.settle();
+    let place = Place::Notch(s.app.notch_at);
+    let next = What::Notch(Control::Review(island::Review::Next));
+    let ready = |s: &mut Shell| {
+        s.app.rest(NOTCH).unwrap();
+        let deadline = s
+            .app
+            .island()
+            .agents
+            .approval
+            .as_ref()
+            .unwrap()
+            .deadline()
+            .unwrap();
+        s.app.review_clock(deadline);
+    };
+    ready(&mut s);
+    s.app.keys_on(place, next).unwrap();
+    s.press(VK_RETURN);
+    assert_eq!(s.at(), Some((place, next)));
+    assert!(!named(&notch(s.app.island()), "Next").enabled);
+    s.press(VK_RETURN);
+    assert_eq!(s.at(), Some((place, next)));
+    ready(&mut s);
+    s.app.keys_key(VK_RETURN, false, false, true).unwrap();
+    assert_eq!(s.at(), Some((place, next)));
+    assert!(named(&notch(s.app.island()), "Next").enabled);
+    s.press(VK_RETURN);
+    assert_eq!(
+        s.at(),
+        Some((place, What::Notch(Control::Review(island::Review::Cancel))))
+    );
+    assert!(!named(&notch(s.app.island()), "Confirm approval").enabled);
+}
+#[test]
 fn direct_review_on_the_side_tracks_the_exact_request() {
     let mut s = shell(Some(false));
     let row = AgentSession {
@@ -1364,6 +1416,8 @@ fn direct_review_on_the_side_tracks_the_exact_request() {
     assert!(!named(&list(&s), "Next").enabled);
     s.app.review_clock(deadline);
     assert!(named(&list(&s), "Next").enabled);
+    let next = What::Side(side::Hit::Review(island::Review::Next));
+    s.app.keys_on(Place::Side, next).unwrap();
     for _ in 0..12 {
         s.app.side_wheel(-4. / 120.);
     }
@@ -1374,6 +1428,9 @@ fn direct_review_on_the_side_tracks_the_exact_request() {
         s.app.side_wheel(-4. / 120.);
     }
     named(&list(&s), "Back");
+    s.app.keys_settle();
+    assert_eq!(s.at(), Some((Place::Side, next)));
+    assert!(!named(&list(&s), "Next").enabled);
     for _ in 0..8 {
         if !list(&s).items.iter().any(|e| e.name == "Next") {
             break;

@@ -33,6 +33,7 @@ pub struct Approval {
     pub session: AgentSession,
     pub words: String,
     body: Option<Paragraph>,
+    project_in_header: bool,
     pub width: f32,
     rows: usize,
     page: usize,
@@ -76,6 +77,9 @@ const TOP: f32 = 39.;
 const FALLBACK: &str = "Couldn’t show all of it here. Review it in its own app.";
 
 impl Approval {
+    fn header_room(width: f32, paged: bool) -> f32 {
+        width - if paged { 138. } else { 56. }
+    }
     pub fn new(
         r: &Renderer,
         session: AgentSession,
@@ -94,11 +98,13 @@ impl Approval {
                             '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}'..='\u{1160}'
                             | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
                             | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
-                            | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
+                            | '\u{feff}' | '\u{ffa0}' | '\u{fff9}'..='\u{fffb}' | '\u{1bca0}'..='\u{1bca3}'
+                            | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
                 })
         };
         let prompt = session.pending_prompt.as_deref().unwrap_or("");
         let mut words = String::new();
+        let mut project_in_header = false;
         let body = if prompt.len() <= 1000
             && valid(prompt)
             && valid(&session.project)
@@ -106,7 +112,23 @@ impl Approval {
         {
             let text = format!("{}\n\n{prompt}", session.project);
             words = format!("{who}\n{text}");
-            Paragraph::new(r, &text, width - 2. * GAP - 5.)
+            // Use the header only when it can show the complete project
+            // alongside the harness and, for longer requests, the page count.
+            let body_width = width - 2. * GAP - 5.;
+            let body = Paragraph::new(r, prompt, body_width);
+            let agent = r.measure(who, 13.5, 1);
+            let project = r.measure(&session.project, 12.5, 0);
+            project_in_header = !session.project.contains(['\r', '\n', '\t'])
+                && agent > 0.
+                && project > 0.
+                && body.as_ref().is_some_and(|p| {
+                    agent + 10. + project + 2. <= Self::header_room(width, p.lines > rows)
+                });
+            if project_in_header {
+                body
+            } else {
+                Paragraph::new(r, &text, body_width)
+            }
         } else {
             None
         };
@@ -118,6 +140,7 @@ impl Approval {
             session,
             words,
             body,
+            project_in_header,
             width,
             rows,
             page: 0,
@@ -257,12 +280,16 @@ impl Approval {
         );
         c.brand(self.session.harness.into(), x + GAP, y + 9., 22.);
         let who = self.session.harness.label();
-        let room = w - if self.pages > 1 { 112. } else { 56. };
+        let room = Self::header_room(w, self.pages > 1);
         let start = c.measure(who, 13.5, 1) + 10.;
         c.text(who, x + 42., y + 20., room, 13.5, 1, WHITE);
-        if self.page > 0 && room - start >= 36. {
+        if self.project_in_header || self.page > 0 && room - start >= 36. {
             c.text(
-                self.session.project_name(),
+                if self.project_in_header {
+                    &self.session.project
+                } else {
+                    self.session.project_name()
+                },
                 x + 42. + start,
                 y + 20.,
                 room - start,
@@ -302,6 +329,39 @@ mod tests {
             project: "Studio".into(),
             pending_prompt: Some("Read the next line.\n".repeat(32)),
             ..Default::default()
+        }
+    }
+    #[test]
+    fn third_a_short_project_leaves_all_the_lines_for_the_request() {
+        let (r, _) = headless(16, 16).unwrap();
+        for (width, rows) in [(420., 5), (264., 10)] {
+            let mut row = request();
+            let prompt = vec!["a line"; rows].join("\n");
+            row.pending_prompt = Some(prompt.clone());
+            let card = Approval::new(&r, row.clone(), width, rows, Duration::ZERO);
+            assert_eq!(card.pages, 1);
+            assert!(card.words.ends_with(&format!("Studio\n\n{prompt}")));
+            for project in ["Studio\nProject".to_owned(), "Project name ".repeat(15)] {
+                row.project = project;
+                let card = Approval::new(&r, row.clone(), width, rows, Duration::ZERO);
+                assert!(card.pages > 1 && card.words.contains(&row.project));
+            }
+        }
+    }
+    #[test]
+    fn third_invisible_controls_in_an_approval_reason_are_blocked() {
+        let (r, _) = headless(16, 16).unwrap();
+        for ch in ('\u{1d173}'..='\u{1d17a}')
+            .chain('\u{1bca0}'..='\u{1bca3}')
+            .chain('\u{fff9}'..='\u{fffb}')
+        {
+            let mut row = request();
+            row.pending_prompt = Some(format!("cargo test\n\nBuild {ch}now?"));
+            let card = Approval::new(&r, row, 420., 5, Duration::ZERO);
+            assert!(
+                card.body.is_none() && card.words.ends_with(FALLBACK),
+                "{ch:?}"
+            );
         }
     }
     #[test]

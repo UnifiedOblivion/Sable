@@ -460,7 +460,21 @@ impl App {
             Place::Side => self.side_notch.approval.is_some(),
             _ => false,
         };
-        if reviewing && tree.find(id).is_none_or(|i| !tree.items[i].reachable()) {
+        // Next locks while the new page is being read. Keep its focus
+        // until the button disappears on the final page.
+        if reviewing
+            && tree.find(id).is_none_or(|i| {
+                let e = &tree.items[i];
+                !e.reachable()
+                    && !matches!(
+                        e.what,
+                        Some(
+                            What::Notch(Control::Review(island::Review::Next))
+                                | What::Side(side::Hit::Review(island::Review::Next))
+                        )
+                    )
+            })
+        {
             if let Some(cancel) = tree.items.iter().find(|e| {
                 matches!(
                     e.what,

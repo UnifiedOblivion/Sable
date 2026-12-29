@@ -1064,6 +1064,16 @@ impl Renderer {
         *self.input_layout.borrow_mut() = Some((text.to_owned(), layout.clone()));
         Ok(layout)
     }
+    /// Measure before laying out a panel, with the same font used on its canvas.
+    pub fn measure(&self, t: &str, size: f32, weight: u8) -> f32 {
+        let mut m = DWRITE_TEXT_METRICS::default();
+        if let Some(layout) = self.layout(t, 4096., size, weight, 0, 1) {
+            unsafe {
+                let _ = layout.GetMetrics(&mut m);
+            }
+        }
+        m.widthIncludingTrailingWhitespace
+    }
     pub fn caret_x(&self, text: &str, index: usize) -> f32 {
         let Ok(layout) = self.input_layout(text) else {
             return 0.;
@@ -1679,13 +1689,7 @@ impl Canvas<'_> {
     }
     /// Rendered width of a single line, for chips and tooltips sized to their label.
     pub fn measure(&self, t: &str, size: f32, weight: u8) -> f32 {
-        let mut m = DWRITE_TEXT_METRICS::default();
-        if let Some(layout) = self.r.layout(t, 4096., size, weight, 0, 1) {
-            unsafe {
-                let _ = layout.GetMetrics(&mut m);
-            }
-        }
-        m.widthIncludingTrailingWhitespace
+        self.r.measure(t, size, weight)
     }
     fn aligned(&self, t: &str, x: f32, y: f32, w: f32, size: f32, weight: u8, n: u32, align: u8) {
         if let Some(layout) = self.r.layout(t, w, size, weight, align, 1) {
