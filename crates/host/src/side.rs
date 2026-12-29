@@ -579,6 +579,18 @@ impl Side {
         }
         changed
     }
+    pub(super) fn review_painted(&mut self, now: std::time::Instant) {
+        if self.open
+            && self.view == SideView::Live
+            && self.settled()
+            && self.reveal.x >= 0.98
+            && self.depth.x + 0.5 >= self.panel_height()
+        {
+            if let Some(card) = &mut self.approval {
+                card.painted(now);
+            }
+        }
+    }
     /// Whether the Side Notch belongs on screen now.
     pub fn wanted(&self) -> bool {
         !self.away && (self.always || !self.items.is_empty() || self.pinned)
@@ -2045,6 +2057,7 @@ impl App {
             self.side.show_quiet()
         }
         let (outline, opacity) = (side.outline(), side.reveal.x);
+        self.side_notch.review_painted(std::time::Instant::now());
         self.set_glass(NOTCH, (hwnd, b, scale), Some(outline), opacity);
         Ok(())
     }
@@ -2213,9 +2226,10 @@ impl App {
     pub fn side_wheel(&mut self, notches: f32) {
         let n = &mut self.side_notch;
         if let Some(a) = &mut n.approval {
-            a.turn(notches < 0.);
-            n.rev = n.rev.wrapping_add(1);
-            self.side.dirty = true;
+            if a.wheel(notches) {
+                n.rev = n.rev.wrapping_add(1);
+                self.side.dirty = true;
+            }
             return;
         }
         if n.open && n.settled() && n.page.over() && notches != 0. {

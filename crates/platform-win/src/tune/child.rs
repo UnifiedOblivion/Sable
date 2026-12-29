@@ -414,6 +414,7 @@ pub fn elevated(s: &Setting, state: &str) -> Res<()> {
                 e.into()
             });
         }
+        drop(owner);
         let process = crate::Process(how.hProcess);
         let limit = ADMIN_LIMIT.as_millis() as u32 + 1000;
         let mut code = FAILED as u32;

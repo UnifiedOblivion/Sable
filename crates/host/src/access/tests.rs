@@ -1030,6 +1030,140 @@ impl Shell {
     }
 }
 #[test]
+fn second_full_search_field_draws_and_refuses_overflow() {
+    let mut s = shell(Some(false));
+    for chunk in ["x", "a word. "] {
+        let full = chunk.repeat(8192 / chunk.len());
+        s.app.bar.set("");
+        s.app.bar.paste(&full);
+        assert_eq!(s.app.bar.query, full);
+        s.app.bar.update(1., true);
+        s.app.rest(SEARCH).unwrap();
+        s.app.rest(SEARCH).unwrap();
+        s.app.bar.select_all = true;
+        s.app.bar.paste(&"x".repeat(100_000));
+        assert_eq!(s.app.bar.query, full);
+        assert_eq!(s.app.bar.status, "Too long to paste into Search");
+        s.app.bar.status.clear();
+        s.app.bar.set(&"x".repeat(8193));
+        assert_eq!(s.app.bar.query, full);
+        assert!(!s.app.bar.status.is_empty());
+        s.app.rest(SEARCH).unwrap();
+    }
+}
+
+#[test]
+fn second_finished_dispatch_survives_a_lost_message() {
+    let mut s = shell(Some(false));
+    let code = crate::agents::DISPATCHED;
+    s.app.agents.dispatch =
+        Some(crate::live::Worker::start(code, || Err(std::io::Error::other("Stopped"))).unwrap());
+    let end = Instant::now() + Duration::from_secs(3);
+    while !unsafe { PeekMessageW(&mut MSG::default(), None, code, code, PM_REMOVE).as_bool() } {
+        assert!(Instant::now() < end);
+        std::thread::yield_now();
+    }
+    s.app.collect();
+    assert!(s.app.agents.dispatch.is_none());
+    assert_eq!(s.app.agents.notice, Some((false, "Stopped".into())));
+}
+
+#[test]
+fn third_old_launch_failure_does_not_appear_late() {
+    let mut s = shell(Some(false));
+    s.app.island_mut().state = State::Expanded;
+    s.app.launch_notice("Launch failed");
+    s.app.island_mut().state = State::Rest;
+    s.app.shelf_tick(now() + 10.).unwrap();
+    assert!(s.app.island().notice.is_none());
+}
+#[test]
+fn third_finished_prompt_cannot_outlive_its_owner() {
+    use platform_win::shell::Prompt;
+    let mut s = shell(Some(false));
+    s.app.island_mut().state = State::Expanded;
+    s.app.windows_prompt(1, Prompt::Administrator as usize);
+    s.app.windows_prompt(1, Prompt::Ended as usize);
+    s.app.island_mut().state = State::Rest;
+    s.app.shelf_tick(now()).unwrap();
+    assert!(s.app.island().notice.is_none());
+    s.app.windows_prompt(2, Prompt::Security as usize);
+    s.app.windows_prompt(3, Prompt::Administrator as usize);
+    s.app.windows_prompt(2, Prompt::Ended as usize);
+    assert!(s
+        .app
+        .island()
+        .notice
+        .as_deref()
+        .unwrap()
+        .contains("administrator"));
+    s.app.windows_prompt(3, Prompt::Ended as usize);
+    assert!(s.app.island().notice.is_none());
+    s.app.windows_prompt(4, Prompt::Security as usize);
+    s.app.windows_prompt(5, Prompt::Administrator as usize);
+    s.app.windows_prompt(5, Prompt::Ended as usize);
+    assert!(s
+        .app
+        .island()
+        .notice
+        .as_deref()
+        .unwrap()
+        .contains("waiting"));
+    s.app.windows_prompt(4, Prompt::Ended as usize);
+    assert!(s.app.island().notice.is_none());
+}
+#[test]
+fn third_prompt_temporarily_replaces_only_its_own_progress_line() {
+    use platform_win::shell::Prompt;
+    let mut s = shell(Some(false));
+    let line = |says: &str| voice::acts::Line {
+        says: says.into(),
+        app: None,
+        at: voice::acts::At::Doing,
+    };
+    s.app.deed_now(line("Checking"));
+    s.app.windows_prompt(1, Prompt::Setting as usize);
+    assert!(s.app.deed_steps().words().contains("administrator"));
+    s.app.windows_prompt(1, Prompt::Ended as usize);
+    assert_eq!(s.app.deed_steps().words(), "Checking");
+    s.app.windows_prompt(2, Prompt::Setting as usize);
+    s.app.deed_now(line("Next step"));
+    s.app.windows_prompt(2, Prompt::Ended as usize);
+    assert_eq!(s.app.deed_steps().words(), "Next step");
+}
+#[test]
+fn third_prompt_lasts_until_answer_or_timeout() {
+    use platform_win::shell::Prompt;
+    let mut s = shell(Some(false));
+    s.app.windows_prompt(4, Prompt::Security as usize);
+    s.app.shelf_tick(now() + 30.).unwrap();
+    assert!(s.app.island().notice.is_some());
+    s.app.shelf_tick(now() + 60.).unwrap();
+    assert!(s.app.island().notice.is_none());
+    s.app.island_mut().state = State::Steps;
+    s.app.windows_prompt(5, Prompt::Administrator as usize);
+    s.app.island_mut().state = State::Rest;
+    s.app.shelf_tick(now() + 60.).unwrap();
+    assert!(s.app.island().notice.is_none());
+}
+#[test]
+fn second_launch_notice_waits_for_a_resting_notch() {
+    let mut s = shell(Some(false));
+    for state in [State::Expanded, State::Active, State::Steps] {
+        s.app.island_mut().state = state;
+        s.app.launch_notice("First");
+        s.app.launch_notice("Latest");
+        s.app.shelf_tick(0.).unwrap();
+        assert!(s.app.island().notice.is_none());
+        s.app.island_mut().state = State::Rest;
+        s.app.shelf_tick(0.).unwrap();
+        assert_eq!(s.app.island().notice.as_deref(), Some("Latest"));
+        s.app.end_notice();
+        s.app.shelf_tick(0.).unwrap();
+        assert!(s.app.island().notice.is_none());
+    }
+}
+#[test]
 fn direct_web_search_finishes_at_handoff() {
     let mut s = shell(Some(false));
     for named_command in [false, true] {
@@ -1082,7 +1216,8 @@ fn direct_approval_keeps_the_shell_running() {
     s.app.bar.writable = false;
     s.settle();
     let tree = notch(s.app.island());
-    named(&tree, "Cancel");
+    assert!(tree.items.iter().any(|e| e.name == "Close"
+        && e.what == Some(What::Notch(Control::Review(island::Review::Cancel)))));
     assert!(
         !named(&tree, "Confirm approval").reachable(),
         "Approve is still locked"
@@ -1136,6 +1271,16 @@ fn direct_approval_keeps_the_shell_running() {
     s.settle();
     assert_eq!(s.app.bar.query, "clock");
     assert!(s.app.island().agents.approval.is_some());
+    assert!(s
+        .app
+        .island()
+        .agents
+        .approval
+        .as_ref()
+        .unwrap()
+        .deadline()
+        .is_none());
+    s.app.rest(NOTCH).unwrap();
     let at = s.app.notch_at;
     s.app.screens[at].notch_surface_mut().dirty = false;
     let deadline = s
@@ -1160,6 +1305,58 @@ fn direct_approval_keeps_the_shell_running() {
     s.press(VK_ESCAPE);
     assert!(s.app.island().agents.approval.is_none());
     assert_eq!(s.app.island().state, State::Expanded);
+}
+#[test]
+fn third_next_keeps_keyboard_focus_until_the_last_page() {
+    let mut s = shell(Some(false));
+    let row = AgentSession {
+        id: "review".into(),
+        state: AgentStatus::Waiting,
+        project: "Studio".into(),
+        approval_id: Some("request".into()),
+        updated_at: platform_win::agents::seconds(),
+        pending_prompt: Some("One more line.\n".repeat(14)),
+        ..Default::default()
+    };
+    s.app.agents.rows = [row.clone()].into();
+    s.app.sync_agents();
+    s.app.island_mut().tab = 3;
+    s.app.island_state(State::Expanded);
+    let card = island::Approval::new(&s.app.renderer, row, 420., 5, Duration::from_millis(500));
+    s.app.island_mut().agents.approval = Some(card);
+    s.settle();
+    let place = Place::Notch(s.app.notch_at);
+    let next = What::Notch(Control::Review(island::Review::Next));
+    let ready = |s: &mut Shell| {
+        s.app.rest(NOTCH).unwrap();
+        let deadline = s
+            .app
+            .island()
+            .agents
+            .approval
+            .as_ref()
+            .unwrap()
+            .deadline()
+            .unwrap();
+        s.app.review_clock(deadline);
+    };
+    ready(&mut s);
+    s.app.keys_on(place, next).unwrap();
+    s.press(VK_RETURN);
+    assert_eq!(s.at(), Some((place, next)));
+    assert!(!named(&notch(s.app.island()), "Next").enabled);
+    s.press(VK_RETURN);
+    assert_eq!(s.at(), Some((place, next)));
+    ready(&mut s);
+    s.app.keys_key(VK_RETURN, false, false, true).unwrap();
+    assert_eq!(s.at(), Some((place, next)));
+    assert!(named(&notch(s.app.island()), "Next").enabled);
+    s.press(VK_RETURN);
+    assert_eq!(
+        s.at(),
+        Some((place, What::Notch(Control::Review(island::Review::Cancel))))
+    );
+    assert!(!named(&notch(s.app.island()), "Confirm approval").enabled);
 }
 #[test]
 fn direct_review_on_the_side_tracks_the_exact_request() {
@@ -1205,7 +1402,41 @@ fn direct_review_on_the_side_tracks_the_exact_request() {
             What::Side(side::Hit::Review(island::Review::Cancel))
         ))
     );
+    let paint = |s: &mut Shell| {
+        s.app.paint_side(1.).unwrap();
+        s.app
+            .side_notch
+            .approval
+            .as_ref()
+            .unwrap()
+            .deadline()
+            .unwrap()
+    };
+    let deadline = paint(&mut s);
+    assert!(!named(&list(&s), "Next").enabled);
+    s.app.review_clock(deadline);
+    assert!(named(&list(&s), "Next").enabled);
+    let next = What::Side(side::Hit::Review(island::Review::Next));
+    s.app.keys_on(Place::Side, next).unwrap();
+    for _ in 0..12 {
+        s.app.side_wheel(-4. / 120.);
+    }
+    assert!(!list(&s).items.iter().any(|e| e.name == "Back"));
+    s.app.keys_key(VK_NEXT, false, false, true).unwrap();
+    assert!(!list(&s).items.iter().any(|e| e.name == "Back"));
+    for _ in 0..18 {
+        s.app.side_wheel(-4. / 120.);
+    }
+    named(&list(&s), "Back");
+    s.app.keys_settle();
+    assert_eq!(s.at(), Some((Place::Side, next)));
+    assert!(!named(&list(&s), "Next").enabled);
     for _ in 0..8 {
+        if !list(&s).items.iter().any(|e| e.name == "Next") {
+            break;
+        }
+        let deadline = paint(&mut s);
+        s.app.review_clock(deadline);
         s.press(VK_NEXT);
     }
     assert!(!named(&list(&s), "Confirm approval").enabled);
@@ -1217,15 +1448,8 @@ fn direct_review_on_the_side_tracks_the_exact_request() {
     }]
     .into();
     s.app.sync_agents();
+    let deadline = paint(&mut s);
     s.app.side.dirty = false;
-    let deadline = s
-        .app
-        .side_notch
-        .approval
-        .as_ref()
-        .unwrap()
-        .deadline()
-        .unwrap();
     assert!(s.app.agent_timeout(30.) < 30.);
     s.app.review_clock(deadline);
     assert!(s.app.side.dirty);

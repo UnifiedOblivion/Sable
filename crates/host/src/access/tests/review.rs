@@ -119,7 +119,7 @@ fn review_direct_approval() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut s = shell(Some(false));
     let delay = Duration::from_millis(500);
-    let body = (1..=14)
+    let body = (1..=12)
         .map(|i| format!("{i}. Compare the two local drafts and save the changes for review.\n"))
         .collect::<String>();
     let request = AgentSession {
@@ -158,13 +158,29 @@ fn review_direct_approval() {
             n.agents.rows = [request.clone()].into();
             n.agents.approval = Some(island::Approval::new(r, request.clone(), 420., 5, delay));
             let mut n = settled(n);
+            let mut now = Instant::now();
+            let advance = |a: &mut island::Approval, now: &mut Instant| {
+                *now += delay;
+                assert!(a.tick(*now));
+                if a.enabled(island::Review::Next) {
+                    a.turn(true);
+                }
+            };
+            r.snapshot(500., 250., 1., |c| n.draw(c, p)).unwrap();
+            n.review_painted(now);
+            now += delay;
+            assert!(n.agents.approval.as_mut().unwrap().tick(now));
             let first = r.snapshot(500., 250., 1., |c| n.draw(c, p)).unwrap();
-            for _ in 0..100 {
-                n.agents.approval.as_mut().unwrap().turn(true);
-            }
-            let waiting = r.snapshot(500., 250., 1., |c| n.draw(c, p)).unwrap();
-            let now = || Instant::now() + delay;
-            assert!(n.agents.approval.as_mut().unwrap().tick(now()));
+            n.agents.approval.as_mut().unwrap().turn(true);
+            let waiting = loop {
+                let frame = r.snapshot(500., 250., 1., |c| n.draw(c, p)).unwrap();
+                n.review_painted(now);
+                let a = n.agents.approval.as_mut().unwrap();
+                advance(a, &mut now);
+                if a.enabled(island::Review::Confirm) {
+                    break frame;
+                }
+            };
             let last = r.snapshot(500., 250., 1., |c| n.draw(c, p)).unwrap();
             let side = &mut app.side_notch;
             (side.away, side.open, side.view, side.always) = (false, true, SideView::Live, true);
@@ -183,13 +199,17 @@ fn review_direct_approval() {
                 side.update(1. / 60., true);
             }
             let (w, h) = side.area();
-            for _ in 0..100 {
-                side.approval.as_mut().unwrap().turn(true);
-            }
-            let locked = r
-                .snapshot(w, h, 1., |c| side.draw(c, reading(p), side.tint))
-                .unwrap();
-            assert!(side.unlock_review(now()));
+            let locked = loop {
+                let frame = r
+                    .snapshot(w, h, 1., |c| side.draw(c, reading(p), side.tint))
+                    .unwrap();
+                side.review_painted(now);
+                let a = side.approval.as_mut().unwrap();
+                advance(a, &mut now);
+                if a.enabled(island::Review::Confirm) {
+                    break frame;
+                }
+            };
             let edge = r
                 .snapshot(w, h, 1., |c| side.draw(c, reading(p), side.tint))
                 .unwrap();
@@ -215,6 +235,75 @@ fn review_direct_approval() {
                 .unwrap();
             let path = dir.join(format!("approval-{style:?}-{name}.png"));
             std::fs::write(path, render::encode_png(&sheet).unwrap()).unwrap();
+            if style == InterfaceStyle::Sable {
+                for (example, harness, input) in [
+                    (
+                        "edit",
+                        AgentHarness::Claude,
+                        serde_json::json!({
+                            "tool_name":"Edit",
+                            "tool_input":{
+                                "file_path":r"C:\Studio\notes.txt",
+                                "old_string":"Meet on Monday.",
+                                "new_string":"Meet on Tuesday."
+                            }
+                        }),
+                    ),
+                    (
+                        "reason",
+                        AgentHarness::Codex,
+                        serde_json::json!({
+                            "tool_name":"Bash",
+                            "tool_input":{
+                                "command":"cargo test --locked",
+                                "description":"Run the tests for this project?"
+                            }
+                        }),
+                    ),
+                ] {
+                    let row = AgentSession {
+                        harness,
+                        project: "Studio".into(),
+                        pending_prompt: Some(platform_win::agents::hooks::permission_text(
+                            harness, &input,
+                        )),
+                        ..request.clone()
+                    };
+                    n.agents.rows = [row.clone()].into();
+                    n.agents.approval = Some(island::Approval::new(r, row.clone(), 420., 5, delay));
+                    side.set_approval(Some(island::Approval::new(r, row, width, rows, delay)));
+                    let draw = |n: &Island, side: &side::Side| {
+                        let top = r.snapshot(500., 250., 1., |c| n.draw(c, p)).unwrap();
+                        let edge = r
+                            .snapshot(w, h, 1., |c| side.draw(c, reading(p), side.tint))
+                            .unwrap();
+                        r.snapshot(500. + w, h, 1., |c| {
+                            c.fill(
+                                0.,
+                                0.,
+                                500. + w,
+                                h,
+                                0.,
+                                if p.light { 0xc6d1e3 } else { 0x31364c },
+                                1.,
+                            );
+                            c.image(&top, 0., (h - 250.) / 2., 500., 250.);
+                            c.image(&edge, 500., 0., w, h);
+                        })
+                        .unwrap()
+                    };
+                    draw(&n, side);
+                    n.review_painted(now);
+                    side.review_painted(now);
+                    now += delay;
+                    for a in [&mut n.agents.approval, &mut side.approval] {
+                        let a = a.as_mut().unwrap();
+                        assert!(a.tick(now) && a.enabled(island::Review::Confirm));
+                    }
+                    let path = dir.join(format!("approval-{example}-Sable-{name}.png"));
+                    std::fs::write(path, render::encode_png(&draw(&n, side)).unwrap()).unwrap();
+                }
+            }
         }
     }
 }

@@ -576,7 +576,7 @@ pub fn open_thread(s: &Session) -> bool {
         return false;
     }
     let url = format!("t3code://threads/{}/{}", env.trim(), launch::query(thread));
-    crate::shell::open(&url, "", "", false).is_ok()
+    crate::shell::handled(crate::shell::open(&url, "", "", false))
 }
 
 // sqlite3_exec borrows the column data for exactly one synchronous callback.
