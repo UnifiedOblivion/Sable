@@ -806,6 +806,7 @@ fn only_an_agent_chat_keeps_added_code_markup() {
     };
     c.screen.field_lines = FieldLines::Multiple;
     let said = "Check exportCsv in src/table.ts before merging.";
+    c.screen.terms = vec!["exportCsv".into(), "src/table.ts".into()];
     let draft = "Check `exportCsv` in `src/table.ts` before **merging**.";
     for (app, want) in [
         ("VS Code", said),
@@ -868,5 +869,60 @@ fn a_model_cannot_join_a_spoken_word_to_a_number() {
     ] {
         let out = clean_dictation(said, &c, &Draft(draft, Default::default()));
         assert_eq!(out.text, want, "{said}");
+    }
+}
+#[test]
+fn spoken_command_comparison_uses_the_whole_original() {
+    let config = PipelineConfig {
+        cleanup_style: CleanupStyle::Code,
+        ..Default::default()
+    };
+    let cases: Vec<Value> = serde_json::from_str(include_str!("cleanup_commands.json")).unwrap();
+    for case in cases {
+        let said = case["said"].as_str().unwrap();
+        let good = case["expected"].as_str().unwrap();
+        let wrong = case["wrong"].as_str().unwrap_or("");
+        let model = Draft(good, Default::default());
+        let out = clean_dictation(said, &config, &model);
+        assert_eq!(
+            (out.status, out.text.as_str()),
+            ("used", good),
+            "{said}: {}",
+            out.reason
+        );
+        assert!(
+            model.1.lock().unwrap().is_empty(),
+            "{said} triggered a second call"
+        );
+        if !wrong.is_empty() {
+            let model = Draft(wrong, Default::default());
+            let out = clean_dictation(said, &config, &model);
+            assert_eq!(out.status, "refused", "{said} -> {wrong}");
+            assert_eq!(model.1.lock().unwrap().len(), 1);
+        }
+    }
+}
+#[test]
+fn commands_are_converted_in_full_or_left_spoken() {
+    let local = |said| {
+        cleanup::dictation(
+            said,
+            CleanupStyle::Code,
+            &Default::default(),
+            &Preferences::default(),
+        )
+    };
+    assert_eq!(
+        local("um git commit dash m add the the header"),
+        "git commit -m \"add the header\""
+    );
+    for said in [
+        "npm install typescript",
+        "git log dash dash oneline dash n 20",
+        "cargo test dash dash locked dash dash dash dash test dash threads equals 1",
+        "docker run dash dash rm dash it dash p 80 colon 80 nginx",
+        "curl -o out.json https://example.test",
+    ] {
+        assert_eq!(local(said), said);
     }
 }

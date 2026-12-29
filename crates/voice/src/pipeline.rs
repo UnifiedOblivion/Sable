@@ -1167,8 +1167,19 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
         };
     };
     let rewrite = style != CleanupStyle::Clean || !instructions.is_empty();
-    let reply = cleanup::draft(&local, &reply, style, &screen, prefs);
+    let command = cleanup::command::active(&local, style, &screen);
+    let prepare_answer = |answer: &str| {
+        if command {
+            cleanup::markup(&local, answer, style, &screen, instructions)
+        } else {
+            cleanup::draft(&local, answer, style, &screen, prefs)
+        }
+    };
+    let reply = prepare_answer(&reply);
     let check = |source: &str, answer: &str| {
+        if command {
+            return cleanup::command::check(source, answer);
+        }
         cleanup::reviewed(
             source,
             answer,
@@ -1201,9 +1212,9 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
         if let Ok(response) = transport.writing(body, left) {
             if let Some(fixed) = crate::http::edit_response(&response, &local) {
                 if let Some(candidate) = doubts.answer(&reply, &fixed) {
-                    let candidate = cleanup::draft(&local, &candidate, style, &screen, prefs);
+                    let candidate = prepare_answer(&candidate);
                     let (replacement, decision, _) = check(&local, &candidate);
-                    if decision == "used" && doubts.accepts(&local, &replacement) {
+                    if decision == "used" && (command || doubts.accepts(&local, &replacement)) {
                         result = replacement;
                         status = decision;
                     }
@@ -1211,11 +1222,13 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
             }
         }
     }
-    if !rewrite || screen.continues() {
+    if !command && (!rewrite || screen.continues()) {
         result = cleanup::keep_opening(&local, &result);
     }
     Writing {
-        text: if status == "used" {
+        text: if command && status == "used" {
+            result
+        } else if status == "used" {
             cleanup::spelled(&result, style, &screen, prefs)
         } else {
             written(&result)
