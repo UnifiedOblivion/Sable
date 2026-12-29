@@ -2265,6 +2265,11 @@ impl App {
                             self.cover_soon()
                         }
                         WM_MOUSEMOVE | LEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEWHEEL
+                            if self.switcher.owns(msg.hwnd) =>
+                        {
+                            self.switch_mouse(&msg)
+                        }
+                        WM_MOUSEMOVE | LEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_MOUSEWHEEL
                             if self.previews.owns(msg.hwnd) =>
                         {
                             self.preview_mouse(&msg)?
@@ -2304,6 +2309,10 @@ impl App {
                         }
                         CHORD_EVENT => {
                             if let Some(ev) =
+                                chord::SwitchEvent::decode(msg.wParam.0, msg.lParam.0 as usize)
+                            {
+                                self.switch_event(ev)
+                            } else if let Some(ev) =
                                 chord::ChordEvent::decode(msg.wParam.0, msg.lParam.0 as usize)
                             {
                                 self.handle_chord_event(ev)?;
@@ -2680,6 +2689,7 @@ impl App {
         if self.ui.visible() && self.ui.ready && self.ui.dirty {
             self.paint_settings()?
         }
+        self.switch_tick(t);
         self.preview_tick(t, ((t - last) as f32).min(0.05))?;
         let cockpit = self.cockpit_tick(t);
         if self.breathes() {
@@ -2789,6 +2799,7 @@ impl App {
         } else {
             timeout
         };
+        let timeout = self.switcher.wait(next, timeout);
         let timeout = cockpit.map_or(timeout, |s| timeout.min(s));
         let timeout = self.deed_due().map_or(timeout, |s| timeout.min(s));
         let joined = self

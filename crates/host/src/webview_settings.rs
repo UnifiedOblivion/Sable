@@ -1168,6 +1168,8 @@ impl App {
         state["state"]["activity"] = self.activity.snapshot();
         state["state"]["files"] = self.file_page();
         state["state"]["capture_files"] = self.uses_files().into();
+        state["state"]["switcher_available"] =
+            (self.chord_hook.is_some() && !self.switcher_failed).into();
         state["state"]["capture_portable"] =
             (b.writable && platform_win::storage::portable()).into();
         state["state"]["left_alone"] = json!(platform_win::apart::now());
@@ -1245,6 +1247,7 @@ impl App {
             || old.agent_approvals != p.agent_approvals;
         let open_changed = old.show_open_apps != p.show_open_apps;
         let hotkeys_changed = old.hotkeys != p.hotkeys;
+        let switching_changed = old.switcher_enabled != p.switcher_enabled;
         let privacy = old.screen_context_mode != p.screen_context_mode
             || old.screen_context_excluded_apps != p.screen_context_excluded_apps
             || old.screen_context_ocr_fallback != p.screen_context_ocr_fallback
@@ -1319,8 +1322,15 @@ impl App {
         if handover_changed {
             self.sync_handover()
         }
+        // A held switch must never retain an old privacy or display choice.
+        self.cancel_switch();
+        if switching_changed {
+            self.switcher_failed = false;
+        }
         if hotkeys_changed && self.bar.writable {
             self.rebind_hotkeys();
+        } else if switching_changed {
+            self.sync_chord_hook();
         }
         if layout {
             self.layout()?
@@ -3761,7 +3771,9 @@ mod tests {
                         "glass_intensity":0.62,"border_sheen":0.45,"frost":0.3}},
                 "hover_reach":3,"exit_smoothness":"Custom","return_ms":2000,
                 "icon_style":"SquircleGlass","launch_bounce":"Subtle",
-                "window_previews":false,"preview_delay_ms":10,"preview_size":"Large","preview_private":true,"preview_switch":"Full"}),
+                "window_previews":false,"preview_delay_ms":10,"preview_size":"Large","preview_private":true,"preview_switch":"Full",
+                "switcher_enabled":true,"switcher_scope":"Display","switcher_layout":"List",
+                "switcher_size":"Compact","switcher_delay_ms":990,"switcher_private":true,"switcher_minimized":false}),
         )
         .unwrap();
         // Sliders are held to their range on the way in.
@@ -3776,6 +3788,11 @@ mod tests {
             (IconStyle::SquircleGlass, LaunchBounce::Subtle)
         );
         assert!(!p.window_previews && p.preview_size == PreviewSize::Large);
+        assert!(p.switcher_enabled && p.switcher_private && !p.switcher_minimized);
+        assert_eq!(p.switcher_delay_ms, 350);
+        assert_eq!(p.switcher_size, PreviewSize::Compact);
+        assert_eq!(p.switcher_layout, preferences::SwitcherLayout::List);
+        assert_eq!(p.switcher_scope, preferences::SwitcherScope::Display);
         assert!(
             p.preview_private && p.preview_switch == platform_win::preferences::PreviewSwitch::Full
         );
@@ -3817,6 +3834,8 @@ mod tests {
             json!({"exit_smoothness":"Instant"}),
             json!({"icon_style":"Emoji"}),
             json!({"preview_size":"Huge"}),
+            json!({"switcher_scope":"AnotherDesktop"}),
+            json!({"switcher_enabled":"yes"}),
             json!({"controls":[{"id":"Reactor","notch":true,"search":true,"drawer":true}]}),
         ] {
             assert!(patched(&d, bad.clone()).is_none(), "{bad}")

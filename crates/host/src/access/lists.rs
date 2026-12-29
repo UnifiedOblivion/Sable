@@ -688,6 +688,33 @@ impl App {
     /// What is on one of the shell's windows. A window that is not on screen
     /// has nothing on it.
     pub(super) fn list_of(&self, hwnd: HWND) -> Tree {
+        if let Some((window, scale, rows)) = self.switcher.rows(hwnd) {
+            let mut list = List::new(Part::List, "Window switcher", Frame { window, scale });
+            let mut focus = None;
+            for row in rows {
+                let what = What::Switcher(row.position);
+                let r = row.hit;
+                let e = list.add(
+                    0,
+                    Part::ListItem,
+                    &format!("{what:?}"),
+                    row.label,
+                    (r.x, r.y, r.w, r.h),
+                );
+                e.what = Some(what);
+                e.chosen = Some(row.selected);
+                e.place = Some((row.position as i32 + 1, row.total as i32));
+                if row.minimized {
+                    e.help = "Minimized".into();
+                }
+                if row.selected {
+                    focus = Some(e.id);
+                }
+            }
+            let mut tree = list.finish();
+            tree.focus = focus;
+            return tree;
+        }
         if self.previews.hwnd() == Some(hwnd) {
             if let Some((card, window, scale)) = self.previews.card() {
                 return preview_list(card, Frame { window, scale });

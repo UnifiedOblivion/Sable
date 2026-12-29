@@ -1155,6 +1155,16 @@ impl App {
     }
     /// Do what a client asked of an element.
     pub(super) fn access_do(&mut self, hwnd: HWND, e: &Element, verb: Verb) -> Result<()> {
+        if let Some(What::Switcher(index)) = e.what {
+            if self.switcher.owns(hwnd) {
+                match verb {
+                    Verb::Press => self.switch_choose(index, true),
+                    Verb::Choose | Verb::Focus => self.switch_choose(index, false),
+                    _ => {}
+                }
+            }
+            return Ok(());
+        }
         let place = self.place_of(hwnd);
         match verb {
             // It is as asked already.

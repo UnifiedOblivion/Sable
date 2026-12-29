@@ -284,6 +284,9 @@ export type Prefs = {
   hover_curve: 'Dock' | 'Linear' | 'Smooth' | 'Steep'
   hover_reach: number; screen_edge: boolean; exit_smoothness: string; return_ms: number
   window_previews: boolean; preview_delay_ms: number; preview_private:boolean; preview_switch:'Brief'|'Instant'|'Full'; preview_size: string
+  /** The window switcher that answers Alt+Tab. It shows no titles or pictures while `preview_private` is on, either. */
+  switcher_enabled: boolean; switcher_layout: 'Grid'|'Strip'|'List'; switcher_size: 'Compact'|'Standard'|'Large'
+  switcher_scope: 'All'|'Display'; switcher_minimized: boolean; switcher_private: boolean; switcher_delay_ms: number
   edge_light: 'Off'|'Subtle'|'Vivid'
   notch_style: string; visualizer: string; animate_avatar: boolean; notch_peek: boolean
   show_recent: boolean; show_suggested: boolean; preview_pane: boolean; search_scope: string
@@ -412,6 +415,8 @@ export type Snapshot = {
   left_alone?: string[]
   controls: Control[]; materials: Material[]; hardware: Hardware; voice: VoiceStatus; import?: ImportStatus
   glass: { active: number; available: boolean; tunable?: boolean }
+  /** Whether Sable can take Alt+Tab. When it cannot, Windows keeps it. */
+  switcher_available?: boolean
   everything_running: boolean; hotkey: string; hotkey_status?: Record<string, HotkeyStatus>; writable?: boolean
   /** Windows starts this copy of Sable at sign-in. */
   start_at_sign_in?: boolean

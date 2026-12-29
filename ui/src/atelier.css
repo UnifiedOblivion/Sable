@@ -203,7 +203,9 @@
 /* Keep section jumps and keyboard focus below the pinned desktop, including
    the taller Dock widgets and the two rows of tools in a narrow preview. */
 .window main:has(.stage:where(.instruments,.voiceDetail):not(.closed)) {scroll-padding-top:236px}
+.window main:has(.stage:where(.switching:not(.compact)):not(.closed)) {scroll-padding-top:274px}
 .window main:has(.stage:where(.expanded):not(.closed)) {scroll-padding-top:290px}
+.window main:has(.stage:where(.expanded.deep):not(.closed)) {scroll-padding-top:342px}
 .window main:focus-visible {outline:2px solid var(--selection);outline-offset:-3px;border-radius:var(--r-sheet)}
 /* A wider window gives the settings more room, up to a line that still reads across. */
 .window .column {width:min(100% - 48px,clamp(820px,58cqw,960px));margin:0 auto}

@@ -516,6 +516,8 @@ choices!(IconStyle: Native,SquircleGlass,Monochrome,Porcelain,Carbon);
 choices!(LaunchBounce: Lively,Subtle,Off);
 choices!(PreviewSize: Standard,Compact,Large);
 choices!(PreviewSwitch: Brief,Instant,Full);
+choices!(SwitcherLayout: Grid,Strip,List);
+choices!(SwitcherScope: All,Display);
 impl PreviewSwitch {
     pub fn delay(self, initial_ms: u16) -> f64 {
         let wait = f64::from(initial_ms) / 1000.;
@@ -1817,6 +1819,14 @@ pub struct Preferences {
     pub preview_switch: PreviewSwitch,
     pub preview_private: bool,
     pub preview_size: PreviewSize,
+    /// Independent of hover previews. The Windows shortcut stays native until opted in.
+    pub switcher_enabled: bool,
+    pub switcher_layout: SwitcherLayout,
+    pub switcher_size: PreviewSize,
+    pub switcher_scope: SwitcherScope,
+    pub switcher_minimized: bool,
+    pub switcher_private: bool,
+    pub switcher_delay_ms: u16,
     pub notch_style: NotchStyle,
     pub notch_shoulder: NotchShoulder,
     pub hover_tint: HoverTint,
@@ -2240,6 +2250,13 @@ impl Default for Preferences {
             preview_switch: PreviewSwitch::default(),
             preview_private: false,
             preview_size: PreviewSize::default(),
+            switcher_enabled: false,
+            switcher_layout: SwitcherLayout::Grid,
+            switcher_size: PreviewSize::Standard,
+            switcher_scope: SwitcherScope::All,
+            switcher_minimized: true,
+            switcher_private: false,
+            switcher_delay_ms: 120,
             notch_style: NotchStyle::default(),
             notch_shoulder: NotchShoulder::default(),
             hover_tint: HoverTint::default(),
@@ -2774,6 +2791,7 @@ impl Preferences {
             });
         }
         p.preview_delay_ms = p.preview_delay_ms.clamp(150, 900);
+        p.switcher_delay_ms = p.switcher_delay_ms.min(350);
         p.max_depth = p.max_depth.min(12);
         // One on a drive that is left alone now is not searched, and there
         // again once the drive is.
@@ -3324,6 +3342,13 @@ mod tests {
             preview_switch: PreviewSwitch::Full,
             preview_private: true,
             preview_size: PreviewSize::Large,
+            switcher_enabled: true,
+            switcher_layout: SwitcherLayout::List,
+            switcher_size: PreviewSize::Compact,
+            switcher_scope: SwitcherScope::Display,
+            switcher_minimized: false,
+            switcher_private: true,
+            switcher_delay_ms: 80,
             notch_style: NotchStyle::FloatingPill,
             hover_tint: HoverTint::Defined,
             preview_pane: false,
@@ -3389,6 +3414,23 @@ mod tests {
     }
     /// Where each surface goes by default, how the choices are stored, and
     /// that Search never ends up on "every display".
+    #[test]
+    fn window_switcher_preserves_windows_by_default_and_limits_the_wait() {
+        let old = Preferences::restore(br#"{"preview_private":true}"#);
+        assert!(!old.switcher_enabled);
+        assert!(old.switcher_minimized);
+        assert_eq!(old.switcher_delay_ms, 120);
+        assert_eq!(old.switcher_layout, SwitcherLayout::Grid);
+        assert_eq!(old.switcher_scope, SwitcherScope::All);
+        let mut changed = Preferences::restore(
+            br#"{"switcher_enabled":true,"switcher_layout":"Strip","switcher_delay_ms":65535}"#,
+        );
+        assert!(changed.switcher_enabled);
+        assert_eq!(changed.switcher_layout, SwitcherLayout::Strip);
+        assert_eq!(changed.switcher_delay_ms, 350);
+        changed.switcher_delay_ms = 0;
+        assert_eq!(Preferences::restore(&changed.merge(b"{}")), changed);
+    }
     #[test]
     fn screens_defaults_and_coercion() {
         let d = Preferences::default();

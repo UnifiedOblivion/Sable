@@ -2,8 +2,10 @@
   import Arrange from '../Arrange.svelte'
   import DisplayRow from '../DisplayRow.svelte'
   import Icon from '../Icon.svelte'
+  import Notice from '../Notice.svelte'
   import Optic from '../Optic.svelte'
   import Picture from '../Picture.svelte'
+  import Pictures from '../Pictures.svelte'
   import Segmented from '../Segmented.svelte'
   import Switch from '../Switch.svelte'
   import Row from '../Row.svelte'
@@ -55,6 +57,9 @@
     : ({ 'widget:volume': 'suite5', 'widget:media': 'suite6', 'widget:system': 'suite4', 'shortcut:recycle-bin': 'bin' } as Record<string, string>)[pin.id]
       ?? (pin.kind === 'Shortcut' || pin.kind === 'Folder' ? 'folder' : 'app')
   const about = (pin: Pin) => [pin.windows ? pin.windows > 1 ? pin.windows + ' windows open' : 'Running' : '', pin.kind && pin.kind !== 'App' ? pin.kind : ''].filter(Boolean).join(' · ')
+
+  // Window switcher
+  const layouts = { Grid: 'Show window thumbnails in rows.', Strip: 'Keep every window in one horizontal row.', List: 'Show app icons and full titles in a vertical list.' }
 
   // Clock and weather
   let city = $state<string | null>(null)
@@ -244,7 +249,30 @@
     <Choice field="preview_switch" label="Switching apps" off={!prefs.window_previews} items={[['Instant', 'Instant'], ['Brief', 'Brief pause'], ['Full', 'Full delay']]}
       hint={prefs.preview_switch === 'Instant' ? 'Show each window as the pointer crosses its app.' : prefs.preview_switch === 'Full' ? `Wait the full ${prefs.preview_delay_ms} ms on each new app.` : `Skip apps you pass over. Pause for ${Math.round(Math.max(90, Math.min(180, prefs.preview_delay_ms / 2)))} ms to switch.`}/>
     <Choice field="preview_size" label="Preview size" off={!prefs.window_previews} items={[['Compact', 'Compact 200 px'], ['Standard', 'Standard 240 px'], ['Large', 'Large 288 px']]} hint="Several windows share the row and shrink before they scroll."/>
-    <Toggle field="preview_private" label="Private previews" off={!prefs.window_previews} hint="Replace titles and thumbnails with app icons and window numbers."/>
+    <!-- It holds for the switcher too, so it stays in reach while that is on. -->
+    <Toggle field="preview_private" label="Private previews" off={!prefs.window_previews && !prefs.switcher_enabled} hint="Replace titles and thumbnails with app icons and window numbers."/>
+  </section>
+  <h2>Window switcher</h2>
+  <section>
+    <Toggle field="switcher_enabled" label="Replace Alt+Tab" hint="Switch open windows with Left Alt+Tab. Release Left Alt to switch, add Shift to go back, use arrows to move, click or press Enter to choose, or press Esc to cancel. Ctrl+Alt+Tab and Right Alt+Tab stay with Windows."/>
+    <Notice inset tone="bad" text={prefs.switcher_enabled && snapshot.switcher_available === false ? 'Sable could not start the Alt+Tab switcher. Windows Alt+Tab is still active.' : ''}/>
+    <Row id="switcher_layout" label="Layout" off={!prefs.switcher_enabled} hint={layouts[prefs.switcher_layout]}>
+      <span class="layouts"><Pictures label="Switcher layout" value={prefs.switcher_layout} options={[{ value: 'Grid', label: 'Grid' }, { value: 'Strip', label: 'Strip' }, { value: 'List', label: 'List' }]} onchange={switcher_layout => s.change({ switcher_layout })}>
+        {#snippet art(value)}
+          <svg class="layout" viewBox="0 0 76 48">
+            {#if value === 'List'}{#each [9, 17, 25, 33] as y, i}{#if i === 1}<rect class="on" x="14" y={y - 2} width="48" height="8" rx="2"/>{/if}<rect x="17" {y} width="4" height="4" rx="1"/><rect x="24" y={y + 1} width={[27, 20, 31, 23][i]} height="2" rx="1"/>{/each}
+            {:else}{#each value === 'Grid' ? [[12, 8], [30, 8], [48, 8], [12, 26], [30, 26], [48, 26]] : [[3, 17], [21, 17], [39, 17], [57, 17]] as [x, y], i}<rect class:on={i === 1} {x} {y} width="16" height="14" rx="2"/>{/each}{/if}
+          </svg>
+        {/snippet}
+      </Pictures></span>
+    </Row>
+    <Choice field="switcher_size" label="Switcher size" off={!prefs.switcher_enabled} items={[['Compact', 'Compact'], ['Standard', 'Standard'], ['Large', 'Large']]} hint="Adjust how large each window card or row appears."/>
+    <Choice field="switcher_scope" label="Windows shown" off={!prefs.switcher_enabled} items={[['All', 'All displays'], ['Display', 'Active display']]}
+      hint={prefs.switcher_scope === 'Display' ? 'Show only windows on the display with focus.' : 'Show open windows on the current desktop across every display.'}/>
+    <Toggle field="switcher_minimized" label="Include minimized windows" off={!prefs.switcher_enabled} hint="Keep minimized windows in the switcher so you can restore them with Alt+Tab."/>
+    <Toggle field="switcher_private" label="Private switcher" off={!prefs.switcher_enabled}
+      hint={prefs.preview_private ? 'Private previews is on, so thumbnails and titles are already hidden.' : 'Replace window titles and thumbnails with app icons and window numbers.'}/>
+    <Range field="switcher_delay_ms" label="Delay before panel opens" max={350} step={10} format={v => v ? ms(v) : 'Instant'} off={!prefs.switcher_enabled} hint="Quick taps of Alt+Tab switch straight to your last window without showing the panel."/>
   </section>
 {/if}
 
@@ -252,5 +280,11 @@
   .pair {display:flex;gap:8px;flex:none}
   .gap {display:block;width:22px;height:40px;border-radius:5px;background:repeating-linear-gradient(135deg,rgb(var(--text-rgb) / .16) 0 1px,transparent 1px 5px)}
   .gap.rule {width:14px;background:linear-gradient(90deg,transparent calc(50% - .75px),rgb(var(--text-rgb) / .5) 0 calc(50% + .75px),transparent 0)}
+  /* Rows part from one another by themselves, and here a notice stands between two. */
+  section :global(.notice+.row::before) {content:"";position:absolute;inset:0 var(--row-x,16px) auto;border-top:1px solid var(--border-subtle)}
+  /* The words give way before a picture goes to a second line. */
+  .layouts {flex:none;max-width:100%}
+  .layout {position:absolute;inset:0;width:100%;height:100%;fill:#8d8d96}
+  .layout .on {fill:var(--live)}
   .running {position:absolute;left:50%;bottom:0;width:12px;height:2px;translate:-50% 0;border-radius:2px;background:var(--live-2);box-shadow:0 0 6px var(--live)}
 </style>

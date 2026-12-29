@@ -84,6 +84,7 @@ pub enum What {
     Search(launcher::Hit),
     Menu(usize),
     Preview(window_preview::Spot),
+    Switcher(usize),
     Capture(capture::Act),
     /// On a card above the Dock or a widget on the desktop.
     Widget(widgets::Action),

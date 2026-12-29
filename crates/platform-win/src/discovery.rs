@@ -25,6 +25,8 @@ use windows::{
 
 mod quit;
 pub use quit::*;
+mod switching;
+pub use switching::{switch_windows, SwitchWindow};
 
 #[derive(Default, Clone, Debug)]
 pub struct Application {

@@ -64,6 +64,7 @@ mod side;
 #[path = "../../platform-win/src/stage.rs"]
 mod stage;
 mod steps;
+mod switcher;
 mod time_query;
 mod times;
 mod updates;
@@ -455,6 +456,8 @@ struct App {
     renderer: Rc<Renderer>,
     bar: Launcher,
     previews: window_preview::Previews,
+    switcher: switcher::Switcher,
+    switcher_failed: bool,
     /// Folders and files the shell looks into without a window of Files.
     looking: looking::Looking,
     /// What the Dock's shortcuts and widgets show, and the work behind it.
@@ -689,6 +692,8 @@ impl App {
             renderer: Rc::new(Renderer::new()?),
             bar: Launcher::new(live),
             previews: Default::default(),
+            switcher: Default::default(),
+            switcher_failed: false,
             looking: Default::default(),
             items: Default::default(),
 
@@ -1355,6 +1360,7 @@ impl App {
     /// Lay the shell out on the displays connected now. Each surface stays
     /// on its own display: nothing follows the pointer.
     fn layout(&mut self) -> Result<()> {
+        self.cancel_switch();
         self.dismiss_popup();
         let style = self.apply_preferences();
         self.sync_screens(&style)?;
@@ -1790,14 +1796,21 @@ impl App {
     }
 
     /// Install the lightweight `WH_KEYBOARD_LL` chord hook ONLY when running interactively
-    /// and at least one modifier-only chord is bound (or Settings is recording a shortcut).
+    /// for a modifier chord, the window switcher, or shortcut capture.
     pub fn sync_chord_hook(&mut self) {
         if !hardware::armed() {
             self.chord_hook = None;
             return;
         }
+        let switching = self.bar.writable
+            && self.bar.prefs.switcher_enabled
+            && !self.switcher_failed
+            && self.capturing_hotkey.is_none();
+        if !switching {
+            self.cancel_switch();
+        }
         chord::set_bindings(&self.hotkeys.chords);
-        let needed = self.hotkeys.has_chords() || self.capturing_hotkey.is_some();
+        let needed = self.hotkeys.has_chords() || self.capturing_hotkey.is_some() || switching;
         if needed && self.chord_hook.is_none() {
             let tid = unsafe { GetCurrentThreadId() };
             match chord::ChordHook::start(tid, native::CHORD_EVENT) {
@@ -1807,6 +1820,7 @@ impl App {
         } else if !needed {
             self.chord_hook = None;
         }
+        chord::set_switcher(switching && self.chord_hook.is_some());
     }
 
     /// Live-rebind all global shortcuts from `self.bar.prefs.hotkeys` without restarting.

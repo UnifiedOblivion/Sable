@@ -96,6 +96,7 @@ One continuous body from rest to panel at the top of your screen. At rest it sho
 </p>
 
 - **Five focused tabs:** Hub, Shelf, Controls, Agents and Tray, with right-click tray menus and two-click Power confirmation.
+- The Notch **Tray** tab shows verified pinned icons and available live hidden icons from Windows. Use **Hidden icons** for any other overflow icons. Windows handles icon actions and menus.
 - **Hub favorites and widgets:** Pin up to eight favorites and up to three widgets, with a compact media player above one row of favorites while music plays.
 - **Resting shape:** Choose Hardware notch with Tight, Natural or Broad shoulders, Floating pill or Minimal hairline.
 - **Actionable notices:** Notices act out what happened, and failures tell you what to do next.
@@ -201,13 +202,22 @@ Freeze every display at once, drag a region on any display or across monitors, a
 
 ---
 
-## Replace File Explorer
+## Sable Files and File Explorer
 
-Off until you turn it on under **Settings → Files → Folders**. When Windows already opens your folders with another file manager, turning this on sends folders that other apps still open in File Explorer to your file manager too, including “Show in folder” with the file selected where supported.
+Open **Settings → Files → Folders** to try Sable’s built-in file manager or change how Windows handles folders. Both Windows integration switches are off by default.
 
-- **Keep one folder in File Explorer:** Hold <kbd>Shift</kbd> while opening a folder to open it in File Explorer instead.
-- **What stays in File Explorer:** Control Panel, the Recycle Bin, phones and zip files always stay in File Explorer.
-- **Nothing written to Windows:** Sable makes no registry changes for this and stops redirecting the moment Sable closes.
+- **Open Sable Files.** Launch Sable’s built-in file manager anytime without changing your Windows default. This is unavailable while Sable runs as administrator.
+- **Open folders in Sable.** Turn this on to open folders, drives, This PC, the Recycle Bin and <kbd>Win</kbd>+<kbd>E</kbd> in Sable Files, including folders opened by other apps. Sable saves a backup of your previous per-user folder associations before updating them and restores your previous file manager when you turn the switch off or close Sable. Starting Sable again reclaims folders while the switch remains on. If a portable copy loses power while running, start it once more before deleting it so it can restore folder opening.
+- **Replace File Explorer.** When **Open folders in Sable** is off and Windows already uses another default file manager that Sable can follow, turn this on to redirect folders that other apps still open in File Explorer, including “Show in folder” with the file selected where supported. This writes nothing to the Windows registry and stops the moment you turn it off or close Sable.
+- **What stays in Windows.** If an app opens a folder directly in File Explorer, hold <kbd>Shift</kbd> to skip redirection for that folder. The desktop, Open and Save dialogs, Control Panel, phones and ZIP files always stay in File Explorer, and the Recycle Bin stays in File Explorer when redirecting to another file manager.
+
+## Window switcher
+
+Turn on **Replace Alt+Tab** under **Settings → Dock → Previews** to switch open windows with <kbd>Left Alt</kbd>+<kbd>Tab</kbd> in Sable’s own overlay. Native <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Tab</kbd> and <kbd>Right Alt</kbd>+<kbd>Tab</kbd> stay with Windows so AltGr layouts keep working.
+
+With the default delay, a quick tap jumps straight to your last window without opening the panel, while holding <kbd>Left Alt</kbd> shows open windows in a grid, strip or list across all displays or only the active display. Release <kbd>Left Alt</kbd> to switch, use <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd> or arrow keys to move, press <kbd>Enter</kbd> or click a window to choose it, or press <kbd>Esc</kbd> to cancel.
+
+The overlay follows your Sable desktop style, material, accent and reduced motion setting, and either **Private previews** or **Private switcher** replaces window titles and thumbnails with app icons and window numbers.
 
 ---
 

@@ -104,7 +104,7 @@ impl App {
             self.previews.private = self.bar.prefs.preview_private;
         }
         let prefs = &self.bar.prefs;
-        if !prefs.window_previews {
+        if !prefs.window_previews || self.switcher.active() {
             if self.previews.phase.active() || self.previews.open() {
                 self.close_preview(true)
             }

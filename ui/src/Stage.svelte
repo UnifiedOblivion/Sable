@@ -12,17 +12,21 @@
   import NotchPreview, { W as NW } from './NotchPreview.svelte'
   import SearchPreview, { NARROW, TALL, W as SW, paned } from './SearchPreview.svelte'
   import SidePreview, { VIEWS } from './SidePreview.svelte'
+  import SwitcherPreview from './SwitcherPreview.svelte'
   import { REST_AFTER, provideRest } from './rest'
   import { describe } from './drawn.svelte'
   import { settings } from './settings'
   import { lookOf, sheet, notchScale, tempo, type Snapshot } from './shell'
 
-  let { overview=false, tone=0, trying=false, versus, connectorPage = false, agentPage = false, snapshot, icons, wallpaper, time, scene = $bindable('Rest'), surface = $bindable('all'), closed = $bindable(false), scrolled = false, compact = false, side = false, room = 0, calm = false, light = false, ox = 0, oy = 0, onscene, onvoice }: {
+  let { overview=false, tone=0, trying=false, versus, connectorPage = false, agentPage = false, switcher = false, snapshot, icons, wallpaper, time, scene = $bindable('Rest'), surface = $bindable('all'), closed = $bindable(false), scrolled = false, compact = false, side = false, room = 0, calm = false, light = false, ox = 0, oy = 0, onscene, onvoice }: {
     overview?:boolean; tone?:number; trying?:boolean
     /** A look to stand beside the desktop as it is: now on the left, this on the right. */
     versus?:{ snapshot:Snapshot; tone:number; name:string }
     connectorPage?: boolean
-    agentPage?: boolean; snapshot: Snapshot; icons: Record<string, string>; wallpaper?: string | null; time: string
+    agentPage?: boolean
+    /** The page is about windows, so the switcher that Alt+Tab opens can be shown over the desktop. */
+    switcher?: boolean
+    snapshot: Snapshot; icons: Record<string, string>; wallpaper?: string | null; time: string
     scene?: string; surface?: string; closed?: boolean; scrolled?: boolean; compact?: boolean; calm?: boolean; onscene?: (scene: string) => void
     /** Set beside the settings in a wide window: a part of the desktop as tall as the page, with
      *  everything on it as large as it is. It never shrinks. */
@@ -69,9 +73,10 @@
   // Beside the settings the screen takes the shape of a display, within what the column allows.
   // Reserve the space before hover. Moving the Dock under the pointer
   // when a detail opens would immediately dismiss it.
-  const instruments = $derived(surface==='dock' && (prefs.window_previews || prefs.show_weather || prefs.show_clock))
-  const deep = $derived(surface === 'search')
-  const height = $derived(closed ? 0 : side ? Math.round(Math.max(250, Math.min(width * 1.7, room - 40 - shelf))) : small ? voiceDetail ? 154 : instruments || deep || surface==='side' ? 158 : 116 : gallery?180:deep?264:216)
+  const switching = $derived(switcher && surface==='dock' && scene==='Switcher')
+  const instruments = $derived(surface==='dock' && (switcher || prefs.window_previews || prefs.show_weather || prefs.show_clock))
+  const deep = $derived(surface === 'search' || switcher)
+  const height = $derived(closed ? 0 : side ? Math.round(Math.max(250, Math.min(width * 1.7, room - 40 - shelf))) : small ? voiceDetail ? 154 : switching && !compact ? 196 : instruments || deep || surface==='side' ? 158 : 116 : gallery?180:deep?264:216)
   // Search hangs from the upper part of the screen. A low screen shows it shorter than it is, down
   // to the height that still holds what each state is about.
   const LOW = 312, LOW_PANE = 364
@@ -105,7 +110,7 @@
     if (connectorPage) return { dock: 0, notch: fit(small ? .48 : .89, NW), search: 0 }
     if (agentPage) return { dock: fit(small ? .42 : .68, dockWide), notch: fit(small ? .34 : .68, NW), search: 0 }
     if (surface === 'side') return { dock: 0, notch: 0, search: 0 }
-    if (surface === 'dock') return { dock: fit(small ? .72 : 1, dockWide), notch: 0, search: 0 }
+    if (surface === 'dock') return { dock: switching ? 0 : fit(small ? .72 : 1, dockWide), notch: 0, search: 0 }
     if (surface === 'notch') return { dock: 0, notch: fit(voiceDetail && small ? Math.min(.74, .68 * notchScale[prefs.notch_scale]) : Math.min(small ? .49 : .91,(small ? .45 : .84) * notchScale[prefs.notch_scale]), NW), search: 0 }
     if (surface === 'search') return { dock: 0, notch: 0, search: search.k }
     return { dock: fit(small ? .5 : .64, dockWide), notch: fit((small ? .42 : .59) * notchScale[prefs.notch_scale], NW), search: !small && scene === 'Searching' ? search.k * .8 : 0 }
@@ -134,7 +139,7 @@
   const states = $derived(
     surface === 'side' ? ['Rest',...VIEWS.map(([view]) => view)] :
     surface === 'search' ? ['Rest','Searching','Preview','Answer','Shelf','Files','Actions'] :
-    surface === 'dock' ? ['Rest','Hover','Launch',...(overview ? [] : [...(prefs.window_previews?['Preview']:[]),...(prefs.monitor_agents && prefs.dock_agent_badges?['Agents']:[]),...(prefs.show_clock?['Clock']:[]),...(prefs.show_weather?['Weather']:[])])] :
+    surface === 'dock' ? ['Rest','Hover','Launch',...(overview ? [] : [...(prefs.window_previews?['Preview']:[]),...(switcher?['Switcher']:[]),...(prefs.monitor_agents && prefs.dock_agent_badges?['Agents']:[]),...(prefs.show_clock?['Clock']:[]),...(prefs.show_weather?['Weather']:[])])] :
     surface === 'notch' ? onvoice ? ['Rest','Listening','Thinking','Speaking','Searching'] :
       ['Rest','Hover','Expanded','Listening','Searching','Recording'] :
     ['Rest','Hover','Launch','Listening','Searching']
@@ -152,7 +157,7 @@
 </script>
 
 <div class="stage" class:overview class:gallery={gallery && !side} class:closed class:small class:compact class:side class:voiceDetail class:rested
-  class:instruments class:deep class:tall={instruments || deep || surface==='side'} class:expanded={prefs.preview_layout==='Expanded'} role="region" aria-label="Live desktop preview" style:--ox="{ox}px" style:--oy="{oy}px"
+  class:instruments class:deep class:switching class:tall={instruments || deep || surface==='side'} class:expanded={prefs.preview_layout==='Expanded'} role="region" aria-label="Live desktop preview" style:--ox="{ox}px" style:--oy="{oy}px"
   onpointerenter={() => over = true} onpointerleave={() => over = false}>
   <div class="body" style:--ox="{ox}px" style:--oy="{oy}px">
   <div class="screen {back}" bind:clientWidth={width} style:height="{height}px" style:background-image={back === 'Yours' ? `url(${wallpaper})` : undefined} inert={closed}>
@@ -176,6 +181,10 @@
     <div class="slot foot" class:away={!scale.dock} inert={!scale.dock} style:--scale={scale.dock || .64} style:--w="{DW}px" style:--sink="{DH - FLOOR}px">
       <DockPreview {source} {icons} look={skin.dock} tip={skin.popups} card={skin.card} {time} {scene} visible={!closed && scale.dock > 0} {calm} bind:wide={dockWide} view={[width / (scale.dock || 1), height / (scale.dock || 1)]}/>
     </div>
+    {#if switching && !closed}
+      <!-- Beside the settings the Dock stays in sight under it. -->
+      <SwitcherPreview {snapshot} {icons} look={skin.card} {width} height={height - (side ? 96 * scale.dock : 0)} {calm}/>
+    {/if}
     {#if beside && gallery}
       <div class="versus" style:--cut={cut} ontransitionend={slid}>
         <div class="other"><Desk snapshot={beside.snapshot} tone={beside.tone} {icons} {time} dock={scale.dock} notch={fitNotch(beside.snapshot)} floor={FLOOR} {calm}/></div>
@@ -285,6 +294,10 @@
 
   .tools {display:flex;align-items:center;gap:8px;padding:12px 0 16px}
   .tools [data-moods] {min-width:0}
+  /* With the switcher there is one state more. A row too short for them all keeps the chosen one in view. */
+  .deep.instruments:not(.side) .tools {flex-wrap:nowrap}
+  .side.deep.instruments .tools [data-moods] {flex:0 0 100%}
+  .side.deep.instruments .tools [data-moods] :global(.seg) {width:fit-content}
   .tools [data-moods] :global(.seg) {display:flex}
   .tools :global(.seg) {flex-shrink:0}
   .closed .tools {padding-top:0}
@@ -294,7 +307,8 @@
   .grounds [aria-checked=true] {box-shadow:inset 0 0 0 1px rgb(0 0 0 / .3),0 0 0 2px var(--bg-canvas),0 0 0 3.5px var(--primary-bg)}
   .fold {width:28px;height:28px;color:var(--text-2);border:1px solid var(--border);border-radius:var(--c-md,8.5px)}
   @media(max-width:1180px){
-    .tools {gap:7px;flex-wrap:wrap}
+    .tools {gap:7px}
+    .stage:not(.deep.instruments) .tools {flex-wrap:wrap}
     .tools :global(.seg button[role=radio]) {padding-inline:6px}
     .grounds button {width:24px}
   }

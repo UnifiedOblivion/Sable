@@ -1134,7 +1134,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
         _ => DefWindowProcW(hwnd, msg, w, l),
     }
 }
-fn window() -> Result<Window> {
+pub(super) fn window() -> Result<Window> {
     unsafe {
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
         // A second registration fails and the first class is used.
@@ -1164,7 +1164,7 @@ fn window() -> Result<Window> {
         Ok(win)
     }
 }
-fn thumbnail(dest: HWND, raw: usize) -> Option<(isize, (i32, i32))> {
+pub(super) fn thumbnail(dest: HWND, raw: usize) -> Option<(isize, (i32, i32))> {
     unsafe {
         let t = DwmRegisterThumbnail(dest, HWND(raw as _)).ok()?;
         match DwmQueryThumbnailSourceSize(t) {

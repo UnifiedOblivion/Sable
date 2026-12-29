@@ -56,8 +56,9 @@
   {:else if quick.kind === 'range'}
     {@const raw = s.prefs[id as keyof Prefs] as number}
     {@const shown = quick.share ? percent(raw) : raw}
-    <Slider {label} value={shown} min={quick.min} max={quick.max} step={quick.step ?? 1} width={112} format={v => v + (quick.unit ?? '')} onchange={v => s.change({ [id]: quick.share ? v / 100 : v })}/>
-    <output aria-hidden="true">{shown}{quick.unit}</output>
+    {@const format = (v: number) => !v && quick.zero || v + (quick.unit ?? '')}
+    <Slider {label} value={shown} min={quick.min} max={quick.max} step={quick.step ?? 1} width={112} {format} onchange={v => s.change({ [id]: quick.share ? v / 100 : v })}/>
+    <output aria-hidden="true">{format(shown)}</output>
   {:else}
     {@const value = quick.get?.(s.prefs) ?? String(s.prefs[id as keyof Prefs])}
     {@const set = (v: string) => s.change(quick.set?.(v) ?? { [id]: v })}

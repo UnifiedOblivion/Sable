@@ -191,7 +191,7 @@
   <Row id="files_network" label="Read files on network drives" off={!files} hint="Reads files on network drives for thumbnails and previews. Turn this off on slow connections; previews will then wait until you ask for them.">
     <Switch label="Read files on network drives" checked={chosen.network} onchange={network => choose({ network })}/>
   </Row>
-  <Row id="files_online" label="Online-only files" hint="Never downloaded for thumbnails or previews. They download only when you open them."><span class="fact"><Icon name="lock" size={14}/>Always</span></Row>
+  <Row id="files_online" label="Online-only files" hint="Not downloaded automatically for thumbnails or previews. They download only when you choose “Download to preview” or open them."><span class="fact"><Icon name="lock" size={14}/>Always</span></Row>
 </section>
 
 {:else}

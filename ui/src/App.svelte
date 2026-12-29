@@ -202,11 +202,13 @@
     if (to[0] < rail.scrollTop + to[1] || to[0] + 2 * to[1] > rail.scrollTop + rail.clientHeight) current.scrollIntoView({ block: 'nearest' })
   }
 
+  /** What shows the windows of an app: the Dock's previews, or the switcher where those are off. */
+  const windowed = () => prefs?.window_previews ? 'Preview' : prefs?.switcher_enabled ? 'Switcher' : 'Hover'
   /** What the stage shows when a page or a chapter opens. */
   function opening(to: number, part: string) {
     if (to === SIDE) return prefs?.side_notch_view ?? 'Live'
     if (to === 1 && part === 'Clock & weather' && prefs?.dock_widget_hover) return prefs?.show_weather ? 'Weather' : prefs?.show_clock ? 'Clock' : 'Rest'
-    return ({ '1Motion': 'Hover', '1Previews': prefs?.window_previews ? 'Preview' : 'Hover', '2Hub': 'Hub', '2Voice': 'Listening', '3Results': 'Searching', '3Preview': 'Preview', '3Files': 'Files' } as Record<string, string>)[to + part]
+    return ({ '1Motion': 'Hover', '1Previews': windowed(), '2Hub': 'Hub', '2Voice': 'Listening', '3Results': 'Searching', '3Preview': 'Preview', '3Files': 'Files' } as Record<string, string>)[to + part]
       ?? ({ 4: 'Listening', 6: 'Expanded', 7: 'Agents', 8: 'Lookup' } as Record<number, string>)[to] ?? 'Rest'
   }
   function navigate(to: number, destination = chapterFor(to), history = false) {
@@ -254,7 +256,10 @@
     const has = (...keys: (keyof Prefs)[]) => keys.some(k => patch[k] !== undefined)
     const on = (where: string, state: string) => { surface = where; scene = state }
     const previews = Object.keys(patch).some(k => k.startsWith('preview_') && k !== 'preview_layout')
-    if (page === 1 && (has('window_previews') || previews)) on('dock', patch.window_previews ?? prefs?.window_previews ? 'Preview' : 'Hover')
+    if (page === 1 && previews) on('dock', chapter === 'Previews' ? windowed() : prefs?.window_previews ? 'Preview' : 'Hover')
+    if (page === 1 && has('window_previews')) on('dock', patch.window_previews ? 'Preview' : 'Hover')
+    if (page === 1 && chapter === 'Previews' && Object.keys(patch).some(k => k.startsWith('switcher_')))
+      on('dock', patch.switcher_enabled !== false ? 'Switcher' : prefs?.window_previews ? 'Preview' : 'Hover')
     if (has('hover_curve', 'dock_tracking_ms', 'hover_reach', 'hover_lift', 'hover_ms', 'magnification')) on('dock', 'Hover')
     if (has('bounce_count', 'launch_bounce')) on('dock', 'Launch')
     if (page === 3 && previews) on('search', 'Preview')
@@ -326,12 +331,14 @@
     if (id.startsWith('signal_') && prefs?.signal_mode === 'Classic') id = 'signal_mode'
     // Light response shows with animated lights only.
     if (id === 'signal_response' && (still || !prefs?.icon_micro_animations || prefs?.signal_mode !== 'Matrix')) id = 'signal_mode'
+    if (id.startsWith('switcher_') && !prefs?.switcher_enabled) id = 'switcher_enabled'
     if (at === 0 && id.startsWith('focus_')) {
       editingFocus = true
       if (!focus) id = 'interface_style'
     }
     const to = id === 'interface_style' ? 0 : placeOf(at, id)
     navigate(to, chapterFor(to, id))
+    if (id.startsWith('switcher_')) scene = 'Switcher'
     await tick()
     if (to === 4 && !document.getElementById('s-' + id))
       id = ({ Editing: 'voice_insert_mode', Transcript: 'voice_live_preview', Writing: 'voice_cleanup_style' } as Record<string, string>)[chapter] ?? 'voice_mode'
@@ -609,7 +616,7 @@
   <main tabindex="-1" bind:this={main} aria-label={PAGES[page].title} bind:clientHeight={view} onscroll={() => scrolled = (main?.scrollTop ?? 0) > 40}>
     <div class="column" bind:this={column} class:beside={wide && showPreview && !!shown} class:broad={wide && (page === WIDGETS || page === CAPTURES)}>
       {#if showPreview && shown}
-        <Stage overview={page === 0} tone={beside ? tone : trying?.tone ?? tone} trying={!!trying} versus={beside} agentPage={page === 7} connectorPage={page === 8} snapshot={beside && effective ? effective : shown} {icons} {wallpaper} {time} {light} {ox} {oy}
+        <Stage overview={page === 0} tone={beside ? tone : trying?.tone ?? tone} trying={!!trying} versus={beside} agentPage={page === 7} connectorPage={page === 8} switcher={page === 1 && chapter === 'Previews'} snapshot={beside && effective ? effective : shown} {icons} {wallpaper} {time} {light} {ox} {oy}
           bind:scene bind:surface bind:closed={shut} scrolled={!wide && scrolled && prefs.preview_layout === 'Automatic'} compact={!wide && prefs.preview_layout === 'Automatic' && (page === 4 || low)} side={wide} room={view} calm={still}
           onscene={play} onvoice={page === 4 ? change : undefined}/>
       {:else}<div class="stage absent"></div>{/if}

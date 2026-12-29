@@ -6,7 +6,8 @@ import type { Prefs, Snapshot } from './shell'
 export type Quick =
   | { kind: 'switch' }
   | { kind: 'choice'; items: Item[]; get?: (p: Prefs) => string; set?: (v: string) => Patch }
-  | { kind: 'range'; min: number; max: number; step?: number; unit?: string; share?: boolean }
+  /** `zero` is what the lowest value is called where a figure says too little. */
+  | { kind: 'range'; min: number; max: number; step?: number; unit?: string; share?: boolean; zero?: string }
 
 const pick = (...items: (string | Item)[]): Quick => ({ kind: 'choice', items: items.map(i => typeof i === 'string' ? [i, i] : i) })
 const range = (min: number, max: number, step = 1, unit = '%'): Quick => ({ kind: 'range', min, max, step, unit })
@@ -32,6 +33,8 @@ const QUICK: Partial<Record<string, Quick>> = {
   dock_hover_light: pick(['Glow', 'Soft glow'], ['Line', 'Glow and line'], 'Off'), hover_tint: pick('Whisper', 'Balanced', 'Defined'), launch_bounce: pick('Off', 'Subtle', 'Lively'),
   dock_widget_style: pick('Integrated', 'Separate', 'Compact', 'Dial'), clock_format: pick(['Hour12', '12-hour'], ['Hour24', '24-hour']), clock_position: pick('Left', 'Right'),
   weather_art: pick('Theme', 'Halftone', ['Optical', 'Glass']), measurement_system: pick(['Us', 'US'], 'Metric'), temperature_unit: pick(['Fahrenheit', '°F'], ['Celsius', '°C']),
+  switcher_layout: pick('Grid', 'Strip', 'List'), switcher_size: pick('Compact', 'Standard', 'Large'), switcher_scope: pick(['All', 'All displays'], ['Display', 'Active display']),
+  switcher_delay_ms: { kind: 'range', min: 0, max: 350, step: 10, unit: ' ms', zero: 'Instant' },
   notch_visibility: pick('Always', ['Edge', 'On hover'], ['Activity', 'Activity only']), notch_trigger: pick(['HoverAndClick', 'Hover & Click'], ['ClickOnly', 'Click only']), edge_light: pick('Off', 'Subtle', 'Vivid'),
   side_notch_show: pick('Always', ['Active', 'While something runs']), side_notch_edge: pick('Left', 'Right'), side_notch_width: range(236, 396, 4, ' px'), side_notch_rows: range(2, 6, 1, ''),
   search_layout: pick('Streamlined', 'Classic'), launcher_density: pick('Comfortable', 'Compact'), preview_light: pick('Off', 'Neutral', ['Icon', 'Icon color'], 'Accent'), preview_rows: pick('Plain', ['Rules', 'Lines'], 'Tinted'),
