@@ -62,7 +62,7 @@ fn repair_is_shared_but_raw_and_intentional_words_survive() {
     let code = |s| cleanup::dictation(s, CleanupStyle::Code, &screen, &p);
     assert_eq!(
         code("Review the outline. Check the time. Review the outline."),
-        "Review the outline. Check the time."
+        "• Review the outline.\n• Check the time.\n• Review the outline."
     );
     assert_eq!(
         code("Um, we should, we should use main::parse --strict ../lib/a.rs or whatever."),
@@ -166,21 +166,20 @@ fn coding_commands_notes_and_questions_have_safe_local_forms() {
         cleanup::dictation(notes, CleanupStyle::Notes, &c, &p),
         "• First draft ready.\n• Wait for the review."
     );
-    let ask = "Is the room free, how many people fit, and can we set up early?";
+    let ask = "Three questions: Is the room free, how many people fit, and can we set up early?";
     let list = cleanup::dictation(ask, CleanupStyle::Email, &c, &p);
     assert_eq!(list.matches("• ").count(), 3, "{list}");
     assert_eq!(list.matches('?').count(), 3, "{list}");
     let three = cleanup::dictation(
-        "What's the price and which seats are free and is food included?",
+        "What's the price? Which seats are free? Is food included?",
         CleanupStyle::Clean,
         &c,
         &p,
     );
     assert_eq!(three.matches("• ").count(), 3, "{three}");
     p.spoken_lists = false;
-    for (say, style) in [(notes, CleanupStyle::Notes), (ask, CleanupStyle::Email)] {
-        assert!(!cleanup::dictation(say, style, &c, &p).contains('•'));
-    }
+    assert!(cleanup::dictation(notes, CleanupStyle::Notes, &c, &p).contains('•'));
+    assert!(!cleanup::dictation(ask, CleanupStyle::Email, &c, &p).contains('•'));
 }
 
 #[test]
@@ -236,7 +235,7 @@ fn terms_and_layout_follow_meaning_and_destination() {
         written: "Ultra".into(),
     });
     assert_eq!(cleanup::dictation(raw, style, &screen, &p), "Ultra effort.");
-    let raw = "Check the cache, fix the sidebar, and test the reader.";
+    let raw = "Check the cache. Fix the sidebar. Test the reader.";
     for app in [
         "T3 Code",
         "Claude",
@@ -513,6 +512,56 @@ fn restarts_after_a_negative_answer_preserve_the_negative() {
 }
 
 struct Draft(&'static str, Mutex<Vec<Value>>);
+
+#[test]
+fn local_repairs_preserve_directions_uncertainty_and_negated_corrections() {
+    let c = ScreenContext::default();
+    let local = |s: &str| cleanup::dictation(s, CleanupStyle::Code, &c, &Preferences::default());
+    for s in [
+        "Lift the lid. Give it a stir. Lift the lid.",
+        "The kettle takes five minutes or something like that.",
+        "The fare was 37 or something like that, before tax.",
+        "Print design, clean water and open space all matter.",
+        "Die Fähre kommt am Sonntag an. Bitte warte dort.",
+        "Wir kommen nicht am Montag, nein, am Freitag.",
+        "He is not in on Thursday, no, on Friday.",
+        "The name doesn't, it doesn't matter why, fit on the badge.",
+    ] {
+        assert_eq!(local(s), s);
+    }
+    assert_eq!(
+        local("Pay by cheque, cash or whatever."),
+        "Pay by cheque or cash."
+    );
+}
+
+#[test]
+fn commands_keep_their_arguments_and_effort_has_a_domain() {
+    let c = ScreenContext::default();
+    let local = |s: &str| cleanup::dictation(s, CleanupStyle::Code, &c, &Preferences::default());
+    assert_eq!(
+        local("git commit dash m don't sort"),
+        "git commit -m \"don't sort\""
+    );
+    assert_eq!(local("rm dash r logs"), "rm -r logs");
+    assert_eq!(
+        local("git push dash dash force dash with dash lease"),
+        "git push --force-with-lease"
+    );
+    assert_eq!(
+        local("Run Opus on extra high and Sonnet on low."),
+        "Run Opus on xhigh and Sonnet on low."
+    );
+    assert_eq!(
+        local("That agent has extra high fees."),
+        "That agent has extra high fees."
+    );
+    let plain = "Thank you for your extra high effort.";
+    assert_eq!(
+        cleanup::dictation(plain, CleanupStyle::Email, &c, &Preferences::default()),
+        plain
+    );
+}
 impl Transport for Draft {
     fn transcribe(&self, _: &SttRequest<'_>) -> Result<String, VoiceError> {
         unreachable!()

@@ -281,7 +281,11 @@ pub(crate) fn reviewed(
     marks::finish(&mut original, false);
     let canonical = |text: &str| super::rewrite(text, &screen.terms, None, true);
     let check = |a: &str, b: &str, lex: &Lexicon| {
-        if super::command_line(a) && a.split_whitespace().any(|s| s.starts_with("--")) && a != b {
+        if super::command_line(a)
+            && (a.split_whitespace().any(|s| s.starts_with('-'))
+                || b.split_whitespace().any(|s| s.starts_with('-')))
+            && a != b
+        {
             return Err("Keep the exact command and options");
         }
         if !lists && b.lines().any(marked) && !a.lines().any(marked) {
@@ -294,13 +298,8 @@ pub(crate) fn reviewed(
     };
     let result = check(&original, answer, &Lexicon::of(&original));
     let Err(reason) = result else {
-        let text = if lists {
-            super::with_lists(answer)
-        } else {
-            None
-        };
         return (
-            text.unwrap_or_else(|| answer.to_owned()),
+            answer.to_owned(),
             "used",
             if result == Ok(true) {
                 ""

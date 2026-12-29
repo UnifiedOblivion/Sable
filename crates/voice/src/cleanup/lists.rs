@@ -371,6 +371,9 @@ pub(super) fn implicit(line: &str) -> Option<String> {
     let (intro, body) = line.split_once(": ").map_or(("", line), |(a, b)| (a, b));
     let sentences = super::guard::sentences(body);
     let pieces: Vec<_> = if sentences.len() == 1 {
+        if intro.is_empty() {
+            return None;
+        }
         let (head, last) = body.rsplit_once(" and ").unwrap_or((body, ""));
         head.trim_end_matches(',')
             .split([',', ';'])

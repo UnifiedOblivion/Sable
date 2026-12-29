@@ -742,6 +742,12 @@ impl<'a> Line<'a> {
             return None;
         }
         let from = self.sentence(end);
+        if cue.word == "no"
+            && (from..end)
+                .any(|j| matches!(self.k(j), "not" | "never") || self.k(j).ends_with("n't"))
+        {
+            return None;
+        }
         // "The small, actually the large one."
         if end >= from + 2
             && determiner(self.k(next))
@@ -978,6 +984,24 @@ impl<'a> Line<'a> {
                     .last()
                     .filter(|c| ".,!?;".contains(*c));
                 if end == self.len() || mark.is_some() {
+                    if self.k(i) == "or"
+                        && (self.sentence(i)..i)
+                            .rev()
+                            .take_while(|&j| j == i - 1 || !self.ends(j, &[',', ';']))
+                            .any(|j| numeral(self.k(j)) || number_word(self.k(j)))
+                    {
+                        i = end;
+                        continue;
+                    }
+                    if i >= 2
+                        && self.k(i) == "or"
+                        && self.ends(i - 2, &[','])
+                        && !self.ends(i - 1, &[','])
+                    {
+                        self.bare(i - 2, &[',']);
+                        let last = self.words[i - 1].to_mut();
+                        last.insert_str(0, "or ");
+                    }
                     self.bare(i - 1, &[',']);
                     if let Some(c) = mark {
                         self.words[i - 1].to_mut().push(c);
@@ -1070,6 +1094,26 @@ impl<'a> Line<'a> {
                 continue;
             }
             let from = self.sentence(i);
+            if last == "an"
+                && (from..i).any(|j| {
+                    matches!(
+                        self.k(j),
+                        "der"
+                            | "die"
+                            | "das"
+                            | "kommt"
+                            | "kommen"
+                            | "am"
+                            | "wir"
+                            | "ich"
+                            | "sie"
+                            | "er"
+                            | "es"
+                    )
+                })
+            {
+                continue;
+            }
             let fragment = self.fragment(from, i);
             if !fragment && !(worded && self.runs_on(i)) {
                 continue;
@@ -1530,6 +1574,8 @@ fn line(raw: &str, rules: Rules) -> String {
             let verb = usize::from(said.k(i - 1) == "verschieben");
             if let Some(start) = i.checked_sub(2 + verb) {
                 if matches!(said.k(start), "auf" | "am")
+                    && !(said.sentence(i)..i)
+                        .any(|j| said.k(j) == "nicht" || said.k(j).starts_with("kein"))
                     && day(said.k(start + 1))
                     && said.k(start) == said.k(i + 1)
                     && said.ends(i - 1, &[','])
@@ -1635,6 +1681,10 @@ fn without_restarts(said: Line<'_>) -> Line<'_> {
             && key_at(&key_buf, norm[end - 1]) == key_at(&key_buf, keys[i + 1])
             && !speaker(key_at(&key_buf, norm[end - 2]))
             && !speaker(key_at(&key_buf, keys[i + 2]))
+            && !words[i + 2..]
+                .iter()
+                .take_while(|w| !w.ends_with(['.', '?', '!']))
+                .any(|w| w.ends_with(','))
         {
             out.truncate(end - 1);
             norm.truncate(end - 1);

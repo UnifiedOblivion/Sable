@@ -107,14 +107,15 @@ pub(super) fn merge(text: String, thorough: bool) -> String {
         return text;
     }
     let mut kept: Vec<(&str, Vec<String>)> = Vec::with_capacity(parts.len());
-    let mut seen = std::collections::HashSet::new();
+    let mut previous = None;
     for part in &parts {
         let told = part.trim_end().ends_with(['?', '!']);
         let text = part.trim();
         let same = text.strip_prefix("So ").unwrap_or(text);
-        if !told && same.split_whitespace().count() >= 3 && !seen.insert(same) {
+        if !told && same.split_whitespace().count() >= 3 && previous == Some(same) {
             continue;
         }
+        previous = Some(same);
         let said = if thorough { words(part) } else { Vec::new() };
         if let Some((last, before)) = kept
             .last_mut()

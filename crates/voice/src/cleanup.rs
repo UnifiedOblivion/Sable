@@ -432,7 +432,7 @@ pub fn laid_out(
         &prepare(raw, style, prefs),
         style,
         screen,
-        prefs.spoken_lists,
+        prefs.spoken_lists || style == CleanupStyle::Notes,
     );
     if (style.coding() || !screen.permits_lines()) && command_line(&text) {
         text = long_options(&text);
@@ -507,6 +507,11 @@ pub(super) fn command_line(s: &str) -> bool {
         && (matches!(
             first.to_ascii_lowercase().as_str(),
             "git"
+                | "rm"
+                | "cp"
+                | "mv"
+                | "ls"
+                | "curl"
                 | "npm"
                 | "npx"
                 | "yarn"
@@ -531,7 +536,7 @@ pub(super) fn command_line(s: &str) -> bool {
 }
 
 fn long_options(s: &str) -> String {
-    if s.contains(['\'', '"']) {
+    if s.contains('"') || s.starts_with("git commit dash m ") {
         return s.to_owned();
     }
     let words = s.split_whitespace().collect::<Vec<_>>();
@@ -546,8 +551,25 @@ fn long_options(s: &str) -> String {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
         {
-            out.push(format!("--{}", words[i + 2]));
+            let mut flag = format!("--{}", words[i + 2]);
             i += 3;
+            while i + 1 < words.len()
+                && words[i] == "dash"
+                && words[i + 1] != "dash"
+                && words[i + 1].chars().all(|c| c.is_ascii_alphanumeric())
+            {
+                flag.push('-');
+                flag.push_str(words[i + 1]);
+                i += 2;
+            }
+            out.push(flag);
+        } else if i + 1 < words.len()
+            && words[i] == "dash"
+            && words[i + 1].len() == 1
+            && words[i + 1].starts_with(char::is_alphabetic)
+        {
+            out.push(format!("-{}", words[i + 1]));
+            i += 2;
         } else {
             out.push(words[i].to_owned());
             i += 1;
@@ -566,7 +588,7 @@ fn format_code_spoken_tokens(s: &str) -> String {
         if !message.is_empty()
             && message
                 .chars()
-                .all(|c| c.is_alphanumeric() || " .,_".contains(c))
+                .all(|c| c.is_alphanumeric() || " .,_'’".contains(c))
         {
             return format!("git commit -m \"{message}\"");
         }
@@ -922,7 +944,12 @@ pub fn rewrite_dictation(raw: &str, screen: &ScreenContext, prefs: &Preferences)
     spelled(raw, CleanupStyle::Clean, screen, prefs)
 }
 
-fn spelled(raw: &str, style: CleanupStyle, screen: &ScreenContext, prefs: &Preferences) -> String {
+pub(crate) fn spelled(
+    raw: &str,
+    style: CleanupStyle,
+    screen: &ScreenContext,
+    prefs: &Preferences,
+) -> String {
     let coding = style.coding()
         || matches!(
             screen.app.to_ascii_lowercase().trim_end_matches(".exe"),
@@ -1211,7 +1238,18 @@ fn developer_term(before: &str, tail: &str, coding: bool) -> Option<(usize, &'st
             let agent = |w: &str| {
                 matches!(
                     w,
-                    "agent" | "agents" | "subagent" | "subagents" | "codex" | "model"
+                    "agent"
+                        | "agents"
+                        | "subagent"
+                        | "subagents"
+                        | "codex"
+                        | "model"
+                        | "opus"
+                        | "sonnet"
+                        | "haiku"
+                        | "claude"
+                        | "gemini"
+                        | "gpt"
                 )
             };
             let measure = before.clone().take(3).any(|w| {
@@ -1257,7 +1295,17 @@ fn developer_term(before: &str, tail: &str, coding: bool) -> Option<(usize, &'st
                 .iter()
                 .any(|s| left.ends_with(s));
             let context = if spoken.starts_with("extra") {
-                coding && set
+                if !coding
+                    || after.clone().next().is_some_and(|w| {
+                        !level(w)
+                            && !matches!(w, "and" | "or" | "for" | "on" | "with" | "then" | "but")
+                    })
+                {
+                    continue;
+                }
+                set && !before
+                    .clone()
+                    .any(|w| matches!(w, "fan" | "heat" | "volume" | "speed"))
             } else {
                 coding || named
             };
