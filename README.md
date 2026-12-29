@@ -1,43 +1,64 @@
 <div align="center">
 
 <h1>
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/media/sable-lockup-dark.png" />
-  <img src="docs/media/sable-lockup-light.png" height="88" alt="Sable" />
-</picture>
+  <a href="https://cdn.jsdelivr.net/gh/UnifiedOblivion/Sable@ed432d155bdf3fc578f9180abbf0d9b277297494/docs/media/sable-v09-launch.mp4">
+    <picture>
+      <source media="(prefers-reduced-motion: reduce)" srcset="docs/media/film-poster-v09.webp" />
+      <img src="docs/media/hero-v09.webp" width="100%" alt="Looping Dither avatar beside the Sable 0.9 for Windows 11 title, linking to the launch film." />
+    </picture>
+  </a>
 </h1>
 
-**A Windows 11 desktop shell for people who live on their PC: Dock, Notch, Side Notch, widgets, Search, voice and capture, drawn natively in Rust and Direct2D.**
+**A native Windows 11 desktop shell built in Rust and Direct2D with a Dock, Notch, Side Notch, Files, widgets, Search, voice and capture.**
 
-[**Download Sable Setup (7.59 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · [**Download EXE (12.78 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · [**Download Portable ZIP (7.36 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip)
+[**Download Sable Setup (8.73 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) · [**Download EXE (16.05 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) · [**Download Portable ZIP (9.05 MiB)**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip)
 
-Windows 11 x64 · [Release notes (v0.8.4)](https://github.com/UnifiedOblivion/Sable/releases/latest) · [Watch 1080p tour](docs/media/sable-v08-tour.mp4) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md) · [Accessibility](docs/accessibility.md)
+Windows 11 x64 · [Release notes (v0.9.0)](https://github.com/UnifiedOblivion/Sable/releases/tag/v0.9.0) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md) · [Accessibility](docs/accessibility.md)
+
+[**Watch the 40-second film (1080p 60fps with music)**](https://cdn.jsdelivr.net/gh/UnifiedOblivion/Sable@ed432d155bdf3fc578f9180abbf0d9b277297494/docs/media/sable-v09-launch.mp4) · [Download the 1080p 60fps MP4](https://github.com/UnifiedOblivion/Sable/releases/download/v0.9.0/Sable-0.9.0-Launch-1080p60.mp4) · [Interactive local showcase](docs/showcase.html) <em>(open locally after cloning)</em>
 
 </div>
 
-<p align="center">
-  <img src="docs/media/hero.webp" width="100%" alt="One Windows 11 desktop split into Sable’s three styles side by side: Sable Liquid Glass on the left with the Side Notch and four agents, Dither in the middle with the open Notch, and Focus on the right with clock, weather and focus timer widgets, with the Dock across the bottom." />
-</p>
+## New in Sable 0.9
 
-Sable replaces the Windows taskbar with a floating Dock, tucks live activity and coding agents into the screen edges, and puts widgets, Search, dictation and screen capture one shortcut away.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/media/sable-files.webp"><img src="docs/media/sable-files.webp" width="100%" alt="Sable Files with split panes" /></a>
+      <p><a href="#sable-files-and-file-explorer"><strong>Sable Files</strong></a></p>
+      <p>Browse folders with tabs, split panes, fast filters and instant ZIP previews, or let Sable handle Windows folders for you.</p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/media/window-switcher.webp"><img src="docs/media/window-switcher.webp" width="100%" alt="Themed Left Alt+Tab window switcher" /></a>
+      <p><a href="#window-switcher"><strong>Opt-in Alt+Tab window switcher</strong></a></p>
+      <p>Switch windows with Left Alt+Tab in a grid, strip or list, group by app and type to filter in your Sable style.</p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/media/notch-tray.webp"><img src="docs/media/notch-tray.webp" width="100%" alt="Notch Tray" /></a>
+      <p><a href="#notch"><strong>Notch Tray</strong></a></p>
+      <p>Reach pinned and live Windows tray icons right from the Notch, and star, reorder or hide apps without touching Windows.</p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/media/captures-gallery.webp"><img src="docs/media/captures-gallery.webp" width="100%" alt="Captures gallery" /></a>
+      <p><a href="#capture-and-screen-recording"><strong>Captures</strong></a></p>
+      <p>Browse, filter and search saved screenshots and recordings in Settings, play clips in place and zoom or pan every shot.</p>
+    </td>
+  </tr>
+</table>
+
+<sub>The launch film and stills show sample data.</sub>
+
+---
+
+## Three styles and seven looks
 
 <p align="center">
   <img src="docs/media/sable-motion.webp" width="100%" alt="An animated loop of one desktop moving through Sable, Dither and Focus: the Notch opens, the pointer sweeps across the Dock to reveal a window preview, an agent request is approved in the Side Notch, and a focus timer finishes." />
   <br />
   <sub>The Notch, Dock, Side Notch and widgets in motion across all three styles.</sub>
 </p>
-
-<p align="center">
-  <a href="docs/media/sable-v08-tour.mp4">
-    <img src="docs/media/tour-poster.webp" width="100%" alt="A frame from the 38-second Sable 0.8 tour showing the desktop in Sable and Dither." />
-  </a>
-  <br />
-  <sub><a href="docs/media/sable-v08-tour.mp4"><strong>Play the 38-second 1080p tour (MP4 with sound)</strong></a> · <a href="docs/showcase.html">Interactive local showcase</a> <em>(open locally after cloning)</em></sub>
-</p>
-
----
-
-## Three styles and seven looks
 
 Switch between **Sable** (Liquid Glass), **Dither** (halftone light in six print patterns, including Cells and Characters) and **Focus** (quiet borders and solid grounds). Liquid Glass stays clear and dims only behind bright spots so text keeps 4.5:1 contrast.
 
@@ -214,6 +235,7 @@ Open **Settings → Files → Folders** to try Sable’s built-in file manager o
 - **Find files.** Press <kbd>Ctrl</kbd>+<kbd>F</kbd> to filter a folder. Combine words with filters such as `ext:jpg,png`, `kind:folder`, `size:>10MB` or `modified:>=2026-01-01`. Press <kbd>Ctrl</kbd>+<kbd>F</kbd> again to include subfolders.
 - **Saved filters.** Save up to nine filters in **Settings → Files → List**. In the filter bar, press <kbd>Alt</kbd>+<kbd>1</kbd> through <kbd>Alt</kbd>+<kbd>9</kbd> to load one. Only filters you explicitly save are kept.
 - **Preview a ZIP.** Select a ZIP file and press <kbd>Space</kbd> to browse its contents without extracting anything. Use the arrow keys to move through folders. The read-only preview shows up to 2,000 entries in supported single-volume ZIPs. Open the archive in your usual app to extract or edit files.
+- **Journaled file operations and drive protection.** Copy, move, rename, and Recycle Bin actions run through a dedicated worker with recovery after interrupted jobs. Add any drive under **Settings → Files → Protection** to keep Sable from listing, reading, searching, or modifying it by drive identity.
 - **What stays in Windows.** If an app opens a folder directly in File Explorer, hold <kbd>Shift</kbd> to skip redirection for that folder. Windows still handles the desktop, Open and Save dialogs, Control Panel, phones and opening ZIP folders. The Recycle Bin stays in File Explorer when redirecting to another file manager.
 
 ## Window switcher
@@ -301,7 +323,7 @@ Measured with release builds on Windows 11 Pro (build 26300) with an AMD Ryzen 7
 
 <br />
 
-- **Requirements:** 64-bit Windows 11 (x64) on a writable local drive other than drive `D:`. Settings and the Annotation Editor start Microsoft Edge WebView2 (preinstalled on Windows 11) only while open and release every browser process on close.
+- **Requirements.** 64-bit Windows 11 (x64) on a writable local drive. New profiles exclude no drives, while upgrades from 0.8 carry over drive `D:` until you change the list in Settings. Settings and the Annotation Editor start Microsoft Edge WebView2 (preinstalled on Windows 11) only while open and release every browser process on close.
 - **Installed and standard copies** keep settings, Shelf thumbnails and index entries, Notes & Alerts, Ask history, dictation counts and Dictation history in `%LOCALAPPDATA%\Sable`. New screenshots and recordings save to `Pictures\Sable\Captures` by default. If the save folder is unavailable, Sable tries to keep the capture on the Shelf. **Portable copies** keep a `Data` folder beside `sable.exe` when `sable.portable` is present, saving new captures to `Data\Captures` by default.
 - **Voice and cloud privacy:** Audio is never saved to disk unless you enable **Keep recordings** (16 kHz mono WAVs with optional expiry). Dictation works offline with Windows recognition or downloaded Whisper and Parakeet models. Cloud transcription, cloud polish, Ask web search and cloud speech need your own API key, send only the relevant audio, text or image crop to your provider, and may incur provider charges.
 - **Credentials and memory:** API keys stay in Windows Credential Manager (separate entries for portable copies). Assistant Memory is encrypted for your Windows account, and sharing memories with cloud Ask is opt-in.
@@ -313,15 +335,15 @@ Measured with release builds on Windows 11 Pro (build 26300) with an AMD Ryzen 7
 
 ## Downloads and first steps
 
-All three Windows 11 x64 downloads ship the same **12.78 MiB** native executable. Downloads are unsigned, so Windows SmartScreen may prompt on first run.
+All three Windows 11 x64 downloads ship the same **16.05 MiB** native executable. Downloads are unsigned, so Windows SmartScreen may prompt on first run.
 
 | Windows 11 x64 download | Size | Install and profile |
 | --- | ---: | --- |
-| [**Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) | 7.59 MiB | Per-user installer with no admin prompt. Installs to `%LOCALAPPDATA%\Programs\Sable` and keeps your profile in `%LOCALAPPDATA%\Sable`. |
-| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) | 12.78 MiB | Run `sable.exe` from any writable local folder outside drive `D:`. Uses `%LOCALAPPDATA%\Sable`. |
-| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) | 7.36 MiB | Extract the full folder outside drive `D:` and keep `sable.portable` beside `sable.exe`. Creates an isolated `Data` folder beside it. |
+| [**Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-Setup-x64.exe) | 8.73 MiB | Per-user installer with no admin prompt. Installs to `%LOCALAPPDATA%\Programs\Sable` and keeps your profile in `%LOCALAPPDATA%\Sable`. |
+| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/sable.exe) | 16.05 MiB | Run `sable.exe` from a writable local folder. Uses `%LOCALAPPDATA%\Sable`. |
+| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/latest/download/Sable-portable-x64.zip) | 9.05 MiB | Extract the full folder outside drive `D:` and keep `sable.portable` beside `sable.exe`. Creates an isolated `Data` folder beside it. |
 
-1. Run **Sable Setup**, or quit any running copy and launch `sable.exe` from a writable local folder outside drive `D:`.
+1. Run **Sable Setup**, or quit any running copy and launch `sable.exe` from a writable local folder.
 2. Press <kbd>Alt</kbd>+<kbd>Space</kbd>, then <kbd>Ctrl</kbd>+<kbd>,</kbd> to open Settings and pick your style, displays and widgets.
 3. Open **Voice & Assistant** to set up local dictation or add a cloud key. The Dock, Notch, Side Notch, widgets, Search and capture all work without an AI account.
 4. To update from v0.2.0 or later, open **Settings → General & Updates → Check now** (portable updates keep `sable.portable` and `Data`).
@@ -330,7 +352,7 @@ All three Windows 11 x64 downloads ship the same **12.78 MiB** native executable
 
 ## Build from source
 
-Built in Rust with Win32, Direct2D, DirectComposition, Windows Graphics Capture, Media Foundation and WASAPI. Requires 64-bit Windows 11, MSVC build tools, the Windows 11 SDK, stable Rust and Node.js 22 with npm, on a local drive other than `D:`:
+Built in Rust with Win32, Direct2D, DirectComposition, Windows Graphics Capture, Media Foundation and WASAPI. Requires 64-bit Windows 11, MSVC build tools, the Windows 11 SDK, stable Rust and Node.js 22 with npm on a writable local drive.
 
 ```powershell
 git clone https://github.com/UnifiedOblivion/Sable.git
