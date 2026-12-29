@@ -275,7 +275,7 @@ const TAKES_TEMPERATURE: &[&str] = &["deepseek/", "qwen/"];
 /// `parallel_tool_calls` stays out on purpose: no host of GPT or Claude and
 /// one in four of DeepSeek lists it, and `require_parameters` leaves out
 /// every host that lacks a field. `turns` runs one call at a time by itself.
-pub(crate) fn settle(body: &mut Value, private: bool) {
+pub fn settle(body: &mut Value, private: bool) {
     let model = body["model"].as_str().unwrap_or_default().to_owned();
     let mut provider = json!({"preferred_max_latency": {"p90": 1}});
     if let Some(known) = HOSTS.iter().find(|h| h.model == model) {
@@ -562,6 +562,7 @@ pub struct CleanupRequest<'a> {
     pub raw: &'a str,
     pub style: CleanupStyle,
     pub strength: CleanupStrength,
+    pub spoken_lists: bool,
     pub instructions: &'a str,
     /// Only hosts that keep nothing of a take may clean it up.
     pub private: bool,
@@ -675,6 +676,11 @@ pub enum Piece<'a> {
 /// Injectable transport trait so tests and `--phase2-proof` verify the complete
 /// dictation / Ask / Web Search state machine without making live paid calls.
 pub trait Transport: Send + Sync {
+    /// Noninteractive writing needs a wall-clock deadline even if no
+    /// response headers arrive. Scripted transports answer synchronously.
+    fn writing(&self, body: Value, seconds: u64) -> Result<Value, VoiceError> {
+        self.chat(body, seconds, &mut |_| true)
+    }
     fn transcribe(&self, req: &SttRequest<'_>) -> Result<String, VoiceError>;
     fn ask(&self, req: &AskRequest<'_>) -> Result<AskReply, VoiceError>;
     fn complete(&self, _body: Value, _delta: &mut dyn FnMut(&str)) -> Result<Value, VoiceError> {
@@ -966,6 +972,30 @@ pub fn edit_response(resp: &Value, original: &str) -> Option<String> {
     Some(format!("{left}{text}{right}"))
 }
 
+/// The same model and privacy policy as the first attempt. No tools,
+/// conversation, screen contents or local spelling rules in this call.
+pub(crate) fn review_payload(
+    model: &str,
+    source: &str,
+    rewrite: &str,
+    style: &str,
+    wish: &str,
+    concern: &crate::cleanup::Review,
+    private: bool,
+) -> Value {
+    let (system, data, limit) = concern.request(source, rewrite, style, wish);
+    let mut body = json!({
+        "model":model, "temperature":0, "max_tokens":limit,
+        "messages":[
+            {"role":"system","content":system},
+            {"role":"user","content":data.to_string()}
+        ]
+    });
+    thinking(&mut body, Think::Not);
+    settle(&mut body, private);
+    body
+}
+
 #[test]
 fn edits_reject_partial_answers_and_keep_boundary_whitespace() {
     for reason in ["length", "content_filter", "tool_calls", "error"] {
@@ -1003,6 +1033,13 @@ impl CleanupRequest<'_> {
         if self.screen.continues() {
             system.push_str("\nThe text before the cursor stops in the middle of a sentence. The transcript carries it on: start in small letters unless the word needs a capital, and do not repeat what is already there.");
         }
+        if !self.screen.permits_lines() {
+            system.push_str("\nDestination constraint overrides layout: one line only. No bullets, numbering or line breaks.");
+        } else if !self.spoken_lists || self.screen.continues() {
+            system.push_str(
+                "\nOverride rule 6 for lists: use inline prose only, no bullets or numbering.",
+            );
+        }
         body["messages"][0]["content"] = system.into();
         // Cleaning up a sentence needs no thought, and a model left to its
         // default can think for longer than the take lasted, or spend its
@@ -1017,12 +1054,16 @@ impl CleanupRequest<'_> {
     /// Default text is clean already, so it waits less than a style that the
     /// model has to write.
     pub fn patience(&self) -> Duration {
-        let words = self.raw.split_whitespace().count() as u64;
+        let words = self
+            .raw
+            .split_whitespace()
+            .count()
+            .max(self.raw.chars().count() / 6) as u64;
         Duration::from_millis(
             if self.style == CleanupStyle::Clean && self.instructions.is_empty() {
-                (3_500 + 20 * words).min(15_000)
+                (3_500 + 35 * words).min(15_000)
             } else {
-                (6_000 + 30 * words).min(25_000)
+                (6_000 + 40 * words).min(25_000)
             },
         )
     }
@@ -1046,7 +1087,7 @@ pub fn build_cleanup_payload(model: &str, raw: &str, style: CleanupStyle) -> Val
 /// English has three words in four tokens, and every one of these is English.
 #[test]
 fn no_text_request_is_short_enough_to_be_garbled() {
-    let mut systems = vec![cleanup::EDIT.to_owned()];
+    let mut systems = vec![cleanup::EDIT.to_owned(), cleanup::REVIEW.to_owned()];
     for style in CleanupStyle::ALL {
         for strength in CleanupStrength::ALL {
             if *style != CleanupStyle::Raw {
@@ -1067,6 +1108,7 @@ fn a_style_instruction_is_separate_from_transcript_and_skips_raw() {
         raw: "Do not change 45",
         model: "fixture",
         style: CleanupStyle::Code,
+        spoken_lists: true,
         strength: Default::default(),
         instructions: "Preserve all source paths.",
         private: true,
@@ -1087,6 +1129,7 @@ fn a_cleanup_request_is_quick_and_opens_the_same_way_every_time() {
     let request = |style, strength| CleanupRequest {
         screen: &blank,
         raw: "um hello there",
+        spoken_lists: true,
         model: "fixture",
         style,
         strength,
@@ -1158,6 +1201,14 @@ fn a_cleanup_request_is_quick_and_opens_the_same_way_every_time() {
     };
     assert!(default.patience() < Duration::from_secs(4));
     assert_eq!(slow.patience(), Duration::from_secs(15));
+    assert_eq!(
+        CleanupRequest {
+            style: CleanupStyle::Code,
+            ..slow
+        }
+        .patience(),
+        Duration::from_secs(25)
+    );
     assert!(
         request(CleanupStyle::Email, CleanupStrength::Balanced).patience() > default.patience()
     );
@@ -1532,6 +1583,11 @@ pub(crate) fn chat_at(
 }
 
 impl Transport for WinHttpTransport {
+    fn writing(&self, body: Value, seconds: u64) -> Result<Value, VoiceError> {
+        within(Duration::from_secs(seconds), move || {
+            WinHttpTransport.chat(body, seconds, &mut |_| true)
+        })
+    }
     fn lanes(&self) -> usize {
         4
     }
@@ -1618,26 +1674,34 @@ impl Transport for WinHttpTransport {
         if req.style == CleanupStyle::Raw {
             return Ok(cleanup::apply_local(req.raw, req.style));
         }
-        let Some(key) = secrets::read_key() else {
-            return Ok(cleanup::apply_local(req.raw, req.style));
-        };
         let body = contextual(
             req.payload(req.model),
             req.screen,
             req.style == CleanupStyle::Clean,
         );
-        let resp = cleanup_reply((true, HOST, PORT), key, body, req.patience())?;
-        if resp["choices"][0]["finish_reason"] == "length"
-            || !resp["choices"][0]["message"]["refusal"].is_null()
-        {
-            return Err(VoiceError::Local("Incomplete cleanup".into()));
-        }
-        let text = parse_ask_response(&resp).text;
-        if text.is_empty() {
-            Ok(cleanup::apply_local(req.raw, req.style))
-        } else {
-            Ok(text)
-        }
+        let resp = raw_cleanup(body, req.patience())?;
+        cleanup_text(&resp)
+    }
+}
+
+/// The comparison example records the provider's usage before applying
+/// the same completion checks as a real take.
+pub fn raw_cleanup(body: Value, patience: Duration) -> Result<Value, VoiceError> {
+    let key = secrets::read_key().ok_or(VoiceError::NoKey)?;
+    cleanup_reply((true, HOST, PORT), key, body, patience)
+}
+
+pub fn cleanup_text(resp: &Value) -> Result<String, VoiceError> {
+    if resp["choices"][0]["finish_reason"] == "length"
+        || !resp["choices"][0]["message"]["refusal"].is_null()
+    {
+        return Err(VoiceError::Local("Incomplete cleanup".into()));
+    }
+    let text = parse_ask_response(resp).text;
+    if text.is_empty() {
+        Err(VoiceError::Local("Empty cleanup".into()))
+    } else {
+        Ok(text)
     }
 }
 
@@ -2316,11 +2380,7 @@ fn follow_up_uses_one_text_turn_without_the_screen() {
     assert_eq!(fresh["messages"].as_array().unwrap().len(), 2);
     assert!(!fresh.to_string().contains("First answer"));
 }
-pub(crate) fn contextual(
-    mut body: Value,
-    screen: &crate::context::ScreenContext,
-    style: bool,
-) -> Value {
+pub fn contextual(mut body: Value, screen: &crate::context::ScreenContext, style: bool) -> Value {
     let context = screen.prompt();
     if !context.is_empty() {
         let system = body["messages"][0]["content"].as_str().unwrap_or_default();
@@ -2892,6 +2952,7 @@ fn stream_chat(
     let mut calls: Vec<Value> = Vec::new();
     let mut annotations = Vec::new();
     let mut finished = false;
+    let mut usage = Value::Null;
     let mut refused = false;
     let mut thoughts = Vec::new();
     let mut stopped = false;
@@ -2909,6 +2970,9 @@ fn stream_chat(
                 return Ok(true);
             }
             let msg: Value = serde_json::from_slice(data).map_err(|_| "Invalid chat stream")?;
+            if msg["usage"].is_object() {
+                usage = msg["usage"].clone();
+            }
             if msg.get("error").is_some() {
                 return Err("Voice server rejected the request".into());
             }
@@ -2975,7 +3039,7 @@ fn stream_chat(
     if !thoughts.is_empty() {
         message["reasoning_details"] = thoughts.into();
     }
-    Ok(json!({"choices":[{ "message": message }]}))
+    Ok(json!({"choices":[{ "message": message }], "usage": usage}))
 }
 
 fn local_request(
@@ -3414,6 +3478,48 @@ mod tests {
     }
 
     const DONE: &str = r#"{"choices":[{"message":{"content":"Done."}}]}"#;
+
+    #[test]
+    fn a_silent_review_cannot_outlive_the_remaining_budget() {
+        use platform_win::preferences::{LocalLlmMode, Preferences};
+        use std::sync::{atomic::AtomicBool, Arc};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let (send, heard) = std::sync::mpsc::channel();
+        let (finish, hold) = std::sync::mpsc::channel::<()>();
+        let handler = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            assert!(request(&mut socket).is_some());
+            send.send(()).unwrap();
+            // Deliberately send no headers. End the wait after four
+            // seconds even if the client fails to enforce its deadline.
+            let _ = hold.recv_timeout(Duration::from_secs(4));
+        });
+        let local = crate::local::Local {
+            prefs: Preferences {
+                local_llm_mode: LocalLlmMode::LocalServer,
+                local_llm_url: url,
+                ..Default::default()
+            },
+            screen: Default::default(),
+            stop: Arc::new(AtomicBool::new(false)),
+        };
+        let start = Instant::now();
+        let result = local.writing(
+            json!({"messages":[{"role":"user","content":"Check the draft."}]}),
+            1,
+        );
+        let elapsed = start.elapsed();
+        println!("One second remaining, silent review took {elapsed:?}");
+        heard.try_recv().expect("server never received the review");
+        let _ = finish.send(());
+        handler.join().unwrap();
+        assert!(result.is_err());
+        assert!(
+            elapsed >= Duration::from_millis(900) && elapsed < Duration::from_millis(1800),
+            "{elapsed:?}"
+        );
+    }
 
     #[test]
     fn a_slow_cleanup_gives_up_in_time_even_when_the_answer_trickles() {

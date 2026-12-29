@@ -140,8 +140,8 @@
       <label class="preview-style">Preview only
         <select aria-label="Preview writing style" bind:value={sampleStyle}>
           <option value="">Current style</option>
-          {#each ['Clean','Code','Email','Casual','Concise','Formal','Notes','Raw'] as value}
-            <option {value}>{value==='Clean'?'Default':value==='Code'?'Coding':value}</option>
+          {#each ['Clean','Code','ConciseCode','Email','Casual','Concise','Formal','Notes','Raw'] as value}
+            <option {value}>{value==='Clean'?'Default':value==='Code'?'Coding':value==='ConciseCode'?'Concise coding':value}</option>
           {/each}
         </select>
       </label>

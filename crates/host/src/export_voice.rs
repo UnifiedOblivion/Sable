@@ -1047,9 +1047,92 @@ fn reader_review(app: &App, dir: &Path) -> AnyResult<()> {
     }
     Ok(())
 }
+/// Compare the native menu and its Settings switch at two display scales.
+fn dictation_review(app: &App, dir: &Path) -> AnyResult<()> {
+    let prefs = Preferences {
+        interface_style: InterfaceStyle::Sable,
+        ..Default::default()
+    };
+    let palette = Palette::for_preferences(
+        Look {
+            material: Material::PitchObsidian,
+            ..Default::default()
+        },
+        true,
+        &prefs,
+        prefs.accent.ramp().live,
+    );
+    let mut state = app.settings_state();
+    state["state"]["writable"] = true.into();
+    state["state"]["voice"]["writable"] = true.into();
+    state["state"]["voice"]["writing_apps"] = json!({"code":"Visual Studio Code","slack":"Slack"});
+    state["state"]["voice"]["suggestions"] = json!({"code":"Code","slack":"Concise"});
+    state["state"]["preferences"]["automatic_styles"] = true.into();
+    state["state"]["preferences"]["concise_coding"] = true.into();
+    state["state"]["preferences"]["voice_cleanup_style"] = "ConciseCode".into();
+    for (percent, scale, review) in [(100, 1., "--dictation-100"), (150, 1.5, "--dictation-150")] {
+        let frame = app.renderer.snapshot(500., 260., scale, |c| {
+            c.linear(
+                0.,
+                0.,
+                500.,
+                260.,
+                0.,
+                false,
+                &[(0., 0x2a3244, 1.), (1., 0x171a21, 1.)],
+            );
+            let mut panel = Island {
+                state: State::Active,
+                engine_label: "Cloud",
+                style_label: CleanupStyle::ConciseCode.label(),
+                mood: avatar::Mood::Listening,
+                style_open: true,
+                hands_free: true,
+                voice: VoiceVisual::StudioBars,
+                energy: Some(0.4),
+                spectrum: Some(std::array::from_fn(|n| {
+                    0.42 + 0.37 * (n as f32 * 0.71).sin()
+                })),
+                live_preview: Some(island::LivePreview {
+                    label: "Live dictation".into(),
+                    style: CleanupStyle::ConciseCode.label().into(),
+                    text: "Check parseRow in src/table.ts before merging.".into(),
+                    streaming: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            panel.update(1., true);
+            panel.measure_preview(c);
+            panel.draw(c, palette);
+        })?;
+        fs::write(
+            dir.join(format!("styles-{percent}.png")),
+            encode_png(&frame).ok_or("Menu capture failed")?,
+        )?;
+        export_taskbar::capture_settings(
+            dir,
+            state.clone(),
+            json!({"assets":{"icons":{}}}),
+            review,
+            json!({"tab":4,"capture":true,"section":"concise_coding"}),
+        )?;
+        fs::copy(
+            dir.join(format!(
+                "phase15_settings_{}.png",
+                webview_settings::PAGES[4]
+            )),
+            dir.join(format!("coding-{percent}.png")),
+        )?;
+    }
+    Ok(())
+}
+
 /// Isolated WebView snapshots. Never read the user's notebook, app list or commands.
 fn writing_review(app: &App, dir: &Path) -> AnyResult<()> {
     let mut state = app.settings_state();
+    state["state"]["preferences"]["voice_cleanup_style"] = json!("ConciseCode");
+    state["state"]["preferences"]["concise_coding"] = json!(true);
     state["state"]["preferences"]["corner_style"] = "Subtle".into();
     state["state"]["preferences"]["dock_suite"] = json!(render::DockSuiteIcons::all(true));
     state["state"]["preferences"]["settings_theme"] = "Dark".into();
@@ -1627,6 +1710,9 @@ pub fn run(dir: &Path) -> AnyResult<()> {
     }
     if std::env::args().nth(3).as_deref() == Some("--reader") {
         return reader_review(&app, dir);
+    }
+    if std::env::args().nth(3).as_deref() == Some("--dictation") {
+        return dictation_review(&app, dir);
     }
     if std::env::args().nth(3).as_deref() == Some("--writing") {
         return writing_review(&app, dir);

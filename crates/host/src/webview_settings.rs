@@ -1179,6 +1179,7 @@ impl App {
             || old.app_writing_styles != p.app_writing_styles
             || old.default_style_apps != p.default_style_apps
             || old.automatic_styles != p.automatic_styles
+            || old.concise_coding != p.concise_coding
             || old.dictionary != p.dictionary
             || old.snippets != p.snippets
             || old.built_in_words != p.built_in_words;
@@ -2094,9 +2095,18 @@ pub fn host() -> AnyResult<()> {
             .min((monitor.work.right - monitor.work.left) as f32 / 1040.)
             .min((monitor.work.bottom - monitor.work.top) as f32 / 820.);
         let rect = if proof.is_some() {
-            monitor.scale = 2.;
+            monitor.scale = match std::env::args().nth(3).as_deref() {
+                Some("--dictation-100") => 1.,
+                Some("--dictation-150") => 1.5,
+                _ => 2.,
+            };
             let height = match std::env::args().nth(3).as_deref() {
-                Some("--studio-review" | "--instrument-review") => 820.,
+                Some(
+                    "--studio-review"
+                    | "--instrument-review"
+                    | "--dictation-100"
+                    | "--dictation-150",
+                ) => 820.,
                 Some("--voice-local-review") => 1776.,
                 Some("--voice-cloud-review") => 1946.,
                 Some("--dock-review") => 1628.,

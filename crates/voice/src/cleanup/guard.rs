@@ -1312,6 +1312,16 @@ fn numbered(line: &str) -> bool {
 /// model dropped returns, and one it made up goes. The result must then pass
 /// as a whole, so nothing is used on the strength of its parts alone.
 pub(super) fn patched(said: &str, answer: &str, strength: CleanupStrength) -> Option<String> {
+    patch_with(said, answer, |a, b, lexicon| {
+        judged(a, b, strength, lexicon)
+    })
+}
+
+pub(super) fn patch_with(
+    said: &str,
+    answer: &str,
+    valid: impl Fn(&str, &str, &Lexicon) -> bool,
+) -> Option<String> {
     let (was, now) = (sentences(said), sentences(answer));
     if was.len() < 2 || was.len() > 200 || now.len() > 200 {
         return None;
@@ -1362,13 +1372,50 @@ pub(super) fn patched(said: &str, answer: &str, strength: CleanupStrength) -> Op
     for [from, to, first, last] in blocks {
         was[at..from].iter().for_each(|s| add(s));
         let (old, new) = (was[from..=to].concat(), now[first..=last].concat());
-        let good = judged(&old, &new, strength, &lexicon);
+        let good = valid(&old, &new, &lexicon);
         add(if good { &new } else { &old });
         at = to + 1;
     }
     was[at..].iter().for_each(|s| add(s));
     let out = out.trim().to_owned();
-    judged(said, &out, strength, &lexicon).then_some(out)
+    valid(said, &out, &lexicon).then_some(out)
+}
+
+/// Apply the same semantic checks to a rewrite, with a diagnostic for Edit
+/// and the offline comparison. Never fall back to counting negations alone.
+pub(super) fn check(
+    old: &str,
+    new: &str,
+    strength: CleanupStrength,
+    lexicon: &Lexicon,
+) -> Result<(), &'static str> {
+    if new.trim().is_empty() || new.contains('\0') {
+        return Err("Return the full replacement");
+    }
+    if !same_numbers(old, new, lexicon) {
+        return Err("Keep every number, date, time and unit with its original item");
+    }
+    if !questions_kept(old, new, lexicon) {
+        return Err("Keep each question as a question, with no answer");
+    }
+    let (was, now) = (Text::new(old, lexicon), Text::new(new, lexicon));
+    // Adding a comma can end a clause. Where the words are identical
+    // and in order, do not mistake punctuation for a moved condition.
+    if !was
+        .words
+        .iter()
+        .map(|w| &w.key)
+        .eq(now.words.iter().map(|w| &w.key))
+        && !scopes_kept(&was, &now)
+    {
+        return Err("Keep negations, conditions and uncertainty with the same words");
+    }
+    if !long_enough(was.words.len(), now.words.len(), strength)
+        || !Laid::new(was, now, lexicon).is_some_and(|mut pair| pair.holds())
+    {
+        return Err("Keep all names, details and requests. Stay closer to the original wording");
+    }
+    Ok(())
 }
 
 /// The text inside whatever a model wrapped it in: a thinking block, a code

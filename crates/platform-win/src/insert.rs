@@ -35,6 +35,159 @@ pub enum InsertMode {
     CopyOnly,
 }
 
+/// Clipboard paste can submit a command even though Sable sends no Return
+/// key. Editors with embedded consoles are ambiguous at the window level.
+pub fn line_sensitive(process: &str) -> bool {
+    let exe = process
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        exe.strip_suffix(".exe").unwrap_or(&exe),
+        "cmd"
+            | "conhost"
+            | "openconsole"
+            | "windowsterminal"
+            | "windowsterminalpreview"
+            | "windows terminal"
+            | "wt"
+            | "pwsh"
+            | "powershell"
+            | "powershell_ise"
+            | "bash"
+            | "wsl"
+            | "mintty"
+            | "wezterm"
+            | "wezterm-gui"
+            | "alacritty"
+            | "warp"
+            | "warpterminal"
+            | "putty"
+            | "kitty"
+            | "conemu"
+            | "conemu64"
+            | "hyper"
+            | "tabby"
+            | "ssh"
+    )
+}
+
+pub fn embedded_terminal(process: &str) -> bool {
+    let exe = process
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        exe.trim_end_matches(".exe"),
+        "code"
+            | "t3code"
+            | "t3 code"
+            | "vs code"
+            | "code - insiders"
+            | "vscodium"
+            | "codium"
+            | "cursor"
+            | "windsurf"
+            | "cursor nightly"
+            | "cursor - insiders"
+            | "zed"
+            | "devenv"
+            | "idea64"
+            | "pycharm64"
+            | "rustrover64"
+            | "rider64"
+            | "clion64"
+            | "goland64"
+            | "webstorm64"
+            | "phpstorm64"
+            | "studio64"
+            | "antigravity"
+            | "kiro"
+    )
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FieldLines {
+    #[default]
+    Unknown,
+    Single,
+    Multiple,
+}
+
+impl FieldLines {
+    pub fn classify(class: &str, aria: &str, plain_edit: bool) -> Self {
+        let class = class.to_ascii_lowercase();
+        let aria = aria.to_ascii_lowercase();
+        if class.contains("xterm")
+            || class.contains("terminal")
+            || matches!(
+                class.as_str(),
+                "consolewindowclass" | "cascadia_hosting_window_class" | "mintty"
+            )
+        {
+            Self::Single
+        } else if aria.contains("multiline=true")
+            || [
+                "monaco",
+                "codemirror",
+                "editor",
+                "textarea",
+                "prosemirror",
+                "chat-input",
+                "scintilla",
+            ]
+            .iter()
+            .any(|s| class.contains(s))
+        {
+            Self::Multiple
+        } else if (plain_edit || matches!(class.as_str(), "input" | "edit" | "textbox"))
+            && aria.contains("multiline=false")
+        {
+            Self::Single
+        } else {
+            Self::Unknown
+        }
+    }
+    pub fn restricts(self, process: &str, multiline_selection: bool) -> bool {
+        line_sensitive(process)
+            || self == Self::Single
+            || self == Self::Unknown && embedded_terminal(process) && !multiline_selection
+    }
+}
+
+/// No text, title, name or selection is read. This check also applies
+/// when screen context is off and when focus moved within an editor.
+pub fn focused_lines() -> FieldLines {
+    use windows::core::Interface;
+    use windows::Win32::{
+        System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER},
+        UI::Accessibility::{CUIAutomation8, IUIAutomation, IUIAutomation2},
+    };
+    fn read() -> windows::core::Result<FieldLines> {
+        unsafe {
+            let uia: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+            let limits: IUIAutomation2 = uia.cast()?;
+            limits.SetAutoSetFocus(false)?;
+            limits.SetConnectionTimeout(200)?;
+            limits.SetTransactionTimeout(200)?;
+            let focus = uia.GetFocusedElement()?;
+            let class = focus.CurrentClassName()?.to_string();
+            Ok(FieldLines::classify(&class, "", false))
+        }
+    }
+    read().unwrap_or_default()
+}
+
+pub fn one_line(text: &str) -> String {
+    text.split(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
+        .map(str::trim_end)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl From<InsertBehavior> for InsertMode {
     fn from(b: InsertBehavior) -> Self {
         match b {
@@ -220,6 +373,19 @@ fn inspect_window(hwnd: HWND) -> Option<WindowIdentity> {
 /// Injectable OS boundary so gated insertion is unit-tested and proven without
 /// ever touching the real desktop clipboard or sending real keystrokes.
 pub trait InsertBackend {
+    fn field_lines(&self) -> FieldLines {
+        if self.single_line_field() {
+            FieldLines::Single
+        } else {
+            FieldLines::Unknown
+        }
+    }
+    fn multiline_selection(&self) -> bool {
+        false
+    }
+    fn single_line_field(&self) -> bool {
+        false
+    }
     fn self_is_elevated(&self) -> bool;
     fn current_window(&self) -> Option<WindowIdentity>;
     fn wait_modifiers_released(&mut self) -> bool;
@@ -304,6 +470,19 @@ pub fn insert_with_backend(
         });
     }
 
+    // The target may have changed since transcription, and a snippet or
+    // even a Raw take can carry a line break. Copy-only keeps the original.
+    let flat;
+    let text = if text.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
+        && backend
+            .field_lines()
+            .restricts(&current.process, backend.multiline_selection())
+    {
+        flat = one_line(text);
+        flat.as_str()
+    } else {
+        text
+    };
     let snap = backend.snapshot_clipboard();
     if !backend.write_clipboard(text, true) {
         return InsertOutcome::Copied(CopyReason::ClipboardBusy);
@@ -362,9 +541,42 @@ fn key_input(vk: VIRTUAL_KEY, up: bool) -> INPUT {
 
 struct WinInsertBackend {
     owner: HWND,
+    multiline_selection: bool,
 }
 
 impl InsertBackend for WinInsertBackend {
+    fn multiline_selection(&self) -> bool {
+        self.multiline_selection
+    }
+    fn field_lines(&self) -> FieldLines {
+        if self.single_line_field() {
+            FieldLines::Single
+        } else {
+            focused_lines()
+        }
+    }
+    fn single_line_field(&self) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetClassNameW, GetGUIThreadInfo, GetWindowLongW, ES_MULTILINE, GUITHREADINFO, GWL_STYLE,
+        };
+        let mut info = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            if GetGUIThreadInfo(0, &mut info).is_err() || info.hwndFocus.is_invalid() {
+                return false;
+            }
+            let mut buf = [0u16; 32];
+            let n = GetClassNameW(info.hwndFocus, &mut buf) as usize;
+            let class = String::from_utf16_lossy(&buf[..n]).to_ascii_lowercase();
+            matches!(
+                class.as_str(),
+                "consolewindowclass" | "cascadia_hosting_window_class" | "mintty"
+            ) || (class == "edit" || class.starts_with("richedit"))
+                && GetWindowLongW(info.hwndFocus, GWL_STYLE) & ES_MULTILINE == 0
+        }
+    }
     fn self_is_elevated(&self) -> bool {
         self_elevated()
     }
@@ -456,8 +668,12 @@ pub fn insert_text(
     captured: Option<&WindowIdentity>,
     text: &str,
     mode: InsertMode,
+    multiline_selection: bool,
 ) -> InsertOutcome {
-    let mut backend = WinInsertBackend { owner };
+    let mut backend = WinInsertBackend {
+        owner,
+        multiline_selection,
+    };
     insert_with_backend(captured, text, mode, &mut backend)
 }
 
@@ -475,6 +691,8 @@ mod tests {
         ctrl_v_calls: u32,
         restored: bool,
         bump_seq_on_paste: bool,
+        pasted: Option<String>,
+        single_line: bool,
     }
 
     impl MockBackend {
@@ -489,11 +707,16 @@ mod tests {
                 ctrl_v_calls: 0,
                 restored: false,
                 bump_seq_on_paste: false,
+                pasted: None,
+                single_line: false,
             }
         }
     }
 
     impl InsertBackend for MockBackend {
+        fn single_line_field(&self) -> bool {
+            self.single_line
+        }
         fn self_is_elevated(&self) -> bool {
             self.self_elevated
         }
@@ -527,6 +750,7 @@ mod tests {
         }
         fn send_ctrl_v(&mut self) -> bool {
             self.ctrl_v_calls += 1;
+            self.pasted = Some(self.clipboard_text.clone());
             if self.bump_seq_on_paste {
                 self.seq += 1;
                 self.clipboard_text = "user copied something else".into();
@@ -544,6 +768,63 @@ mod tests {
             process: r"C:\Windows\System32\notepad.exe".into(),
             elevated,
             focus_target: None,
+        }
+    }
+
+    #[test]
+    fn pasting_into_a_shell_never_sends_a_line_break() {
+        for app in [
+            "cmd.exe",
+            "WindowsTerminal.exe",
+            "pwsh",
+            "wezterm-gui",
+            "Code.exe",
+            "T3 Code",
+            "Claude",
+            "Codex",
+            "ChatGPT",
+        ] {
+            let mut target = sample_window(1, 42, false);
+            target.process = app.into();
+            let mut b = MockBackend::new(Some(target.clone()), "");
+            let text = "one\r\ntwo\nthree\u{2028}four";
+            let desktop = matches!(app, "Claude" | "Codex" | "ChatGPT");
+            insert_with_backend(Some(&target), text, InsertMode::Paste, &mut b);
+            assert_eq!(
+                b.pasted.as_deref(),
+                Some(if desktop { text } else { "one two three four" })
+            );
+            assert!(b.restored);
+            b.single_line = true;
+            insert_with_backend(Some(&target), text, InsertMode::Paste, &mut b);
+            assert_eq!(b.pasted.as_deref(), Some("one two three four"));
+            insert_with_backend(Some(&target), text, InsertMode::CopyOnly, &mut b);
+            assert_eq!(b.clipboard_text, text);
+            assert_eq!(b.ctrl_v_calls, 2);
+        }
+    }
+
+    #[test]
+    fn classify_fields_without_reading_their_contents() {
+        for app in ["T3 Code", "Code.exe", "Cursor"] {
+            for (class, aria, expected) in [
+                (
+                    "xterm-helper-textarea",
+                    "multiline=true",
+                    FieldLines::Single,
+                ),
+                ("monaco-editor", "", FieldLines::Multiple),
+                ("chat-input", "multiline=false", FieldLines::Multiple),
+                ("", "multiline=true", FieldLines::Multiple),
+                ("input", "multiline=false", FieldLines::Single),
+                ("contenteditable", "multiline=false", FieldLines::Unknown),
+            ] {
+                let field = FieldLines::classify(class, aria, false);
+                assert_eq!(field, expected);
+                assert_eq!(field.restricts(app, false), field != FieldLines::Multiple);
+                assert_eq!(field.restricts(app, true), field == FieldLines::Single);
+                assert!(field.restricts("pwsh", true));
+            }
         }
     }
 
@@ -626,6 +907,7 @@ mod tests {
         assert!(!hardware::armed());
         let mut backend = WinInsertBackend {
             owner: HWND::default(),
+            multiline_selection: false,
         };
         assert!(!backend.send_ctrl_v());
         assert!(backend.snapshot_clipboard().is_none());

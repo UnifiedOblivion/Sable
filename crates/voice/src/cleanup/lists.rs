@@ -199,7 +199,7 @@ fn marks(words: &[&str], style: Style) -> Option<Vec<Mark>> {
     (found.len() >= enough).then_some(found)
 }
 
-fn capital(item: &str) -> String {
+pub(super) fn capital(item: &str) -> String {
     let mut chars = item.chars();
     let technical = item.split(' ').next().is_some_and(|w| {
         w.contains(['_', '/', '\\', '.']) || w.chars().skip(1).any(char::is_uppercase)
@@ -310,6 +310,195 @@ pub(super) fn lay_out(line: &str) -> Option<String> {
         out.push_str(&rest);
     }
     Some(out)
+}
+
+/// A clear change of subject, including when automatic lists are off.
+pub(super) fn paragraphs(text: String) -> String {
+    let mut result = String::new();
+    for sentence in super::guard::sentences(&text) {
+        if !result.is_empty()
+            && [
+                "on another topic",
+                "on a different subject",
+                "separately,",
+                "on a separate topic",
+                "also, on a separate topic",
+                "switching topics",
+                "as for ",
+            ]
+            .iter()
+            .any(|cue| {
+                sentence
+                    .get(..cue.len())
+                    .is_some_and(|s| s.eq_ignore_ascii_case(cue))
+            })
+        {
+            result.truncate(result.trim_end().len());
+            result.push_str("\n\n");
+        }
+        result.push_str(sentence);
+    }
+    result
+}
+
+/// Parallel, independent requests. Ordinary noun phrases and short colour
+/// lists have neither three verbs nor three things for those verbs to do.
+pub(super) fn implicit(line: &str) -> Option<String> {
+    if item(line).is_some() || line.starts_with("- ") || line.starts_with("* ") {
+        return None;
+    }
+    let sentences = super::guard::sentences(line);
+    if sentences.len() > 1 {
+        let mut out = String::new();
+        let mut found = false;
+        for s in &sentences {
+            if let Some(list) = implicit(s.trim()) {
+                if !out.is_empty() {
+                    out.truncate(out.trim_end().len());
+                    out.push('\n');
+                }
+                out.push_str(&list);
+                out.push('\n');
+                found = true;
+            } else {
+                out.push_str(s);
+            }
+        }
+        if found {
+            return Some(out.trim_end().to_owned());
+        }
+    }
+    let (intro, body) = line.split_once(": ").map_or(("", line), |(a, b)| (a, b));
+    let sentences = super::guard::sentences(body);
+    let pieces: Vec<_> = if sentences.len() == 1 {
+        if intro.is_empty() {
+            return None;
+        }
+        let (head, last) = body.rsplit_once(" and ").unwrap_or((body, ""));
+        head.trim_end_matches(',')
+            .split([',', ';'])
+            .chain((!last.is_empty()).then_some(last))
+            .collect()
+    } else {
+        sentences
+    };
+    let question = |p: &str| {
+        let mut words = p.split_whitespace();
+        let first = words.next().unwrap_or_default().to_ascii_lowercase();
+        matches!(
+            first.split(['\'', '’']).next().unwrap_or_default(),
+            "is" | "are"
+                | "do"
+                | "does"
+                | "did"
+                | "can"
+                | "could"
+                | "will"
+                | "would"
+                | "should"
+                | "what"
+                | "which"
+                | "when"
+                | "where"
+                | "who"
+                | "why"
+                | "how"
+        ) && words.count() >= 2
+    };
+    let mut pieces = pieces;
+    let asks = body.trim_end().ends_with('?');
+    if asks && pieces.len() < 3 {
+        let linked = body
+            .split(" and ")
+            .map(|p| p.trim_end_matches(','))
+            .collect::<Vec<_>>();
+        if linked.len() >= 3 && linked.iter().all(|p| question(p)) {
+            pieces = linked;
+        }
+    }
+    let questions = asks && pieces.iter().all(|p| question(p.trim()));
+    if pieces.len() < 3 || !questions && !pieces.iter().all(|p| action(p.trim())) {
+        return None;
+    }
+    let mut out = if intro.is_empty() {
+        String::new()
+    } else {
+        format!("{intro}:\n")
+    };
+    for (i, piece) in pieces.iter().enumerate() {
+        if i != 0 {
+            out.push('\n');
+        }
+        out.push_str("• ");
+        out.push_str(&capital(piece.trim()));
+        if questions && !piece.trim_end().ends_with('?') {
+            out.push('?');
+        }
+    }
+    Some(out)
+}
+
+/// Make a note of each sentence, keeping existing list items and headings.
+pub(super) fn notes(text: &str) -> String {
+    let mut lines = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if item(line).is_some()
+            || line.starts_with("- ")
+            || line.starts_with("* ")
+            || line.ends_with(':')
+        {
+            lines.push(line.to_owned());
+        } else {
+            for point in super::guard::sentences(line) {
+                lines.push(format!("• {}", capital(point.trim())));
+            }
+        }
+    }
+    lines.join("\n")
+}
+
+pub(super) fn action(s: &str) -> bool {
+    let mut words = s.split_whitespace();
+    let first = words.next().unwrap_or("");
+    let verb = if first.eq_ignore_ascii_case("please") {
+        words.next().unwrap_or("")
+    } else {
+        first
+    };
+    words.next().is_some()
+        && matches!(
+            verb.to_ascii_lowercase().as_str(),
+            "add"
+                | "look"
+                | "check"
+                | "fix"
+                | "update"
+                | "send"
+                | "test"
+                | "run"
+                | "open"
+                | "write"
+                | "save"
+                | "review"
+                | "rename"
+                | "remove"
+                | "move"
+                | "keep"
+                | "copy"
+                | "build"
+                | "call"
+                | "bring"
+                | "make"
+                | "compare"
+                | "verify"
+                | "export"
+                | "close"
+                | "restart"
+                | "change"
+                | "print"
+                | "clean"
+                | "replace"
+        )
 }
 
 /// The mark that opens a laid-out item, and the item.

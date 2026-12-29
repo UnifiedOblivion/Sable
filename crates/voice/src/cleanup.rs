@@ -1,18 +1,24 @@
 //! Dictation styles, local formatting and word corrections shared by live and final text.
 
 use crate::context::{AppStyle, ScreenContext};
+mod changes;
+mod facts;
 mod guard;
 mod lists;
 mod marks;
 mod points;
 mod prompt;
+mod review;
+mod revision;
+pub(crate) use review::Review;
+pub(crate) use revision::{check_edit, concern, reviewed, without_commentary};
 mod speech;
 mod tokens;
 mod tongue;
 pub use guard::{accepts, keeps_what_was_said, numbers_kept, preserves_intent, unwrapped};
 use platform_win::preferences::{CleanupStrength, CleanupStyle, Preferences};
-pub(crate) use prompt::EDIT;
 pub use prompt::{cleanup_prompt, prompt_for, POLISH};
+pub(crate) use prompt::{EDIT, REVIEW, VERDICT};
 
 /// Human-readable label shown in the Active Notch live dictation chip and Settings.
 pub fn style_label(style: CleanupStyle) -> &'static str {
@@ -27,6 +33,7 @@ pub fn needs_llm_cleanup(style: CleanupStyle) -> bool {
         CleanupStyle::Concise
             | CleanupStyle::Email
             | CleanupStyle::Code
+            | CleanupStyle::ConciseCode
             | CleanupStyle::Notes
             | CleanupStyle::Casual
             | CleanupStyle::Formal
@@ -221,7 +228,7 @@ fn dup_word_key(core: &str) -> Option<&'static str> {
         "i", "we", "you", "he", "she", "they", "it", "the", "a", "an", "my", "our", "your", "and",
         "but", "or", "if", "of", "for", "from", "with", "at", "are", "was", "please", "can",
         "could", "would", "should", "to", "any", "some", "this", "i'm", "i'll", "i've", "it's",
-        "we're", "we'll", "don't",
+        "we're", "we'll", "don't", "didn't",
     ];
     WORDS
         .iter()
@@ -341,20 +348,15 @@ fn tidy_words(input: &str, drop_hedges: bool, preserve_case: bool) -> String {
         kept.push(tok);
     }
 
-    if drop_hedges
-        && kept.len() >= 4
-        && kept[kept.len() - 3] == "kind"
-        && kept[kept.len() - 2] == "of"
-        && strip_edge_punct(kept.last().unwrap()).eq_ignore_ascii_case("now")
-    {
-        kept.drain(kept.len() - 3..kept.len() - 1);
-    }
     let mut joined_raw = String::with_capacity(collapsed.len());
     for (idx, word) in kept.iter().enumerate() {
         if idx > 0 {
             joined_raw.push(' ');
         }
         joined_raw.push_str(word);
+    }
+    if preserve_case && !drop_hedges {
+        return joined_raw;
     }
     let joined = fix_punctuation_spacing(&joined_raw);
     let cleaned = if drop_hedges {
@@ -433,8 +435,11 @@ pub fn laid_out(
         &prepare(raw, style, prefs),
         style,
         screen,
-        prefs.spoken_lists,
+        prefs.spoken_lists || style == CleanupStyle::Notes,
     );
+    if (style.coding() || !screen.permits_lines()) && command_line(&text) {
+        text = long_options(&text);
+    }
     // A terminal line, code or a sentence that is still open on screen gets
     // no marks the speaker did not say.
     if !screen.continues()
@@ -449,6 +454,12 @@ pub fn laid_out(
     {
         let stops = screen.style == AppStyle::Neutral && style != CleanupStyle::Casual;
         marks::finish(&mut text, stops);
+    }
+    if !screen.permits_lines() {
+        return platform_win::insert::one_line(&text);
+    }
+    if !screen.continues() {
+        text = lists::paragraphs(text);
     }
     text
 }
@@ -493,8 +504,106 @@ pub fn keep_opening(local: &str, polished: &str) -> String {
     )
 }
 
+pub(super) fn command_line(s: &str) -> bool {
+    let first = s.split_whitespace().next().unwrap_or_default();
+    !s.contains(['\n', '\r'])
+        && (matches!(
+            first.to_ascii_lowercase().as_str(),
+            "git"
+                | "rm"
+                | "cp"
+                | "mv"
+                | "ls"
+                | "curl"
+                | "npm"
+                | "npx"
+                | "yarn"
+                | "pnpm"
+                | "node"
+                | "python"
+                | "python3"
+                | "pip"
+                | "cargo"
+                | "rustc"
+                | "dotnet"
+                | "docker"
+                | "go"
+                | "deno"
+                | "bun"
+                | "cmake"
+                | "java"
+                | "code"
+        ) || first.ends_with(".exe")
+            || first.starts_with("./")
+            || first.starts_with(".\\"))
+}
+
+fn long_options(s: &str) -> String {
+    if s.contains('"') || s.starts_with("git commit dash m ") {
+        return s.to_owned();
+    }
+    let words = s.split_whitespace().collect::<Vec<_>>();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        if i + 2 < words.len()
+            && words[i].eq_ignore_ascii_case("dash")
+            && words[i + 1].eq_ignore_ascii_case("dash")
+            && words[i + 2].starts_with(char::is_alphabetic)
+            && words[i + 2]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        {
+            let mut flag = format!("--{}", words[i + 2]);
+            i += 3;
+            while i + 1 < words.len()
+                && words[i] == "dash"
+                && words[i + 1] != "dash"
+                && words[i + 1].chars().all(|c| c.is_ascii_alphanumeric())
+            {
+                flag.push('-');
+                flag.push_str(words[i + 1]);
+                i += 2;
+            }
+            out.push(flag);
+        } else if i + 1 < words.len()
+            && words[i] == "dash"
+            && words[i + 1].len() == 1
+            && words[i + 1].starts_with(char::is_alphabetic)
+        {
+            out.push(format!("-{}", words[i + 1]));
+            i += 2;
+        } else {
+            out.push(words[i].to_owned());
+            i += 1;
+        }
+    }
+    out.join(" ")
+}
+
 fn format_code_spoken_tokens(s: &str) -> String {
-    let mut out = s.to_owned();
+    // Quote only a plain spoken message, never shell syntax or more flags.
+    let prefix = "git commit dash m ";
+    if s.get(..prefix.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(prefix))
+    {
+        let message = &s[prefix.len()..];
+        if !message.is_empty()
+            && message
+                .chars()
+                .all(|c| c.is_alphanumeric() || " .,_'’".contains(c))
+        {
+            return format!("git commit -m \"{message}\"");
+        }
+    }
+    // An announced sequence is prose even when dictated at a shell.
+    let mut out = if s.split_once(", first ").is_some_and(|(lead, _)| {
+        lead.ends_with(" things") || lead.ends_with(" steps") || lead.ends_with(" questions")
+    }) {
+        lists::capital(s)
+    } else {
+        s.to_owned()
+    };
     for (spoken, sym) in [
         (" double colon ", "::"),
         (" arrow ", " -> "),
@@ -571,22 +680,9 @@ fn style_words(raw: &str, style: CleanupStyle) -> String {
         CleanupStyle::Concise => tidy_words(raw, true, false),
         CleanupStyle::Email => format_email_layout(&tidy_words(raw, false, false)),
         CleanupStyle::Formal => tidy_words(raw, true, false),
-        CleanupStyle::Notes => tidy_words(raw, false, false)
-            .split_inclusive(['.', '!', '?'])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| format!("• {s}"))
-            .collect::<Vec<_>>()
-            .join("\n"),
-        CleanupStyle::Code => {
-            let foreign = speech::foreign(raw);
-            format_code_spoken_tokens(
-                &collapse_whitespace(raw)
-                    .split_whitespace()
-                    .filter(|w| foreign || !is_filler(w))
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            )
+        CleanupStyle::Notes => tidy_words(raw, false, false),
+        CleanupStyle::Code | CleanupStyle::ConciseCode => {
+            format_code_spoken_tokens(&tidy_words(raw, false, true))
         }
     }
 }
@@ -653,7 +749,7 @@ fn numeric_alias(term: &str) -> Option<String> {
 }
 
 pub fn correct_terms(raw: &str, terms: &[String]) -> String {
-    rewrite(raw, terms, None)
+    rewrite(raw, terms, None, false)
 }
 
 struct Term<'a> {
@@ -666,6 +762,31 @@ fn screen_match<'a>(tail: &str, terms: &[Term<'a>], key: &mut String) -> Option<
     if terms.is_empty() {
         return None;
     }
+    // The symbol belongs to the spelling. Consume the spoken prefix
+    // together with the term, never a bare prefix on its own.
+    for (spoken, sign) in [
+        ("dash dash ", "--"),
+        ("dash ", "-"),
+        ("dot ", "."),
+        ("slash ", "/"),
+        ("underscore ", "_"),
+        ("at ", "@"),
+    ] {
+        if let Some(rest) = tail
+            .get(spoken.len()..)
+            .filter(|_| tail[..spoken.len()].eq_ignore_ascii_case(spoken))
+        {
+            if let Some((len, term)) = bare_match(rest, terms, key) {
+                if term.starts_with(sign) {
+                    return Some((spoken.len() + len, term));
+                }
+            }
+        }
+    }
+    bare_match(tail, terms, key)
+}
+
+fn bare_match<'a>(tail: &str, terms: &[Term<'a>], key: &mut String) -> Option<(usize, &'a str)> {
     key.clear();
     let mut found = None;
     let mut end = 0;
@@ -741,7 +862,7 @@ pub(crate) fn prepare(raw: &str, style: CleanupStyle, prefs: &Preferences) -> St
 }
 
 fn repaired(raw: &str, style: CleanupStyle, rules: speech::Rules) -> String {
-    if matches!(style, CleanupStyle::Raw | CleanupStyle::Code) {
+    if style == CleanupStyle::Raw {
         return raw.into();
     }
     speech::repair(raw, rules)
@@ -780,7 +901,30 @@ pub fn dictation(
     if style == CleanupStyle::Raw {
         return apply_local(raw, style);
     }
-    rewrite_dictation(&laid_out(raw, style, screen, prefs), screen, prefs)
+    finish_dictation(&laid_out(raw, style, screen, prefs), style, screen, prefs)
+}
+
+pub(crate) fn finish_dictation(
+    raw: &str,
+    style: CleanupStyle,
+    screen: &ScreenContext,
+    prefs: &Preferences,
+) -> String {
+    let mut direct = raw.to_owned();
+    if matches!(style, CleanupStyle::ConciseCode | CleanupStyle::Concise) && !screen.continues() {
+        direct = revision::direct(raw);
+    }
+    if prefs.spoken_lists && screen.permits_lines() && !screen.continues() {
+        if style == CleanupStyle::Notes {
+            direct = lists::notes(&direct);
+        }
+        if style == CleanupStyle::ConciseCode {
+            if let Some(list) = with_lists(&direct) {
+                direct = list;
+            }
+        }
+    }
+    spelled(&direct, style, screen, prefs)
 }
 
 /// The words so far, while the speaker is still talking. Only a finished
@@ -796,11 +940,30 @@ pub fn dictation_so_far(
         return apply_local(raw, style);
     }
     let input = prepare(raw, style, prefs);
-    rewrite_dictation(&layout(&input, style, screen, false), screen, prefs)
+    spelled(&layout(&input, style, screen, false), style, screen, prefs)
 }
 
 pub fn rewrite_dictation(raw: &str, screen: &ScreenContext, prefs: &Preferences) -> String {
-    rewrite(raw, &screen.terms, Some(prefs))
+    spelled(raw, CleanupStyle::Clean, screen, prefs)
+}
+
+pub(crate) fn spelled(
+    raw: &str,
+    style: CleanupStyle,
+    screen: &ScreenContext,
+    prefs: &Preferences,
+) -> String {
+    let coding = style.coding()
+        || matches!(
+            screen.app.to_ascii_lowercase().trim_end_matches(".exe"),
+            "t3 code" | "t3code" | "claude" | "codex" | "chatgpt" | "cursor"
+        );
+    let written = rewrite(raw, &screen.terms, Some(prefs), coding);
+    if screen.permits_lines() {
+        written
+    } else {
+        platform_win::insert::one_line(&written)
+    }
 }
 
 fn layout_line(
@@ -842,8 +1005,7 @@ fn layout(raw: &str, style: CleanupStyle, screen: &ScreenContext, lists: bool) -
     let continued = screen.continues();
     // A new line runs a command in a terminal, and a list cannot start in
     // the middle of a sentence.
-    let lists =
-        lists && !continued && screen.style != AppStyle::Technical && style != CleanupStyle::Code;
+    let lists = lists && !continued && screen.permits_lines();
     let style = if style == CleanupStyle::Clean && screen.style == AppStyle::Email {
         CleanupStyle::Email
     } else {
@@ -859,6 +1021,9 @@ fn layout(raw: &str, style: CleanupStyle, screen: &ScreenContext, lists: bool) -
     if lists {
         if let Some(laid) = with_lists(&spoken) {
             spoken = laid;
+        }
+        if style == CleanupStyle::Notes {
+            spoken = lists::notes(&spoken);
         }
     }
     if !spoken.contains('\n') {
@@ -887,7 +1052,12 @@ fn layout(raw: &str, style: CleanupStyle, screen: &ScreenContext, lists: bool) -
             }
             Some((mark, item)) => {
                 out.push_str(mark);
-                out.push_str(&layout_line(item, 0, false, CleanupStyle::Clean, screen));
+                let item_style = if style.coding() {
+                    style
+                } else {
+                    CleanupStyle::Clean
+                };
+                out.push_str(&layout_line(item, 0, false, item_style, screen));
             }
             None => out.push_str(&layout_line(line, i, continued, style, screen)),
         }
@@ -899,13 +1069,15 @@ fn with_lists(text: &str) -> Option<String> {
     let mut found = false;
     let lines: Vec<_> = text
         .split('\n')
-        .map(|line| match lists::lay_out(line) {
-            Some(laid) => {
-                found = true;
-                std::borrow::Cow::Owned(laid)
-            }
-            None => line.into(),
-        })
+        .map(
+            |line| match lists::lay_out(line).or_else(|| lists::implicit(line)) {
+                Some(laid) => {
+                    found = true;
+                    std::borrow::Cow::Owned(laid)
+                }
+                None => line.into(),
+            },
+        )
         .collect();
     found.then(|| lines.join("\n"))
 }
@@ -913,7 +1085,7 @@ fn with_lists(text: &str) -> Option<String> {
 /// Apply the longest complete phrase once. Replacements are literal and
 /// local, so a snippet never becomes part of a subsequent cleanup prompt.
 pub fn personalize(input: &str, prefs: &Preferences) -> String {
-    rewrite(input, &[], Some(prefs))
+    rewrite(input, &[], Some(prefs), false)
 }
 
 struct CompiledRules {
@@ -1034,9 +1206,135 @@ fn compiled_rules(prefs: &Preferences) -> std::sync::Arc<CompiledRules> {
     compiled
 }
 
+/// Only unambiguous spoken spellings. A height or a grade is not an
+/// effort setting. Look no farther than the neighbouring clause.
+fn developer_term(before: &str, tail: &str, coding: bool) -> Option<(usize, &'static str)> {
+    for (spoken, written) in [
+        ("node dot js", "Node.js"),
+        ("x high", "xhigh"),
+        ("x-high", "xhigh"),
+        ("xhigh", "xhigh"),
+        ("extra high", "xhigh"),
+        ("extra-high", "xhigh"),
+    ] {
+        if !tail
+            .get(..spoken.len())
+            .is_some_and(|s| s.eq_ignore_ascii_case(spoken))
+        {
+            continue;
+        }
+        let rest = &tail[spoken.len()..];
+        if rest.starts_with(|c: char| c.is_alphanumeric() || "_-/\\@".contains(c))
+            || rest
+                .strip_prefix('.')
+                .is_some_and(|s| s.starts_with(char::is_alphanumeric))
+        {
+            continue;
+        }
+        if written == "xhigh" {
+            let boundary = ['.', '\n', '?', '!', ';', ','];
+            let left = before.rsplit(boundary).next()?.to_ascii_lowercase();
+            let right = rest.split(boundary).next()?.to_ascii_lowercase();
+            let before = left.split_whitespace().rev().take(6).map(strip_edge_punct);
+            let after = right.split_whitespace().take(4).map(strip_edge_punct);
+            let level = |w: &str| matches!(w, "effort" | "reasoning");
+            let agent = |w: &str| {
+                matches!(
+                    w,
+                    "agent"
+                        | "agents"
+                        | "subagent"
+                        | "subagents"
+                        | "codex"
+                        | "model"
+                        | "opus"
+                        | "sonnet"
+                        | "haiku"
+                        | "claude"
+                        | "gemini"
+                        | "gpt"
+                )
+            };
+            let measure = before.clone().take(3).any(|w| {
+                matches!(
+                    w,
+                    "shelf"
+                        | "height"
+                        | "wall"
+                        | "ceiling"
+                        | "tall"
+                        | "width"
+                        | "measures"
+                        | "wide"
+                        | "pixels"
+                        | "inches"
+                )
+            }) || after.clone().take(3).any(|w| {
+                matches!(
+                    w,
+                    "ceiling"
+                        | "ceilings"
+                        | "shelf"
+                        | "wide"
+                        | "tall"
+                        | "pixels"
+                        | "inches"
+                        | "deep"
+                        | "priority"
+                )
+            });
+            let dimension = before
+                .clone()
+                .next()
+                .is_some_and(|w| matches!(w, "is" | "are" | "was" | "were"))
+                && !before.clone().any(|w| level(w) || agent(w))
+                && !after.clone().take(2).any(level);
+            if (measure || dimension) && !after.clone().next().is_some_and(level) {
+                continue;
+            }
+            let named =
+                before.clone().next() == Some("on") && before.clone().nth(2) == Some("with");
+            let set = ["set it to ", "switch it to ", "put it to "]
+                .iter()
+                .any(|s| left.ends_with(s));
+            let context = if spoken.starts_with("extra") {
+                if !coding
+                    || after.clone().next().is_some_and(|w| {
+                        !level(w)
+                            && !matches!(w, "and" | "or" | "for" | "on" | "with" | "then" | "but")
+                    })
+                {
+                    continue;
+                }
+                set && !before
+                    .clone()
+                    .any(|w| matches!(w, "fan" | "heat" | "volume" | "speed"))
+            } else {
+                coding || named
+            };
+            let mode = before.clone().take(4).any(level) || after.clone().take(2).any(level);
+            let setting = before
+                .clone()
+                .next()
+                .is_some_and(|w| matches!(w, "at" | "on" | "use" | "to" | "with" | "using"))
+                && before.clone().any(agent);
+            let subject = after
+                .clone()
+                .next()
+                .is_some_and(|w| agent(w) || matches!(w, "for" | "on" | "with"))
+                && after.clone().any(agent);
+            if !(mode || setting || subject || context) {
+                continue;
+            }
+        }
+        return Some((spoken.len(), written));
+    }
+    None
+}
+
 // Explicit entries take precedence over inferred spellings. Write each
 // replacement straight to output so it can never trigger a second expansion.
-fn rewrite(input: &str, terms: &[String], prefs: Option<&Preferences>) -> String {
+fn rewrite(input: &str, terms: &[String], prefs: Option<&Preferences>, coding: bool) -> String {
     let mut term_ascii_mask = 0u128;
     let mut term_non_ascii = false;
     let terms: Vec<_> = terms
@@ -1062,7 +1360,7 @@ fn rewrite(input: &str, terms: &[String], prefs: Option<&Preferences>) -> String
         .collect();
     let rules = prefs.map(compiled_rules);
     let has_rules = rules.as_ref().is_some_and(|r| r.has_rules);
-    if !has_rules && terms.is_empty() {
+    if !has_rules && terms.is_empty() && prefs.is_none() && !coding {
         return input.into();
     }
     let mut output = String::with_capacity(input.len());
@@ -1118,7 +1416,8 @@ fn rewrite(input: &str, terms: &[String], prefs: Option<&Preferences>) -> String
             if word(first)
                 && !terms.is_empty()
                 && (if lead.is_ascii() {
-                    (term_ascii_mask & (1u128 << (lead as u32))) != 0 || first == '_'
+                    (term_ascii_mask & (1u128 << (lead as u32))) != 0
+                        || matches!(lead, '_' | 'd' | 's' | 'a' | 'u')
                 } else {
                     term_non_ascii
                 })
@@ -1130,10 +1429,29 @@ fn rewrite(input: &str, terms: &[String], prefs: Option<&Preferences>) -> String
                     continue;
                 }
             }
+            if (prefs.is_some() || coding) && matches!(lead, 'x' | 'e' | 'n') {
+                if let Some((n, spelling)) =
+                    developer_term(&input[..input.len() - tail.len()], tail, coding)
+                {
+                    let key = normalized(spelling);
+                    let personal = prefs
+                        .and_then(|p| p.dictionary.iter().find(|w| normalized(&w.spoken) == key));
+                    let screen = terms.iter().find(|t| t.key == key);
+                    output.push_str(
+                        personal
+                            .map(|p| p.written.as_str())
+                            .or_else(|| screen.map(|t| t.text))
+                            .unwrap_or(spelling),
+                    );
+                    tail = &tail[n..];
+                    boundary = false;
+                    continue;
+                }
+            }
         }
         output.push(first);
         tail = &tail[first.len_utf8()..];
-        boundary = !word(first) && !matches!(first, '@' | '/' | '\\' | '.' | '#');
+        boundary = !word(first) && !matches!(first, '@' | '/' | '\\' | '.' | '#' | '-');
     }
     output
 }
@@ -1422,13 +1740,13 @@ mod tests {
     }
 
     #[test]
-    fn concise_trims_hedges_and_fillers() {
+    fn concise_keeps_uncertainty_about_when() {
         assert_eq!(
             apply_local(
                 "um basically you know we should actually deploy kind of now.",
                 CleanupStyle::Concise
             ),
-            "We should deploy now."
+            "We should deploy kind of now."
         );
     }
 
