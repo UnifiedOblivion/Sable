@@ -1218,6 +1218,15 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
                         result = replacement;
                         status = decision;
                     }
+                } else if uncertain {
+                    if let Some(part) =
+                        cleanup::restore_doubts(&local, &reply, &fixed, |source, answer| {
+                            matches!(check(source, answer), (_, "used", ""))
+                        })
+                    {
+                        result = part;
+                        status = "partial";
+                    }
                 }
             }
         }

@@ -926,3 +926,60 @@ fn commands_are_converted_in_full_or_left_spoken() {
         assert_eq!(local(said), said);
     }
 }
+#[test]
+fn a_rejected_wording_restores_only_unambiguous_sentences() {
+    struct Reply(&'static str, &'static str);
+    impl Transport for Reply {
+        fn transcribe(&self, _: &SttRequest<'_>) -> Result<String, VoiceError> {
+            unreachable!()
+        }
+        fn ask(&self, _: &AskRequest<'_>) -> Result<AskReply, VoiceError> {
+            unreachable!()
+        }
+        fn cleanup(&self, _: &CleanupRequest<'_>) -> Result<String, VoiceError> {
+            Ok(self.0.into())
+        }
+        fn complete(&self, _: Value, _: &mut dyn FnMut(&str)) -> Result<Value, VoiceError> {
+            Ok(json!({"choices":[{"message":{"content":self.1},"finish_reason":"stop"}]}))
+        }
+    }
+    let config = PipelineConfig {
+        cleanup_style: CleanupStyle::Code,
+        ..Default::default()
+    };
+    let old = "On Monday bring the plans. The tiles have a French pattern. Keep the border plain.";
+    let draft = "On Monday, bring the plans. The tiles have a pattern.\n\nKeep the border plain.";
+    let out = clean_dictation(old, &config, &Reply(draft, "The detail is missing. REJECT"));
+    assert_eq!(out.reason, "Check the facts");
+    assert_eq!(out.status, "partial");
+    assert_eq!(
+        out.text,
+        "On Monday, bring the plans. The tiles have a French pattern.\n\nKeep the border plain."
+    );
+    for bad in ["OK", "REJECT PASS", "REJECT\nwrong", "no verdict"] {
+        assert_eq!(
+            clean_dictation(old, &config, &Reply(draft, bad)).status,
+            "refused"
+        );
+    }
+    for (source, answer) in [
+        (
+            "On Monday bring the plans. The tiles have a French pattern.",
+            "On Monday, bring the plans. The tiles have a pattern.",
+        ),
+        (
+            "On Monday bring the plans. The tiles have a French pattern. The tiles have a pattern.",
+            "On Monday, bring the plans. The tiles have a pattern. The tiles have a pattern.",
+        ),
+        (
+            old,
+            "On Tuesday, bring the plans. The tiles have a pattern. Keep the border plain.",
+        ),
+    ] {
+        assert_eq!(
+            clean_dictation(source, &config, &Reply(answer, "REJECT")).status,
+            "refused",
+            "{source}"
+        );
+    }
+}

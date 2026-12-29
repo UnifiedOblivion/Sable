@@ -18,6 +18,7 @@ mod spelling;
 pub(crate) use spelling::{draft, markup};
 mod tokens;
 mod tongue;
+pub(crate) use guard::restore_doubts;
 pub use guard::{accepts, keeps_what_was_said, numbers_kept, preserves_intent, unwrapped};
 use platform_win::preferences::{CleanupStrength, CleanupStyle, Preferences};
 pub use prompt::{cleanup_prompt, prompt_for, POLISH};
