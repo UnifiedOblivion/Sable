@@ -434,6 +434,13 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
             .split('|')
             .find(|c| c.eq_ignore_ascii_case(&normalized))
         else {
+            if key == "voice_cleanup_style" {
+                let names = platform_win::preferences::CleanupStyle::ALL
+                    .iter()
+                    .map(|s| s.label())
+                    .collect::<Vec<_>>();
+                return bad(&names.join(", "));
+            }
             return bad(&options.replace('|', ", "));
         };
         // The Notch's weather is two switches now. Naming both lets
@@ -563,6 +570,14 @@ fn only_known_settings_are_writable() {
     assert!(matches!(
         parse("set hover lift to 99 percent", &p),
         Some(Explain(_))
+    ));
+    assert!(matches!(
+        parse("set writing style for Writer to concise coding", &p),
+        Some(AppStyle(app, AppRule::Style(platform_win::preferences::CleanupStyle::ConciseCode))) if app == "writer"
+    ));
+    assert!(matches!(
+        parse("set writing style to unknown", &p),
+        Some(Explain(s)) if s.contains("Concise coding") && !s.contains("ConciseCode")
     ));
     // The older weather choice names both switches, so the temperature
     // standing alone is neither "already set" nor lost on undo.

@@ -236,14 +236,23 @@ impl Island {
     // from the insertion target, especially if the user releases the hotkey here.
     pub(super) fn style_cells() -> impl Iterator<Item = (CleanupStyle, f32, f32)> {
         use CleanupStyle::*;
-        [(Clean, 48.), (Code, 45.), (ConciseCode, 87.), (Email, 38.),
-         (Casual, 43.), (Concise, 50.), (Formal, 46.), (Notes, 40.), (Raw, 35.)]
-            .into_iter()
-            .scan(34., |left, (style, width)| {
-                let x = *left;
-                *left += width;
-                Some((style, x, width))
-            })
+        [
+            (Clean, 48.),
+            (Code, 45.),
+            (ConciseCode, 87.),
+            (Email, 38.),
+            (Casual, 43.),
+            (Concise, 50.),
+            (Formal, 46.),
+            (Notes, 40.),
+            (Raw, 35.),
+        ]
+        .into_iter()
+        .scan(34., |left, (style, width)| {
+            let x = *left;
+            *left += width;
+            Some((style, x, width))
+        })
     }
 
     /// What is at a place on the voice view, measured from the Notch's top.

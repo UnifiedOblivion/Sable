@@ -2513,11 +2513,26 @@ impl Preferences {
         // On disk an older Sable sees Coding. A choice changed there to
         // another style always wins over the extra key left by this build.
         if let Some(extra) = state.get("concise_code").cloned() {
+            // Older versions filter out instructions for unknown styles on
+            // save. Keep this style's instructions with its other new data.
+            if let Some(text) = extra.get("instructions").and_then(|v| v.as_str()) {
+                if state["style_instructions"].is_null() {
+                    state["style_instructions"] = serde_json::json!({});
+                }
+                if let Some(styles) = state["style_instructions"].as_object_mut() {
+                    styles
+                        .entry(CleanupStyle::ConciseCode.label())
+                        .or_insert_with(|| text.into());
+                }
+            }
             if extra["main"] == true && state["voice_cleanup_style"] == "Code" {
                 state["voice_cleanup_style"] = "ConciseCode".into();
             }
             if let Some(apps) = extra["apps"].as_array() {
-                if let Some(rows) = state.get_mut("app_writing_styles").and_then(|v| v.as_array_mut()) {
+                if let Some(rows) = state
+                    .get_mut("app_writing_styles")
+                    .and_then(|v| v.as_array_mut())
+                {
                     for row in rows {
                         if row["style"] == "Code" && apps.contains(&row["app"]) {
                             row["style"] = "ConciseCode".into();
@@ -2877,8 +2892,13 @@ impl Preferences {
             }
         }
         map.remove("concise_code");
-        if main || !apps.is_empty() {
-            new["concise_code"] = serde_json::json!({"main":main, "apps":apps});
+        let instructions = new["style_instructions"]
+            .as_object_mut()
+            .unwrap()
+            .remove(CleanupStyle::ConciseCode.label());
+        if main || !apps.is_empty() || instructions.is_some() {
+            new["concise_code"] =
+                serde_json::json!({"main":main, "apps":apps, "instructions": instructions});
         }
         for (key, reads) in LISTS {
             let old = map.get(key).and_then(|v| v.as_array());
@@ -3159,8 +3179,19 @@ mod tests {
         let old = Preferences::read(&serde_json::from_slice(&saved).unwrap()).unwrap();
         assert_eq!(old.voice_cleanup_style, Code);
         assert_eq!(old.writing_style("desk"), Code);
+        assert!(old.instructions(ConciseCode).is_empty());
         assert!(!old.fades);
         assert_eq!(Preferences::restore(&saved), p);
+        // Simulate the older build saving the legacy fields it understands.
+        let mut legacy: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        legacy["voice_cleanup_style"] = "Formal".into();
+        legacy["style_instructions"]["Coding"] = "Keep symbols.".into();
+        let back = Preferences::restore(&serde_json::to_vec(&legacy).unwrap());
+        assert_eq!(back.voice_cleanup_style, Formal);
+        assert_eq!(back.writing_style("desk"), ConciseCode);
+        assert_eq!(back.instructions(ConciseCode), "Keep case.");
+        assert_eq!(back.instructions(Code), "Keep symbols.");
+        assert!(!back.fades);
         p.app_writing_styles.clear();
         p.voice_cleanup_style = Email;
         p.automatic_styles = false;
