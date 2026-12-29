@@ -582,7 +582,7 @@ impl Transport for Draft {
         {
             self.0
         } else {
-            "OK"
+            "SAME"
         };
         calls.push(body);
         Ok(json!({"choices":[{"message":{"content":answer},"finish_reason":"stop"}]}))

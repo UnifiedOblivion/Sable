@@ -8,7 +8,9 @@ mod lists;
 mod marks;
 mod points;
 mod prompt;
+mod review;
 mod revision;
+pub(crate) use review::Review;
 pub(crate) use revision::{check_edit, concern, reviewed, without_commentary};
 mod speech;
 mod tokens;
@@ -16,7 +18,7 @@ mod tongue;
 pub use guard::{accepts, keeps_what_was_said, numbers_kept, preserves_intent, unwrapped};
 use platform_win::preferences::{CleanupStrength, CleanupStyle, Preferences};
 pub use prompt::{cleanup_prompt, prompt_for, POLISH};
-pub(crate) use prompt::{EDIT, REVIEW};
+pub(crate) use prompt::{EDIT, REVIEW, VERDICT};
 
 /// Human-readable label shown in the Active Notch live dictation chip and Settings.
 pub fn style_label(style: CleanupStyle) -> &'static str {

@@ -980,14 +980,15 @@ pub(crate) fn review_payload(
     rewrite: &str,
     style: &str,
     wish: &str,
-    concern: &str,
+    concern: &crate::cleanup::Review,
     private: bool,
 ) -> Value {
+    let (system, data, limit) = concern.request(source, rewrite, style, wish);
     let mut body = json!({
-        "model":model, "temperature":0, "max_tokens":(source.chars().count()+300).clamp(600,16_384),
+        "model":model, "temperature":0, "max_tokens":limit,
         "messages":[
-            {"role":"system","content":cleanup::REVIEW},
-            {"role":"user","content":json!({"source":source, "rewrite":rewrite,"style":style,"wish":wish,"concern":concern}).to_string()}
+            {"role":"system","content":system},
+            {"role":"user","content":data.to_string()}
         ]
     });
     thinking(&mut body, Think::Not);
