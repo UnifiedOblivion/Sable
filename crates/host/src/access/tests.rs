@@ -1138,7 +1138,8 @@ fn direct_approval_keeps_the_shell_running() {
     s.app.bar.writable = false;
     s.settle();
     let tree = notch(s.app.island());
-    named(&tree, "Cancel");
+    assert!(tree.items.iter().any(|e| e.name == "Close"
+        && e.what == Some(What::Notch(Control::Review(island::Review::Cancel)))));
     assert!(
         !named(&tree, "Confirm approval").reachable(),
         "Approve is still locked"
@@ -1192,6 +1193,16 @@ fn direct_approval_keeps_the_shell_running() {
     s.settle();
     assert_eq!(s.app.bar.query, "clock");
     assert!(s.app.island().agents.approval.is_some());
+    assert!(s
+        .app
+        .island()
+        .agents
+        .approval
+        .as_ref()
+        .unwrap()
+        .deadline()
+        .is_none());
+    s.app.rest(NOTCH).unwrap();
     let at = s.app.notch_at;
     s.app.screens[at].notch_surface_mut().dirty = false;
     let deadline = s
@@ -1261,7 +1272,36 @@ fn direct_review_on_the_side_tracks_the_exact_request() {
             What::Side(side::Hit::Review(island::Review::Cancel))
         ))
     );
+    let paint = |s: &mut Shell| {
+        s.app.paint_side(1.).unwrap();
+        s.app
+            .side_notch
+            .approval
+            .as_ref()
+            .unwrap()
+            .deadline()
+            .unwrap()
+    };
+    let deadline = paint(&mut s);
+    assert!(!named(&list(&s), "Next").enabled);
+    s.app.review_clock(deadline);
+    assert!(named(&list(&s), "Next").enabled);
+    for _ in 0..12 {
+        s.app.side_wheel(-4. / 120.);
+    }
+    assert!(!list(&s).items.iter().any(|e| e.name == "Back"));
+    s.app.keys_key(VK_NEXT, false, false, true).unwrap();
+    assert!(!list(&s).items.iter().any(|e| e.name == "Back"));
+    for _ in 0..18 {
+        s.app.side_wheel(-4. / 120.);
+    }
+    named(&list(&s), "Back");
     for _ in 0..8 {
+        if !list(&s).items.iter().any(|e| e.name == "Next") {
+            break;
+        }
+        let deadline = paint(&mut s);
+        s.app.review_clock(deadline);
         s.press(VK_NEXT);
     }
     assert!(!named(&list(&s), "Confirm approval").enabled);
@@ -1273,15 +1313,8 @@ fn direct_review_on_the_side_tracks_the_exact_request() {
     }]
     .into();
     s.app.sync_agents();
+    let deadline = paint(&mut s);
     s.app.side.dirty = false;
-    let deadline = s
-        .app
-        .side_notch
-        .approval
-        .as_ref()
-        .unwrap()
-        .deadline()
-        .unwrap();
     assert!(s.app.agent_timeout(30.) < 30.);
     s.app.review_clock(deadline);
     assert!(s.app.side.dirty);

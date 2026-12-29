@@ -453,7 +453,7 @@ impl App {
         let Some(k) = &self.access.keys else { return };
         let (id, was) = (k.id, k.at);
         // During the first frames of an expanding card, its buttons can
-        // still be outside the panel. Wait for Cancel rather than moving
+        // still be outside the panel. Wait for Close rather than moving
         // to the nearest tab (or the button at the previous location).
         let reviewing = match k.place {
             Place::Notch(s) => self.screens[s].island().agents.approval.is_some(),
@@ -629,6 +629,7 @@ impl App {
         if let Some(side) = review {
             let action = match key {
                 VK_ESCAPE => Some(island::Review::Cancel),
+                VK_NEXT | VK_PRIOR if held => return Ok(()),
                 VK_NEXT => Some(island::Review::Next),
                 VK_PRIOR => Some(island::Review::Back),
                 _ => None,

@@ -83,7 +83,9 @@ impl App {
         self.preview_wheel = Some((time, raw, delta));
         let island = self.screens[s].island_mut();
         if let Some(a) = &mut island.agents.approval {
-            a.turn(delta < 0.);
+            if !a.wheel(delta) {
+                return;
+            }
         } else if island.state == State::Steps {
             island.scroll_steps(delta)
         } else {

@@ -1855,6 +1855,9 @@ impl App {
             .as_ref()
             .unwrap()
             .submit(h, b, (255. * alpha).round() as u8)?;
+        if alpha >= 0.98 {
+            island.review_painted(std::time::Instant::now());
+        }
         self.screens[s].notch_lights = lights;
         self.glass_notch(s);
         Ok(())
