@@ -1305,6 +1305,56 @@ fn numbered(line: &str) -> bool {
         .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+/// After an explicit negative verdict, salvage only independent sentences.
+/// A split, a join, a tie, or another doubt in the finished text means
+/// we cannot safely isolate the disputed wording.
+pub(crate) fn restore_doubts(
+    source: &str,
+    draft: &str,
+    verdict: &str,
+    clear: impl Fn(&str, &str) -> bool,
+) -> Option<String> {
+    let line = verdict.trim();
+    if line.lines().count() != 1
+        || line.split_whitespace().next_back() != Some("REJECT")
+        || line.contains("PASS")
+    {
+        return None;
+    }
+    let (old, new) = (sentences(source), sentences(draft));
+    if old.len() != new.len() || !(3..=200).contains(&old.len()) {
+        return None;
+    }
+    let lex = Lexicon::of(source);
+    let sets = |rows: &[&str]| rows.iter().map(|s| content(s, &lex)).collect::<Vec<_>>();
+    let (a, b) = (sets(&old), sets(&new));
+    let unique = |s: &BTreeSet<String>, all: &[BTreeSet<String>], i: usize| {
+        let score = |other: &BTreeSet<String>| s.intersection(other).count();
+        let best = score(&all[i]);
+        best > 0
+            && best * 2 >= s.len()
+            && all
+                .iter()
+                .enumerate()
+                .all(|(j, t)| j == i || score(t) < best)
+    };
+    let mut out = String::with_capacity(draft.len());
+    let mut restored = 0;
+    for (i, (&was, &now)) in old.iter().zip(&new).enumerate() {
+        if clear(was.trim(), now.trim()) {
+            out.push_str(now);
+        } else {
+            restored += 1;
+            if restored * 3 > old.len() || !unique(&a[i], &b, i) || !unique(&b[i], &a, i) {
+                return None;
+            }
+            out.push_str(was.trim_end());
+            out.push_str(&now[now.trim_end().len()..]);
+        }
+    }
+    (restored > 0 && clear(source, &out)).then_some(out)
+}
+
 /// The answer with only its faulty sentences put back as they were said.
 ///
 /// Each sentence of the take is paired with the one that carries its points

@@ -609,21 +609,7 @@ unsafe fn read_window(
         return None;
     }
     let field = |mut context: ScreenContext| {
-        let aria = focus
-            .CurrentAriaProperties()
-            .unwrap_or_default()
-            .to_string()
-            .to_ascii_lowercase();
-        let class = focus
-            .CurrentClassName()
-            .unwrap_or_default()
-            .to_string()
-            .to_ascii_lowercase();
-        context.field_lines = platform_win::insert::FieldLines::classify(
-            &class,
-            &aria,
-            focus.CurrentControlType().ok() == Some(UIA_EditControlTypeId),
-        );
+        context.field_lines = platform_win::insert::FieldLines::at_focus(&focus);
         context
     };
     if edit {

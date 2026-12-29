@@ -456,6 +456,58 @@ pub(super) fn tokens(text: &str, lexicon: &Lexicon) -> Vec<Token> {
     let mut i = 0;
     let mut decimal = false;
     while i < list.len() {
+        // Minutes relative to an hour. A range ("five to ten people")
+        // is not a clock time without a time cue.
+        if english {
+            let integer = |j: usize| {
+                list.get(j)?
+                    .values
+                    .first()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .or_else(|| number(j).map(|v| v.0))
+                    .or_else(|| lexicon.one(word(j)).then_some(1))
+            };
+            let side = i + 1 + usize::from(matches!(word(i + 1), "minute" | "minutes"));
+            if let (Some(m), Some(h)) = (integer(i), integer(side + 1)) {
+                let near = i.saturating_sub(3)..i;
+                let clock_cue = side > i + 1
+                    || near.into_iter().any(|j| {
+                        matches!(
+                            word(j),
+                            "at" | "by"
+                                | "around"
+                                | "before"
+                                | "until"
+                                | "after"
+                                | "about"
+                                | "is"
+                                | "was"
+                        )
+                    });
+                if (1..=59).contains(&m)
+                    && (1..=24).contains(&h)
+                    && (word(side) == "past" || word(side) == "to" && clock_cue)
+                    && !matches!(
+                        word(side + 2),
+                        "minutes" | "minute" | "min" | "hours" | "hour" | "h"
+                    )
+                    && !list[i..=side].iter().any(|p| p.ends)
+                {
+                    let (hour, minutes) = clock(
+                        h,
+                        if word(side) == "past" {
+                            m as i64
+                        } else {
+                            -(m as i64)
+                        },
+                    );
+                    add(&mut out, format!("#{hour}"), i, i, false);
+                    add(&mut out, format!("#{minutes}"), side + 1, side + 1, false);
+                    i = side + 2;
+                    continue;
+                }
+            }
+        }
         let before = lexicon.before.iter().find_map(|(words, minutes)| {
             let at = i + words.len();
             if !fits(i, words) || list[at - 1].ends {
@@ -507,6 +559,7 @@ pub(super) fn tokens(text: &str, lexicon: &Lexicon) -> Vec<Token> {
             let counts = !one
                 || !list[i].ends
                     && (begins(i + 1)
+                        || english && fits(i + 1, &["and", "a", "half"])
                         || lexicon.point(word(i + 1))
                             && (digits(i + 2) || number(i + 2).is_some()));
             while counts && i < list.len() {
@@ -555,6 +608,11 @@ pub(super) fn tokens(text: &str, lexicon: &Lexicon) -> Vec<Token> {
         };
         decimal = false;
         if !values.is_empty() {
+            if english && values.len() == 1 && !list[i - 1].ends && fits(i, &["and", "a", "half"]) {
+                // Decimals are two tokens, just as for "two point five".
+                values.push("5".into());
+                i += 3;
+            }
             let after = lexicon.after.iter().find_map(|(words, minutes)| {
                 (values.len() == 1 && !list[i - 1].ends && fits(i, words))
                     .then_some((words, *minutes))

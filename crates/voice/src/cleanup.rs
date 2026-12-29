@@ -2,6 +2,7 @@
 
 use crate::context::{AppStyle, ScreenContext};
 mod changes;
+pub(crate) mod command;
 mod facts;
 mod guard;
 mod lists;
@@ -13,8 +14,11 @@ mod revision;
 pub(crate) use review::Review;
 pub(crate) use revision::{check_edit, concern, reviewed, without_commentary};
 mod speech;
+mod spelling;
+pub(crate) use spelling::{draft, markup};
 mod tokens;
 mod tongue;
+pub(crate) use guard::restore_doubts;
 pub use guard::{accepts, keeps_what_was_said, numbers_kept, preserves_intent, unwrapped};
 use platform_win::preferences::{CleanupStrength, CleanupStyle, Preferences};
 pub use prompt::{cleanup_prompt, prompt_for, POLISH};
@@ -431,15 +435,16 @@ pub fn laid_out(
     if style == CleanupStyle::Raw {
         return apply_local(raw, style);
     }
+    let prepared = prepare(raw, style, prefs);
+    if command::active(&prepared, style, screen) {
+        return command::spoken(prepared);
+    }
     let mut text = layout(
-        &prepare(raw, style, prefs),
+        &prepared,
         style,
         screen,
         prefs.spoken_lists || style == CleanupStyle::Notes,
     );
-    if (style.coding() || !screen.permits_lines()) && command_line(&text) {
-        text = long_options(&text);
-    }
     // A terminal line, code or a sentence that is still open on screen gets
     // no marks the speaker did not say.
     if !screen.continues()
@@ -502,83 +507,6 @@ pub fn keep_opening(local: &str, polished: &str) -> String {
         &polished[..lead],
         &polished[lead + b.len()..]
     )
-}
-
-pub(super) fn command_line(s: &str) -> bool {
-    let first = s.split_whitespace().next().unwrap_or_default();
-    !s.contains(['\n', '\r'])
-        && (matches!(
-            first.to_ascii_lowercase().as_str(),
-            "git"
-                | "rm"
-                | "cp"
-                | "mv"
-                | "ls"
-                | "curl"
-                | "npm"
-                | "npx"
-                | "yarn"
-                | "pnpm"
-                | "node"
-                | "python"
-                | "python3"
-                | "pip"
-                | "cargo"
-                | "rustc"
-                | "dotnet"
-                | "docker"
-                | "go"
-                | "deno"
-                | "bun"
-                | "cmake"
-                | "java"
-                | "code"
-        ) || first.ends_with(".exe")
-            || first.starts_with("./")
-            || first.starts_with(".\\"))
-}
-
-fn long_options(s: &str) -> String {
-    if s.contains('"') || s.starts_with("git commit dash m ") {
-        return s.to_owned();
-    }
-    let words = s.split_whitespace().collect::<Vec<_>>();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < words.len() {
-        if i + 2 < words.len()
-            && words[i].eq_ignore_ascii_case("dash")
-            && words[i + 1].eq_ignore_ascii_case("dash")
-            && words[i + 2].starts_with(char::is_alphabetic)
-            && words[i + 2]
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-        {
-            let mut flag = format!("--{}", words[i + 2]);
-            i += 3;
-            while i + 1 < words.len()
-                && words[i] == "dash"
-                && words[i + 1] != "dash"
-                && words[i + 1].chars().all(|c| c.is_ascii_alphanumeric())
-            {
-                flag.push('-');
-                flag.push_str(words[i + 1]);
-                i += 2;
-            }
-            out.push(flag);
-        } else if i + 1 < words.len()
-            && words[i] == "dash"
-            && words[i + 1].len() == 1
-            && words[i + 1].starts_with(char::is_alphabetic)
-        {
-            out.push(format!("-{}", words[i + 1]));
-            i += 2;
-        } else {
-            out.push(words[i].to_owned());
-            i += 1;
-        }
-    }
-    out.join(" ")
 }
 
 fn format_code_spoken_tokens(s: &str) -> String {
@@ -792,8 +720,9 @@ fn bare_match<'a>(tail: &str, terms: &[Term<'a>], key: &mut String) -> Option<(u
     let mut end = 0;
     for token in tail.split_inclusive(char::is_whitespace).take(5) {
         let word = token.trim_end();
-        let core =
-            word.trim_end_matches([',', '.', '?', '!', ':', ';', ')', ']', '”', '"', '’', '\'']);
+        let core = word.trim_end_matches([
+            ',', '.', '?', '!', ':', ';', ')', ']', '”', '"', '’', '\'', '`', '*',
+        ]);
         let base = core
             .strip_suffix("'s")
             .or_else(|| core.strip_suffix("’s"))
@@ -910,6 +839,9 @@ pub(crate) fn finish_dictation(
     screen: &ScreenContext,
     prefs: &Preferences,
 ) -> String {
+    if command::active(raw, style, screen) {
+        return command::local(raw);
+    }
     let mut direct = raw.to_owned();
     if matches!(style, CleanupStyle::ConciseCode | CleanupStyle::Concise) && !screen.continues() {
         direct = revision::direct(raw);
@@ -953,11 +885,7 @@ pub(crate) fn spelled(
     screen: &ScreenContext,
     prefs: &Preferences,
 ) -> String {
-    let coding = style.coding()
-        || matches!(
-            screen.app.to_ascii_lowercase().trim_end_matches(".exe"),
-            "t3 code" | "t3code" | "claude" | "codex" | "chatgpt" | "cursor"
-        );
+    let coding = spelling::coding(style, screen);
     let written = rewrite(raw, &screen.terms, Some(prefs), coding);
     if screen.permits_lines() {
         written
@@ -1306,9 +1234,10 @@ fn developer_term(before: &str, tail: &str, coding: bool) -> Option<(usize, &'st
                 {
                     continue;
                 }
-                set && !before
-                    .clone()
-                    .any(|w| matches!(w, "fan" | "heat" | "volume" | "speed"))
+                (set || matches!(before.clone().next(), Some("on" | "at" | "to" | "with")))
+                    && !before
+                        .clone()
+                        .any(|w| matches!(w, "fan" | "heat" | "volume" | "speed"))
             } else {
                 coding || named
             };

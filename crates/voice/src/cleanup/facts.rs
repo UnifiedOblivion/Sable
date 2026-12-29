@@ -39,13 +39,100 @@ fn facts(text: &[Token]) -> HashSet<&str> {
         .collect()
 }
 
+// A day belongs to its month, even when the draft reverses their order.
+fn month(ts: &[Token], i: usize) -> Option<usize> {
+    // A dot after a day (German "3. Mai") can end a token sentence.
+    let month = |j: usize| {
+        ts.get(j)
+            .and_then(|t| changes::date(&t.key))
+            .filter(|d| *d >= 10)
+    };
+    let after = i
+        + 1
+        + usize::from(
+            ts.get(i + 1)
+                .is_some_and(|t| matches!(t.key.as_str(), "of" | "de")),
+        );
+    month(after).or_else(|| i.checked_sub(1).and_then(month))
+}
+fn days(ts: &[Token]) -> Vec<(usize, &str)> {
+    let mut result: Vec<_> = ts
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.number)
+        .filter_map(|(i, t)| Some((month(ts, i)?, t.key.as_str())))
+        .collect();
+    result.sort_unstable();
+    result
+}
+
+// Ordinals used as list markers can disappear. A changed rank, tense or
+// repeated condition needs the same review as any other change in wording.
+fn wording_changed(a: &[Token], b: &[Token]) -> bool {
+    let ranks = |ts: &[Token]| {
+        let listed = ts.iter().take(4).any(|w| {
+            matches!(
+                w.key.as_str(),
+                "things" | "questions" | "steps" | "tasks" | "points" | "items"
+            )
+        }) && ts.iter().filter(|n| n.ordinal).count() >= 2;
+        ts.iter()
+            .enumerate()
+            .filter(|(i, t)| {
+                t.ordinal
+                    && month(ts, *i).is_none()
+                    && !(t.starts && t.ends)
+                    && !(listed && (t.starts || *i > 0 && ts[*i - 1].key == "and"))
+            })
+            .map(|(_, t)| t.key.clone())
+            .collect::<Vec<_>>()
+    };
+    let future = |ts: &[Token]| {
+        ts.iter()
+            .filter(|t| matches!(t.key.as_str(), "will" | "werde" | "werden" | "wirst"))
+            .count()
+            + ts.windows(2)
+                .filter(|p| {
+                    matches!(
+                        (p[0].key.as_str(), p[1].key.as_str()),
+                        ("going", "to") | ("va" | "voy" | "van" | "vamos", "a")
+                    )
+                })
+                .count()
+    };
+    let repeated = |ts: &[Token]| {
+        ts.iter()
+            .filter(|t| matches!(t.key.as_str(), "when" | "if" | "wenn" | "cuando"))
+            .count()
+    };
+    let changed = |past: &[Token], present: &[Token]| {
+        past.iter()
+            .filter(|w| w.key.ends_with("ed") && !present.iter().any(|t| t.key == w.key))
+            .filter_map(|w| w.key.strip_suffix("ed"))
+            .filter(|verb| verb.len() > 2)
+            .any(|verb| {
+                present.iter().any(|w| {
+                    w.key
+                        .strip_suffix("ing")
+                        .or_else(|| w.key.strip_suffix('s'))
+                        .is_some_and(|stem| stem.trim_end_matches('e') == verb)
+                })
+            })
+    };
+    ranks(a) != ranks(b)
+        || future(a) != future(b)
+        || repeated(a) > repeated(b)
+        || changed(a, b)
+        || changed(b, a)
+}
+
 // The short description ("three tasks, first ...") can become three
 // instructions. Do not count list labels as amounts, even in a terminal.
 fn amounts(ts: &[Token]) -> Vec<(usize, &str)> {
     ts.iter()
         .enumerate()
         .filter(|&(i, t)| {
-            if !t.number || t.ordinal {
+            if !t.number || t.ordinal && month(ts, i).is_none() {
                 return false;
             }
             let next = &ts[i + 1..];
@@ -61,43 +148,44 @@ fn amounts(ts: &[Token]) -> Vec<(usize, &str)> {
 }
 
 fn quantities(a: &[Token], b: &[Token], same: bool) -> Result<(), &'static str> {
+    if (a.iter().any(|t| t.ordinal) || b.iter().any(|t| t.ordinal)) && days(a) != days(b) {
+        return Err("Keep dates and deadlines unchanged");
+    }
     let (x, y) = (amounts(a), amounts(b));
     // "Thirty a month" doesn't specify a currency. Match units to
     // amounts in both directions, including a percent sign or symbol.
     fn units(ts: &[Token]) -> HashSet<(&str, &str)> {
-        ts.windows(2)
-            .filter(|p| {
-                p[0].number
-                    && (p[1].word.unit
-                        || matches!(
-                            p[1].key.as_str(),
-                            "am" | "pm"
-                                | "mg"
-                                | "g"
-                                | "ml"
-                                | "kg"
-                                | "km"
-                                | "miles"
-                                | "hours"
-                                | "days"
-                                | "weeks"
-                                | "months"
-                                | "years"
-                                | "minutes"
-                                | "seconds"
-                                | "milliseconds"
-                                | "millisecond"
-                                | "ms"
-                        ))
-            })
-            .map(|p| {
-                (
-                    p[0].key.as_str(),
-                    match p[1].key.as_str() {
-                        "milliseconds" | "millisecond" => "ms",
-                        u => u,
-                    },
-                )
+        ts.iter()
+            .enumerate()
+            .filter(|(_, n)| n.number || n.one)
+            .filter_map(|(i, n)| {
+                let t = ts.get(i + 1)?;
+                let unit = match t.key.as_str() {
+                    "min" | "minute" | "minutes" => "min",
+                    "mg" | "milligram" | "milligrams" => "mg",
+                    "kg" | "kilogram" | "kilograms" => "kg",
+                    "km" | "kilometre" | "kilometres" | "kilometer" | "kilometers" => "km",
+                    // Between a clock hour and minutes, French h stands for a colon.
+                    "h" if ts.get(i + 2).is_some_and(|m| m.number) => return None,
+                    "h" | "hour" | "hours" => "h",
+                    "milliseconds" | "millisecond" | "ms" => "ms",
+                    // In German "um sieben am Bahnhof", am is a preposition.
+                    "am" if ts[i.saturating_sub(3)..i].iter().any(|w| w.key == "um") => {
+                        return None
+                    }
+                    "in" if ts.get(i + 2).is_some_and(|w| w.key == "the") => {
+                        match ts.get(i + 3)?.key.as_str() {
+                            "morning" => "am",
+                            "evening" | "afternoon" => "pm",
+                            _ => return None,
+                        }
+                    }
+                    u @ ("am" | "pm" | "ml" | "g" | "miles" | "days" | "weeks" | "months"
+                    | "years" | "seconds") => u,
+                    u if t.word.unit => u,
+                    _ => return None,
+                };
+                Some((if n.one { "#1" } else { n.key.as_str() }, unit))
             })
             .collect()
     }
@@ -218,6 +306,11 @@ fn names(a: &[Token], b: &[Token], lex: &Lexicon) -> bool {
             || w.number
             || w.word.aside
             || present(w)
+            || lex.tongue.code == "de"
+                && w.key == "bescheid"
+                && a.get(i + 1).is_some_and(|v| {
+                    matches!(v.key.as_str(), "sagen" | "geben" | "gesagt" | "gegeben")
+                })
             || matches!(
                 w.key.as_str(),
                 "mr" | "ms"
@@ -354,6 +447,20 @@ fn explicit_negatives(source: &str, draft: &str) -> String {
 }
 
 fn indirect(ts: &[Token], i: usize) -> bool {
+    if ts[i].key == "wenn"
+        && i >= 3
+        && ts[i - 3].key == "es"
+        && ts[i - 2].key == "wäre"
+        && matches!(
+            ts[i - 1].key.as_str(),
+            "gut" | "nett" | "schön" | "hilfreich"
+        )
+        && ts
+            .get(i + 1)
+            .is_some_and(|w| matches!(w.key.as_str(), "du" | "ihr" | "sie"))
+    {
+        return true;
+    }
     ts[i].key == "ob"
         || ts[i].key == "if"
             && i > 0
@@ -461,7 +568,17 @@ fn qualifiers(a: &[Token], b: &[Token], confidence: bool) -> Result<(), &'static
             return Err(NEGATION);
         }
     }
+    // Ending an activity can be rephrased with "no longer". The shared
+    // subject still matters, and the wording change must go to review.
+    let ending = a
+        .windows(2)
+        .any(|p| p[0].key == "done" && p[1].key == "with")
+        && b.windows(2)
+            .any(|p| p[0].key == "no" && p[1].key == "longer")
+        && a.last()
+            .is_some_and(|w| w.word.content() && b.iter().any(|t| t.key == w.key));
     if negative(a) != negative(b)
+        && !ending
         && !(a.iter().any(|w| w.key == "never")
             && b.iter().any(|w| w.key == "only")
             && b.iter().any(|w| w.ordinal))
@@ -730,8 +847,9 @@ pub(super) fn inspect(
     {
         return Err("Keep the same choice");
     }
+    let doubt = wording_changed(&a, &b);
     if aligned {
-        return Ok(true);
+        return Ok(!doubt);
     }
     if !questions(&old, &new, lex) {
         return Err(QUESTION);
@@ -771,6 +889,11 @@ pub(super) fn inspect(
         }
     }
     if !b.iter().any(|t| t.asks)
+        && !a
+            .iter()
+            .take(4)
+            .map(|t| t.key.as_str())
+            .eq(["what", "i", "mean", "is"])
         && a.first().is_some_and(|w| {
             matches!(
                 w.key.as_str(),
@@ -819,5 +942,5 @@ pub(super) fn inspect(
             }
         }
     }
-    Ok(changes::compare(&old, &new, lex).message.is_empty())
+    Ok(!doubt && changes::compare(&old, &new, lex).message.is_empty())
 }

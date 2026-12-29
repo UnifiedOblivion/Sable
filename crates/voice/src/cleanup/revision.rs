@@ -146,6 +146,8 @@ fn compare(
     rewrite: bool,
     confidence: bool,
 ) -> Result<bool, &'static str> {
+    let unmarked = super::spelling::plain_for_check(old, new);
+    let new = unmarked.as_ref();
     protected(old, new)?;
     if new
         .split_whitespace()
@@ -283,26 +285,33 @@ pub(crate) fn reviewed(
     strength: CleanupStrength,
     rewrite: bool,
     lists: bool,
-    custom: bool,
+    instructions: &str,
 ) -> (String, &'static str, &'static str) {
+    let custom = !instructions.is_empty();
     let answer = guard::unwrapped(local, without_commentary(local, answer));
     let lists = lists && screen.permits_lines() && !screen.continues();
     let mut original = local.to_owned();
     marks::finish(&mut original, false);
     let canonical = |text: &str| super::rewrite(text, &screen.terms, None, true);
     let check = |a: &str, b: &str, lex: &Lexicon| {
-        if super::command_line(a)
-            && (a.split_whitespace().any(|s| s.starts_with('-'))
-                || b.split_whitespace().any(|s| s.starts_with('-')))
-            && a != b
-        {
-            return Err("Keep the exact command and options");
-        }
         if !lists && b.lines().any(marked) && !a.lines().any(marked) {
             return Err("Lists disabled for this field");
         }
         if !screen.permits_lines() && b.contains(['\r', '\n']) {
             return Err("Single-line destination");
+        }
+        if custom {
+            let from = lex.tongue.code;
+            let to = Lexicon::of(b).tongue.code;
+            // A short sample may score below the language threshold.
+            // Use that weaker signal only for an explicit language request.
+            if from != to
+                && (!from.is_empty() && !to.is_empty()
+                    || translation_request(&instructions.to_lowercase()))
+            {
+                protected(a, &super::spelling::plain_for_check(a, b))?;
+                return facts::requested(a, b, "", true);
+            }
         }
         compare(&canonical(a), &canonical(b), lex, strength, rewrite, false)
     };
@@ -330,10 +339,61 @@ pub(crate) fn reviewed(
     (local.into(), "refused", reason)
 }
 
+fn translation_request(wish: &str) -> bool {
+    wish.split(|c: char| !c.is_alphabetic()).any(|w| {
+        matches!(
+            w,
+            "translate"
+                | "übersetze"
+                | "übersetzen"
+                | "traducir"
+                | "tradúcelo"
+                | "traduce"
+                | "traduzca"
+        )
+    }) || [
+        "in english",
+        "in german",
+        "in spanish",
+        "auf englisch",
+        "ins englische",
+        "ins deutsche",
+        "ins spanische",
+        "auf deutsch",
+        "en inglés",
+        "en español",
+    ]
+    .iter()
+    .any(|p| wish.contains(p))
+}
+
 /// A rewrite preserves the selection's facts. A request to change content
 /// (for example "replace May with June") is a different kind of edit.
 pub(crate) fn check_edit(wish: &str, old: &str, new: &str) -> Result<bool, &'static str> {
     let wish = wish.to_lowercase();
+    let old = if [
+        "drop the greeting",
+        "remove the greeting",
+        "without the greeting",
+        "remove the salutation",
+    ]
+    .iter()
+    .any(|w| wish.contains(w))
+    {
+        old.split_once([',', '!', '\n'])
+            .filter(|(g, _)| {
+                g.split_whitespace().count() <= 4
+                    && g.split_whitespace().next().is_some_and(|w| {
+                        matches!(
+                            w.to_lowercase().as_str(),
+                            "hi" | "hey" | "hello" | "dear" | "hallo" | "hola"
+                        )
+                    })
+            })
+            .map_or(old, |(_, body)| body.trim_start())
+    } else {
+        old
+    };
     let has = |words: &[&str]| {
         wish.split(|c: char| !c.is_alphabetic())
             .any(|w| words.contains(&w))
@@ -414,25 +474,7 @@ pub(crate) fn check_edit(wish: &str, old: &str, new: &str) -> Result<bool, &'sta
     }
     // Transformations that can intentionally change the substance cannot
     // be judged as copy edits. Keep the protections that still apply.
-    let translation = has(&[
-        "translate",
-        "übersetze",
-        "übersetzen",
-        "traducir",
-        "tradúcelo",
-        "traduce",
-        "traduzca",
-    ]) || [
-        "in english",
-        "in german",
-        "in spanish",
-        "auf englisch",
-        "auf deutsch",
-        "en inglés",
-        "en español",
-    ]
-    .iter()
-    .any(|p| wish.contains(p));
+    let translation = translation_request(&wish);
     let changes = translation
         || has(&[
             "translate",
@@ -646,7 +688,7 @@ mod tests {
                     CleanupStrength::Balanced,
                     true,
                     true,
-                    false,
+                    "",
                 );
                 if pair["ok"] == true {
                     right += 1;

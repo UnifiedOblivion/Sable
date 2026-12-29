@@ -239,6 +239,9 @@ fn shape(sentence: &str) -> Shape {
             .any(|w| any.iter().any(|a| key_slice(w).eq_ignore_ascii_case(a)))
     };
     let thing = matches!(second, "it" | "this" | "that");
+    if keys[..4] == ["what", "i", "mean", "is"] {
+        return Shape::Statement;
+    }
     let asks = match first {
         "can" | "could" | "would" | "will" | "are" | "is" | "am" | "was" | "were" | "does"
         | "has" | "isn't" | "aren't" | "didn't" | "won't" | "can't" | "couldn't" | "wouldn't"

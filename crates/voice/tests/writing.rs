@@ -300,6 +300,245 @@ fn one_dubious_sentence_does_not_discard_the_rest() {
         );
     }
 }
+#[test]
+fn translated_dictation_keeps_dates_and_amounts() {
+    let mut cfg = PipelineConfig {
+        cleanup_style: CleanupStyle::Casual,
+        ..Default::default()
+    };
+    cfg.preferences.style_instructions.insert(
+        cfg.cleanup_style.label().into(),
+        "Always write in English.".into(),
+    );
+    let said = "Kannst du am Montag fünf Kerzen kaufen? Wir brauchen sie für den Kuchen.";
+    let good = "Can you buy five candles on Monday? We need them for the cake.";
+    let out = clean_dictation(said, &cfg, &Draft(good, Default::default()));
+    assert_eq!(out.status, "used", "{}", out.reason);
+    for bad in [
+        good.replace("five", "six"),
+        good.replace("Monday", "Friday"),
+    ] {
+        let out = clean_dictation(said, &cfg, &Draft(&bad, Default::default()));
+        assert_eq!(out.status, "refused", "{bad}");
+    }
+}
+
+#[test]
+fn times_and_units_keep_the_same_values() {
+    let cfg = PipelineConfig {
+        cleanup_style: CleanupStyle::Code,
+        ..Default::default()
+    };
+    for (said, answer, wrong) in [
+        (
+            "Le cours commence à cinq heures et demie dans la grande salle.",
+            "Le cours commence à 5 h 30 dans la grande salle.",
+            "Le cours commence à 5 h 15 dans la grande salle.",
+        ),
+        (
+            "Der Markt öffnet am dritten Juni um zehn Uhr.",
+            "Der Markt öffnet am 3. Juni um 10 Uhr.",
+            "Der Markt öffnet am 4. Juni um 10 Uhr.",
+        ),
+        (
+            "Change the delay from fifteen minutes to five minutes.",
+            "Change the delay from 15 minutes to 5 minutes.",
+            "Change the delay from 15 minutes to 6 minutes.",
+        ),
+        (
+            "It starts at ten past four.",
+            "It starts at 4:10.",
+            "It starts at 4:15.",
+        ),
+        (
+            "Be there at five minutes to ten.",
+            "Be there at 9:55.",
+            "Be there at 10:05.",
+        ),
+        (
+            "We will be there at half eight.",
+            "We will be there at 8:30.",
+            "We will be there at 7:30.",
+        ),
+        (
+            "Wir kommen um viertel nach fünf am Bahnhof an.",
+            "Wir kommen um 5:15 Uhr am Bahnhof an.",
+            "Wir kommen um 5:45 Uhr am Bahnhof an.",
+        ),
+        (
+            "El tren sale a las cinco y cuarto.",
+            "El tren sale a las 5:15.",
+            "El tren sale a las 5:45.",
+        ),
+        (
+            "Wait for three and a half hours.",
+            "Wait for 3.5 h.",
+            "Wait for 3.5 min.",
+        ),
+        (
+            "The sample weighs six milligrams.",
+            "The sample weighs 6 mg.",
+            "The sample weighs 6 kg.",
+        ),
+        (
+            "The other path is four kilometres long.",
+            "The other path is 4 km long.",
+            "The other path is 4 m long.",
+        ),
+    ] {
+        let out = clean_dictation(said, &cfg, &Draft(answer, Default::default()));
+        assert_eq!(out.status, "used", "{said} -> {answer}: {}", out.reason);
+        let out = clean_dictation(said, &cfg, &Draft(wrong, Default::default()));
+        assert_eq!(out.status, "refused", "{said} -> {wrong}");
+    }
+}
+
+#[test]
+fn dates_need_correction_and_changed_rank_or_tense_needs_review() {
+    let cfg = PipelineConfig {
+        cleanup_style: CleanupStyle::Code,
+        ..Default::default()
+    };
+    for (said, answer) in [
+        (
+            "We meet on the third of July.",
+            "We meet on the fifth of July.",
+        ),
+        (
+            "Wir reisen am achten April nach Hamburg.",
+            "Wir reisen am neunten April nach Hamburg.",
+        ),
+    ] {
+        assert_eq!(
+            clean_dictation(said, &cfg, &Draft(answer, Default::default())).status,
+            "refused"
+        );
+    }
+    for (said, answer) in [
+        (
+            "The blue book is on the fourth shelf.",
+            "The blue book is on the third shelf.",
+        ),
+        (
+            "The guide called the office.",
+            "The guide will call the office.",
+        ),
+        (
+            "The guests arrived at the house.",
+            "The guests are arriving at the house.",
+        ),
+        (
+            "The driver is going to wait here.",
+            "The driver waits here.",
+        ),
+        (
+            "Ich werde den Brief morgen schicken.",
+            "Ich schicke den Brief morgen.",
+        ),
+        (
+            "El cliente va a llamar al jefe.",
+            "El cliente llama al jefe.",
+        ),
+    ] {
+        let out = clean_dictation(said, &cfg, &Draft(answer, Default::default()));
+        assert_eq!(out.reason, "Check the facts", "{said} -> {answer}");
+    }
+}
+#[test]
+fn terminal_prompts_stay_prose_and_never_gain_commands() {
+    let mut cfg = PipelineConfig {
+        cleanup_style: CleanupStyle::Code,
+        ..Default::default()
+    };
+    cfg.screen.app = "WindowsTerminal.exe".into();
+    for (said, wrong) in [
+        ("delete the temp folder", "rm -rf temp"),
+        ("list the files", "ls -la"),
+        ("project-tool show", "project-tool show -A"),
+        ("orion convert source", "orion convert source/*"),
+        ("orion copy notes", "orion copy /notes"),
+        ("orion show status", "orion clear status"),
+        ("Please check the build", "Please check the build | more"),
+        ("Please print the logs", "Please print the logs > out.log"),
+    ] {
+        let out = clean_dictation(said, &cfg, &Draft(wrong, Default::default()));
+        assert_eq!(out.status, "refused", "{said} -> {wrong}");
+        assert_eq!(out.text, said);
+        assert_eq!(out.reason, "Keep the exact command and options");
+    }
+    for said in [
+        "please explain the warnings",
+        "review the changes before we merge",
+        "what went wrong with the deployment",
+        "can you show me the tests",
+        "find the first failing example",
+        "summarize the last three commits",
+        "the output has a typo",
+        "refactor this function without changing behavior",
+        "write a test for this case",
+        "do not change the default",
+    ] {
+        let end = if said.starts_with("what ") || said.starts_with("can ") {
+            "?"
+        } else {
+            "."
+        };
+        let good = format!("{}{}{end}", said[0..1].to_ascii_uppercase(), &said[1..]);
+        let out = clean_dictation(said, &cfg, &Draft(&good, Default::default()));
+        assert_eq!(out.status, "used", "{said}: {}", out.reason);
+        assert_eq!(out.text, good);
+    }
+    let said = "Python is my favourite language dash I love it.";
+    cfg.screen.terms = vec!["daily_totals".into(), "data/archive".into()];
+    for (request, reply) in [
+        (
+            "Write the daily totals table first.",
+            "Write the daily_totals table first.",
+        ),
+        (
+            "Find the files in data slash archive.",
+            "Find the files in data/archive.",
+        ),
+    ] {
+        let out = clean_dictation(request, &cfg, &Draft(reply, Default::default()));
+        assert_eq!(out.text, reply, "{}", out.reason);
+        assert_eq!(out.status, "used", "{}", out.reason);
+    }
+    assert!(
+        !cleanup::dictation(said, cfg.cleanup_style, &cfg.screen, &cfg.preferences).contains("-I")
+    );
+}
+#[test]
+fn writing_and_paste_agree_about_the_focused_field() {
+    use platform_win::insert::FieldLines;
+    for (app, class, native_single, multiple) in [
+        ("Code.exe", "native-edit-context", false, true),
+        ("Code.exe", "xterm-helper-textarea", false, false),
+        ("T3 Code (Nightly).exe", "ProseMirror", false, true),
+        ("T3 Code (Nightly).exe", "t3-ghostty-input", false, false),
+        ("T3 Code (Beta)", "ProseMirror", false, true),
+        ("T3 Code (Beta)", "t3-ghostty-input", false, false),
+        ("T3 Code (Beta)", "", false, false),
+        ("Writer", "input", false, false),
+        ("Writer", "", true, false),
+        ("Writer", "", false, true),
+        ("Writer", "ghostty-textarea", false, false),
+        ("Ghostty.exe", "textarea", false, false),
+        ("Rio", "", false, false),
+        ("MobaXterm.exe", "", false, false),
+        ("SecureCRT.exe", "", false, false),
+    ] {
+        let field = FieldLines::classify(class, native_single);
+        let screen = ScreenContext {
+            app: app.into(),
+            field_lines: field,
+            ..Default::default()
+        };
+        assert_eq!(screen.permits_lines(), multiple, "writing in {app} {class}");
+        let pasted = field.for_paste(app, false, "one\ntwo");
+        assert_eq!(pasted.contains('\n'), multiple, "pasting in {app} {class}");
+    }
+}
 
 #[test]
 fn a_model_cannot_reply_or_swap_technical_details() {
@@ -511,7 +750,7 @@ fn restarts_after_a_negative_answer_preserve_the_negative() {
     );
 }
 
-struct Draft(&'static str, Mutex<Vec<Value>>);
+struct Draft<'a>(&'a str, Mutex<Vec<Value>>);
 
 #[test]
 fn local_repairs_preserve_directions_uncertainty_and_negated_corrections() {
@@ -562,7 +801,7 @@ fn commands_keep_their_arguments_and_effort_has_a_domain() {
         plain
     );
 }
-impl Transport for Draft {
+impl Transport for Draft<'_> {
     fn transcribe(&self, _: &SttRequest<'_>) -> Result<String, VoiceError> {
         unreachable!()
     }
@@ -754,5 +993,243 @@ fn a_positive_verdict_only_clears_a_named_wording_difference() {
             "{concern}"
         );
         assert_eq!(written.status == "used", allowed, "{source}");
+    }
+}
+
+#[test]
+fn the_source_distinguishes_a_physical_height_from_effort() {
+    let c = PipelineConfig {
+        cleanup_style: CleanupStyle::Code,
+        ..Default::default()
+    };
+    for (said, answer, want) in [
+        (
+            "The rail is X high. Please measure it.",
+            "The rail is xhigh. Please measure it.",
+            "The rail is X high. Please measure it.",
+        ),
+        (
+            "The fence is X high. Use x high effort.",
+            "The fence is xhigh. Use xhigh effort.",
+            "The fence is X high. Use xhigh effort.",
+        ),
+        (
+            "Keep it on extra high and send the results.",
+            "Keep it on extra high and send the results.",
+            "Keep it on xhigh and send the results.",
+        ),
+        (
+            "Switch to extra high pressure.",
+            "Switch to extra high pressure.",
+            "Switch to extra high pressure.",
+        ),
+        (
+            "Put the projector on the extra high table.",
+            "Put the projector on the extra high table.",
+            "Put the projector on the extra high table.",
+        ),
+    ] {
+        let model = Draft(answer, Default::default());
+        let out = clean_dictation(said, &c, &model);
+        assert_eq!(out.text, want, "{said}");
+        assert_eq!(out.status, "used", "{said}");
+        assert!(model.1.lock().unwrap().is_empty(), "{said}");
+    }
+    let mut c = c;
+    c.preferences.dictionary.push(Phrase {
+        spoken: "extra high".into(),
+        written: "Ultra".into(),
+    });
+    let out = clean_dictation(
+        "Set it to extra high.",
+        &c,
+        &Draft("Set it to xhigh.", Default::default()),
+    );
+    assert_eq!(out.text, "Set it to Ultra.");
+}
+#[test]
+fn only_an_agent_chat_keeps_added_code_markup() {
+    use platform_win::insert::FieldLines;
+    let mut c = PipelineConfig {
+        cleanup_style: CleanupStyle::Code,
+        ..Default::default()
+    };
+    c.screen.field_lines = FieldLines::Multiple;
+    let said = "Check exportCsv in src/table.ts before merging.";
+    c.screen.terms = vec!["exportCsv".into(), "src/table.ts".into()];
+    let draft = "Check `exportCsv` in `src/table.ts` before **merging**.";
+    for (app, want) in [
+        ("VS Code", said),
+        ("Windows Terminal", said),
+        (
+            "T3 Code",
+            "Check `exportCsv` in `src/table.ts` before merging.",
+        ),
+    ] {
+        c.screen.app = app.into();
+        let model = Draft(draft, Default::default());
+        let out = clean_dictation(said, &c, &model);
+        assert_eq!(
+            (out.status, out.text.as_str()),
+            ("used", want),
+            "{app} {}",
+            out.reason
+        );
+        assert!(model.1.lock().unwrap().is_empty(), "{app}");
+    }
+    c.screen.single_line = true;
+    assert_eq!(
+        clean_dictation(said, &c, &Draft(draft, Default::default())).text,
+        said
+    );
+    c.screen.single_line = false;
+    c.cleanup_style = CleanupStyle::Concise;
+    assert_eq!(
+        clean_dictation(said, &c, &Draft(draft, Default::default())).text,
+        said
+    );
+    let wrong = "Check `exportCsv` in `src/tables.ts` before merging.";
+    assert_ne!(
+        clean_dictation(said, &c, &Draft(wrong, Default::default())).status,
+        "used"
+    );
+}
+#[test]
+fn a_model_cannot_join_a_spoken_word_to_a_number() {
+    let c = PipelineConfig {
+        cleanup_style: CleanupStyle::Concise,
+        ..Default::default()
+    };
+    for (said, draft, want) in [
+        (
+            "Wir fahren um halb elf nach Hause.",
+            "Wir fahren um halb11 nach Hause.",
+            "Wir fahren um halb 11 nach Hause.",
+        ),
+        (
+            "I think the garden is ready.",
+            "I think thegarden is ready.",
+            "I think the garden is ready.",
+        ),
+        (
+            "We can wait for version 12.",
+            "We can wait for version12.",
+            "We can wait for version 12.",
+        ),
+    ] {
+        let out = clean_dictation(said, &c, &Draft(draft, Default::default()));
+        assert_eq!(out.text, want, "{said}");
+    }
+}
+#[test]
+fn spoken_command_comparison_uses_the_whole_original() {
+    let config = PipelineConfig {
+        cleanup_style: CleanupStyle::Code,
+        ..Default::default()
+    };
+    let cases: Vec<Value> = serde_json::from_str(include_str!("cleanup_commands.json")).unwrap();
+    for case in cases {
+        let said = case["said"].as_str().unwrap();
+        let good = case["expected"].as_str().unwrap();
+        let wrong = case["wrong"].as_str().unwrap_or("");
+        let model = Draft(good, Default::default());
+        let out = clean_dictation(said, &config, &model);
+        assert_eq!(
+            (out.status, out.text.as_str()),
+            ("used", good),
+            "{said}: {}",
+            out.reason
+        );
+        assert!(
+            model.1.lock().unwrap().is_empty(),
+            "{said} triggered a second call"
+        );
+        if !wrong.is_empty() {
+            let model = Draft(wrong, Default::default());
+            let out = clean_dictation(said, &config, &model);
+            assert_eq!(out.status, "refused", "{said} -> {wrong}");
+            assert_eq!(model.1.lock().unwrap().len(), 1);
+        }
+    }
+}
+#[test]
+fn commands_are_converted_in_full_or_left_spoken() {
+    let local = |said| {
+        cleanup::dictation(
+            said,
+            CleanupStyle::Code,
+            &Default::default(),
+            &Preferences::default(),
+        )
+    };
+    assert_eq!(
+        local("um git commit dash m add the the header"),
+        "git commit -m \"add the header\""
+    );
+    for said in [
+        "npm install typescript",
+        "git log dash dash oneline dash n 20",
+        "cargo test dash dash locked dash dash dash dash test dash threads equals 1",
+        "docker run dash dash rm dash it dash p 80 colon 80 nginx",
+        "curl -o out.json https://example.test",
+    ] {
+        assert_eq!(local(said), said);
+    }
+}
+#[test]
+fn a_rejected_wording_restores_only_unambiguous_sentences() {
+    struct Reply(&'static str, &'static str);
+    impl Transport for Reply {
+        fn transcribe(&self, _: &SttRequest<'_>) -> Result<String, VoiceError> {
+            unreachable!()
+        }
+        fn ask(&self, _: &AskRequest<'_>) -> Result<AskReply, VoiceError> {
+            unreachable!()
+        }
+        fn cleanup(&self, _: &CleanupRequest<'_>) -> Result<String, VoiceError> {
+            Ok(self.0.into())
+        }
+        fn complete(&self, _: Value, _: &mut dyn FnMut(&str)) -> Result<Value, VoiceError> {
+            Ok(json!({"choices":[{"message":{"content":self.1},"finish_reason":"stop"}]}))
+        }
+    }
+    let config = PipelineConfig {
+        cleanup_style: CleanupStyle::Code,
+        ..Default::default()
+    };
+    let old = "On Monday bring the plans. The tiles have a French pattern. Keep the border plain.";
+    let draft = "On Monday, bring the plans. The tiles have a pattern.\n\nKeep the border plain.";
+    let out = clean_dictation(old, &config, &Reply(draft, "The detail is missing. REJECT"));
+    assert_eq!(out.reason, "Check the facts");
+    assert_eq!(out.status, "partial");
+    assert_eq!(
+        out.text,
+        "On Monday, bring the plans. The tiles have a French pattern.\n\nKeep the border plain."
+    );
+    for bad in ["OK", "REJECT PASS", "REJECT\nwrong", "no verdict"] {
+        assert_eq!(
+            clean_dictation(old, &config, &Reply(draft, bad)).status,
+            "refused"
+        );
+    }
+    for (source, answer) in [
+        (
+            "On Monday bring the plans. The tiles have a French pattern.",
+            "On Monday, bring the plans. The tiles have a pattern.",
+        ),
+        (
+            "On Monday bring the plans. The tiles have a French pattern. The tiles have a pattern.",
+            "On Monday, bring the plans. The tiles have a pattern. The tiles have a pattern.",
+        ),
+        (
+            old,
+            "On Tuesday, bring the plans. The tiles have a pattern. Keep the border plain.",
+        ),
+    ] {
+        assert_eq!(
+            clean_dictation(source, &config, &Reply(answer, "REJECT")).status,
+            "refused",
+            "{source}"
+        );
     }
 }

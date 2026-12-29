@@ -20,7 +20,7 @@ use voice::{
 };
 
 const MODEL: &str = "deepseek/deepseek-v4.1-flash-1214";
-const CAP: f64 = 0.1257;
+const CAP: f64 = 0.145;
 
 struct Meter {
     file: File,

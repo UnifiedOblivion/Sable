@@ -1167,7 +1167,19 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
         };
     };
     let rewrite = style != CleanupStyle::Clean || !instructions.is_empty();
+    let command = cleanup::command::active(&local, style, &screen);
+    let prepare_answer = |answer: &str| {
+        if command {
+            cleanup::markup(&local, answer, style, &screen, instructions)
+        } else {
+            cleanup::draft(&local, answer, style, &screen, prefs)
+        }
+    };
+    let reply = prepare_answer(&reply);
     let check = |source: &str, answer: &str| {
+        if command || cleanup::command::introduced(source, answer, &screen) {
+            return cleanup::command::check(source, answer);
+        }
         cleanup::reviewed(
             source,
             answer,
@@ -1175,7 +1187,7 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
             prefs.cleanup_strength,
             rewrite,
             prefs.spoken_lists || style == CleanupStyle::Notes,
-            !instructions.is_empty(),
+            instructions,
         )
     };
     let (mut result, mut status, reason) = check(&local, &reply);
@@ -1200,20 +1212,32 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
         if let Ok(response) = transport.writing(body, left) {
             if let Some(fixed) = crate::http::edit_response(&response, &local) {
                 if let Some(candidate) = doubts.answer(&reply, &fixed) {
+                    let candidate = prepare_answer(&candidate);
                     let (replacement, decision, _) = check(&local, &candidate);
-                    if decision == "used" && doubts.accepts(&local, &replacement) {
+                    if decision == "used" && (command || doubts.accepts(&local, &replacement)) {
                         result = replacement;
                         status = decision;
+                    }
+                } else if uncertain {
+                    if let Some(part) =
+                        cleanup::restore_doubts(&local, &reply, &fixed, |source, answer| {
+                            matches!(check(source, answer), (_, "used", ""))
+                        })
+                    {
+                        result = part;
+                        status = "partial";
                     }
                 }
             }
         }
     }
-    if !rewrite || screen.continues() {
+    if !command && (!rewrite || screen.continues()) {
         result = cleanup::keep_opening(&local, &result);
     }
     Writing {
-        text: if status == "used" {
+        text: if command && status == "used" {
+            result
+        } else if status == "used" {
             cleanup::spelled(&result, style, &screen, prefs)
         } else {
             written(&result)
@@ -1307,6 +1331,7 @@ pub fn edit_selection(
             new = candidate;
         }
         new = cleanup::without_commentary(selection, &new).to_owned();
+        new = cleanup::markup(selection, &new, config.cleanup_style, &config.screen, wish);
         let lower = wish.to_lowercase();
         if selection.trim_end().ends_with(char::is_alphanumeric)
             && new.trim_end().ends_with(['.', '!', '?'])
