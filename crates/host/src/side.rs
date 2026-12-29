@@ -572,6 +572,13 @@ impl Side {
         self.rev = self.rev.wrapping_add(1);
         self.approval.take()
     }
+    pub(super) fn unlock_review(&mut self, now: std::time::Instant) -> bool {
+        let changed = self.approval.as_mut().is_some_and(|a| a.tick(now));
+        if changed {
+            self.rev = self.rev.wrapping_add(1);
+        }
+        changed
+    }
     /// Whether the Side Notch belongs on screen now.
     pub fn wanted(&self) -> bool {
         !self.away && (self.always || !self.items.is_empty() || self.pinned)

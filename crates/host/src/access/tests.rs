@@ -1083,9 +1083,34 @@ fn direct_approval_keeps_the_shell_running() {
     s.settle();
     let tree = notch(s.app.island());
     named(&tree, "Cancel");
+    assert!(
+        !named(&tree, "Confirm approval").reachable(),
+        "Approve is still locked"
+    );
     assert!(named(&tree, "Confirm approval")
         .help
         .contains("and check the results"));
+    let point = named(&tree, "Confirm approval").point;
+    let (window, root) = given(tree);
+    let root: IRawElementProviderFragmentRoot = root.cast().unwrap();
+    let approve: IRawElementProviderSimple =
+        unsafe { root.ElementProviderFromPoint(point.x as f64, point.y as f64) }
+            .unwrap()
+            .cast()
+            .unwrap();
+    let enabled = || {
+        bool::try_from(&unsafe { approve.GetPropertyValue(UIA_IsEnabledPropertyId) }.unwrap())
+            .unwrap()
+    };
+    assert!(!enabled());
+    let invoke: IInvokeProvider = unsafe { approve.GetPatternProvider(UIA_InvokePatternId) }
+        .unwrap()
+        .cast()
+        .unwrap();
+    assert_eq!(
+        unsafe { invoke.Invoke() }.unwrap_err().code().0 as u32,
+        UIA_E_ELEMENTNOTENABLED
+    );
     assert_eq!(
         s.at(),
         Some((place, What::Notch(Control::Review(island::Review::Cancel))))
@@ -1111,6 +1136,27 @@ fn direct_approval_keeps_the_shell_running() {
     s.settle();
     assert_eq!(s.app.bar.query, "clock");
     assert!(s.app.island().agents.approval.is_some());
+    let at = s.app.notch_at;
+    s.app.screens[at].notch_surface_mut().dirty = false;
+    let deadline = s
+        .app
+        .island()
+        .agents
+        .approval
+        .as_ref()
+        .unwrap()
+        .deadline()
+        .unwrap();
+    assert!(s.app.agent_timeout(30.) < 30.);
+    s.app.review_clock(deadline);
+    assert!(s.app.screens[at].notch_surface().dirty);
+    let tree = notch(s.app.island());
+    assert!(named(&tree, "Confirm approval").reachable());
+    assert!(named(&tree, "Deny").reachable());
+    known(window.hwnd()).unwrap().give(Arc::new(tree));
+    assert!(enabled());
+    unsafe { invoke.Invoke() }.unwrap();
+    assert_eq!(held(&known(window.hwnd()).unwrap().state).jobs.len(), 1);
     s.press(VK_ESCAPE);
     assert!(s.app.island().agents.approval.is_none());
     assert_eq!(s.app.island().state, State::Expanded);
@@ -1162,7 +1208,36 @@ fn direct_review_on_the_side_tracks_the_exact_request() {
     for _ in 0..8 {
         s.press(VK_NEXT);
     }
-    named(&list(&s), "Confirm approval");
+    assert!(!named(&list(&s), "Confirm approval").enabled);
+    assert!(!named(&list(&s), "Deny").enabled);
+    s.app.agents.rows = [AgentSession {
+        updated_at: row.updated_at + 1,
+        activity: "Checking".into(),
+        ..row.clone()
+    }]
+    .into();
+    s.app.sync_agents();
+    s.app.side.dirty = false;
+    let deadline = s
+        .app
+        .side_notch
+        .approval
+        .as_ref()
+        .unwrap()
+        .deadline()
+        .unwrap();
+    assert!(s.app.agent_timeout(30.) < 30.);
+    s.app.review_clock(deadline);
+    assert!(s.app.side.dirty);
+    assert!(named(&list(&s), "Confirm approval").reachable());
+    assert!(named(&list(&s), "Deny").reachable());
+    assert_eq!(
+        s.at(),
+        Some((
+            Place::Side,
+            What::Side(side::Hit::Review(island::Review::Cancel))
+        ))
+    );
     s.app.agents.rows = [AgentSession {
         pending_prompt: Some("Changed".into()),
         ..row

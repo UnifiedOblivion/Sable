@@ -81,7 +81,7 @@ impl Part {
 impl Element {
     /// The keyboard can be brought to it.
     pub fn reachable(&self) -> bool {
-        self.what.is_some()
+        self.enabled && self.what.is_some()
     }
     /// The patterns it answers. Each says one thing that can be done to it.
     pub fn answers(&self, pattern: UIA_PATTERN_ID) -> bool {
@@ -130,7 +130,9 @@ impl Node_Impl {
     }
     /// Have something done, if the element is still there.
     fn ask(&self, verb: Verb) -> Result<()> {
-        self.here()?;
+        if !self.read(|e| Some(e.enabled))? {
+            return Err(failed(UIA_E_ELEMENTNOTENABLED));
+        }
         self.win.leave(self.id, verb)
     }
 }
@@ -172,7 +174,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
             UIA_HasKeyboardFocusPropertyId => {
                 VARIANT::from(self.id != ROOT && tree.focus == Some(e.id))
             }
-            UIA_IsEnabledPropertyId => VARIANT::from(true),
+            UIA_IsEnabledPropertyId => VARIANT::from(e.enabled),
             UIA_IsControlElementPropertyId => VARIANT::from(true),
             UIA_IsContentElementPropertyId => VARIANT::from(!matches!(
                 e.part,
@@ -190,7 +192,7 @@ impl IRawElementProviderSimple_Impl for Node_Impl {
             UIA_SizeOfSetPropertyId => e
                 .place
                 .map_or_else(Default::default, |p| VARIANT::from(p.1)),
-            UIA_ClickablePointPropertyId if e.what.is_some() => unsafe {
+            UIA_ClickablePointPropertyId if e.reachable() => unsafe {
                 let list = array(VT_R8, &[e.point.x as f64, e.point.y as f64])?;
                 let mut value = VARIANT::default();
                 let inner = &mut value.Anonymous.Anonymous;
@@ -450,6 +452,13 @@ pub fn raise(win: &Arc<Win>, old: Option<&Tree>, new: &Tree) {
             let told = |property, from: VARIANT, to: VARIANT| {
                 let _ = UiaRaiseAutomationPropertyChangedEvent(&node(e.id), property, &from, &to);
             };
+            if was.enabled != e.enabled {
+                told(
+                    UIA_IsEnabledPropertyId,
+                    was.enabled.into(),
+                    e.enabled.into(),
+                );
+            }
             if let (Some(a), Some(b)) = (was.on, e.on) {
                 if a != b {
                     told(

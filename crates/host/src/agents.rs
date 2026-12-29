@@ -26,6 +26,66 @@ pub struct Monitor {
     pub(super) records: transport::Records,
     wake: Option<u64>,
 }
+fn record_answer(store: &Store, session: &AgentSession, yes: bool) -> std::io::Result<()> {
+    // The displayed record can also have activity hidden by preferences.
+    // Validate the question against the latest unabridged row and keep
+    // Store::decide's final equality and no-overwrite checks intact.
+    let latest = store.get(&session.id)?;
+    if !island::Approval::same_request(session, &latest, transport::seconds()) {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    store.decide(&latest, yes)
+}
+
+#[test]
+fn direct_review_answers_the_current_record_only() {
+    for yes in [false, true] {
+        let root = std::env::temp_dir().join(transport::unique().unwrap());
+        assert!(platform_win::files::allowed(&root));
+        let store = Store::at(root.clone()).unwrap();
+        let seen = AgentSession {
+            id: "main".into(),
+            state: AgentStatus::Waiting,
+            project: "Studio".into(),
+            updated_at: transport::seconds() - 2,
+            approval_id: Some("before".into()),
+            pending_prompt: Some("Build the index".into()),
+            ..Default::default()
+        };
+        let mut current = seen.clone();
+        current.updated_at += 1;
+        current.activity = "Reviewing".into();
+        current.children.push(Default::default());
+        store
+            .save(&AgentSession {
+                approval_id: Some("replacement".into()),
+                ..current.clone()
+            })
+            .unwrap();
+        assert!(record_answer(&store, &seen, yes).is_err());
+        store
+            .save(&AgentSession {
+                pending_prompt: Some("Replace the index".into()),
+                ..current.clone()
+            })
+            .unwrap();
+        assert!(record_answer(&store, &seen, yes).is_err());
+        store.save(&current).unwrap();
+        assert!(store.decide(&seen, yes).is_err());
+        record_answer(&store, &seen, yes).unwrap();
+        assert!(record_answer(&store, &seen, !yes).is_err());
+        assert_eq!(
+            store.snapshot(transport::seconds()).unwrap()[0].state,
+            if yes {
+                AgentStatus::Working
+            } else {
+                AgentStatus::Error
+            }
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
 fn hooks_saved(h: AgentHarness, enable: bool, path: &std::path::Path) -> String {
     format!(
         "{} hooks {} in {}.{}",
@@ -318,6 +378,7 @@ impl App {
         self.sync_side()
     }
     pub fn agent_clock(&mut self) {
+        self.review_clock(std::time::Instant::now());
         if self.agents.rows.is_empty() {
             return;
         }
@@ -335,7 +396,34 @@ impl App {
             }
         }
     }
+    pub(super) fn review_clock(&mut self, now: std::time::Instant) {
+        if self.side_notch.unlock_review(now) {
+            self.side.dirty = true;
+            self.access.look_at = Some(0.);
+        }
+        for screen in &mut self.screens {
+            if let Some((surface, i)) = &mut screen.notch {
+                if i.agents.approval.as_mut().is_some_and(|a| a.tick(now)) {
+                    surface.dirty = true;
+                    self.access.look_at = Some(0.);
+                }
+            }
+        }
+    }
     pub fn agent_timeout(&self, timeout: f64) -> f64 {
+        let next = self
+            .screens
+            .iter()
+            .filter_map(|s| s.notch.as_ref()?.1.agents.approval.as_ref())
+            .chain(self.side_notch.approval.as_ref())
+            .filter_map(island::Approval::deadline)
+            .min();
+        let timeout = next.map_or(timeout, |at| {
+            timeout.min(
+                at.saturating_duration_since(std::time::Instant::now())
+                    .as_secs_f64(),
+            )
+        });
         let Some(at) = self.agents.wake else {
             return timeout;
         };
@@ -357,7 +445,7 @@ impl App {
         }
         // The store checks the entire record again and never overwrites a decision.
         if Store::local()
-            .and_then(|store| store.decide(session, yes))
+            .and_then(|store| record_answer(&store, session, yes))
             .is_err()
         {
             self.notice("The request has changed. Review it in its own app.")
@@ -425,10 +513,10 @@ impl App {
         match action {
             Cancel => return,
             Back | Next => review.turn(action == Next),
-            Confirm if review.can_confirm(std::time::Instant::now()) => {
-                return self.decide_agent(&review.session, true)
+            Deny | Confirm if review.enabled(action) => {
+                return self.decide_agent(&review.session, action == Confirm)
             }
-            Confirm => {}
+            Deny | Confirm => {}
         }
         if side {
             self.side_notch.set_approval(Some(review));

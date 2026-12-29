@@ -611,14 +611,16 @@ impl Side {
             if parts.still() {
                 a.draw(c, skin, x + PLATE, top + HEAD);
                 for (key, (dx, dy, w, h)) in a.buttons() {
-                    self.button(
-                        c,
-                        look,
-                        Hit::Review(key),
-                        (x + PLATE + dx, top + HEAD + dy, w, h),
-                        (key.label(), None),
-                        key == island::Review::Cancel,
-                    )
+                    c.fade(a.opacity(key), || {
+                        self.button(
+                            c,
+                            look,
+                            Hit::Review(key),
+                            (x + PLATE + dx, top + HEAD + dy, w, h),
+                            (key.label(), None),
+                            key == island::Review::Cancel,
+                        )
+                    })
                 }
             }
             return;

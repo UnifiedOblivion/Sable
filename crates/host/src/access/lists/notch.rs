@@ -304,6 +304,7 @@ fn add(list: &mut List, n: &Island, s: &Spot<Control>) {
             let Some(a) = &n.agents.approval else { return };
             let at = button(None, action.name());
             list.items[at].id = number(&format!("review {:?} {action:?}", a.session.request()));
+            list.items[at].enabled = a.enabled(action);
             list.items[at].help = a.words.clone();
         }
         Decision(i, yes) => {

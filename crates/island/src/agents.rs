@@ -813,15 +813,17 @@ impl Island {
             for (action, (x, y, w, h)) in review.buttons() {
                 let k = Control::Review(action);
                 let bounds = (LEFT + x, FIRST + y, w, h);
-                self.button(c, k, bounds, c.pill(h), || {
-                    self.answer(
-                        c,
-                        p,
-                        bounds,
-                        action.label(),
-                        action == Review::Cancel,
-                        self.heat(k),
-                    )
+                c.fade(review.opacity(action), || {
+                    self.button(c, k, bounds, c.pill(h), || {
+                        self.answer(
+                            c,
+                            p,
+                            bounds,
+                            action.label(),
+                            action == Review::Cancel,
+                            self.heat(k),
+                        )
+                    })
                 });
             }
             return;

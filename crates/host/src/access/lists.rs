@@ -73,6 +73,7 @@ impl List {
                 y: frame.window.top,
             },
             what: None,
+            enabled: true,
             on: None,
             chosen: None,
             open: None,
@@ -114,6 +115,7 @@ impl List {
             keys: String::new(),
             value: None,
             what: None,
+            enabled: true,
             on: None,
             chosen: None,
             open: None,
@@ -405,6 +407,7 @@ pub fn side_list(n: &side::Side, frame: Frame) -> Tree {
                 let Some(a) = &n.approval else { continue };
                 let e = list.spot(0, Part::Button, what, action.name().into(), &s);
                 e.id = number(&format!("review {:?} {action:?}", a.session.request()));
+                e.enabled = a.enabled(action);
                 e.help = a.words.clone();
             }
             Hit::Decide(i, yes) => {

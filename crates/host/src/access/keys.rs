@@ -460,7 +460,7 @@ impl App {
             Place::Side => self.side_notch.approval.is_some(),
             _ => false,
         };
-        if reviewing && tree.find(id).is_none() {
+        if reviewing && tree.find(id).is_none_or(|i| !tree.items[i].reachable()) {
             if let Some(cancel) = tree.items.iter().find(|e| {
                 matches!(
                     e.what,
