@@ -4,7 +4,7 @@
   /** `body.rs`: how far the curve runs out along the edge of the screen, at rest and open. */
   export const SHOULDERS = { Tight: [4, 7], Natural: [8, 15], Broad: [14, 24] }
   const TABS = ['Hub', 'Shelf', 'Controls', 'Agents', 'Tray']
-  const STYLES: Prefs['voice_cleanup_style'][] = ['Clean', 'Concise', 'Email', 'Code', 'Notes', 'Formal', 'Casual', 'Raw']
+  const STYLES: Prefs['voice_cleanup_style'][] = ['Clean', 'Concise', 'Email', 'Code', 'ConciseCode', 'Notes', 'Formal', 'Casual', 'Raw']
 </script>
 <script lang="ts">
   /** The Top Notch, opening and closing as it does on the desktop. What stands on it is drawn by
@@ -145,7 +145,7 @@
   {/each}
   {#if spots.turn}<button aria-label={playing ? 'Show favorites' : 'Show the full player'} style={box(spots.turn)} onclick={() => turned = !turned}></button>{/if}
   {#if onchange && spots.engine}<button aria-label={local ? 'Local, switch to Cloud' : 'Cloud, switch to Local'} title={local ? 'Switch to Cloud' : 'Switch to Local'} style={box(spots.engine)} onclick={() => onchange({ voice_mode: local ? 'Cloud' : 'Local' })}></button>{/if}
-  {#if onchange && spots.style}<button aria-label="Next writing style, {next}" title="Next writing style" style={box(spots.style)} onclick={() => onchange({ voice_cleanup_style: next })}></button>{/if}
+  {#if onchange && spots.style}<button aria-label="Next writing style, {next==='ConciseCode'?'Concise coding':next}" title="Next writing style" style={box(spots.style)} onclick={() => onchange({ voice_cleanup_style: next })}></button>{/if}
 </div>
 
 <style>

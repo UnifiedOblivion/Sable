@@ -1050,6 +1050,8 @@ fn reader_review(app: &App, dir: &Path) -> AnyResult<()> {
 /// Isolated WebView snapshots. Never read the user's notebook, app list or commands.
 fn writing_review(app: &App, dir: &Path) -> AnyResult<()> {
     let mut state = app.settings_state();
+    state["state"]["preferences"]["voice_cleanup_style"] = json!("ConciseCode");
+    state["state"]["preferences"]["concise_coding"] = json!(true);
     state["state"]["preferences"]["corner_style"] = "Subtle".into();
     state["state"]["preferences"]["dock_suite"] = json!(render::DockSuiteIcons::all(true));
     state["state"]["preferences"]["settings_theme"] = "Dark".into();

@@ -14,6 +14,7 @@
   const styles: {value:Style;label:string;icon:string;hint:string;example:string}[]=[
     {value:'Clean',label:'Default',icon:'wave',hint:'Remove filler, false starts and repeated points while keeping your phrasing.',example:'Let’s check the ElevenLabs update before Friday.'},
     {value:'Code',label:'Coding',icon:'code',hint:'Keep paths, identifiers and symbols intact.',example:'Run npm test before changing src/lib.rs.'},
+    {value:'ConciseCode',label:'Concise coding',icon:'code',hint:'Lead with the request. Keep conditions, names, paths and flags.',example:'Check parseRow in src/table.ts before merging.'},
     {value:'Email',label:'Email',icon:'mail',hint:'Break greetings, body and sign-offs into paragraphs.',example:'Hi Jo,\n\nCould you review the update by Friday?'},
     {value:'Casual',label:'Casual',icon:'chat',hint:'Keep contractions and skip the last period in short chats.',example:'Looks good, let’s check on Friday'},
     {value:'Concise',label:'Concise',icon:'concise',hint:'Trim repetition and focus on the request.',example:'Check the update by Friday.'},
@@ -22,7 +23,7 @@
     {value:'Raw',label:'Raw',icon:'mic',hint:'Skip cleanup, screen corrections, dictionary and snippets.',example:'um let’s let’s check the update before Friday'}
   ]
   /** The name the shell files a style's instructions under: `CleanupStyle::label`. */
-  const keyOf=(v:Style)=>v==='Code'?'Coding':v==='Clean'?'Default':v
+  const keyOf=(v:Style)=>styles.find(s=>s.value===v)?.label??v
   const selected=$derived(styles.find(s=>s.value===prefs.voice_cleanup_style) ?? styles[0])
   const assisted=$derived(prefs.voice_mode==='Cloud'||prefs.local_llm_mode==='LocalServer')
   const key=$derived(keyOf(selected.value))
@@ -126,8 +127,11 @@
     if(text!==null&&text.trim()!==last.saved)saveInstruction(text,last.key)
   })
   function name(k:string){return apps[k] || k+'.exe'}
+  function suggestion(k:string):Style|undefined{
+    return prefs.concise_coding&&suggestions[k]==='Code'?'ConciseCode':suggestions[k]
+  }
   function assignment(k:string):Style|'Auto'{
-    return manual.get(k)??(prefs.automatic_styles&&!defaults.includes(k)?suggestions[k]:undefined)??'Auto'
+    return manual.get(k)??(prefs.automatic_styles&&!defaults.includes(k)?suggestion(k):undefined)??'Auto'
   }
   function chosen(k:string){return manual.has(k)||defaults.includes(k)}
   function tell(next:typeof note){
@@ -161,7 +165,7 @@
   function choose(v:string){
     app=v
     only='';extra=0
-    style=suggestions[stem(v)]??prefs.voice_cleanup_style
+    style=suggestion(stem(v))??prefs.voice_cleanup_style
   }
   function findKey(e:KeyboardEvent){
     if(e.key==='Escape'&&app){e.preventDefault();app=''}
@@ -210,7 +214,7 @@
   <div class="example">
     <div class="heading"><Optic name="quill" size={20}/>Example<span>{assisted&&selected.value!=='Raw'&&(selected.value!=='Clean'||saved||(prefs.voice_polish&&prefs.voice_mode==='Cloud')||prefs.voice_mode!=='Cloud')?(prefs.voice_mode==='Cloud'?'Cloud cleanup':'Local model'):selected.value==='Raw'?'As transcribed':'On-device cleanup'}</span></div>
     {#key selected.value}
-      <div class="copy" class:animate={!prefs.reduced_motion} class:mono={selected.value==='Code'}>{selected.example}</div>
+      <div class="copy" class:animate={!prefs.reduced_motion} class:mono={selected.value==='Code'||selected.value==='ConciseCode'}>{selected.example}</div>
     {/key}
     <small>{selected.hint}</small>
     {#if fallback}<small>Windows Offline is handling transcription.</small>{/if}
@@ -247,8 +251,12 @@
 <h2>Styles by app<span>{count}</span></h2>
 <section class="byapp" id="s-app_styles" class:found={found==='app_styles'}>
   <div class="row" id="s-automatic_styles" class:found={found==='automatic_styles'}>
-    <div>Automatic styles<small>{prefs.automatic_styles?'Editors and coding agents use Coding. Work chats use Concise and mail apps use Email.':'Automatic matches are paused.'} Unassigned apps use {selected.label}. Your choices take priority.</small></div>
+    <div>Automatic styles<small>{prefs.automatic_styles?'Work chats use Concise and mail apps use Email.':'Automatic matches are paused.'} Unassigned apps use {selected.label}. Your choices take priority.</small></div>
     <Switch label="Automatic styles" checked={prefs.automatic_styles} onchange={v=>onchange({automatic_styles:v})}/>
+  </div>
+  <div class="row" id="s-concise_coding" class:found={found==='concise_coding'} class:off={!prefs.automatic_styles} inert={!prefs.automatic_styles}>
+    <div>Use Concise coding in coding apps<small>Switch editors, terminals and coding agents from Coding to Concise coding. Your app assignments stay the same.</small></div>
+    <Switch label="Use Concise coding in coding apps" checked={prefs.concise_coding} onchange={v=>onchange({concise_coding:v})}/>
   </div>
   <div class="findApp">
     <div class="find">
@@ -316,9 +324,9 @@
   {/each}
 </section>
 <style>
-  .styles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;padding:10px}
+  .styles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:10px}
   .styles button{position:relative;min-height:36px;min-width:0;padding:0 10px;font-size:13px;font-weight:500;color:var(--text-2);border-radius:var(--c-md)}
-  .styles button span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .styles button span{min-width:0;white-space:normal;text-wrap:balance}
   .styles [aria-checked=true]{color:var(--live-pale);background:var(--live-wash);box-shadow:inset 0 0 0 1px rgb(var(--live-rgb)/.32),var(--bevel-top)}
   /* A style that carries its own instructions. */
   .styles i{position:absolute;top:4px;right:5px;display:flex;color:var(--live-2)}
@@ -356,10 +364,9 @@
   .targets{position:sticky;top:46px;z-index:1;display:grid;gap:8px;padding:10px 16px;background:var(--panel);border-block:1px solid var(--border)}
   .targets b,.shelf b{font:500 11px var(--face-mono);color:var(--text-2)}
   .more{margin:4px auto;padding:6px 12px;gap:6px;color:var(--live-pale);font-size:12px}
-  .targets .chips{display:grid;grid-template-columns:repeat(5,minmax(0,1fr))}
+  .targets .chips{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(154px,100%),1fr))}
   .targets .chips button{justify-content:flex-start;min-width:0}
   .targets .chips button b{margin-left:auto}
-  @media(max-width:930px){.targets .chips{grid-template-columns:repeat(3,minmax(0,1fr))}}
   .targets .chips button{transition:background-color .15s,border-color .15s,color .15s}
   .dragging .chips button{color:var(--text);border-style:dashed;border-color:var(--border-strong)}
   .targets .chips button.over{color:var(--live-pale);border-style:solid;border-color:var(--live);background:var(--live-wash)}

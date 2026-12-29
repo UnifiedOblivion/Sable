@@ -108,7 +108,7 @@ export const CHAPTERS: Record<number, Chapter[]> = {
   4: [
     { name: 'Models', icon: 'chip', ids: [] },
     { name: 'Transcript', icon: 'sections', ids: ['voice_live_preview', 'transcript_lines', 'dictation_gesture', 'waveform_gain', 'smooth_pauses', 'deepgram_terms'] },
-    { name: 'Writing', icon: 'nib', ids: ['voice_cleanup_style', 'voice_polish', 'cleanup_strength', 'spoken_lists', 'app_styles', 'automatic_styles', 'style_instructions'] },
+    { name: 'Writing', icon: 'nib', ids: ['voice_cleanup_style', 'voice_polish', 'cleanup_strength', 'spoken_lists', 'app_styles', 'automatic_styles', 'concise_coding', 'style_instructions'] },
     { name: 'Dictionary', icon: 'type', ids: ['phrases'] },
     { name: 'Editing', icon: 'pen', ids: ['review_edits', 'voice_insert_mode', 'follow_focus'] },
     { name: 'Context', icon: 'lasso', ids: ['circle', 'circle_while_dictating', 'screen_context'] },
@@ -159,6 +159,7 @@ export const INDEX: Find[] = [
   [4, 'circle_while_dictating', 'Circle during dictation', 'ask reference crop hands-free'],
   [4, 'app_styles', 'Styles by app', 'writing per app assign drag executable path browse coding work'],
   [4, 'automatic_styles', 'Automatic styles', 'writing per app detect editors mail chat documents coding'],
+  [4, 'concise_coding', 'Use Concise coding in coding apps', 'writing automatic editors terminals agents code'],
   [4, 'style_instructions', 'Style instructions', 'writing custom prompt tone rules per style cleanup'],
   [4, 'cleanup_strength', 'Cleanup strength', 'light balanced thorough filler repeats redundancy rephrase tidy dictation polish'],
   [4, 'spoken_lists', 'Turn spoken lists into lists', 'dictation bullets numbered steps first second format'],

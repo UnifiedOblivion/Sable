@@ -368,7 +368,7 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
         | "writing style"
         | "default dictation style" => (
             "voice_cleanup_style",
-            "Clean|Code|Concise|Formal|Email|Notes|Casual|Raw",
+            "Clean|Code|ConciseCode|Concise|Formal|Email|Notes|Casual|Raw",
         ),
         "search layout" => ("search_layout", "Streamlined|Classic"),
         "dock widgets" | "dock widget style" => {
@@ -393,6 +393,7 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
             normalized = match normalized.as_str() {
                 "default" => "clean".into(),
                 "coding" => "code".into(),
+                "concisecoding" => "concisecode".into(),
                 _ => normalized,
             }
         }
@@ -523,6 +524,7 @@ fn only_known_settings_are_writable() {
         "make animations slower",
         "set speech speed to 110 percent",
         "Set my writing style to coding.",
+        "Set my writing style to concise coding.",
         "Please change the control corners to subtle",
         "Set hover lift to 80%",
         "set the running indicator to luminous bar",

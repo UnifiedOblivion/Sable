@@ -32,6 +32,7 @@ const fn style_line(style: CleanupStyle) -> &'static str {
         CleanupStyle::Casual => "Style: a natural chat message in the speaker's voice. Keep contractions. No added emoji, greeting or sign-off. A short message has no final period.",
         CleanupStyle::Formal => "Style: professional correspondence in complete sentences.",
         CleanupStyle::Code => "Style: technical dictation. Keep identifiers, camelCase, snake_case, paths, flags and symbols exactly. Turn spoken syntax into symbols where that is clearly meant.",
+        CleanupStyle::ConciseCode => "Style: concise technical writing. Lead with the request, then reasons and conditions. Combine repetitions and rewrite rambling prose directly. Preserve identifiers, screen terms, paths, flags, case and symbols exactly. Render clearly spoken syntax as symbols.",
     }
 }
 

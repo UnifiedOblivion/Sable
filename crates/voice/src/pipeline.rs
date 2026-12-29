@@ -1174,7 +1174,7 @@ fn clean_dictation(
 /// "self." goes on without one.
 fn space_before(cleaned: &str, config: &PipelineConfig) -> &'static str {
     let before = &config.screen.before_caret;
-    let prose = config.cleanup_style != CleanupStyle::Code
+    let prose = !config.cleanup_style.coding()
         && config.screen.style != crate::context::AppStyle::Technical;
     let meets = before.ends_with(char::is_alphanumeric)
         || prose && before.ends_with(['.', ',', ';', ':', '?', '!', ')', '”']);

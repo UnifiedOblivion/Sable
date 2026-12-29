@@ -579,12 +579,17 @@ impl CornerStyle {
         }
     }
 }
-choices!(CleanupStyle: Clean,Raw,Concise,Email,Code,Notes,Formal,Casual);
+choices!(CleanupStyle: Clean,Raw,Concise,Email,Code,ConciseCode,Notes,Formal,Casual);
 impl CleanupStyle {
+    pub fn coding(self) -> bool {
+        matches!(self, Self::Code | Self::ConciseCode)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Clean => "Default",
             Self::Code => "Coding",
+            Self::ConciseCode => "Concise coding",
             Self::Email => "Email",
             Self::Casual => "Casual",
             Self::Concise => "Concise",
@@ -1609,6 +1614,7 @@ pub struct Preferences {
     #[serde(deserialize_with = "known")]
     pub app_writing_styles: Vec<AppWritingStyle>,
     pub automatic_styles: bool,
+    pub concise_coding: bool,
     pub style_instructions: std::collections::BTreeMap<String, String>,
     pub default_style_apps: Vec<String>,
     pub circle_while_dictating: bool,
@@ -1871,7 +1877,7 @@ pub struct Preferences {
     pub voice_speak_replies: bool,
     /// Whether dictated text pastes into the focused app or copies to clipboard only.
     pub voice_insert_mode: InsertBehavior,
-    /// Dictation transcript cleanup preset (Raw, Clean, Concise, Email, Code).
+    /// Main dictation style, before app-specific choices.
     pub voice_cleanup_style: CleanupStyle,
     /// In Cloud mode, send a Default dictation to the cleanup model to have
     /// false starts, restarts and repeated points taken out.
@@ -2098,6 +2104,7 @@ impl Default for Preferences {
             built_in_words: built_in_words(),
             app_writing_styles: Vec::new(),
             automatic_styles: true,
+            concise_coding: false,
             style_instructions: Default::default(),
             default_style_apps: vec![],
             circle_while_dictating: true,
@@ -2454,7 +2461,13 @@ impl Preferences {
             .map(|r| r.style)
             .or_else(|| {
                 if self.automatic_styles && !self.default_style_apps.iter().any(|a| a == stem) {
-                    Self::suggested_style(stem)
+                    Self::suggested_style(stem).map(|style| {
+                        if self.concise_coding && style == CleanupStyle::Code {
+                            CleanupStyle::ConciseCode
+                        } else {
+                            style
+                        }
+                    })
                 } else {
                     None
                 }
@@ -2497,6 +2510,22 @@ impl Preferences {
     pub fn restore(bytes: &[u8]) -> Self {
         let mut state: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
         migrate(&mut state);
+        // On disk an older Sable sees Coding. A choice changed there to
+        // another style always wins over the extra key left by this build.
+        if let Some(extra) = state.get("concise_code").cloned() {
+            if extra["main"] == true && state["voice_cleanup_style"] == "Code" {
+                state["voice_cleanup_style"] = "ConciseCode".into();
+            }
+            if let Some(apps) = extra["apps"].as_array() {
+                if let Some(rows) = state.get_mut("app_writing_styles").and_then(|v| v.as_array_mut()) {
+                    for row in rows {
+                        if row["style"] == "Code" && apps.contains(&row["app"]) {
+                            row["style"] = "ConciseCode".into();
+                        }
+                    }
+                }
+            }
+        }
         // Pre-style profiles used Sable. Only a genuinely new profile starts in Dither.
         if state
             .as_object()
@@ -2836,6 +2865,21 @@ impl Preferences {
         map.remove("hue");
         map.remove("pinned");
         let mut new = serde_json::to_value(self).unwrap();
+        let main = self.voice_cleanup_style == CleanupStyle::ConciseCode;
+        if main {
+            new["voice_cleanup_style"] = "Code".into();
+        }
+        let mut apps = Vec::new();
+        for row in new["app_writing_styles"].as_array_mut().unwrap() {
+            if row["style"] == "ConciseCode" {
+                apps.push(row["app"].clone());
+                row["style"] = "Code".into();
+            }
+        }
+        map.remove("concise_code");
+        if main || !apps.is_empty() {
+            new["concise_code"] = serde_json::json!({"main":main, "apps":apps});
+        }
         for (key, reads) in LISTS {
             let old = map.get(key).and_then(|v| v.as_array());
             if let Some((old, new)) = old.zip(new[key].as_array_mut()) {
@@ -3101,6 +3145,29 @@ mod tests {
         assert_eq!(Preferences::default().voice_stt_model, DEFAULT_STT_MODEL);
     }
     use super::*;
+    #[test]
+    fn concise_coding_keeps_explicit_choices_and_saves_legacy_values() {
+        use CleanupStyle::*;
+        let mut p = Preferences::restore(br#"{"voice_cleanup_style":"ConciseCode","concise_coding":true,
+            "app_writing_styles":[{"app":"code","style":"Code"},{"app":"desk","style":"ConciseCode"}],
+            "style_instructions":{"Concise coding":"Keep case."},"fades":false}"#);
+        assert_eq!(p.writing_style("code.exe"), Code);
+        assert_eq!(p.writing_style("t3code.exe"), ConciseCode);
+        assert_eq!(p.writing_style("slack.exe"), Concise);
+        assert_eq!(p.instructions(ConciseCode), "Keep case.");
+        let saved = p.merge(b"{}");
+        let old = Preferences::read(&serde_json::from_slice(&saved).unwrap()).unwrap();
+        assert_eq!(old.voice_cleanup_style, Code);
+        assert_eq!(old.writing_style("desk"), Code);
+        assert!(!old.fades);
+        assert_eq!(Preferences::restore(&saved), p);
+        p.app_writing_styles.clear();
+        p.voice_cleanup_style = Email;
+        p.automatic_styles = false;
+        assert_eq!(p.writing_style("codex"), Email);
+        assert_eq!(Preferences::restore(&p.merge(&saved)), p);
+    }
+
     #[test]
     fn writing_profiles_and_word_removal_survive_restore() {
         let defaults = Preferences::restore(b"{}");

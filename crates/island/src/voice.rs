@@ -49,7 +49,7 @@ enum Foot {
 impl Foot {
     fn width(self) -> f32 {
         match self {
-            Foot::Action(Control::VoiceStyle) => 96.,
+            Foot::Action(Control::VoiceStyle) => 138.,
             Foot::Action(Control::FollowUp) => 92.,
             Foot::Action(Control::AskHistory) => 78.,
             Foot::Action(_) => 26.,
@@ -236,10 +236,14 @@ impl Island {
     // from the insertion target, especially if the user releases the hotkey here.
     pub(super) fn style_cells() -> impl Iterator<Item = (CleanupStyle, f32, f32)> {
         use CleanupStyle::*;
-        [Clean, Code, Email, Casual, Concise, Formal, Notes, Raw]
+        [(Clean, 48.), (Code, 45.), (ConciseCode, 87.), (Email, 38.),
+         (Casual, 43.), (Concise, 50.), (Formal, 46.), (Notes, 40.), (Raw, 35.)]
             .into_iter()
-            .enumerate()
-            .map(|(i, s)| (s, 30. + i as f32 * 55., 55.))
+            .scan(34., |left, (style, width)| {
+                let x = *left;
+                *left += width;
+                Some((style, x, width))
+            })
     }
 
     /// What is at a place on the voice view, measured from the Notch's top.
@@ -1318,7 +1322,7 @@ impl Island {
                         WHITE,
                         hot.max(f32::from(u8::from(current))),
                     );
-                    c.text_center(style.label(), x, y - 0.5, w, 11.5, 1, ink)
+                    c.text_center(style.label(), x, y - 0.5, w, 11., 1, ink)
                 })
             }
         })
@@ -1370,6 +1374,7 @@ mod tests {
         assert!((0. ..1.).contains(&i.style_reveal.x));
         i.update(1., true);
         assert_eq!(i.style_reveal.x, 1.);
+        assert_eq!(Island::style_cells().count(), CleanupStyle::ALL.len());
         for (style, x, w) in Island::style_cells() {
             let k = Some(Control::ChooseStyle(style));
             assert_eq!(i.control(x + w * 0.5, rows(&i).0), k);

@@ -1179,6 +1179,7 @@ impl App {
             || old.app_writing_styles != p.app_writing_styles
             || old.default_style_apps != p.default_style_apps
             || old.automatic_styles != p.automatic_styles
+            || old.concise_coding != p.concise_coding
             || old.dictionary != p.dictionary
             || old.snippets != p.snippets
             || old.built_in_words != p.built_in_words;

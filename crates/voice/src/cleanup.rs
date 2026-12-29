@@ -27,6 +27,7 @@ pub fn needs_llm_cleanup(style: CleanupStyle) -> bool {
         CleanupStyle::Concise
             | CleanupStyle::Email
             | CleanupStyle::Code
+            | CleanupStyle::ConciseCode
             | CleanupStyle::Notes
             | CleanupStyle::Casual
             | CleanupStyle::Formal
@@ -578,7 +579,7 @@ fn style_words(raw: &str, style: CleanupStyle) -> String {
             .map(|s| format!("• {s}"))
             .collect::<Vec<_>>()
             .join("\n"),
-        CleanupStyle::Code => {
+        CleanupStyle::Code | CleanupStyle::ConciseCode => {
             let foreign = speech::foreign(raw);
             format_code_spoken_tokens(
                 &collapse_whitespace(raw)
