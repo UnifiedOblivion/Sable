@@ -7,7 +7,6 @@ use crate::{
     desktop::{self, Ended, Forced, Leaving},
     hold,
     media::asks::{Answer, Players, Playing, Which},
-    native,
 };
 use platform_win::{
     discovery::{self, Application},
@@ -535,7 +534,7 @@ impl Pc for Windows {
         tune::open(address)
     }
     fn open(&self, what: &str) -> bool {
-        hardware::armed() && by_shell(|| native::launch(what, ""))
+        hardware::armed() && by_shell(|| platform_win::shell::open(what, "", "", false).is_ok())
     }
     fn browser(&self) -> Option<String> {
         players::opener("https")

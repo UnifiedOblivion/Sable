@@ -424,6 +424,9 @@ impl Launcher {
     }
     /// What the best match is and where it stands, on one line.
     pub(super) fn about(&self, e: &Entry, web: bool) -> String {
+        if let Some(d) = self.direct(e) {
+            return d.detail();
+        }
         let mut line = String::new();
         let mut add = |part: &str| {
             if !part.is_empty() {

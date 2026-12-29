@@ -4,8 +4,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+#[cfg(test)]
+use windows::core::{w, PCWSTR};
 use windows::{
-    core::{w, Interface, BOOL, GUID, HSTRING, PCWSTR, PWSTR},
+    core::{Interface, BOOL, GUID, HSTRING, PWSTR},
     Win32::{
         Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
         Storage::{
@@ -69,17 +71,17 @@ impl Application {
         }
     }
     pub fn invoke(&self, new: bool, extra: &str) -> bool {
-        self.execute(new, extra, false)
+        self.execute(new, extra, false).is_ok()
     }
     pub fn can_elevate(&self) -> bool {
-        self.source != "MSIX" && ext(Path::new(&self.target), "exe")
+        !matches!(self.source, "MSIX" | "Folder") && ext(Path::new(&self.target), "exe")
     }
     pub fn elevate(&self, extra: &str) -> bool {
-        self.can_elevate() && self.execute(true, extra, true)
+        self.execute(true, extra, true).is_ok()
     }
     pub fn reveal(&self) -> bool {
         let path = Path::new(&self.target);
-        self.source != "MSIX" && path.is_absolute() && path.exists() && folders::reveal(path)
+        self.source != "MSIX" && path.is_absolute() && folders::reveal(path)
     }
     pub fn close_windows(&self) -> usize {
         self.windows
@@ -91,18 +93,40 @@ impl Application {
             })
             .count()
     }
-    fn execute(&self, new: bool, extra: &str, elevate: bool) -> bool {
+    pub fn execute(&self, new: bool, extra: &str, elevate: bool) -> Result<()> {
+        self.execute_with(
+            new,
+            extra,
+            elevate,
+            crate::shell::open_item,
+            crate::shell::open,
+        )
+    }
+    fn execute_with(
+        &self,
+        new: bool,
+        extra: &str,
+        elevate: bool,
+        item: impl FnOnce(&str) -> Result<()>,
+        open: impl FnOnce(&str, &str, &str, bool) -> Result<()>,
+    ) -> Result<()> {
+        if elevate && !self.can_elevate() {
+            return Err(E_INVALIDARG.into());
+        }
         unsafe {
-            if !new && extra.is_empty() {
+            if !new && !elevate && extra.is_empty() {
                 for &(value, pid) in &self.windows {
                     let h = HWND(value as _);
                     if valid_window(h, pid) {
                         if IsIconic(h).as_bool() {
                             let _ = ShowWindowAsync(h, SW_RESTORE);
                         }
-                        return SetForegroundWindow(h).as_bool();
+                        return SetForegroundWindow(h).ok();
                     }
                 }
+            }
+            if self.source == "Folder" {
+                return item(&self.target);
             }
             let args = format!("{} {}", self.args, extra);
             if self.source == "MSIX" {
@@ -118,31 +142,9 @@ impl Application {
                         AO_NONE,
                     )
                 })
-                .is_ok();
+                .map(|_| ());
             }
-            let cwd = HSTRING::from(&self.cwd);
-            let dir = if self.cwd.is_empty() {
-                PCWSTR::null()
-            } else {
-                PCWSTR(cwd.as_ptr())
-            };
-            let words = args.trim();
-            let alone = words.is_empty() && !elevate;
-            let outside = alone.then(|| crate::listing::opens_outside(self.target.as_ref()));
-            let (target, words) = match &outside.flatten() {
-                Some((program, words)) => (HSTRING::from(program), HSTRING::from(words)),
-                None => (HSTRING::from(&self.target), HSTRING::from(words)),
-            };
-            ShellExecuteW(
-                None,
-                if elevate { w!("runas") } else { w!("open") },
-                &target,
-                &words,
-                dir,
-                SW_SHOWNORMAL,
-            )
-            .0 as isize
-                > 32
+            open(&self.target, args.trim(), &self.cwd, elevate)
         }
     }
 }
@@ -1378,6 +1380,30 @@ pub fn watch(thread: u32, msg: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn third_pinned_and_indexed_folders_use_the_exact_item() {
+        let folder = Application {
+            source: "Folder",
+            target: r"C:\Studio\app".into(),
+            ..Default::default()
+        };
+        for new in [false, true] {
+            let mut selected = None;
+            folder
+                .execute_with(
+                    new,
+                    "",
+                    false,
+                    |path| {
+                        selected = Some(path.to_owned());
+                        Ok(())
+                    },
+                    |_, _, _, _| panic!("Windows can choose app.exe by name"),
+                )
+                .unwrap();
+            assert_eq!(selected.as_deref(), Some(folder.target.as_str()));
+        }
+    }
     #[test]
     fn a_window_no_entry_lists_adds_its_program_once() {
         let mut apps = vec![Application::desktop(

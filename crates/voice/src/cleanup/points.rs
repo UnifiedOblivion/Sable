@@ -1,5 +1,5 @@
-//! Join a point that was made twice in a row. Only the Thorough strength
-//! does this, and only where one sentence says all that the other does.
+//! Drop exact repeated sentences, even across a digression. Only Thorough
+//! joins adjacent sentences where one says more than the other.
 use super::{
     guard::{sentences, stem},
     speech::key_slice,
@@ -101,18 +101,25 @@ fn covers(kept: &[String], gone: &[String]) -> bool {
     matched >= 3
 }
 
-pub(super) fn merge(text: String) -> String {
+pub(super) fn merge(text: String, thorough: bool) -> String {
     let parts = sentences(&text);
     if parts.len() < 2 {
         return text;
     }
     let mut kept: Vec<(&str, Vec<String>)> = Vec::with_capacity(parts.len());
+    let mut previous = None;
     for part in &parts {
-        let said = words(part);
         let told = part.trim_end().ends_with(['?', '!']);
+        let text = part.trim();
+        let same = text.strip_prefix("So ").unwrap_or(text);
+        if !told && same.split_whitespace().count() >= 3 && previous == Some(same) {
+            continue;
+        }
+        previous = Some(same);
+        let said = if thorough { words(part) } else { Vec::new() };
         if let Some((last, before)) = kept
             .last_mut()
-            .filter(|(p, _)| !told && !p.trim_end().ends_with(['?', '!']))
+            .filter(|(p, _)| thorough && !told && !p.trim_end().ends_with(['?', '!']))
         {
             if covers(before, &said) {
                 continue;

@@ -146,7 +146,7 @@ impl App {
     /// Show a file or a folder where it lies, in the same program.
     #[cfg(not(test))]
     pub fn show_in_folder(&mut self, path: &Path) -> bool {
-        folders::reveal(path)
+        native::show_in_folder(path)
     }
     /// A test asks for a window and gets none: it would be on the screen of
     /// whoever sits at this PC.

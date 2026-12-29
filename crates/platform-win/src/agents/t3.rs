@@ -556,7 +556,6 @@ pub struct Snapshot {
 }
 
 pub fn open_thread(s: &Session) -> bool {
-    use windows::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
     let Some(thread) = s.id.strip_prefix("t3:") else {
         return false;
     };
@@ -576,23 +575,8 @@ pub fn open_thread(s: &Session) -> bool {
     {
         return false;
     }
-    let url = HSTRING::from(format!(
-        "t3code://threads/{}/{}",
-        env.trim(),
-        launch::query(thread)
-    ));
-    unsafe {
-        ShellExecuteW(
-            None,
-            windows::core::w!("open"),
-            &url,
-            None,
-            None,
-            SW_SHOWNORMAL,
-        )
-        .0 as isize
-            > 32
-    }
+    let url = format!("t3code://threads/{}/{}", env.trim(), launch::query(thread));
+    crate::shell::handled(crate::shell::open(&url, "", "", false))
 }
 
 // sqlite3_exec borrows the column data for exactly one synchronous callback.

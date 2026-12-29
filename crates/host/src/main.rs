@@ -1863,6 +1863,9 @@ impl App {
             .as_ref()
             .unwrap()
             .submit(h, b, (255. * alpha).round() as u8)?;
+        if alpha >= 0.98 {
+            island.review_painted(std::time::Instant::now());
+        }
         self.screens[s].notch_lights = lights;
         self.glass_notch(s);
         Ok(())
@@ -2556,7 +2559,7 @@ fn run() -> AnyResult<()> {
                     None,
                     w!("Sable couldn’t open its profile. Extract the full download to a writable local folder outside drive D. For portable use, keep sable.portable and Data beside sable.exe."),
                     w!("Sable"),
-                    MB_ICONERROR | MB_OK,
+                    MB_ICONERROR | MB_OK | MB_SETFOREGROUND | MB_TOPMOST,
                 );
             }
             return Err(err.into());
@@ -2631,6 +2634,7 @@ fn run() -> AnyResult<()> {
         }
         None => {
             app.items.live = true;
+            shell::report_prompts(native::WINDOWS_PROMPT);
             capture::overlay::describe_with(access::object, access::gone);
             // Only the interactive shell may change a Windows setting. A
             // proof never reaches this line.

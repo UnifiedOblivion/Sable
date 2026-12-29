@@ -1035,6 +1035,9 @@ impl Island {
             self.button(c, k, bounds, c.pill(ROW).min(10.), || {
                 let mid = bounds.1 + ROW / 2.;
                 let ink = mix(quiet, WHITE, self.hover.amount(k));
+                if words == CleanupStyle::ConciseCode.label() {
+                    return c.text_center(words, x, mid - 0.5, w, 10.5, 1, ink);
+                }
                 let room = c.measure(words, 12., 1).min(w - 32.);
                 let left = x + w - 8. - room;
                 c.glyph(sign, left - 19., mid - 7., 14., ink);

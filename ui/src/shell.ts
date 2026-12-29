@@ -212,7 +212,7 @@ export type Prefs = {
   dictionary: Phrase[]; snippets: Phrase[]; built_in_words: Phrase[]
   review_edits: boolean
   cleanup_strength:'Light'|'Balanced'|'Thorough';spoken_lists:boolean
-  automatic_styles:boolean;voice_polish:boolean;circle_while_dictating:boolean;desktop_actions:boolean
+  automatic_styles:boolean;concise_coding:boolean;voice_polish:boolean;circle_while_dictating:boolean;desktop_actions:boolean
   indicator_intensity:number;default_style_apps:string[];style_instructions:Record<string,string>
   app_writing_styles: {app:string;style:Prefs['voice_cleanup_style']}[]
   connector_write_safety: 'ConfirmInNotch' | 'ReadOnlyOnly'
@@ -291,7 +291,7 @@ export type Prefs = {
   ask_model_acts: Consent; ask_inside_apps: Consent
   ask_private_hosts: boolean; ask_acts: boolean; ask_song_search: boolean
   voice_speak_replies: boolean; voice_insert_mode: 'Paste' | 'CopyOnly'
-  voice_cleanup_style: 'Raw' | 'Clean' | 'Concise' | 'Email' | 'Code' | 'Notes' | 'Formal' | 'Casual'
+  voice_cleanup_style: 'Raw' | 'Clean' | 'Concise' | 'Email' | 'Code' | 'ConciseCode' | 'Notes' | 'Formal' | 'Casual'
   voice_live_preview: boolean
   voice_mode: 'Cloud' | 'Local'
   local_stt_engine: 'Whisper' | 'WindowsOffline' | 'LocalServer'

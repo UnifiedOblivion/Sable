@@ -820,6 +820,14 @@ pub fn look_items(file: bool) -> impl Iterator<Item = Item> {
     let folder = || Item::new(Location, "Show in folder", Glyph::FolderOpen, "Ctrl Enter");
     std::iter::once(Item::new(Look, PREVIEW, Glyph::Eye, "Space")).chain(file.then(folder))
 }
+pub fn file_items() -> Vec<Item> {
+    let mut items = generic_items(true);
+    items.insert(
+        1,
+        Item::new(Location, "Show in folder", Glyph::FolderOpen, ""),
+    );
+    items
+}
 pub fn generic_items(file: bool) -> Vec<Item> {
     vec![
         Item::new(Primary, "Open", Glyph::External, "Enter"),

@@ -1,0 +1,11 @@
+[
+  {"id":"rotation","target":"Codex","style":"Concise coding","terms":["rotateKey","keyIndex"],"said":"I was going to say, I was going to say we need a change to rotate key and whatnot. The chart goes blank when key index is 9. Please reproduce the issue in the small window, compare the state before and after the resize, and add a test for the narrow layout. Don't change the cutoff until Sam confirms it. On another topic, the notes say that the importer is gone. Is that still true? The chart goes blank when key index is 9."},
+  {"id":"proof","target":"T3 Code","style":"Coding","said":"Use extra high reasoning effort for the reviewer. Um, send the proof on Sunday, sorry, Saturday. Keep the two samples and whatnot. Do you know whether --quiet changes the output?"},
+  {"id":"shell","target":"pwsh","style":"Concise coding","said":"First, run the example. Second, check the timestamps. Third, save the log."},
+  {"id":"small","target":"ChatGPT","style":"Default","single_line":true,"said":"Check the spelling, fix the heading, and send the result to Bea."},
+  {"id":"chat-steps","target":"Claude","style":"Concise","said":"Can you check the headline? Can you replace the photo of the old pier? Can you send the proofs to Uma by noon?"},
+  {"id":"spanish","target":"Writer","style":"Formal","said":"No cambies la fecha si no llega la carta. ¿Podemos esperar al viernes?"},
+  {"id":"edit-tone","target":"Writer","wish":"Fix this and give it a professional tone. Keep the question.","selection":"Can you, um, can you check whether we have 24 seats for Saturday? We might need another room."},
+  {"id":"edit-code-block","target":"Writer","wish":"Please make this concise and break it into paragraphs where that helps.","selection":"I would like you to check this example.\n\n```rs\nfn show() {\n    draw();\n}\n```\n\nDo not run it until Monday."},
+  {"id":"edit-list","target":"Writer","wish":"Make this a bulleted list and remove filler words.","selection":"Um, print the receipt. Save the tracking number. Call Mina before 3 pm."}
+]

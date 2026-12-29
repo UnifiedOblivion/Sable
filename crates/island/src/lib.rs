@@ -3,6 +3,7 @@
 //! what it is told and how it moves. `body` draws the body, `status` the
 //! resting line, `voice` the voice, and `panel` what opens.
 mod agents;
+mod approval;
 mod body;
 mod connectors;
 mod edge;
@@ -21,6 +22,7 @@ mod turn;
 mod viz;
 mod voice;
 pub use agents::Agents;
+pub use approval::{Approval, Review};
 pub use connectors::ConnectorCard;
 pub use edge::Edge;
 pub use lane::Lane;
@@ -82,6 +84,7 @@ pub enum Control {
     AgentPage,
     FocusAgent(usize),
     Decision(usize, bool),
+    Review(Review),
     Close,
     Accept,
     EditApply,
@@ -1110,6 +1113,7 @@ impl Island {
         let seats = if tab {
             self.agents.settle(motion, instant)
         } else {
+            self.agents.approval = None;
             self.agents.unseat();
             false
         };

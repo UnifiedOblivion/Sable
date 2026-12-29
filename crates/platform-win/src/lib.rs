@@ -26,6 +26,7 @@ pub mod recycle;
 pub mod screens;
 pub mod seen;
 pub mod settings;
+pub mod shell;
 pub mod shortcuts;
 pub mod sound;
 #[cfg(test)]

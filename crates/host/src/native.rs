@@ -11,6 +11,8 @@ pub const WEATHER_READY: u32 = WM_APP + 31;
 pub const CLOCK_CHANGED: u32 = WM_APP + 67;
 pub const UPDATE_READY: u32 = WM_APP + 45;
 pub const FILES_READY: u32 = WM_APP + 13;
+pub const OPEN_FAILED: u32 = WM_APP + 72;
+pub const WINDOWS_PROMPT: u32 = WM_APP + 73;
 pub const HARDWARE_READY: u32 = WM_APP + 14;
 pub const HARDWARE_DONE: u32 = WM_APP + 15;
 pub const CONTROL_READY: u32 = WM_APP + 12;
@@ -464,23 +466,58 @@ pub fn gpu_probe() -> Result<Window> {
     Ok(win)
 }
 pub fn launch(path: &str, args: &str) -> bool {
-    let alone = args.is_empty();
-    let outside = alone.then(|| platform_win::listing::opens_outside(path.as_ref()));
-    let (path, args) = match outside.flatten() {
-        Some((program, words)) => (program, words),
-        None => (path.into(), args.into()),
-    };
-    unsafe {
-        let result = ShellExecuteW(
-            None,
-            w!("open"),
-            &HSTRING::from(path),
-            &HSTRING::from(args),
-            None,
-            SW_SHOWNORMAL,
-        );
-        result.0 as isize > 32
+    let (path, args) = (path.to_owned(), args.to_owned());
+    hand_off(OpenFailure::Open, move || {
+        shell::handled(shell::open(&path, &args, "", false))
+    })
+}
+pub fn show_in_folder(path: &std::path::Path) -> bool {
+    let path = path.to_owned();
+    path.is_absolute()
+        && hand_off(OpenFailure::Location, move || {
+            folders::reveal_on_worker(&path)
+        })
+}
+#[derive(Clone, Copy)]
+pub enum OpenFailure {
+    Open,
+    Window,
+    Location,
+}
+impl OpenFailure {
+    pub fn message(code: usize) -> &'static str {
+        if code == Self::Window as usize {
+            "Couldn’t find its window. Open the app and try again."
+        } else if code == Self::Location as usize {
+            "Unable to show this file in its folder"
+        } else {
+            "Couldn’t open it. Check the path or the default app."
+        }
     }
+}
+#[test]
+fn second_launch_errors_describe_the_action() {
+    assert!(OpenFailure::message(OpenFailure::Open as usize).contains("default app"));
+    assert!(OpenFailure::message(OpenFailure::Window as usize).contains("window"));
+    assert!(OpenFailure::message(OpenFailure::Location as usize).contains("folder"));
+}
+/// Report failure back to the shell even when the initiating window has
+/// closed by the time Windows answers.
+pub fn hand_off(failure: OpenFailure, open: impl FnOnce() -> bool + Send + 'static) -> bool {
+    let thread = unsafe { GetCurrentThreadId() };
+    std::thread::Builder::new()
+        .name("open".into())
+        .spawn(move || unsafe {
+            let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+            if !initialized || !open() {
+                let _ =
+                    PostThreadMessageW(thread, OPEN_FAILED, WPARAM(failure as usize), LPARAM(0));
+            }
+            if initialized {
+                CoUninitialize()
+            }
+        })
+        .is_ok()
 }
 pub fn next_minute() -> f64 {
     let t = unsafe { GetLocalTime() };

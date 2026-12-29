@@ -73,6 +73,9 @@ pub struct ScreenContext {
     pub crop: Option<Crop>,
     pub state: ScreenContextState,
     pub app: String,
+    /// Local insertion constraint. Never sent as screen data.
+    pub single_line: bool,
+    pub field_lines: platform_win::insert::FieldLines,
     pub selection: String,
     /// Ephemeral UI Automation identity. Never included in the model prompt.
     pub edit_field: Vec<i32>,
@@ -84,6 +87,13 @@ pub struct ScreenContext {
 }
 
 impl ScreenContext {
+    pub fn permits_lines(&self) -> bool {
+        !self.single_line
+            && !self
+                .field_lines
+                .restricts(&self.app, self.selection.contains(['\r', '\n']))
+            && !(self.app.is_empty() && self.style == AppStyle::Technical)
+    }
     pub fn from_crop(crop: Crop) -> Self {
         Self {
             crop: Some(crop),
@@ -286,6 +296,8 @@ fn snapshot(p: &Preferences, exe: &str, title: &str, before: &str, visible: &str
         crop: None,
         state: ScreenContextState::Active,
         app: app.chars().take(18).collect(),
+        single_line: platform_win::insert::line_sensitive(exe),
+        field_lines: Default::default(),
         selection: String::new(),
         edit_field: Vec::new(),
         edit_offset: None,
@@ -394,10 +406,7 @@ pub(crate) fn capture_for(
     target: Option<&(isize, u32, String)>,
     edit: bool,
 ) -> ScreenContext {
-    if crate::simulated()
-        || p.screen_context_mode == ScreenContextMode::Off
-        || BUSY.swap(true, Ordering::AcqRel)
-    {
+    if crate::simulated() || BUSY.swap(true, Ordering::AcqRel) {
         return ScreenContext::default();
     }
     struct Guard(bool);
@@ -410,6 +419,13 @@ pub(crate) fn capture_for(
         }
     }
     let guard = Guard(unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok());
+    if p.screen_context_mode == ScreenContextMode::Off {
+        let mut screen = ScreenContext::default();
+        if guard.0 && target.is_some() {
+            screen.field_lines = platform_win::insert::focused_lines();
+        }
+        return screen;
+    }
     target
         .and_then(|t| {
             if guard.0 {
@@ -592,6 +608,10 @@ unsafe fn read_window(
     if !safe() {
         return None;
     }
+    let field = |mut context: ScreenContext| {
+        context.field_lines = platform_win::insert::FieldLines::at_focus(&focus);
+        context
+    };
     if edit {
         // WebView and Chromium often focus a child while the text provider
         // belongs to the surrounding document. Keep both identities for Apply.
@@ -625,12 +645,12 @@ unsafe fn read_window(
         if !safe() {
             return None;
         }
-        return Some(ScreenContext {
+        return Some(field(ScreenContext {
             selection,
             edit_offset,
             edit_field: identity,
             ..snapshot(p, exe, "", "", "")
-        });
+        }));
     }
     let before = caret(&focus).unwrap_or_default();
     let mut visible = String::new();
@@ -702,7 +722,7 @@ unsafe fn read_window(
             visible.push_str(&text)
         }
     }
-    safe().then(|| snapshot(p, exe, &title, &before, &visible))
+    safe().then(|| field(snapshot(p, exe, &title, &before, &visible)))
 }
 
 unsafe fn caret(el: &IUIAutomationElement) -> Result<String> {

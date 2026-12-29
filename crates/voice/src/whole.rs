@@ -70,6 +70,7 @@ pub(crate) fn approved(
         emit(VoiceEvent::CopyEdit {
             text: text.to_owned(),
             expected: None,
+            note: None,
         })
     }
     choice == EditChoice::Apply && !stop.stopped()

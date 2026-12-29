@@ -279,7 +279,9 @@ fn fill(args: &str, path: &str) -> String {
 /// Start a program. Windows does not always say which process it became.
 fn launch(program: &std::ffi::OsStr, args: &str) -> Option<Process> {
     let (program, args) = (HSTRING::from(program), HSTRING::from(args));
+    let owner = crate::shell::Owner::new(crate::shell::Prompt::Security);
     let mut info = SHELLEXECUTEINFOW {
+        hwnd: owner.0,
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         // The thread that asks may end at once, and a failure is answered
         // by the caller, not with a box from Windows.
@@ -349,23 +351,48 @@ pub fn reveal(path: &Path) -> bool {
     path.is_absolute()
         && whole(&path.to_string_lossy())
         && apart(move || {
-            let shown = FileManager::current().is_some_and(|m| {
-                let folder = path.parent().unwrap_or(&path);
-                if m.own {
-                    return told_here(Some(folder), Some(&path)).is_some();
-                }
-                rules::GUARD.remember(&rules::Place::Folder(folder.to_path_buf()));
-                m.show(&path).is_some()
-            });
-            if !shown {
-                to_explorer(Leaves::File(&path));
-            }
+            reveal_on_worker(&path);
         })
+}
+/// Called on a shell STA, where the result can be reported to the user.
+pub fn reveal_on_worker(path: &Path) -> bool {
+    show_if_present(path, |path| {
+        let shown = FileManager::current().is_some_and(|m| {
+            let folder = path.parent().unwrap_or(path);
+            if m.own {
+                return told_here(Some(folder), Some(path)).is_some();
+            }
+            rules::GUARD.remember(&rules::Place::Folder(folder.to_path_buf()));
+            m.show(path).is_some()
+        });
+        shown || to_explorer(Leaves::File(path))
+    })
+}
+fn show_if_present(path: &Path, show: impl FnOnce(&Path) -> bool) -> bool {
+    path.is_absolute()
+        && whole(&path.to_string_lossy())
+        && !crate::apart::holds(path)
+        && path.exists()
+        && show(path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn second_missing_file_never_reaches_the_manager() {
+        let root = std::env::temp_dir().join(crate::agents::unique().unwrap());
+        assert!(crate::files::allowed(&root));
+        let mut called = false;
+        assert!(!show_if_present(&root, |_| {
+            called = true;
+            true
+        }));
+        assert!(!called);
+        std::fs::create_dir(&root).unwrap();
+        assert!(show_if_present(&root, |path| path == root));
+        std::fs::remove_dir(root).unwrap();
+    }
     const EXE: &str = r"C:\Program Files\Rival\rival.exe";
     impl FileManager {
         /// One that opens a folder it is started with.

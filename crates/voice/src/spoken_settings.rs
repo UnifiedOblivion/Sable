@@ -368,7 +368,7 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
         | "writing style"
         | "default dictation style" => (
             "voice_cleanup_style",
-            "Clean|Code|Concise|Formal|Email|Notes|Casual|Raw",
+            "Clean|Code|ConciseCode|Concise|Formal|Email|Notes|Casual|Raw",
         ),
         "search layout" => ("search_layout", "Streamlined|Classic"),
         "dock widgets" | "dock widget style" => {
@@ -393,6 +393,7 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
             normalized = match normalized.as_str() {
                 "default" => "clean".into(),
                 "coding" => "code".into(),
+                "concisecoding" => "concisecode".into(),
                 _ => normalized,
             }
         }
@@ -433,6 +434,13 @@ pub fn parse(input: &str, p: &Preferences) -> Option<Change> {
             .split('|')
             .find(|c| c.eq_ignore_ascii_case(&normalized))
         else {
+            if key == "voice_cleanup_style" {
+                let names = platform_win::preferences::CleanupStyle::ALL
+                    .iter()
+                    .map(|s| s.label())
+                    .collect::<Vec<_>>();
+                return bad(&names.join(", "));
+            }
             return bad(&options.replace('|', ", "));
         };
         // The Notch's weather is two switches now. Naming both lets
@@ -523,6 +531,7 @@ fn only_known_settings_are_writable() {
         "make animations slower",
         "set speech speed to 110 percent",
         "Set my writing style to coding.",
+        "Set my writing style to concise coding.",
         "Please change the control corners to subtle",
         "Set hover lift to 80%",
         "set the running indicator to luminous bar",
@@ -561,6 +570,14 @@ fn only_known_settings_are_writable() {
     assert!(matches!(
         parse("set hover lift to 99 percent", &p),
         Some(Explain(_))
+    ));
+    assert!(matches!(
+        parse("set writing style for Writer to concise coding", &p),
+        Some(AppStyle(app, AppRule::Style(platform_win::preferences::CleanupStyle::ConciseCode))) if app == "writer"
+    ));
+    assert!(matches!(
+        parse("set writing style to unknown", &p),
+        Some(Explain(s)) if s.contains("Concise coding") && !s.contains("ConciseCode")
     ));
     // The older weather choice names both switches, so the temperature
     // standing alone is neither "already set" nor lost on undo.

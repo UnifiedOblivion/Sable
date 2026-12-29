@@ -111,6 +111,7 @@ pub struct Element {
     /// A place on it that a click lands on.
     pub point: POINT,
     pub what: Option<What>,
+    pub enabled: bool,
     /// A switch, and whether it is on.
     pub on: Option<bool>,
     /// One of a set of which one is chosen, and whether it is.
@@ -454,7 +455,11 @@ impl App {
         for (id, verb) in jobs {
             let tree = self.access_tree(hwnd);
             // It may have gone since the client saw it.
-            if let Some(e) = tree.find(id).and_then(|i| tree.items.get(i)) {
+            if let Some(e) = tree
+                .find(id)
+                .and_then(|i| tree.items.get(i))
+                .filter(|e| e.enabled)
+            {
                 self.access_do(hwnd, e, verb)?
             }
         }

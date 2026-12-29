@@ -210,23 +210,20 @@ fn what_was_finished_is_never_taken_back() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// Light takes out sounds and stutters and leaves every other word.
+/// Light repairs speech too, but doesn't infer joins across pauses.
 #[test]
-fn light_leaves_corrections_restarts_and_asides() {
+fn light_repairs_corrections_restarts_and_asides() {
     for (said, want) in [
         ("Um, I I think we should, uh, go.", "I think we should go."),
         (
             "Let's meet on Tuesday, no wait, Wednesday.",
-            "Let's meet on Tuesday, no wait, Wednesday.",
+            "Let's meet on Wednesday.",
         ),
         (
             "Can you send, can you forward the lease?",
-            "Can you send, can you forward the lease?",
+            "Can you forward the lease?",
         ),
-        (
-            "We should, you know, call them.",
-            "We should, you know, call them.",
-        ),
+        ("We should, you know, call them.", "We should call them."),
         (
             "I need it by. Friday morning.",
             "I need it by. Friday morning.",

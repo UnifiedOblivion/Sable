@@ -82,7 +82,11 @@ impl App {
         }
         self.preview_wheel = Some((time, raw, delta));
         let island = self.screens[s].island_mut();
-        if island.state == State::Steps {
+        if let Some(a) = &mut island.agents.approval {
+            if !a.wheel(delta) {
+                return;
+            }
+        } else if island.state == State::Steps {
             island.scroll_steps(delta)
         } else {
             island.scroll_preview(delta)
@@ -102,6 +106,7 @@ impl App {
                 if let Some((surface, island)) = screen.notch.as_mut().filter(|_| s != at) {
                     if matches!(island.state, State::Active | State::Expanded) {
                         island.hover.target = None;
+                        island.agents.approval = None;
                         island.state = State::Rest;
                         surface.dirty = true
                     }
@@ -114,6 +119,7 @@ impl App {
             island.alternate_hub = false;
         }
         if state != State::Expanded {
+            island.agents.approval = None;
             // The power choices never wait behind a closed panel.
             island.tray.power = false;
             island.tray.armed = None;
@@ -338,17 +344,26 @@ impl App {
     }
     fn app_action(&mut self, a: &discovery::Application, action: Action, args: &str) -> bool {
         let ok = match action {
-            Action::Admin => a.elevate(args),
-            Action::Quit => a.close_windows() > 0,
-            Action::Location => a.reveal(),
             // A folder comes up in Files at once, and nothing is started.
             Action::New | Action::Primary
                 if a.source == "Folder" && args.is_empty() && self.uses_files() =>
             {
                 self.open_folder(std::path::Path::new(&a.target))
             }
-            Action::New => a.invoke(true, args),
-            Action::Primary => a.invoke(false, args),
+            Action::Primary | Action::New | Action::Admin => {
+                let (a, args) = (a.clone(), args.to_owned());
+                hand_off(OpenFailure::Open, move || {
+                    shell::handled(a.execute(
+                        action != Action::Primary,
+                        &args,
+                        action == Action::Admin,
+                    ))
+                })
+            }
+            Action::Quit => a.close_windows() > 0,
+            Action::Location => {
+                a.source != "MSIX" && self.show_in_folder(std::path::Path::new(&a.target))
+            }
             _ => false,
         };
         if !ok {
@@ -460,6 +475,35 @@ impl App {
             self.bar.status = format!("Dock full ({} items)", storage::MAX_PINS)
         }
     }
+    // A browser handoff has no voice job to wait for or finish.
+    pub(super) fn search_web(&mut self, open: impl FnOnce(&str, &str) -> bool) -> Result<()> {
+        // The row under the results searches for what was typed.
+        // The command found by name asks for a term first.
+        if self.bar.argument.is_none() && !self.bar.web_row {
+            self.bar.argument = Some(String::new());
+            return Ok(());
+        }
+        let term = self
+            .bar
+            .argument
+            .as_deref()
+            .unwrap_or(&self.bar.query)
+            .trim();
+        if term.is_empty() {
+            self.bar.status = "Enter a search term".into();
+            return Ok(());
+        }
+        let encoded = term
+            .bytes()
+            .map(|b| format!("%{b:02X}"))
+            .collect::<String>();
+        if !open(&format!("https://www.bing.com/search?q={encoded}"), "") {
+            self.bar.status = "Browser unavailable".into();
+            return Ok(());
+        }
+        self.bar.remember();
+        self.close(false, false)
+    }
     fn invoke(&mut self, action: Action) -> Result<()> {
         use Action::*;
         self.search.dirty = true;
@@ -531,7 +575,7 @@ impl App {
             };
             return self.copy_result(&text, false, true);
         }
-        if action == Location && e.file_info.is_some() {
+        if action == Location && self.bar.file_actions(e) {
             let path = std::path::PathBuf::from(&*e.target);
             if !self.show_in_folder(&path) {
                 self.bar.status = "Unable to show this file in its folder".into();
@@ -626,35 +670,7 @@ impl App {
                     self.toggle_voice_click(voice::pipeline::Mode::Ask { web_search: true });
                     return Ok(());
                 }
-                "web" => {
-                    // The row under the results searches for what was typed.
-                    // The command found by name asks for a term first.
-                    if self.bar.argument.is_none() && !self.bar.web_row {
-                        self.bar.argument = Some(String::new());
-                        return Ok(());
-                    }
-                    let term = self
-                        .bar
-                        .argument
-                        .as_deref()
-                        .unwrap_or(&self.bar.query)
-                        .trim();
-                    if term.is_empty() {
-                        self.bar.status = "Enter a search term".into();
-                        return Ok(());
-                    }
-                    let encoded = term
-                        .bytes()
-                        .map(|b| format!("%{b:02X}"))
-                        .collect::<String>();
-                    if !launch(&format!("https://www.bing.com/search?q={encoded}"), "") {
-                        self.bar.status = "Browser unavailable".into();
-                        return Ok(());
-                    }
-                    self.voice(avatar::Mood::Searching);
-                    self.bar.remember();
-                    return self.close(false, false);
-                }
+                "web" => return self.search_web(launch),
                 "hub" => self.open_default_tab(),
                 target @ ("capture" | "screen" | "ocr") => {
                     let mode = match target {
@@ -710,7 +726,16 @@ impl App {
             self.change_control(i, value);
             return Ok(());
         }
-        if !launch(&e.target, "") {
+        if self.bar.missing(e) {
+            self.bar.refresh();
+            return Ok(());
+        }
+        let opened = if self.bar.file_actions(e) {
+            self.bar.open_file(e)
+        } else {
+            launch(&e.target, "")
+        };
+        if !opened {
             self.bar.status = "Unable to open on this PC".into();
             return Ok(());
         }
@@ -748,7 +773,11 @@ impl App {
         Ok(())
     }
     fn tab(&mut self) -> Result<()> {
-        if self.bar.selected().is_some_and(|e| e.file_info.is_some()) {
+        if self
+            .bar
+            .selected()
+            .is_some_and(|e| self.bar.file_actions(e))
+        {
             return Ok(());
         }
         if self.bar.selected().is_none() && self.bar.answer.is_none() {
@@ -1106,7 +1135,8 @@ impl App {
                     CleanupStyle::Clean => CleanupStyle::Concise,
                     CleanupStyle::Concise => CleanupStyle::Email,
                     CleanupStyle::Email => CleanupStyle::Code,
-                    CleanupStyle::Code => CleanupStyle::Notes,
+                    CleanupStyle::Code => CleanupStyle::ConciseCode,
+                    CleanupStyle::ConciseCode => CleanupStyle::Notes,
                     CleanupStyle::Notes => CleanupStyle::Formal,
                     CleanupStyle::Formal => CleanupStyle::Casual,
                     CleanupStyle::Casual => CleanupStyle::Raw,
@@ -1127,6 +1157,9 @@ impl App {
             }
             Control::Tab(i) => {
                 let island = self.island_mut();
+                if i != 3 {
+                    island.agents.approval = None;
+                }
                 island.tab = i;
                 island.tray.power = false;
                 island.tray.armed = None;
@@ -1154,6 +1187,7 @@ impl App {
                 a.page = (a.page + 1) % a.pages()
             }
             Control::Decision(at, yes) => self.agent_action(at, Some(yes)),
+            Control::Review(action) => self.review_press(action, false),
             Control::WriteDecision(approve) => self.decide_write(approve),
             Control::FocusAgent(at) => self.agent_action(at, None),
             Control::Item(i) => return self.shelf_menu(self.notch_at, i),
@@ -2182,6 +2216,7 @@ impl App {
                         WM_QUIT => return Ok(()),
                         WEB_MESSAGE => self.settings_messages()?,
                         agents::CHANGED => self.refresh_agents(),
+                        agents::DISPATCHED => self.dispatched(),
                         EDITOR_EVENT => self.editor_messages()?,
                         RECORD_EVENT => self.record_messages(),
                         RESCAN => self.scan(),
@@ -2191,6 +2226,8 @@ impl App {
                             self.sync_hub()
                         }
                         FILES_READY => self.receive_files(),
+                        OPEN_FAILED => self.launch_notice(OpenFailure::message(msg.wParam.0)),
+                        WINDOWS_PROMPT => self.windows_prompt(msg.lParam.0, msg.wParam.0),
                         BIN_CHANGED => self.bin_changed(),
                         UPDATE_READY => self.update_ready(),
                         media::READY => self.media_ready(),
@@ -2220,7 +2257,8 @@ impl App {
                             mouse_told = true;
                             if let Some(s) = self.listener() {
                                 let surface = self.screens[s].notch_surface();
-                                if self.screens[s].island().live_preview.is_some()
+                                if (self.screens[s].island().live_preview.is_some()
+                                    || self.screens[s].island().agents.approval.is_some())
                                     && WindowFromPoint(msg.pt) == surface.hwnd()
                                 {
                                     if let Some(delta) = edges::raw_wheel(msg.lParam) {
@@ -2764,7 +2802,7 @@ impl App {
             self.desk.next(next, self.bar.prefs.light_steps()),
             self.instruments_due(),
             self.extras.next(),
-            self.bar.shelf.notice_until,
+            self.bar.shelf.notice_deadline(),
             self.side_open_at,
             self.side_close_at,
             self.access.look_at,

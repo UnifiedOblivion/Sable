@@ -742,6 +742,12 @@ impl<'a> Line<'a> {
             return None;
         }
         let from = self.sentence(end);
+        if cue.word == "no"
+            && (from..end)
+                .any(|j| matches!(self.k(j), "not" | "never") || self.k(j).ends_with("n't"))
+        {
+            return None;
+        }
         // "The small, actually the large one."
         if end >= from + 2
             && determiner(self.k(next))
@@ -964,6 +970,46 @@ impl<'a> Line<'a> {
     fn drop_tics(&mut self) {
         let mut i = 0;
         while i < self.len() {
+            // The tag has to end a thought or an aside. "Or whatever
+            // format works" and "or something like that one" have objects.
+            let tag = match (self.k(i), self.k(i + 1)) {
+                ("and", "whatnot") | ("or", "whatever") => 2,
+                ("or", "something") if self.k(i + 2) == "like" && self.k(i + 3) == "that" => 4,
+                _ => 0,
+            };
+            if tag > 0 && i > 0 && !self.ends(i - 1, &['.', '!', '?', ':']) {
+                let end = i + tag;
+                let mark = self.words[end - 1]
+                    .chars()
+                    .last()
+                    .filter(|c| ".,!?;".contains(*c));
+                if end == self.len() || mark.is_some() {
+                    if self.k(i) == "or"
+                        && (self.sentence(i)..i)
+                            .rev()
+                            .take_while(|&j| j == i - 1 || !self.ends(j, &[',', ';']))
+                            .any(|j| numeral(self.k(j)) || number_word(self.k(j)))
+                    {
+                        i = end;
+                        continue;
+                    }
+                    if i >= 2
+                        && self.k(i) == "or"
+                        && self.ends(i - 2, &[','])
+                        && !self.ends(i - 1, &[','])
+                    {
+                        self.bare(i - 2, &[',']);
+                        let last = self.words[i - 1].to_mut();
+                        last.insert_str(0, "or ");
+                    }
+                    self.bare(i - 1, &[',']);
+                    if let Some(c) = mark {
+                        self.words[i - 1].to_mut().push(c);
+                    }
+                    self.cut(i, end);
+                    continue;
+                }
+            }
             let pair = matches!((self.k(i), self.k(i + 1)), ("you", "know") | ("i", "mean"));
             let single = matches!(self.k(i), "like" | "basically");
             if !(pair || single) {
@@ -1048,6 +1094,26 @@ impl<'a> Line<'a> {
                 continue;
             }
             let from = self.sentence(i);
+            if last == "an"
+                && (from..i).any(|j| {
+                    matches!(
+                        self.k(j),
+                        "der"
+                            | "die"
+                            | "das"
+                            | "kommt"
+                            | "kommen"
+                            | "am"
+                            | "wir"
+                            | "ich"
+                            | "sie"
+                            | "er"
+                            | "es"
+                    )
+                })
+            {
+                continue;
+            }
             let fragment = self.fragment(from, i);
             if !fragment && !(worded && self.runs_on(i)) {
                 continue;
@@ -1433,7 +1499,8 @@ fn line(raw: &str, rules: Rules) -> String {
     let (mut hinted, mut chatty) = (false, false);
     let mut tokens = raw.split_whitespace().peekable();
     while let Some(word) = tokens.next() {
-        if is_filler(word.trim_end_matches(['…', '—', '–']))
+        if matches!(key_slice(word), "ähm" | "Ähm" | "äh" | "Äh")
+            || is_filler(word.trim_end_matches(['…', '—', '–']))
             // "Uh huh" and "uh oh" are words.
             && !tokens
                 .peek()
@@ -1466,7 +1533,10 @@ fn line(raw: &str, rules: Rules) -> String {
                 | "rather"
                 | "on"
         );
-        chatty |= matches!(key, "know" | "mean" | "like" | "basically");
+        chatty |= matches!(
+            key,
+            "know" | "mean" | "like" | "basically" | "whatever" | "whatnot"
+        );
     }
     if said.len() == 0 {
         // "Hmm." can be the whole answer. "Um." never is.
@@ -1482,15 +1552,57 @@ fn line(raw: &str, rules: Rules) -> String {
             String::new()
         };
     }
-    if !rules.light() {
-        if hinted {
-            said.correct();
-        }
-        if chatty {
-            said.drop_tics();
+    // A repeated preposition with an explicit replacement weekday.
+    // "Nein, am Donnerstag nicht" on its own is not a correction.
+    if said.keys.iter().any(|&k| key_at(&said.buf, k) == "nein") {
+        let day = |s: &str| {
+            matches!(
+                s,
+                "montag"
+                    | "dienstag"
+                    | "mittwoch"
+                    | "donnerstag"
+                    | "freitag"
+                    | "samstag"
+                    | "sonntag"
+            )
+        };
+        for i in (2..said.len()).rev() {
+            if said.k(i) != "nein" || !said.ends(i, &[',']) || !day(said.k(i + 2)) {
+                continue;
+            }
+            let verb = usize::from(said.k(i - 1) == "verschieben");
+            if let Some(start) = i.checked_sub(2 + verb) {
+                if matches!(said.k(start), "auf" | "am")
+                    && !(said.sentence(i)..i)
+                        .any(|j| said.k(j) == "nicht" || said.k(j).starts_with("kein"))
+                    && day(said.k(start + 1))
+                    && said.k(start) == said.k(i + 1)
+                    && said.ends(i - 1, &[','])
+                {
+                    said.words.swap(start + 1, i + 2);
+                    said.keys.swap(start + 1, i + 2);
+                    if verb == 1 {
+                        let punctuation = said.words[start + 1]
+                            .trim_end_matches(['.', '!', '?'])
+                            .len();
+                        let end = said.words[start + 1][punctuation..].to_owned();
+                        said.bare(start + 1, &['.', '!', '?']);
+                        said.bare(i - 1, &[',']);
+                        said.words[i - 1].to_mut().push_str(&end);
+                    }
+                    said.cut(i, i + 3);
+                }
+            }
         }
     }
-    let mut said = without_restarts(said, rules);
+    if hinted {
+        said.correct();
+    }
+    if chatty {
+        said.drop_tics();
+    }
+    let mut said = without_restarts(said);
     if rules.smooth && !rules.light() {
         said.join_stops();
     }
@@ -1533,13 +1645,14 @@ fn opens_clause(out: &[Cow<'_, str>], norm: &[KeySpan], at: usize, buf: &str) ->
                 | "said"
                 | "hope"
                 | "guess"
+                | "now"
         )
 }
 
 /// Work backwards from each possible join. Only discard an exact first
 /// copy, or a clause that stopped before it said anything. Keep the final
 /// copy's punctuation and any newly supplied detail.
-fn without_restarts(said: Line<'_>, rules: Rules) -> Line<'_> {
+fn without_restarts(said: Line<'_>) -> Line<'_> {
     let Line {
         buf: key_buf,
         mut words,
@@ -1555,7 +1668,29 @@ fn without_restarts(said: Line<'_>, rules: Rules) -> Line<'_> {
         let last = end.checked_sub(1).map(|j| out[j].as_ref()).unwrap_or("");
         let pause = stop || last.ends_with([',', '.', '…', '—', '–']);
         let ki = key_at(&key_buf, keys[i]);
-        if !rules.light() && pause {
+        // "The worker shouldn't, it shouldn't hang." Keep the named
+        // subject. Do not cross a stop, switch speakers or lose a hedge.
+        if end >= 2
+            && last.ends_with(',')
+            && ki == "it"
+            && i + 2 < keys.len()
+            && matches!(
+                key_at(&key_buf, norm[end - 1]),
+                "shouldn't" | "wouldn't" | "couldn't" | "doesn't" | "can't" | "mustn't"
+            )
+            && key_at(&key_buf, norm[end - 1]) == key_at(&key_buf, keys[i + 1])
+            && !speaker(key_at(&key_buf, norm[end - 2]))
+            && !speaker(key_at(&key_buf, keys[i + 2]))
+            && !words[i + 2..]
+                .iter()
+                .take_while(|w| !w.ends_with(['.', '?', '!']))
+                .any(|w| w.ends_with(','))
+        {
+            out.truncate(end - 1);
+            norm.truncate(end - 1);
+            continue;
+        }
+        if pause {
             // An abandoned opening with no object can be restated in a
             // different tense. Require the same speaker and a correction or
             // cut-off. Never carry this across a name, negation or condition.
@@ -1609,7 +1744,8 @@ fn without_restarts(said: Line<'_>, rules: Rules) -> Line<'_> {
             && key_at(&key_buf, norm[end - 1]) == ki
             && i + 1 < keys.len()
             && (stop || last.ends_with([',', '…', '—', '–']))
-            && super::dup_word_key(ki).is_some()
+            && (super::dup_word_key(ki).is_some()
+                || ki == "off" && matches!(key_at(&key_buf, keys[i + 1]), "this" | "that" | "the"))
             && (!speaker(ki) || opens_clause(&out, &norm, end - 1, &key_buf))
             // "You don't, don't you?"
             && (speaker(ki)
@@ -1625,11 +1761,7 @@ fn without_restarts(said: Line<'_>, rules: Rules) -> Line<'_> {
             norm.push(keys[i]);
             continue;
         }
-        let limit = if rules.light() {
-            0
-        } else {
-            end.min(keys.len() - i).min(24)
-        };
+        let limit = end.min(keys.len() - i).min(24);
         if !last.ends_with(['?', '!', ':', ';']) {
             for n in (2..=limit).rev() {
                 let phrase = &keys[i..i + n];
@@ -1659,6 +1791,31 @@ fn without_restarts(said: Line<'_>, rules: Rules) -> Line<'_> {
                 let closed = words[i + n - 1].ends_with([',', '.', '?', '!', ';', ':']);
                 let opens =
                     at == 0 || out[at - 1].ends_with([',', '.', '?', '!', ':', ';', '…', '—', '–']);
+                let negative_restart = n == 2
+                    && speaker(key_at(&key_buf, phrase[0]))
+                    && matches!(
+                        tail,
+                        "haven't"
+                            | "hasn't"
+                            | "hadn't"
+                            | "didn't"
+                            | "wouldn't"
+                            | "couldn't"
+                            | "shouldn't"
+                            | "can't"
+                            | "don't"
+                            | "doesn't"
+                    )
+                    && !closed
+                    && i + n < keys.len()
+                    && !speaker(key_at(&key_buf, keys[i + n]));
+                let resumes = negative_restart
+                    || n >= 3
+                        && !closed
+                        && (tail == "to" && asks_for_to(key_at(&key_buf, phrase[n - 2]))
+                            || keys
+                                .get(i + n)
+                                .is_some_and(|&k| key_at(&key_buf, k) == "and"));
                 if last.ends_with('.') && !last.ends_with("..") {
                     // "Stay where you are. You are welcome." and "I don't
                     // know if I can. If I can, I will." The stop was meant,
@@ -1683,6 +1840,7 @@ fn without_restarts(said: Line<'_>, rules: Rules) -> Line<'_> {
                             )
                         || n <= 3
                             && speaker(key_at(&key_buf, phrase[0]))
+                            && !resumes
                             && !(opens
                                 || matches!(
                                     key_at(&key_buf, norm[at - 1]),
@@ -1739,8 +1897,9 @@ fn without_restarts(said: Line<'_>, rules: Rules) -> Line<'_> {
                 out.truncate(end - n);
                 norm.truncate(end - n);
                 // Preserve the casing at the insertion point after a false stop.
-                if first.chars().all(char::is_lowercase)
+                if first.chars().all(char::is_alphabetic)
                     && starter
+                    && (at == 0 || first.chars().all(char::is_lowercase))
                     && !words[i].chars().skip(1).any(char::is_uppercase)
                 {
                     words[i] = first;
@@ -1762,11 +1921,7 @@ pub(super) fn repair(raw: &str, rules: Rules) -> String {
     let thorough = rules.strength == CleanupStrength::Thorough;
     let one = |raw: &str| {
         let text = line(raw, rules);
-        if thorough {
-            super::points::merge(text)
-        } else {
-            text
-        }
+        super::points::merge(text, thorough)
     };
     if !raw.contains('\n') {
         return one(raw);
