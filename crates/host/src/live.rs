@@ -219,6 +219,9 @@ impl App {
         if done(&self.scan) {
             self.finish_scan()
         }
+        if done(&self.agents.dispatch) {
+            self.dispatched()
+        }
         self.poll_hardware();
         self.finish_acts();
         self.finish_quits();
