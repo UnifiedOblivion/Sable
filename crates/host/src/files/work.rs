@@ -8,6 +8,7 @@ use super::{
     kept,
     looks::Looks,
     pictures::Pictures,
+    session::{self, Session},
     News, Post,
 };
 use files::{Choices, First, Loaded, Ordered};
@@ -23,7 +24,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
-        mpsc, Arc, Mutex,
+        mpsc, Arc, Mutex, Weak,
     },
     time::{Duration, Instant},
 };
@@ -83,6 +84,14 @@ pub struct Ready {
     /// Seconds from the question to this.
     pub took: f64,
 }
+/// A view may change while the last closed window is waiting to be written.
+#[derive(Default)]
+struct Keeping {
+    views: Option<Vec<u8>>,
+    /// Discarding a session cancels its queued write, even if the setting
+    /// is turned back on before the worker wakes.
+    session: Weak<Session>,
+}
 pub struct Work {
     post: Post,
     stops: HashMap<u64, Arc<AtomicBool>>,
@@ -95,7 +104,7 @@ pub struct Work {
     /// How many parts searches have told. Each that still goes on has it too.
     #[cfg(test)]
     pub hunts: Arc<AtomicUsize>,
-    keeping: Arc<Mutex<Option<Vec<u8>>>>,
+    keeping: Arc<Mutex<Option<Keeping>>>,
     /// Held by whoever writes that.
     writes: Arc<Mutex<()>>,
     /// What the windows remember could not be read, and stays as it is.
@@ -141,7 +150,7 @@ impl Work {
             data,
         }
     }
-    pub fn read(&mut self, ticket: u64, path: PathBuf, sort: Sort, view: View) {
+    pub fn read(&mut self, ticket: u64, path: PathBuf, sort: Sort, view: View, restoring: bool) {
         let stop = Arc::new(AtomicBool::new(false));
         self.stops.insert(ticket, stop.clone());
         let (post, icons) = (self.post.clone(), self.icons.clone());
@@ -166,7 +175,12 @@ impl Work {
                     })
                 }
             };
-            let answer = load(&path, sort, &view, &icons, &stop, sofar);
+            let answer = if restoring {
+                session::available(&path)
+            } else {
+                Ok(())
+            }
+            .and_then(|()| load(&path, sort, &view, &icons, &stop, sofar));
             if !stop.load(Ordering::Relaxed) {
                 post.send(News::Loaded(ticket, Box::new(answer)))
             }
@@ -512,18 +526,32 @@ impl Work {
     }
     /// Write down what the windows remember. Only the last of several is.
     pub fn keep(&self, what: Vec<u8>) {
-        let Some(data) = self.data.clone().filter(|_| !self.held) else {
+        if !self.held {
+            self.queue(|k| k.views = Some(what))
+        }
+    }
+    pub fn remember(&self, session: &Arc<Session>) {
+        self.queue(|k| k.session = Arc::downgrade(session))
+    }
+    fn queue(&self, change: impl FnOnce(&mut Keeping)) {
+        let Some(data) = self.data.clone() else {
             return;
         };
         let mut waits = self.keeping.lock().unwrap_or_else(|e| e.into_inner());
-        if waits.replace(what).is_some() {
-            return;
+        if let Some(waiting) = waits.as_mut() {
+            return change(waiting);
         }
+        change(waits.get_or_insert_default());
         let (keeping, writes) = (self.keeping.clone(), self.writes.clone());
         away("keep", move || {
             std::thread::sleep(Duration::from_millis(400));
             write_kept(&keeping, &writes, &data)
         })
+    }
+    pub(super) fn flush_kept(&self) {
+        if let Some(data) = &self.data {
+            write_kept(&self.keeping, &self.writes, data)
+        }
     }
     /// Write what is still to be written, before the process ends, and see
     /// that it does not end inside Windows' list for Quick access: every
@@ -544,15 +572,41 @@ impl Work {
         }
     }
 }
-fn write_kept(keeping: &Mutex<Option<Vec<u8>>>, writes: &Mutex<()>, data: &Path) {
+fn write_kept(keeping: &Mutex<Option<Keeping>>, writes: &Mutex<()>, data: &Path) {
     // Whoever ends the process waits for one that is at it.
     let _alone = writes.lock().unwrap_or_else(|e| e.into_inner());
-    let what = keeping.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(what) = what {
+    let Some(keeping) = keeping.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+        return;
+    };
+    if let Some(what) = keeping.views {
         if let Err(e) = storage::save(&data.join(kept::FILE), &what) {
             eprintln!("Files: what the windows remember was not kept: {e}")
         }
     }
+    if let Some(session) = keeping.session.upgrade() {
+        if let Err(e) = session.write(data) {
+            eprintln!("Files: could not save the last window: {e}")
+        }
+    }
+}
+#[test]
+fn forgetting_a_queued_session_does_not_cancel_a_view_change() {
+    let data = super::stage::Scratch::new("session-queue");
+    let mut enable = choices::Names::new();
+    enable.insert("restore".into(), true.into());
+    choices::write(&data.0, enable).unwrap();
+    let file = data.0.join("files-session.json");
+    let session = Arc::new(Session::default());
+    let pending = Mutex::new(Some(Keeping {
+        views: Some(b"{}".to_vec()),
+        session: Arc::downgrade(&session),
+    }));
+    drop(session);
+    // The next session is already there. An empty session would remove it.
+    std::fs::write(&file, b"next").unwrap();
+    write_kept(&pending, &Mutex::new(()), &data.0);
+    assert_eq!(std::fs::read(&file).unwrap(), b"next");
+    assert_eq!(std::fs::read(data.0.join(kept::FILE)).unwrap(), b"{}");
 }
 /// The settings in Sable's folder, if they can be read.
 pub fn settings(data: &Path) -> Option<Preferences> {

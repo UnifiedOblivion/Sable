@@ -42,6 +42,7 @@ mod menu;
 mod moving;
 mod outside;
 mod pictures;
+mod session;
 mod spoken;
 #[cfg(test)]
 pub mod stage;
@@ -58,6 +59,8 @@ use hear::{News, Watched};
 pub use input::order_of_dates;
 use kept::Kept;
 use outside::Asked;
+pub(crate) use session::forget_session;
+use session::Session;
 use turns::Turns;
 use work::Work;
 
@@ -187,6 +190,8 @@ struct Manager {
     backdrop: Option<Backdrop>,
     motion: bool,
     kept: Kept,
+    /// The last window that was closed, also while the process stays ready.
+    session: Option<Arc<Session>>,
     /// What the user has chosen for every window, as all of them have it.
     chosen: Choices,
     /// The letters of the drives that are left alone.
@@ -261,15 +266,20 @@ fn leads_to(ask: &Ask, start: Place) -> (PathBuf, Vec<std::ffi::OsString>) {
 struct Begin {
     prefs: Option<Preferences>,
     kept: Kept,
+    session: Option<Session>,
     choices: Choices,
+    apart: Vec<char>,
     profile: Option<PathBuf>,
 }
 impl Begin {
     fn read(data: Option<&Path>) -> Self {
+        let (choices, found) = data.map(choices::read).unwrap_or_default();
         Self {
             prefs: data.and_then(work::settings),
             kept: data.map(Kept::read).unwrap_or_default(),
-            choices: data.map(|d| choices::read(d).0).unwrap_or_default(),
+            session: data.and_then(|d| Session::read(d, choices.restore, found)),
+            choices,
+            apart: platform_win::apart::now(),
             profile: Home::Profile.path(),
         }
     }
@@ -283,6 +293,8 @@ impl Manager {
         let begin = std::thread::spawn(move || Begin::read(own.as_deref()));
         let mut work = Work::new(post.clone(), data);
         work.places();
+        // A window of just Home or This PC may never read a folder.
+        work.watch_settings();
         let renderer = Rc::new(Renderer::new()?);
         let begin = begin.join().unwrap_or_default();
         work.held = begin.kept.held;
@@ -313,8 +325,9 @@ impl Manager {
             menus: menu::Menus::new(&prefs),
             prefs,
             kept: begin.kept,
+            session: begin.session.map(Arc::new),
             chosen: begin.choices,
-            apart: platform_win::apart::now(),
+            apart: begin.apart,
             looked: now(),
             stale: false,
             watched: vec![],
@@ -380,6 +393,7 @@ impl Manager {
             lens: 0.,
         });
         let mut shared = self.shared.borrow_mut();
+        shared.saved_filters.clone_from(&prefs.files_filters);
         (shared.day_first, shared.whole_day) = input::order_of_dates();
         drop(shared);
         self.dress_menu(theme, opaque);
@@ -414,10 +428,23 @@ impl Manager {
     }
     /// The same, and it is shown later.
     fn open(&mut self, ask: Ask) -> Result<HWND> {
-        let (folder, names) = leads_to(&ask, self.chosen.start);
+        // A second Win+E can arrive before the first folder has loaded.
+        // Only the invisible warm-up window has no user waiting for it.
+        let first = !self
+            .windows
+            .iter()
+            .any(|w| w.waits.is_none() || w.own || !w.asked.is_empty());
         let hwnd = self.window(None, self.kept.size, None)?;
         if let Some(i) = self.at(hwnd) {
-            self.windows[i].files.show(&folder, names)
+            let files = &mut self.windows[i].files;
+            let session = self
+                .session
+                .as_ref()
+                .filter(|_| first && self.chosen.restore && ask == Ask::Home);
+            if !session.is_some_and(|s| s.restore(files, &self.apart)) {
+                let (folder, names) = leads_to(&ask, self.chosen.start);
+                files.show(&folder, names)
+            }
         }
         self.serve(hwnd);
         Ok(hwnd)
@@ -834,10 +861,36 @@ impl Manager {
     fn is_leaving(&self) -> bool {
         self.leaving.as_ref().is_some_and(leaving::is_set)
     }
+    fn last_shown(&self) -> Option<usize> {
+        self.windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| w.waits.is_none())
+            .max_by(|a, b| a.1.used.total_cmp(&b.1.used))
+            .map(|(i, _)| i)
+    }
+    /// Windows can terminate the process as soon as the last window
+    /// returns from WM_ENDSESSION. Flush before returning, once per app.
+    fn end_session(&mut self, hwnd: HWND) {
+        if !self.chosen.restore {
+            return;
+        }
+        if let Some(i) = self.last_shown().filter(|i| self.windows[*i].hwnd == hwnd) {
+            self.remember_window(i);
+            self.work.flush_kept();
+        }
+    }
     /// Everybody should leave: a new version waits, or Sable is removed.
     fn leave(&mut self) {
-        while !self.windows.is_empty() {
-            self.close(self.windows.len() - 1)
+        // A bulk exit should leave the most recently used window last.
+        let keep = self.last_shown();
+        for i in (0..self.windows.len()).rev() {
+            if Some(i) != keep {
+                self.let_go(i);
+            }
+        }
+        if !self.windows.is_empty() {
+            self.close(0);
         }
     }
     fn go_to_rest(&mut self) {

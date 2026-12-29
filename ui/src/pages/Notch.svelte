@@ -14,6 +14,7 @@
   import Toggle from '../Toggle.svelte'
   import Range from '../Range.svelte'
   import Choice from '../Choice.svelte'
+  import TrayApps from './TrayApps.svelte'
   import { SHOULDERS } from '../NotchPreview.svelte'
   import { WIDGETS, ms, options, px, settings, type Item } from '../settings'
   import { HUB_DEFAULTS, HUB_MOST, HUB_TIMERS, HUB_TOOLS, NOTCH_ORDER, NOTCH_PARTS, WIDGET_NAMES, hubKey, hubName, temperature, tiles, type HubAction, type HubItem, type NotchPart, type Prefs } from '../shell'
@@ -164,6 +165,7 @@
     <Toggle field="hub_player_beside" label="Player with favorites" hint="While something plays, playback controls sit above one row of favorites. Turn off to have the two take turns."/>
     <Toggle field="hub_prefer_shortcuts" label="Keep shortcuts in front" off={prefs.hub_player_beside} hint="While media is available, choose Player in the Hub to see playback controls."/>
   </section>
+  <TrayApps/>
 {:else if chapter === 'Voice'}
   <h2>Vocal visualizer</h2>
   <div class="cards visuals" id="s-visualizer" class:found={s.found === 'visualizer'}>

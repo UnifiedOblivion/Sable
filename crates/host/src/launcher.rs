@@ -1719,7 +1719,7 @@ impl Launcher {
                 self.answer.as_ref().map_or("", |a| a.text.as_str()),
                 "Enter",
             ),
-            Hit::Look(on) => self.look_words(on),
+            Hit::Look(on) => return self.look_words(on),
             Hit::Row(_) | Hit::Toggle(_) | Hit::PreviewToggle | Hit::Divider | Hit::Menu(_) => {
                 ("", "")
             }

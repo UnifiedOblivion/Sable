@@ -593,6 +593,13 @@ pub fn folder_list(card: &Glance, frame: Frame) -> Tree {
                 e
             }
             In(Press::Fetch) => list.add(0, Part::Button, "fetch", card.button().into(), at),
+            In(p @ (Press::Out | Press::Member(_))) => list.add(
+                0,
+                Part::Button,
+                &format!("zip {p:?}"),
+                card.preview_name(p),
+                at,
+            ),
             In(_) => continue,
             Back => list.add(0, Part::Button, "back", glance::BACK.into(), at),
             Open => list.add(0, Part::Button, "open", glance::OPEN.into(), at),

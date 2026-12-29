@@ -115,6 +115,19 @@ fn what_is_in_a_file_is_found_and_said() {
     })
 }
 
+#[test]
+fn a_zip_preview_reads_the_directory_and_rejects_bogus_content() {
+    on_stage(|| {
+        let mut a = Asker::new("zip-look");
+        let mut empty = [0; 22];
+        empty[..4].copy_from_slice(b"PK\x05\x06");
+        let (_, body) = a.look("empty.ZIP", &empty);
+        assert!(matches!(body, Body::Archive(dir) if dir.entries.is_empty() && dir.total == 0));
+        let (_, body) = a.look("bad.zip", b"not a zip");
+        assert!(matches!(body, Body::Icon(..)));
+    });
+}
+
 /// What is only online is not opened by looking at it. Only the attribute can
 /// be made here, and Windows leaves it as it was when a file has been read.
 #[test]

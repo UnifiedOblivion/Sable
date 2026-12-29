@@ -10,6 +10,7 @@
   import SettingIcon from '../SettingIcon.svelte'
   import Notice from '../Notice.svelte'
   import Icon from '../Icon.svelte'
+  import SavedFilters from './SavedFilters.svelte'
   import { settings } from '../settings'
   import { answer } from '../motion'
   import { send, type FilesChoices, type FolderOpening } from '../shell'
@@ -37,7 +38,7 @@
   }
 
   // ---- What was chosen ----
-  const plain: FilesChoices = { start: 'home', tabs: false, ready: true, rows: 'middle', view: 'details', group: 'none',
+  const plain: FilesChoices = { start: 'home', restore: false, tabs: false, ready: true, rows: 'middle', view: 'details', group: 'none',
     hidden: false, system: false, endings: true, windows_icons: false, pictures: true, network: true }
   // What was moved here and is not said back yet, so an answer to an older click never undoes a newer one.
   let mine = $state<Partial<FilesChoices>>({})
@@ -60,6 +61,18 @@
     : files.found === 'held' ? 'Another app is using Files settings. What you see here may be out of date.'
     : files.found === 'lost' ? 'Files settings were damaged and have been reset to defaults. The damaged file was kept alongside them.'
     : files.found === 'copied' ? 'Files settings were damaged. The last good backup is in use.' : '')
+
+  // ---- What a filter takes ----
+  /** What can be typed, and what it finds. What stands on one line is tried apart. */
+  const terms: [string[], string][] = [
+    [['budget 2026'], 'Names with every word in them, in any order.'],
+    [['*.pdf', 'plan-??.docx'], 'Whole names. * stands for any text, and ? for one character.'],
+    [['ext:jpg,png'], 'Files with any of these extensions.'],
+    [['kind:file', 'kind:folder'], 'Only files, or only folders.'],
+    [['size:>10MB'], 'Files larger than 10 MB. Size and date also take <, <=, =, and >=.'],
+    [['modified:>=2026-01-01'], 'Items changed on or after this date.'],
+    [['report ext:pdf'], 'Separate words and filters with spaces. Results match all of them.'],
+  ]
 
   // ---- Drives ----
   // While the list is damaged nothing is sent for a single switch. It is made here, from what is still
@@ -140,8 +153,11 @@
 
 <h2>How folders open</h2>
 <section>
-  <Row id="files_start" label="Start page" off={!files} hint="What opens when no folder is specified, such as with Windows + E.">
+  <Row id="files_start" label="Start page" off={!files} hint={chosen.restore ? 'What opens when no folder is specified and there are no tabs to restore.' : 'What opens when no folder is specified, such as with Windows + E.'}>
     <Segmented label="Start page" value={chosen.start} options={[{ value: 'home', label: 'Home' }, { value: 'this_pc', label: 'This PC' }]} onchange={start => choose({ start })}/>
+  </Row>
+  <Row id="files_restore" label="Restore tabs and splits" off={!files} hint="When no Files window is open, reopen up to 32 local tabs and their split panes from your last window. Opening a specific folder always opens that folder instead.">
+    <Switch label="Restore tabs and splits" checked={chosen.restore} onchange={restore => choose({ restore })}/>
   </Row>
   <Row id="files_tabs" label="Open folders in" off={!files} hint={chosen.tabs ? 'Folders opened by other apps open as a tab in your last window. A folder that’s already open comes to the front.' : 'Folders opened by other apps open in a new window. A folder that’s already open comes to the front.'}>
     <Segmented label="Open folders in" value={chosen.tabs ? 'tabs' : 'windows'} options={[{ value: 'windows', label: 'New windows' }, { value: 'tabs', label: 'Tabs' }]} onchange={v => choose({ tabs: v === 'tabs' })}/>
@@ -193,6 +209,19 @@
   </Row>
   <Row id="files_online" label="Online-only files" hint="Not downloaded automatically for thumbnails or previews. They download only when you choose “Download to preview” or open them."><span class="fact"><Icon name="lock" size={14}/>Always</span></Row>
 </section>
+
+<h2>Find files</h2>
+<section>
+  <Row label="Filter a folder" hint="Press Ctrl + F in Files and start typing. Press it again to include subfolders."/>
+  <!-- Folded, so the page stays short. A search for it in Settings unfolds it. -->
+  <details class="tuning" id="s-files_filters" class:found={s.found === 'files_filters'}>
+    <summary>Filters you can type<span>Name, type, size, and date</span><Icon name="down" size={15}/></summary>
+    <dl class="terms">
+      {#each terms as [typed, finds] (finds)}<div><dt>{#each typed as one (one)}<code>{one}</code>{/each}</dt><dd>{finds}</dd></div>{/each}
+    </dl>
+  </details>
+</section>
+<SavedFilters/>
 
 {:else}
 <h2>Drives left alone</h2>
@@ -254,5 +283,15 @@
   .look {position:absolute;inset:0;width:100%;height:100%;fill:#8d8d96}
   .look .sign {fill:var(--live)}
   .look .more {fill:#55555d}
+  /* All that is typed is as wide as the longest of it, so what it finds lines up. */
+  .terms {display:grid;grid-template-columns:max-content minmax(0,1fr);column-gap:24px;margin:0;padding:8px var(--row-x,16px) 12px;border-top:1px solid var(--border-subtle);font-size:12.5px;line-height:18px}
+  .terms>div {display:grid;grid-template-columns:subgrid;grid-column:1/-1;align-items:baseline;padding:5px 0}
+  dt {display:flex;flex-wrap:wrap;gap:2px 14px;min-width:0}
+  code {font:500 12px/18px var(--face-mono);color:var(--text);overflow-wrap:anywhere;user-select:text}
+  dd {min-width:0;margin:0;color:var(--text-2);text-wrap:pretty}
+  @media(max-width:640px) {
+    .terms {grid-template-columns:minmax(0,1fr)}
+    .terms>div {row-gap:1px;padding:7px 0}
+  }
   .fact {display:inline-flex;align-items:center;gap:6px;flex:none;color:var(--text-2);font-size:13px}
 </style>

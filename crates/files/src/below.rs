@@ -103,12 +103,6 @@ impl Below {
         self.ticket.take().map(Want::Stop)
     }
 }
-/// A word with one of these is for the whole of a name, and another letter in
-/// it may find what was not found before.
-fn is_pattern(text: &str) -> bool {
-    text.contains(['*', '?'])
-}
-
 impl Pane {
     /// There is something below what it shows.
     pub(crate) fn may_look_below(&self) -> bool {
@@ -223,8 +217,9 @@ impl Pane {
             wants.extend(self.show_here(now, room));
             return wants;
         }
-        let more = !b.asked.trim().is_empty() && text.starts_with(&b.asked);
-        if more && !is_pattern(text) && !b.reached.full {
+        // Completing a condition can admit names the prior pass never
+        // returned, even though the new text starts with the old text.
+        if crate::folder::can_narrow(&b.asked, text) && !b.reached.full {
             b.due = None;
             return vec![];
         }

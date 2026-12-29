@@ -129,6 +129,8 @@ pub struct Shared {
     /// What the user has chosen for all windows. Changed by
     /// [`Shared::choose`].
     pub choices: Choices,
+    /// Filters explicitly assigned to Alt+1 through Alt+9 in Settings.
+    pub saved_filters: Vec<String>,
     /// The day is written before the month, and hours run to 24.
     pub day_first: bool,
     pub whole_day: bool,

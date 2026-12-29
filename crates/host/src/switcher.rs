@@ -3,7 +3,7 @@
 use super::*;
 use chord::SwitchEvent;
 use platform_win::preferences::{Preferences, SwitcherScope};
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, sync::Arc};
 use window_preview::Rect;
 use windows::Win32::Graphics::Dwm::*;
 
@@ -42,7 +42,9 @@ fn masked(p: &Preferences) -> bool {
     p.preview_private || p.switcher_private
 }
 
-fn entries(bar: &Launcher, origin: usize) -> Vec<Entry> {
+type WindowApps<'a> = HashMap<(usize, u32), &'a discovery::Application>;
+
+fn entries(bar: &Launcher, origin: usize, reverse: bool) -> Option<(Vec<Entry>, usize)> {
     let p = &bar.prefs;
     let list = discovery::switch_windows(
         origin,
@@ -52,13 +54,14 @@ fn entries(bar: &Launcher, origin: usize) -> Vec<Entry> {
     );
     // Discovery already matched open windows to applications. Don't extract
     // icons from executables, launch workers or ask other apps on a keypress.
-    let apps: std::collections::HashMap<_, _> = bar
+    let apps: WindowApps<'_> = bar
         .inventory
         .apps
         .iter()
         .flat_map(|app| app.windows.iter().map(move |&key| (key, app)))
         .collect();
-    list.into_iter()
+    let mut items = list
+        .into_iter()
         .map(|w| {
             let app = apps.get(&(w.raw, w.pid));
             let icon = app.and_then(|a| bar.icons.as_ref()?.images.get(&a.id).cloned());
@@ -74,35 +77,148 @@ fn entries(bar: &Launcher, origin: usize) -> Vec<Entry> {
                     .unwrap_or_else(|| "Window".into()),
             }
         })
-        .collect()
+        .collect();
+    let selected = start(
+        &mut items,
+        origin,
+        reverse,
+        p.switcher_grouped.then_some(&apps),
+    )?;
+    Some((items, selected))
 }
 
 // Floating always-on-top windows can precede the foreground in Z order.
 // Put the starting window first without disturbing the order of the others.
-fn start(items: &mut [Entry], origin: usize, reverse: bool) -> Option<usize> {
-    let last = items.len().checked_sub(1)?;
+fn start(
+    items: &mut Vec<Entry>,
+    origin: usize,
+    reverse: bool,
+    group_by: Option<&WindowApps<'_>>,
+) -> Option<usize> {
+    let count = items.len();
+    let last = count.checked_sub(1)?;
     let active = items.iter().position(|e| e.raw == origin);
     if let Some(i) = active {
         items[..=i].rotate_right(1);
     }
-    Some(if reverse {
+    let mut selected = if reverse {
         last
     } else {
         usize::from(active.is_some()).min(last)
-    })
+    };
+    if let Some(apps) = group_by {
+        // Borrow inventory IDs only while building the snapshot. Both the
+        // groups and their members follow first appearance. An unknown window
+        // always gets a place of its own, even if another has the same PID.
+        let mut positions = HashMap::new();
+        let mut groups: Vec<Vec<Entry>> = Vec::new();
+        for item in items.drain(..) {
+            let id = apps
+                .get(&(item.raw, item.pid))
+                .map(|app| app.id.as_str())
+                .filter(|id| !id.is_empty());
+            let next = groups.len();
+            let index = id.map_or(next, |id| *positions.entry(id).or_insert(next));
+            if index == next {
+                groups.push(vec![item]);
+            } else {
+                groups[index].push(item);
+            }
+        }
+        // Only the opening Tab jumps to another app's most recent window.
+        // A single app keeps ordinary window switching in either direction.
+        if let [first, .., previous] = groups.as_slice() {
+            if reverse {
+                selected = count - previous.len();
+            } else if active.is_some() {
+                selected = first.len();
+            }
+        }
+        items.extend(groups.into_iter().flatten());
+    }
+    Some(selected)
 }
 
-fn step(at: usize, count: usize, columns: usize, key: SwitchEvent) -> usize {
+fn step(at: usize, count: usize, columns: usize, page: usize, key: SwitchEvent) -> usize {
     use SwitchEvent::*;
     match key {
         Next | Right => (at + 1) % count,
         Previous | Left => (at + count - 1) % count,
-        Up | Down if columns >= count => step(at, count, 1, if key == Up { Left } else { Right }),
+        Home => 0,
+        End => count - 1,
+        PageUp => at.saturating_sub(page),
+        PageDown => (at + page).min(count - 1),
+        Up | Down if columns >= count => {
+            step(at, count, 1, page, if key == Up { Left } else { Right })
+        }
         Up if at >= columns => at - columns,
         Up => at + (count - 1 - at) / columns * columns,
         Down if at + columns < count => at + columns,
         Down => at % columns,
         _ => at,
+    }
+}
+
+// The hook supplies ASCII. Compare in place, including when a later occurrence
+// starts a word and the first one was inside another word.
+fn find_rank(name: &str, query: &str) -> Option<u8> {
+    if query.is_empty() {
+        return Some(0);
+    }
+    let mut rank = None;
+    for (i, part) in name.as_bytes().windows(query.len()).enumerate() {
+        if part.eq_ignore_ascii_case(query.as_bytes()) {
+            if i == 0 {
+                return Some(0);
+            }
+            if !name[..i].ends_with(char::is_alphanumeric) {
+                return Some(1);
+            }
+            rank = Some(2);
+        }
+    }
+    rank
+}
+
+// Only this gesture owns the query. Sort indices, never the visible snapshot.
+#[derive(Default)]
+struct Finder {
+    query: String,
+    matches: Vec<(u8, usize)>,
+    changed: bool,
+}
+
+impl Finder {
+    fn refresh(&mut self, entries: &[Entry], private: bool, selected: usize) -> usize {
+        self.changed = true;
+        self.matches.clear();
+        for (i, entry) in entries.iter().enumerate() {
+            let app = find_rank(&entry.app, &self.query);
+            let rank = if private || app == Some(0) {
+                app
+            } else {
+                app.into_iter()
+                    .chain(find_rank(&entry.title, &self.query))
+                    .min()
+            };
+            if let Some(rank) = rank {
+                self.matches.push((rank, i));
+            }
+        }
+        if self.query.is_empty() {
+            return selected;
+        }
+        self.matches.sort_unstable();
+        self.matches.first().map_or(selected, |&(_, i)| i)
+    }
+
+    fn move_to(&self, selected: usize, page: usize, key: SwitchEvent) -> usize {
+        let Some(at) = self.matches.iter().position(|&(_, i)| i == selected) else {
+            return selected;
+        };
+        // Search results are a ranked list. The full grid stays in place.
+        let next = step(at, self.matches.len(), 1, page, key);
+        self.matches[next].1
     }
 }
 
@@ -162,6 +278,7 @@ struct Panel {
     win: Window,
     first: usize,
     drawn: Option<usize>,
+    match_count: Option<usize>,
     born: f64,
     alpha: u8,
 }
@@ -170,6 +287,7 @@ struct Session {
     origin: usize,
     entries: Vec<Entry>,
     selected: usize,
+    find: Option<Finder>,
     layout: face::Layout,
     bounds: RECT,
     scale: f32,
@@ -182,6 +300,91 @@ struct Session {
 }
 
 impl Session {
+    fn navigate(&mut self, key: SwitchEvent) {
+        use SwitchEvent::*;
+        match (&mut self.find, key) {
+            (None, Find) => self.find = Some(Finder::default()),
+            (Some(f), Character(c)) => f.query.push(c.to_ascii_lowercase()),
+            (Some(f), Backspace) => {
+                if f.query.pop().is_none() {
+                    return;
+                }
+            }
+            (Some(f), _) if !f.query.is_empty() => {
+                self.selected = f.move_to(self.selected, self.layout.slots.len(), key);
+                return;
+            }
+            _ => {
+                self.selected = step(
+                    self.selected,
+                    self.entries.len(),
+                    self.layout.columns,
+                    self.layout.slots.len(),
+                    key,
+                );
+                return;
+            }
+        }
+        if let Some(f) = &mut self.find {
+            self.selected = f.refresh(&self.entries, self.private, self.selected);
+        }
+    }
+
+    fn target(&self) -> Option<&Entry> {
+        if self.find.as_ref().is_some_and(|f| f.matches.is_empty()) {
+            return None;
+        }
+        self.entries.get(self.selected)
+    }
+
+    fn choose(&mut self, i: usize, press: bool) -> bool {
+        if i >= self.entries.len() {
+            return false;
+        }
+        if press {
+            // A click or an explicit accessibility invocation can still
+            // choose any visible window, even when nothing matches.
+            self.find = None;
+        } else if self
+            .find
+            .as_ref()
+            .is_some_and(|f| !f.query.is_empty() && !f.matches.iter().any(|&(_, j)| j == i))
+        {
+            // Passing over a nonmatch must not change what Alt-up accepts.
+            return false;
+        }
+        self.selected = i;
+        true
+    }
+
+    fn match_count(&self) -> Option<usize> {
+        self.find
+            .as_ref()
+            .filter(|f| !f.query.is_empty())
+            .map(|f| f.matches.len())
+    }
+
+    fn announcement(&self) -> String {
+        let Some(entry) = self.target() else {
+            return "No matches. Release Alt to cancel".into();
+        };
+        let mut label = format!(
+            "{}, {} of {}",
+            entry.label(self.selected),
+            self.selected + 1,
+            self.entries.len()
+        );
+        if entry.minimized {
+            label.push_str(", Minimized");
+        }
+        match self.match_count() {
+            Some(1) => label.push_str(", 1 match"),
+            Some(n) => label.push_str(&format!(", {n} matches")),
+            None => {}
+        }
+        label
+    }
+
     fn first(&self) -> usize {
         let count = self.layout.slots.len();
         self.selected / count * count
@@ -208,13 +411,22 @@ impl Session {
                 win: window_preview::window()?,
                 first: usize::MAX,
                 drawn: None,
+                match_count: None,
                 born: t,
                 alpha: 0,
             });
         }
+        // A miss keeps the last position but presents no selection, including
+        // to UI Automation. Only speak a changed selection or match count.
+        let chosen = self.target().map(|_| self.selected);
+        let match_count = self.match_count();
         let panel = self.panel.as_mut().unwrap();
-        let changed = panel.drawn != Some(self.selected);
-        if !changed && panel.alpha == 255 {
+        let selection_changed = panel.drawn != chosen;
+        let announce = selection_changed || panel.match_count != match_count;
+        let redraw = first != panel.first
+            || selection_changed
+            || self.find.as_ref().is_some_and(|f| f.changed);
+        if !redraw && panel.alpha == 255 {
             return Ok(false);
         }
         let alpha = if instant {
@@ -241,7 +453,7 @@ impl Session {
                 p.show(alpha);
             }
         }
-        if changed {
+        if redraw {
             let live: Vec<_> = panel.pictures.iter().map(Option::is_some).collect();
             renderer.frame(&mut panel.cache, self.bounds, self.scale, |c| {
                 face::draw(
@@ -252,15 +464,21 @@ impl Session {
                     self.selected,
                     first,
                     &live,
+                    self.find
+                        .as_ref()
+                        .map(|f| (f.query.as_str(), f.matches.len())),
                 )
             })?;
+            if let Some(f) = &mut self.find {
+                f.changed = false;
+            }
         }
         panel
             .cache
             .as_ref()
             .unwrap()
             .submit(hwnd, self.bounds, alpha)?;
-        if panel.drawn.is_none() {
+        if panel.alpha == 0 {
             unsafe {
                 SetWindowPos(
                     hwnd,
@@ -274,8 +492,9 @@ impl Session {
             }
         }
         panel.alpha = alpha;
-        panel.drawn = Some(self.selected);
-        Ok(changed)
+        panel.drawn = chosen;
+        panel.match_count = match_count;
+        Ok(announce)
     }
 }
 
@@ -345,8 +564,7 @@ impl App {
     fn begin_switch(&mut self, reverse: bool) -> Option<Session> {
         let t = now();
         let origin = unsafe { GetForegroundWindow() }.0 as usize;
-        let mut items = entries(&self.bar, origin);
-        let selected = start(&mut items, origin, reverse)?;
+        let (items, selected) = entries(&self.bar, origin, reverse)?;
         let monitor = Monitor::current(false)
             .ok()
             .or_else(|| self.screens.get(self.active).map(Screen::monitor))?;
@@ -367,6 +585,7 @@ impl App {
             origin,
             entries: items,
             selected,
+            find: None,
             layout,
             bounds,
             scale,
@@ -383,7 +602,9 @@ impl App {
         let Some(session) = self.switcher.0.take() else {
             return;
         };
-        let e = &session.entries[session.selected];
+        let Some(e) = session.target() else {
+            return;
+        };
         let (raw, pid) = (e.raw, e.pid);
         let front = unsafe { GetForegroundWindow() }.0 as usize;
         if raw == session.origin || (front != 0 && front != session.origin) {
@@ -421,7 +642,7 @@ impl App {
             SwitchEvent::Accept => self.accept_switch(),
             _ => {
                 if let Some(s) = &mut self.switcher.0 {
-                    s.selected = step(s.selected, s.entries.len(), s.layout.columns, key);
+                    s.navigate(key);
                 } else if matches!(key, SwitchEvent::Next | SwitchEvent::Previous) {
                     self.close_preview(true);
                     self.switcher.0 = self.begin_switch(key == SwitchEvent::Previous);
@@ -437,11 +658,7 @@ impl App {
 
     pub(super) fn switch_choose(&mut self, i: usize, press: bool) {
         if let Some(s) = &mut self.switcher.0 {
-            if i >= s.entries.len() {
-                return;
-            }
-            s.selected = i;
-            if press {
+            if s.choose(i, press) && press {
                 chord::cancel_switcher();
                 self.accept_switch();
             }
@@ -499,15 +716,7 @@ impl App {
             self.reduce || !self.bar.prefs.fades,
         ) {
             Ok(true) => {
-                let mut label = format!(
-                    "{}, {} of {}",
-                    s.entries[s.selected].label(s.selected),
-                    s.selected + 1,
-                    s.entries.len()
-                );
-                if s.entries[s.selected].minimized {
-                    label.push_str(", Minimized");
-                }
+                let label = s.announcement();
                 self.announce_as(&label, access::Say::Place);
             }
             Ok(false) => {}

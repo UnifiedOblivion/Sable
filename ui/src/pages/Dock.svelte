@@ -60,6 +60,9 @@
 
   // Window switcher
   const layouts = { Grid: 'Show window thumbnails in rows.', Strip: 'Keep every window in one horizontal row.', List: 'Show app icons and full titles in a vertical list.' }
+  /** What the keys do while it is open. Two keys on one line do the same thing in two directions. */
+  const switcherKeys: [string[], string][] = [[['Shift+Tab'], 'Go back'], [['Arrows'], 'Move'], [['Home', 'End'], 'First or last window'],
+    [['Page Up', 'Page Down'], 'Previous or next page'], [['Enter'], 'Switch'], [['Esc'], 'Cancel'], [['Space'], 'Find an app or title']]
 
   // Clock and weather
   let city = $state<string | null>(null)
@@ -254,8 +257,15 @@
   </section>
   <h2>Window switcher</h2>
   <section>
-    <Toggle field="switcher_enabled" label="Replace Alt+Tab" hint="Switch open windows with Left Alt+Tab. Release Left Alt to switch, add Shift to go back, use arrows to move, click or press Enter to choose, or press Esc to cancel. Ctrl+Alt+Tab and Right Alt+Tab stay with Windows."/>
+    <Toggle field="switcher_enabled" label="Replace Alt+Tab" hint="Switch open windows with Left Alt+Tab. Release Left Alt or click a window to switch. Ctrl+Alt+Tab and Right Alt+Tab stay with Windows."/>
     <Notice inset tone="bad" text={prefs.switcher_enabled && snapshot.switcher_available === false ? 'Sable could not start the Alt+Tab switcher. Windows Alt+Tab is still active.' : ''}/>
+    <!-- Only where they work: with the switch off, or refused, Windows has its own. -->
+    {#if prefs.switcher_enabled && snapshot.switcher_available !== false}
+      <ul class="keys" aria-label="Keys while the switcher is open">
+        {#each switcherKeys as [keys, what] (what)}<li>{#each keys as key (key)}<kbd>{key}</kbd>{/each}<span>{what}</span></li>{/each}
+        <li class="find">To find a window, keep holding Left Alt after Tab and press Space. Type letters A–Z or numbers, and use Backspace to edit. Tab and Shift+Tab move between matches. Release Left Alt to switch, or to cancel if nothing matches.</li>
+      </ul>
+    {/if}
     <Row id="switcher_layout" label="Layout" off={!prefs.switcher_enabled} hint={layouts[prefs.switcher_layout]}>
       <span class="layouts"><Pictures label="Switcher layout" value={prefs.switcher_layout} options={[{ value: 'Grid', label: 'Grid' }, { value: 'Strip', label: 'Strip' }, { value: 'List', label: 'List' }]} onchange={switcher_layout => s.change({ switcher_layout })}>
         {#snippet art(value)}
@@ -269,6 +279,7 @@
     <Choice field="switcher_size" label="Switcher size" off={!prefs.switcher_enabled} items={[['Compact', 'Compact'], ['Standard', 'Standard'], ['Large', 'Large']]} hint="Adjust how large each window card or row appears."/>
     <Choice field="switcher_scope" label="Windows shown" off={!prefs.switcher_enabled} items={[['All', 'All displays'], ['Display', 'Active display']]}
       hint={prefs.switcher_scope === 'Display' ? 'Show only windows on the display with focus.' : 'Show open windows on the current desktop across every display.'}/>
+    <Toggle field="switcher_grouped" label="Group windows by app" off={!prefs.switcher_enabled} hint="Keep each app’s windows together. The first press of Alt+Tab goes to another app when one is open."/>
     <Toggle field="switcher_minimized" label="Include minimized windows" off={!prefs.switcher_enabled} hint="Keep minimized windows in the switcher so you can restore them with Alt+Tab."/>
     <Toggle field="switcher_private" label="Private switcher" off={!prefs.switcher_enabled}
       hint={prefs.preview_private ? 'Private previews is on, so thumbnails and titles are already hidden.' : 'Replace window titles and thumbnails with app icons and window numbers.'}/>
@@ -280,8 +291,16 @@
   .pair {display:flex;gap:8px;flex:none}
   .gap {display:block;width:22px;height:40px;border-radius:5px;background:repeating-linear-gradient(135deg,rgb(var(--text-rgb) / .16) 0 1px,transparent 1px 5px)}
   .gap.rule {width:14px;background:linear-gradient(90deg,transparent calc(50% - .75px),rgb(var(--text-rgb) / .5) 0 calc(50% + .75px),transparent 0)}
-  /* Rows part from one another by themselves, and here a notice stands between two. */
-  section :global(.notice+.row::before) {content:"";position:absolute;inset:0 var(--row-x,16px) auto;border-top:1px solid var(--border-subtle)}
+  /* Rows part from one another by themselves, and here a notice or the keys stand between two. */
+  section :global(.notice+.row::before),.keys+:global(.row::before) {content:"";position:absolute;inset:0 var(--row-x,16px) auto;border-top:1px solid var(--border-subtle)}
+  /* A key keeps its words beside it, and what has no room goes to the next line whole. */
+  .keys {display:flex;flex-wrap:wrap;gap:8px 18px;margin:0;padding:2px var(--row-x,16px) 14px;list-style:none;font-size:12.5px;line-height:20px;color:var(--text-2)}
+  .keys li {display:flex;align-items:center;gap:5px;min-width:0}
+  .keys kbd {flex:none;min-width:0;padding:2px 6px;font-size:11.5px;line-height:16px;color:var(--text)}
+  .keys span {margin-left:2px}
+  /* What Space begins takes more than a key's few words, so it has a line of its own. */
+  .keys .find {display:block;flex:0 0 100%;padding-right:max(0px,100% - 72ch)}
+  @media(max-width:960px) {.keys {padding-inline:13px}}
   /* The words give way before a picture goes to a second line. */
   .layouts {flex:none;max-width:100%}
   .layout {position:absolute;inset:0;width:100%;height:100%;fill:#8d8d96}

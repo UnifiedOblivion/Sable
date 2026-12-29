@@ -513,6 +513,11 @@ impl Glance {
         }
         Some((name, said))
     }
+    pub fn preview_name(&self, what: Press) -> String {
+        self.look
+            .as_ref()
+            .map_or_else(String::new, |l| l.view.name_of(what))
+    }
     /// The same for the file that is looked at, with what of a text is in
     /// sight.
     pub fn look_spoken(&self) -> Option<(String, Option<String>)> {

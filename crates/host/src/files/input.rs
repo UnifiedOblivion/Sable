@@ -18,6 +18,14 @@ pub fn mods() -> Mods {
         alt: down(VK_MENU),
     }
 }
+/// Windows collects Alt+numpad digits into a character. Do not also
+/// treat those digits as the top-row shortcuts for saved filters.
+pub fn shortcut(k: VIRTUAL_KEY, m: Mods) -> Option<Key> {
+    if m.alt && !m.ctrl && (VK_NUMPAD0.0..=VK_NUMPAD9.0).contains(&k.0) {
+        return None;
+    }
+    key(k)
+}
 /// What a key is. Letters and signs go by the layout the person types in.
 pub fn key(k: VIRTUAL_KEY) -> Option<Key> {
     Some(match k {
@@ -87,6 +95,23 @@ pub fn order_of_dates() -> (bool, bool) {
     };
     // 0 is month, day, year. The others begin with the day or end with it.
     (ask(LOCALE_IDATE) == "1", ask(LOCALE_ITIME) == "1")
+}
+
+#[test]
+fn alt_codes_do_not_load_filters() {
+    let alt = Mods {
+        alt: true,
+        ctrl: false,
+        shift: false,
+    };
+    assert_eq!(shortcut(VK_NUMPAD1, alt), None);
+    assert_eq!(shortcut(VIRTUAL_KEY(0x31), alt), Some(Key::Letter('1')));
+    let ctrl = Mods {
+        alt: false,
+        ctrl: true,
+        shift: false,
+    };
+    assert_eq!(shortcut(VK_NUMPAD1, ctrl), key(VK_NUMPAD1));
 }
 
 #[test]

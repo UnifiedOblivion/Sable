@@ -1,5 +1,6 @@
 use super::*;
-use platform_win::insides::{Coding, Text};
+use crate::Key;
+use platform_win::insides::{Archive, Coding, Member, Text};
 
 fn renderer() -> Renderer {
     render::headless(8, 8).unwrap().0
@@ -299,4 +300,264 @@ fn what_is_known_stands_in_its_lines() {
     assert!(lines(vec![], 20., 2, wide).is_empty());
     assert_eq!(words::length(3725.4), "1:02:05");
     assert_eq!(words::length(59.6), "1:00")
+}
+
+/// A ZIP with these in it, of so many. A folder ends in a slash.
+fn zip(entries: &[(&str, u64)], total: u64) -> Body {
+    let member = |(path, size): &(&str, u64)| Member {
+        path: path.trim_end_matches('/').into(),
+        folder: path.ends_with('/'),
+        size: *size,
+    };
+    let entries = entries.iter().map(member).collect();
+    Body::Archive(Archive { entries, total })
+}
+fn few() -> Body {
+    let all = [
+        ("b/c/deep.txt", 5),
+        ("a10.txt", 1024),
+        ("a2.txt", 0),
+        ("b/", 0),
+        ("empty/", 0),
+    ];
+    zip(&all, 5)
+}
+fn in_zip(body: Body, at: Rect, r: &Renderer) -> View {
+    let mut v = View::default();
+    v.show(Some(facts("C:\\a\\one.zip", false)), 0.);
+    v.lay(at, 1., r, 0.);
+    let ticket = v.wants().0[0].ticket;
+    assert!(v.told(ticket, Told::Body(body), 0.));
+    v.still = true;
+    v.lay(at, 1., r, 0.);
+    v
+}
+/// What of a ZIP can be pressed, as a screen reader calls it.
+fn members(v: &View) -> Vec<String> {
+    let of_zip = |p: &Press| matches!(p, Press::Out | Press::Member(_));
+    let all = v.presses().into_iter().map(|p| p.0).filter(of_zip);
+    all.map(|p| v.name_of(p)).collect()
+}
+fn member(v: &View, name: &str) -> Press {
+    let mut all = v.presses().into_iter().map(|p| p.0);
+    all.find(|p| v.name_of(*p).starts_with(name)).unwrap()
+}
+#[test]
+fn a_zip_is_folders_first_and_those_that_only_a_name_tells_of_too() {
+    let r = renderer();
+    let v = in_zip(few(), AT, &r);
+    assert_eq!(
+        members(&v),
+        [
+            "b, Folder, 1 item",
+            "empty, Folder, 0 items",
+            "a2.txt, 0 B",
+            "a10.txt, 1.00 KB"
+        ]
+    );
+    assert!(v.spoken().contains("3 files, 1.00 KB unpacked, 2.00 KB"));
+    // The other slash, one too many, and a name that is there twice.
+    let odd = [("x\\y\\1.txt", 1), ("x//y/2.txt", 1), ("x/y/2.txt", 7)];
+    let mut v = in_zip(zip(&odd, 3), AT, &r);
+    v.press(member(&v, "x"));
+    v.press(member(&v, "y"));
+    assert_eq!(members(&v), ["Back to x", "1.txt, 1 B", "2.txt, 7 B"])
+}
+#[test]
+fn the_way_back_from_a_folder_in_a_zip_leads_to_where_it_lies() {
+    let r = renderer();
+    let names: Vec<String> = (0..60).map(|i| format!("d{i}/x/file.txt")).collect();
+    let all: Vec<_> = names.iter().map(|n| (n.as_str(), 5)).collect();
+    let mut v = in_zip(zip(&all, 60), AT, &r);
+    assert!(v.scrolls());
+    v.turn(700., false);
+    let folder = member(&v, "d28,");
+    v.press(folder);
+    v.lay(AT, 1., &r, 1.);
+    assert_eq!(members(&v), ["Back to one.zip", "x, Folder, 1 item"]);
+    assert!(v.top == 0. && !v.scrolls());
+    v.press(member(&v, "x"));
+    assert_eq!(members(&v), ["Back to d28", "file.txt, 5 B"]);
+    assert_eq!(v.adds(), "d28, x, 1 item");
+    // A file is not opened, and nobody is asked for it.
+    v.press(member(&v, "file"));
+    assert_eq!(members(&v).len(), 2);
+    v.press(Press::Out);
+    v.press(Press::Out);
+    v.lay(AT, 1., &r, 2.);
+    assert_eq!((v.top, v.stop()), (700., Some(folder)));
+    v.press(Press::Out);
+    assert_eq!(v.top, 700.);
+    assert_eq!(v.wants(), (vec![], vec![]));
+    // The lines come in once somebody looks, and only where things may move.
+    assert!(!v.step(0.007, 5.));
+    v.still = false;
+    v.press(folder);
+    assert!(v.step(0.007, 6.) && v.step(0.007, 6.05));
+    assert!(!v.step(0.007, 6.2))
+}
+#[test]
+fn the_keys_go_through_a_zip() {
+    let r = renderer();
+    let mut v = in_zip(few(), AT, &r);
+    let on = |v: &View| v.stop().map(|p| v.name_of(p)).unwrap_or_default();
+    let key = |v: &mut View, key: Key| {
+        assert!(v.key(key, false));
+        on(v)
+    };
+    assert_eq!(key(&mut v, Key::Up), "b, Folder, 1 item");
+    assert_eq!(key(&mut v, Key::Right), "c, Folder, 1 item");
+    assert_eq!(key(&mut v, Key::Up), "Back to one.zip");
+    assert_eq!(key(&mut v, Key::Up), "Back to one.zip");
+    assert_eq!(key(&mut v, Key::Down), "c, Folder, 1 item");
+    assert_eq!(key(&mut v, Key::Left), "b, Folder, 1 item");
+    assert_eq!(key(&mut v, Key::End), "a10.txt, 1.00 KB");
+    assert_eq!(key(&mut v, Key::Right), "a10.txt, 1.00 KB");
+    assert_eq!(key(&mut v, Key::Home), "b, Folder, 1 item");
+    assert_eq!(key(&mut v, Key::PageDown), "a10.txt, 1.00 KB");
+    assert_eq!(key(&mut v, Key::Up), "a2.txt, 0 B");
+    // Of an empty folder there is the way back.
+    let empty = member(&v, "empty");
+    assert!(v.reach(empty) && v.stop() == Some(empty));
+    assert_eq!(key(&mut v, Key::Right), "Back to one.zip");
+    assert!(v.spoken().ends_with("empty, This folder is empty"));
+    assert!(!v.reach(empty));
+    assert_eq!(key(&mut v, Key::Left), "empty, Folder, 0 items");
+    // The others are for whoever has the view.
+    for other in [Key::Tab, Key::Escape, Key::Enter, Key::Space] {
+        assert!(!v.key(other, false))
+    }
+    let mut v = in_zip(text(500), AT, &r);
+    assert!(!v.key(Key::Down, false) && v.stop().is_none());
+    // The line one goes to comes into sight, whole.
+    let names: Vec<String> = (0..60).map(|i| format!("{i}.txt")).collect();
+    let all: Vec<_> = names.iter().map(|n| (n.as_str(), 5)).collect();
+    let mut v = in_zip(zip(&all, 60), AT, &r);
+    for _ in 0..40 {
+        v.key(Key::Down, false);
+    }
+    let at = v.presses().into_iter().find(|p| Some(p.0) == v.stop());
+    assert_eq!(at.unwrap().1.h, archive::MEMBER);
+    v.key(Key::End, true);
+    while v.step(0.007, 1.) {}
+    assert_eq!(v.top, v.most())
+}
+#[test]
+fn nothing_in_a_zip_lies_over_something_else() {
+    let r = renderer();
+    let long = "a name that is longer than any pane is wide, and then goes on";
+    let names: Vec<String> = (0..80)
+        .map(|i| format!("docs/{long} {i}{}", if i < 9 { "/" } else { ".txt" }))
+        .collect();
+    let all: Vec<_> = names.iter().map(|n| (n.as_str(), 123_456)).collect();
+    let near = 0.01;
+    let (narrow, wide) = ((240., 420.), (1100., 620.));
+    for (w, h) in [narrow, wide] {
+        let at = Rect::new(90., 40., w, h);
+        let mut v = in_zip(zip(&all, 80), at, &r);
+        v.press(member(&v, "docs"));
+        for top in [0., 13., 5000.] {
+            v.end(false);
+            v.turn(top, false);
+            v.lay(at, 1., &r, 1.);
+            let all: Vec<_> = v.presses().into_iter().filter(|p| p.1.h > 0.).collect();
+            assert!(all.iter().any(|p| p.0 == Press::Thumb));
+            for (i, (what, a, _)) in all.iter().enumerate() {
+                let inside = a.x >= at.x && a.right() <= at.right();
+                assert!(inside && a.y >= v.inner.y && a.foot() <= at.foot() + near);
+                for (other, b, _) in &all[i + 1..] {
+                    let beside = a.right() <= b.x + near || b.right() <= a.x + near;
+                    let below = a.foot() <= b.y + near || b.foot() <= a.y + near;
+                    assert!(beside || below, "{what:?} {a:?} {other:?} {b:?}")
+                }
+            }
+        }
+    }
+}
+#[test]
+fn a_zip_says_that_it_is_empty_or_not_all_there() {
+    let r = renderer();
+    let v = in_zip(zip(&[], 0), AT, &r);
+    assert!(v.presses().is_empty() && v.stop().is_none());
+    assert!(v.spoken().ends_with("This ZIP is empty"));
+    let mut v = in_zip(zip(&[("a/", 0), ("b.txt", 1)], 8412), AT, &r);
+    assert!(v.spoken().contains("first 2 of 8,412 items"));
+    // How much there is in a folder is not known then, nor that it is empty.
+    assert_eq!(members(&v), ["a, Folder", "b.txt, 1 B"]);
+    assert_eq!(v.high(), 3. * f64::from(archive::MEMBER));
+    v.press(member(&v, "a"));
+    assert_eq!(v.adds(), "a, Not all items are listed")
+}
+#[test]
+fn a_zip_that_was_written_is_shown_where_one_was_in_it() {
+    let r = renderer();
+    let mut v = in_zip(few(), AT, &r);
+    v.press(member(&v, "b"));
+    let again = |v: &mut View, body: Body, size: u64| {
+        let mut new = facts("C:\\a\\one.zip", false);
+        new.is.as_mut().unwrap().size = size;
+        v.show(Some(new), 1.);
+        v.lay(AT, 1., &r, 1.);
+        let ticket = v.wants().0[0].ticket;
+        assert!(v.told(ticket, Told::Body(body), 1.));
+        v.lay(AT, 1., &r, 1.);
+        members(v)
+    };
+    let more = zip(&[("b/a.txt", 1), ("b/c/deep.txt", 5)], 2);
+    let shown = again(&mut v, more, 1);
+    let folder = ["Back to one.zip", "c, Folder, 1 item", "a.txt, 1 B"];
+    assert_eq!(shown, folder);
+    // The folder is gone, and one is where it was.
+    let shown = again(&mut v, zip(&[("z.txt", 1)], 1), 2);
+    assert_eq!(shown, ["z.txt, 1 B"]);
+    assert_eq!(v.stop(), Some(member(&v, "z")));
+    // It is no ZIP any more.
+    assert!(again(&mut v, text(3), 3).is_empty() && v.stop().is_none())
+}
+/// Names and sizes are what somebody wrote into the file.
+#[test]
+fn a_zip_that_lies_does_no_harm() {
+    let r = renderer();
+    let below = "/a".repeat(400);
+    let deep: Vec<String> = (0..200).map(|i| format!("{i}{below}/f")).collect();
+    let all: Vec<_> = deep.iter().map(|n| (n.as_str(), u64::MAX)).collect();
+    let mut v = in_zip(zip(&all, 200), AT, &r);
+    assert!(v.inside.as_ref().unwrap().is_cut());
+    for _ in 0..300 {
+        assert!(v.key(Key::Right, false))
+    }
+    assert_eq!(members(&v), ["Back to a", "a, Folder"]);
+    v.lay(AT, 1., &r, 1.);
+    let huge = in_zip(zip(&[("a", u64::MAX), ("b", u64::MAX)], 2), AT, &r);
+    assert!(huge.spoken().contains("unpacked"));
+    // One that is a file and a folder is a folder.
+    let both = zip(&[("a", 9), ("a/b", 1), ("a", 9)], 3);
+    let v = in_zip(both, AT, &r);
+    assert_eq!(members(&v), ["a, Folder, 1 item"]);
+    assert!(v.spoken().contains("1 file, 1 B unpacked"))
+}
+#[test]
+fn a_zip_is_drawn_in_a_narrow_pane_and_in_a_wide_one() {
+    let prefs = render::Preferences::default();
+    let look = prefs.look(render::SurfaceId::Search);
+    let skin = crate::Skin::of(look, true, &prefs, None);
+    let r = renderer();
+    let seen = |v: &View, over: Option<Press>| {
+        let draw = |c: &render::Canvas| v.draw(c, &skin, (0., 0.), over);
+        r.snapshot(720., 560., 1., draw).unwrap().pixels
+    };
+    for at in [Rect::new(10., 10., 240., 400.), AT] {
+        let mut v = in_zip(few(), at, &r);
+        let first = seen(&v, None);
+        for name in ["b", "a10"] {
+            assert!(seen(&v, Some(member(&v, name))) != first)
+        }
+        v.press(member(&v, "b"));
+        v.lay(at, 1., &r, 1.);
+        let folder = seen(&v, None);
+        assert!(folder != first && seen(&v, Some(Press::Out)) != folder);
+        v.press(Press::Out);
+        v.lay(at, 1., &r, 2.);
+        assert!(seen(&v, None) == first)
+    }
 }

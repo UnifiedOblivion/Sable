@@ -10,6 +10,7 @@
     onchange,
     icons = false,
     tabs,
+    fades = false,
   }: {
     value: T;
     /** `hint` is a plain tooltip, such as why an option is off. `desc` says what the option does. */
@@ -20,6 +21,9 @@
     icons?: boolean;
     /** The id of the panel these choices open. */
     tabs?: string;
+    /** For a row that may be longer than its place: every name keeps its room, and an end with more
+     *  past it fades. */
+    fades?: boolean;
   } = $props();
 
   let el = $state<HTMLDivElement>();
@@ -27,6 +31,8 @@
   let place = $state<Span>([0, 0]);
   // The option the thumb stands on. A resize moves it at once and only a new choice is a journey.
   let stands = -1;
+  // Whether a row that fades has more before what it shows, and after it.
+  let before = $state(false), after = $state(false);
 
   const index = $derived(options.findIndex((o) => o.value === value));
   const tabStop = $derived(index>=0 && !options[index].disabled ? index : options.findIndex(o=>!o.disabled));
@@ -41,19 +47,36 @@
     place = to;
     if (thumb && stands >= 0 && stands !== i) travel(thumb, 'x', from, to, !!tabs && !!el.closest('.focus'));
     stands = to[1] > 0 ? i : -1;
-    // A row of tabs too narrow for all of them keeps the chosen one in view.
-    const [x, w] = to;
-    if (el.scrollWidth > el.clientWidth + 1 && (x < el.scrollLeft || x + w > el.scrollLeft + el.clientWidth))
-      el.scrollTo({ left: x - (el.clientWidth - w) / 2, behavior: el.closest('.still') || from[1] === 0 ? 'instant' : 'smooth' });
+    reveal(to, from[1] === 0);
+  }
+  // A row of tabs too narrow for all of them keeps the chosen one in view, and clear of an end that fades.
+  function reveal([x, w]: Span, atOnce: boolean) {
+    const clear = fades ? 24 : 0;
+    if (el && el.scrollWidth > el.clientWidth + 1 && (x - clear < el.scrollLeft || x + w + clear > el.scrollLeft + el.clientWidth))
+      el.scrollTo({ left: x - (el.clientWidth - w) / 2, behavior: atOnce || el.closest('.still') ? 'instant' : 'smooth' });
+  }
+  function edges() {
+    if (!fades || !el) return;
+    before = el.scrollLeft > 1;
+    after = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
   }
   $effect(() => measure(index));
   // A control that mounts hidden (inside a closed dialog or a collapsed section) measures zero;
   // measure again once it has a size.
   $effect(() => {
     if (!el) return;
-    const ro = new ResizeObserver(() => measure(options.findIndex((o) => o.value === value)));
+    const ro = new ResizeObserver(() => {
+      measure(options.findIndex((o) => o.value === value));
+      if (!fades) return;
+      reveal(place, true);
+      edges();
+    });
     ro.observe(el);
     return () => ro.disconnect();
+  });
+  $effect(() => {
+    void options;
+    edges();
   });
 
   function pick(v: T) {
@@ -75,7 +98,7 @@
 </script>
 
 <!-- "short" (two options) lets a narrow settings row keep the control beside its label. -->
-<div class="seg" class:short={options.length <= 2} role={tabs ? 'tablist' : 'radiogroup'} aria-label={label} tabindex="-1" onkeydown={key} bind:this={el}>
+<div class="seg" class:short={options.length <= 2} class:fades class:before class:after role={tabs ? 'tablist' : 'radiogroup'} aria-label={label} tabindex="-1" onkeydown={key} onscroll={edges} bind:this={el}>
   <span class="thumb" class:shown={place[1] > 0 && index >= 0} bind:this={thumb} style:transform="translateX({place[0]}px)" style:width="{place[1]}px" aria-hidden="true"><i></i></span>
   {#each options as o, i (o.value)}
     <button
@@ -151,6 +174,14 @@
   button.on :global(svg) {color:var(--live-2)}
   button.muted:not(.on) {opacity:0.45}
   button:focus-visible {outline-offset:0}
+
+  /* The names never shrink into each other. What does not fit is scrolled to, and the keyboard
+     stops a little further in than the fade reaches. */
+  .fades {scroll-padding-inline:28px}
+  .fades button {flex:none}
+  .fades:is(.before,.after) {mask:linear-gradient(90deg,transparent,#000 var(--from,0px) calc(100% - var(--to,0px)),transparent)}
+  .fades.before {--from:18px}
+  .fades.after {--to:18px}
 
   /* Sable: a lens slides over the names. Its rim splits a little light, and it gives under the finger. */
   :global(.sable) .seg {border-color:transparent;background:rgb(var(--text-rgb) / .085);box-shadow:inset 0 1px 2px rgb(0 0 0 / .26),inset 0 0 0 .5px rgb(255 255 255 / .09),0 .5px 0 rgb(255 255 255 / .07)}

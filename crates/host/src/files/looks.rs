@@ -252,6 +252,8 @@ impl Looks {
                 }
                 Err(_) => {}
             }
+        } else if ending == "zip" {
+            found = insides::archive(&ask.path, &go_on).map(Body::Archive);
         } else if ending == "pdf" {
             let pages = self.others(job, |o, go_on| o.pages(&ask.path, go_on));
             found = pages.filter(|p| !p.is_empty()).map(Body::Pages)

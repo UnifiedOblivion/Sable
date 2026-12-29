@@ -225,6 +225,21 @@ impl Files {
         let Some(view) = self.view_mut(true) else {
             return false;
         };
+        // An open archive has its own list. Space and Escape retain their
+        // usual meaning for the preview, including an empty directory.
+        if !m.shift && view.key(key, whole) {
+            self.part = Part::Look;
+            return true;
+        }
+        if key == Key::Enter && !m.shift {
+            if let Some(what) = view.stop() {
+                if !again {
+                    view.press(what);
+                }
+                self.part = Part::Look;
+                return true;
+            }
+        }
         let scrolls = view.scrolls() && !m.shift;
         match key {
             Key::Escape => self.close_peek(),
@@ -244,7 +259,10 @@ impl Files {
     /// buttons there.
     pub(crate) fn look_key(&mut self, key: Key, m: Mods) -> bool {
         let (whole, over) = (self.motion, self.peeks());
-        if key == Key::Escape && over {
+        if over
+            && (key == Key::Escape
+                || key == Key::Space && self.view(over).is_some_and(|v| v.stop().is_some()))
+        {
             self.close_peek();
             self.part = Part::List;
             return true;
@@ -254,6 +272,9 @@ impl Files {
             let by = if key == Key::Right { WIDER } else { -WIDER };
             self.beside.width = (self.beside.width + by).clamp(WIDTHS.0, WIDTHS.1);
             self.want(Want::Keep);
+            return true;
+        }
+        if !m.ctrl && !m.alt && !m.shift && self.view_mut(over).is_some_and(|v| v.key(key, whole)) {
             return true;
         }
         let Some(view) = self.view_mut(over).filter(|v| v.scrolls()) else {

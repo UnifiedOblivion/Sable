@@ -579,6 +579,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
             return LRESULT(0);
         }
         WM_CLOSE => return tell(hwnd, Event::Close),
+        WM_ENDSESSION if w.0 != 0 => {
+            super::manager(|m| m.end_session(hwnd));
+            return LRESULT(0);
+        }
         NEWS => return tell(hwnd, Event::News),
         TYPES => return tell(hwnd, Event::Types),
         WM_CLIPBOARDUPDATE => return tell(hwnd, Event::Copied),

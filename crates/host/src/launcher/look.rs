@@ -26,7 +26,10 @@ pub enum On {
 }
 impl On {
     pub fn is_button(self) -> bool {
-        matches!(self, Self::Close | Self::In(Press::Fetch))
+        matches!(
+            self,
+            Self::Close | Self::In(Press::Fetch | Press::Out | Press::Member(_))
+        )
     }
 }
 /// What the pointer can hold on to and pull.
@@ -256,13 +259,13 @@ impl Launcher {
         })
     }
     /// What a screen reader calls a part of it, and the keys that do the same.
-    pub(super) fn look_words(&self, on: On) -> (&'static str, &'static str) {
+    pub(super) fn look_words(&self, on: On) -> (String, &'static str) {
         match on {
-            On::Body => (words::PREVIEW, ""),
-            On::Close => (words::CLOSE_PREVIEW, "Space"),
+            On::Body => (words::PREVIEW.into(), ""),
+            On::Close => (words::CLOSE_PREVIEW.into(), "Space"),
             On::In(press) => {
                 let look = self.look.as_ref();
-                (look.map_or("", |l| l.view.called(press)), "")
+                (look.map_or_else(String::new, |l| l.view.name_of(press)), "")
             }
         }
     }

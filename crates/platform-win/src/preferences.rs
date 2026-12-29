@@ -1825,8 +1825,16 @@ pub struct Preferences {
     pub switcher_size: PreviewSize,
     pub switcher_scope: SwitcherScope,
     pub switcher_minimized: bool,
+    pub switcher_grouped: bool,
     pub switcher_private: bool,
     pub switcher_delay_ms: u16,
+    /// First lines of tray labels explicitly chosen in Settings. Windows
+    /// remains in charge of the notification area and its hidden icons.
+    pub tray_favorites: Vec<String>,
+    pub tray_hidden: Vec<String>,
+    /// Only filters explicitly assigned a shortcut. Empty slots preserve
+    /// the numbers of the ones after them.
+    pub files_filters: Vec<String>,
     pub notch_style: NotchStyle,
     pub notch_shoulder: NotchShoulder,
     pub hover_tint: HoverTint,
@@ -2255,8 +2263,12 @@ impl Default for Preferences {
             switcher_size: PreviewSize::Standard,
             switcher_scope: SwitcherScope::All,
             switcher_minimized: true,
+            switcher_grouped: false,
             switcher_private: false,
             switcher_delay_ms: 120,
+            tray_favorites: Vec::new(),
+            tray_hidden: Vec::new(),
+            files_filters: Vec::new(),
             notch_style: NotchStyle::default(),
             notch_shoulder: NotchShoulder::default(),
             hover_tint: HoverTint::default(),
@@ -2792,6 +2804,44 @@ impl Preferences {
         }
         p.preview_delay_ms = p.preview_delay_ms.clamp(150, 900);
         p.switcher_delay_ms = p.switcher_delay_ms.min(350);
+        p.files_filters.truncate(9);
+        for filter in &mut p.files_filters {
+            if filter.encode_utf16().count() > 256
+                || filter.contains(char::is_control)
+                || filter.contains(['\u{2028}', '\u{2029}'])
+            {
+                filter.clear();
+            } else if filter.trim().len() != filter.len() {
+                *filter = filter.trim().to_owned();
+            }
+        }
+        while p.files_filters.last().is_some_and(String::is_empty) {
+            p.files_filters.pop();
+        }
+        // Keep a single preference per label. Hiding wins if a hand-edited
+        // file puts the same app on both lists. Never store a status line.
+        let mut labels = std::collections::HashSet::new();
+        for list in [&mut p.tray_hidden, &mut p.tray_favorites] {
+            let mut slots = 128;
+            list.retain_mut(|s| {
+                if slots == 0
+                    || s.len() > 1024
+                    || s.contains(char::is_control)
+                    || s.contains(['\u{2028}', '\u{2029}'])
+                {
+                    return false;
+                }
+                let label = s.trim();
+                if label.is_empty() || !labels.insert(label.to_lowercase()) {
+                    return false;
+                }
+                if s.len() != label.len() {
+                    *s = label.to_owned();
+                }
+                slots -= 1;
+                true
+            });
+        }
         p.max_depth = p.max_depth.min(12);
         // One on a drive that is left alone now is not searched, and there
         // again once the drive is.
@@ -3415,9 +3465,60 @@ mod tests {
     /// Where each surface goes by default, how the choices are stored, and
     /// that Search never ends up on "every display".
     #[test]
+    fn saved_filters_preserve_numbers_and_count_utf16_units() {
+        let mut p = Preferences {
+            files_filters: vec![
+                "  kind:file  ".into(),
+                "   ".into(),
+                "a\nb".into(),
+                "📎".repeat(128),
+                "📎".repeat(129),
+                "ext:jpg,png".into(),
+            ],
+            ..Preferences::default()
+        };
+        p.files_filters
+            .extend(["".into(), "".into(), "".into(), "tenth".into()]);
+        let p = p.normalize();
+        assert_eq!(p.files_filters.len(), 6);
+        assert_eq!(&p.files_filters[..3], ["kind:file", "", ""]);
+        assert_eq!(p.files_filters[3], "📎".repeat(128));
+        assert_eq!(&p.files_filters[4..], ["", "ext:jpg,png"]);
+        let json = serde_json::to_vec(&p).unwrap();
+        assert_eq!(Preferences::restore(&json).files_filters, p.files_filters);
+    }
+
+    #[test]
+    fn tray_preferences_keep_order_and_never_save_duplicates_or_status_lines() {
+        let mut p = Preferences {
+            tray_favorites: vec![
+                " Music ".into(),
+                "MUSIC".into(),
+                "tools".into(),
+                "A\nB".into(),
+            ],
+            tray_hidden: vec![
+                " Tools ".into(),
+                "".into(),
+                "A\u{2028}B".into(),
+                "X".repeat(1025),
+            ],
+            ..Preferences::default()
+        };
+        p.tray_favorites.extend((1..=130).map(|n| n.to_string()));
+        let p = p.normalize();
+        assert_eq!(p.tray_hidden, ["Tools"]);
+        assert_eq!(p.tray_favorites.len(), 128);
+        assert_eq!(p.tray_favorites[0], "Music");
+        assert_eq!(p.tray_favorites[127], "127");
+    }
+
+    #[test]
     fn window_switcher_preserves_windows_by_default_and_limits_the_wait() {
         let old = Preferences::restore(br#"{"preview_private":true}"#);
         assert!(!old.switcher_enabled);
+        assert!(!old.switcher_grouped);
+        assert!(old.tray_hidden.is_empty() && old.tray_favorites.is_empty());
         assert!(old.switcher_minimized);
         assert_eq!(old.switcher_delay_ms, 120);
         assert_eq!(old.switcher_layout, SwitcherLayout::Grid);
@@ -3853,6 +3954,9 @@ mod tests {
             "excluded_dirs",
             "screen_context_excluded_apps",
             "hub_shortcuts",
+            "tray_favorites",
+            "tray_hidden",
+            "files_filters",
         ];
         for (key, value) in serde_json::to_value(Preferences::default())
             .unwrap()

@@ -287,6 +287,9 @@ export type Prefs = {
   /** The window switcher that answers Alt+Tab. It shows no titles or pictures while `preview_private` is on, either. */
   switcher_enabled: boolean; switcher_layout: 'Grid'|'Strip'|'List'; switcher_size: 'Compact'|'Standard'|'Large'
   switcher_scope: 'All'|'Display'; switcher_minimized: boolean; switcher_private: boolean; switcher_delay_ms: number
+  switcher_grouped: boolean
+  tray_favorites: string[]; tray_hidden: string[]
+  files_filters: string[]
   edge_light: 'Off'|'Subtle'|'Vivid'
   notch_style: string; visualizer: string; animate_avatar: boolean; notch_peek: boolean
   show_recent: boolean; show_suggested: boolean; preview_pane: boolean; search_scope: string
@@ -417,6 +420,9 @@ export type Snapshot = {
   glass: { active: number; available: boolean; tunable?: boolean }
   /** Whether Sable can take Alt+Tab. When it cannot, Windows keeps it. */
   switcher_available?: boolean
+  tray_names?: string[]
+  tray_revision?: number
+  tray_unavailable?: boolean
   everything_running: boolean; hotkey: string; hotkey_status?: Record<string, HotkeyStatus>; writable?: boolean
   /** Windows starts this copy of Sable at sign-in. */
   start_at_sign_in?: boolean
@@ -451,7 +457,7 @@ export type FolderOpening = {
 }
 /** What was chosen for the windows of Files, by the names it is kept under. */
 export type FilesChoices = {
-  start: 'home' | 'this_pc'; tabs: boolean; ready: boolean
+  start: 'home' | 'this_pc'; tabs: boolean; ready: boolean; restore: boolean
   rows: 'low' | 'middle' | 'high'; view: 'details' | 'small' | 'medium' | 'large'; group: 'none' | 'type' | 'date' | 'size'
   hidden: boolean; system: boolean; endings: boolean; windows_icons: boolean
   pictures: boolean; network: boolean

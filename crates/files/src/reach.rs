@@ -84,6 +84,14 @@ impl Files {
     pub fn reach(&mut self, spot: Spot) {
         self.by_keys = true;
         match spot {
+            Spot::LookAt(over, press)
+                if over == self.peeks() && self.view_mut(over).is_some_and(|v| v.reach(press)) =>
+            {
+                self.leave_name();
+                self.close_batch();
+                self.part = Part::Look;
+                return;
+            }
             Spot::Path(pane) | Spot::Filter(pane) => {
                 let tab = self.tab;
                 self.tabs[tab].pane = pane;

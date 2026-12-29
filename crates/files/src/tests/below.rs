@@ -617,6 +617,23 @@ fn the_control_at_the_end_of_the_filter_goes_there_and_back() {
     }
 }
 #[test]
+fn completing_a_condition_revisits_subfolders() {
+    for (partial, rest) in [("kind:fil", "e"), ("ext:png", ",txt"), ("size:<1", "0")] {
+        let mut s = Stage::new();
+        s.show(HERE, &OWN);
+        let ticket = s.look_below(partial);
+        s.found(ticket, &[], true);
+        s.key(Key::End, NONE);
+        s.text(rest);
+        s.f.now += 1.;
+        s.f.step(0.01);
+        let (ticket, filter) = s.sought().0.expect("search the full folder tree again");
+        assert_eq!(filter, format!("{partial}{rest}"));
+        s.found(ticket, &SAME, true);
+        assert_eq!(s.paths().len(), SAME.len());
+    }
+}
+#[test]
 fn more_letters_narrow_at_once_and_others_look_anew() {
     let mut s = Stage::new();
     s.show(HERE, &OWN);

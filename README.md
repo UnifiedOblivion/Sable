@@ -97,6 +97,7 @@ One continuous body from rest to panel at the top of your screen. At rest it sho
 
 - **Five focused tabs:** Hub, Shelf, Controls, Agents and Tray, with right-click tray menus and two-click Power confirmation.
 - The Notch **Tray** tab shows verified pinned icons and available live hidden icons from Windows. Use **Hidden icons** for any other overflow icons. Windows handles icon actions and menus.
+- In **Settings → Notch → Hub → Tray apps**, choose **Refresh** to see the apps Windows reports. Star favorites, move them into order or hide an app from the Notch. Hiding an app here leaves the Windows tray unchanged.
 - **Hub favorites and widgets:** Pin up to eight favorites and up to three widgets, with a compact media player above one row of favorites while music plays.
 - **Resting shape:** Choose Hardware notch with Tight, Natural or Broad shoulders, Floating pill or Minimal hairline.
 - **Actionable notices:** Notices act out what happened, and failures tell you what to do next.
@@ -209,7 +210,11 @@ Open **Settings → Files → Folders** to try Sable’s built-in file manager o
 - **Open Sable Files.** Launch Sable’s built-in file manager anytime without changing your Windows default. This is unavailable while Sable runs as administrator.
 - **Open folders in Sable.** Turn this on to open folders, drives, This PC, the Recycle Bin and <kbd>Win</kbd>+<kbd>E</kbd> in Sable Files, including folders opened by other apps. Sable saves a backup of your previous per-user folder associations before updating them and restores your previous file manager when you turn the switch off or close Sable. Starting Sable again reclaims folders while the switch remains on. If a portable copy loses power while running, start it once more before deleting it so it can restore folder opening.
 - **Replace File Explorer.** When **Open folders in Sable** is off and Windows already uses another default file manager that Sable can follow, turn this on to redirect folders that other apps still open in File Explorer, including “Show in folder” with the file selected where supported. This writes nothing to the Windows registry and stops the moment you turn it off or close Sable.
-- **What stays in Windows.** If an app opens a folder directly in File Explorer, hold <kbd>Shift</kbd> to skip redirection for that folder. The desktop, Open and Save dialogs, Control Panel, phones and ZIP files always stay in File Explorer, and the Recycle Bin stays in File Explorer when redirecting to another file manager.
+- **Restore tabs and splits.** Turn this on under **Settings → Files → Folders** to reopen up to 32 local tabs and their split panes when no Files window is open. Opening a specific folder still opens that folder. The setting is off by default.
+- **Find files.** Press <kbd>Ctrl</kbd>+<kbd>F</kbd> to filter a folder. Combine words with filters such as `ext:jpg,png`, `kind:folder`, `size:>10MB` or `modified:>=2026-01-01`. Press <kbd>Ctrl</kbd>+<kbd>F</kbd> again to include subfolders.
+- **Saved filters.** Save up to nine filters in **Settings → Files → List**. In the filter bar, press <kbd>Alt</kbd>+<kbd>1</kbd> through <kbd>Alt</kbd>+<kbd>9</kbd> to load one. Only filters you explicitly save are kept.
+- **Preview a ZIP.** Select a ZIP file and press <kbd>Space</kbd> to browse its contents without extracting anything. Use the arrow keys to move through folders. The read-only preview shows up to 2,000 entries in supported single-volume ZIPs. Open the archive in your usual app to extract or edit files.
+- **What stays in Windows.** If an app opens a folder directly in File Explorer, hold <kbd>Shift</kbd> to skip redirection for that folder. Windows still handles the desktop, Open and Save dialogs, Control Panel, phones and opening ZIP folders. The Recycle Bin stays in File Explorer when redirecting to another file manager.
 
 ## Window switcher
 
@@ -217,7 +222,11 @@ Turn on **Replace Alt+Tab** under **Settings → Dock → Previews** to switch o
 
 With the default delay, a quick tap jumps straight to your last window without opening the panel, while holding <kbd>Left Alt</kbd> shows open windows in a grid, strip or list across all displays or only the active display. Release <kbd>Left Alt</kbd> to switch, use <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Tab</kbd> or arrow keys to move, press <kbd>Enter</kbd> or click a window to choose it, or press <kbd>Esc</kbd> to cancel.
 
-The overlay follows your Sable desktop style, material, accent and reduced motion setting, and either **Private previews** or **Private switcher** replaces window titles and thumbnails with app icons and window numbers.
+Turn on **Group windows by app** to place windows from the same app side by side. The first tap switches to another app when possible. Use <kbd>Page Up</kbd> or <kbd>Page Down</kbd> to skip a page, or <kbd>Home</kbd> and <kbd>End</kbd> to jump to either end.
+
+To find a window, keep holding <kbd>Left Alt</kbd> in the switcher, press <kbd>Space</kbd> and type letters A–Z or digits. Edit with <kbd>Backspace</kbd> and move between matches with <kbd>Tab</kbd> or <kbd>Shift</kbd>+<kbd>Tab</kbd>. Release <kbd>Left Alt</kbd> to switch to the selected window. If nothing matches, releasing it cancels the switch.
+
+The overlay follows your Sable desktop style, material, accent and reduced motion setting. Either **Private previews** or **Private switcher** replaces window titles and thumbnails with app icons and window numbers. In private mode, search only matches app names.
 
 ---
 

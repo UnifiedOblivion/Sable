@@ -50,6 +50,9 @@
   const source = $derived({ text: snapshot === s.snapshot ? s.look : describe(prefs, snapshot.weather, s.opaque), snapshot, opaque: s.opaque })
   let ground = $state('')
   let width = $state(800), shelf = $state(44)
+  /** The states take a row of their own when they do not fit beside the backgrounds, and the page
+   *  makes room for it. The overview and the stage beside the settings have their own room. */
+  const stacked = $derived(!side && !overview && shelf > (closed ? 60 : 72))
   /** How wide the Dock is with its wave up, in its own units. */
   let dockWide = $state(720)
   let seenSearch = $state(false)
@@ -157,7 +160,7 @@
 </script>
 
 <div class="stage" class:overview class:gallery={gallery && !side} class:closed class:small class:compact class:side class:voiceDetail class:rested
-  class:instruments class:deep class:switching class:tall={instruments || deep || surface==='side'} class:expanded={prefs.preview_layout==='Expanded'} role="region" aria-label="Live desktop preview" style:--ox="{ox}px" style:--oy="{oy}px"
+  class:instruments class:deep class:switching class:stacked class:tall={instruments || deep || surface==='side'} class:expanded={prefs.preview_layout==='Expanded'} role="region" aria-label="Live desktop preview" style:--ox="{ox}px" style:--oy="{oy}px"
   onpointerenter={() => over = true} onpointerleave={() => over = false}>
   <div class="body" style:--ox="{ox}px" style:--oy="{oy}px">
   <div class="screen {back}" bind:clientWidth={width} style:height="{height}px" style:background-image={back === 'Yours' ? `url(${wallpaper})` : undefined} inert={closed}>
@@ -205,11 +208,12 @@
     {/if}
     {#if !gallery}
     <span data-moods>
-      <Segmented label="State on stage" value={scene==='Hub'?'Expanded':scene} onchange={play}
+      <Segmented fades label="State on stage" value={scene==='Hub'?'Expanded':scene} onchange={play}
         options={states.map(value => ({ value, label: LABELS[surface + value] ?? value }))}/>
     </span>
     {/if}
     {/if}
+    <div class="ends">
     <div class="grounds" role="radiogroup" aria-label="Desktop behind the surfaces">
       {#each grounds as [id, name]}
         <button role="radio" aria-checked={back === id} title="{name} desktop" aria-label="{name} desktop" class={id}
@@ -219,6 +223,7 @@
     <button class="fold" aria-expanded={!closed} aria-label={closed ? 'Show the desktop preview' : 'Hide the desktop preview'} title={closed ? 'Show preview' : 'Hide preview'} onclick={() => closed = !closed}>
       <Icon name={closed ? 'down' : 'up'} size={15}/>
     </button>
+    </div>
   </div>
   </div>
 </div>
@@ -245,6 +250,8 @@
   .stage.compact.voiceDetail:not(.closed,.side) {height:217px}
   .stage.compact.tall:not(.closed,.side) {height:221px}
   .stage.closed {height:58px}
+  /* The second row of tools: atelier.css adds as much to where a jump in the page stops. */
+  .stage.stacked {box-sizing:content-box;padding-bottom:35px}
   /* Beside the settings the stage is as tall as its screen and tools, and nothing passes under it. */
   .stage.side,.stage.side.closed {position:sticky;top:18px;height:auto;pointer-events:auto}
   .stage.side .body {padding:0;background:none}
@@ -294,21 +301,21 @@
 
   .tools {display:flex;align-items:center;gap:8px;padding:12px 0 16px}
   .tools [data-moods] {min-width:0}
-  /* With the switcher there is one state more. A row too short for them all keeps the chosen one in view. */
-  .deep.instruments:not(.side) .tools {flex-wrap:nowrap}
   .side.deep.instruments .tools [data-moods] {flex:0 0 100%}
   .side.deep.instruments .tools [data-moods] :global(.seg) {width:fit-content}
   .tools [data-moods] :global(.seg) {display:flex}
   .tools :global(.seg) {flex-shrink:0}
   .closed .tools {padding-top:0}
+  /* The backgrounds and the fold go to the next row together. */
+  .ends {display:flex;flex:none;align-items:center;gap:inherit;margin-left:auto}
+  .gallery .ends {display:contents}
   .grounds {display:flex;flex:none;gap:6px;margin-left:auto}
   .grounds button {position:relative;overflow:hidden;width:28px;height:24px;border-radius:var(--c-sm,6.5px);background-size:cover;background-position:center;box-shadow:inset 0 0 0 1px rgb(255 255 255 / .2)}
   .grounds button:hover:not(:disabled) {background-color:transparent;transform:scale(1.08)}
   .grounds [aria-checked=true] {box-shadow:inset 0 0 0 1px rgb(0 0 0 / .3),0 0 0 2px var(--bg-canvas),0 0 0 3.5px var(--primary-bg)}
   .fold {width:28px;height:28px;color:var(--text-2);border:1px solid var(--border);border-radius:var(--c-md,8.5px)}
   @media(max-width:1180px){
-    .tools {gap:7px}
-    .stage:not(.deep.instruments) .tools {flex-wrap:wrap}
+    .tools {gap:7px;flex-wrap:wrap}
     .tools :global(.seg button[role=radio]) {padding-inline:6px}
     .grounds button {width:24px}
   }

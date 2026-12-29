@@ -11,6 +11,8 @@ pub struct Choices {
     pub start: Place,
     /// A folder from outside comes into the window in use, as a tab.
     pub tabs: bool,
+    /// Open the last window's folders again when no folder was named.
+    pub restore: bool,
     /// While folders open in Sable, the process of the windows stays.
     pub ready: bool,
     pub row: Row,
@@ -34,6 +36,7 @@ impl Default for Choices {
         Self {
             start: Place::Home,
             tabs: false,
+            restore: false,
             ready: true,
             row: Row::Middle,
             shape: Shape::Details,
@@ -77,12 +80,13 @@ fn meant<T: Copy>(all: &[(&str, T)], text: &str) -> Option<T> {
 }
 impl Choices {
     /// Every value by its name.
-    pub fn each(&self) -> [(&'static str, Value<'static>); 12] {
+    pub fn each(&self) -> [(&'static str, Value<'static>); 13] {
         use Value::*;
         let group = GROUPS.iter().position(|g| *g == self.group).unwrap_or(0);
         [
             ("start", Word(word(&STARTS, &self.start))),
             ("tabs", On(self.tabs)),
+            ("restore", On(self.restore)),
             ("ready", On(self.ready)),
             ("rows", Word(word(&ROWS, &self.row))),
             ("view", Word(word(&SHAPES, &self.shape))),
@@ -101,6 +105,7 @@ impl Choices {
         use Value::*;
         let switch = match name {
             "tabs" => &mut self.tabs,
+            "restore" => &mut self.restore,
             "ready" => &mut self.ready,
             "hidden" => &mut self.hidden,
             "system" => &mut self.system,
@@ -229,6 +234,7 @@ fn every_value_comes_back_as_it_was_written() {
     let odd = Choices {
         start: Place::Pc,
         tabs: true,
+        restore: true,
         ready: false,
         row: Row::High,
         shape: Shape::Icons(192),
@@ -252,6 +258,7 @@ fn every_value_comes_back_as_it_was_written() {
         ("rows", Value::Word("gigantic")),
         ("rows", Value::On(true)),
         ("hidden", Value::Word("true")),
+        ("restore", Value::Word("true")),
         ("of a newer one", Value::On(true)),
     ] {
         assert!(!read.take(name, value), "{name}")

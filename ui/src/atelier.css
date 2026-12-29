@@ -197,15 +197,16 @@
 .window .chapters svg {opacity:.86}
 
 /* Page. */
-.window main {grid-area:3/2;position:relative;min-width:0;overflow:auto;scrollbar-gutter:stable;scroll-padding:205px 0 60px;outline:none;overflow-anchor:none}
-.window main:has(.stage.absent,.stage.closed) {scroll-padding-top:68px}
+.window main {grid-area:3/2;position:relative;min-width:0;overflow:auto;scrollbar-gutter:stable;scroll-padding:calc(205px + var(--tools-row,0px)) 0 60px;outline:none;overflow-anchor:none}
+.window main:has(.stage.absent,.stage.closed) {scroll-padding-top:calc(68px + var(--tools-row,0px))}
 .window main:has(.stage.absent) {scroll-padding-top:16px}
 /* Keep section jumps and keyboard focus below the pinned desktop, including
    the taller Dock widgets and the two rows of tools in a narrow preview. */
-.window main:has(.stage:where(.instruments,.voiceDetail):not(.closed)) {scroll-padding-top:236px}
-.window main:has(.stage:where(.switching:not(.compact)):not(.closed)) {scroll-padding-top:274px}
-.window main:has(.stage:where(.expanded):not(.closed)) {scroll-padding-top:290px}
-.window main:has(.stage:where(.expanded.deep):not(.closed)) {scroll-padding-top:342px}
+.window main:has(.stage.stacked) {--tools-row:35px}
+.window main:has(.stage:where(.instruments,.voiceDetail):not(.closed)) {scroll-padding-top:calc(236px + var(--tools-row,0px))}
+.window main:has(.stage:where(.switching:not(.compact)):not(.closed)) {scroll-padding-top:calc(274px + var(--tools-row,0px))}
+.window main:has(.stage:where(.expanded):not(.closed)) {scroll-padding-top:calc(290px + var(--tools-row,0px))}
+.window main:has(.stage:where(.expanded.deep):not(.closed)) {scroll-padding-top:calc(342px + var(--tools-row,0px))}
 .window main:focus-visible {outline:2px solid var(--selection);outline-offset:-3px;border-radius:var(--r-sheet)}
 /* A wider window gives the settings more room, up to a line that still reads across. */
 .window .column {width:min(100% - 48px,clamp(820px,58cqw,960px));margin:0 auto}

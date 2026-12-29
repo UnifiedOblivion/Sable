@@ -1,6 +1,7 @@
 //! Explorer owns notification icons. Enumerate only its notification area and
 //! invoke its accessibility providers without simulating mouse clicks.
 use super::*;
+use std::collections::{HashMap, HashSet};
 use windows::{
     core::{w, Interface, PCWSTR},
     Win32::UI::Accessibility::*,
@@ -319,6 +320,8 @@ fn tray_snapshots(rows: &mut IconList, mut hidden: Option<registered::Hidden>) {
     }
 }
 type IconList = Vec<(Key, Option<std::sync::Arc<Image>>)>;
+// The page size of island::TrayPanel.
+const PAGE: usize = 6;
 struct Entry {
     key: Key,
     native: Option<std::sync::Arc<Image>>,
@@ -326,13 +329,25 @@ struct Entry {
 }
 #[derive(Default)]
 pub struct Area {
-    entries: Vec<Entry>,
-    worker: Option<live::Worker<Result<IconList>>>,
+    // Keep Explorer's order, including apps hidden in Sable. While reading a
+    // new list, only the names from the last successful read are available.
+    entries: Option<Vec<Entry>>,
+    names: Vec<String>,
+    pub(super) revision: u32,
+    pub(super) unavailable: bool,
+    requested: bool,
+    // Each row in the Notch points to one particular Explorer key.
+    visible: Vec<usize>,
+    worker: Option<live::Worker<Result<Reply>>>,
 }
 enum Job {
     List,
     Hidden,
     Activate(Key, bool),
+}
+enum Reply {
+    List(IconList),
+    Activated,
 }
 fn rows(icons: Vec<Icon>) -> IconList {
     let hidden = registered::Hidden::before_opening(&icons);
@@ -401,12 +416,12 @@ fn reveal(a: &IUIAutomation, icons: Vec<Icon>) -> Result<Vec<Icon>> {
     Ok(last)
 }
 
-fn run(job: Job) -> Result<IconList> {
+fn run(job: Job) -> Result<Reply> {
     with_explorer(|a| {
         let icons = providers::scan(a)?;
         match job {
-            Job::List => return Ok(rows(icons)),
-            Job::Hidden => return Ok(rows(reveal(a, icons)?)),
+            Job::List => Ok(Reply::List(rows(icons))),
+            Job::Hidden => Ok(Reply::List(rows(reveal(a, icons)?))),
             Job::Activate(key, menu) => {
                 if !icons.iter().any(|i| i.key.explorer == key.explorer) {
                     return Err(E_FAIL.into());
@@ -427,9 +442,9 @@ fn run(job: Job) -> Result<IconList> {
                     };
                     invoke(providers::target(&icons, Some(&key))?, menu)?;
                 }
+                Ok(Reply::Activated)
             }
         }
-        Ok(Vec::new())
     })
 }
 /// A standard menu another app has just opened, moved to the point that was
@@ -486,8 +501,56 @@ fn bring_menu(at: POINT) {
         }
     }
 }
+const LINE_ENDS: [char; 5] = ['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'];
+
+fn app_name(text: &str) -> Option<&str> {
+    if text.contains(char::is_control) || text.contains(['\u{2028}', '\u{2029}']) {
+        return None;
+    }
+    let name = text.trim();
+    (!name.is_empty()).then_some(name)
+}
 fn label(name: &str) -> &str {
-    name.trim().lines().next().unwrap_or("").trim()
+    // Splitting before trimming keeps a blank name from promoting a status
+    // line to the app's name. A saved preference must itself be one line.
+    name.split(LINE_ENDS)
+        .next()
+        .and_then(app_name)
+        .unwrap_or("")
+}
+fn ordered(entries: &[Entry], prefs: &Preferences) -> Vec<usize> {
+    if prefs.tray_favorites.is_empty() && prefs.tray_hidden.is_empty() {
+        return (0..entries.len()).collect();
+    }
+    let mut favorites = HashMap::new();
+    for (i, name) in prefs.tray_favorites.iter().enumerate() {
+        if let Some(name) = app_name(name) {
+            favorites.entry(name.to_lowercase()).or_insert(i);
+        }
+    }
+    let hidden: HashSet<_> = prefs
+        .tray_hidden
+        .iter()
+        .filter_map(|s| app_name(s))
+        .map(str::to_lowercase)
+        .collect();
+    let mut order = Vec::with_capacity(entries.len());
+    for (i, entry) in entries.iter().enumerate() {
+        let name = label(&entry.key.name).to_lowercase();
+        if !hidden.contains(&name) {
+            let rank = favorites.get(&name).copied().unwrap_or(usize::MAX);
+            order.push((rank, i));
+        }
+    }
+    // Explorer breaks ties, including separate icons with the same name.
+    order.sort_unstable();
+    order.into_iter().map(|(_, i)| i).collect()
+}
+impl Area {
+    fn activation(&self, i: usize, menu: bool) -> Option<Job> {
+        let row = self.entries.as_ref()?.get(*self.visible.get(i)?)?;
+        Some(Job::Activate(row.key.clone(), menu))
+    }
 }
 fn match_icon<'a>(
     apps: &'a [discovery::Application],
@@ -506,27 +569,57 @@ fn match_icon<'a>(
         .max_by_key(|app| app.name.len())
 }
 impl App {
+    /// Names from the last tray read, including apps hidden in the Notch.
+    pub fn tray_names(&self) -> Vec<String> {
+        self.area.names.clone()
+    }
+    /// Settings can read the list on demand without opening the Notch or
+    /// moving focus. Never interrupt an app activation already in progress.
+    pub fn request_tray_names(&mut self) {
+        if !self.bar.writable || self.area.worker.is_some() {
+            self.tray_response(false);
+            return;
+        }
+        self.area.requested = true;
+        self.area.worker = Some(items::spawn(READY, || run(Job::List)));
+    }
+    fn tray_response(&mut self, success: bool) {
+        self.area.revision = self.area.revision.wrapping_add(1);
+        self.area.unavailable = !success;
+        self.ui.dirty = true;
+    }
     pub fn refresh_tray(&mut self) {
         if !self.bar.writable || self.area.worker.is_some() {
             return;
         }
-        self.area.entries.clear();
-        self.island_mut().tray = island::TrayPanel {
+        let Some(at) = self.tray_screen() else {
+            return;
+        };
+        self.area.entries = None;
+        self.area.visible.clear();
+        self.screens[at].island_mut().tray = island::TrayPanel {
             status: "Reading Windows tray…",
             ..Default::default()
         };
         self.area.worker = Some(items::spawn(READY, || run(Job::List)));
     }
     pub fn tray_action(&mut self, item: Option<(usize, bool)>) {
-        if !self.bar.writable || self.area.worker.is_some() {
+        if !self.bar.writable
+            || self.area.worker.is_some()
+            || self.tray_screen() != Some(self.notch_at)
+        {
             return;
         }
         let job = match item {
             Some((i, menu)) => {
-                let Some(row) = self.area.entries.get(i) else {
+                let tray = &self.island().tray;
+                if tray.power || tray.page != i / PAGE {
+                    return;
+                }
+                let Some(job) = self.area.activation(i, menu) else {
                     return;
                 };
-                Job::Activate(row.key.clone(), menu)
+                job
             }
             None => Job::Hidden,
         };
@@ -601,59 +694,107 @@ impl App {
             self.tray_ready()
         }
     }
+    // The pointer can move to another monitor while Explorer is reading.
+    fn tray_screen(&self) -> Option<usize> {
+        self.screens.iter().position(|screen| {
+            screen.notch_wanted
+                && screen
+                    .notch
+                    .as_ref()
+                    .is_some_and(|(_, n)| n.state == State::Expanded && n.tab == 4)
+        })
+    }
     pub fn tray_ready(&mut self) {
         let Some(task) = self.area.worker.take() else {
             return;
         };
-        let Some(Ok(keys)) = task.join() else {
-            let on_tray = self.island().state == State::Expanded && self.island().tab == 4;
-            if on_tray && self.island().tray.rows.is_empty() {
-                self.island_mut().tray.status = "Windows tray unavailable";
+        let requested = std::mem::take(&mut self.area.requested);
+        let Some(Ok(reply)) = task.join() else {
+            if requested {
+                self.tray_response(false);
+                return;
+            }
+            let on_tray = self.tray_screen();
+            if let Some(at) = on_tray.filter(|_| self.area.entries.is_none()) {
+                self.screens[at].island_mut().tray.status = "Windows tray unavailable";
                 self.mark_notches();
-            } else if on_tray || self.island().state == State::Rest {
+            } else if on_tray.is_some() || self.island().state == State::Rest {
                 self.notice("Couldn’t reach that tray icon. Try again.");
             }
             return;
         };
-        if self.island().state != State::Expanded || self.island().tab != 4 {
+        match reply {
+            Reply::List(keys) => {
+                let revision = self.area.revision;
+                self.tray_list(keys);
+                // Only an explicit refresh needs an acknowledgement when
+                // the list did not change. Status changes are not settings.
+                if requested && revision == self.area.revision {
+                    self.tray_response(true);
+                }
+            }
+            // An activation closes the Notch. Only read again if the user
+            // reopened the tray while the worker was busy.
+            Reply::Activated => self.refresh_tray(),
+        }
+    }
+    fn tray_list(&mut self, mut keys: IconList) {
+        let mut seen = HashSet::new();
+        let mut names = Vec::new();
+        keys.retain(|(key, _)| {
+            let name = label(&key.name);
+            if key.chevron || name.is_empty() {
+                return false;
+            }
+            if seen.insert(name.to_lowercase()) {
+                names.push(name.to_owned());
+            }
+            true
+        });
+        if self.area.names != names || self.area.unavailable {
+            self.area.names = names;
+            self.tray_response(true);
+        }
+        self.area.visible.clear();
+        if self.tray_screen().is_none() {
+            self.area.entries = None;
             return;
         }
-        // A list read again after an app's menu keeps the page it was on.
-        let pages = keys.len().div_ceil(6).max(1);
-        let tray = &mut self.island_mut().tray;
-        tray.page = tray.page.min(pages - 1);
-        self.area.entries = keys
-            .into_iter()
-            .map(|(key, native)| {
-                let icon_id = match_icon(&self.bar.inventory.apps, &key.name).map(|app| {
-                    if let Some(cache) = &mut self.bar.icons {
-                        cache.request(app, false);
+        self.area.entries = Some(
+            keys.into_iter()
+                .map(|(key, native)| {
+                    let icon_id = match_icon(&self.bar.inventory.apps, &key.name).map(|app| {
+                        if let Some(cache) = &mut self.bar.icons {
+                            cache.request(app, false);
+                        }
+                        app.id.clone()
+                    });
+                    Entry {
+                        key,
+                        icon_id,
+                        native,
                     }
-                    app.id.clone()
-                });
-                Entry {
-                    key,
-                    icon_id,
-                    native,
-                }
-            })
-            .collect();
+                })
+                .collect(),
+        );
         self.sync_tray_icons();
     }
     pub fn sync_tray_icons(&mut self) {
-        if !self
-            .screens
-            .get(self.notch_at)
-            .and_then(|s| s.notch.as_ref())
-            .is_some_and(|(_, n)| n.state == State::Expanded && n.tab == 4)
-        {
+        let Some(entries) = &self.area.entries else {
             return;
-        }
+        };
+        let Some(at) = self.tray_screen() else {
+            return;
+        };
+        let visible = ordered(entries, &self.bar.prefs);
+        let changed = self.area.visible != visible;
+        self.area.visible = visible;
         let rows = self
             .area
-            .entries
+            .visible
             .iter()
-            .map(|row| {
+            .map(|&i| {
+                let row = &entries[i];
                 let icon = row.native.clone().or_else(|| {
                     self.bar
                         .icons
@@ -665,8 +806,7 @@ impl App {
                     status: row
                         .key
                         .name
-                        .trim()
-                        .lines()
+                        .split(LINE_ENDS)
                         .skip(1)
                         .map(str::trim)
                         .find(|s| !s.is_empty())
@@ -683,8 +823,17 @@ impl App {
                 }
             })
             .collect();
-        let tray = &mut self.island_mut().tray;
+        let notch = self.screens[at].island_mut();
+        // A press on a row must never release onto a replacement app.
+        if changed && matches!(notch.pressed, Some(island::Control::TrayItem(..))) {
+            notch.pressed = None;
+        }
+        let tray = &mut notch.tray;
         tray.rows = rows;
+        // Preserve the page after a menu or a preferences change if it still exists.
+        tray.page = tray
+            .page
+            .min(tray.rows.len().div_ceil(PAGE).saturating_sub(1));
         tray.status = "";
         self.mark_notches();
     }
@@ -708,7 +857,7 @@ fn a_late_message_waits_for_no_look() {
     let mut app = App::new(false).unwrap();
     app.area.worker = Some(items::spawn(WM_NULL, || {
         std::thread::sleep(Duration::from_secs(2));
-        Ok(vec![])
+        Ok(Reply::List(vec![]))
     }));
     let took = events::hand_over(&mut app, &[READY]);
     assert!(took < 1. && app.area.worker.is_some(), "{took}");
@@ -731,7 +880,9 @@ fn notification_crop_skips_blank_cells() {
 #[ignore = "Requires Explorer's notification area"]
 fn inspect_notification_providers() {
     let start = std::time::Instant::now();
-    let rows = run(Job::List).unwrap();
+    let Reply::List(rows) = run(Job::List).unwrap() else {
+        unreachable!()
+    };
     assert!(rows
         .iter()
         .all(|(row, _)| !row.chevron && !label(&row.name).is_empty()));
@@ -760,3 +911,6 @@ fn inspect_notification_providers() {
         start.elapsed()
     );
 }
+
+#[cfg(test)]
+mod tests;

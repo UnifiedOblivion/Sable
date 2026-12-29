@@ -55,6 +55,7 @@ impl Drop for WriteOnlySecret {
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 enum Message {
     Hydrate,
+    TrayRefresh,
     Captures(gallery::Query),
     Capture {
         action: gallery::Action,
@@ -406,6 +407,7 @@ impl Message {
             self,
             Memory { .. }
                 | Answer { .. }
+                | TrayRefresh
                 | Captures(_)
                 | Capture { .. }
                 | Dictations { .. }
@@ -1168,6 +1170,9 @@ impl App {
         state["state"]["activity"] = self.activity.snapshot();
         state["state"]["files"] = self.file_page();
         state["state"]["capture_files"] = self.uses_files().into();
+        state["state"]["tray_names"] = json!(self.tray_names());
+        state["state"]["tray_revision"] = self.area.revision.into();
+        state["state"]["tray_unavailable"] = self.area.unavailable.into();
         state["state"]["switcher_available"] =
             (self.chord_hook.is_some() && !self.switcher_failed).into();
         state["state"]["capture_portable"] =
@@ -1248,6 +1253,8 @@ impl App {
         let open_changed = old.show_open_apps != p.show_open_apps;
         let hotkeys_changed = old.hotkeys != p.hotkeys;
         let switching_changed = old.switcher_enabled != p.switcher_enabled;
+        let tray_changed =
+            old.tray_favorites != p.tray_favorites || old.tray_hidden != p.tray_hidden;
         let privacy = old.screen_context_mode != p.screen_context_mode
             || old.screen_context_excluded_apps != p.screen_context_excluded_apps
             || old.screen_context_ocr_fallback != p.screen_context_ocr_fallback
@@ -1321,6 +1328,9 @@ impl App {
         }
         if handover_changed {
             self.sync_handover()
+        }
+        if tray_changed {
+            self.sync_tray_icons()
         }
         // A held switch must never retain an old privacy or display choice.
         self.cancel_switch();
@@ -1407,6 +1417,7 @@ impl App {
                     self.ui.send(json!({"reader":{"message":message}}))
                 }
                 Captures(query) => self.gallery_request(gallery::Job::List(query)),
+                TrayRefresh => self.request_tray_names(),
                 Capture {
                     action: gallery::Action::Reset,
                     ..
@@ -3773,7 +3784,9 @@ mod tests {
                 "icon_style":"SquircleGlass","launch_bounce":"Subtle",
                 "window_previews":false,"preview_delay_ms":10,"preview_size":"Large","preview_private":true,"preview_switch":"Full",
                 "switcher_enabled":true,"switcher_scope":"Display","switcher_layout":"List",
-                "switcher_size":"Compact","switcher_delay_ms":990,"switcher_private":true,"switcher_minimized":false}),
+                "switcher_size":"Compact","switcher_delay_ms":990,"switcher_private":true,"switcher_minimized":false,
+                "switcher_grouped":true,"tray_favorites":[" Able ","Able","Hidden"], "tray_hidden":["hidden"],
+                "files_filters":[" ext:jpg,png ","","kind:folder"]}),
         )
         .unwrap();
         // Sliders are held to their range on the way in.
@@ -3790,6 +3803,10 @@ mod tests {
         assert!(!p.window_previews && p.preview_size == PreviewSize::Large);
         assert!(p.switcher_enabled && p.switcher_private && !p.switcher_minimized);
         assert_eq!(p.switcher_delay_ms, 350);
+        assert!(p.switcher_grouped);
+        assert_eq!(p.tray_favorites, ["Able"]);
+        assert_eq!(p.tray_hidden, ["hidden"]);
+        assert_eq!(p.files_filters, ["ext:jpg,png", "", "kind:folder"]);
         assert_eq!(p.switcher_size, PreviewSize::Compact);
         assert_eq!(p.switcher_layout, preferences::SwitcherLayout::List);
         assert_eq!(p.switcher_scope, preferences::SwitcherScope::Display);

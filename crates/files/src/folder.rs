@@ -8,6 +8,7 @@ use crate::{
     Chosen, Grid, Mods, Picture,
 };
 use platform_win::listing::*;
+use query::Query;
 use render::Image;
 use std::{
     borrow::Cow,
@@ -17,6 +18,8 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+mod query;
 
 /// A folder that a worker has read, sorted and found the first icons for.
 #[derive(Clone)]
@@ -150,9 +153,12 @@ impl Folder {
             return;
         }
         // All names are gone through as they lie, which takes half the time.
-        let mut kept = matching(&self.list, n, |i| i, &self.filter);
+        let query = Query::new(&self.filter);
+        let mut kept = matching(&self.list, n, |i| i, &query);
+        let mut letters = vec![];
         for (i, called) in &self.called {
-            kept[*i as usize] = fits_filter(&called.name, &self.filter)
+            let i = *i as usize;
+            kept[i] = query.accepts(&self.list, i, Some(&called.name), &mut letters)
         }
         self.stays.each().for_each(|i| kept[i as usize] = true);
         if self.all < n {
@@ -169,12 +175,16 @@ impl Folder {
     /// Keep of what is shown what matches the filter.
     fn narrow(&mut self) {
         let at = |row: usize| self.rows[row] as usize;
-        let kept = matching(&self.list, self.rows.len(), at, &self.filter);
+        let query = Query::new(&self.filter);
+        let kept = matching(&self.list, self.rows.len(), at, &query);
         let mut kept = kept.iter();
+        let mut letters = vec![];
         let rows = those(&self.rows, |i| {
             let kept = kept.next() == Some(&true);
             match self.called.get(&i) {
-                Some(called) => fits_filter(&called.name, &self.filter),
+                Some(called) => {
+                    query.accepts(&self.list, i as usize, Some(&called.name), &mut letters)
+                }
                 None => kept,
             }
         });
@@ -285,12 +295,9 @@ impl Folder {
         if self.filter == filter {
             return;
         }
-        // One letter more finds nothing that was not found before. A pattern
-        // may: it is for the whole of a name.
         let old = std::mem::replace(&mut self.filter, filter.into());
         self.stays.clear();
-        let on = !old.trim().is_empty() && filter.starts_with(&old) && self.folded.is_empty();
-        if on && !filter.contains(['*', '?']) {
+        if self.folded.is_empty() && can_narrow(&old, filter) {
             self.narrow()
         } else {
             self.arrange()
@@ -776,35 +783,45 @@ fn those(all: &[u32], mut kept: impl FnMut(u32) -> bool) -> Vec<u32> {
     rows.shrink_to_fit();
     rows
 }
+/// An extra letter can change a pattern or turn a word into a condition.
+/// Only the last word of the old filter can change when typing at the end.
+pub(crate) fn can_narrow(old: &str, filter: &str) -> bool {
+    let Some(more) = filter.strip_prefix(old) else {
+        return false;
+    };
+    if old.trim().is_empty() || filter.contains(['*', '?']) {
+        return false;
+    }
+    let last = old.rsplit(char::is_whitespace).next().unwrap_or_default();
+    let added = more.split(char::is_whitespace).next().unwrap_or_default();
+    last.is_empty() || added.is_empty() || !last.contains(':') && !added.contains(':')
+}
 /// What a filter leaves of a listing, for whoever looks through many of them:
 /// by the rules of the filter itself, and with no other hands than its own.
 pub fn matches(list: &Listing, filter: &str) -> Vec<bool> {
     const PART: usize = 10_000;
     let parts = (0..list.len()).step_by(PART);
-    let part = |from: usize| matching(list, PART.min(list.len() - from), |i| from + i, filter);
+    let query = Query::new(filter);
+    let part = |from: usize| matching(list, PART.min(list.len() - from), |i| from + i, &query);
     parts.flat_map(part).collect()
 }
-/// Whether each of `n` files matches a filter: every word of it somewhere in
-/// the name, or a pattern with `*` and `?` for the whole of it. `at` says
-/// where each is in the list.
+/// Whether each of `n` files matches a filter. `at` says where each is in the list.
 fn matching(
     list: &Listing,
     n: usize,
     at: impl Fn(usize) -> usize + Sync,
-    filter: &str,
+    query: &Query,
 ) -> Vec<bool> {
-    let words: Vec<Word> = filter.split_whitespace().map(Word::new).collect();
     let mut kept = vec![true; n];
-    if words.is_empty() {
+    if query.is_empty() {
         return kept;
     }
     // A long folder is gone through by several hands, so that every letter
     // is answered in the next picture. Plain words are found so fast that
     // calling the others takes longer than doing without them.
-    let plain = words.iter().all(|w| w.text.is_ascii() && !w.pattern);
     let hands = match n {
         0..20_000 => 1,
-        20_000..200_000 if plain => 1,
+        20_000..200_000 if query.plain => 1,
         _ => std::thread::available_parallelism().map_or(1, |n| n.get().min(8)),
     };
     let part = n.div_ceil(hands).max(1);
@@ -813,16 +830,7 @@ fn matching(
         // for each other at the heap.
         let mut letters = vec![];
         for (i, kept) in kept.iter_mut().enumerate() {
-            let i = at(from + i);
-            let name = list.name(i);
-            *kept = if plain && !hides_plain(name) || name.is_ascii() {
-                // Most names are, and are compared where they lie.
-                words.iter().all(|w| w.is_in_plain(name))
-            } else {
-                letters.clear();
-                letters.extend(small(&list.shown(i)));
-                words.iter().all(|w| w.is_in(&letters))
-            }
+            *kept = query.accepts(list, at(from + i), None, &mut letters)
         }
     };
     if hands == 1 {
@@ -836,12 +844,6 @@ fn matching(
         }
     });
     kept
-}
-/// The same for one name that no list has yet.
-fn fits_filter(name: &str, filter: &str) -> bool {
-    let letters: Vec<char> = small(name).collect();
-    let mut words = filter.split_whitespace().map(Word::new);
-    words.all(|w| w.is_in(&letters))
 }
 /// Two letters that are not plain have a plain one for their small letter:
 /// the sign of Kelvin and the Turkish I with a dot. All others keep to
@@ -869,7 +871,8 @@ impl Word {
         Self {
             text: small(text).collect(),
             letters: small(text).collect(),
-            pattern: text.contains(['*', '?']),
+            // A malformed condition is one literal word, signs and all.
+            pattern: text.contains(['*', '?']) && !text.contains(':'),
         }
     }
     /// For a name that has no letters but the plain ones.
@@ -1366,7 +1369,7 @@ pub mod tests {
                 all.sort();
                 (all[4], all[8])
             };
-            let names = time(&mut || drop(matching(&list, list.len(), |i| i, filter)));
+            let names = time(&mut || drop(matching(&list, list.len(), |i| i, &Query::new(filter))));
             let whole = time(&mut || {
                 f.filter.clear();
                 f.set_filter(filter)

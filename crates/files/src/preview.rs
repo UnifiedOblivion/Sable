@@ -13,8 +13,10 @@ use platform_win::{
 use render::{Image, Renderer};
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
+mod archive;
 mod draw;
 mod script;
+use archive::Inside;
 use script::{rows, Row};
 pub use script::{Ink, Script};
 
@@ -85,6 +87,8 @@ pub enum Body {
     },
     Text(Arc<Script>),
     Folder(Summary),
+    /// What a ZIP says is in it.
+    Archive(insides::Archive),
     /// A document, by how large each of its pages is.
     Pages(Vec<(f32, f32)>),
     /// Nothing that can be shown, but its icon. A sound has a length.
@@ -104,6 +108,11 @@ pub enum Press {
     Thumb,
     /// Above or below the thumb.
     Track(bool),
+    /// Out of a folder in a ZIP, to the one around it.
+    Out,
+    /// A file or a folder in a ZIP, by its number there. A folder is gone
+    /// into, and a file only has the keyboard then.
+    Member(u32),
 }
 
 /// From its edge to what is in it, and between two lines of the head.
@@ -141,6 +150,8 @@ pub struct View {
     /// There from the first moment, and not waited for.
     at_once: bool,
     body: Option<Body>,
+    /// Where somebody is in a ZIP.
+    inside: Option<Inside>,
     /// What shows through its picture.
     ground: Ground,
     /// The room the picture was made for, and since when it is another one.
@@ -298,6 +309,14 @@ impl View {
                 if let Body::Picture { image, .. } = &body {
                     self.ground = Ground::of(image)
                 }
+                let was = self.inside.take();
+                if let Body::Archive(all) = &body {
+                    let mut new = Inside::new(all);
+                    if let Some(was) = was {
+                        self.top = new.follow(&was, self.top)
+                    }
+                    self.inside = Some(new)
+                }
                 self.fetching = false;
                 self.body = Some(body);
                 self.columns = 0
@@ -332,6 +351,7 @@ impl View {
         self.said = lines(self.told_of(), w, most, wide);
         let head = INSET - 4. + 20. + most as f32 * LINE + 10.;
         self.inner = Rect::new(x, at.y + head, w, (at.h - head - INSET).max(1.));
+        self.begin();
         self.ask_for_room();
         self.fit_text();
         self.top = self.top.min(self.most());
@@ -462,11 +482,12 @@ impl View {
                 let last = self.page_at(all.len().saturating_sub(1) as u32);
                 last.map_or(0., |(y, at)| y + at.h as f64)
             }
+            Some(Body::Archive(_)) => self.members_high(),
             _ => 0.,
         }
     }
     fn most(&self) -> f64 {
-        (self.high() - self.inner.h as f64).max(0.)
+        (self.high() - self.rolls().h as f64).max(0.)
     }
     /// There is more of it than is in sight.
     pub fn scrolls(&self) -> bool {
@@ -484,7 +505,11 @@ impl View {
     }
     /// By as much as is in sight, less a line to hold on to.
     pub fn page(&mut self, down: bool, whole: bool) {
-        let by = f64::from((self.inner.h - ROW * 2.).max(ROW));
+        let keeps = match self.inside {
+            Some(_) => archive::MEMBER,
+            None => ROW * 2.,
+        };
+        let by = f64::from((self.rolls().h - keeps).max(ROW));
         self.turn(if down { by } else { -by }, whole)
     }
     /// To its beginning, or its end.
@@ -494,14 +519,16 @@ impl View {
     }
     /// The bar at its side: a thumb and the way it has.
     pub fn thumb(&self) -> Option<Rect> {
-        let track = Rect::new(self.at.x, self.inner.y, self.at.w - 2., self.inner.h);
+        let room = self.rolls();
+        let track = Rect::new(self.at.x, room.y, self.at.w - 2., room.h);
         crate::layout::thumb(track, self.top, self.most())
     }
     /// Put the thumb where somebody has pulled it.
     pub fn thumb_to(&mut self, y: f32) {
         let Some(thumb) = self.thumb() else { return };
-        let way = (self.inner.h - 8. - thumb.h).max(1.);
-        let part = ((y - self.inner.y - 4.) / way).clamp(0., 1.);
+        let room = self.rolls();
+        let way = (room.h - 8. - thumb.h).max(1.);
+        let part = ((y - room.y - 4.) / way).clamp(0., 1.);
         self.glide = None;
         self.top = (f64::from(part) * self.most()).round()
     }
@@ -514,7 +541,9 @@ impl View {
                 self.glide = None
             }
         }
-        self.glide.is_some() || !self.at_once && now - self.came < FADE
+        self.begin();
+        let comes = self.comes().0 < 1.;
+        self.glide.is_some() || comes || !self.at_once && now - self.came < FADE
     }
     /// When it looks different although nothing happens.
     pub fn wake_at(&self) -> Option<f64> {
@@ -524,15 +553,18 @@ impl View {
             .chain(self.other.map(|t| t + STILL))
             .min_by(f64::total_cmp)
     }
-    /// What can be pressed, and what a screen reader calls it.
+    /// What can be pressed, and what a screen reader calls it. The names in a
+    /// ZIP are none of these words, and [`Self::name_of`] has them.
     pub fn presses(&self) -> Vec<(Press, Rect, &'static str)> {
         let mut all = vec![];
         if let Some(name) = self.step_in().filter(|_| !self.fetching) {
             all.push((Press::Fetch, self.button(), name))
         }
+        let members = self.member_presses().into_iter();
+        all.extend(members.map(|(press, at)| (press, at, "")));
         if let Some(thumb) = self.thumb() {
             let (x, w) = (thumb.x - 4., thumb.w + 8.);
-            let (top, foot) = (self.inner.y, self.inner.foot());
+            let (top, foot) = (self.rolls().y, self.rolls().foot());
             all.push((Press::Track(false), Rect::new(x, top, w, thumb.y - top), ""));
             let below = Rect::new(x, thumb.foot(), w, foot - thumb.foot());
             all.push((Press::Track(true), below, ""));
@@ -556,6 +588,8 @@ impl View {
                 self.ask(What::Fetch)
             }
             Press::Track(down) => self.page(down, !self.still),
+            Press::Out => self.go_out(),
+            Press::Member(n) => self.go_in(n),
             _ => {}
         }
     }
@@ -601,6 +635,7 @@ impl View {
                 all.push(words::text_lines(text.lines, text.cut));
                 all.push(text.coding.name())
             }
+            Some(Body::Archive(_)) => all.extend(self.inside.iter().flat_map(Inside::told)),
             _ => {}
         }
         all
@@ -629,17 +664,22 @@ impl View {
     /// The same without what the list says of the file already, for somebody
     /// who goes through the list and has just heard that.
     pub fn adds(&self) -> String {
-        let mut all = self.found();
+        let mut all = match &self.inside {
+            // Whoever goes through a ZIP has heard what all of it is.
+            Some(inside) if inside.is_below() => vec![],
+            _ => self.found(),
+        };
         all.extend(self.kept());
         all.retain(|t| !t.is_empty());
         all.join(", ")
     }
-    /// What is in a folder, or why nobody has looked.
+    /// What is in a folder, where one is in a ZIP, or why nobody has looked.
     fn kept(&self) -> Vec<String> {
         let mut all = vec![];
         if let Some(Body::Folder(summary)) = &self.body {
             all.extend(words::folder(summary))
         }
+        all.extend(self.inside.iter().flat_map(Inside::here));
         if self.is_closed() {
             all.push(words::ON_NETWORK.into())
         } else if self.is_away() {

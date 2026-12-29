@@ -177,6 +177,17 @@ impl Files {
         if self.batch_key(key, m, again) || self.name_key(key, m, again) {
             return;
         }
+        if self.part == Part::Filter && m.alt && !m.ctrl && !m.shift {
+            if let Key::Letter(c @ '1'..='9') = key {
+                let slot = (c as u8 - b'1') as usize;
+                let saved = self.shared.borrow().saved_filters.get(slot).cloned();
+                if let Some(text) = saved.filter(|s| !s.is_empty() && !again) {
+                    self.mark_all();
+                    self.write(&text);
+                }
+                return;
+            }
+        }
         if self.part == Part::Filter && self.filter_key(key, m) {
             return;
         }
@@ -770,6 +781,12 @@ impl Files {
     }
     /// The control the keyboard is on, where that is not the list.
     pub fn stop_at(&self) -> Option<Spot> {
+        if self.part == Part::Look {
+            let over = self.peeks();
+            if let Some(press) = self.view(over).and_then(|v| v.stop()) {
+                return Some(Spot::LookAt(over, press));
+            }
+        }
         let stops = self.stops();
         stops
             .get(self.place.min(stops.len().saturating_sub(1)))

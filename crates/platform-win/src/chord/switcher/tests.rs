@@ -10,6 +10,16 @@ const ALT_GR: u32 = 0xA5;
 const SHIFT: u32 = 0xA0;
 const CTRL: u32 = 0xA2;
 const WIN: u32 = 0x5B;
+const NAVIGATION: [(u32, SwitchEvent); 8] = [
+    (LEFT, Left),
+    (UP, Up),
+    (RIGHT, Right),
+    (DOWN, Down),
+    (HOME, Home),
+    (END, End),
+    (PAGE_UP, PageUp),
+    (PAGE_DOWN, PageDown),
+];
 
 fn enabled() -> ChordEngine {
     let mut eng = ChordEngine::new();
@@ -40,9 +50,30 @@ fn step(eng: &mut ChordEngine, vk: u32, down: bool, expected: Option<SwitchEvent
     out
 }
 
+fn switching() -> ChordEngine {
+    let mut eng = enabled();
+    step(&mut eng, ALT, true, None);
+    assert!(step(&mut eng, TAB, true, Some(Next)).swallow);
+    assert!(step(&mut eng, TAB, false, None).swallow);
+    eng
+}
+
+fn finding() -> ChordEngine {
+    let mut eng = switching();
+    let space = step(&mut eng, SPACE, true, Some(Find));
+    assert!(space.swallow && !space.inject_mask);
+    assert!(step(&mut eng, SPACE, true, None).swallow);
+    assert!(step(&mut eng, SPACE, false, None).swallow);
+    eng
+}
+
 #[test]
 fn marker_is_disjoint_from_shortcuts_and_recording() {
-    for event in [Next, Previous, Accept, Cancel, Left, Right, Up, Down] {
+    for event in [Next, Previous, Accept, Cancel, Find, Backspace]
+        .into_iter()
+        .chain([Character('A'), Character('0'), Character(' ')])
+        .chain(NAVIGATION.map(|(_, event)| event))
+    {
         let (w, l) = event.encode();
         assert_eq!(SwitchEvent::decode(w, l), Some(event));
         assert_eq!(ChordEvent::decode(w, l), None);
@@ -52,6 +83,9 @@ fn marker_is_disjoint_from_shortcuts_and_recording() {
     }
     assert_eq!(SwitchEvent::decode(SwitchEvent::KIND, usize::MAX), None);
     assert_eq!(SwitchEvent::decode(SwitchEvent::KIND | 1, 0), None);
+    for code in [0x1F, 0x21, 0x2F, 0x3A, 0x40, 0x5B, 0x141] {
+        assert_eq!(SwitchEvent::decode(SwitchEvent::KIND, code), None);
+    }
 }
 
 #[test]
@@ -76,9 +110,12 @@ fn injected_and_mask_keys_never_reach_either_engine() {
 #[test]
 fn off_by_default_and_other_shortcuts_stay_native() {
     let mut eng = ChordEngine::new();
-    for (vk, down) in [(ALT, true), (TAB, true), (TAB, false), (ALT, false)] {
-        assert_eq!(step(&mut eng, vk, down, None), KeyOutcome::pass());
+    assert_eq!(step(&mut eng, ALT, true, None), KeyOutcome::pass());
+    for vk in [TAB, SPACE, 0x41, 0x30, BACKSPACE] {
+        assert_eq!(step(&mut eng, vk, true, None), KeyOutcome::pass());
+        assert_eq!(step(&mut eng, vk, false, None), KeyOutcome::pass());
     }
+    assert_eq!(step(&mut eng, ALT, false, None), KeyOutcome::pass());
     for modifiers in [
         &[CTRL, ALT][..],
         &[ALT, WIN],
@@ -95,7 +132,10 @@ fn off_by_default_and_other_shortcuts_stay_native() {
     }
     let mut eng = enabled();
     step(&mut eng, ALT, true, None);
-    for vk in [LEFT, UP, RIGHT, DOWN, ESC, ENTER, 0x20, 0xC0] {
+    for vk in [ESC, ENTER, SPACE, 0x41, 0x30, BACKSPACE, 0xC0]
+        .into_iter()
+        .chain(NAVIGATION.map(|(vk, _)| vk))
+    {
         assert_eq!(step(&mut eng, vk, true, None), KeyOutcome::pass());
         assert_eq!(step(&mut eng, vk, false, None), KeyOutcome::pass());
     }
@@ -108,6 +148,134 @@ fn off_by_default_and_other_shortcuts_stay_native() {
         );
         assert_eq!(out, KeyOutcome::pass());
         assert!(!step(&mut eng, TAB, false, None).swallow);
+    }
+}
+
+#[test]
+fn find_only_takes_letters_digits_space_and_backspace_after_its_opening_space() {
+    let mut eng = finding();
+    for vk in (0x41..=0x5A).chain(0x30..=0x39).chain([SPACE, BACKSPACE]) {
+        let event = if vk == BACKSPACE {
+            Backspace
+        } else {
+            Character(vk as u8 as char)
+        };
+        let out = step(&mut eng, vk, true, Some(event));
+        assert!(out.swallow && !out.inject_mask);
+        assert!(step(&mut eng, vk, false, None).swallow);
+    }
+    for vk in [0x30, 0x60] {
+        assert!(step(&mut eng, vk, true, Some(Character('0'))).swallow);
+    }
+    for vk in [0x60, 0x30] {
+        assert!(step(&mut eng, vk, false, None).swallow);
+    }
+    assert!(step(&mut eng, TAB, true, Some(Next)).swallow);
+    assert!(step(&mut eng, TAB, false, None).swallow);
+    step(&mut eng, SHIFT, true, None);
+    assert!(step(&mut eng, TAB, true, Some(Previous)).swallow);
+    assert!(step(&mut eng, TAB, false, None).swallow);
+    step(&mut eng, SHIFT, false, None);
+    assert!(!step(&mut eng, ALT, false, Some(Accept)).swallow);
+    assert!(!eng.has_active_or_swallowed());
+}
+
+#[test]
+fn finishing_find_never_replays_a_held_letter_into_the_next_gesture() {
+    for (key, event) in [(ESC, Cancel), (ENTER, Accept), (ALT, Accept)] {
+        let mut eng = finding();
+        assert!(step(&mut eng, 0x41, true, Some(Character('A'))).swallow);
+        assert_eq!(
+            step(&mut eng, key, key != ALT, Some(event)).swallow,
+            key != ALT
+        );
+        if key != ALT {
+            assert!(step(&mut eng, key, false, None).swallow);
+            assert!(!step(&mut eng, ALT, false, None).swallow);
+        }
+        step(&mut eng, ALT, true, None);
+        step(&mut eng, TAB, true, Some(Next));
+        step(&mut eng, TAB, false, None);
+        assert!(step(&mut eng, 0x41, true, None).swallow);
+        assert!(step(&mut eng, 0x41, false, None).swallow);
+        assert!(!step(&mut eng, 0x41, true, Some(Cancel)).swallow);
+        assert!(!step(&mut eng, 0x41, false, None).swallow);
+        assert!(!step(&mut eng, ALT, false, None).swallow);
+        assert!(!eng.has_active_or_swallowed());
+    }
+}
+
+#[test]
+fn disable_host_cancel_and_shortcut_capture_end_find_and_pair_outstanding_keys() {
+    for stop in 0..3 {
+        let mut eng = finding();
+        assert!(step(&mut eng, 0x5A, true, Some(Character('Z'))).swallow);
+        assert!(step(&mut eng, BACKSPACE, true, Some(Backspace)).swallow);
+        match stop {
+            0 => eng.switcher.set_enabled(false, |(w, l)| {
+                assert_eq!(SwitchEvent::decode(w, l), Some(Cancel));
+                true
+            }),
+            1 => eng.switcher.cancel(),
+            _ => eng.begin_capture(),
+        }
+        for vk in [0x5A, BACKSPACE] {
+            assert!(step(&mut eng, vk, true, None).swallow);
+            assert!(step(&mut eng, vk, false, None).swallow);
+        }
+        step(&mut eng, ALT, false, None);
+        assert!(!eng.switcher.pending());
+        assert_eq!(eng.is_capturing(), stop == 2);
+    }
+}
+
+#[test]
+fn foreign_shortcuts_and_existing_presses_cancel_find_without_posting_text() {
+    for vk in [CTRL, ALT_GR, WIN, 0xBA] {
+        let mut eng = finding();
+        assert!(!step(&mut eng, vk, true, Some(Cancel)).swallow);
+        assert!(!step(&mut eng, 0x41, true, None).swallow);
+        assert!(!step(&mut eng, 0x41, false, None).swallow);
+    }
+    for extra in [0x11, ALT_GR, WIN, 0x41] {
+        let mut eng = finding();
+        let mut posted = Vec::new();
+        let out = eng.dispatch_key(
+            0x41,
+            true,
+            |k| [ALT, extra].contains(&k.into()),
+            |packet| {
+                posted.push(packet);
+                true
+            },
+        );
+        assert!(!out.swallow);
+        assert_eq!(posted, [Cancel.encode()]);
+        assert!(!step(&mut eng, 0x41, false, None).swallow);
+    }
+}
+
+#[test]
+fn a_failed_find_post_releases_the_gesture_and_leaves_the_new_key_to_windows() {
+    for (vk, event) in [(SPACE, Find), (0x41, Character('A'))] {
+        let mut eng = if vk == SPACE { switching() } else { finding() };
+        let mut attempts = Vec::new();
+        let out = eng.dispatch_key(
+            vk,
+            true,
+            |k| u32::from(k) == ALT,
+            |packet| {
+                attempts.push(packet);
+                false
+            },
+        );
+        assert_eq!(attempts, [event.encode(), Cancel.encode()]);
+        assert_eq!(out, KeyOutcome::pass());
+        assert!(!step(&mut eng, vk, false, None).swallow);
+        assert!(!step(&mut eng, 0x42, true, None).swallow);
+        assert!(!step(&mut eng, 0x42, false, None).swallow);
+        assert!(!step(&mut eng, ALT, false, None).swallow);
+        assert!(!eng.has_active_or_swallowed());
     }
 }
 
@@ -133,22 +301,43 @@ fn repeat_and_shift_changes_advance_until_alt_up_even_with_tab_still_held() {
 }
 
 #[test]
-fn arrows_and_explicit_finish_consume_their_releases_without_a_second_commit() {
+fn navigation_and_explicit_finish_consume_their_releases_without_a_second_commit() {
     for (finish, event) in [(ENTER, Accept), (ESC, Cancel)] {
         let mut eng = enabled();
         step(&mut eng, ALT, true, None);
         step(&mut eng, TAB, true, Some(Next));
-        for (vk, event) in [(LEFT, Left), (UP, Up), (RIGHT, Right), (DOWN, Down)] {
+        for (vk, event) in NAVIGATION {
             assert!(step(&mut eng, vk, true, Some(event)).swallow);
         }
         assert!(step(&mut eng, finish, true, Some(event)).swallow);
         assert!(step(&mut eng, finish, true, None).swallow);
         assert!(!step(&mut eng, ALT, false, None).swallow);
-        for vk in [TAB, finish, LEFT, UP, RIGHT, DOWN] {
+        for vk in [TAB, finish]
+            .into_iter()
+            .chain(NAVIGATION.map(|(vk, _)| vk))
+        {
             assert!(step(&mut eng, vk, false, None).swallow);
         }
         assert!(!eng.has_active_or_swallowed());
     }
+}
+
+#[test]
+fn page_repeats_stop_on_alt_release_and_the_next_press_stays_native() {
+    let mut eng = enabled();
+    step(&mut eng, ALT, true, None);
+    step(&mut eng, TAB, true, Some(Next));
+    step(&mut eng, TAB, false, None);
+    for _ in 0..2 {
+        let out = step(&mut eng, PAGE_DOWN, true, Some(PageDown));
+        assert!(out.swallow && !out.inject_mask);
+    }
+    assert!(!step(&mut eng, ALT, false, Some(Accept)).swallow);
+    assert!(step(&mut eng, PAGE_DOWN, true, None).swallow);
+    assert!(step(&mut eng, PAGE_DOWN, false, None).swallow);
+    assert!(!eng.has_active_or_swallowed());
+    assert_eq!(step(&mut eng, PAGE_DOWN, true, None), KeyOutcome::pass());
+    assert_eq!(step(&mut eng, PAGE_DOWN, false, None), KeyOutcome::pass());
 }
 
 #[test]
@@ -179,7 +368,7 @@ fn mouse_dismissal_and_disabling_drain_repeats_and_key_ups() {
 
 #[test]
 fn foreign_shortcuts_and_missing_alt_cancel_without_taking_the_new_key() {
-    for vk in [CTRL, WIN, ALT_GR, 0x20, 0x73] {
+    for vk in [CTRL, WIN, ALT_GR, BACKSPACE, 0x30, 0x41, 0x73] {
         let mut eng = enabled();
         step(&mut eng, ALT, true, None);
         step(&mut eng, TAB, true, Some(Next));

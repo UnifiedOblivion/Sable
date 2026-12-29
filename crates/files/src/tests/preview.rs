@@ -44,6 +44,46 @@ fn long_text() -> Told {
 }
 
 #[test]
+fn a_zip_can_be_browsed_from_the_keyboard_without_opening_a_file() {
+    use platform_win::insides::{Archive, Member};
+    let mut s = Stage::new();
+    s.f.motion = false;
+    s.show(r"C:\work", &[("sample.zip", 256, 1, 0)]);
+    s.key(Key::Down, NONE);
+    s.key(Key::Space, NONE);
+    let (asks, _) = asks(&mut s);
+    let zip = Archive {
+        entries: vec![Member {
+            path: "folder/a.txt".into(),
+            folder: false,
+            size: 4,
+        }],
+        total: 1,
+    };
+    assert!(s.f.peeked(asks[0].ticket, Told::Body(Body::Archive(zip))));
+    s.f.lay();
+    s.key(Key::Right, NONE);
+    let inner = s.f.stop_at().unwrap();
+    let Spot::LookAt(true, Press::Member(n)) = inner else {
+        panic!()
+    };
+    assert!(s
+        .f
+        .view(true)
+        .unwrap()
+        .name_of(Press::Member(n))
+        .contains("a.txt"));
+    s.key(Key::Enter, NONE);
+    assert_eq!(s.f.stop_at(), Some(inner));
+    s.key(Key::Left, NONE);
+    assert_ne!(s.f.stop_at(), Some(inner));
+    s.key(Key::Enter, NONE);
+    assert_eq!(s.f.stop_at(), Some(inner));
+    s.key(Key::Space, NONE);
+    assert!(s.f.layout.peek.is_none());
+}
+
+#[test]
 fn space_opens_the_chosen_file_and_the_arrows_go_on_through_the_list() {
     let mut s = on_stage();
     s.key(Key::Down, NONE);

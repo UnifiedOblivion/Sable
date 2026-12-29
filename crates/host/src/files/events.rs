@@ -136,7 +136,7 @@ impl Manager {
             }
             // Nothing here is wider than the window.
             Event::Wheel(..) => changed = false,
-            Event::Key(vk, again) => match input::key(vk) {
+            Event::Key(vk, again) => match input::shortcut(vk, m) {
                 Some(key) => f.key(key, m, again),
                 None => changed = false,
             },
@@ -198,6 +198,7 @@ impl Manager {
         }
     }
     pub fn close(&mut self, i: usize) {
+        self.remember_window(i);
         let w = &self.windows[i];
         let size = self.own_size(w.hwnd, &w.files);
         self.kept = Kept::of(&w.files, size, frame::maximized(w.hwnd));
@@ -250,7 +251,12 @@ impl Manager {
         let Some(i) = self.at(hwnd) else { return };
         let f = &self.windows[i].files;
         match want {
-            Want::Read { ticket, path, sort } => {
+            Want::Read {
+                ticket,
+                path,
+                sort,
+                restoring,
+            } => {
                 // Somebody may have gone on elsewhere in the same breath.
                 let Some(first) = f.first(ticket) else { return };
                 let shared = self.shared.borrow();
@@ -260,7 +266,7 @@ impl Manager {
                     may_look: shared.may_look(&path),
                 };
                 drop(shared);
-                self.work.read(ticket, path, sort, view)
+                self.work.read(ticket, path, sort, view, restoring)
             }
             Want::Below {
                 ticket,
@@ -329,6 +335,9 @@ impl Manager {
     /// Something was chosen for all windows, here or in Settings.
     pub fn take_choices(&mut self) {
         self.chosen = self.shared.borrow().choices;
+        if !self.chosen.restore {
+            self.session = None;
+        }
         for w in &mut self.windows {
             w.files.now = now();
             w.files.take_choices();

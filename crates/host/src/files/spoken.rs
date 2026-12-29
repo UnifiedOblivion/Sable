@@ -79,6 +79,8 @@ fn number(spot: Spot) -> Option<i32> {
         Spot::Preview => (27, 0, 0),
         Spot::ClosePeek => (28, 0, 0),
         Spot::LookAt(over, Press::Fetch) => (29, usize::from(over), 0),
+        Spot::LookAt(over, Press::Out) => (50, usize::from(over), 0),
+        Spot::LookAt(over, Press::Member(n)) => (51, usize::from(over), n as usize),
         Spot::Naming => (30, 0, 0),
         Spot::Batch(Naming::Field(i)) => (31, 0, i),
         Spot::Batch(Naming::Old) => (32, 0, 0),
@@ -402,6 +404,11 @@ impl Maker<'_> {
         };
         match spot {
             Spot::Tab(i) => e.chosen = Some(i == f.tab),
+            Spot::LookAt(over, press @ (Press::Out | Press::Member(_))) => {
+                if let Some(view) = f.view(over) {
+                    e.name = view.name_of(press);
+                }
+            }
             Spot::Path(p) => {
                 let open = f.address.as_ref().filter(|a| a.pane == p);
                 e.value = Some(match open.filter(|a| a.under.is_none()) {
@@ -1156,7 +1163,10 @@ mod tests {
     }
     fn give(f: &mut Files, files: &[File]) {
         for want in f.wants() {
-            if let Want::Read { ticket, path, sort } = want {
+            if let Want::Read {
+                ticket, path, sort, ..
+            } = want
+            {
                 let list = Listing::sample(files.iter().copied());
                 let names = platform_win::listing::by_name(&list);
                 let order = platform_win::listing::arranged(&list, &names, sort, &[]);

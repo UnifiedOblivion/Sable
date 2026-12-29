@@ -190,7 +190,13 @@ fn change(data: &Path, how: impl FnOnce(&mut Names)) -> io::Result<Names> {
         }
         Found::Whole => {}
     }
+    let before = meant(&names).restore;
     how(&mut names);
+    // Remove a previous session under the same lock as the choice. A
+    // queued window close rechecks this setting before saving anything.
+    if before != meant(&names).restore {
+        crate::files_window::forget_session(data)?;
+    }
     let bytes = serde_json::to_vec(&names)?;
     storage::save(&data.join(FILE), &bytes)?;
     if let Err(e) = storage::save(&data.join(COPY), &bytes) {

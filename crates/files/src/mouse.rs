@@ -428,6 +428,7 @@ impl Files {
             Spot::PreviewEdge if clicks > 1 => return self.beside_as_first(),
             Spot::PreviewEdge => Hold::Beside,
             Spot::Look(_) => return,
+            Spot::LookAt(_, Press::Member(_) | Press::Out) if clicks > 1 => return,
             Spot::LookAt(over, Press::Thumb) => {
                 let thumb = self.view(over).and_then(|v| v.thumb());
                 Hold::Look(over, at.1 - thumb.map_or(0., |t| t.y))
@@ -632,7 +633,10 @@ impl Files {
             Spot::ClosePeek => self.close_peek(),
             Spot::LookAt(over, what) => {
                 if let Some(view) = self.view_mut(over) {
-                    view.press(what)
+                    view.press(what);
+                    if matches!(what, Press::Member(_) | Press::Out) {
+                        self.part = Part::Look;
+                    }
                 }
             }
             Spot::View if self.by_keys => self.list_by_key(spot),

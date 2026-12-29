@@ -70,6 +70,9 @@ pub type Ordered = (Arc<Vec<u32>>, Option<Arc<Groups>>);
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Visit {
     pub path: PathBuf,
+    /// The first read after reopening a saved tab is restricted to local
+    /// folders, even when the tab wakes much later than the window.
+    restoring: bool,
     pub top: f64,
     pub chosen: Vec<OsString>,
     pub cursor: Option<OsString>,
@@ -210,10 +213,11 @@ impl Pane {
         }
     }
     /// A background tab that will first read its folder when it wakes.
-    pub(crate) fn unread(path: PathBuf) -> Self {
+    pub(crate) fn unread(path: PathBuf, restoring: bool) -> Self {
         Self {
             rest: Some(Visit {
                 path: path.clone(),
+                restoring,
                 ..Default::default()
             }),
             path,
@@ -414,6 +418,14 @@ impl Pane {
         self.partly = false;
         stop
     }
+    /// A folder was explicitly requested while its restored tab was
+    /// asleep or waking. A guarded read already in flight needs restarting.
+    pub(crate) fn requested(&mut self) -> bool {
+        if let Some(rest) = &mut self.rest {
+            rest.restoring = false;
+        }
+        self.going.as_ref().is_some_and(|g| g.visit.restoring)
+    }
     /// Read again what was let go.
     pub(crate) fn wake(&mut self, view: View, now: f64) -> Vec<Want> {
         match self.rest.take() {
@@ -448,6 +460,7 @@ impl Pane {
         wants.push(Want::Read {
             ticket,
             path: visit.path.clone(),
+            restoring: visit.restoring,
             sort: view.sort,
         });
         self.going = Some(Going {

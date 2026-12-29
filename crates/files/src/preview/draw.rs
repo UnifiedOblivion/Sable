@@ -1,12 +1,17 @@
 //! How a file that is looked at is drawn: its name and what is known of it on
 //! top, and what is in it below.
-use super::*;
+use super::{
+    archive::{lit, Item, CONTENTS, NOT_ALL, SIDE},
+    *,
+};
 use crate::draw::{line, marks, Skin};
 use render::{mix, Canvas, Cut, Glyph, InterfaceStyle, Line, TABULAR, WHITE};
 
 /// The icon of a file nothing else can be shown of, and that of a folder.
 pub const ICON: f32 = 96.;
 const FOLDER: f32 = 56.;
+/// A line of a ZIP this wide has room for how much is in a folder as well.
+const ROOMY: f32 = 260.;
 
 impl View {
     /// `by` is how far it is still from its place while what it lies on is on
@@ -55,6 +60,7 @@ impl View {
             }
             Body::Text(text) => self.draw_text(c, s, inner, text),
             Body::Folder(summary) => self.draw_folder(c, s, inner, summary),
+            Body::Archive(_) => self.draw_archive(c, s, by, over),
             Body::Pages(_) => self.draw_pages(c, s, by),
             Body::Icon(icon, _) => {
                 let y = inner.y + (inner.h - ICON) * 0.42;
@@ -204,6 +210,75 @@ impl View {
             });
         }
     }
+    fn draw_archive(&self, c: &Canvas, s: &Skin, by: (f32, f32), over: Option<Press>) {
+        let Some(inside) = &self.inside else { return };
+        let moved = |r: Rect| Rect::new(r.x + by.0, r.y + by.1, r.w, r.h);
+        if inside.has_way() {
+            self.draw_way(c, s, inside, by, over)
+        }
+        let room = moved(self.rolls());
+        let _clip = c.clip_scope(room.x - SIDE, room.y, room.w + 2. * SIDE, room.h);
+        let (part, far) = self.comes();
+        c.fade(part, || {
+            let slid = |r: Rect| Rect { x: r.x + far, ..r };
+            if let Some(nothing) = inside.nothing() {
+                return centre(c, slid(room), room.mid(), nothing, 13., s.quiet());
+            }
+            for k in self.members_seen() {
+                let (n, at) = (inside.rows()[k], slid(moved(self.member_at(k))));
+                let hot = over == Some(Press::Member(n));
+                draw_member(c, s, at, inside.item(n), hot, !inside.is_cut())
+            }
+            if inside.is_cut() {
+                let at = slid(moved(self.member_at(inside.rows().len())));
+                let (x, w) = (at.x + 26., at.w - 26.);
+                c.line_of(line(NOT_ALL, x, at.mid(), w, SMALL, s.quiet()));
+            }
+        })
+    }
+    /// Where one is in a ZIP, with the way back, and how much lies there.
+    fn draw_way(&self, c: &Canvas, s: &Skin, inside: &Inside, by: (f32, f32), over: Option<Press>) {
+        let moved = |r: Rect| Rect::new(r.x + by.0, r.y + by.1, r.w, r.h);
+        let at = moved(self.way_at());
+        let y = at.mid();
+        let wide = |t: &str, size: f32, weight: u8| c.renderer().line_width(t, size, weight);
+        let mut right = at.right();
+        if !inside.is_cut() && !inside.rows().is_empty() {
+            let said = words::items(inside.rows().len());
+            c.line_of(Line {
+                weight: TABULAR,
+                right: true,
+                ..line(&said, at.x, y, at.w, SMALL, s.quiet())
+            });
+            right -= wide(&said, SMALL, TABULAR) + 12.
+        }
+        let mut names = inside.names();
+        let Some(name) = names.pop() else {
+            c.line_of(line(CONTENTS, at.x, y, right - at.x, SMALL, s.quiet()));
+            return;
+        };
+        let hot = over == Some(Press::Out);
+        if hot {
+            marks::face(c, s, moved(self.out_at()), 0.08)
+        }
+        let ink = if hot { WHITE } else { s.quiet() };
+        c.glyph_stamp(Glyph::Left, at.x, y - 8., 16., ink);
+        let mut x = at.x + 26.;
+        // The folders around it, where there is room for all of them.
+        if !names.is_empty() {
+            let before = format!("{} \u{203a}", names.join(" \u{203a} "));
+            let far = wide(&before, 13., 0) + 5.;
+            if far + wide(&name, 13., 1) <= right - x {
+                c.line_of(line(&before, x, y, far, 13., s.quiet()));
+                x += far
+            }
+        }
+        c.line_of(Line {
+            weight: 1,
+            cut: Cut::Middle,
+            ..line(&name, x, y, right - x, 13., WHITE)
+        });
+    }
     fn draw_pages(&self, c: &Canvas, s: &Skin, by: (f32, f32)) {
         // Paper is white in every style, and so is what is written on it.
         for (n, at) in self.pages_seen() {
@@ -223,6 +298,37 @@ impl View {
             }
         }
     }
+}
+/// A file or a folder in a ZIP. A folder can be gone into, so it lights up more
+/// and has an arrow. `whole` says that all that is in it is known.
+fn draw_member(c: &Canvas, s: &Skin, at: Rect, of: &Item, hot: bool, whole: bool) {
+    if hot {
+        marks::face(c, s, lit(at), if of.folder { 0.08 } else { 0.045 })
+    }
+    let (y, mut right, mut said) = (at.mid(), at.right(), String::new());
+    if of.folder {
+        marks::folder(c, s, at.x, y - 8., 16., 1.);
+        let ink = if hot { WHITE } else { s.quiet() };
+        c.glyph_stamp(Glyph::Right, right - 12., y - 6., 12., ink);
+        right -= 18.;
+        if whole && at.w >= ROOMY {
+            said = words::items(of.all.len())
+        }
+    } else {
+        c.glyph_stamp(Glyph::File, at.x, y - 8., 16., s.quiet());
+        words::size(of.size, &mut said)
+    }
+    let wide = c.renderer().line_width(&said, SMALL, TABULAR);
+    c.line_of(Line {
+        weight: TABULAR,
+        right: true,
+        ..line(&said, at.x, y, right - at.x, SMALL, s.quiet())
+    });
+    let x = at.x + 26.;
+    c.line_of(Line {
+        cut: Cut::Middle,
+        ..line(&of.called(), x, y, right - wide - 12. - x, 13., WHITE)
+    });
 }
 /// Texts and numbers in code.
 const GREEN: u32 = 0x4fb286;

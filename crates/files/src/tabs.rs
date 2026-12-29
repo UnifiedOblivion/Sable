@@ -1,6 +1,6 @@
 //! Tabs, and the two panes a tab can have.
 use crate::{is_root, words, Files, Pane, Part, Want, Whole};
-use platform_win::listing::Place;
+use platform_win::listing::{Place, Trouble};
 use std::{
     ffi::OsString,
     path::{Path, PathBuf},
@@ -24,6 +24,35 @@ impl Tab {
             pane: 0,
             share: 0.5,
         }
+    }
+    /// Only the folder a pane has reached, or one set aside for later. An
+    /// address still being typed or read might even name a file.
+    pub fn folder(&self, index: usize) -> Option<&Path> {
+        let pane = self.panes.get(index)?;
+        match &pane.trouble {
+            Some(Trouble::Away | Trouble::Locked | Trouble::SignIn) => return Some(&pane.path),
+            Some(_) => return None,
+            None => {}
+        }
+        let waking = pane
+            .going
+            .as_ref()
+            .is_some_and(|g| g.then == crate::pane::Then::Again);
+        let known =
+            pane.folder.is_some() || pane.page.is_some() || pane.rested().is_some() || waking;
+        known.then_some(&pane.path)
+    }
+    /// Start with empty visits. Only the chosen tab will ask for its folders.
+    pub fn unread(left: PathBuf, right: Option<PathBuf>, pane: usize, share: f32) -> Self {
+        let mut tab = Self::new(Pane::unread(left, true));
+        if let Some(right) = right {
+            tab.panes.push(Pane::unread(right, true));
+            tab.pane = pane.min(1);
+            if share.is_finite() {
+                tab.share = share.clamp(0.25, 0.75)
+            }
+        }
+        tab
     }
 }
 impl Files {
@@ -75,12 +104,15 @@ impl Files {
         };
         self.leave_wells();
         self.tabs[tab].pane = pane;
+        // Only this pane was requested. Its sibling still needs the
+        // safeguards for reading an unattended folder from a saved session.
+        let restart = self.tabs[tab].panes[pane].requested();
         if tab != self.tab {
             self.choose_tab(tab)
         }
         self.part = Part::List;
         // One that could not be read may be there by now.
-        if self.pane().trouble.is_some() && self.pane().going.is_none() {
+        if restart || (self.pane().trouble.is_some() && self.pane().going.is_none()) {
             self.show_again(vec![])
         }
         true
@@ -125,7 +157,9 @@ impl Files {
     pub(crate) fn open_unread(&mut self, folders: Vec<PathBuf>) {
         let at = self.behind();
         self.grown = Some(at + folders.len());
-        let tabs = folders.into_iter().map(|path| Tab::new(Pane::unread(path)));
+        let tabs = folders
+            .into_iter()
+            .map(|path| Tab::new(Pane::unread(path, false)));
         self.tabs.splice(at..at, tabs);
     }
     /// The same, with some of its files chosen.
@@ -242,4 +276,76 @@ impl Files {
 /// The folder that holds another. Nothing holds a place.
 fn above(path: &Path) -> Option<&Path> {
     path.parent().filter(|p| !p.as_os_str().is_empty())
+}
+
+#[test]
+fn an_explicit_open_only_lifts_the_restore_guard_for_its_own_pane() {
+    let mut f = crate::tests::Stage::new().f;
+    let left = PathBuf::from(r"C:\one");
+    let right = PathBuf::from(r"C:\two");
+    f.tabs
+        .push(Tab::unread(left.clone(), Some(right.clone()), 0, 0.5));
+    assert!(f.point_out(&left, vec![]));
+    let waking = f.wants();
+    assert!(waking
+        .iter()
+        .any(|w| matches!(w, Want::Read {path, restoring: false, ..} if path == &left)));
+    assert!(waking
+        .iter()
+        .any(|w| matches!(w, Want::Read {path, restoring: true, ..} if path == &right)));
+    let guarded = f.tabs[1].panes[1].going.as_ref().unwrap().ticket;
+    assert!(f.point_out(&right, vec![]));
+    let reopened = f.wants();
+    assert!(reopened
+        .iter()
+        .any(|w| matches!(w, Want::Stop(t) if *t == guarded)));
+    assert!(reopened
+        .iter()
+        .any(|w| matches!(w, Want::Read {path, restoring: false, ..} if path == &right)));
+    assert!(!f.loaded(guarded, Err(Trouble::Away)));
+}
+
+#[test]
+fn restored_panes_are_read_only_when_chosen_and_have_fresh_visits() {
+    let mut f = crate::tests::Stage::new().f;
+    let left = PathBuf::from(r"C:\one");
+    let right = PathBuf::from(r"C:\two");
+    let split = Tab::unread(left.clone(), Some(right.clone()), usize::MAX, 9.);
+    let single = Tab::unread(Place::Pc.path(), None, 1, f32::NAN);
+    f.tabs = vec![single, split];
+    f.wake();
+    assert_eq!((f.at_pane(), f.tabs[0].share), (0, 0.5));
+    assert!(matches!(f.wants()[..], [Want::Look]));
+    assert_eq!(f.tabs[1].folder(0), Some(left.as_path()));
+    f.tabs[1].panes[0].trouble = Some(Trouble::Locked);
+    assert_eq!(f.tabs[1].folder(0), Some(left.as_path()));
+    f.tabs[1].panes[0].trouble = Some(Trouble::KeptOut);
+    assert!(f.tabs[1].folder(0).is_none());
+    f.tabs[1].panes[0].trouble = None;
+    f.choose_tab(1);
+    assert_eq!((f.at_pane(), f.tabs[1].share), (1, 0.75));
+    assert_eq!(f.tabs[1].folder(1), Some(right.as_path()));
+    assert_eq!(f.tickets().len(), 2);
+    assert_eq!(
+        f.wants()
+            .iter()
+            .filter(|w| matches!(
+                w,
+                Want::Read {
+                    restoring: true,
+                    ..
+                }
+            ))
+            .count(),
+        2
+    );
+    assert!(f
+        .panes()
+        .iter()
+        .all(|p| p.back.is_empty() && p.filter.text.is_empty()));
+    f.open_tab(Path::new(r"C:\unconfirmed.txt"), false);
+    assert!(f.tabs[f.tab].folder(0).is_none());
+    f.open_unread(vec![PathBuf::from(r"C:\chosen")]);
+    f.choose_tab(f.tab + 1);
+    assert!(f.wants().iter().any(|w| matches!(w, Want::Read { restoring: false, path, .. } if path == Path::new(r"C:\chosen"))));
 }

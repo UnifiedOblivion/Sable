@@ -280,6 +280,32 @@ fn a_day_with_the_keyboard() {
     assert!(matches!(&s.f.wants()[..], [Want::Copy(t)] if t == "\"C:\\work\\c.png\""))
 }
 #[test]
+fn a_saved_filter_replaces_just_the_active_filter_and_keeps_its_number() {
+    let mut s = Stage::new();
+    s.show(r"C:\work", &FEW);
+    s.f.shared.borrow_mut().saved_filters = vec![String::new(), "ext:txt".into()];
+    let alt = Mods { alt: true, ..NONE };
+    s.key(Key::Letter('2'), alt);
+    assert_eq!(s.names().len(), 4);
+    s.key(Key::Letter('F'), CTRL);
+    s.text("temp");
+    s.key(Key::Letter('1'), alt);
+    assert_eq!(s.f.pane().filter.text, "temp");
+    s.key(Key::Letter('2'), alt);
+    assert_eq!(s.names(), ["a.txt", "b.txt"]);
+    assert_eq!(s.f.pane().filter.text, "ext:txt");
+    s.text(" b");
+    assert_eq!(s.names(), ["b.txt"]);
+    assert_eq!(s.f.shared.borrow().saved_filters[1], "ext:txt");
+    s.key(Key::Letter('F'), CTRL);
+    assert!(s
+        .f
+        .wants()
+        .iter()
+        .any(|w| matches!(w, Want::Below {text, ..} if text == "ext:txt b")));
+}
+
+#[test]
 fn a_filter_is_typed_and_left_again() {
     let mut s = Stage::new();
     s.show(r"C:\work", &FEW);

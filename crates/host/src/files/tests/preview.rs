@@ -34,6 +34,7 @@ fn shown(m: &Manager, over: bool) -> Option<(String, &'static str)> {
         Some(Body::Picture { .. }) => "picture",
         Some(Body::Text(_)) => "text",
         Some(Body::Folder(_)) => "folder",
+        Some(Body::Archive(_)) => "archive",
         Some(Body::Pages(_)) => "pages",
         Some(Body::Icon(..)) => "icon",
     };

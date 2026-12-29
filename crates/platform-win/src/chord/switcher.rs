@@ -16,32 +16,52 @@ pub enum SwitchEvent {
     Right,
     Up,
     Down,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Find,
+    Backspace,
+    Character(char),
 }
 
 impl SwitchEvent {
     // ChordEvent uses kinds 1 through 6 in the upper bits of WPARAM.
     const KIND: usize = 7 << 8;
+    // Command numbers stay below the printable ASCII range.
+    const COMMANDS: &[Self] = &[
+        Self::Next,
+        Self::Previous,
+        Self::Accept,
+        Self::Cancel,
+        Self::Left,
+        Self::Right,
+        Self::Up,
+        Self::Down,
+        Self::Home,
+        Self::End,
+        Self::PageUp,
+        Self::PageDown,
+        Self::Find,
+        Self::Backspace,
+    ];
 
-    const fn encode(self) -> (usize, usize) {
-        (Self::KIND, self as usize)
+    fn encode(self) -> (usize, usize) {
+        let code = match self {
+            Self::Character(c) => c as usize,
+            _ => Self::COMMANDS.iter().position(|&e| e == self).unwrap(),
+        };
+        (Self::KIND, code)
     }
 
     pub fn decode(w: usize, l: usize) -> Option<Self> {
         if w != Self::KIND {
             return None;
         }
-        [
-            Self::Next,
-            Self::Previous,
-            Self::Accept,
-            Self::Cancel,
-            Self::Left,
-            Self::Right,
-            Self::Up,
-            Self::Down,
-        ]
-        .get(l)
-        .copied()
+        match l {
+            0x20 | 0x30..=0x39 | 0x41..=0x5A => Some(Self::Character(l as u8 as char)),
+            _ => Self::COMMANDS.get(l).copied(),
+        }
     }
 }
 
@@ -60,24 +80,35 @@ pub fn cancel_switcher() {
     sync_atomics(&eng);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gesture {
+    Idle,
+    Switching,
+    Finding,
+}
+
 pub(super) struct Switcher {
     enabled: bool,
-    active: bool,
-    // One bit per switcher key. Independent of the Settings recorder's keys.
-    swallowed: u8,
+    gesture: Gesture,
+    // One bit per virtual key. No text lives on the hook thread.
+    swallowed: u128,
+    // Consume repeats of the opening Space and any keys from a past gesture
+    // until their physical releases, even if a new gesture has started.
+    draining: u128,
 }
 
 impl Switcher {
     pub(super) const fn new() -> Self {
         Self {
             enabled: false,
-            active: false,
+            gesture: Gesture::Idle,
             swallowed: 0,
+            draining: 0,
         }
     }
 
     pub(super) fn pending(&self) -> bool {
-        self.active || self.swallowed != 0
+        self.gesture != Gesture::Idle || self.swallowed != 0
     }
 
     fn set_enabled(&mut self, enabled: bool, post: impl FnMut((usize, usize)) -> bool) {
@@ -88,34 +119,31 @@ impl Switcher {
     }
 
     pub(super) fn cancel(&mut self) {
-        self.active = false;
+        self.gesture = Gesture::Idle;
+        self.draining = self.swallowed;
     }
 
     pub(super) fn dismiss(&mut self, mut post: impl FnMut((usize, usize)) -> bool) {
-        if self.active {
+        if self.gesture != Gesture::Idle {
             self.cancel();
             post(SwitchEvent::Cancel.encode());
         }
     }
 }
 
+const BACKSPACE: u32 = 0x08;
 const TAB: u32 = 0x09;
 const ENTER: u32 = 0x0D;
 const ESC: u32 = 0x1B;
+const SPACE: u32 = 0x20;
+const PAGE_UP: u32 = 0x21;
+const PAGE_DOWN: u32 = 0x22;
+const END: u32 = 0x23;
+const HOME: u32 = 0x24;
 const LEFT: u32 = 0x25;
 const UP: u32 = 0x26;
 const RIGHT: u32 = 0x27;
 const DOWN: u32 = 0x28;
-
-fn key_bit(vk: u32) -> u8 {
-    match vk {
-        TAB => 1,
-        ENTER => 2,
-        ESC => 4,
-        LEFT..=DOWN => 8 << (vk - LEFT),
-        _ => 0,
-    }
-}
 
 // A modifier can predate the hook. Also leave an already delivered press and
 // its repeats with Windows, even if the setting changed while it was held.
@@ -133,11 +161,15 @@ impl ChordEngine {
         async_held: impl Fn(u16) -> bool,
         mut post: impl FnMut((usize, usize)) -> bool,
     ) -> KeyOutcome {
-        let key = key_bit(vk);
+        if !self.switcher.pending() && (!self.switcher.enabled || vk != TAB || !down) {
+            return self.on_key(vk, down, async_held);
+        }
+        let key = 1u128.checked_shl(vk).unwrap_or(0);
         let owned = self.switcher.swallowed & key != 0;
-        if owned && (!down || !self.switcher.active) {
+        if owned && (!down || self.switcher.draining & key != 0) {
             if !down {
                 self.switcher.swallowed &= !key;
+                self.switcher.draining &= !key;
                 self.non_mod_down = false;
             }
             return KeyOutcome {
@@ -153,7 +185,7 @@ impl ChordEngine {
         if recording || out.swallow || !switch.enabled {
             return out;
         }
-        if !switch.active && (vk != TAB || !down) {
+        if switch.gesture == Gesture::Idle && (vk != TAB || !down) {
             return out;
         }
 
@@ -172,15 +204,14 @@ impl ChordEngine {
         // on_key purged any stale modifier before this press. Check for Ctrl,
         // Win and AltGr already held when the hook started only on candidates.
         let shift = PHYS_LSHIFT | PHYS_RSHIFT;
-        if self.phys & !shift != PHYS_LALT
-            || (key == 0 && modifier == 0)
-            || (key != 0 && native_key(vk, owned, &async_held))
+        if self.phys & !shift != PHYS_LALT || (modifier == 0 && native_key(vk, owned, &async_held))
         {
             switch.dismiss(post);
             out.swallow = owned;
             return out;
         }
 
+        let finding = switch.gesture == Gesture::Finding;
         let event = match vk {
             TAB if self.phys & shift != 0 || async_held(0x10) => SwitchEvent::Previous,
             TAB => SwitchEvent::Next,
@@ -188,9 +219,23 @@ impl ChordEngine {
             RIGHT => SwitchEvent::Right,
             UP => SwitchEvent::Up,
             DOWN => SwitchEvent::Down,
+            HOME => SwitchEvent::Home,
+            END => SwitchEvent::End,
+            PAGE_UP => SwitchEvent::PageUp,
+            PAGE_DOWN => SwitchEvent::PageDown,
             ENTER => SwitchEvent::Accept,
             ESC => SwitchEvent::Cancel,
-            _ => return out, // Alt repeat or a change of Shift
+            SPACE if !finding => SwitchEvent::Find,
+            BACKSPACE if finding => SwitchEvent::Backspace,
+            SPACE | 0x30..=0x39 | 0x41..=0x5A if finding => {
+                SwitchEvent::Character(vk as u8 as char)
+            }
+            0x60..=0x69 if finding => SwitchEvent::Character((b'0' + (vk - 0x60) as u8) as char),
+            _ if modifier != 0 => return out, // Alt repeat or a change of Shift
+            _ => {
+                switch.dismiss(post);
+                return out;
+            }
         };
         // An Alt+Shift binding may have fired before Tab. Send its abort
         // before switching. Ordinary chord messages stay outside the lock.
@@ -200,9 +245,17 @@ impl ChordEngine {
         if post(event.encode()) {
             // Mask Alt while it is still held, including if the host dismisses
             // us before Alt up. The actual injection happens outside the lock.
-            out.inject_mask = !switch.active;
-            switch.active = !matches!(event, SwitchEvent::Accept | SwitchEvent::Cancel);
+            out.inject_mask = switch.gesture == Gesture::Idle;
             switch.swallowed |= key;
+            match event {
+                SwitchEvent::Accept | SwitchEvent::Cancel => switch.cancel(),
+                SwitchEvent::Find => {
+                    switch.gesture = Gesture::Finding;
+                    switch.draining |= key;
+                }
+                _ if switch.gesture == Gesture::Idle => switch.gesture = Gesture::Switching,
+                _ => {}
+            }
             out.swallow = true;
         } else {
             // Windows sees this down, so its matching up must also pass.

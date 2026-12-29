@@ -1,11 +1,13 @@
 <script lang="ts" module>
   /** The windows of the example, the one in use first: the size of each, whether it is on the second
-   *  display, and whether it is minimized. */
-  const WINDOWS = [[1600, 1000, 0, 0], [1280, 900, 0, 0], [1000, 1000, 1, 0], [1600, 1000, 0, 1], [1720, 860, 1, 0], [1280, 900, 0, 0]]
+   *  display, whether it is minimized, and which app it is of. Two apps have two, apart from each other. */
+  const WINDOWS = [[1600, 1000, 0, 0, 0], [1280, 900, 0, 0, 1], [1000, 1000, 1, 0, 2], [1600, 1000, 0, 1, 0], [1720, 860, 1, 0, 3], [1280, 900, 0, 0, 1]]
+  const APPS = 4
   /** How long the choice stays on a window. */
   const STAY = 1100
   /** As much of the keys as the foot has room for: `KEYS` in `switcher/face.rs`. */
-  const KEYS = ['Release Alt to switch · Arrows to move · Esc to cancel', 'Release Alt to switch · Esc cancels']
+  const KEYS = ['Release Alt to switch · Space to find · Arrows to move · Esc to cancel',
+    'Release Alt to switch · Space to find · Esc cancels', 'Release Alt to switch · Esc cancels']
   const SAYS = { Grid: 'Show window thumbnails in rows.', Strip: 'Keep every window in one horizontal row.', List: 'Show app icons and full titles in a vertical list.' }
   let ruler: CanvasRenderingContext2D | null | undefined
   function measure(text: string, size: number) {
@@ -41,10 +43,17 @@
 
   // ---- The windows ----
   // Apps that run come first. With none on the Dock a window has no name but its number.
-  const apps = $derived(snapshot.dock_pins.filter(p => !p.kind || p.kind === 'App').sort((a, b) => +!!b.windows - +!!a.windows).slice(0, WINDOWS.length))
+  const apps = $derived(snapshot.dock_pins.filter(p => !p.kind || p.kind === 'App').sort((a, b) => +!!b.windows - +!!a.windows).slice(0, APPS))
+  /** A window of no known app is not put together with any other. */
+  const appOf = (i: number) => apps.length ? WINDOWS[i][4] % apps.length : i
   let order = $state(WINDOWS.map((_, i) => i))
-  const several = $derived(snapshot.displays.length > 1)
-  const shown = $derived(order.filter(i => (prefs.switcher_minimized || !WINDOWS[i][3]) && (prefs.switcher_scope === 'All' || !several || !WINDOWS[i][2])))
+  const several = $derived(snapshot.displays.length > 1), grouped = $derived(prefs.switcher_grouped)
+  // Apps, and the windows of each, keep the order they were used in: `start` in `switcher.rs`.
+  const shown = $derived.by(() => {
+    const seen = order.filter(i => (prefs.switcher_minimized || !WINDOWS[i][3]) && (prefs.switcher_scope === 'All' || !several || !WINDOWS[i][2]))
+    const place = (i: number) => seen.findIndex(other => appOf(other) === appOf(i))
+    return grouped ? [...seen].sort((a, b) => place(a) - place(b)) : seen
+  })
 
   // ---- Where they stand ----
   /** How far away the display is: as near as it can be with the largest cards at the size they ask for. */
@@ -72,14 +81,17 @@
   }
 
   // ---- What it does ----
-  // Alt+Tab begins on the window that was used before this one.
+  // Alt+Tab begins on the window that was used before this one. With the windows of an app together it
+  // begins on the next app, where there is one.
+  const start = $derived(grouped ? Math.max(1, shown.findIndex(i => appOf(i) !== appOf(shown[0]))) : 1)
   let at = $state(1), up = $state(false), over = $state(false), gesture = $state(0)
   const chosen = $derived(Math.min(at, shown.length - 1)), first = $derived(Math.floor(chosen / page) * page)
   const rest = restOf()
   $effect(() => {
     void gesture
+    at = start
     if (calm) { up = true; return }
-    up = false; at = 1
+    up = false
     const timer = setTimeout(() => up = true, wait)
     return () => clearTimeout(timer)
   })
@@ -99,7 +111,6 @@
     const id = under(e)
     if (!id) return
     order = [+id, ...order.filter(i => i !== +id)]
-    at = 1
     gesture++
   }
 
@@ -144,18 +155,18 @@
   </svg>
 {/snippet}
 
-<div class="switcher {style} {plan.kind}" class:light={look.light} class:firm={look.contrast} class:calm
-  role="img" aria-label="Window switcher. {SAYS[layout]}" onpointermove={point} onpointerleave={() => over = false} onpointerdown={press}
+<div class="switcher {style}" data-kind={plan.kind} class:light={look.light} class:firm={look.contrast} class:calm
+  role="img" aria-label="Window switcher. {SAYS[layout]}{grouped ? ' Windows of the same app are side by side.' : ''}" onpointermove={point} onpointerleave={() => over = false} onpointerdown={press}
   style="{look.style};--hue:{hex(accent)};--edge-ink:{edge};--px:{1 / k}px;--round:{round}px;--print:{look.contrast ? 0 : prefs.dither_strength};--title:{type(plan.kind !== 'row' ? 12.5 : slot.h < 40 ? 12.5 : slot.h < 50 ? 13.5 : 14.5, 7.25, plan.kind === 'private' ? 15 : 22)}px;--small:{small}px;width:{plan.w}px;height:{plan.h}px;left:{width / 2}px;top:{height / 2}px;transform:translate(-50%,-50%) scale({k})">
   {#if up}
     <!-- Every choice opens it anew, as the next Alt+Tab would. -->
-    {#key [layout, size, shown.length, hidden].join()}
+    {#key [layout, size, shown.length, hidden, grouped].join()}
       <div class="panel">
         <Sheet d={outline} w={plan.w} h={plan.h} look={thick}/>
         <i class="lamp"></i>
         {#each shown.slice(first, first + page) as id, i (id)}
           {@const [w, h, , minimized] = WINDOWS[id]}
-          {@const app = apps[id % apps.length]}
+          {@const app = apps[appOf(id)]}
           {@const number = 'Window ' + (first + i + 1)}
           {@const { x, y } = plan.slots[i]}
           <div class="slot" class:on={first + i === chosen} data-window={id} style="left:{x}px;top:{y}px;width:{slot.w}px;height:{slot.h}px">
@@ -174,7 +185,7 @@
                 {#if minimized}
                   {@const tall = slot.h - HEAD - SIDE}
                   <div class="absent">{@render art(app?.id, Math.min(12, Math.floor(tall * .09)) * 4)}<span class="tag">{@render minus()}Minimized</span></div>
-                {:else}<div class="picture" style={shape(w, h)}>{@render picture(id % 2 === 1)}</div>{/if}
+                {:else}<div class="picture" style={shape(w, h)}>{@render picture(appOf(id) % 2 === 1)}</div>{/if}
               </div>
             {/if}
           </div>
@@ -203,7 +214,7 @@
   .slot {position:absolute;border-radius:var(--round);isolation:isolate}
   /* The plate lies under what stands on the card. */
   .on::before {content:"";position:absolute;z-index:-1;inset:0;border-radius:inherit}
-  .row .on::before {inset:1px 0}
+  [data-kind=row] .on::before {inset:1px 0}
   .slot :global(img),.blank {display:block;flex:none}
   .title,.other {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .title {font:500 var(--title)/1.3 var(--face-ui);opacity:.76}
@@ -241,14 +252,14 @@
   .minus {display:inline-block;vertical-align:middle;flex:none;width:9px;height:max(1.4px,var(--px));margin-right:1px;background:currentColor}
 
   /* A private card: which app it is and which of the windows, and no more. */
-  .private .slot {display:flex;flex-direction:column;align-items:center;padding:14px 8px 0}
-  .private .title {margin-top:8px;max-width:100%}
-  .private .other {gap:4px;font-size:min(var(--small),13px);line-height:17px}
+  [data-kind=private] .slot {display:flex;flex-direction:column;align-items:center;padding:14px 8px 0}
+  [data-kind=private] .title {margin-top:8px;max-width:100%}
+  [data-kind=private] .other {gap:4px;font-size:min(var(--small),13px);line-height:17px}
 
-  .row .slot {display:flex;align-items:center;padding-right:14px}
-  .row .tag {margin-left:auto;flex:none}
-  .row .other {flex:none;margin-left:14px}
-  .row .title+.other {margin-left:auto}
+  [data-kind=row] .slot {display:flex;align-items:center;padding-right:14px}
+  [data-kind=row] .tag {margin-left:auto;flex:none}
+  [data-kind=row] .other {flex:none;margin-left:14px}
+  [data-kind=row] .title+.other {margin-left:auto}
 
   .foot {position:absolute;inset:auto 0 0;display:flex;align-items:center;gap:20px;font:450 var(--small)/1 var(--face-ui);white-space:nowrap;color:var(--ink-2)}
   .foot::before {content:"";position:absolute;inset:0 16px auto;height:var(--px);background:linear-gradient(90deg,rgb(var(--ink-rgb) / .03),rgb(var(--ink-rgb) / .17),rgb(var(--ink-rgb) / .03))}

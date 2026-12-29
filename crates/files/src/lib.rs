@@ -192,6 +192,7 @@ pub enum Want {
         ticket: u64,
         path: PathBuf,
         sort: Sort,
+        restoring: bool,
     },
     /// Look for files in a folder and in all below it, by the words of a
     /// filter. What is found is told by [`Files::found`], again and again.

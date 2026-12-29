@@ -1,5 +1,5 @@
 //! What is in a file or a folder, for whoever only wants to look: the text it
-//! holds, and what lies in a folder. Images are in [`crate::pictures`].
+//! holds, and what lies in a folder or ZIP. Images are in [`crate::pictures`].
 //!
 //! Nothing of this fetches what is only online, and nothing loads the code of
 //! others. What does, or reads what is hard to read, is said so and belongs
@@ -10,10 +10,12 @@ use crate::{
 };
 use std::path::Path;
 
+mod archive;
 mod film;
 mod folder;
 pub mod pages;
 mod text;
+pub use archive::{archive, Archive, Member};
 pub use film::{fetch, film, is_film, Film};
 pub use folder::{summary, Summary};
 pub use pages::Document;

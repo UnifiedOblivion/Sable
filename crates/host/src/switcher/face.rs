@@ -45,12 +45,38 @@ const LEAST_ROOM: (f32, f32) = (320., 200.);
 /// The height of a tag, and the size of what it says.
 const TAG: (f32, f32) = (20., 11.);
 
+/// The field that is typed in: the most and the least of its width with a
+/// track beside it, its height, and where its words begin.
+const FIELD: (f32, f32) = (240., 132.);
+const FIELD_H: f32 = 24.;
+const TYPED: f32 = 26.;
+/// From the field to what stands beside it.
+const APART: f32 = 12.;
+/// Two arrows with what is between them and the count, and the track that
+/// goes between the arrows, with its own space.
+const ARROWS: f32 = 40.;
+const TRACK: f32 = 40.;
+const TRACK_GAP: f32 = 4.;
+
 const NONE: &str = "No other open windows";
 /// The keys, as much of them as the foot has room for.
-const KEYS: [&str; 2] = [
-    "Release Alt to switch · Arrows to move · Esc to cancel",
+const KEYS: &[&str] = &[
+    "Release Alt to switch · Space to find · Arrows to move · Esc to cancel",
+    "Release Alt to switch · Space to find · Esc cancels",
     "Release Alt to switch · Esc cancels",
 ];
+/// What the empty field asks for. Private windows have no title to find.
+const ASK: &[&str] = &["Find an app or title", "App or title", "Find"];
+const ASK_APP: &[&str] = &["Find an app", "Find"];
+/// The keys beside the field: with several matches, with one or nothing
+/// typed yet, and with none.
+const SEVERAL: &[&str] = &[
+    "Release Alt to switch · Tab for next match",
+    "Release Alt to switch",
+];
+const ONE: &[&str] = &["Release Alt to switch"];
+const NO_MATCH: &[&str] = &["Release Alt to cancel"];
+const NO_MATCHES: &str = "No matches";
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Slot {
@@ -275,6 +301,9 @@ impl Seen<'_> {
 }
 
 /// Draw one frame. `selected` and `first` count all windows, `live` the slots.
+/// `find` is there while a window is being found: what is typed, and how many
+/// of `entries` match it. `entries` still are all of them.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw(
     c: &Canvas,
     skin: Palette,
@@ -283,6 +312,7 @@ pub(super) fn draw(
     selected: usize,
     first: usize,
     live: &[bool],
+    find: Option<(&str, usize)>,
 ) {
     let body = panel(layout);
     // The sheet comes first. It is kept from frame to frame while only the
@@ -295,9 +325,13 @@ pub(super) fn draw(
     }
     let shown = entries.iter().enumerate().skip(first);
     let shown = || shown.clone().zip(&layout.slots);
+    // Where nothing matches, letting go of Alt chooses no window. None may
+    // look as if it did.
+    let lost = matches!(find, Some((typed, 0)) if !typed.is_empty());
+    let chosen = |i: usize| i == selected && !lost;
     // The plate casts a shadow, so it lies under all the windows.
     for ((i, _), slot) in shown() {
-        if i == selected {
+        if chosen(i) {
             plate(c, skin, slot)
         }
     }
@@ -305,7 +339,7 @@ pub(super) fn draw(
         let seen = Seen {
             entry,
             n: i + 1,
-            chosen: i == selected,
+            chosen: chosen(i),
             live: live.get(place).copied().unwrap_or(false),
         };
         match slot.picture {
@@ -314,7 +348,7 @@ pub(super) fn draw(
             None => private_card(c, skin, slot.hit, &seen),
         }
     }
-    foot(c, skin, layout, entries.len(), selected, first)
+    foot(c, skin, layout, entries, selected, first, find)
 }
 
 /// The corner of a plate, inside the panel's own.
@@ -567,9 +601,91 @@ fn row(c: &Canvas, skin: Palette, hit: Rect, seen: &Seen) {
     })
 }
 
+/// The width of the field in a foot with this much room before the count, and
+/// whether a track still fits between the arrows of a grid with more pages.
+/// Neither depends on what is typed, so nothing moves under the letters.
+fn field_room(space: f32, arrows: bool) -> (f32, bool) {
+    let room = space - APART - if arrows { ARROWS } else { 0. };
+    let less = room - TRACK - TRACK_GAP;
+    let track = arrows && less >= FIELD.1;
+    let w = if track { less } else { room };
+    (w.min(FIELD.0), track)
+}
+/// What is typed to find a window, with the caret behind it. Its end is what
+/// is being written, so a long one is pushed out of view at its begin.
+fn field(c: &Canvas, skin: Palette, at: Rect, typed: &str, ask: &[&str]) {
+    let (x, y) = (c.snap(at.x), c.snap(at.y));
+    let (w, h) = (c.snap(at.x + at.w) - x, c.snap(at.h));
+    let r = round(c, h);
+    c.fill(x, y, w, h, r, WHITE, 0.08);
+    // A contrast theme has put its own line around that face.
+    if c.theme().is_none() {
+        let (half, a) = (c.px / 2., if skin.contrast { 0.45 } else { 0.16 });
+        c.ring(
+            x + half,
+            y + half,
+            w - c.px,
+            h - c.px,
+            r - half,
+            WHITE,
+            a,
+            c.px,
+        )
+    }
+    let mid = y + h / 2.;
+    c.glyph(Glyph::Search, x + 8., mid - 6., 12., LIGHT);
+    let (from, room) = (x + TYPED, w - TYPED - 8.);
+    let line = |text, x, weight, ink| Line {
+        text,
+        x,
+        y: mid,
+        w: 8192.,
+        size: 12.5,
+        weight,
+        ink,
+        cut: Cut::End,
+        right: false,
+    };
+    let mut caret = from;
+    if typed.is_empty() {
+        let fits = |t: &&str| c.measure(t, 12.5, 0) + 5. <= room;
+        if let Some(ask) = ask.iter().copied().find(fits) {
+            c.line_of(line(ask, from + 4., 0, skin.secondary_ink()));
+        }
+    } else {
+        let wide = c.renderer().line_width(typed, 12.5, 1);
+        let start = from - (wide + 2. - room).max(0.);
+        c.clip(from - 1., y, room + 2., h, || {
+            c.line_of(line(typed, start, 1, WHITE));
+        });
+        caret = start + wide + 1.
+    }
+    let tall = c.snap(14.);
+    c.fill(
+        c.snap(caret),
+        c.snap(mid - 7.),
+        c.px.max(1.),
+        tall,
+        0.,
+        WHITE,
+        0.95,
+    )
+}
+
 /// The foot of the panel: the keys at its left, and at its right which window
-/// is chosen. Where there are more pages it also says which one this is.
-fn foot(c: &Canvas, skin: Palette, layout: &Layout, count: usize, selected: usize, first: usize) {
+/// is chosen. Where there are more pages it also says which one this is. While
+/// a window is being found the field takes the place of the keys, and once
+/// something is typed the matches are counted instead.
+fn foot(
+    c: &Canvas,
+    skin: Palette,
+    layout: &Layout,
+    entries: &[Entry],
+    selected: usize,
+    first: usize,
+    find: Option<(&str, usize)>,
+) {
+    let (count, page) = (entries.len(), layout.slots.len());
     let body = panel(layout);
     let top = body.y + body.h - FOOT;
     c.local(body.x, 0., 1., || c.menu_line(top, body.w));
@@ -577,21 +693,37 @@ fn foot(c: &Canvas, skin: Palette, layout: &Layout, count: usize, selected: usiz
     let (left, right) = (body.x + INSET, body.x + body.w - INSET);
     let weight = 1 | TABULAR;
     // Room for the widest number, so nothing moves while the choice does.
-    let wide = c
-        .measure(&format!("{count} of {count}"), 12., weight)
-        .ceil()
-        + 2.;
+    let mut wide = c.measure(&format!("{count} of {count}"), 12., weight);
+    if find.is_some() {
+        wide = wide
+            .max(c.measure(&format!("{count} matches"), 12., weight))
+            .max(c.measure(NO_MATCHES, 12., weight))
+    }
+    let wide = wide.ceil() + 2.;
     let mut end = right - wide;
-    let at = format!("{} of {count}", selected.min(count - 1) + 1);
-    c.text_right(&at, end, mid, wide, 12., weight, LIGHT);
-    let page = layout.slots.len();
+    let found = find.filter(|(typed, _)| !typed.is_empty()).map(|(_, n)| n);
+    let say = |at: &str, ink: u32| c.text_right(at, end, mid, wide, 12., weight, ink);
+    match found {
+        None => say(
+            &format!("{} of {count}", selected.min(count - 1) + 1),
+            LIGHT,
+        ),
+        Some(0) => say(NO_MATCHES, WHITE),
+        Some(1) => say("1 match", LIGHT),
+        Some(n) => say(&format!("{n} matches"), LIGHT),
+    }
+    let arrows = count > page && !is_row(&layout.slots[0]);
+    let (field_w, long_pager) = match find {
+        Some(_) => field_room(end - left, arrows),
+        None => (0., true),
+    };
     if count > page {
         let r = if skin.dither > 0. { 0. } else { 1.5 };
         let track = |x: f32, y: f32, w: f32, h: f32, a: f32| {
             c.fill(c.snap(x), c.snap(y), c.snap(w), c.snap(h), r, WHITE, a)
         };
         let faint = if skin.contrast { 0.4 } else { 0.16 };
-        if is_row(&layout.slots[0]) {
+        if !arrows {
             // A list turns its pages downward. Its track stands beside it,
             // clear of the panel's corner.
             let last = layout.slots[page - 1].hit;
@@ -602,7 +734,6 @@ fn foot(c: &Canvas, skin: Palette, layout: &Layout, count: usize, selected: usiz
             track(x, from, 3., long, faint);
             track(x, from + at, 3., part, 0.85)
         } else {
-            const TRACK: f32 = 40.;
             let arrow = |glyph: Glyph, x: f32, more: bool| {
                 c.fade(if more { 1. } else { 0.32 }, || {
                     c.glyph(glyph, x, mid - 6., 12., LIGHT)
@@ -610,18 +741,37 @@ fn foot(c: &Canvas, skin: Palette, layout: &Layout, count: usize, selected: usiz
             };
             end -= 12. + 12.;
             arrow(Glyph::Right, end, first + page < count);
-            end -= 4. + TRACK;
-            let (at, part) = thumb(first, page, count, TRACK);
-            track(end, mid - 1.5, TRACK, 3., faint);
-            track(end + at, mid - 1.5, part, 3., 0.85);
+            if long_pager {
+                end -= TRACK_GAP + TRACK;
+                let (at, part) = thumb(first, page, count, TRACK);
+                track(end, mid - 1.5, TRACK, 3., faint);
+                track(end + at, mid - 1.5, part, 3., 0.85)
+            }
             end -= 4. + 12.;
             arrow(Glyph::Left, end, first > 0)
         }
     }
-    let space = end - 20. - left;
-    let keys = KEYS.iter().find(|k| c.measure(k, 11.5, 0) + 1. <= space);
+    let (mut from, mut keys) = (left, KEYS);
+    if let Some((typed, _)) = find {
+        let at = Rect {
+            x: left,
+            y: mid - FIELD_H / 2.,
+            w: field_w,
+            h: FIELD_H,
+        };
+        let titled = entries.iter().any(|e| !e.title.is_empty());
+        field(c, skin, at, typed, if titled { ASK } else { ASK_APP });
+        from += field_w + APART;
+        keys = match found {
+            Some(0) => NO_MATCH,
+            None | Some(1) => ONE,
+            Some(_) => SEVERAL,
+        }
+    }
+    let space = end - 20. - from;
+    let keys = keys.iter().find(|k| c.measure(k, 11.5, 0) + 1. <= space);
     if let Some(keys) = keys {
-        c.text(keys, left, mid, space, 11.5, 0, skin.secondary_ink())
+        c.text(keys, from, mid, space, 11.5, 0, skin.secondary_ink())
     }
 }
 
@@ -860,9 +1010,32 @@ mod tests {
         }
     }
     fn paint(r: &Renderer, skin: Palette, l: &Layout, all: &[Entry], at: usize) -> Image {
+        finding(r, skin, l, all, at, None)
+    }
+    fn finding(
+        r: &Renderer,
+        skin: Palette,
+        l: &Layout,
+        all: &[Entry],
+        at: usize,
+        find: Option<(&str, usize)>,
+    ) -> Image {
         let first = at / l.slots.len().max(1) * l.slots.len();
-        r.snapshot(l.w, l.h, 1., |c| draw(c, skin, l, all, at, first, &[true]))
-            .unwrap()
+        r.snapshot(l.w, l.h, 1., |c| {
+            draw(c, skin, l, all, at, first, &[true], find)
+        })
+        .unwrap()
+    }
+    fn foot_of(l: &Layout) -> Rect {
+        let mut at = panel(l);
+        at.y += at.h - FOOT;
+        at.h = FOOT;
+        at
+    }
+    /// One column of many pages, on a narrow display that stands upright.
+    fn narrow() -> Layout {
+        let p = prefs(SwitcherLayout::Grid, PreviewSize::Compact, false);
+        layout(30, (320., 900.), &p)
     }
     /// Where two pictures of one panel differ, in a box of it.
     fn differs(a: &Image, b: &Image, at: Rect) -> bool {
@@ -927,13 +1100,112 @@ mod tests {
         let l = layout(30, ROOMS[3], &p);
         for (count, selected, first) in [(0, 0, 0), (1, 9, 0), (30, 29, 24), (5, 2, 24)] {
             let all = sample(count, false);
-            r.snapshot(l.w, l.h, 1.25, |c| {
-                draw(c, skin, &l, &all, selected, first, &[])
-            })
-            .unwrap();
+            for find in [None, Some(("", 0)), Some(("a", 0)), Some(("a", 99))] {
+                r.snapshot(l.w, l.h, 1.25, |c| {
+                    draw(c, skin, &l, &all, selected, first, &[], find)
+                })
+                .unwrap();
+            }
         }
         let l = layout(0, ROOMS[0], &p);
         assert!(paint(&r, skin, &l, &[], 0).pixels.iter().any(|v| *v > 0))
+    }
+    #[test]
+    fn the_field_has_room_beside_the_count_and_the_pages() {
+        // As wide as "100 matches", and some more.
+        const COUNT: f32 = 76.;
+        let check = |count: usize, l: &Layout| {
+            let arrows = count > l.slots.len() && !is_row(&l.slots[0]);
+            let space = panel(l).w - 2. * INSET - COUNT;
+            let (w, track) = field_room(space, arrows);
+            let pages = match (arrows, track) {
+                (false, _) => 0.,
+                (_, false) => ARROWS,
+                _ => ARROWS + TRACK_GAP + TRACK,
+            };
+            assert!(w >= 70. && w <= FIELD.0, "{count}: {w}");
+            assert!(w + APART + pages <= space, "{count}: {w} in {space}");
+            (arrows, track)
+        };
+        every(|_, _, count, l| {
+            if count > 0 {
+                check(count, &l);
+            }
+        });
+        // Here the track gives way. The arrows still tell of more pages.
+        assert_eq!(check(30, &narrow()), (true, false))
+    }
+    #[test]
+    fn shorter_words_stand_in_where_there_is_less_room() {
+        let (r, _) = headless(16, 16).unwrap();
+        for words in [KEYS, ASK, ASK_APP, SEVERAL] {
+            let wide = |t: &str| r.measure(t, 12., 0);
+            assert!(words.windows(2).all(|w| wide(w[0]) > wide(w[1])))
+        }
+        assert!(KEYS[0].contains("Space"))
+    }
+    #[test]
+    fn what_is_typed_can_be_seen_in_every_style() {
+        let (r, _) = headless(16, 16).unwrap();
+        let long = "w".repeat(80);
+        for (name, style, material) in looks() {
+            let p = Preferences {
+                interface_style: style,
+                ..prefs(SwitcherLayout::Grid, PreviewSize::Compact, false)
+            };
+            let skin = dressed(&p, material);
+            let all = sample(7, false);
+            let l = layout(7, ROOMS[4], &p);
+            let of = |find: Option<(&str, usize)>| finding(&r, skin, &l, &all, 1, find);
+            let keys = of(None);
+            let empty = of(Some(("", 7)));
+            let some = of(Some(("w", 2)));
+            let none = of(Some(("w", 0)));
+            let foot = foot_of(&l);
+            assert!(differs(&keys, &empty, foot), "{name}: empty");
+            assert!(differs(&empty, &some, foot), "{name}: typed");
+            assert!(differs(&some, &none, foot), "{name}: no match");
+            // Only without a match does no window look chosen.
+            let chosen = l.slots[1].hit;
+            assert!(!differs(&keys, &empty, chosen), "{name}");
+            assert!(!differs(&empty, &some, chosen), "{name}");
+            assert!(differs(&some, &none, chosen), "{name}");
+            // A long one stays in its field, and nothing beside it moves.
+            let mut beside = foot;
+            beside.x += INSET + FIELD.0;
+            beside.w -= INSET + FIELD.0;
+            let much = of(Some((&long, 2)));
+            assert!(differs(&some, &much, foot), "{name}: long");
+            assert!(!differs(&some, &much, beside), "{name}: beside");
+        }
+    }
+    #[test]
+    fn a_long_word_never_reaches_the_pages_of_a_narrow_panel() {
+        let (r, _) = headless(16, 16).unwrap();
+        let p = prefs(SwitcherLayout::Grid, PreviewSize::Compact, false);
+        let (skin, l) = (dressed(&p, Material::PureObsidian), narrow());
+        let all = sample(30, false);
+        let of = |typed: &str| finding(&r, skin, &l, &all, 7, Some((typed, 12)));
+        let mut beside = foot_of(&l);
+        // The arrows, and the least the count takes.
+        let w = INSET + 60. + ARROWS;
+        beside.x += beside.w - w;
+        beside.w = w;
+        assert!(!differs(&of("w"), &of(&"w".repeat(80)), beside))
+    }
+    /// A private window has no title, so the field does not ask for one.
+    #[test]
+    fn a_private_field_asks_for_an_app_alone() {
+        let (r, _) = headless(16, 16).unwrap();
+        let p = prefs(SwitcherLayout::List, PreviewSize::Compact, true);
+        let skin = dressed(&p, Material::PureObsidian);
+        let l = layout(7, ROOMS[4], &p);
+        let (open, private) = (sample(7, false), sample(7, true));
+        let same = |find| {
+            let of = |all: &[Entry]| finding(&r, skin, &l, all, 1, find);
+            !differs(&of(&open), &of(&private), foot_of(&l))
+        };
+        assert!(same(None) && same(Some(("w", 2))) && !same(Some(("", 7))))
     }
     fn dressed(p: &Preferences, material: Material) -> Palette {
         let look = Look {
@@ -980,17 +1252,23 @@ mod tests {
         let all = looks().into_iter().map(|look| (look, None));
         let contrast = ("contrast", InterfaceStyle::Sable, Material::PureObsidian);
         for ((name, style, material), theme) in all.chain([(contrast, Some(theme))]) {
-            // How it is set, how many windows there are and which is chosen.
+            // How it is set, how many windows there are, which is chosen and
+            // what is being found.
             let cases = [
-                (prefs(Grid, Standard, false), 7, 1),
-                (prefs(Grid, Compact, false), 30, 17),
-                (prefs(Strip, Large, false), 9, 1),
-                (prefs(List, Standard, false), 17, 1),
-                (prefs(Grid, Standard, true), 8, 2),
-                (prefs(Grid, Standard, false), 1, 0),
-                (prefs(Grid, Standard, false), 0, 0),
+                (prefs(Grid, Standard, false), 7, 1, None),
+                (prefs(Grid, Compact, false), 30, 17, None),
+                (prefs(Strip, Large, false), 9, 1, None),
+                (prefs(List, Standard, false), 17, 1, None),
+                (prefs(Grid, Standard, true), 8, 2, None),
+                (prefs(Grid, Standard, false), 1, 0, None),
+                (prefs(Grid, Standard, false), 0, 0, None),
+                (prefs(Grid, Compact, false), 4, 1, Some(("", 4))),
+                (prefs(Grid, Compact, false), 30, 17, Some(("editor", 4))),
+                (prefs(List, Compact, false), 4, 1, Some(("zebra", 0))),
+                (prefs(Grid, Compact, true), 3, 1, Some(("", 3))),
+                (prefs(Grid, Standard, false), 1, 0, Some(("editor", 1))),
             ];
-            let cases = cases.map(|(p, count, at)| {
+            let cases = cases.map(|(p, count, at, find)| {
                 let p = Preferences {
                     interface_style: style,
                     focus_desktop: true,
@@ -998,7 +1276,7 @@ mod tests {
                 };
                 let l = layout(count, ROOMS[3], &p);
                 let private = p.switcher_private;
-                (dressed(&p, material), l, sample(count, private), at)
+                (dressed(&p, material), l, sample(count, private), at, find)
             });
             let w = cases.iter().map(|(_, l, ..)| l.w).fold(0., f32::max);
             let h = cases.iter().map(|(_, l, ..)| l.h).sum::<f32>();
@@ -1006,7 +1284,7 @@ mod tests {
             let image = r.snapshot(w, h, 1.5, |c| {
                 ground(c, cases[0].0, (w, h));
                 let mut y = 0.;
-                for (skin, l, all, at) in &cases {
+                for (skin, l, all, at, find) in &cases {
                     let skin = theme.map_or(*skin, |t| skin.themed(t));
                     let page = l.slots.len();
                     let first = at / page.max(1) * page;
@@ -1017,7 +1295,7 @@ mod tests {
                         .map(|(i, e)| !e.minimized && i != 3)
                         .collect();
                     c.local((w - l.w) / 2., y, 1., || {
-                        draw(c, skin, l, all, *at, first, &live);
+                        draw(c, skin, l, all, *at, first, &live, *find);
                         let _own = c.own_colours();
                         for (i, slot) in l.slots.iter().enumerate() {
                             if let Some(at) = slot.picture.filter(|_| live.get(i) == Some(&true)) {
