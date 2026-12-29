@@ -12,8 +12,8 @@ mod answers;
 mod cards;
 mod classic;
 mod direct;
-// Room for a full Windows path in UTF-8, including quoted or encoded names.
-const QUERY_LIMIT: usize = 128 * 1024;
+// Keep single-line layout bounded, with room for long or encoded paths.
+const QUERY_LIMIT: usize = 8 * 1024;
 pub mod keys;
 mod places;
 #[cfg(test)]
@@ -898,6 +898,11 @@ impl Launcher {
         self.queue_icons();
     }
     pub fn set(&mut self, q: &str) {
+        // A whole-field replacement from UI Automation bypasses paste.
+        if q.len() > QUERY_LIMIT {
+            self.status = "Too long to paste into Search".into();
+            return;
+        }
         self.query.clear();
         self.query.push_str(q);
         self.move_cursor(usize::MAX);

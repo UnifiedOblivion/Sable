@@ -1030,6 +1030,29 @@ impl Shell {
     }
 }
 #[test]
+fn second_full_search_field_draws_and_refuses_overflow() {
+    let mut s = shell(Some(false));
+    for chunk in ["x", "a word. "] {
+        let full = chunk.repeat(8192 / chunk.len());
+        s.app.bar.set("");
+        s.app.bar.paste(&full);
+        assert_eq!(s.app.bar.query, full);
+        s.app.bar.update(1., true);
+        s.app.rest(SEARCH).unwrap();
+        s.app.rest(SEARCH).unwrap();
+        s.app.bar.select_all = true;
+        s.app.bar.paste(&"x".repeat(100_000));
+        assert_eq!(s.app.bar.query, full);
+        assert_eq!(s.app.bar.status, "Too long to paste into Search");
+        s.app.bar.status.clear();
+        s.app.bar.set(&"x".repeat(8193));
+        assert_eq!(s.app.bar.query, full);
+        assert!(!s.app.bar.status.is_empty());
+        s.app.rest(SEARCH).unwrap();
+    }
+}
+
+#[test]
 fn direct_web_search_finishes_at_handoff() {
     let mut s = shell(Some(false));
     for named_command in [false, true] {
