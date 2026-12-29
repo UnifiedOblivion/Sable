@@ -344,16 +344,18 @@ impl App {
         let ok = match action {
             Action::Primary | Action::New | Action::Admin => {
                 let (a, args) = (a.clone(), args.to_owned());
-                hand_off(move || {
-                    if action == Action::Admin {
-                        a.elevate(&args)
-                    } else {
-                        a.invoke(action == Action::New, &args)
-                    }
+                hand_off(OpenFailure::Open, move || {
+                    shell::handled(a.execute(
+                        action != Action::Primary,
+                        &args,
+                        action == Action::Admin,
+                    ))
                 })
             }
             Action::Quit => a.close_windows() > 0,
-            Action::Location => a.reveal(),
+            Action::Location => {
+                a.source != "MSIX" && show_in_folder(std::path::Path::new(&a.target))
+            }
             _ => false,
         };
         if !ok {
@@ -561,7 +563,7 @@ impl App {
             return self.copy_result(&text, false, true);
         }
         if action == Location && self.bar.file_actions(e) {
-            if !folders::reveal(std::path::Path::new(&*e.target)) {
+            if !show_in_folder(std::path::Path::new(&*e.target)) {
                 self.bar.status = "Unable to show this file in its folder".into();
                 return Ok(());
             }
@@ -2152,14 +2154,13 @@ impl App {
                             self.sync_hub()
                         }
                         FILES_READY => self.receive_files(),
-                        OPEN_FAILED => self
-                            .launch_notice("Couldn’t open it. Check the path or the default app."),
+                        OPEN_FAILED => self.launch_notice(OpenFailure::message(msg.wParam.0)),
                         WINDOWS_PROMPT => {
                             use platform_win::shell::Prompt;
                             let says = if msg.wParam.0 == Prompt::Security as usize {
-                                "Windows is waiting for an answer."
+                                "A Windows prompt is waiting for you."
                             } else {
-                                "Windows is asking for administrator permission."
+                                "A Windows prompt is asking for administrator permission."
                             };
                             // While Ask is changing a setting its progress
                             // occupies the place where a notice would go.

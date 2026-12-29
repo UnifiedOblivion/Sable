@@ -144,6 +144,7 @@ pub struct Shelf {
     pub notice_until: Option<f64>,
     /// The display whose Notch shows the notice, and how it stood before.
     pub notice_on: Option<(usize, State)>,
+    pending_launch: Option<(usize, &'static str)>,
     /// A Shelf cell is held down: the display, the cell and where.
     pub held: Option<(usize, usize, f32, f32)>,
     /// A Notch opened for files held over it: how it stood before.
@@ -173,6 +174,7 @@ impl Default for Shelf {
             thread: unsafe { GetCurrentThreadId() },
             notice_until: None,
             notice_on: None,
+            pending_launch: None,
             held: None,
             drop_from: None,
             copied: None,
@@ -858,6 +860,12 @@ impl App {
         if self.bar.shelf.notice_until.is_some_and(|at| at <= t) {
             self.end_notice()
         }
+        if let Some((s, text)) = self.bar.shelf.pending_launch {
+            if !self.notice_blocked(s) {
+                self.bar.shelf.pending_launch = None;
+                self.show_notice(s, text.into());
+            }
+        }
         Ok(())
     }
 
@@ -1127,7 +1135,9 @@ impl App {
             },
             Action::Location => {
                 if let Some(f) = file.filter(|_| self.bar.writable) {
-                    folders::reveal(&f);
+                    if !show_in_folder(&f) {
+                        self.launch_notice(OpenFailure::message(OpenFailure::Location as usize));
+                    }
                 }
             }
             Action::CopyItem => match a.kind {
@@ -1431,8 +1441,21 @@ impl App {
             })
             .unwrap_or(self.notch_at)
     }
-    pub fn launch_notice(&mut self, text: &str) {
-        self.notice(text)
+    fn notice_blocked(&self, s: usize) -> bool {
+        self.screens
+            .get(s)
+            .and_then(|screen| screen.notch.as_ref())
+            .is_some_and(|(_, i)| matches!(i.state, State::Active | State::Expanded | State::Steps))
+    }
+    /// Speak at once. If another activity owns the Notch, keep only the
+    /// latest launch message to paint when it becomes free.
+    pub fn launch_notice(&mut self, text: &'static str) {
+        let s = self.notice_screen();
+        self.announce(&island::notice::spoken(text), false);
+        self.bar.shelf.pending_launch = self.notice_blocked(s).then_some((s, text));
+        if self.bar.shelf.pending_launch.is_none() {
+            self.show_notice(s, text.into());
+        }
     }
     /// Say something on a resting Notch for a moment: `Saved to Shelf`,
     /// `Copied text`, `Pinned`. A Notch that is open or listening keeps
@@ -1440,7 +1463,9 @@ impl App {
     pub fn notice(&mut self, text: impl Into<String>) {
         let text = text.into();
         self.announce(&island::notice::spoken(&text), false);
-        let s = self.notice_screen();
+        self.show_notice(self.notice_screen(), text)
+    }
+    fn show_notice(&mut self, s: usize, text: String) {
         if self.bar.shelf.notice_on.is_some_and(|on| on.0 != s) {
             self.end_notice()
         }

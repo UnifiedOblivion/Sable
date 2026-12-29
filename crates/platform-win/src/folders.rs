@@ -285,21 +285,44 @@ pub fn reveal(path: &Path) -> bool {
     path.is_absolute()
         && whole(&path.to_string_lossy())
         && apart(move || {
-            let shown = FileManager::current().is_some_and(|m| {
-                let folder = path.parent().unwrap_or(&path);
-                rules::GUARD.remember(&rules::Place::Folder(folder.to_path_buf()));
-                m.show(&path).is_some()
-            });
-            if !shown {
-                let args = format!(r#"/select,"{}""#, path.display());
-                launch("explorer.exe".as_ref(), &args);
-            }
+            reveal_on_worker(&path);
         })
+}
+/// Called on a shell STA, where the result can be reported to the user.
+pub fn reveal_on_worker(path: &Path) -> bool {
+    show_if_present(path, |path| {
+        let shown = FileManager::current().is_some_and(|m| {
+            let folder = path.parent().unwrap_or(path);
+            rules::GUARD.remember(&rules::Place::Folder(folder.to_path_buf()));
+            m.show(path).is_some()
+        });
+        shown || {
+            let args = format!(r#"/select,"{}""#, path.display());
+            launch("explorer.exe".as_ref(), &args).is_some()
+        }
+    })
+}
+fn show_if_present(path: &Path, show: impl FnOnce(&Path) -> bool) -> bool {
+    path.is_absolute() && whole(&path.to_string_lossy()) && path.exists() && show(path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn second_missing_file_never_reaches_the_manager() {
+        let root = std::env::temp_dir().join(crate::agents::unique().unwrap());
+        assert!(crate::files::allowed(&root));
+        let mut called = false;
+        assert!(!show_if_present(&root, |_| {
+            called = true;
+            true
+        }));
+        assert!(!called);
+        std::fs::create_dir(&root).unwrap();
+        assert!(show_if_present(&root, |path| path == root));
+        std::fs::remove_dir(root).unwrap();
+    }
     const EXE: &str = r"C:\Program Files\Rival\rival.exe";
     impl FileManager {
         /// One that opens a folder it is started with.

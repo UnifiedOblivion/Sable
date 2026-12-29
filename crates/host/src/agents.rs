@@ -536,14 +536,16 @@ impl App {
         let opened = if s.observed() {
             let session = s.clone();
             let apps = self.bar.inventory.apps.clone();
-            native::hand_off(move || {
+            native::hand_off(native::OpenFailure::Window, move || {
                 transport::t3::open_thread(&session) || transport::focus(&session, &apps)
             })
         } else {
             transport::focus(s, &self.bar.inventory.apps)
         };
         if !opened {
-            self.notice("Couldn’t find its window. Open the app and try again.")
+            self.launch_notice(native::OpenFailure::message(
+                native::OpenFailure::Window as usize,
+            ))
         } else if self
             .screens
             .get(self.notch_at)

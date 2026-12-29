@@ -98,6 +98,23 @@ impl Drop for Owner {
     }
 }
 
+/// A user declining a Windows question ends this handoff quietly. Callers
+/// that need to know whether a program actually started keep the Result.
+pub fn handled(result: Result<()>) -> bool {
+    match result {
+        Ok(()) => true,
+        Err(e) => e.code() == windows::Win32::Foundation::ERROR_CANCELLED.to_hresult(),
+    }
+}
+
+#[test]
+fn second_cancelled_prompt_needs_no_failure_notice() {
+    use windows::Win32::Foundation::{ERROR_CANCELLED, ERROR_FILE_NOT_FOUND};
+    assert!(handled(Ok(())));
+    assert!(!handled(Err(ERROR_FILE_NOT_FOUND.to_hresult().into())));
+    assert!(handled(Err(ERROR_CANCELLED.to_hresult().into())));
+}
+
 pub fn open(path: &str, args: &str, cwd: &str, admin: bool) -> Result<()> {
     let file = HSTRING::from(path);
     execute(

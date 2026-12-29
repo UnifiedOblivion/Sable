@@ -383,13 +383,13 @@ impl Launcher {
     pub(crate) fn open_file(&self, e: &Entry) -> bool {
         let path = e.target.to_string();
         let direct = self.direct(e).cloned();
-        native::hand_off(move || {
+        native::hand_off(native::OpenFailure::Open, move || {
             let open = |what: &str, args: &str| {
-                if args.is_empty() {
-                    platform_win::shell::open_item(what).is_ok()
+                platform_win::shell::handled(if args.is_empty() {
+                    platform_win::shell::open_item(what)
                 } else {
-                    platform_win::shell::open(what, args, "", false).is_ok()
-                }
+                    platform_win::shell::open(what, args, "", false)
+                })
             };
             // Enter can beat the lookup. A folder named e.g. "archive.html"
             // still belongs to the file manager.

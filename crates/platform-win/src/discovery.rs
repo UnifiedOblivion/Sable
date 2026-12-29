@@ -71,13 +71,13 @@ impl Application {
         }
     }
     pub fn invoke(&self, new: bool, extra: &str) -> bool {
-        self.execute(new, extra, false)
+        self.execute(new, extra, false).is_ok()
     }
     pub fn can_elevate(&self) -> bool {
         self.source != "MSIX" && ext(Path::new(&self.target), "exe")
     }
     pub fn elevate(&self, extra: &str) -> bool {
-        self.can_elevate() && self.execute(true, extra, true)
+        self.execute(true, extra, true).is_ok()
     }
     pub fn reveal(&self) -> bool {
         let path = Path::new(&self.target);
@@ -93,16 +93,19 @@ impl Application {
             })
             .count()
     }
-    fn execute(&self, new: bool, extra: &str, elevate: bool) -> bool {
+    pub fn execute(&self, new: bool, extra: &str, elevate: bool) -> Result<()> {
+        if elevate && !self.can_elevate() {
+            return Err(E_INVALIDARG.into());
+        }
         unsafe {
-            if !new && extra.is_empty() {
+            if !new && !elevate && extra.is_empty() {
                 for &(value, pid) in &self.windows {
                     let h = HWND(value as _);
                     if valid_window(h, pid) {
                         if IsIconic(h).as_bool() {
                             let _ = ShowWindowAsync(h, SW_RESTORE);
                         }
-                        return SetForegroundWindow(h).as_bool();
+                        return SetForegroundWindow(h).ok();
                     }
                 }
             }
@@ -120,9 +123,9 @@ impl Application {
                         AO_NONE,
                     )
                 })
-                .is_ok();
+                .map(|_| ());
             }
-            crate::shell::open(&self.target, args.trim(), &self.cwd, elevate).is_ok()
+            crate::shell::open(&self.target, args.trim(), &self.cwd, elevate)
         }
     }
 }
