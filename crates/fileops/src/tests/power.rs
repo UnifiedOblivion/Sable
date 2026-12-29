@@ -261,25 +261,34 @@ fn a_strangers_empty_directory_under_the_staged_name_survives_repair() {
     assert_eq!(std::fs::read_dir(&path).unwrap().count(), 0);
 }
 
-#[test]
-fn a_power_cut_while_repairing_a_cross_drive_undo() {
+fn cross_drive_repair(
+    part: Kind,
+    first: u64,
+    seed: u64,
+    second: u64,
+    repair_seed: u64,
+    killed: bool,
+) {
     let case = CASES.iter().find(|c| c.name == "to another drive").unwrap();
     let cut = Cut {
         case,
-        part: Kind::Undo,
-        stop: Stop::After(51),
-        seed: 804_247_683_973,
+        part,
+        stop: Stop::After(first),
+        seed,
         deaf: false,
     };
     let set = set_torn(case, cut.part);
     let before = until_it_stops(&cut, &set, None);
     assert!(before.stopped());
+    if !killed {
+        before.lose()
+    }
     let lab = Lab::new(
         set.room.path(),
         Rules {
-            stop: Some(Stop::After(49)),
-            memory: before.disk.clone(),
-            ..forgetful(case, &set.room, cut.seed + 49)
+            stop: Some(Stop::After(second)),
+            memory: before.disk.clone().filter(|_| killed),
+            ..forgetful(case, &set.room, repair_seed)
         },
     );
     drop(before);
@@ -290,6 +299,27 @@ fn a_power_cut_while_repairing_a_cross_drive_undo() {
     lab.lose();
     in_one_of_two_places(case, &set).unwrap();
     well_again(case, cut.part, &set).unwrap();
+}
+
+#[test]
+fn a_power_cut_while_repairing_a_cross_drive_undo() {
+    cross_drive_repair(Kind::Undo, 51, 804_247_683_973, 49, 804_247_684_022, true);
+}
+
+#[test]
+fn two_power_cuts_during_a_cross_drive_copy() {
+    // Keep the same pattern of lost directory entries as the second
+    // interruption moves through the retry and its journal write.
+    for second in 78..=83 {
+        cross_drive_repair(
+            Kind::Copy,
+            93,
+            787_162_696_871,
+            second,
+            787_162_696_949,
+            false,
+        );
+    }
 }
 
 #[test]

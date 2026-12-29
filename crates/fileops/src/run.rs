@@ -1502,15 +1502,20 @@ impl<'a> Run<'a> {
         match recover::new_file(known, temp, source, at) {
             recover::Step::Copy => {
                 // The source is there. What was begun of it is not a file.
-                match (self.remove_temp(n, &target), safe, self.job.was(n)) {
-                    // On record as well: what is written now is not that file,
-                    // and has to be known as ours after another cut.
-                    (Ok(true), Some(_), Some(was)) => {
-                        self.put(vec![Record::Again(vec![(n as u32, was)])])?
+                match self.remove_temp(n, &target) {
+                    Ok(true) => {
+                        // Before reusing a name, make its removal durable.
+                        // Otherwise a second power cut can bring the old ID
+                        // back after the journal has recorded the new one.
+                        if temp == recover::Temp::Half {
+                            self.flush_names(&target)?;
+                        }
+                        if let (Some(_), Some(was)) = (safe, self.job.was(n)) {
+                            self.put(vec![Record::Again(vec![(n as u32, was)])])?
+                        }
                     }
-                    (Ok(true), ..) => {}
-                    (Ok(false), ..) => self.came_to_nothing(n, Trouble::Taken)?,
-                    (Err(f), ..) => self.came_to_nothing(n, f.into())?,
+                    Ok(false) => self.came_to_nothing(n, Trouble::Taken)?,
+                    Err(f) => self.came_to_nothing(n, f.into())?,
                 }
             }
             // The ordinary way goes on from a whole temporary file, sends the
