@@ -31,6 +31,7 @@ pub(super) struct Target {
     address: Option<String>,
     kind: KindOf,
     app: Option<String>,
+    dangerous: bool,
 }
 
 fn starts(text: &str, prefix: &str) -> bool {
@@ -54,7 +55,8 @@ fn unescape(value: &str) -> Option<String> {
 }
 
 fn extension(path: &str) -> String {
-    Path::new(path)
+    // The Win32 shell drops trailing dots and spaces before choosing a verb.
+    Path::new(path.trim_end_matches(['.', ' ']))
         .extension()
         .unwrap_or_default()
         .to_string_lossy()
@@ -72,7 +74,7 @@ fn association(class: &str, what: ASSOCSTR) -> Option<String> {
     let flags = if class == "https" {
         ASSOCF_IS_PROTOCOL
     } else {
-        ASSOCF_NONE
+        ASSOCF_INIT_IGNOREUNKNOWN
     };
     let result = unsafe {
         AssocQueryStringW(
@@ -167,6 +169,7 @@ impl Target {
                 address: None,
                 kind: KindOf::Web,
                 app: None,
+                dangerous: false,
             });
         }
         let file_url = starts(q, "file://");
@@ -207,7 +210,8 @@ impl Target {
         {
             return None;
         }
-        if !path.starts_with(r"\\") && !platform_win::files::allowed(p) {
+        // A UNC lookup may authenticate to a server. Wait for an explicit open.
+        if !platform_win::files::allowed(p) {
             kind = KindOf::Unchecked;
         }
         Some(Self {
@@ -215,6 +219,7 @@ impl Target {
             address: file_url.then(|| q.to_owned()),
             kind,
             app: None,
+            dangerous: false,
         })
     }
 
@@ -247,9 +252,6 @@ impl Target {
         let mut result = KindOf::Unchecked;
         let prefixes: Vec<_> = path.ancestors().collect();
         for p in prefixes.into_iter().rev() {
-            if self.network() && p != path {
-                continue;
-            }
             match attributes(p) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return KindOf::Missing,
                 Err(_) => return KindOf::Unchecked,
@@ -277,7 +279,9 @@ impl Target {
                 association("https", ASSOCSTR_FRIENDLYAPPNAME)
             }
             KindOf::File if !ext.is_empty() => {
-                association(&format!(".{ext}"), ASSOCSTR_FRIENDLYAPPNAME)
+                let class = format!(".{ext}");
+                self.dangerous = unsafe { AssocIsDangerous(&HSTRING::from(&class)) }.as_bool();
+                association(&class, ASSOCSTR_FRIENDLYAPPNAME)
             }
             _ => None,
         };
@@ -296,9 +300,12 @@ impl Target {
             }
             KindOf::Folder => "Folder",
             _ => match ext.as_str() {
-                "exe" | "com" | "scr" | "msi" | "msp" | "cpl" | "appx" | "msix" => "Program",
+                "exe" | "com" | "scr" | "msi" | "msp" | "cpl" | "appx" | "msix" | "pif"
+                | "application" | "appref-ms" | "msixbundle" | "appxbundle" | "jar" | "msc" => {
+                    "Program"
+                }
                 "cmd" | "bat" | "ps1" | "vbs" | "vbe" | "js" | "jse" | "wsf" | "wsh" | "hta"
-                | "py" | "sh" | "ahk" => "Script",
+                | "py" | "pyw" | "sh" | "ahk" | "reg" | "scf" | "settingcontent-ms" => "Script",
                 "lnk" | "url" => "Shortcut",
                 _ if self.kind == KindOf::Checking => return "Checking this path…".into(),
                 _ if self.kind == KindOf::Unchecked => "Path",
@@ -310,14 +317,22 @@ impl Target {
         } else {
             "on this PC"
         };
-        let how = if item == "Program" {
+        let how = if self.kind == KindOf::Unchecked {
+            if ext.is_empty() {
+                "Not checked  ·  May start a program".into()
+            } else {
+                "Not checked".into()
+            }
+        } else if item == "Program" {
             "Runs this program".to_owned()
-        } else if self.kind == KindOf::Unchecked {
-            "Path not checked".into()
         } else if self.folder() {
             format!("Opens in {}", app.unwrap_or("File Explorer"))
+        } else if self.dangerous && item == "File" {
+            "May start a program".into()
+        } else if let Some(app) = app {
+            format!("Opens in {app}")
         } else {
-            format!("Opens in {}", app.unwrap_or("your default app"))
+            "Windows will ask which app to use".into()
         };
         format!("{item} {where_}  ·  {how}")
     }
@@ -347,11 +362,10 @@ fn open_with(
     open(path, "")
 }
 
-/// At most one check per lane. While one is blocked only the latest query
-/// survives. A server cannot hold up a local lookup or the search index.
+/// One local check at a time. Only the latest query survives.
 #[derive(Default)]
 pub(super) struct Checks {
-    jobs: [Option<Worker<(u64, Target)>>; 2],
+    job: Option<Worker<(u64, Target)>>,
     started: Option<u64>,
 }
 impl Launcher {
@@ -370,8 +384,13 @@ impl Launcher {
         let path = e.target.to_string();
         let direct = self.direct(e).cloned();
         native::hand_off(move || {
-            let open =
-                |what: &str, args: &str| platform_win::shell::open(what, args, "", false).is_ok();
+            let open = |what: &str, args: &str| {
+                if args.is_empty() {
+                    platform_win::shell::open_item(what).is_ok()
+                } else {
+                    platform_win::shell::open(what, args, "", false).is_ok()
+                }
+            };
             // Enter can beat the lookup. A folder named e.g. "archive.html"
             // still belongs to the file manager.
             match direct.as_ref().map(Target::probe) {
@@ -411,23 +430,22 @@ impl Launcher {
     pub(crate) fn check_destination(&mut self) -> bool {
         let generation = self.search.generation;
         let mut changed = false;
-        for job in &mut self.checks.jobs {
-            if job.as_ref().is_some_and(Worker::is_finished) {
-                if let Some((id, target)) = job.take().and_then(Worker::join) {
-                    if id == generation {
-                        self.destination = Some(target);
-                        changed = true;
-                    }
+        if self.checks.job.as_ref().is_some_and(Worker::is_finished) {
+            if let Some((id, target)) = self.checks.job.take().and_then(Worker::join) {
+                if id == generation {
+                    self.destination = Some(target);
+                    changed = true;
                 }
             }
         }
         if self.checks.started != Some(generation) && self.files.is_some() {
             if let Some(target) = &self.destination {
-                let slot = &mut self.checks.jobs[usize::from(target.network())];
-                if slot.is_none() && matches!(target.kind, KindOf::Checking | KindOf::Web) {
+                if self.checks.job.is_none()
+                    && matches!(target.kind, KindOf::Checking | KindOf::Web)
+                {
                     let target = target.clone();
                     self.checks.started = Some(generation);
-                    *slot = Some(crate::live::worker(
+                    self.checks.job = Some(crate::live::worker(
                         native::FILES_READY,
                         windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
                         move || (generation, target.inspect()),
@@ -512,6 +530,12 @@ mod tests {
     }
     #[test]
     fn second_network_never_schedules_a_probe() {
+        let mut b = Launcher::new(true);
+        b.files = Some(crate::live::FileWorker::new(Preferences {
+            search_scope: platform_win::preferences::SearchScopePreset::Deep,
+            search_roots: vec![],
+            ..Default::default()
+        }));
         for name in [
             r"\\server\share\sample.txt",
             "file://host@80/share/x",
@@ -523,6 +547,9 @@ mod tests {
                 KindOf::Unchecked
             );
             assert!(t.detail().contains("on the network") && t.detail().contains("Not checked"));
+            b.set(name);
+            assert!(b.checks.job.is_none());
+            assert_eq!(b.destination.as_ref().unwrap().kind, KindOf::Unchecked);
         }
     }
     #[test]
@@ -691,7 +718,7 @@ mod tests {
         let generation = b.search.generation;
         let old = b.destination.clone().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        b.checks.jobs[0] = Some(
+        b.checks.job = Some(
             Worker::start(native::FILES_READY, move || {
                 rx.recv().unwrap();
                 (generation, old)
@@ -701,7 +728,7 @@ mod tests {
         b.set("C:/next.txt");
         assert!(b.file_actions(b.selected().unwrap()));
         tx.send(()).unwrap();
-        while !b.checks.jobs[0].as_ref().unwrap().is_finished() {
+        while !b.checks.job.as_ref().unwrap().is_finished() {
             std::thread::yield_now();
         }
         assert!(!b.check_destination());
