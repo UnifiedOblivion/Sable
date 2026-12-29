@@ -300,6 +300,37 @@ fn one_dubious_sentence_does_not_discard_the_rest() {
         );
     }
 }
+#[test]
+fn writing_and_paste_agree_about_the_focused_field() {
+    use platform_win::insert::FieldLines;
+    for (app, class, native_single, multiple) in [
+        ("Code.exe", "native-edit-context", false, true),
+        ("Code.exe", "xterm-helper-textarea", false, false),
+        ("T3 Code (Nightly).exe", "ProseMirror", false, true),
+        ("T3 Code (Nightly).exe", "t3-ghostty-input", false, false),
+        ("T3 Code (Beta)", "ProseMirror", false, true),
+        ("T3 Code (Beta)", "t3-ghostty-input", false, false),
+        ("T3 Code (Beta)", "", false, false),
+        ("Writer", "input", false, false),
+        ("Writer", "", true, false),
+        ("Writer", "", false, true),
+        ("Writer", "ghostty-textarea", false, false),
+        ("Ghostty.exe", "textarea", false, false),
+        ("Rio", "", false, false),
+        ("MobaXterm.exe", "", false, false),
+        ("SecureCRT.exe", "", false, false),
+    ] {
+        let field = FieldLines::classify(class, native_single);
+        let screen = ScreenContext {
+            app: app.into(),
+            field_lines: field,
+            ..Default::default()
+        };
+        assert_eq!(screen.permits_lines(), multiple, "writing in {app} {class}");
+        let pasted = field.for_paste(app, false, "one\ntwo");
+        assert_eq!(pasted.contains('\n'), multiple, "pasting in {app} {class}");
+    }
+}
 
 #[test]
 fn a_model_cannot_reply_or_swap_technical_details() {

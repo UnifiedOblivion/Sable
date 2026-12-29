@@ -5,10 +5,10 @@ use super::{
 use std::{borrow::Cow, collections::HashMap};
 
 pub(super) fn agent_chat(screen: &ScreenContext) -> bool {
-    matches!(
-        screen.app.to_ascii_lowercase().trim_end_matches(".exe"),
-        "t3 code" | "t3code" | "claude" | "codex" | "chatgpt"
-    )
+    let app = screen.app.to_ascii_lowercase();
+    app.starts_with("t3 code")
+        || app.starts_with("t3code")
+        || matches!(app.trim_end_matches(".exe"), "claude" | "codex" | "chatgpt")
 }
 pub(super) fn coding(style: CleanupStyle, screen: &ScreenContext) -> bool {
     style.coding()

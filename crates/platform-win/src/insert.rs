@@ -70,6 +70,10 @@ pub fn line_sensitive(process: &str) -> bool {
             | "hyper"
             | "tabby"
             | "ssh"
+            | "rio"
+            | "ghostty"
+            | "mobaxterm"
+            | "securecrt"
     )
 }
 
@@ -79,33 +83,33 @@ pub fn embedded_terminal(process: &str) -> bool {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    matches!(
-        exe.trim_end_matches(".exe"),
-        "code"
-            | "t3code"
-            | "t3 code"
-            | "vs code"
-            | "code - insiders"
-            | "vscodium"
-            | "codium"
-            | "cursor"
-            | "windsurf"
-            | "cursor nightly"
-            | "cursor - insiders"
-            | "zed"
-            | "devenv"
-            | "idea64"
-            | "pycharm64"
-            | "rustrover64"
-            | "rider64"
-            | "clion64"
-            | "goland64"
-            | "webstorm64"
-            | "phpstorm64"
-            | "studio64"
-            | "antigravity"
-            | "kiro"
-    )
+    exe.starts_with("t3 code")
+        || exe.starts_with("t3code")
+        || matches!(
+            exe.trim_end_matches(".exe"),
+            "code"
+                | "vs code"
+                | "code - insiders"
+                | "vscodium"
+                | "codium"
+                | "cursor"
+                | "windsurf"
+                | "cursor nightly"
+                | "cursor - insiders"
+                | "zed"
+                | "devenv"
+                | "idea64"
+                | "pycharm64"
+                | "rustrover64"
+                | "rider64"
+                | "clion64"
+                | "goland64"
+                | "webstorm64"
+                | "phpstorm64"
+                | "studio64"
+                | "antigravity"
+                | "kiro"
+        )
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -117,10 +121,17 @@ pub enum FieldLines {
 }
 
 impl FieldLines {
-    pub fn classify(class: &str, aria: &str, plain_edit: bool) -> Self {
+    pub fn at_focus(focus: &windows::Win32::UI::Accessibility::IUIAutomationElement) -> Self {
+        let class = unsafe { focus.CurrentClassName() }
+            .unwrap_or_default()
+            .to_string();
+        Self::classify(&class, native_single_line())
+    }
+    pub fn classify(class: &str, native_single: bool) -> Self {
         let class = class.to_ascii_lowercase();
-        let aria = aria.to_ascii_lowercase();
-        if class.contains("xterm")
+        if native_single
+            || class.contains("ghostty")
+            || class.contains("xterm")
             || class.contains("terminal")
             || matches!(
                 class.as_str(),
@@ -128,32 +139,65 @@ impl FieldLines {
             )
         {
             Self::Single
-        } else if aria.contains("multiline=true")
-            || [
-                "monaco",
-                "codemirror",
-                "editor",
-                "textarea",
-                "prosemirror",
-                "chat-input",
-                "scintilla",
-            ]
-            .iter()
-            .any(|s| class.contains(s))
+        } else if [
+            "native-edit-context",
+            "monaco",
+            "codemirror",
+            "editor",
+            "textarea",
+            "prosemirror",
+            "chat-input",
+            "scintilla",
+        ]
+        .iter()
+        .any(|s| class.contains(s))
         {
             Self::Multiple
-        } else if (plain_edit || matches!(class.as_str(), "input" | "edit" | "textbox"))
-            && aria.contains("multiline=false")
-        {
+        } else if matches!(class.as_str(), "input" | "textbox") {
             Self::Single
         } else {
             Self::Unknown
+        }
+    }
+    pub fn for_paste<'a>(
+        self,
+        process: &str,
+        multiline_selection: bool,
+        text: &'a str,
+    ) -> std::borrow::Cow<'a, str> {
+        if self.restricts(process, multiline_selection) {
+            one_line(text).into()
+        } else {
+            text.into()
         }
     }
     pub fn restricts(self, process: &str, multiline_selection: bool) -> bool {
         line_sensitive(process)
             || self == Self::Single
             || self == Self::Unknown && embedded_terminal(process) && !multiline_selection
+    }
+}
+
+fn native_single_line() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClassNameW, GetGUIThreadInfo, GetWindowLongW, ES_MULTILINE, GUITHREADINFO, GWL_STYLE,
+    };
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        if GetGUIThreadInfo(0, &mut info).is_err() || info.hwndFocus.is_invalid() {
+            return false;
+        }
+        let mut buf = [0u16; 32];
+        let n = GetClassNameW(info.hwndFocus, &mut buf) as usize;
+        let class = String::from_utf16_lossy(&buf[..n]).to_ascii_lowercase();
+        matches!(
+            class.as_str(),
+            "consolewindowclass" | "cascadia_hosting_window_class" | "mintty"
+        ) || (class == "edit" || class.starts_with("richedit"))
+            && GetWindowLongW(info.hwndFocus, GWL_STYLE) & ES_MULTILINE == 0
     }
 }
 
@@ -173,11 +217,10 @@ pub fn focused_lines() -> FieldLines {
             limits.SetConnectionTimeout(200)?;
             limits.SetTransactionTimeout(200)?;
             let focus = uia.GetFocusedElement()?;
-            let class = focus.CurrentClassName()?.to_string();
-            Ok(FieldLines::classify(&class, "", false))
+            Ok(FieldLines::at_focus(&focus))
         }
     }
-    read().unwrap_or_default()
+    read().unwrap_or_else(|_| FieldLines::classify("", native_single_line()))
 }
 
 pub fn one_line(text: &str) -> String {
@@ -473,13 +516,12 @@ pub fn insert_with_backend(
     // The target may have changed since transcription, and a snippet or
     // even a Raw take can carry a line break. Copy-only keeps the original.
     let flat;
-    let text = if text.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}'])
-        && backend
-            .field_lines()
-            .restricts(&current.process, backend.multiline_selection())
-    {
-        flat = one_line(text);
-        flat.as_str()
+    let text = if text.contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+        flat =
+            backend
+                .field_lines()
+                .for_paste(&current.process, backend.multiline_selection(), text);
+        flat.as_ref()
     } else {
         text
     };
@@ -549,33 +591,7 @@ impl InsertBackend for WinInsertBackend {
         self.multiline_selection
     }
     fn field_lines(&self) -> FieldLines {
-        if self.single_line_field() {
-            FieldLines::Single
-        } else {
-            focused_lines()
-        }
-    }
-    fn single_line_field(&self) -> bool {
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GetClassNameW, GetGUIThreadInfo, GetWindowLongW, ES_MULTILINE, GUITHREADINFO, GWL_STYLE,
-        };
-        let mut info = GUITHREADINFO {
-            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-            ..Default::default()
-        };
-        unsafe {
-            if GetGUIThreadInfo(0, &mut info).is_err() || info.hwndFocus.is_invalid() {
-                return false;
-            }
-            let mut buf = [0u16; 32];
-            let n = GetClassNameW(info.hwndFocus, &mut buf) as usize;
-            let class = String::from_utf16_lossy(&buf[..n]).to_ascii_lowercase();
-            matches!(
-                class.as_str(),
-                "consolewindowclass" | "cascadia_hosting_window_class" | "mintty"
-            ) || (class == "edit" || class.starts_with("richedit"))
-                && GetWindowLongW(info.hwndFocus, GWL_STYLE) & ES_MULTILINE == 0
-        }
+        focused_lines()
     }
     fn self_is_elevated(&self) -> bool {
         self_elevated()
@@ -807,19 +823,15 @@ mod tests {
     #[test]
     fn classify_fields_without_reading_their_contents() {
         for app in ["T3 Code", "Code.exe", "Cursor"] {
-            for (class, aria, expected) in [
-                (
-                    "xterm-helper-textarea",
-                    "multiline=true",
-                    FieldLines::Single,
-                ),
-                ("monaco-editor", "", FieldLines::Multiple),
-                ("chat-input", "multiline=false", FieldLines::Multiple),
-                ("", "multiline=true", FieldLines::Multiple),
-                ("input", "multiline=false", FieldLines::Single),
-                ("contenteditable", "multiline=false", FieldLines::Unknown),
+            for (class, expected) in [
+                ("xterm-helper-textarea", FieldLines::Single),
+                ("monaco-editor", FieldLines::Multiple),
+                ("chat-input", FieldLines::Multiple),
+                ("", FieldLines::Unknown),
+                ("input", FieldLines::Single),
+                ("contenteditable", FieldLines::Unknown),
             ] {
-                let field = FieldLines::classify(class, aria, false);
+                let field = FieldLines::classify(class, false);
                 assert_eq!(field, expected);
                 assert_eq!(field.restricts(app, false), field != FieldLines::Multiple);
                 assert_eq!(field.restricts(app, true), field == FieldLines::Single);
