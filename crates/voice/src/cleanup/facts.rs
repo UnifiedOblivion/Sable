@@ -204,9 +204,118 @@ fn kind(w: &Token) -> Option<&'static str> {
     }
 }
 
-fn qualifiers(a: &[Token], b: &[Token]) -> Result<(), &'static str> {
+// Treat a marked correction as a withdrawal, never as a negated
+// instruction. A real "no wait at the counter" has no such boundaries.
+fn corrections(source: &str) -> String {
+    let words = source.split_whitespace().collect::<Vec<_>>();
+    let mut kept = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        if i > 0
+            && i + 2 < words.len()
+            && words[i - 1].ends_with(',')
+            && words[i + 1].ends_with(',')
+            && matches!(
+                (
+                    words[i].to_ascii_lowercase().as_str(),
+                    words[i + 1]
+                        .trim_end_matches(',')
+                        .to_ascii_lowercase()
+                        .as_str()
+                ),
+                ("no", "wait" | "sorry" | "actually" | "espera" | "perdón")
+                    | ("nein", "warte" | "halt" | "entschuldigung")
+            )
+        {
+            // The nearest replaced value, with an optional repeated article.
+            let article = usize::from(matches!(
+                words[i + 2],
+                "a" | "an" | "the" | "der" | "die" | "das" | "el" | "la"
+            ));
+            if i + 2 + article < words.len()
+                && (article == 0 || i >= 2 && words[i - 2] == words[i + 2])
+                && !matches!(
+                    words[i + 2],
+                    "it" | "we" | "they" | "I" | "you" | "he" | "she"
+                )
+            {
+                kept.truncate(kept.len().saturating_sub(1 + article));
+            }
+            i += 2;
+            continue;
+        }
+        kept.push(words[i]);
+        i += 1;
+    }
+    kept.join(" ")
+}
+
+// Expand a negative adjective only if its positive root actually follows
+// an explicit negative in the selection. Words like "invaluable" and
+// "inflammable" do not mean their root's opposite.
+fn explicit_negatives(source: &str, draft: &str) -> String {
+    let lower = source.to_lowercase();
+    draft
+        .split_inclusive(char::is_whitespace)
+        .map(|token| {
+            let word = token.trim_end_matches(|c: char| !c.is_alphabetic());
+            let key = word.to_lowercase();
+            if !matches!(
+                key.as_str(),
+                "invaluable" | "inflammable" | "infamous" | "inhabitable"
+            ) {
+                for prefix in ["non-", "non", "un", "in", "nicht-", "nicht"] {
+                    let Some(root) = key.strip_prefix(prefix).filter(|r| r.len() >= 3) else {
+                        continue;
+                    };
+                    for neg in ["not", "nicht"] {
+                        if ["", "been ", "be "].iter().any(|aux| {
+                            lower
+                                .split(&format!("{neg} {aux}{root}"))
+                                .nth(1)
+                                .is_some_and(|s| !s.starts_with(char::is_alphabetic))
+                        }) {
+                            return format!("{neg} {root}{}", &token[word.len()..]);
+                        }
+                    }
+                }
+            }
+            token.to_owned()
+        })
+        .collect()
+}
+
+fn indirect(ts: &[Token], i: usize) -> bool {
+    ts[i].key == "ob"
+        || ts[i].key == "if"
+            && i > 0
+            && !ts[i].starts
+            && matches!(
+                ts[i - 1].key.as_str(),
+                "wondering"
+                    | "wonder"
+                    | "asking"
+                    | "ask"
+                    | "see"
+                    | "know"
+                    | "check"
+                    | "tell"
+                    | "verify"
+                    | "find"
+            )
+}
+
+fn qualifiers(a: &[Token], b: &[Token], confidence: bool) -> Result<(), &'static str> {
     let has = |ts: &[Token], k: &str| ts.iter().any(|w| kind(w) == Some(k));
-    for k in ["unless", "except", "until", "if"] {
+    let condition = |ts: &[Token]| {
+        ts.iter()
+            .enumerate()
+            .any(|(i, w)| kind(w) == Some("if") && !indirect(ts, i))
+    };
+    if condition(a) && !condition(b) {
+        return Err(CONDITION);
+    }
+    for k in ["unless", "except", "until"] {
         if has(a, k) && !has(b, k) {
             return Err(CONDITION);
         }
@@ -288,12 +397,14 @@ fn qualifiers(a: &[Token], b: &[Token]) -> Result<(), &'static str> {
     }
     // A polite "could you maybe" or "as you may know" carries no
     // assertion. A tentative figure may instead be marked as approximate.
-    if a.iter().enumerate().any(|(i, w)| {
-        kind(w) == Some("doubt")
-            && !(i > 0
-                && matches!(a[i - 1].key.as_str(), "you" | "me")
-                && matches!(w.key.as_str(), "maybe" | "may" | "think"))
-    }) && !has(b, "doubt")
+    if !confidence
+        && a.iter().enumerate().any(|(i, w)| {
+            kind(w) == Some("doubt")
+                && !(i > 0
+                    && matches!(a[i - 1].key.as_str(), "you" | "me")
+                    && matches!(w.key.as_str(), "maybe" | "may" | "think"))
+        })
+        && !has(b, "doubt")
         && !b.iter().any(|t| {
             matches!(
                 t.key.as_str(),
@@ -394,7 +505,7 @@ fn close_copy(a: &[Token], b: &[Token], lex: &Lexicon) -> Result<(), &'static st
 
 // Meaning carried by short expressions, including comparative bounds,
 // conditional negation and degrees of certainty. Match whole words.
-fn anchors(old: &str, new: &str) -> Result<(), &'static str> {
+fn anchors(old: &str, new: &str, confidence: bool) -> Result<(), &'static str> {
     let lower = |s: &str| {
         format!(
             " {} ",
@@ -447,25 +558,27 @@ fn anchors(old: &str, new: &str) -> Result<(), &'static str> {
         "no guarantee",
         "no promise",
     ];
-    if has(&a, &hedges)
+    if !confidence
+        && has(&a, &hedges)
         && ["i'm certain", "i am certain", "definitely", "i guarantee"]
             .iter()
             .any(|p| has(&b, &[p]) && !has(&a, &[p]))
         || lost(&disclaimers, &disclaimers)
-        || lost(
-            &["not sure", "unsure"],
-            &[
-                "not sure",
-                "unsure",
-                "uncertain",
-                "not certain",
-                "think",
-                "might",
-                "may",
-                "probably",
-                "maybe",
-            ],
-        )
+        || !confidence
+            && lost(
+                &["not sure", "unsure"],
+                &[
+                    "not sure",
+                    "unsure",
+                    "uncertain",
+                    "not certain",
+                    "think",
+                    "might",
+                    "may",
+                    "probably",
+                    "maybe",
+                ],
+            )
     {
         return Err(DOUBT);
     }
@@ -543,11 +656,21 @@ pub(super) fn inspect(
     new: &str,
     lex: &Lexicon,
     aligned: bool,
+    confidence: bool,
 ) -> Result<bool, &'static str> {
     if new.trim().is_empty() || new.contains('\0') {
         return Err("Return the full replacement");
     }
-    let (old, new) = (plain(old), plain(new));
+    let old = plain(old);
+    let mut new = plain(new);
+    let old = if old.contains(',') && !aligned {
+        corrections(&old)
+    } else {
+        old
+    };
+    if !aligned && (old.contains("not ") || old.contains("nicht ")) {
+        new = explicit_negatives(&old, &new);
+    }
     if new.starts_with("{\"")
         && !old.starts_with("{\"")
         && (new.contains("\"rewrite\"") || new.contains("\"concern\""))
@@ -556,7 +679,7 @@ pub(super) fn inspect(
     }
     let (a, b) = (tokens(&old, lex), tokens(&new, lex));
     quantities(&a, &b, aligned || guard::numbers_kept(&old, &new))?;
-    anchors(&old, &new)?;
+    anchors(&old, &new, confidence)?;
     if preference(&a)
         .zip(preference(&b))
         .is_some_and(|(i, j)| i != j)
@@ -581,7 +704,7 @@ pub(super) fn inspect(
     {
         return Err("Keep the language and full meaning");
     }
-    qualifiers(&a, &b)?;
+    qualifiers(&a, &b, confidence)?;
     if let Some(start) = a.first().filter(|t| {
         matches!(
             t.key.as_str(),
@@ -625,7 +748,27 @@ pub(super) fn inspect(
         return Err("Do not add a promise, action or detail");
     }
     let lone = a.iter().all(|t| t.sentence == 0) && b.iter().all(|t| t.sentence == 0);
-    if lone && !old.contains('\n') && !new.contains('\n') && a.len() <= 24 {
+    let direct_question = b.iter().any(|t| t.asks)
+        && a.iter().enumerate().any(|(i, _)| indirect(&a, i))
+        && a.iter()
+            .skip_while(|t| !matches!(t.key.as_str(), "if" | "ob"))
+            .skip(1)
+            .filter(|t| t.word.content())
+            .all(|t| now.contains(t.key.as_str()));
+    let less_tentative = confidence
+        && a.iter().any(|w| kind(w) == Some("doubt"))
+        && a.iter()
+            .filter(|t| {
+                t.word.content() && !matches!(t.key.as_str(), "feel" | "suppose" | "believe")
+            })
+            .all(|w| now.contains(w.key.as_str()));
+    if lone
+        && !direct_question
+        && !less_tentative
+        && !old.contains('\n')
+        && !new.contains('\n')
+        && a.len() <= 24
+    {
         close_copy(&a, &b, lex)?;
     }
     // New context introduced by an adjective or a preposition must

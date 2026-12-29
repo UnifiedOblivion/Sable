@@ -1741,12 +1741,31 @@ fn without_restarts(said: Line<'_>) -> Line<'_> {
                 let closed = words[i + n - 1].ends_with([',', '.', '?', '!', ';', ':']);
                 let opens =
                     at == 0 || out[at - 1].ends_with([',', '.', '?', '!', ':', ';', '…', '—', '–']);
-                let resumes = n >= 3
+                let negative_restart = n == 2
+                    && speaker(key_at(&key_buf, phrase[0]))
+                    && matches!(
+                        tail,
+                        "haven't"
+                            | "hasn't"
+                            | "hadn't"
+                            | "didn't"
+                            | "wouldn't"
+                            | "couldn't"
+                            | "shouldn't"
+                            | "can't"
+                            | "don't"
+                            | "doesn't"
+                    )
                     && !closed
-                    && (tail == "to" && asks_for_to(key_at(&key_buf, phrase[n - 2]))
-                        || keys
-                            .get(i + n)
-                            .is_some_and(|&k| key_at(&key_buf, k) == "and"));
+                    && i + n < keys.len()
+                    && !speaker(key_at(&key_buf, keys[i + n]));
+                let resumes = negative_restart
+                    || n >= 3
+                        && !closed
+                        && (tail == "to" && asks_for_to(key_at(&key_buf, phrase[n - 2]))
+                            || keys
+                                .get(i + n)
+                                .is_some_and(|&k| key_at(&key_buf, k) == "and"));
                 if last.ends_with('.') && !last.ends_with("..") {
                     // "Stay where you are. You are welcome." and "I don't
                     // know if I can. If I can, I will." The stop was meant,

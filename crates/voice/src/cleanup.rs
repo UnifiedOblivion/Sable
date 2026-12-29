@@ -8,7 +8,7 @@ mod marks;
 mod points;
 mod prompt;
 mod revision;
-pub(crate) use revision::{check_edit, reviewed};
+pub(crate) use revision::{check_edit, concern, reviewed};
 mod speech;
 mod tokens;
 mod tongue;
@@ -434,6 +434,9 @@ pub fn laid_out(
         screen,
         prefs.spoken_lists,
     );
+    if (style.coding() || !screen.permits_lines()) && command_line(&text) {
+        text = long_options(&text);
+    }
     // A terminal line, code or a sentence that is still open on screen gets
     // no marks the speaker did not say.
     if !screen.continues()
@@ -496,6 +499,61 @@ pub fn keep_opening(local: &str, polished: &str) -> String {
         &polished[..lead],
         &polished[lead + b.len()..]
     )
+}
+
+pub(super) fn command_line(s: &str) -> bool {
+    let first = s.split_whitespace().next().unwrap_or_default();
+    !s.contains(['\n', '\r'])
+        && (matches!(
+            first.to_ascii_lowercase().as_str(),
+            "git"
+                | "npm"
+                | "npx"
+                | "yarn"
+                | "pnpm"
+                | "node"
+                | "python"
+                | "python3"
+                | "pip"
+                | "cargo"
+                | "rustc"
+                | "dotnet"
+                | "docker"
+                | "go"
+                | "deno"
+                | "bun"
+                | "cmake"
+                | "java"
+                | "code"
+        ) || first.ends_with(".exe")
+            || first.starts_with("./")
+            || first.starts_with(".\\"))
+}
+
+fn long_options(s: &str) -> String {
+    if s.contains(['\'', '"']) {
+        return s.to_owned();
+    }
+    let words = s.split_whitespace().collect::<Vec<_>>();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        if i + 2 < words.len()
+            && words[i].eq_ignore_ascii_case("dash")
+            && words[i + 1].eq_ignore_ascii_case("dash")
+            && words[i + 2].starts_with(char::is_alphabetic)
+            && words[i + 2]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        {
+            out.push(format!("--{}", words[i + 2]));
+            i += 3;
+        } else {
+            out.push(words[i].to_owned());
+            i += 1;
+        }
+    }
+    out.join(" ")
 }
 
 fn format_code_spoken_tokens(s: &str) -> String {
@@ -679,6 +737,31 @@ fn screen_match<'a>(tail: &str, terms: &[Term<'a>], key: &mut String) -> Option<
     if terms.is_empty() {
         return None;
     }
+    // The symbol belongs to the spelling. Consume the spoken prefix
+    // together with the term, never a bare prefix on its own.
+    for (spoken, sign) in [
+        ("dash dash ", "--"),
+        ("dash ", "-"),
+        ("dot ", "."),
+        ("slash ", "/"),
+        ("underscore ", "_"),
+        ("at ", "@"),
+    ] {
+        if let Some(rest) = tail
+            .get(spoken.len()..)
+            .filter(|_| tail[..spoken.len()].eq_ignore_ascii_case(spoken))
+        {
+            if let Some((len, term)) = bare_match(rest, terms, key) {
+                if term.starts_with(sign) {
+                    return Some((spoken.len() + len, term));
+                }
+            }
+        }
+    }
+    bare_match(tail, terms, key)
+}
+
+fn bare_match<'a>(tail: &str, terms: &[Term<'a>], key: &mut String) -> Option<(usize, &'a str)> {
     key.clear();
     let mut found = None;
     let mut end = 0;
@@ -1119,7 +1202,7 @@ fn developer_term(before: &str, tail: &str, coding: bool) -> Option<(usize, &'st
             continue;
         }
         if written == "xhigh" {
-            let boundary = ['.', '\n', '?', '!', ';'];
+            let boundary = ['.', '\n', '?', '!', ';', ','];
             let left = before.rsplit(boundary).next()?.to_ascii_lowercase();
             let right = rest.split(boundary).next()?.to_ascii_lowercase();
             let before = left.split_whitespace().rev().take(6).map(strip_edge_punct);
@@ -1165,7 +1248,7 @@ fn developer_term(before: &str, tail: &str, coding: bool) -> Option<(usize, &'st
                 .is_some_and(|w| matches!(w, "is" | "are" | "was" | "were"))
                 && !before.clone().any(|w| level(w) || agent(w))
                 && !after.clone().take(2).any(level);
-            if measure || dimension {
+            if (measure || dimension) && !after.clone().next().is_some_and(level) {
                 continue;
             }
             let named =
@@ -1282,7 +1365,8 @@ fn rewrite(input: &str, terms: &[String], prefs: Option<&Preferences>, coding: b
             if word(first)
                 && !terms.is_empty()
                 && (if lead.is_ascii() {
-                    (term_ascii_mask & (1u128 << (lead as u32))) != 0 || first == '_'
+                    (term_ascii_mask & (1u128 << (lead as u32))) != 0
+                        || matches!(lead, '_' | 'd' | 's' | 'a' | 'u')
                 } else {
                     term_non_ascii
                 })
@@ -1316,7 +1400,7 @@ fn rewrite(input: &str, terms: &[String], prefs: Option<&Preferences>, coding: b
         }
         output.push(first);
         tail = &tail[first.len_utf8()..];
-        boundary = !word(first) && !matches!(first, '@' | '/' | '\\' | '.' | '#');
+        boundary = !word(first) && !matches!(first, '@' | '/' | '\\' | '.' | '#' | '-');
     }
     output
 }

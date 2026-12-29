@@ -1165,9 +1165,9 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
         };
     };
     let rewrite = style != CleanupStyle::Clean || !instructions.is_empty();
-    let check = |answer: &str| {
+    let check = |source: &str, answer: &str| {
         cleanup::reviewed(
-            &local,
+            source,
             answer,
             &screen,
             prefs.cleanup_strength,
@@ -1175,27 +1175,36 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
             prefs.spoken_lists,
         )
     };
-    let (mut result, mut status, reason) = check(&reply);
+    let (mut result, mut status, reason) = check(&local, &reply);
     let budget = req.patience() * if config.local_ai { 3 } else { 1 };
     let left = budget.saturating_sub(started.elapsed()).as_secs();
+    let uncertain = reason == "Check the facts";
+    if uncertain {
+        result = local.clone();
+        status = "refused";
+    }
     if !reason.is_empty() && left >= 2 {
+        let (concern, omitted) = cleanup::concern(&local, &reply, reason);
         let body = crate::http::review_payload(
             model,
             &local,
             &reply,
             style.label(),
             "",
-            reason,
+            &concern,
             prefs.ask_private_hosts,
         );
         if let Ok(response) = transport.chat(body, left, &mut |_| true) {
             if let Some(fixed) = crate::http::edit_response(&response, &local) {
-                if !fixed.trim().eq_ignore_ascii_case("OK") {
-                    let (replacement, decision, _) = check(&fixed);
-                    if decision == "used" {
-                        result = replacement;
-                        status = decision;
-                    }
+                let ok = fixed.trim().eq_ignore_ascii_case("OK");
+                let (replacement, decision, remaining) = if ok {
+                    check(omitted.as_deref().unwrap_or(&local), &reply)
+                } else {
+                    check(&local, &fixed)
+                };
+                if decision == "used" && (remaining.is_empty() || ok && uncertain) {
+                    result = replacement;
+                    status = decision;
                 }
             }
         }
@@ -1244,14 +1253,17 @@ pub fn edit_selection(
         if seconds < 2 || cancel.load(Ordering::Acquire) {
             break;
         }
+        let mut omitted = None;
         let mut body = if let Some(draft) = proposal.as_deref() {
+            let (concern, reference) = cleanup::concern(selection, draft, reason);
+            omitted = reference;
             crate::http::review_payload(
                 model,
                 selection,
                 draft,
                 "Edit",
                 wish,
-                reason,
+                &concern,
                 config.preferences.ask_private_hosts,
             )
         } else {
@@ -1273,7 +1285,7 @@ pub fn edit_selection(
             }
             break;
         };
-        let Some(new) = crate::http::edit_response(&reply, selection) else {
+        let Some(mut new) = crate::http::edit_response(&reply, selection) else {
             if proposal.is_some() {
                 break;
             }
@@ -1281,7 +1293,30 @@ pub fn edit_selection(
             continue;
         };
         if proposal.is_some() && new.trim().eq_ignore_ascii_case("OK") {
+            verified = reason == "Check the facts"
+                || omitted.is_some_and(|reference| {
+                    cleanup::check_edit(wish, &reference, proposal.as_deref().unwrap()) == Ok(true)
+                });
             break;
+        }
+        let lower = wish.to_lowercase();
+        if selection.trim_end().ends_with(char::is_alphanumeric)
+            && new.trim_end().ends_with(['.', '!', '?'])
+            && ![
+                "punctuat",
+                "full stop",
+                "period",
+                "question mark",
+                "exclamation",
+                "finish the sentence",
+                "end punctuation",
+                "satzzeichen",
+                "punkt",
+            ]
+            .iter()
+            .any(|s| lower.contains(s))
+        {
+            new.remove(new.trim_end().len() - 1);
         }
         if single_line && new.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}']) {
             if proposal.is_some() {
@@ -1291,8 +1326,10 @@ pub fn edit_selection(
             continue;
         }
         match cleanup::check_edit(wish, selection, &new) {
-            Ok(false) if attempt == 0 => {
-                verified = true;
+            Ok(false) => {
+                if attempt > 0 {
+                    break;
+                }
                 reason = "Check the facts";
             }
             Ok(quick) => {

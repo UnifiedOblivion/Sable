@@ -423,3 +423,287 @@ fn one_repair_must_keep_the_other_facts_too() {
         assert_eq!(*model.1.lock().unwrap(), 1);
     }
 }
+
+#[test]
+fn spoken_screen_prefixes_are_consumed_once() {
+    for (spoken, term) in [
+        ("dash dash purple", "--purple"),
+        ("dot profile", ".profile"),
+        ("slash inbox", "/inbox"),
+        ("underscore box", "_box"),
+        ("at river", "@river"),
+    ] {
+        let c = ScreenContext {
+            terms: vec![term.into()],
+            ..Default::default()
+        };
+        let got = cleanup::dictation(
+            &format!("Use {spoken} today."),
+            CleanupStyle::Code,
+            &c,
+            &Preferences::default(),
+        );
+        assert_eq!(got, format!("Use {term} today."));
+        assert_eq!(cleanup::correct_terms(&got, &c.terms), got);
+    }
+}
+
+#[test]
+fn a_command_can_spell_a_long_option_but_not_add_one() {
+    let c = PipelineConfig {
+        cleanup_style: CleanupStyle::Code,
+        ..Default::default()
+    };
+    let local = cleanup::dictation(
+        "cargo test dash dash quiet",
+        c.cleanup_style,
+        &c.screen,
+        &c.preferences,
+    );
+    assert_eq!(local, "cargo test --quiet");
+    let prose = "A dash dash option appears here.";
+    assert_eq!(
+        cleanup::dictation(prose, c.cleanup_style, &c.screen, &c.preferences),
+        prose
+    );
+    for extra in [
+        "cargo test -- --quiet",
+        "cargo test --quiet --verbose",
+        "cargo test --quiet && echo more",
+    ] {
+        let out = clean_dictation(
+            "cargo test dash dash quiet",
+            &c,
+            &Answers(extra, Default::default()),
+        );
+        assert_eq!(out.text, local);
+    }
+}
+
+#[test]
+fn effort_and_height_can_share_a_sentence() {
+    let c = ScreenContext {
+        app: "Codex".into(),
+        ..Default::default()
+    };
+    let raw = "Use extra high reasoning, the ceiling is X high.";
+    assert_eq!(
+        cleanup::dictation(raw, CleanupStyle::Clean, &c, &Preferences::default()),
+        "Use xhigh reasoning, the ceiling is X high."
+    );
+    let raw = "The ceiling is X high, use extra high effort.";
+    assert_eq!(
+        cleanup::dictation(raw, CleanupStyle::Code, &c, &Preferences::default()),
+        "The ceiling is X high, use xhigh effort."
+    );
+}
+
+#[test]
+fn restarts_after_a_negative_answer_preserve_the_negative() {
+    let c = ScreenContext::default();
+    let local = |s: &str| cleanup::dictation(s, CleanupStyle::Code, &c, &Preferences::default());
+    assert_eq!(
+        local("Sorry no we haven't, we haven't unpacked."),
+        "Sorry no we haven't unpacked."
+    );
+    assert_eq!(
+        local("I wonder if they haven't, they haven't called."),
+        "I wonder if they haven't, they haven't called."
+    );
+}
+
+struct Draft(&'static str, Mutex<Vec<Value>>);
+impl Transport for Draft {
+    fn transcribe(&self, _: &SttRequest<'_>) -> Result<String, VoiceError> {
+        unreachable!()
+    }
+    fn ask(&self, _: &AskRequest<'_>) -> Result<AskReply, VoiceError> {
+        unreachable!()
+    }
+    fn cleanup(&self, _: &CleanupRequest<'_>) -> Result<String, VoiceError> {
+        Ok(self.0.into())
+    }
+    fn complete(&self, body: Value, _: &mut dyn FnMut(&str)) -> Result<Value, VoiceError> {
+        let mut calls = self.1.lock().unwrap();
+        let answer = if calls.is_empty()
+            && body["messages"][1]["content"]
+                .as_str()
+                .unwrap()
+                .contains("\"selection\"")
+        {
+            self.0
+        } else {
+            "OK"
+        };
+        calls.push(body);
+        Ok(json!({"choices":[{"message":{"content":answer},"finish_reason":"stop"}]}))
+    }
+}
+fn proposed(old: &str, wish: &str, draft: &'static str) -> String {
+    let mut c = PipelineConfig::default();
+    c.preferences.review_edits = false;
+    c.screen.selection = old.into();
+    edit_selection(
+        wish,
+        &c,
+        &Draft(draft, Default::default()),
+        &AtomicBool::new(false),
+    )
+    .text
+}
+
+#[test]
+fn partial_selections_remain_open_unless_punctuation_is_requested() {
+    let s = "we sat on the grass until";
+    assert_eq!(
+        proposed(s, "Fix the capitalization", "We sat on the grass until."),
+        "We sat on the grass until"
+    );
+    assert_eq!(
+        proposed("we sat here", "Add a full stop", "We sat here."),
+        "We sat here."
+    );
+}
+
+#[test]
+fn negative_adjectives_can_replace_the_same_explicit_negation() {
+    for (a, b) in [
+        (
+            "The key is not valid. Check it again.",
+            "The key is invalid. Check it again.",
+        ),
+        (
+            "These boots are not comfortable.",
+            "These boots are uncomfortable.",
+        ),
+        ("The fee is not refundable.", "The fee is non-refundable."),
+        ("Die Seite ist nicht sicher.", "Die Seite ist unsicher."),
+    ] {
+        assert_eq!(proposed(a, "Make it shorter", b), b);
+    }
+    let s = "The key is not valid. Check it again.";
+    assert_eq!(
+        proposed(s, "Make it shorter", "The key is valid. Check it again."),
+        s
+    );
+}
+
+#[test]
+fn an_indirect_question_can_become_a_direct_one() {
+    for (s, answer) in [
+        (
+            "I was wondering if the hall is available?",
+            "Is the hall available?",
+        ),
+        ("Do you know if the shop is open?", "Is the shop open?"),
+        ("Ich frage, ob der Bus kommt?", "Kommt der Bus?"),
+    ] {
+        assert_eq!(proposed(s, "Simplify the question", answer), answer);
+    }
+    let old = "Do you know if the cabin is free if we book now?";
+    assert_eq!(
+        proposed(old, "Simplify the question", "Is the cabin free?"),
+        old
+    );
+}
+
+#[test]
+fn changing_confidence_requires_a_wish_and_preserves_conditions() {
+    let s = "I think the notice might be short. We need 21 days if the tenant requests it.";
+    let b = "The notice is short. We need 21 days if the tenant requests it.";
+    assert_eq!(proposed(s, "Make it more confident", b), b);
+    assert_eq!(proposed(s, "Make it shorter", b), s);
+    assert_eq!(
+        proposed(s, "Make it firm", "The notice is short. We need 21 days."),
+        s
+    );
+    assert_eq!(
+        proposed(
+            s,
+            "Make it firm",
+            "The notice is short. We need 31 days if the tenant requests it."
+        ),
+        s
+    );
+}
+
+#[test]
+fn a_correction_does_not_negate_a_later_action() {
+    for phrase in [
+        "no wait",
+        "no actually",
+        "no sorry",
+        "nein warte",
+        "no espera",
+    ] {
+        let c = PipelineConfig {
+            cleanup_style: CleanupStyle::Code,
+            ..Default::default()
+        };
+        let said = format!(
+            "Use wool, {phrase}, cotton for the lining. There's no rush. The tailor can wait."
+        );
+        let draft = "Use cotton for the lining. There's no rush. The tailor can wait.";
+        let model = Draft(draft, Default::default());
+        assert_eq!(clean_dictation(&said, &c, &model).text, draft, "{said}");
+    }
+}
+
+#[test]
+fn only_a_named_minor_omission_can_be_cleared_by_ok() {
+    let c = PipelineConfig {
+        cleanup_style: CleanupStyle::Code,
+        ..Default::default()
+    };
+    for (source, answer, item, allowed) in [
+        (
+            "The tiles have a French pattern. Keep the border plain.",
+            "The tiles have a pattern. Keep the border plain.",
+            "French",
+            true,
+        ),
+        (
+            "Bring 45 roses for the dinner. Keep the box.",
+            "Bring 54 roses for the dinner. Keep the box.",
+            "45",
+            false,
+        ),
+        (
+            "Bring roses if the florist agrees. Keep the box.",
+            "Bring roses. Keep the box.",
+            "if",
+            false,
+        ),
+        (
+            "Do not bring roses for dinner. Keep the box.",
+            "Bring roses for dinner. Keep the box.",
+            "not",
+            false,
+        ),
+        (
+            "Read garden.txt before dinner. Keep the box.",
+            "Read seeds.txt before dinner. Keep the box.",
+            "garden.txt",
+            false,
+        ),
+        (
+            "Bring roses to Kim for dinner. Keep the box.",
+            "Bring roses to Pia for dinner. Keep the box.",
+            "Kim",
+            false,
+        ),
+    ] {
+        let draft = Draft(answer, Default::default());
+        let written = clean_dictation(source, &c, &draft);
+        let calls = draft.1.lock().unwrap();
+        assert_eq!(calls.len(), 1, "{source}");
+        let data: Value =
+            serde_json::from_str(calls[0]["messages"][1]["content"].as_str().unwrap()).unwrap();
+        let concern = data["concern"].as_str().unwrap();
+        assert!(
+            concern.contains(item) && concern.to_lowercase().contains("from"),
+            "{concern}"
+        );
+        assert_eq!(written.status == "used", allowed, "{source}");
+    }
+}

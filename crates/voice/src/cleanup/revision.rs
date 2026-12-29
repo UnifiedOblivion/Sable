@@ -144,6 +144,7 @@ fn compare(
     lexicon: &Lexicon,
     strength: CleanupStrength,
     rewrite: bool,
+    confidence: bool,
 ) -> Result<bool, &'static str> {
     protected(old, new)?;
     // "Send the draft. I think..." does not specify the recipient.
@@ -183,7 +184,86 @@ fn compare(
             (a != old || b != new)
                 && guard::check(&a, &b, CleanupStrength::Thorough, lexicon).is_ok()
         };
-    facts::inspect(old, new, lexicon, aligned)
+    facts::inspect(old, new, lexicon, aligned, confidence)
+}
+
+/// Show the reviewer the affected item in its original sentence. Only a
+/// descriptive modifier can be waived, after rechecking everything else.
+pub(crate) fn concern(old: &str, new: &str, reason: &str) -> (String, Option<String>) {
+    let word = |c: char| ",.;:!?()\"'[]*`".contains(c);
+    let present = |s: &str| {
+        new.split_whitespace()
+            .any(|w| w.trim_matches(word).eq_ignore_ascii_case(s))
+    };
+    let lex = Lexicon::of(old);
+    let mut best = None;
+    for sentence in guard::sentences(old) {
+        let mut words = sentence.split_whitespace().peekable();
+        while let Some(token) = words.next() {
+            let item = token.trim_matches(word);
+            if item.is_empty() {
+                continue;
+            }
+            let key = item.to_lowercase();
+            let info = lex.word(&key);
+            let relevant = if reason.contains("number") || reason.contains("currency") {
+                item.contains(char::is_numeric)
+            } else if reason.contains("condition") {
+                matches!(
+                    info.kind,
+                    Some(
+                        "if" | "before"
+                            | "after"
+                            | "unless"
+                            | "until"
+                            | "except"
+                            | "without"
+                            | "only"
+                    )
+                )
+            } else if reason.contains("negation") {
+                matches!(info.kind, Some("not" | "never")) || key.ends_with("n't")
+            } else if reason.contains("name") {
+                item.starts_with(char::is_uppercase) && info.content()
+            } else if reason.contains("flags")
+                || reason.contains("code")
+                || reason.contains("command")
+            {
+                literal(item)
+            } else {
+                info.content()
+            };
+            let missing = !present(item);
+            let rank = (relevant, missing, info.content());
+            if best.as_ref().is_some_and(|(score, _, _)| *score >= rank) {
+                continue;
+            }
+            let label = if missing { "Missing" } else { "Check" };
+            let message = format!("{reason}. {label} {item:?} from {:?}", sentence.trim());
+            let reduced = if missing
+                && relevant
+                && reason.contains("names")
+                && !literal(item)
+                && item.chars().all(char::is_alphabetic)
+                && words.peek().is_some_and(|s| {
+                    matches!(
+                        s.trim_matches(word),
+                        "format" | "pattern" | "style" | "design" | "layout" | "spelling"
+                    )
+                })
+                && old.matches(item).count() == 1
+            {
+                Some(old.replacen(item, "", 1))
+            } else {
+                None
+            };
+            best = Some((rank, message, reduced));
+        }
+    }
+    best.map_or_else(
+        || (reason.to_owned(), None),
+        |(_, msg, reference)| (msg, reference),
+    )
 }
 
 /// An accepted answer, a checked mixture, or the original local text.
@@ -201,13 +281,16 @@ pub(crate) fn reviewed(
     marks::finish(&mut original, false);
     let canonical = |text: &str| super::rewrite(text, &screen.terms, None, true);
     let check = |a: &str, b: &str, lex: &Lexicon| {
+        if super::command_line(a) && a.split_whitespace().any(|s| s.starts_with("--")) && a != b {
+            return Err("Keep the exact command and options");
+        }
         if !lists && b.lines().any(marked) && !a.lines().any(marked) {
             return Err("Lists disabled for this field");
         }
         if !screen.permits_lines() && b.contains(['\r', '\n']) {
             return Err("Single-line destination");
         }
-        compare(&canonical(a), &canonical(b), lex, strength, rewrite)
+        compare(&canonical(a), &canonical(b), lex, strength, rewrite, false)
     };
     let result = check(&original, answer, &Lexicon::of(&original));
     let Err(reason) = result else {
@@ -297,6 +380,7 @@ pub(crate) fn check_edit(wish: &str, old: &str, new: &str) -> Result<bool, &'sta
                     &Lexicon::of(old),
                     CleanupStrength::Thorough,
                     true,
+                    false,
                 );
             }
         }
@@ -347,7 +431,36 @@ pub(crate) fn check_edit(wish: &str, old: &str, new: &str) -> Result<bool, &'sta
         }
         return Ok(true);
     }
-    compare(old, new, &Lexicon::of(old), CleanupStrength::Thorough, true)
+    let confidence = (has(&[
+        "confident",
+        "confidently",
+        "confidence",
+        "direct",
+        "firm",
+        "firmer",
+        "assertive",
+        "selbstbewusster",
+    ]) || wish.contains("less unsure")
+        || wish.contains("remove the hedging"))
+        && ![
+            "less confident",
+            "less direct",
+            "less firm",
+            "not confident",
+            "don't change",
+            "keep the uncertainty",
+            "keep the hedges",
+        ]
+        .iter()
+        .any(|s| wish.contains(s));
+    compare(
+        old,
+        new,
+        &Lexicon::of(old),
+        CleanupStrength::Thorough,
+        true,
+        confidence,
+    )
 }
 
 #[cfg(test)]
