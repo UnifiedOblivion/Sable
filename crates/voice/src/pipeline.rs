@@ -1187,7 +1187,7 @@ pub fn clean_dictation(text: &str, config: &PipelineConfig, transport: &dyn Tran
             prefs.cleanup_strength,
             rewrite,
             prefs.spoken_lists || style == CleanupStyle::Notes,
-            !instructions.is_empty(),
+            instructions,
         )
     };
     let (mut result, mut status, reason) = check(&local, &reply);

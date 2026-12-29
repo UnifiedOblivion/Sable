@@ -301,6 +301,135 @@ fn one_dubious_sentence_does_not_discard_the_rest() {
     }
 }
 #[test]
+fn translated_dictation_keeps_dates_and_amounts() {
+    let mut cfg = PipelineConfig {
+        cleanup_style: CleanupStyle::Casual,
+        ..Default::default()
+    };
+    cfg.preferences.style_instructions.insert(
+        cfg.cleanup_style.label().into(),
+        "Always write in English.".into(),
+    );
+    let said = "Kannst du am Montag fünf Kerzen kaufen? Wir brauchen sie für den Kuchen.";
+    let good = "Can you buy five candles on Monday? We need them for the cake.";
+    let out = clean_dictation(said, &cfg, &Draft(good, Default::default()));
+    assert_eq!(out.status, "used", "{}", out.reason);
+    for bad in [
+        good.replace("five", "six"),
+        good.replace("Monday", "Friday"),
+    ] {
+        let out = clean_dictation(said, &cfg, &Draft(&bad, Default::default()));
+        assert_eq!(out.status, "refused", "{bad}");
+    }
+}
+
+#[test]
+fn times_and_units_keep_the_same_values() {
+    let cfg = PipelineConfig {
+        cleanup_style: CleanupStyle::Code,
+        ..Default::default()
+    };
+    for (said, answer, wrong) in [
+        (
+            "It starts at ten past four.",
+            "It starts at 4:10.",
+            "It starts at 4:15.",
+        ),
+        (
+            "Be there at five minutes to ten.",
+            "Be there at 9:55.",
+            "Be there at 10:05.",
+        ),
+        (
+            "We will be there at half eight.",
+            "We will be there at 8:30.",
+            "We will be there at 7:30.",
+        ),
+        (
+            "Wir kommen um viertel nach fünf am Bahnhof an.",
+            "Wir kommen um 5:15 Uhr am Bahnhof an.",
+            "Wir kommen um 5:45 Uhr am Bahnhof an.",
+        ),
+        (
+            "El tren sale a las cinco y cuarto.",
+            "El tren sale a las 5:15.",
+            "El tren sale a las 5:45.",
+        ),
+        (
+            "Wait for three and a half hours.",
+            "Wait for 3.5 h.",
+            "Wait for 3.5 min.",
+        ),
+        (
+            "The sample weighs six milligrams.",
+            "The sample weighs 6 mg.",
+            "The sample weighs 6 kg.",
+        ),
+        (
+            "The other path is four kilometres long.",
+            "The other path is 4 km long.",
+            "The other path is 4 m long.",
+        ),
+    ] {
+        let out = clean_dictation(said, &cfg, &Draft(answer, Default::default()));
+        assert_eq!(out.status, "used", "{said} -> {answer}: {}", out.reason);
+        let out = clean_dictation(said, &cfg, &Draft(wrong, Default::default()));
+        assert_eq!(out.status, "refused", "{said} -> {wrong}");
+    }
+}
+
+#[test]
+fn dates_need_correction_and_changed_rank_or_tense_needs_review() {
+    let cfg = PipelineConfig {
+        cleanup_style: CleanupStyle::Code,
+        ..Default::default()
+    };
+    for (said, answer) in [
+        (
+            "We meet on the third of July.",
+            "We meet on the fifth of July.",
+        ),
+        (
+            "Wir reisen am achten April nach Hamburg.",
+            "Wir reisen am neunten April nach Hamburg.",
+        ),
+    ] {
+        assert_eq!(
+            clean_dictation(said, &cfg, &Draft(answer, Default::default())).status,
+            "refused"
+        );
+    }
+    for (said, answer) in [
+        (
+            "The blue book is on the fourth shelf.",
+            "The blue book is on the third shelf.",
+        ),
+        (
+            "The guide called the office.",
+            "The guide will call the office.",
+        ),
+        (
+            "The guests arrived at the house.",
+            "The guests are arriving at the house.",
+        ),
+        (
+            "The driver is going to wait here.",
+            "The driver waits here.",
+        ),
+        (
+            "Ich werde den Brief morgen schicken.",
+            "Ich schicke den Brief morgen.",
+        ),
+        (
+            "El cliente va a llamar al jefe.",
+            "El cliente llama al jefe.",
+        ),
+    ] {
+        let out = clean_dictation(said, &cfg, &Draft(answer, Default::default()));
+        assert_eq!(out.reason, "Check the facts", "{said} -> {answer}");
+    }
+}
+#[test]
 fn terminal_prompts_stay_prose_and_never_gain_commands() {
     let mut cfg = PipelineConfig {
         cleanup_style: CleanupStyle::Code,
@@ -345,6 +474,21 @@ fn terminal_prompts_stay_prose_and_never_gain_commands() {
         assert_eq!(out.text, good);
     }
     let said = "Python is my favourite language dash I love it.";
+    cfg.screen.terms = vec!["daily_totals".into(), "data/archive".into()];
+    for (request, reply) in [
+        (
+            "Write the daily totals table first.",
+            "Write the daily_totals table first.",
+        ),
+        (
+            "Find the files in data slash archive.",
+            "Find the files in data/archive.",
+        ),
+    ] {
+        let out = clean_dictation(request, &cfg, &Draft(reply, Default::default()));
+        assert_eq!(out.text, reply, "{}", out.reason);
+        assert_eq!(out.status, "used", "{}", out.reason);
+    }
     assert!(
         !cleanup::dictation(said, cfg.cleanup_style, &cfg.screen, &cfg.preferences).contains("-I")
     );
@@ -876,6 +1020,17 @@ fn the_source_distinguishes_a_physical_height_from_effort() {
         assert_eq!(out.status, "used", "{said}");
         assert!(model.1.lock().unwrap().is_empty(), "{said}");
     }
+    let mut c = c;
+    c.preferences.dictionary.push(Phrase {
+        spoken: "extra high".into(),
+        written: "Ultra".into(),
+    });
+    let out = clean_dictation(
+        "Set it to extra high.",
+        &c,
+        &Draft("Set it to xhigh.", Default::default()),
+    );
+    assert_eq!(out.text, "Set it to Ultra.");
 }
 #[test]
 fn only_an_agent_chat_keeps_added_code_markup() {

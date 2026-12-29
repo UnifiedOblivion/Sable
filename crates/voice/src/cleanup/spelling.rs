@@ -124,7 +124,13 @@ fn levels(text: &str) -> Vec<(usize, &str)> {
     hits
 }
 
-fn levels_as_spoken(source: &str, out: &mut String, coding: bool) {
+fn levels_as_spoken(
+    source: &str,
+    out: &mut String,
+    coding: bool,
+    screen: &ScreenContext,
+    prefs: &Preferences,
+) {
     if !out.to_ascii_lowercase().contains("high") {
         return;
     }
@@ -137,7 +143,15 @@ fn levels_as_spoken(source: &str, out: &mut String, coding: bool) {
     for ((i, said), (j, written)) in old.into_iter().zip(new) {
         let joined = developer_term(&source[..i], &source[i..], coding).is_some()
             || said.eq_ignore_ascii_case("xhigh");
-        let form = if joined { "xhigh" } else { said };
+        let explicit = prefs
+            .dictionary
+            .iter()
+            .any(|p| p.spoken.eq_ignore_ascii_case(said))
+            || screen
+                .terms
+                .iter()
+                .any(|s| normalized(s) == normalized(said));
+        let form = if joined && !explicit { "xhigh" } else { said };
         if written != form {
             changes.push((j..j + written.len(), form))
         }
@@ -207,6 +221,6 @@ pub(crate) fn draft(
     prefs: &Preferences,
 ) -> String {
     let mut text = markup(source, answer, style, screen, prefs.instructions(style));
-    levels_as_spoken(source, &mut text, coding(style, screen));
+    levels_as_spoken(source, &mut text, coding(style, screen), screen, prefs);
     spaces(source, &text, screen, prefs)
 }

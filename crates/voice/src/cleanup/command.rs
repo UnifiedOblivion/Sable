@@ -76,10 +76,37 @@ pub(crate) fn introduced(source: &str, answer: &str, screen: &ScreenContext) -> 
                 ]) || word.starts_with('-')
                     || word.contains(':') && !word.ends_with(':')
             })
-            .map(|w| w.trim_end_matches(['.', ',', '!', '?']).to_lowercase())
+            .map(|w| w.trim_end_matches(['.', ',', '!', '?', ':']).to_lowercase())
             .collect::<Vec<_>>()
     };
-    syntax(source) != syntax(answer)
+    let signs = syntax(answer);
+    if syntax(source) == signs {
+        return false;
+    }
+    let spoken = row(source, true, false, false);
+    let mut rest = spoken.as_slice();
+    for word in signs {
+        // A dictation may have spoken the punctuation of a path, or
+        // named a visible identifier in parts, in a prose request.
+        let term = if word.contains('_')
+            && word.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && screen.terms.iter().any(|s| s.eq_ignore_ascii_case(&word))
+            && !source.to_lowercase().contains(&word)
+        {
+            word.replace('_', " ")
+        } else {
+            word
+        };
+        let parts = row(&term, false, false, false);
+        if parts.is_empty() {
+            return true;
+        }
+        let Some(pos) = rest.windows(parts.len()).position(|p| p == parts) else {
+            return true;
+        };
+        rest = &rest[pos + parts.len()..];
+    }
+    false
 }
 fn line(s: &str) -> bool {
     let mut words = s.split_whitespace();
