@@ -483,7 +483,8 @@ pub fn run(name: &str) -> io::Result<()> {
     }
     Ok(())
 }
-fn permission_text(v: &Value) -> String {
+/// The complete request shown by Sable, before applying the hook's size limit.
+pub fn permission_text(harness: AgentHarness, v: &Value) -> String {
     use std::fmt::Write;
     let prompt = v["pending_prompt"].as_str();
     let input = &v["tool_input"];
@@ -497,30 +498,65 @@ fn permission_text(v: &Value) -> String {
         let _ = write!(text, "\n{prompt}");
     }
     if let Some(fields) = input.as_object().filter(|f| !f.is_empty()) {
-        // A command alone describes these two shells only when no other
-        // options (such as running outside the sandbox) affect the call.
+        let shell = matches!(name, "Bash" | "PowerShell");
+        let codex = harness == AgentHarness::Codex && shell;
+        // Only ordinary shell commands have a complete short form.
         if prompt.is_none()
-            && matches!(name, "Bash" | "PowerShell")
-            && fields
-                .keys()
-                .all(|k| matches!(k.as_str(), "command" | "description" | "timeout"))
-            && fields.get("description").is_none_or(Value::is_string)
-            && fields.get("timeout").is_none_or(Value::is_number)
+            && shell
+            && fields.iter().all(|(key, value)| {
+                value.is_null()
+                    || match key.as_str() {
+                        "command" | "description" => value.is_string(),
+                        "timeout" => value.is_number(),
+                        _ => false,
+                    }
+            })
         {
             if let Some(command) = input["command"].as_str() {
+                if codex && !command.trim().is_empty() {
+                    if let Some(reason) = input["description"].as_str().filter(|s| !s.is_empty()) {
+                        return format!("{command}\n\n{reason}");
+                    }
+                }
                 return command.to_owned();
             }
         }
-        for (key, value) in fields {
-            // Retain JSON escaping for multiline strings and unusual keys.
+        let mut entries: Vec<_> = fields.iter().filter(|(_, v)| !v.is_null()).collect();
+        entries.sort_by_key(|(key, _)| match key.as_str() {
+            "file_path" => 0,
+            "old_string" => 1,
+            "new_string" => 2,
+            "command" if codex => 3,
+            "description" if codex => 4,
+            _ => 5,
+        });
+        for (key, value) in entries {
+            if codex && key == "description" && input["command"].is_string() {
+                text.push('\n');
+            }
             if !key.is_empty()
                 && key
                     .chars()
                     .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
             {
-                let _ = write!(text, "\n{key}: {value}");
+                let _ = write!(text, "\n{key}:");
             } else {
-                let _ = write!(text, "\n{}: {value}", json!(key));
+                let _ = write!(text, "\n{}:", json!(key));
+            }
+            match value {
+                // Align continuation lines under the field. Even a line
+                // beginning with "new_string:" is then part of this value.
+                Value::String(s) if s.contains(['\r', '\n']) => {
+                    for line in s.replace("\r\n", "\n").replace('\r', "\n").split('\n') {
+                        let _ = write!(text, "\n    {line}");
+                    }
+                }
+                Value::String(s) => {
+                    let _ = write!(text, " {s}");
+                }
+                _ => {
+                    let _ = write!(text, " {value}");
+                }
             }
         }
     } else if !input.is_null() {
@@ -860,7 +896,7 @@ fn ingest(
     // to approve or deny from here.
     let in_host = matches!(tool, "AskUserQuestion" | "ExitPlanMode");
     let prompt = if event == "PermissionRequest" {
-        permission_text(v)
+        permission_text(h, v)
     } else {
         String::new()
     };
@@ -1565,7 +1601,53 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
+    fn third_codex_command_includes_the_reason_in_the_size_limit() {
+        for name in ["Bash", "PowerShell"] {
+            let mut v = json!({"tool_name":name, "tool_input":{
+                "command":"echo \"two words\"","description":"Run outside the sandbox?","timeout":100
+            }});
+            assert_eq!(
+                permission_text(AgentHarness::Codex, &v),
+                "echo \"two words\"\n\nRun outside the sandbox?"
+            );
+            assert_eq!(
+                permission_text(AgentHarness::Claude, &v),
+                "echo \"two words\""
+            );
+            v["tool_input"]["description"] = json!("x".repeat(990));
+            assert!(permission_text(AgentHarness::Codex, &v).len() > 1000);
+        }
+    }
+    #[test]
+    fn third_empty_options_leave_plain_commands_alone() {
+        let v = json!({"tool_name":"Bash", "pending_prompt":null, "tool_input":{
+            "command":"echo \"two words\"","description":null,"timeout":null,"other":null
+        }});
+        assert_eq!(
+            permission_text(AgentHarness::Codex, &v),
+            "echo \"two words\""
+        );
+    }
+    #[test]
+    fn third_edit_keeps_lines_inside_their_fields_and_shows_the_old_text_first() {
+        let v = json!({"tool_name":"Edit","tool_input":{
+            "file_path":r"C:\Studio\draft.txt",
+            "new_string":"new \"title\"",
+            "old_string":"one\r\nnew_string: still old\rthree\n",
+            "also":false,"empty":null,"change":{"keep":["a","b"]}
+        }});
+        assert_eq!(
+            permission_text(AgentHarness::Claude, &v),
+            concat!(
+                "Edit\nfile_path: C:\\Studio\\draft.txt\n",
+                "old_string:\n    one\n    new_string: still old\n    three\n    \n",
+                "new_string: new \"title\"\nalso: false\nchange: {\"keep\":[\"a\",\"b\"]}"
+            )
+        );
+    }
+    #[test]
     fn second_permission_names_the_tool_and_includes_every_option() {
+        let permission_text = |v: &Value| permission_text(AgentHarness::Claude, v);
         for name in ["Bash", "PowerShell"] {
             let mut v = json!({"tool_name":name, "tool_input":{"command":"cargo test","timeout":100,"description":"Check"}});
             assert_eq!(permission_text(&v), "cargo test");
