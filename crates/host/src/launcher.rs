@@ -11,7 +11,7 @@ pub mod actor;
 mod answers;
 mod cards;
 mod classic;
-pub(crate) mod direct;
+mod direct;
 // Room for a full Windows path in UTF-8, including quoted or encoded names.
 const QUERY_LIMIT: usize = 128 * 1024;
 pub mod keys;
@@ -2638,12 +2638,17 @@ impl Launcher {
             );
             c.glyph(Glyph::Copy, x + w - 28., y - 8., 16., LIGHT);
         }
-        c.text(label, x + 11., y, 83., 12.5, 0, DIM);
+        let inset = if copy && self.destination.is_some() {
+            52.
+        } else {
+            98.
+        };
+        c.text(label, x + 11., y, inset - 15., 12.5, 0, DIM);
         c.text_right(
             value,
-            x + 98.,
+            x + inset,
             y,
-            w - if copy { 137. } else { 109. },
+            w - inset - if copy { 39. } else { 11. },
             12.5,
             1,
             WHITE,
@@ -2780,13 +2785,12 @@ impl Launcher {
                 self.button(c, mid - 95., 190., Action::Primary, "Open")
             } else {
                 if self.prefs.preview_paths {
-                    self.preview_row(
-                        c,
-                        0,
-                        "Path",
-                        &short(&e.target, chars.saturating_sub(5)),
-                        true,
-                    );
+                    let path = if c.measure(&e.target, 12.5, 1) <= w - 126. {
+                        e.target.to_string()
+                    } else {
+                        short(&e.target, chars.saturating_sub(5))
+                    };
+                    self.preview_row(c, 0, "Path", &path, true);
                 }
                 if let Some(img) = picture {
                     let (width, height) = img.original;
@@ -3733,6 +3737,11 @@ mod interactions {
         b.select_all = true;
         b.paste(&long);
         assert_eq!(b.query, long);
+        b.edit(Some('日'), false);
+        assert!(b.selected().unwrap().target.ends_with("notes.html日"));
+        b.paste(&"x".repeat(QUERY_LIMIT));
+        assert_eq!(b.query, format!("{long}日"));
+        assert!(!b.status.is_empty());
         b.set("https://example.org/notes");
         assert_eq!(b.selected().unwrap().target.as_ref(), b.query);
         assert!(b.web_row);

@@ -237,7 +237,7 @@ fn fill(args: &str, path: &str) -> String {
 /// Start a program. Windows does not always say which process it became.
 fn launch(program: &std::ffi::OsStr, args: &str) -> Option<Process> {
     let (program, args) = (HSTRING::from(program), HSTRING::from(args));
-    let owner = crate::shell::Owner::new(false);
+    let owner = crate::shell::Owner::new(crate::shell::Prompt::Security);
     let mut info = SHELLEXECUTEINFOW {
         hwnd: owner.0,
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,

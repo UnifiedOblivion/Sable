@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 use windows::{
     core::{w, Result, HSTRING, PCWSTR},
     Win32::{
-        Foundation::{HWND, LPARAM, WPARAM},
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
         System::Threading::GetCurrentThreadId,
         UI::{Shell::*, WindowsAndMessaging::*},
     },
@@ -16,12 +16,48 @@ pub fn report_prompts(message: u32) {
     let _ = PROMPT.set((unsafe { GetCurrentThreadId() }, message));
 }
 
+#[derive(Clone, Copy)]
+pub enum Prompt {
+    Security,
+    Administrator,
+    Setting,
+}
+
+fn prompting(kind: Prompt) {
+    if let Some(&(thread, msg)) = PROMPT.get() {
+        unsafe {
+            let _ = PostThreadMessageW(thread, msg, WPARAM(kind as usize), LPARAM(0));
+        }
+    }
+}
+
+// An ordinary open may need an answer too. Report a modal dialog when
+// Windows disables its owner, without announcing every successful launch.
+unsafe extern "system" fn owner_message(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+    id: usize,
+    _: usize,
+) -> LRESULT {
+    if msg == WM_ENABLE && w.0 == 0 {
+        prompting(Prompt::Security);
+    }
+    unsafe {
+        if msg == WM_NCDESTROY {
+            let _ = RemoveWindowSubclass(hwnd, Some(owner_message), id);
+        }
+        DefSubclassProc(hwnd, msg, w, l)
+    }
+}
+
 /// A dialog must not disable the Dock, or depend on Search staying visible.
 /// Its owner lives on the calling STA. Only take activation for an explicit
 /// elevation request, while Windows still recognises the initiating click.
 pub(crate) struct Owner(pub HWND);
 impl Owner {
-    pub fn new(admin: bool) -> Self {
+    pub fn new(kind: Prompt) -> Self {
         unsafe {
             let window = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
@@ -38,14 +74,15 @@ impl Owner {
                 None,
             )
             .unwrap_or_default();
-            if admin {
-                if let Some(&(thread, msg)) = PROMPT.get() {
-                    let _ = PostThreadMessageW(thread, msg, WPARAM(0), LPARAM(0));
-                }
+            if !matches!(kind, Prompt::Security) {
+                prompting(kind);
                 if !window.is_invalid() {
                     let _ = ShowWindow(window, SW_SHOW);
                     let _ = SetForegroundWindow(window);
                 }
+            } else if !window.is_invalid() {
+                let _ = SetWindowSubclass(window, Some(owner_message), 1, 0);
+                let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
             }
             Self(window)
         }
@@ -64,7 +101,11 @@ impl Drop for Owner {
 pub fn open(path: &str, args: &str, cwd: &str, admin: bool) -> Result<()> {
     let (file, parameters, directory) =
         (HSTRING::from(path), HSTRING::from(args), HSTRING::from(cwd));
-    let owner = Owner::new(admin);
+    let owner = Owner::new(if admin {
+        Prompt::Administrator
+    } else {
+        Prompt::Security
+    });
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         // Suppress shell error boxes. Windows still performs its security checks.

@@ -270,18 +270,6 @@ fn open_with(
     open(path, "")
 }
 
-pub(crate) fn open_file(path: String, folder: bool) -> bool {
-    native::hand_off(move || {
-        let open =
-            |what: &str, args: &str| platform_win::shell::open(what, args, "", false).is_ok();
-        if folder {
-            open(&path, "")
-        } else {
-            open_with(&path, browser, open)
-        }
-    })
-}
-
 /// At most one check per lane. While one is blocked only the latest query
 /// survives. A server cannot hold up a local lookup or the search index.
 #[derive(Default)]
@@ -301,8 +289,20 @@ impl Launcher {
     pub(crate) fn missing(&self, e: &Entry) -> bool {
         self.direct(e).is_some_and(Target::missing)
     }
-    pub(crate) fn is_folder(&self, e: &Entry) -> bool {
-        self.direct(e).is_some_and(Target::folder)
+    pub(crate) fn open_file(&self, e: &Entry) -> bool {
+        let path = e.target.to_string();
+        let direct = self.direct(e).cloned();
+        native::hand_off(move || {
+            let open =
+                |what: &str, args: &str| platform_win::shell::open(what, args, "", false).is_ok();
+            // Enter can beat the lookup. A folder named e.g. "archive.html"
+            // still belongs to the file manager.
+            match direct.as_ref().map(Target::probe) {
+                Some(KindOf::Folder) => open(&path, ""),
+                Some(KindOf::Missing) => false,
+                _ => open_with(&path, browser, open),
+            }
+        })
     }
     pub(super) fn put_destination(&mut self) {
         let Some(target) = &self.destination else {
@@ -360,6 +360,37 @@ impl Launcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "writes pictures to SABLE_STILLS"]
+    fn review_direct_search() {
+        use platform_win::preferences::InterfaceStyle;
+        let dir = std::path::PathBuf::from(std::env::var_os("SABLE_STILLS").unwrap());
+        assert!(platform_win::files::allowed(&dir));
+        std::fs::create_dir_all(&dir).unwrap();
+        for style in [
+            InterfaceStyle::Dither,
+            InterfaceStyle::Sable,
+            InterfaceStyle::Focus,
+        ] {
+            for (name, material) in [
+                ("dark", Material::PitchObsidian),
+                ("light", Material::LightLiquidGlass),
+            ] {
+                let mut bar = Launcher::new(true);
+                let p = review::styled(&mut bar, ("", style, material));
+                bar.preview = true;
+                bar.set(r#""C:\Studio\Field notes\Spring survey.html""#);
+                let d = bar.destination.as_mut().unwrap();
+                d.kind = KindOf::File;
+                d.app = Some("Vivaldi".into());
+                bar.update(1., true);
+                let image = review::shoot(&bar, p, 1.);
+                let path = dir.join(format!("search-{style:?}-{name}.png"));
+                std::fs::write(path, encode_png(&image).unwrap()).unwrap();
+            }
+        }
+    }
 
     #[test]
     fn direct_paths_urls_and_warnings() {

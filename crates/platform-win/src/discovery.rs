@@ -4,6 +4,8 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
+#[cfg(test)]
+use windows::core::{w, PCWSTR};
 use windows::{
     core::{Interface, BOOL, GUID, HSTRING, PWSTR},
     Win32::{
@@ -1352,7 +1354,6 @@ pub fn watch(thread: u32, msg: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::core::w;
     #[test]
     fn a_window_no_entry_lists_adds_its_program_once() {
         let mut apps = vec![Application::desktop(

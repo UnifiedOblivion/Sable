@@ -461,6 +461,35 @@ impl App {
             self.bar.status = format!("Dock full ({} items)", storage::MAX_PINS)
         }
     }
+    // A browser handoff has no voice job to wait for or finish.
+    pub(super) fn search_web(&mut self, open: impl FnOnce(&str, &str) -> bool) -> Result<()> {
+        // The row under the results searches for what was typed.
+        // The command found by name asks for a term first.
+        if self.bar.argument.is_none() && !self.bar.web_row {
+            self.bar.argument = Some(String::new());
+            return Ok(());
+        }
+        let term = self
+            .bar
+            .argument
+            .as_deref()
+            .unwrap_or(&self.bar.query)
+            .trim();
+        if term.is_empty() {
+            self.bar.status = "Enter a search term".into();
+            return Ok(());
+        }
+        let encoded = term
+            .bytes()
+            .map(|b| format!("%{b:02X}"))
+            .collect::<String>();
+        if !open(&format!("https://www.bing.com/search?q={encoded}"), "") {
+            self.bar.status = "Browser unavailable".into();
+            return Ok(());
+        }
+        self.bar.remember();
+        self.close(false, false)
+    }
     fn invoke(&mut self, action: Action) -> Result<()> {
         use Action::*;
         self.search.dirty = true;
@@ -621,34 +650,7 @@ impl App {
                     self.toggle_voice_click(voice::pipeline::Mode::Ask { web_search: true });
                     return Ok(());
                 }
-                "web" => {
-                    // The row under the results searches for what was typed.
-                    // The command found by name asks for a term first.
-                    if self.bar.argument.is_none() && !self.bar.web_row {
-                        self.bar.argument = Some(String::new());
-                        return Ok(());
-                    }
-                    let term = self
-                        .bar
-                        .argument
-                        .as_deref()
-                        .unwrap_or(&self.bar.query)
-                        .trim();
-                    if term.is_empty() {
-                        self.bar.status = "Enter a search term".into();
-                        return Ok(());
-                    }
-                    let encoded = term
-                        .bytes()
-                        .map(|b| format!("%{b:02X}"))
-                        .collect::<String>();
-                    if !launch(&format!("https://www.bing.com/search?q={encoded}"), "") {
-                        self.bar.status = "Browser unavailable".into();
-                        return Ok(());
-                    }
-                    self.bar.remember();
-                    return self.close(false, false);
-                }
+                "web" => return self.search_web(launch),
                 "hub" => self.open_default_tab(),
                 target @ ("capture" | "screen" | "ocr") => {
                     let mode = match target {
@@ -709,7 +711,7 @@ impl App {
             return Ok(());
         }
         let opened = if self.bar.file_actions(e) {
-            launcher::direct::open_file(e.target.to_string(), self.bar.is_folder(e))
+            self.bar.open_file(e)
         } else {
             launch(&e.target, "")
         };
@@ -2146,7 +2148,26 @@ impl App {
                             self.notice("Couldn’t open it. Check the path or the default app.")
                         }
                         WINDOWS_PROMPT => {
-                            self.notice("Windows is asking for administrator permission.")
+                            use platform_win::shell::Prompt;
+                            let says = if msg.wParam.0 == Prompt::Security as usize {
+                                "Windows is waiting for an answer."
+                            } else {
+                                "Windows is asking for administrator permission."
+                            };
+                            // While Ask is changing a setting its progress
+                            // occupies the place where a notice would go.
+                            if msg.wParam.0 == Prompt::Setting as usize
+                                && self.deed_steps().running()
+                                && !self.deed_steps().asks()
+                            {
+                                self.deed_now(voice::acts::Line {
+                                    says: says.into(),
+                                    app: None,
+                                    at: voice::acts::At::Doing,
+                                })
+                            } else {
+                                self.notice(says)
+                            }
                         }
                         BIN_CHANGED => self.bin_changed(),
                         UPDATE_READY => self.update_ready(),
