@@ -469,6 +469,36 @@ fn there_is_one_worker() {
     assert_eq!(second.join().unwrap().unwrap(), work::Left::Another);
     assert_eq!(first.join().unwrap().unwrap(), work::Left::Idle);
 }
+/// A detached lookup can still have the journal open after the pipe closes.
+#[test]
+fn the_lock_lasts_until_the_last_user_of_the_journal_is_gone() {
+    let room = Room::new("last-reader");
+    files(&room, &[("a/1", "one")]);
+    let (started, waiting) = channel();
+    let (release, go) = channel();
+    let go = std::sync::Mutex::new(go);
+    let slow = Rules {
+        quick: true,
+        hook: Some(Box::new(move |_, call, path| {
+            if call == Call::Folder && path.ends_with("a") {
+                started.send(()).unwrap();
+                go.lock().unwrap().recv_timeout(SOON).unwrap();
+            }
+        })),
+        ..rules()
+    };
+    let (lab, first) = worker(&room, slow, 100);
+    let window = Window::of(&room);
+    window.client.holders(room.at("a/1"));
+    waiting.recv_timeout(SOON).unwrap();
+    drop(window);
+    assert_eq!(first.join().unwrap().unwrap(), work::Left::Idle);
+    let free = work::lock(&*lab, &room.at("home")).is_some();
+    release.send(()).unwrap();
+    let (_, second) = worker(&room, rules(), 100);
+    assert_eq!(second.join().unwrap().unwrap(), work::Left::Idle);
+    assert!(!free, "a replacement could start with the journal still open");
+}
 /// Setup asks the program to end while a job is at work, or while one waits
 /// for its user. The worker goes, and the next one brings both to their end.
 #[test]
@@ -593,6 +623,9 @@ fn no_worker_at_all() {
     let n = window.client.ask(Ask::Recycle(vec![room.at("a/1")]));
     assert_eq!(window.next(n), Hear::NoWorker(2));
     assert!(room.at("a/1").exists());
+    // A button in another window retries a job by its original number.
+    window.client.again(9);
+    assert_eq!(window.any(SOON), Some((9, Hear::NoWorker(2))));
 }
 /// A list of drives that are never changed holds at once and after a restart.
 #[test]

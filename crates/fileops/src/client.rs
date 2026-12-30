@@ -481,6 +481,14 @@ impl Inner {
         let ended = open.into_iter().filter(|s| s.cancelled);
         waits.extend(ended.map(|s| Sent { waits: true, ..s }));
         for (n, say) in state.queue.drain(..) {
+            // Retry has its own acknowledgement number. Report a failed
+            // start to the job the person retried, even if it was waiting.
+            if let Say::Again(job) = say {
+                if !all.contains(&job) {
+                    all.push(job);
+                }
+                continue;
+            }
             let known = all.contains(&n) || waits.iter().any(|s| s.number == n);
             if has_an_answer(&say) && !known {
                 all.push(n)

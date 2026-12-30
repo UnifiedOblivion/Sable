@@ -324,6 +324,9 @@ pub struct Worker {
     state: Mutex<State>,
     news: Condvar,
     me: Weak<Worker>,
+    // A lookup or a halted repair can outlive the listener. Drop the lock
+    // after the engine so a successor can always open the journal.
+    _lock: Lock,
 }
 /// A job may work, until this goes.
 struct Turn<'a>(&'a Worker);
@@ -1053,14 +1056,15 @@ pub(crate) fn run_with(
     };
     let engine =
         Engine::open(sys, home).map_err(|f| io::Error::from_raw_os_error(f.code as i32))?;
-    let mut server = Server::new(&name)?;
     let worker = Arc::new_cyclic(|me| Worker {
         engine,
         leaving: AtomicBool::new(false),
         state: Mutex::default(),
         news: Condvar::new(),
         me: me.clone(),
+        _lock,
     });
+    let mut server = Server::new(&name)?;
     let asked = Arc::downgrade(&worker);
     when_asked(Box::new(move || asked.upgrade().is_none_or(|w| w.leave())));
     let open: Vec<_> = worker.engine.open_jobs();
