@@ -898,6 +898,10 @@ impl Room<'_> {
 
     /// The entries of every open menu. A menu can be a window of its own.
     fn entries(&self) -> Vec<Entry> {
+        self.menu_entries(false)
+    }
+    /// Wait for closing menus to disappear, but never act on them.
+    fn menu_entries(&self, for_command: bool) -> Vec<Entry> {
         let Ok(what) = self.kind(UIA_MenuItemControlTypeId) else {
             return vec![];
         };
@@ -909,9 +913,11 @@ impl Room<'_> {
             // A fading WPF popup can still expose enabled menu items to
             // UI Automation after the window has stopped taking input.
             let window = HWND(window as _);
-            let style = unsafe { GetWindowLongW(window, GWL_EXSTYLE) } as u32;
-            if style & WS_EX_TRANSPARENT.0 != 0 {
-                continue;
+            if for_command {
+                let style = unsafe { GetWindowLongW(window, GWL_EXSTYLE) } as u32;
+                if style & WS_EX_TRANSPARENT.0 != 0 {
+                    continue;
+                }
             }
             let root = unsafe { self.hands.uia.ElementFromHandle(window) };
             if let Ok(root) = root {
@@ -953,7 +959,7 @@ impl Room<'_> {
     /// A dismissed menu can still answer through a cached UI Automation
     /// element. Only press the same command in the menu that is open now.
     fn live_command(&self, entry: &Entry, parent: Option<&[i32]>) -> Done<El> {
-        let live = self.entries();
+        let live = self.menu_entries(true);
         if parent.is_some_and(|number| !live.iter().any(|e| e.opens && e.number == number)) {
             return Err(Why::Taken);
         }
@@ -1916,7 +1922,7 @@ impl Room<'_> {
                 self.close(button);
                 return Ok(Said::Stopped { back: None });
             }
-            let current = self.entries();
+            let current = self.menu_entries(true);
             let el = &current
                 .iter()
                 .find(|e| e.opens && e.number == number)
