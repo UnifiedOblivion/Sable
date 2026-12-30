@@ -147,7 +147,10 @@ fn a_tour_in_a_process_of_its_own() {
         ] {
             dir.file(&format!("d.{ending}"));
         }
-        let own = dir.file(&format!("z{TYPE}"));
+        // Properties may hide the registered extension. Give the file a
+        // distinctive stem that identifies its dialog in either setting.
+        let stem = "z-tour-properties";
+        let own = dir.file(&format!("{stem}{TYPE}"));
         let program = Path::new(&windows).join(r"System32\whoami.exe");
         std::fs::copy(program, dir.0.join("program.exe")).unwrap();
         shortcut(&dir.0.join("to z.lnk"), &own);
@@ -266,7 +269,7 @@ fn a_tour_in_a_process_of_its_own() {
         // Our menu for the type that has them all, with what others add.
         let z = manager(|m| {
             let f = m.windows[0].files.pane().folder.as_ref().unwrap();
-            let named = |r: &u32| f.list.part(*r as usize).to_string_lossy().starts_with("z.");
+            let named = |r: &u32| f.list.part(*r as usize) == own.file_name().unwrap();
             f.rows.iter().position(named).unwrap()
         });
         let z = of(z.unwrap());
@@ -290,7 +293,7 @@ fn a_tour_in_a_process_of_its_own() {
         assert!(until(2000, is_open));
         press(words::PROPERTIES);
         assert!(until(2000, is_shut));
-        let it = titled(&format!("z{TYPE}"));
+        let it = titled(stem);
         close(it);
         after("the properties");
         // It is opened with what it belongs to: a library, which writes that
