@@ -497,7 +497,10 @@ fn the_lock_lasts_until_the_last_user_of_the_journal_is_gone() {
     release.send(()).unwrap();
     let (_, second) = worker(&room, rules(), 100);
     assert_eq!(second.join().unwrap().unwrap(), work::Left::Idle);
-    assert!(!free, "a replacement could start with the journal still open");
+    assert!(
+        !free,
+        "a replacement could start with the journal still open"
+    );
 }
 /// Setup asks the program to end while a job is at work, or while one waits
 /// for its user. The worker goes, and the next one brings both to their end.
