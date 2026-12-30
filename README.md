@@ -266,24 +266,21 @@ The Dock, both Notches, menus, Search, cards and capture can be used from the ke
 
 ## Performance
 
-Measured with release builds on Windows 11 Pro (build 26300) with an AMD Ryzen 7 5800X, counting every thread of Sable. The first five rows compare v0.7.0 and v0.8.0 by turns on one real desktop with two 2560×1440 displays and coding agents active in T3 Code. The last two rows come from the v0.8.0 whole-shell test. Status lights in the Dock and Notches stop animating when a full-screen app covers them, when the display is off or when the PC is locked, and desktop widgets stop reading and drawing whenever any window covers them.
+On one Windows 11 PC, Sable v0.9.1 used a median 5.72 ms of CPU time per second and a 36.4 MiB working set. Those figures cover the main process across five 30-second samples.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/media/benchmarks-light.svg" />
-  <img src="docs/media/benchmarks.svg" width="100%" alt="Sable v0.8.0 compared with v0.7.0 on the same dual-display desktop with coding agents active: processor time drops from 53 to 11 ms per second, memory in use from 91 to 28 MiB, and disk and cache reads from 12.2 to 0.7 MB per second. At rest in the whole-shell test, Sable uses 0.03 ms per second." />
+  <img src="docs/media/benchmarks.svg" width="100%" alt="Chart showing v0.9.1 live process readings and separate 12-app Dock draw times, including Dither with Pure Obsidian at a 0.990 ms median draw time." />
 </picture>
 
-| Real desktop by turns (two 2560×1440 displays, agents active) | v0.7.0 | v0.8.0 |
+| Metric | Median | Range |
 | --- | ---: | ---: |
-| Processor time per second | 53 ms | **11 ms** |
-| Read from disk or cache per second | 12.2 MB | **0.7 MB** |
-| Memory in use (working set) | 91 MiB | **28 MiB** |
-| Private memory | 47 MiB | **33 MiB** |
-| Start to a Dock with its apps (busy processor) | 1.2 s | 1.2 s |
-| At rest, nothing moving (whole-shell test) | | **0.03 ms/s** |
-| Music in both Notches, Balanced motion (whole-shell test) | | **7.8 ms/s** |
+| CPU time (ms/s) | **5.72** | 3.12–7.80 |
+| Working set (MiB) | **36.4** | 36.0–36.6 |
+| Private memory (MiB) | **36.5** | 36.1–37.7 |
+| Process reads (MB/s) | **0.67** | 0.42–0.84 |
 
-10 ms per second is one hundredth of one logical processor. Speech models, file scans and screen recording add work on top of idle. [Methodology and reproduction steps](docs/performance.md)
+The 12-app Dock draw times exclude end-to-end display and input latency. [Detailed measurements and reproduction steps](docs/performance.md)
 
 ---
 

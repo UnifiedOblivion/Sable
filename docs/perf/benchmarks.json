@@ -1,25 +1,23 @@
 {
-  "title": "Sable v0.8.0 vs. v0.7.0 on the same desktop",
-  "about": "Two 2560×1440 displays, coding agents active · Windows 11 Pro · Ryzen 7 5800X · release builds",
+  "title": "Sable v0.9.1 performance",
+  "about": "Windows 11 x64, Ryzen 7 5800X, two 1440p displays",
+  "seconds": 30,
   "figures": [
-    { "value": "11", "unit": "ms/s", "label": "Processor time", "note": "v0.7.0: 53 ms/s" },
-    { "value": "28", "unit": "MiB", "label": "Memory in use", "note": "v0.7.0: 91 MiB" },
-    { "value": "0.7", "unit": "MB/s", "label": "Disk and cache reads", "note": "v0.7.0: 12.2 MB/s" },
-    { "value": "0.03", "unit": "ms/s", "label": "At rest, nothing moving", "note": "whole-shell test" }
+    { "label": "CPU time", "unit": "ms/s", "digits": 2, "samples": [6.24114, 3.12036, 7.80314, 4.68125, 5.71974] },
+    { "label": "Working set", "unit": "MiB", "digits": 1, "samples": [36.60859, 36.02435, 35.97917, 36.36784, 36.35456] },
+    { "label": "Process reads", "unit": "MB/s", "digits": 2, "samples": [0.75182, 0.83591, 0.66854, 0.66818, 0.42274] },
+    { "label": "Private memory", "unit": "MiB", "digits": 1, "samples": [37.39206, 36.10729, 36.37044, 36.45768, 37.6776] }
   ],
   "chart": {
-    "title": "Processor time while coding agents work",
-    "unit": "ms per second",
-    "digits": 0,
-    "steps": [0, 20, 40, 60],
+    "title": "12-app Dock draw time (ms)",
+    "median": "Median",
+    "tail": "P95",
+    "max": 2.2,
     "rows": [
-      { "label": "v0.7.0 · All of Sable", "value": 53 },
-      { "label": "v0.8.0 · All of Sable", "value": 11, "ours": true },
-      { "label": "v0.7.0 · Main thread", "value": 23 },
-      { "label": "v0.8.0 · Main thread", "value": 6, "ours": true },
-      { "label": "v0.7.0 · Reading T3 Code", "value": 27 },
-      { "label": "v0.8.0 · Reading T3 Code", "value": 4, "ours": true }
+      { "label": "Dither, Pure Obsidian", "p50": 0.990, "p95": 1.154 },
+      { "label": "Dither, Liquid Glass", "p50": 1.806, "p95": 2.006 },
+      { "label": "Sable, Pure Obsidian", "p50": 1.129, "p95": 1.200 },
+      { "label": "Sable, Liquid Glass", "p50": 1.880, "p95": 2.122 }
     ]
-  },
-  "foot": "Median of four alternating runs each. Full methodology: docs/performance.md"
+  }
 }

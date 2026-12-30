@@ -1,13 +1,84 @@
-# Performance of Sable v0.8.0
+# Performance (v0.9.1)
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="media/benchmarks-light.svg" />
+  <img src="media/benchmarks.svg" width="100%" alt="Chart showing v0.9.1 live process readings and separate 12-app Dock draw times, including Dither with Pure Obsidian at a 0.990 ms median draw time." />
+</picture>
+
+## Live desktop session
+
+Sable v0.9.1 ran on Windows 11 Pro x64 build 26300 with an AMD Ryzen 7 5800X (16 logical processors) and two 2560×1440 displays.
+
+During one normal desktop session with T3 Code open, sampling began after a 2-minute warmup and recorded [five consecutive 30-second samples](perf/benchmarks.json) for the same main `sable.exe` process and all of its threads.
+
+| Metric | Median | Range |
+| --- | ---: | ---: |
+| CPU time (ms/s) | **5.72** | 3.12–7.80 |
+| Working set (MiB) | **36.4** | 36.0–36.6 |
+| Private memory (MiB) | **36.5** | 36.1–37.7 |
+| Process reads (MB/s) | **0.67** | 0.42–0.84 |
+
+<details>
+<summary>Same main <code>sable.exe</code> process after 8 min 23 s · 5 × 30 s</summary>
+
+| Metric | Median | Range |
+| --- | ---: | ---: |
+| CPU time (ms/s) | **5.72** | 3.12–7.80 |
+| Working set (MiB) | **42.0** | 41.1–42.1 |
+| Private memory (MiB) | **41.3** | 37.8–42.1 |
+| Process reads (MB/s) | **0.67** | 0.42–0.92 |
+
+</details>
+
+CPU time counts kernel and user time per second (10 ms/s equals 1% of one logical processor). Working set and private memory are averaged from 30 once-a-second samples per interval.
+
+Process read bytes per second include cache, device, and network reads and do not measure disk throughput. These figures reflect one PC, and results vary with workload and settings.
+
+## Headless Rust release benchmarks
+
+The [Dock](../crates/dock/tests/perf_bench.rs) and [render](../crates/render/tests/perf_bench.rs) benchmarks timed drawing only, excluding display presentation and input delay. Each 12-app Dock combination ran 10 warmup draws and 200 measured frames.
+
+| Benchmark | Median (ms) | 95th percentile (ms) |
+| --- | ---: | ---: |
+| 12-app Dock, Dither, Pure Obsidian | 0.990 | 1.154 |
+| 12-app Dock, Dither, Liquid Glass | 1.806 | 2.006 |
+| 12-app Dock, Sable, Pure Obsidian | 1.129 | 1.200 |
+| 12-app Dock, Sable, Liquid Glass | 1.880 | 2.122 |
+| 15 icons, cached | 0.118 | 0.135 |
+| 15 icons, uncached | 0.403 | 0.459 |
+| Search, 10 labels and caret | 0.262 | 0.317 |
+
+[Voice bands analysis](../crates/voice/tests/perf_bench.rs) · **8.59 µs** per frame (mean)
+
+## Reproduction
+
+1. Install [Sable v0.9.1](https://github.com/UnifiedOblivion/Sable/releases/tag/v0.9.1) on Windows 11 x64, run it normally for 2 minutes, then [sample the main `sable.exe` process](perf/sample.ps1) across five consecutive 30-second intervals.
+
+   ```powershell
+   $shell = Get-CimInstance Win32_Process -Filter "Name='sable.exe'" |
+       Where-Object { $_.CommandLine -notmatch '\s--' }
+   .\docs\perf\sample.ps1 -ProcessId $shell.ProcessId
+   ```
+
+2. Run the v0.9.1 headless Rust release benchmarks from [a clean local checkout](../CONTRIBUTING.md).
+
+   ```powershell
+   $env:CARGO_BUILD_JOBS = '4'
+   $env:CARGO_PROFILE_DEV_DEBUG = '0'
+   $env:CARGO_PROFILE_TEST_DEBUG = '0'
+   cargo test --release --locked -p dock -p render -p voice --test perf_bench -- --ignored --nocapture --test-threads=1
+   ```
+
+---
+
+The historical v0.8.0 measurements used different workloads and CPU measurement methods.
+
+<details>
+<summary>Historical v0.8.0 performance report</summary>
 
 Everything here was measured with release builds (`opt-level = "s"`, LTO, stripped) on one PC with Windows 11 Pro (build 26300) and an AMD Ryzen 7 5800X with 8 cores and 16 logical processors. Results depend on your PC, your displays, the material you choose and what your apps and agents do.
 
 Processor time is given in milliseconds a second: 10 ms a second is one hundredth of one logical processor. All threads of Sable are counted, on the real desktop by processor cycles. The Windows compositor, coding agents and speech models are not.
-
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="media/benchmarks-light.svg" />
-  <img src="media/benchmarks.svg" width="100%" alt="Sable v0.8.0 compared with v0.7.0 on the same dual-display desktop with coding agents active: processor time drops from 53 to 11 ms per second, memory in use from 91 to 28 MiB, and disk and cache reads from 12.2 to 0.7 MB per second. At rest in the whole-shell test, Sable uses 0.03 ms per second." />
-</picture>
 
 ## On a real desktop
 
@@ -194,3 +265,5 @@ cargo test --release --locked -p sable --bin sable -- --ignored --nocapture lab_
 ```
 
 [File search benchmark](../crates/platform-win/examples/search_latency.rs) · [Desktop checks](../crates/host/src/proof/phase1.rs) · [Ambient CPU benchmark](../crates/host/src/side/bench.rs) · [Working desktop and memory](../crates/host/src/working_desktop.rs) · [Idle measurement](../crates/host/src/proof.rs) · [Settings teardown](../crates/host/src/proof/phase1/motion.rs)
+
+</details>
