@@ -1,12 +1,12 @@
 {
-  "title": "Sable v0.9.1 performance",
+  "title": "Sable v0.9.2 performance",
   "about": "Windows 11 x64, Ryzen 7 5800X, two 1440p displays",
   "seconds": 30,
   "figures": [
-    { "label": "CPU time", "unit": "ms/s", "digits": 2, "samples": [6.24114, 3.12036, 7.80314, 4.68125, 5.71974] },
-    { "label": "Working set", "unit": "MiB", "digits": 1, "samples": [36.60859, 36.02435, 35.97917, 36.36784, 36.35456] },
-    { "label": "Process reads", "unit": "MB/s", "digits": 2, "samples": [0.75182, 0.83591, 0.66854, 0.66818, 0.42274] },
-    { "label": "Private memory", "unit": "MiB", "digits": 1, "samples": [37.39206, 36.10729, 36.37044, 36.45768, 37.6776] }
+    { "label": "CPU time", "unit": "ms/s", "digits": 2, "samples": [5.20262, 8.32635, 5.20205, 8.84595, 5.20337] },
+    { "label": "Working set", "unit": "MiB", "digits": 1, "samples": [30.90742, 30.90299, 31.25885, 30.81471, 31.01237] },
+    { "label": "Process reads", "unit": "MB/s", "digits": 2, "samples": [0.41916, 0.41927, 0.41911, 0.41923, 0.33546] },
+    { "label": "Private memory", "unit": "MiB", "digits": 1, "samples": [32.33633, 33.36849, 33.36198, 33.51016, 32.92799] }
   ],
   "chart": {
     "title": "12-app Dock draw time (ms)",
@@ -14,10 +14,10 @@
     "tail": "P95",
     "max": 2.2,
     "rows": [
-      { "label": "Dither, Pure Obsidian", "p50": 0.990, "p95": 1.154 },
-      { "label": "Dither, Liquid Glass", "p50": 1.806, "p95": 2.006 },
-      { "label": "Sable, Pure Obsidian", "p50": 1.129, "p95": 1.200 },
-      { "label": "Sable, Liquid Glass", "p50": 1.880, "p95": 2.122 }
+      { "label": "Dither, Pure Obsidian", "p50": 0.902, "p95": 0.982 },
+      { "label": "Dither, Liquid Glass", "p50": 1.670, "p95": 1.822 },
+      { "label": "Sable, Pure Obsidian", "p50": 1.113, "p95": 1.199 },
+      { "label": "Sable, Liquid Glass", "p50": 1.665, "p95": 1.811 }
     ]
   }
 }

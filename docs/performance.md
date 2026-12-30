@@ -1,32 +1,32 @@
-# Performance (v0.9.1)
+# Performance (v0.9.2)
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="media/benchmarks-light.svg" />
-  <img src="media/benchmarks.svg" width="100%" alt="Chart showing v0.9.1 live process readings and separate 12-app Dock draw times, including Dither with Pure Obsidian at a 0.990 ms median draw time." />
+  <img src="media/benchmarks.svg" width="100%" alt="Chart showing v0.9.2 live process readings and separate 12-app Dock draw times, including Dither with Pure Obsidian at a 0.902 ms median draw time." />
 </picture>
 
 ## Live desktop session
 
-Sable v0.9.1 ran on Windows 11 Pro x64 build 26300 with an AMD Ryzen 7 5800X (16 logical processors) and two 2560×1440 displays.
+Sable v0.9.2 ran on Windows 11 Pro x64 build 26300 with an AMD Ryzen 7 5800X (16 logical processors) and two 2560×1440 displays.
 
 During one normal desktop session with T3 Code open, sampling began after a 2-minute warmup and recorded [five consecutive 30-second samples](perf/benchmarks.json) for the same main `sable.exe` process and all of its threads.
 
 | Metric | Median | Range |
 | --- | ---: | ---: |
-| CPU time (ms/s) | **5.72** | 3.12–7.80 |
-| Working set (MiB) | **36.4** | 36.0–36.6 |
-| Private memory (MiB) | **36.5** | 36.1–37.7 |
-| Process reads (MB/s) | **0.67** | 0.42–0.84 |
+| CPU time (ms/s) | **5.20** | 5.20–8.85 |
+| Working set (MiB) | **30.9** | 30.8–31.3 |
+| Private memory (MiB) | **33.4** | 32.3–33.5 |
+| Process reads (MB/s) | **0.42** | 0.34–0.42 |
 
 <details>
-<summary>Same main <code>sable.exe</code> process after 8 min 23 s · 5 × 30 s</summary>
+<summary>Same main <code>sable.exe</code> process after 8 min 24 s · 5 × 30 s</summary>
 
 | Metric | Median | Range |
 | --- | ---: | ---: |
-| CPU time (ms/s) | **5.72** | 3.12–7.80 |
-| Working set (MiB) | **42.0** | 41.1–42.1 |
-| Private memory (MiB) | **41.3** | 37.8–42.1 |
-| Process reads (MB/s) | **0.67** | 0.42–0.92 |
+| CPU time (ms/s) | **5.72** | 2.60–8.33 |
+| Working set (MiB) | **35.9** | 35.1–36.7 |
+| Private memory (MiB) | **35.0** | 34.1–36.2 |
+| Process reads (MB/s) | **0.42** | 0.42–0.42 |
 
 </details>
 
@@ -40,19 +40,19 @@ The [Dock](../crates/dock/tests/perf_bench.rs) and [render](../crates/render/tes
 
 | Benchmark | Median (ms) | 95th percentile (ms) |
 | --- | ---: | ---: |
-| 12-app Dock, Dither, Pure Obsidian | 0.990 | 1.154 |
-| 12-app Dock, Dither, Liquid Glass | 1.806 | 2.006 |
-| 12-app Dock, Sable, Pure Obsidian | 1.129 | 1.200 |
-| 12-app Dock, Sable, Liquid Glass | 1.880 | 2.122 |
-| 15 icons, cached | 0.118 | 0.135 |
-| 15 icons, uncached | 0.403 | 0.459 |
-| Search, 10 labels and caret | 0.262 | 0.317 |
+| 12-app Dock, Dither, Pure Obsidian | 0.902 | 0.982 |
+| 12-app Dock, Dither, Liquid Glass | 1.670 | 1.822 |
+| 12-app Dock, Sable, Pure Obsidian | 1.113 | 1.199 |
+| 12-app Dock, Sable, Liquid Glass | 1.665 | 1.811 |
+| 15 icons, cached | 0.115 | 0.128 |
+| 15 icons, uncached | 0.364 | 0.433 |
+| Search, 10 labels and caret | 0.246 | 0.290 |
 
-[Voice bands analysis](../crates/voice/tests/perf_bench.rs) · **8.59 µs** per frame (mean)
+[Voice bands analysis](../crates/voice/tests/perf_bench.rs) · **8.20 µs** per frame (mean)
 
 ## Reproduction
 
-1. Install [Sable v0.9.1](https://github.com/UnifiedOblivion/Sable/releases/tag/v0.9.1) on Windows 11 x64, run it normally for 2 minutes, then [sample the main `sable.exe` process](perf/sample.ps1) across five consecutive 30-second intervals.
+1. Install [Sable v0.9.2](https://github.com/UnifiedOblivion/Sable/releases/tag/v0.9.2) on Windows 11 x64, run it normally for 2 minutes, then [sample the main `sable.exe` process](perf/sample.ps1) across five consecutive 30-second intervals.
 
    ```powershell
    $shell = Get-CimInstance Win32_Process -Filter "Name='sable.exe'" |
@@ -60,7 +60,7 @@ The [Dock](../crates/dock/tests/perf_bench.rs) and [render](../crates/render/tes
    .\docs\perf\sample.ps1 -ProcessId $shell.ProcessId
    ```
 
-2. Run the v0.9.1 headless Rust release benchmarks from [a clean local checkout](../CONTRIBUTING.md).
+2. Run the v0.9.2 headless Rust release benchmarks from [a clean local checkout](../CONTRIBUTING.md).
 
    ```powershell
    $env:CARGO_BUILD_JOBS = '4'

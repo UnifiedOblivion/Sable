@@ -266,19 +266,19 @@ The Dock, both Notches, menus, Search, cards and capture can be used from the ke
 
 ## Performance
 
-On one Windows 11 PC, Sable v0.9.1 used a median 5.72 ms of CPU time per second and a 36.4 MiB working set. Those figures cover the main process across five 30-second samples.
+On one Windows 11 PC, Sable v0.9.2 used a median 5.20 ms of CPU time per second and a 30.9 MiB working set. Those figures cover the main process across five 30-second samples.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/media/benchmarks-light.svg" />
-  <img src="docs/media/benchmarks.svg" width="100%" alt="Chart showing v0.9.1 live process readings and separate 12-app Dock draw times, including Dither with Pure Obsidian at a 0.990 ms median draw time." />
+  <img src="docs/media/benchmarks.svg" width="100%" alt="Chart showing v0.9.2 live process readings and separate 12-app Dock draw times, including Dither with Pure Obsidian at a 0.902 ms median draw time." />
 </picture>
 
 | Metric | Median | Range |
 | --- | ---: | ---: |
-| CPU time (ms/s) | **5.72** | 3.12–7.80 |
-| Working set (MiB) | **36.4** | 36.0–36.6 |
-| Private memory (MiB) | **36.5** | 36.1–37.7 |
-| Process reads (MB/s) | **0.67** | 0.42–0.84 |
+| CPU time (ms/s) | **5.20** | 5.20–8.85 |
+| Working set (MiB) | **30.9** | 30.8–31.3 |
+| Private memory (MiB) | **33.4** | 32.3–33.5 |
+| Process reads (MB/s) | **0.42** | 0.34–0.42 |
 
 The 12-app Dock draw times exclude end-to-end display and input latency. [Detailed measurements and reproduction steps](docs/performance.md)
 
