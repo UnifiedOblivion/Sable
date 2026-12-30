@@ -14,6 +14,12 @@ if ($exe.Name -notmatch '^(sable|files_guest|files_show)-[0-9a-f]+\.exe$') {
     exit $LASTEXITCODE
 }
 
+# CreateProcessWithLogonW allows at most 1,024 characters including the
+# executable. Count separators and possible quotes on every argument.
+if (($exe.FullName.Length + ($TestArgs -join ' ').Length + 2 * $TestArgs.Count + 4) -gt 1024) {
+    throw "The test filters are too long for secondary logon: $($exe.Name)"
+}
+
 # Keep the password in memory in this invocation. The account has no
 # administrator membership and is removed when the test process exits.
 $name = 'sable' + [Guid]::NewGuid().ToString('N').Substring(0, 10)
