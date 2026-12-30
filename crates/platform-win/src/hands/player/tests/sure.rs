@@ -139,6 +139,63 @@ fn a_song_that_plays_no_more_gets_nothing() {
     )
 }
 #[test]
+fn a_playlist_menu_dismissed_before_the_last_press_is_left_alone() {
+    stage::run(
+        "hands::player::tests::sure::a_playlist_menu_dismissed_before_the_last_press_is_left_alone",
+        || {
+            let app = stage::App::player(&["shelf"]);
+            let of = App {
+                window: app.window,
+                pid: app.pid,
+            };
+            lists(&app);
+            app.said();
+            // On the second song check the playlist has already been found.
+            // Close just the stand-in's popup, on the private test desktop.
+            let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let times = asked.clone();
+            let still: Still = Arc::new(move |_| {
+                if times.fetch_add(1, Ordering::SeqCst) == 1 {
+                    let popup = work::windows_of(of.pid)
+                        .into_iter()
+                        .map(|w| HWND(w as _))
+                        .find(|w| class(*w) == POPUP)
+                        .unwrap();
+                    unsafe {
+                        let input =
+                            FindWindowExW(Some(popup), None, w!("InputSiteWindowClass"), None)
+                                .unwrap();
+                        let sent = SendMessageTimeoutW(
+                            input,
+                            WM_KEYDOWN,
+                            WPARAM(VK_ESCAPE.0 as usize),
+                            LPARAM(0x0001_0001),
+                            SMTO_ABORTIFHUNG,
+                            2000,
+                            None,
+                        );
+                        assert_ne!(sent.0, 0);
+                    }
+                }
+                true
+            });
+            let order = Order::Add {
+                row: None,
+                list: "K-Pop".into(),
+            };
+            let said = play(of, parts(), order, &Terms::free(), &still);
+            assert_eq!(asked.load(Ordering::SeqCst), 2);
+            // WPF reports Closed only once the fade has finished. Read each
+            // line in order so an intervening command cannot be skipped.
+            for line in ["menu open", "menu closed"] {
+                assert_eq!(app.hears("", Duration::from_secs(3)).as_deref(), Some(line));
+            }
+            assert!(deeds(&app).is_empty());
+            assert_eq!(said, Err(Why::Taken));
+        },
+    )
+}
+#[test]
 fn a_menu_that_comes_after_all_is_closed() {
     stage::run(
         "hands::player::tests::sure::a_menu_that_comes_after_all_is_closed",

@@ -906,7 +906,14 @@ impl Room<'_> {
             if window == self.ward.app.window {
                 continue;
             }
-            let root = unsafe { self.hands.uia.ElementFromHandle(HWND(window as _)) };
+            // A fading WPF popup can still expose enabled menu items to
+            // UI Automation after the window has stopped taking input.
+            let window = HWND(window as _);
+            let style = unsafe { GetWindowLongW(window, GWL_EXSTYLE) } as u32;
+            if style & WS_EX_TRANSPARENT.0 != 0 {
+                continue;
+            }
+            let root = unsafe { self.hands.uia.ElementFromHandle(window) };
             if let Ok(root) = root {
                 found.extend(self.all(&root, &what, &self.one))
             }
@@ -942,6 +949,18 @@ impl Room<'_> {
             })
         }
         out
+    }
+    /// A dismissed menu can still answer through a cached UI Automation
+    /// element. Only press the same command in the menu that is open now.
+    fn live_command(&self, entry: &Entry, parent: Option<&[i32]>) -> Done<El> {
+        let live = self.entries();
+        if parent.is_some_and(|number| !live.iter().any(|e| e.opens && e.number == number)) {
+            return Err(Why::Taken);
+        }
+        live.into_iter()
+            .find(|e| !e.opens && e.number == entry.number && e.name == entry.name)
+            .map(|e| e.el)
+            .ok_or(Why::Taken)
     }
     /// The entries that come within a time, once there are no more of them.
     /// Those that were there and are gone again were closed by the person.
@@ -1885,18 +1904,24 @@ impl Room<'_> {
         // look after the others.
         let more = open.iter().filter(|e| e.opens).map(|e| {
             let likely = says::add(&e.name);
-            (e.el.clone(), if likely { MENU } else { SUBMENU })
+            (e.number.clone(), if likely { MENU } else { SUBMENU })
         });
-        let mut more: Vec<(El, Duration)> = more.collect();
+        let mut more: Vec<_> = more.collect();
         more.sort_by_key(|(_, limit)| std::cmp::Reverse(*limit));
         more.truncate(8);
         let mut more = VecDeque::from(more);
         let begun = Instant::now();
-        while let Some((el, limit)) = more.pop_front() {
+        while let Some((number, limit)) = more.pop_front() {
             if self.terms.stopped() {
                 self.close(button);
                 return Ok(Said::Stopped { back: None });
             }
+            let current = self.entries();
+            let el = &current
+                .iter()
+                .find(|e| e.opens && e.number == number)
+                .ok_or(Why::Taken)?
+                .el;
             let pattern = unsafe {
                 el.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(
                     UIA_ExpandCollapsePatternId,
@@ -1906,16 +1931,13 @@ impl Room<'_> {
             let Ok(pattern) = pattern else {
                 return Err(Why::Taken);
             };
-            if self.entries().is_empty() {
-                return Err(Why::Taken);
-            }
             match unsafe { pattern.Expand() }.map_err(fault) {
                 Ok(()) | Err(Why::Hangs) => {}
                 Err(_) => continue,
             }
             let new = self.come(&open, limit)?;
             if new.is_empty() && limit < MENU && begun.elapsed() < MENU * 2 {
-                more.push_back((el, MENU))
+                more.push_back((number.clone(), MENU))
             }
             // A list can be called what an entry for sharing is called. Among
             // the person's lists there is more than one of theirs.
@@ -1941,7 +1963,8 @@ impl Room<'_> {
                             false => Said::Lost(Lost::Song),
                         });
                     }
-                    self.press_for(&entry.el, std::slice::from_ref(&entry.name))?;
+                    let command = self.live_command(entry, Some(&number))?;
+                    self.press_for(&command, std::slice::from_ref(&entry.name))?;
                     self.closes(button);
                     // "Already in this playlist": that is for the person.
                     let asks = self.until(LOOK * 6, || self.asks().then_some(()));
@@ -2123,10 +2146,9 @@ impl Room<'_> {
                         self.close(&button);
                         Said::Stopped { back: None }
                     }
-                    // The person has closed it.
-                    Some(_) if self.entries().is_empty() => return Err(Why::Taken),
                     Some(entry) => {
-                        self.press_for(&entry.el, &row.cells)?;
+                        let command = self.live_command(&entry, None)?;
+                        self.press_for(&command, &row.cells)?;
                         self.closes(&button);
                         Said::Done
                     }
