@@ -14,6 +14,12 @@ if ($exe.Name -notmatch '^(sable|files_guest|files_show)-[0-9a-f]+\.exe$') {
     exit $LASTEXITCODE
 }
 
+# CreateProcessWithLogonW allows at most 1,024 characters including the
+# executable. Count separators and possible quotes on every argument.
+if (($exe.FullName.Length + ($TestArgs -join ' ').Length + 2 * $TestArgs.Count + 4) -gt 1024) {
+    throw "The test filters are too long for secondary logon: $($exe.Name)"
+}
+
 # Keep the password in memory in this invocation. The account has no
 # administrator membership and is removed when the test process exits.
 $name = 'sable' + [Guid]::NewGuid().ToString('N').Substring(0, 10)
@@ -29,12 +35,7 @@ try {
     icacls.exe $temp.FullName /grant "*$($user.SID.Value):(OI)(CI)M" | Out-Null
     if ($LASTEXITCODE) { throw 'Could not grant the desktop test account its temporary directory.' }
 
-    # CreateProcessWithLogonW limits the entire command to 1,024 characters.
-    # Start the profile with a short command, then pass the exact filters to
-    # libtest from inside that account, where the normal process limit applies.
-    $argFile = Join-Path $temp.FullName 'test-arguments.txt'
-    Set-Content -LiteralPath $argFile -Value $TestArgs -Encoding utf8NoBOM
-    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+    $start = [Diagnostics.ProcessStartInfo]::new($exe.FullName)
     $start.WorkingDirectory = (Get-Location).Path
     $start.UseShellExecute = $false
     $start.WindowStyle = 'Hidden'
@@ -51,10 +52,7 @@ try {
     $start.Environment['APPDATA'] = Join-Path $profileDir 'AppData\Roaming'
     $start.Environment['LOCALAPPDATA'] = Join-Path $profileDir 'AppData\Local'
     $start.Environment['TEMP'] = $start.Environment['TMP'] = $temp.FullName
-    foreach ($arg in @('-NoProfile', '-NonInteractive', '-File',
-            "$PSScriptRoot/ci-profile-test.ps1", $exe.FullName, $argFile)) {
-        $start.ArgumentList.Add($arg)
-    }
+    foreach ($arg in $TestArgs) { $start.ArgumentList.Add($arg) }
     Write-Host "Testing $($exe.Name) with an ordinary Windows profile"
     $child = [Diagnostics.Process]::Start($start)
     $stdout = $child.StandardOutput.ReadToEndAsync()

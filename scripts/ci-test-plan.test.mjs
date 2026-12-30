@@ -1,31 +1,35 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { batches, partition } from './ci-test-plan.mjs'
+import { partition } from './ci-test-plan.mjs'
 
-test('overlapping patterns and new modules run exactly once', () => {
-  const examples = {
-    platform_win: ['hands::player::tests::sure::a', 'hands::player::tests::b', 'new::c'],
-    fileops: ['tests::trouble::a', 'tests::steps::b', 'tests::new::c'],
-    sable: ['files::guest::a', 'files_window::tests::b', 'new::c'],
+// Exercise the grouping logic without a Rust toolchain. CI also asks the
+// compiled harness for its full list and every filtered list.
+function inventory(names) {
+  return args => {
+    const filters = args.filter(arg => !arg.startsWith('--skip='))
+    const skips = args.filter(arg => arg.startsWith('--skip=')).map(arg => arg.slice(7))
+    return names.filter(name =>
+      (!filters.length || filters.some(f => name.includes(f))) && !skips.some(s => name.includes(s)))
   }
-  for (const [suite, names] of Object.entries(examples)) {
-    const groups = partition(suite, names)
-    assert.equal(groups.size, 3)
-    assert.deepEqual([...groups.values()].flat().sort(), [...names].sort())
-  }
+}
+
+test('nested names run in the first matching group and new modules stay covered', () => {
+  const list = inventory(['steps::files::example', 'files::example', 'new::example'])
+  const groups = partition('sable', list)
+  assert.deepEqual(list(groups.get('browser')), ['steps::files::example'])
+  assert.deepEqual(list(groups.get('files')), ['files::example'])
+  assert.deepEqual(list(groups.get('shell')), ['new::example'])
 })
 
-test('empty or duplicated test inventories fail the build', () => {
-  assert.throws(() => partition('sable', []), /Empty or duplicate/)
-  assert.throws(() => partition('fileops', ['same', 'same']), /Empty or duplicate/)
+test('invalid inventories, duplicate coverage and dropped tests fail the build', () => {
+  assert.throws(() => partition('sable', () => []), /Empty or duplicate/)
+  assert.throws(() => partition('fileops', () => ['same', 'same']), /Empty or duplicate/)
+  assert.throws(() => partition('fileops', () => ['same']), /coverage mismatch/)
+  assert.throws(() => partition('platform_win', args => args.length ? [] : ['lost']), /coverage mismatch/)
 })
 
-test('long exact filters fit Windows process arguments without losing the tail', () => {
-  const names = Array.from({ length: 1600 }, (_, i) => 'long_module::test_case_' + i)
-  const calls = batches(names)
-  assert(calls.length > 1)
-  assert.deepEqual(calls.flat(), names)
-  for (const call of calls) {
-    assert(call.length && call.join(' ').length + 2 * call.length <= 28000)
-  }
+test('secondary logon command stays short as the shell suite grows', () => {
+  const names = Array.from({ length: 1600 }, (_, i) => 'new_module::test_case_' + i)
+  const groups = partition('sable', inventory(names))
+  assert(groups.get('shell').join(' ').length < 512)
 })

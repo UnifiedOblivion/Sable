@@ -10,23 +10,23 @@ import { fileURLToPath } from 'node:url'
 // up new modules. Only these three binaries need to be split across machines.
 const suites = {
   fileops: [
-    ['repair', /^tests::trouble::/],
-    ['steps', /^tests::(steps|alone)::/],
-    ['stops', /^tests::(changes|stops|order)::/],
-    ['power', /^tests::(power|told|found|listed)::/],
-    ['operations', /.*/],
+    ['repair', 'tests::trouble::'],
+    ['steps', 'tests::steps::', 'tests::alone::'],
+    ['stops', 'tests::changes::', 'tests::stops::', 'tests::order::'],
+    ['power', 'tests::power::', 'tests::told::', 'tests::found::', 'tests::listed::'],
+    ['operations'],
   ],
   platform_win: [
-    ['players', /^(discovery::|hands::player::tests::sure::)/],
-    ['controls', /^(hands|tune|storage)::/],
-    ['windows', /.*/],
+    ['players', 'discovery::', 'hands::player::tests::sure::'],
+    ['controls', 'hands::', 'tune::', 'storage::'],
+    ['windows'],
   ],
   sable: [
-    ['commands', /^(access|acts|launcher)::/],
-    ['files', /^files::/],
-    ['moving', /^files_window::moving::/],
-    ['browser', /^(files_window|steps|side)::/],
-    ['shell', /.*/],
+    ['commands', 'access::', 'acts::', 'launcher::'],
+    ['moving', 'files_window::moving::'],
+    ['browser', 'files_window::', 'steps::', 'side::'],
+    ['files', 'files::'],
+    ['shell'],
   ],
 }
 
@@ -50,33 +50,24 @@ function list(exe, cwd, args = []) {
   })
 }
 
-export function partition(suite, names) {
+// Use short native libtest selectors. Each group skips earlier matches,
+// including nested names such as steps::files::. Verify the actual libtest
+// results, so missing tests and overlapping groups both fail the build.
+export function partition(suite, inventory) {
+  const names = inventory([])
   assert(names.length && names.length === new Set(names).size, 'Empty or duplicate test inventory: ' + suite)
   const groups = new Map()
-  for (const name of names) {
-    const [lane] = suites[suite].find(([, pattern]) => pattern.test(name))
-    if (!groups.has(lane)) groups.set(lane, [])
-    groups.get(lane).push(name)
+  const skips = []
+  const selected = []
+  for (const [lane, ...patterns] of suites[suite]) {
+    const filters = [...patterns, ...skips]
+    const matches = inventory(filters)
+    if (matches.length) groups.set(lane, filters)
+    selected.push(...matches)
+    skips.push(...patterns.map(pattern => '--skip=' + pattern))
   }
+  assert.deepEqual(selected.sort(), [...names].sort(), 'Test coverage mismatch: ' + suite)
   return groups
-}
-
-// ProcessStartInfo quotes each argument on Windows. Keep room below 32K
-// for the executable path, switches and quotes, even as a module grows.
-export function batches(names) {
-  const result = []
-  let size = 0
-  for (const name of names) {
-    const length = name.length + 3
-    assert(length <= 28000, 'Test name too long: ' + name)
-    if (!size || size + length > 28000) {
-      result.push([])
-      size = 0
-    }
-    result.at(-1).push(name)
-    size += length
-  }
-  return result
 }
 
 function prepare(log, bundle) {
@@ -108,16 +99,13 @@ function prepare(log, bundle) {
       add(lane, { exe, cwd })
       continue
     }
-    const names = list(exe, cwd)
     if (name === 'sable') {
-      for (const test of desktopChecks) assert(names.includes(test), 'Missing desktop test: ' + test)
-      add('desktop', { exe, cwd, tests: desktopChecks })
+      const filters = ['--exact', ...desktopChecks]
+      assert.deepEqual(list(exe, cwd, filters), desktopChecks, 'Missing desktop test')
+      add('desktop', { exe, cwd, filters })
     }
-    for (const [lane, members] of partition(name, names)) {
-      for (const tests of batches(members)) {
-        assert.deepEqual(list(exe, cwd, ['--exact', ...tests]), tests, 'Test filter mismatch: ' + lane)
-        add(lane, { exe, cwd, tests })
-      }
+    for (const [lane, filters] of partition(name, args => list(exe, cwd, args))) {
+      add(lane, { exe, cwd, filters })
     }
   }
   for (const key of Object.keys(suites)) {

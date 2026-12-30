@@ -21,10 +21,9 @@ $failed = @()
 foreach ($entry in $plan[$Shard]) {
     $program = (Resolve-Path -LiteralPath $entry.exe).Path
     $filters = @('--test-threads=1')
-    if ($entry.Contains('tests')) {
-        if (!$entry.tests.Count) { throw "Empty filter for $program" }
-        $filters += '--exact'
-        $filters += $entry.tests
+    if ($entry.Contains('filters')) {
+        if (!$entry.filters.Count) { throw "Empty filter for $program" }
+        $filters += $entry.filters
     }
     Push-Location -LiteralPath $entry.cwd
     try {
