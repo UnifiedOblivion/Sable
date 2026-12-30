@@ -10,22 +10,31 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-jobs:
-  windows:
-    name: Build & Verify (Windows)
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: pwsh
-        working-directory: C:/sable-build
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+permissions:
+  contents: read
 
-      # The hosted runner checks out on D:, which Sable excludes from file
-      # operations. Test the tracked source on the system volume, leaving the
-      # same drive exclusions in place as a normal Windows installation.
-      - name: Prepare source and test directories on the system volume
+defaults:
+  run:
+    shell: pwsh
+    working-directory: C:/sable-build
+
+env:
+  CARGO_BUILD_JOBS: 4
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  build:
+    name: Build Windows tests
+    runs-on: windows-latest
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v4
+      # Keep the same absolute paths on every VM. Sable excludes the drive
+      # that holds the Actions checkout, including in the Files tests.
+      - &source
+        name: Prepare source and test directories on the system volume
         working-directory: .
         run: |
           New-Item -ItemType Directory -Path C:/sable-build, C:/sable-temp | Out-Null
@@ -33,73 +42,98 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           "TMP=C:/sable-temp" >> $env:GITHUB_ENV
           "TEMP=C:/sable-temp" >> $env:GITHUB_ENV
-          "CARGO_BUILD_JOBS=3" >> $env:GITHUB_ENV
-          "CARGO_PROFILE_DEV_DEBUG=0" >> $env:GITHUB_ENV
-          "CARGO_PROFILE_TEST_DEBUG=0" >> $env:GITHUB_ENV
 
-      - name: Setup Node.js
+      - &node
         uses: actions/setup-node@v4
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: ui/package-lock.json
-
-      - name: Test OpenCode plugin events
-        run: node --test scripts/opencode.test.mjs
-
-      - name: Install, check, and build UI
+      - &rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - &cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          # Cache compiled dependencies where Cargo actually builds them.
+          workspaces: C:/sable-build
+      - &ui
+        name: Build embedded UI
         working-directory: C:/sable-build/ui
         run: |
           npm ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm run check
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm run build
 
-      - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - name: Compile workspace tests and prepare isolated groups
+        id: plan
+        run: |
+          cargo test --locked --workspace --no-run --message-format=json-render-diagnostics > C:/sable-temp/tests.jsonl
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked -p sable --example odd_menu
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/ci-test-plan.mjs C:/sable-temp/tests.jsonl C:/sable-tests >> $env:GITHUB_OUTPUT
+      - name: Run documentation tests
+        run: cargo test --locked --workspace --doc --no-fail-fast -- --test-threads=1
+      - name: Exercise updater handoff on disposable test copies
+        run: cargo test --locked -p sable --bin sable -- --ignored --exact updates::tests::running_binary_can_be_replaced --test-threads=1
+      - uses: actions/upload-artifact@v4
         with:
-          components: rustfmt, clippy
+          name: windows-tests
+          path: C:/sable-tests
+          if-no-files-found: error
+          retention-days: 1
 
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+  tests:
+    name: Windows tests (${{ matrix.shard }})
+    needs: build
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.build.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+      - *source
+      - uses: actions/download-artifact@v4
         with:
-          cache-targets: false
+          name: windows-tests
+          path: C:/sable-build
+      - name: Run tests serially on this desktop
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: ./scripts/ci-test-shard.ps1 -Shard $env:SHARD
 
+  checks:
+    name: Static checks and UI
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - *source
+      - *node
+      - *rust
+      - *cache
+      - *ui
+      - name: Check Settings
+        run: npm --prefix ui run check
+      - name: Test OpenCode events and test grouping
+        run: node --test scripts/opencode.test.mjs scripts/ci-test-plan.test.mjs
       - name: Check formatting
         run: cargo fmt --all -- --check
-
       - name: Run Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
-      - name: Run workspace tests
-        env:
-          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: pwsh -NoProfile -NonInteractive -File C:/sable-build/scripts/ci-windows-test.ps1
-        run: |
-          # The host and its guest load per-user COM handlers on a private desktop.
-          if ((Get-Service seclogon).StartType -eq 'Disabled') {
-            Set-Service seclogon -StartupType Manual
-          }
-          Start-Service seclogon
-          icacls.exe C:/sable-build /grant '*S-1-5-32-545:(OI)(CI)RX'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          # Check the guest account, menus, pictures and new user's bin first.
-          cargo build --locked -p sable --example odd_menu
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $checks = @(
-            'files::guest::tests::a_guest_has_the_lowest_rights_that_do'
-            'files::guest::tests::whole::the_whole_menu_is_windows_own_with_others_in_it'
-            'files_window::menu::tests::law::after_a_full_tour_no_code_of_others_is_in_files'
-            'files_window::tests::pictures::whoever_hangs_or_falls_costs_its_own_picture'
-            'files_window::tests::places::the_bin_is_read_and_its_acts_are_asked_of_the_engine'
-          )
-          cargo test --locked -p sable --bin sable -- --test-threads=1 @checks
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test --locked --workspace --no-fail-fast -- --test-threads=1
-
-      - name: Exercise updater handoff on disposable test copies
-        run: cargo test --locked -p sable --bin sable -- --ignored --exact updates::tests::running_binary_can_be_replaced
-
+  release:
+    name: Optimized Windows build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - *source
+      - *node
+      - *rust
+      - *cache
+      - *ui
       - name: Check release tag matches the embedded Sable version
         if: github.ref_type == 'tag'
         run: |
@@ -135,3 +169,21 @@ jobs:
             C:/sable-build/target/release/Sable-portable-x64.zip
             C:/sable-build/target/release/Sable-Setup-x64.exe
           if-no-files-found: error
+
+  # Preserve the existing required status, including when a dependency fails
+  # and GitHub skips its downstream jobs.
+  windows:
+    name: Build & Verify (Windows)
+    needs: [build, tests, checks, release]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all checks
+        shell: bash
+        working-directory: .
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            test "$result" = success || exit 1
+          done
