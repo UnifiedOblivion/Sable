@@ -22,6 +22,9 @@ const suites = {
     ['windows'],
   ],
   sable: [
+    // Launch the Ask fixture and desktop clock probes in a fresh process
+    // and profile, away from the windows and workers of the shell suite.
+    ['desktop', 'voice_host::tests::', 'working_desktop::'],
     ['commands', 'access::', 'acts::', 'launcher::'],
     ['moving', 'files_window::moving::'],
     ['browser', 'files_window::', 'steps::', 'side::'],
@@ -84,6 +87,9 @@ function prepare(log, bundle) {
   assert.equal(messages.at(-1).reason, 'build-finished')
   assert.equal(messages.at(-1).success, true)
   const seen = new Set()
+  // Integration binaries also use the desktop job. A populated job does
+  // not prove Cargo produced the corresponding unit test binary.
+  const missing = new Set(Object.keys(suites))
   for (const m of messages) {
     if (m.reason !== 'compiler-artifact' || !m.profile.test || !m.executable) continue
     const exe = relative('.', m.executable)
@@ -107,10 +113,9 @@ function prepare(log, bundle) {
     for (const [lane, filters] of partition(name, args => list(exe, cwd, args))) {
       add(lane, { exe, cwd, filters })
     }
+    missing.delete(name)
   }
-  for (const key of Object.keys(suites)) {
-    assert(suites[key].some(([lane]) => plan[lane]), 'Missing suite: ' + key)
-  }
+  assert.equal(missing.size, 0, 'Missing suite: ' + [...missing].join(', '))
   writeFileSync(join(bundle, 'test-plan.json'), JSON.stringify(plan))
   console.log('shards=' + JSON.stringify(Object.keys(plan)))
 }

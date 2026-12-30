@@ -21,6 +21,19 @@ test('nested names run in the first matching group and new modules stay covered'
   assert.deepEqual(list(groups.get('shell')), ['new::example'])
 })
 
+test('desktop timing and Ask start outside the long-lived shell process', () => {
+  const probes = [
+    'voice_host::tests::a_review_of_ask_ends_with_the_run',
+    'working_desktop::a_desktop_draws_what_changed_and_what_can_be_seen',
+  ]
+  const other = 'voice_frames::listening_pixels_move_even_between_audio_packets'
+  const list = inventory([...probes, other])
+  const groups = partition('sable', list)
+  assert(groups.has('desktop'))
+  assert.deepEqual(list(groups.get('desktop')), probes)
+  assert.deepEqual(list(groups.get('shell')), [other])
+})
+
 test('invalid inventories, duplicate coverage and dropped tests fail the build', () => {
   assert.throws(() => partition('sable', () => []), /Empty or duplicate/)
   assert.throws(() => partition('fileops', () => ['same', 'same']), /Empty or duplicate/)
