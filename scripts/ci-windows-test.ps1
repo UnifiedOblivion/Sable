@@ -29,7 +29,12 @@ try {
     icacls.exe $temp.FullName /grant "*$($user.SID.Value):(OI)(CI)M" | Out-Null
     if ($LASTEXITCODE) { throw 'Could not grant the desktop test account its temporary directory.' }
 
-    $start = [Diagnostics.ProcessStartInfo]::new($exe.FullName)
+    # CreateProcessWithLogonW limits the entire command to 1,024 characters.
+    # Start the profile with a short command, then pass the exact filters to
+    # libtest from inside that account, where the normal process limit applies.
+    $argFile = Join-Path $temp.FullName 'test-arguments.txt'
+    Set-Content -LiteralPath $argFile -Value $TestArgs -Encoding utf8NoBOM
+    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
     $start.WorkingDirectory = (Get-Location).Path
     $start.UseShellExecute = $false
     $start.WindowStyle = 'Hidden'
@@ -46,7 +51,10 @@ try {
     $start.Environment['APPDATA'] = Join-Path $profileDir 'AppData\Roaming'
     $start.Environment['LOCALAPPDATA'] = Join-Path $profileDir 'AppData\Local'
     $start.Environment['TEMP'] = $start.Environment['TMP'] = $temp.FullName
-    foreach ($arg in $TestArgs) { $start.ArgumentList.Add($arg) }
+    foreach ($arg in @('-NoProfile', '-NonInteractive', '-File',
+            "$PSScriptRoot/ci-profile-test.ps1", $exe.FullName, $argFile)) {
+        $start.ArgumentList.Add($arg)
+    }
     Write-Host "Testing $($exe.Name) with an ordinary Windows profile"
     $child = [Diagnostics.Process]::Start($start)
     $stdout = $child.StandardOutput.ReadToEndAsync()
