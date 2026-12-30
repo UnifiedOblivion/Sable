@@ -11,17 +11,17 @@
 
 **A native Windows 11 desktop shell built in Rust and Direct2D with a Dock, Notch, Side Notch, Files, widgets, Search, voice and capture.**
 
-[**Download Sable v0.9.1 Setup (Windows 11 x64)**](https://github.com/UnifiedOblivion/Sable/releases/download/v0.9.1/Sable-Setup-x64.exe) · [All v0.9.1 stable downloads](https://github.com/UnifiedOblivion/Sable/releases/tag/v0.9.1)
+[**Download Sable v0.9.2 Setup (Windows 11 x64)**](https://github.com/UnifiedOblivion/Sable/releases/download/v0.9.2/Sable-Setup-x64.exe) · [All v0.9.2 stable downloads](https://github.com/UnifiedOblivion/Sable/releases/tag/v0.9.2)
 
-Sable v0.9.1 for Windows 11 x64 adds Sable Files, an opt-in Left Alt+Tab switcher, Notch Tray controls, an in-app Captures gallery, and reliability fixes for file operations and previews.
+Sable v0.9.2 for Windows 11 x64 stops showing stale Codex Working indicators across the Agents tab, top Notch, and Side Notch, keeps waiting main agents separate from working subagents, and groups T3 Code and Orca sessions under their host.
 
-Windows 11 x64 · [Release notes (v0.9.1)](https://github.com/UnifiedOblivion/Sable/releases/tag/v0.9.1) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md) · [Accessibility](docs/accessibility.md)
+Windows 11 x64 · [Release notes (v0.9.2)](https://github.com/UnifiedOblivion/Sable/releases/tag/v0.9.2) · [Performance](docs/performance.md) · [Voice guide](docs/voice-controls.md) · [Accessibility](docs/accessibility.md)
 
 [**Watch the 40-second film (1080p 60fps with music)**](https://cdn.jsdelivr.net/gh/UnifiedOblivion/Sable@09c7e68745795eed1fff744f06a51c1a7f97e91d/docs/media/sable-v09-launch.mp4) · [Download the 1080p 60fps MP4](https://github.com/UnifiedOblivion/Sable/releases/download/v0.9.0/Sable-0.9.0-Launch-1080p60.mp4) · [Interactive local showcase](docs/showcase.html) <em>(open locally after cloning)</em>
 
 </div>
 
-## Sable v0.9.1 for Windows 11 x64
+## Sable v0.9.2 for Windows 11 x64
 
 <table>
   <tr>
@@ -334,15 +334,15 @@ The 12-app Dock draw times exclude end-to-end display and input latency. [Detail
 
 ## Downloads and first steps
 
-[**Download Sable v0.9.1 Setup (Windows 11 x64)**](https://github.com/UnifiedOblivion/Sable/releases/download/v0.9.1/Sable-Setup-x64.exe) · [All v0.9.1 stable downloads](https://github.com/UnifiedOblivion/Sable/releases/tag/v0.9.1)
+[**Download Sable v0.9.2 Setup (Windows 11 x64)**](https://github.com/UnifiedOblivion/Sable/releases/download/v0.9.2/Sable-Setup-x64.exe) · [All v0.9.2 stable downloads](https://github.com/UnifiedOblivion/Sable/releases/tag/v0.9.2)
 
-All three Windows 11 x64 downloads ship the same **16.16 MiB** native executable. Downloads are unsigned, so Windows SmartScreen may prompt on first run.
+All three Windows 11 x64 downloads ship the same **16.18 MiB** native executable. Downloads are unsigned, so Windows SmartScreen may prompt on first run.
 
-| v0.9.1 download (Windows 11 x64) | Size | Install and profile |
+| v0.9.2 download (Windows 11 x64) | Size | Install and profile |
 | --- | ---: | --- |
-| [**Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/download/v0.9.1/Sable-Setup-x64.exe) | 8.77 MiB | Per-user installer with no admin prompt. Installs to `%LOCALAPPDATA%\Programs\Sable` and keeps your profile in `%LOCALAPPDATA%\Sable`. |
-| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/download/v0.9.1/sable.exe) | 16.16 MiB | Run `sable.exe` from a writable local folder. Uses `%LOCALAPPDATA%\Sable`. |
-| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/download/v0.9.1/Sable-portable-x64.zip) | 9.10 MiB | Extract the full folder outside drive `D:` and keep `sable.portable` beside `sable.exe`. Creates an isolated `Data` folder beside it. |
+| [**Sable Setup**](https://github.com/UnifiedOblivion/Sable/releases/download/v0.9.2/Sable-Setup-x64.exe) | 8.77 MiB | Per-user installer with no admin prompt. Installs to `%LOCALAPPDATA%\Programs\Sable` and keeps your profile in `%LOCALAPPDATA%\Sable`. |
+| [**Standard EXE**](https://github.com/UnifiedOblivion/Sable/releases/download/v0.9.2/sable.exe) | 16.18 MiB | Run `sable.exe` from a writable local folder. Uses `%LOCALAPPDATA%\Sable`. |
+| [**Portable ZIP**](https://github.com/UnifiedOblivion/Sable/releases/download/v0.9.2/Sable-portable-x64.zip) | 9.12 MiB | Extract the full folder outside drive `D:` and keep `sable.portable` beside `sable.exe`. Creates an isolated `Data` folder beside it. |
 
 1. Run **Sable Setup**, or quit any running copy and launch `sable.exe` from a writable local folder.
 2. Press <kbd>Alt</kbd>+<kbd>Space</kbd>, then <kbd>Ctrl</kbd>+<kbd>,</kbd> to open Settings and pick your style, displays and widgets.

@@ -294,7 +294,6 @@ impl Side {
         (x, y): (f32, f32),
         parts: Parts,
     ) {
-        let pale = skin.light;
         let dim = skin.secondary_ink();
         let on =
             |k: Hit| matches!(k, Hit::Row(k) | Hit::Decide(k, _) | Hit::Choose(k, _) if k == i);
@@ -355,24 +354,27 @@ impl Side {
             };
             c.tick_gauge((left, under + 11., wide, 6.), part, None, hue, skin)
         }
-        if !parts.still() {
-            return;
-        }
         let mut foot = under + 9.;
         if asks {
             let lines = slot.more;
-            c.excerpt(&item.wants, left, foot + 10., wide, 12., lines, WHITE);
+            if parts.still() {
+                c.excerpt(&item.wants, left, foot + 10., wide, 12., lines, WHITE);
+            }
             foot += lines as f32 * LINE;
-            self.draw_answers(c, (skin, hue), i, item, (left, foot));
+            if parts.still() {
+                self.draw_answers(c, (skin, hue), i, item, (left, foot));
+            }
             foot += self.answers_tall(item);
             // How long there is to press one of them.
             if let Some(rest) = item.choices.left {
-                let part = f32::from(rest) / 100.;
-                c.tick_gauge((left, foot - 2., wide, 6.), part, None, hue, skin);
+                if parts.still() {
+                    let part = f32::from(rest) / 100.;
+                    c.tick_gauge((left, foot - 2., wide, 6.), part, None, hue, skin);
+                }
                 foot += STEPS
             }
         }
-        self.draw_kids(c, skin, item, slot, (x, foot, pale))
+        self.draw_kids(c, skin, item, slot, (x, foot), parts)
     }
     /// The second line: the app it runs in, what it is doing now or the state
     /// it is in, and where it works.
@@ -569,14 +571,27 @@ impl Side {
         skin: Palette,
         item: &Item,
         slot: &Slot,
-        (x, y, pale): (f32, f32, bool),
+        (x, y): (f32, f32),
+        parts: Parts,
     ) {
         if item.kids.is_empty() {
             return;
         }
         let dim = skin.secondary_ink();
         let rail = c.snap(x + SIGN) + c.px / 2.;
-        let (left, line) = (x + TEXT, if pale { 0.3 } else { 0.22 });
+        let (left, line) = (x + TEXT, if skin.light { 0.3 } else { 0.22 });
+        if parts.moving() {
+            let cells = if slot.kids > 0 { item.kids.len() } else { 6 };
+            for (k, kid) in item.kids.iter().take(cells).enumerate() {
+                let (dx, dy) = if slot.kids > 0 {
+                    (0., KID * k as f32)
+                } else {
+                    (9. * k as f32, 0.)
+                };
+                self.cell(c, skin, kid.tone, (left + dx, y + dy + KID / 2. - 3.))
+            }
+            return;
+        }
         let lines = slot.kids.max(1) as usize;
         let last = c.snap(y + KID * (lines as f32 - 0.5)) + c.px / 2.;
         c.line(rail, y - 3., rail, last, c.px, WHITE, line);
@@ -587,7 +602,6 @@ impl Side {
         if slot.kids > 0 {
             for (k, kid) in item.kids.iter().enumerate() {
                 let mid = y + KID * (k as f32 + 0.5);
-                self.cell(c, skin, kid.tone, (left, mid - 3.));
                 c.text(
                     &kid.title,
                     left + 13.,
@@ -602,9 +616,6 @@ impl Side {
         }
         let mid = y + KID / 2.;
         let cells = item.kids.len().min(6);
-        for (k, kid) in item.kids.iter().take(cells).enumerate() {
-            self.cell(c, skin, kid.tone, (left + 9. * k as f32, mid - 3.))
-        }
         let at = left + 9. * cells as f32 + 4.;
         let n = item.kids.len();
         let count = short(format_args!(

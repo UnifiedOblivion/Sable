@@ -1108,9 +1108,9 @@ impl App {
             .unwrap_or_default();
         let show_activity = b.prefs.agent_activity;
         let sessions=self.agents.rows.iter().map(|s|json!({
-            "id":s.id,"harness":s.harness,"state":s.state,"project":s.project_name(),"host":s.host_name(),
+            "id":s.id,"harness":s.harness,"state":s.main_signal(),"project":s.project_name(),"host":s.host_name(),
             "title":s.title,"provider":s.provider,"model":s.model,"observed":s.observed(),
-            "worktree":s.worktree,"parent":s.parent_title,"activity":if show_activity { s.activity.as_str() } else { "" },
+            "worktree":s.worktree,"parent":s.parent_title,"activity":if show_activity && s.main_signal() == Some(AgentStatus::Working) { s.activity.as_str() } else { "" },
             "children":s.children.iter().map(|c|json!({"id":c.id,"title":c.title,"model":c.model,"state":c.state,"activity":if show_activity { c.activity.as_str() } else { "" }})).collect::<Vec<_>>()
         })).collect::<Vec<_>>();
         let mut state = json!({"state":{

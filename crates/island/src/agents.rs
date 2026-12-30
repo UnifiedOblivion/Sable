@@ -137,14 +137,6 @@ fn tally<'a>(count: usize, label: &str, buf: &'a mut [u8; 32]) -> &'a str {
     let n = 32 - out.len();
     std::str::from_utf8(&buf[..n]).unwrap()
 }
-/// The mark of what a session runs in, or of the agent itself.
-fn brand(s: &AgentSession) -> Brand {
-    if s.host == AgentHost::T3Code {
-        Brand::T3Code
-    } else {
-        s.harness.into()
-    }
-}
 /// What a click on a row does, in two parts so the name of an app stays its
 /// own.
 fn opening(s: &AgentSession) -> (&'static str, &str) {
@@ -167,8 +159,25 @@ fn tone(c: &Canvas, state: AgentStatus, hue: u32) -> u32 {
     }
 }
 impl Agents {
-    fn badge_count(&self) -> usize {
-        self.rows.iter().filter(|s| s.badge(self.now)).count()
+    /// Both Notches use the host mark for T3 Code and Orca sessions.
+    pub fn brand(s: &AgentSession) -> Brand {
+        match s.host {
+            AgentHost::T3Code => Brand::T3Code,
+            AgentHost::Orca => Brand::Orca,
+            _ => s.harness.into(),
+        }
+    }
+    pub fn badge_count(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|s| s.badge(self.now))
+            .map(|s| {
+                (s.agent_count(AgentStatus::Working) + s.agent_count(AgentStatus::Waiting)).max(1)
+            })
+            .sum()
+    }
+    fn count(&self, state: AgentStatus) -> usize {
+        self.rows.iter().map(|s| s.agent_count(state)).sum()
     }
     /// The first session, when it waits: it gets the card. With one line to a
     /// session it keeps to its line, as the user asked.
@@ -321,7 +330,9 @@ impl Agents {
             AgentStatus::Error => {}
         };
         for (slot, row) in self.visible() {
-            mark(row.state);
+            if let Some(state) = row.main_signal() {
+                mark(state);
+            }
             if slot.lines > 0 {
                 for kid in shown(row, slot.lines).0 {
                     mark(kid.state);
@@ -341,7 +352,7 @@ impl Agents {
             active(state)
         } else {
             self.visible().any(|(slot, s)| {
-                active(s.state)
+                s.main_signal().is_some_and(active)
                     || (slot.lines > 0 && shown(s, slot.lines).0.any(|kid| active(kid.state)))
             })
         }
@@ -396,7 +407,7 @@ impl Island {
     pub(super) fn agent_identity(&self, c: &Canvas, s: &AgentSession, point: f32, size: f32) {
         let n = self.agents.badge_count();
         if n <= 1 {
-            return c.brand(brand(s), point - size / 2., 12. - size / 2., size);
+            return c.brand(Agents::brand(s), point - size / 2., 12. - size / 2., size);
         }
         let mut buf = [0u8; 3];
         let count = if n > 99 {
@@ -477,7 +488,10 @@ impl Island {
     /// step it is on, when that is known, says more than the word for the
     /// state its light already shows.
     fn agent_word<'a>(&self, c: &Canvas, s: &'a AgentSession) -> (&'a str, u32) {
-        let word = match s.state {
+        let Some(state) = s.main_signal() else {
+            return ("Waiting", self.word(c, DIM));
+        };
+        let word = match state {
             AgentStatus::Working if !s.activity.is_empty() => s.activity.as_str(),
             AgentStatus::Working => "Working",
             // A request names what the row's two buttons answer.
@@ -486,7 +500,7 @@ impl Island {
             AgentStatus::Completed => "Completed",
             AgentStatus::Error => "Error",
         };
-        (word, self.word(c, tone(c, s.state, self.hue)))
+        (word, self.word(c, tone(c, state, self.hue)))
     }
     /// Where a thread works: its project folder, its worktree when it has
     /// one, then the model. A delegated thread whose parent has no row names
@@ -638,7 +652,7 @@ impl Island {
             self.call_light(c, p, card, r)
         }
         let (above, below) = (slot.y + 20., slot.y + 39.);
-        c.brand(brand(s), LEFT + 10., slot.y + 11., 34.);
+        c.brand(Agents::brand(s), LEFT + 10., slot.y + 11., 34.);
         // Its state stands on its mark, so the whole of the line beside it
         // is for what is asked.
         self.agent_emblem(c, s.state, LEFT + 29., slot.y + 32., 18.);
@@ -703,7 +717,7 @@ impl Island {
         let (index, y, mid) = (slot.index, slot.y, slot.y + ROW / 2.);
         let k = Control::FocusAgent(index);
         c.wash(LEFT, y + 1., WIDE, ROW - 2., 10., self.heat(k));
-        c.brand(brand(s), LEFT + 8., mid - 15., 30.);
+        c.brand(Agents::brand(s), LEFT + 8., mid - 15., 30.);
         let quiet = p.secondary_ink();
         let (above, below) = (mid - 8., mid + 8.);
         let end = if s.request().is_some() {
@@ -712,17 +726,17 @@ impl Island {
             self.agent_emblem(c, s.state, answers[0].0 - 24., mid - 7., 14.);
             answers[0].0 - 34.
         } else {
-            self.agent_light(c, s.state, mid, 15.);
+            let signal = s.main_signal();
+            if let Some(state) = signal {
+                self.agent_light(c, state, mid, 15.);
+            }
             let mut buf = [0; 40];
-            let time = match s.state {
-                AgentStatus::Working => a.now.saturating_sub(s.started_at),
-                AgentStatus::Completed => s.updated_at.saturating_sub(s.started_at),
-                _ => 0,
-            };
-            let time = if matches!(s.state, AgentStatus::Working | AgentStatus::Completed) {
-                elapsed(time, &mut buf)
-            } else {
-                ""
+            let time = match signal {
+                Some(AgentStatus::Working) => elapsed(a.now.saturating_sub(s.started_at), &mut buf),
+                Some(AgentStatus::Completed) => {
+                    elapsed(s.updated_at.saturating_sub(s.started_at), &mut buf)
+                }
+                _ => "",
             };
             // A session that waits always says where it is answered.
             let told = if s.state == AgentStatus::Waiting {
@@ -763,7 +777,7 @@ impl Island {
         let (y, mid) = (slot.y, slot.y + ROW_COMPACT / 2.);
         let k = Control::FocusAgent(slot.index);
         c.wash(LEFT, y + 1., WIDE, ROW_COMPACT - 2., 8., self.heat(k));
-        c.brand(brand(s), LEFT + 7., mid - 11., 22.);
+        c.brand(Agents::brand(s), LEFT + 7., mid - 11., 22.);
         let quiet = p.secondary_ink();
         let left = LEFT + 40.;
         let asks = s.request().is_some();
@@ -779,9 +793,12 @@ impl Island {
             self.agent_emblem(c, s.state, state, mid - 7., 14.);
             return self.agent_answers(c, p, slot);
         }
-        self.agent_light(c, s.state, mid, 14.);
+        let signal = s.main_signal();
+        if let Some(state) = signal {
+            self.agent_light(c, state, mid, 14.);
+        }
         let (word, ink) = self.agent_word(c, s);
-        if s.state != AgentStatus::Working {
+        if signal != Some(AgentStatus::Working) {
             return c.text(word, state, mid, END - state, 11.5, 1, ink);
         }
         let mut buf = [0; 40];
@@ -875,7 +892,7 @@ impl Island {
             (AgentStatus::Working, "working", DIM),
             (AgentStatus::Waiting, "waiting", 0xffc56b),
         ] {
-            let count = self.agents.rows.iter().filter(|s| s.state == state).count();
+            let count = self.agents.count(state);
             if count > 0 {
                 let mut words = [0; 32];
                 let words = tally(count, label, &mut words);
@@ -950,7 +967,7 @@ fn elapsed_rollovers_and_arbitration() {
     assert_eq!(list.control(130., FIRST + 60.), None);
     // The way on stays where it was.
     assert_eq!(list.foot() + FOOT / 2., line);
-    // Sub-agents take half rows under their session, never a count of their own.
+    // Completed sub-agents take half rows without adding to the badge.
     let kid = |state| AgentChild {
         state,
         ..Default::default()
@@ -1145,6 +1162,61 @@ fn one_line_to_a_session_fits_five_on_a_page() {
         })
         .collect();
     assert_eq!((on(&a, 0), on(&a, 1)), (3, 2));
+}
+
+#[test]
+fn session_brand_uses_only_the_reported_host() {
+    let mut session = AgentSession {
+        host: AgentHost::Orca,
+        harness: AgentHarness::Codex,
+        title: "Orca".into(),
+        ..Default::default()
+    };
+    assert_eq!(Agents::brand(&session), Brand::Orca);
+    session.host = AgentHost::T3Code;
+    assert_eq!(Agents::brand(&session), Brand::T3Code);
+    session.host = AgentHost::DesktopApp;
+    assert_eq!(Agents::brand(&session), Brand::Codex);
+}
+
+#[test]
+fn passive_parent_leaves_counts_and_motion_to_its_children() {
+    for compact in [false, true] {
+        let mut list = Agents {
+            compact,
+            rows: Arc::from([AgentSession {
+                state: AgentStatus::Working,
+                main_state: Some(AgentStatus::Completed),
+                children: vec![AgentChild::default(); 2],
+                ..Default::default()
+            }]),
+            ..Default::default()
+        };
+        assert_eq!(list.rows[0].main_signal(), None);
+        assert_eq!(list.count(AgentStatus::Working), 2);
+        assert_eq!(list.count(AgentStatus::Waiting), 0);
+        assert_eq!(list.badge_count(), 2);
+        assert!(!list.calls(0));
+        assert_eq!(list.visible_states(), (true, false, false));
+        assert!(list.moving(None));
+
+        Arc::make_mut(&mut list.rows)[0].main_state = Some(AgentStatus::Working);
+        assert_eq!(list.count(AgentStatus::Working), 3);
+        assert_eq!(list.badge_count(), 3);
+        Arc::make_mut(&mut list.rows)[0].main_state = Some(AgentStatus::Error);
+        assert_eq!(list.rows[0].main_signal(), Some(AgentStatus::Error));
+        assert_eq!(list.count(AgentStatus::Working), 2);
+
+        let row = &mut Arc::make_mut(&mut list.rows)[0];
+        row.state = AgentStatus::Waiting;
+        row.children[0].state = AgentStatus::Waiting;
+        assert_eq!(row.main_signal(), Some(AgentStatus::Waiting));
+        assert_eq!(row.agent_count(AgentStatus::Working), 1);
+        assert_eq!(row.agent_count(AgentStatus::Waiting), 1);
+        row.attention_key = "also-main".into();
+        assert_eq!(row.agent_count(AgentStatus::Waiting), 2);
+        assert_eq!(list.calls(0), !compact);
+    }
 }
 
 #[test]

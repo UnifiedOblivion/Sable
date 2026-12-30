@@ -394,6 +394,7 @@ fn every_state_reads_on_every_material() {
             let under = island::paper::ground(skin);
             for tone in [
                 Tone::Working,
+                Tone::Idle,
                 Tone::Waiting,
                 Tone::Failed,
                 Tone::Done,
@@ -676,6 +677,7 @@ fn side_notch_customizations_subagents_and_overflow() {
         ..Default::default()
     };
     let sub_only = AgentSession {
+        id: "t3:review".into(),
         title: "Review Sable".into(),
         host: AgentHost::T3Code,
         provider: "antigravity_3".into(),
@@ -687,6 +689,7 @@ fn side_notch_customizations_subagents_and_overflow() {
         ..Default::default()
     };
     let main_ag = AgentSession {
+        id: "t3:main".into(),
         title: "Main session".into(),
         host: AgentHost::T3Code,
         provider: "antigravity_3".into(),
@@ -698,11 +701,33 @@ fn side_notch_customizations_subagents_and_overflow() {
     };
     let list = items(&[sub_only, main_ag], &[], 1_000, false);
     assert_eq!(list.len(), 2);
-    assert_eq!(list[0].tone, Tone::Working);
+    assert_eq!(list[0].tone, Tone::Idle);
+    assert_eq!(list[0].rail_tone(), Tone::Working);
+    assert_eq!(list[0].tone.word(), "Waiting");
+    assert!(list[0].doing.is_empty() && list[0].since == 0);
+    assert!(!Side::asks(&list[0]));
     assert_eq!(list[0].detail, "2 sub-agents · obsidian-shell");
     let kids: Vec<_> = list[0].kids.iter().map(|k| k.title.as_str()).collect();
     assert_eq!(kids, ["Check the lexer", "Sub-agent"]);
     assert_eq!(list[1].detail, "Antigravity · obsidian-shell");
+    assert_eq!(list[1].brand, Some(Brand::T3Code));
+    let orca = AgentSession {
+        host: AgentHost::Orca,
+        ..Default::default()
+    };
+    assert_eq!(session_item(0, &orca, 0, false).brand, Some(Brand::Orca));
+    assert_eq!(list[1].tone, Tone::Working);
+    let mut side = working(1);
+    side.items[0].key = list[0].key;
+    side.set_items(vec![list[0].clone()]);
+    assert_eq!(side.seats[0].from, None);
+    assert!(side.pulsing());
+    open(&mut side, SideView::Live);
+    assert!(side.mark_time(side.items[0].tone).is_none());
+    assert!(side.mark_time(side.items[0].kids[0].tone).is_some());
+    assert!(side.pulsing());
+    side.items[0].kids.clear();
+    assert!(!side.pulsing());
 
     // What cannot be seen, past the signs or the rows, keeps nothing awake.
     let mut side = working(LIGHTS + 2);

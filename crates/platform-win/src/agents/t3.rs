@@ -82,7 +82,9 @@ SELECT substr(t.thread_id,1,512),substr(t.title,1,120),substr(p.title,1,96),
   AND json_extract(t.payload_json,'$.lineage.relationshipToParent')='subagent'
   THEN json_extract(t.payload_json,'$.lineage.parentThreadId') END,1,512),
  (SELECT substr(o.title,1,120) FROM orchestration_v2_projection_threads o
- WHERE o.thread_id=CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json,'$.lineage.parentThreadId') END)
+ WHERE o.thread_id=CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json,'$.lineage.parentThreadId') END),
+ CASE WHEN r.status='running' AND json_valid(t.payload_json)
+  THEN json_extract(t.payload_json,'$.blockedOnThreadWait')=1 END
 FROM candidates c JOIN orchestration_v2_projection_runs r ON r.rowid=c.k
 JOIN orchestration_v2_projection_threads t ON t.thread_id=r.thread_id
 JOIN projection_projects p ON t.project_id=p.project_id
@@ -147,7 +149,9 @@ SELECT substr(t.thread_id,1,512),substr(t.title,1,120),substr(p.title,1,96),
   AND json_extract(t.payload_json,'$.lineage.relationshipToParent')='subagent'
   THEN json_extract(t.payload_json,'$.lineage.parentThreadId') END,1,512),
  (SELECT substr(o.title,1,120) FROM orchestration_v2_projection_threads o
- WHERE o.thread_id=CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json,'$.lineage.parentThreadId') END)
+ WHERE o.thread_id=CASE WHEN json_valid(t.payload_json) THEN json_extract(t.payload_json,'$.lineage.parentThreadId') END),
+ CASE WHEN r.status='running' AND json_valid(t.payload_json)
+  THEN json_extract(t.payload_json,'$.blockedOnThreadWait')=1 END
 FROM latest l JOIN orchestration_v2_projection_runs r ON r.rowid=l.k
 JOIN orchestration_v2_projection_threads t ON t.thread_id=r.thread_id
 JOIN projection_projects p ON t.project_id=p.project_id
@@ -179,7 +183,39 @@ JOIN orchestration_v2_projection_turn_items i ON i.rowid=(
 WHERE r.status IN ('queued','preparing','starting','running','waiting')
  AND r.status NOT IN ('queued','waiting') ORDER BY r.rowid LIMIT 256";
 
-const THREAD: usize = 13;
+// A running turn can be blocked in a wait tool. Check only its newest item,
+// by the thread's ordinal index. Even with step labels off, this returns just
+// the thread id, never arguments, descriptions, results or other activity.
+const CHILD_WAITS: &CStr = c"
+SELECT substr(r.thread_id,1,512)
+FROM orchestration_v2_projection_runs r
+JOIN orchestration_v2_projection_turn_items i ON i.rowid=(
+ SELECT x.rowid FROM orchestration_v2_projection_turn_items x
+ WHERE x.thread_id=r.thread_id ORDER BY x.ordinal DESC LIMIT 1)
+WHERE r.status IN ('queued','preparing','starting','running','waiting')
+ AND +r.status='running' AND i.run_id=r.run_id
+ AND i.type IN ('dynamic_tool','subagent') AND i.status IN ('running','in_progress')
+ AND CASE WHEN json_valid(i.payload_json) THEN json_extract(i.payload_json,'$.toolName') END
+ IN ('wait_agent','t3_thread_wait','mcp__t3_code_direct__t3_thread_wait','mcp__t3_code__t3_thread_wait',
+     'mcp__t3-code__t3_thread_wait','t3-code-direct.t3_thread_wait')
+LIMIT 256";
+
+// Older providers can omit the T3 thread id from their hooks. Match the
+// native session id of an active run, never a folder name or model. Older
+// T3 versions without this optional table still report their sessions.
+const NATIVE_HOOKS: &CStr = c"
+SELECT p.driver, CASE WHEN json_valid(p.payload_json)
+ THEN substr(json_extract(p.payload_json,'$.nativeThreadRef.nativeId'),1,121) END
+FROM orchestration_v2_projection_runs r
+JOIN orchestration_v2_projection_provider_threads p
+ ON p.provider_thread_id=r.provider_thread_id AND p.thread_id=r.thread_id
+JOIN orchestration_v2_projection_threads t ON t.thread_id=r.thread_id
+WHERE t.deleted_at IS NULL AND t.archived_at IS NULL
+ AND r.status IN ('queued','preparing','starting','running','waiting')
+ AND p.driver IN ('codex','claudeAgent','claude')
+ORDER BY r.rowid LIMIT 256";
+
+const THREAD: usize = 14;
 const SUBAGENT: usize = 11;
 const STEP: usize = 5;
 
@@ -189,7 +225,7 @@ fn clean(s: &str) -> String {
 
 /// A thread's row, and the thread that delegated it when it is a sub-agent.
 fn session(cols: [&str; THREAD]) -> Option<(Session, String)> {
-    let [id, title, project, provider, model, status, start, end, request, root, worktree, parent, parent_title] =
+    let [id, title, project, provider, model, status, start, end, request, root, worktree, parent, parent_title, blocked] =
         cols;
     if id.is_empty() {
         return None;
@@ -228,7 +264,11 @@ fn session(cols: [&str; THREAD]) -> Option<(Session, String)> {
         host: AgentHost::T3Code,
         harness,
         state,
-        main_state: Some(state),
+        main_state: Some(if blocked == "1" {
+            Status::Waiting
+        } else {
+            state
+        }),
         started_at,
         updated_at,
         title: clean(title),
@@ -351,10 +391,6 @@ fn nest(
     now: u64,
     steps: bool,
 ) -> Vec<Session> {
-    // Track each row's own run state & timestamp before sub-agent aggregation.
-    for (row, _) in &mut rows {
-        row.main_state = Some(row.state);
-    }
     for rec in kids {
         if !rec.own_thread.is_empty()
             && rows
@@ -379,6 +415,15 @@ fn nest(
             push_child(&mut row.children, rec.child);
         }
     }
+    // A delegate asking for approval stays independently openable. If it
+    // is the last active child, don't turn its blocked parent back into a
+    // worker just because the delegate is now outside the parent's list.
+    let mut separate: std::collections::HashSet<_> = rows
+        .iter()
+        .filter(|(r, parent)| r.state == Status::Waiting && !parent.is_empty())
+        .map(|(_, parent)| format!("t3:{parent}"))
+        .collect();
+    let passive = |r: &Session| r.main_state == Some(Status::Waiting) && r.attention_key.is_empty();
     // Nest delegated threads beneath their parent (including grandchildren,
     // bounded to 4 levels so cycles cannot loop).
     for _ in 0..4 {
@@ -429,10 +474,13 @@ fn nest(
             let keep_self = active
                 || now.saturating_sub(row.updated_at) <= 20
                 || (!owner_active && row.updated_at > owner.updated_at);
-            // Keep each delegate's own truthful state so a completed intermediate
-            // delegate never inflates the working count alongside its active
-            // grandchild.
-            if keep_self {
+            // The flat list can carry a delegate's own light or its active
+            // descendants alone when that delegate is blocked on them.
+            let blocked = passive(&row) && separate.contains(&row.id);
+            if blocked {
+                separate.insert(owner.id.clone());
+            }
+            if keep_self && !blocked && row.main_signal().is_some() {
                 push_child(
                     &mut owner.children,
                     Child {
@@ -459,7 +507,7 @@ fn nest(
     }
     rows.into_iter()
         .filter_map(|(mut row, _)| {
-            let own_state = row.main_state.unwrap_or(row.state);
+            let own_state = row.state;
             let own_updated = row.updated_at;
             let active_count = row
                 .children
@@ -467,7 +515,19 @@ fn nest(
                 .filter(|c| matches!(c.state, Status::Working | Status::Waiting))
                 .count();
             let waiting_child = row.children.iter().any(|c| c.state == Status::Waiting);
-            if own_state == Status::Waiting {
+            // A real pending request always wins. Without one, a waiting
+            // run with live children needs no intervention from the user.
+            if passive(&row) && active_count == 0 && separate.contains(&row.id) {
+                return None;
+            }
+            let through_children = passive(&row) && active_count > 0;
+            if through_children {
+                row.activity.clear();
+                row.detail.clone_from(&row.model);
+            } else {
+                row.main_state = Some(own_state);
+            }
+            if own_state == Status::Waiting && !through_children {
                 row.state = Status::Waiting;
             } else if active_count > 0 {
                 if waiting_child {
@@ -553,6 +613,7 @@ fn nest(
 pub struct Snapshot {
     pub rows: Vec<Session>,
     pub status: &'static str,
+    pub native_hooks: Vec<String>,
 }
 
 pub fn open_thread(s: &Session) -> bool {
@@ -670,15 +731,55 @@ unsafe extern "C" fn collect_steps(
     0
 }
 
+unsafe extern "C" fn collect_waits(
+    context: *mut c_void,
+    count: i32,
+    values: *mut *mut c_char,
+    _: *mut *mut c_char,
+) -> i32 {
+    let Some([thread]) = columns::<1>(count, values) else {
+        return 1;
+    };
+    let rows = &mut *context.cast::<Vec<(Session, String)>>();
+    if let Some((row, _)) = rows
+        .iter_mut()
+        .find(|(r, _)| r.state == Status::Working && r.id.strip_prefix("t3:") == Some(thread))
+    {
+        row.main_state = Some(Status::Waiting);
+    }
+    0
+}
+
+unsafe extern "C" fn collect_native_hooks(
+    context: *mut c_void,
+    count: i32,
+    values: *mut *mut c_char,
+    _: *mut *mut c_char,
+) -> i32 {
+    let Some([driver, id]) = columns::<2>(count, values) else {
+        return 1;
+    };
+    if valid_id(id) {
+        let harness = if driver == "codex" {
+            AgentHarness::Codex
+        } else {
+            AgentHarness::Claude
+        };
+        (*context.cast::<Vec<String>>()).push(format!("{}-{id}", harness.slug()));
+    }
+    0
+}
+
 #[cfg(test)]
 fn read(path: &Path, steps: bool) -> io::Result<Vec<Session>> {
     safe(path)?;
-    read_verified(path, steps)
+    Ok(read_verified(path, steps)?.rows)
 }
 
-fn read_verified(path: &Path, steps: bool) -> io::Result<Vec<Session>> {
+fn read_verified(path: &Path, steps: bool) -> io::Result<Snapshot> {
     let name = CString::new(path.to_str().ok_or_else(invalid)?).map_err(|_| invalid())?;
     let mut rows = Vec::<(Session, String)>::new();
+    let mut native_hooks = Vec::<String>::new();
     let mut kids = Kids::default();
     let mut db = ptr::null_mut();
     // SQLITE_OPEN_READONLY. No CREATE, no busy retries, no long-lived read
@@ -726,6 +827,22 @@ fn read_verified(path: &Path, steps: bool) -> io::Result<Vec<Session>> {
                 read_owners(db, &kids.owners(), &mut rows)
             }
         }
+        let has_children = kids
+            .list
+            .iter()
+            .any(|k| matches!(k.child.state, Status::Working | Status::Waiting))
+            || rows.iter().any(|(r, p)| {
+                !p.is_empty() && matches!(r.state, Status::Working | Status::Waiting)
+            });
+        if rc == 0 && has_children {
+            sqlite3_exec(
+                db,
+                CHILD_WAITS.as_ptr(),
+                Some(collect_waits),
+                ptr::from_mut(&mut rows).cast(),
+                ptr::null_mut(),
+            );
+        }
         // Nor does a build whose steps are kept another way lose anything else.
         if steps && rc == 0 && rows.iter().any(|(r, _)| r.state == Status::Working) {
             sqlite3_exec(
@@ -736,13 +853,33 @@ fn read_verified(path: &Path, steps: bool) -> io::Result<Vec<Session>> {
                 ptr::null_mut(),
             );
         }
+        if rc == 0
+            && rows
+                .iter()
+                .any(|(s, _)| matches!(s.state, Status::Working | Status::Waiting))
+        {
+            let result = sqlite3_exec(
+                db,
+                NATIVE_HOOKS.as_ptr(),
+                Some(collect_native_hooks),
+                ptr::from_mut(&mut native_hooks).cast(),
+                ptr::null_mut(),
+            );
+            if result != 0 {
+                native_hooks.clear();
+            }
+        }
         if !db.is_null() {
             sqlite3_close(db);
         }
         rc
     };
     match rc {
-        0 => Ok(nest(rows, kids.list, seconds(), steps)),
+        0 => Ok(Snapshot {
+            rows: nest(rows, kids.list, seconds(), steps),
+            status: "Connected · Read-only",
+            native_hooks,
+        }),
         5 | 6 => Err(io::ErrorKind::WouldBlock.into()),
         _ => Err(io::Error::other("T3 Code activity format unavailable")),
     }
@@ -829,10 +966,7 @@ fn sample(steps: bool, marked: bool) -> io::Result<Snapshot> {
             }
         }
     }
-    Ok(Snapshot {
-        rows: read_verified(&dir.join("statev2.sqlite"), steps)?,
-        status: "Connected · Read-only",
-    })
+    read_verified(&dir.join("statev2.sqlite"), steps)
 }
 
 pub struct Observer {
@@ -948,6 +1082,7 @@ mod tests {
                 pending,
                 r"C:\Work\sable",
                 r"C:\Work\trees\sable\notch-rim\",
+                "",
                 "",
                 "",
             ])
@@ -1111,6 +1246,53 @@ mod tests {
         // Its parent is archived, so this one keeps a row and names the parent.
         let orphan = rows.iter().find(|r| r.title == "Orphan").unwrap();
         assert_eq!(orphan.parent_title, "Archived");
+        // A live helper is not proof that its parent stopped working.
+        assert_eq!(second.main_signal(), Some(Status::Working));
+        assert_eq!(second.agent_count(Status::Working), 4);
+        let main = |steps| {
+            read(&path, steps)
+                .unwrap()
+                .into_iter()
+                .find(|r| r.title == "Second")
+                .unwrap()
+        };
+        execute(c"UPDATE orchestration_v2_projection_threads SET payload_json='{\"blockedOnThreadWait\":true}' WHERE thread_id='b';");
+        assert_eq!(main(false).main_signal(), None);
+        execute(c"UPDATE orchestration_v2_projection_threads SET payload_json='{}' WHERE thread_id='b';
+            INSERT INTO orchestration_v2_projection_turn_items VALUES
+            ('wait','b','b1',4,'dynamic_tool','running','{\"toolName\":\"mcp__t3_code_direct__t3_thread_wait\",\"input\":\"private\"}');");
+        for steps in [false, true] {
+            let blocked = main(steps);
+            assert_eq!(blocked.state, Status::Working);
+            assert_eq!(blocked.main_signal(), None);
+            assert!(blocked.activity.is_empty() && blocked.attention_key.is_empty());
+            assert_eq!(blocked.agent_count(Status::Working), 3);
+            assert_eq!(blocked.agent_count(Status::Waiting), 0);
+            assert!(!format!("{blocked:?}").contains("private"));
+        }
+        execute(c"UPDATE orchestration_v2_projection_turn_items SET payload_json='{\"toolName\":\"mcp__t3-code__t3_thread_wait\"}' WHERE turn_item_id='wait';");
+        assert_eq!(main(false).main_signal(), None);
+        execute(c"UPDATE orchestration_v2_projection_turn_items SET payload_json='{\"toolName\":\"t3-code-direct.t3_thread_wait\"}' WHERE turn_item_id='wait';");
+        assert_eq!(main(true).main_signal(), None);
+        execute(c"INSERT INTO orchestration_v2_projection_runtime_requests VALUES('real','b','pending',3);");
+        assert_eq!(main(false).main_signal(), Some(Status::Waiting));
+        execute(c"UPDATE orchestration_v2_projection_runtime_requests SET status='resolved' WHERE thread_id='b';
+            UPDATE orchestration_v2_projection_turn_items SET status='completed' WHERE turn_item_id='wait';");
+        assert_eq!(main(false).main_signal(), Some(Status::Working));
+        execute(c"UPDATE orchestration_v2_projection_turn_items SET status='running',run_id='b0' WHERE turn_item_id='wait';");
+        assert_eq!(main(false).main_signal(), Some(Status::Working));
+        execute(c"UPDATE orchestration_v2_projection_turn_items SET run_id='b1' WHERE turn_item_id='wait';
+            INSERT INTO orchestration_v2_projection_turn_items VALUES
+            ('resume','b','b1',5,'reasoning','running','{}');");
+        assert_eq!(main(true).main_signal(), Some(Status::Working));
+        execute(c"UPDATE orchestration_v2_projection_runs SET status='waiting' WHERE run_id='b1';");
+        assert_eq!(main(false).main_signal(), None);
+        execute(c"UPDATE orchestration_v2_projection_runs SET status='running' WHERE run_id='b1';");
+        execute(
+            c"INSERT INTO orchestration_v2_projection_turn_items VALUES
+            ('nested','e','e1',1,'dynamic_tool','running','{\"toolName\":\"wait_agent\"}');",
+        );
+        assert_eq!(main(false).agent_count(Status::Working), 3);
         // A delegate that waits for an answer keeps its own row.
         execute(c"INSERT INTO orchestration_v2_projection_runtime_requests VALUES('ask','e','pending',2);");
         let rows = read(&path, true).unwrap();
@@ -1155,6 +1337,50 @@ mod tests {
         fs::remove_dir(root).unwrap();
     }
 
+    #[test]
+    fn an_approval_on_its_own_row_does_not_wake_blocked_ancestors() {
+        let session = |name: &str| Session {
+            id: format!("t3:{name}"),
+            host: AgentHost::T3Code,
+            main_state: Some(Status::Waiting),
+            state: Status::Working,
+            ..Default::default()
+        };
+        let evaluate = |asking| {
+            let mut child = session("kid");
+            if asking {
+                child.state = Status::Waiting;
+                child.attention_key = "question".into();
+            } else {
+                child.main_state = Some(Status::Working);
+            }
+            nest(
+                vec![
+                    (session("root"), String::new()),
+                    (session("middle"), "root".into()),
+                    (child, "middle".into()),
+                ],
+                vec![],
+                seconds(),
+                false,
+            )
+        };
+        for asking in [false, true, false] {
+            let rows = evaluate(asking);
+            assert_eq!(rows.len(), 1);
+            let row = &rows[0];
+            assert_eq!(row.agent_count(Status::Working), usize::from(!asking));
+            assert_eq!(row.agent_count(Status::Waiting), usize::from(asking));
+            if asking {
+                assert_eq!(row.id, "t3:kid");
+                assert_eq!(row.attention_key, "question");
+            } else {
+                assert_eq!(row.id, "t3:root");
+                assert_eq!(row.main_signal(), None);
+                assert_eq!(row.children[0].id, "t3:kid");
+            }
+        }
+    }
     #[test]
     fn subagents_outliving_completed_parent_drive_working_error_and_completion() {
         let root = std::env::temp_dir().join(unique().unwrap());
@@ -1203,6 +1429,8 @@ mod tests {
             .expect("old parent loaded via SUBAGENT_OWNERS");
         assert_eq!(old.state, Status::Working);
         assert_eq!(old.main_state, Some(Status::Completed));
+        assert_eq!(old.main_signal(), None);
+        assert_eq!(old.agent_count(Status::Working), 2);
         assert_eq!(old.provider_label(), "Antigravity");
         assert_eq!(old.children.len(), 2);
         assert_eq!(old.activity, "Running 2 sub-agents");
@@ -1272,7 +1500,14 @@ mod tests {
             assert_eq!(sqlite3_open_v2(name.as_ptr(), &mut db, 6, ptr::null()), 0);
             let sample = CString::new(include_str!("t3-sample.sql")).unwrap();
             assert_eq!(run(db, &sample), 0);
-            for sql in [QUERY, SUBAGENTS, SUBAGENT_OWNERS, ACTIVITY] {
+            for sql in [
+                QUERY,
+                SUBAGENTS,
+                SUBAGENT_OWNERS,
+                ACTIVITY,
+                CHILD_WAITS,
+                NATIVE_HOOKS,
+            ] {
                 let sql = sql.to_str().unwrap();
                 let sql = &sql[sql.find("WITH").or(sql.find("SELECT")).unwrap()..];
                 let ask = CString::new(format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
@@ -1298,8 +1533,13 @@ mod tests {
                 io.ReadOperationCount
             };
             let before = reads();
-            let rows = read(&path, true).unwrap();
+            let snap = read_verified(&path, true).unwrap();
             let took = reads() - before;
+            let rows = snap.rows;
+            assert_eq!(snap.native_hooks.len(), 5);
+            assert!(snap
+                .native_hooks
+                .contains(&"codex-native-thread-1".to_string()));
             assert_eq!(rows.len(), 5);
             assert!(rows.iter().all(|r| r.activity == "Run the sample"));
             assert_eq!(rows.iter().map(|r| r.children.len()).sum::<usize>(), 5);

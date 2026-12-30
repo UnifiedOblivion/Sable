@@ -1285,6 +1285,47 @@ pub fn lineage(pids: &[u32]) -> Vec<Vec<Program>> {
     let programs = |chain: Vec<(u32, Process)>| chain.iter().map(|(_, p)| program(p)).collect();
     started_by(pids).into_iter().map(programs).collect()
 }
+pub(crate) fn codex_exe(name: &str) -> bool {
+    name.eq_ignore_ascii_case("codex.exe")
+        || name.eq_ignore_ascii_case("codex-x86_64-pc-windows-msvc.exe")
+}
+/// Only the hook's own ancestry, nearest first. None of the command
+/// lines, working folders or other running applications are relevant.
+pub(crate) fn hook_parents() -> impl Iterator<Item = (String, u32, u64)> {
+    started_by(&[std::process::id()])
+        .into_iter()
+        .flatten()
+        .skip(1)
+        .filter_map(|(pid, process)| {
+            let path = program(&process).path;
+            let name = Path::new(&path).file_name()?.to_str()?.to_ascii_lowercase();
+            Some((name, pid, crate::times(process.0).ok()?.0))
+        })
+}
+/// Old hooks had no owner. They cannot belong to any process that started
+/// after their last event. An incomplete inventory proves nothing.
+pub(crate) fn oldest_codex_start() -> Option<u64> {
+    let snap = Process(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.ok()?);
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut oldest = u64::MAX;
+    unsafe { Process32FirstW(snap.0, &mut entry) }.ok()?;
+    loop {
+        if codex_exe(&wide(&entry.szExeFile)) {
+            let pid = entry.th32ProcessID;
+            let p = Process(
+                unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?,
+            );
+            let birth = crate::times(p.0).ok()?.0;
+            oldest = oldest.min((birth / 10_000_000).saturating_sub(11_644_473_600));
+        }
+        if let Err(e) = unsafe { Process32NextW(snap.0, &mut entry) } {
+            return (e.code() == ERROR_NO_MORE_FILES.to_hresult()).then_some(oldest);
+        }
+    }
+}
 /// Each process with those that started it, nearest first.
 fn started_by(pids: &[u32]) -> Vec<Vec<(u32, Process)>> {
     let mut parents = HashMap::new();

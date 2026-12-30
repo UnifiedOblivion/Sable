@@ -101,31 +101,86 @@ fn hooks_saved(h: AgentHarness, enable: bool, path: &std::path::Path) -> String 
         }
     )
 }
-/// Whether a hook's record and a T3 thread name the same working folder: the
-/// project's own, or the worktree the thread runs in.
-fn same_folder(hook: &AgentSession, thread: &AgentSession) -> bool {
-    let tidy = |s: &str| s.replace('/', "\\").trim_end_matches('\\').to_lowercase();
-    let (folder, project) = (tidy(&hook.project), tidy(&thread.project));
-    if folder.is_empty() {
-        return false;
+/// Only T3 can say whether a hosted child is still running. A hook can
+/// outlive that child or have arrived without a thread id. Two independent
+/// sessions can legitimately use the same model in the same folder.
+fn merge_observed(rows: &mut Vec<AgentSession>, snap: transport::t3::Snapshot, now: u64) {
+    if snap.status.starts_with("Connected") {
+        rows.retain(|r| {
+            // Dispatch UUIDs do not have a provider prefix. Keep a launch
+            // failure which the observer may never have had a run for.
+            let hosted = r.host == AgentHost::T3Code
+                && (r.state != AgentStatus::Error || r.main_state.is_some());
+            r.source_thread.is_empty() && !hosted && !snap.native_hooks.contains(&r.id)
+        });
     }
-    folder == project
-        || (!thread.worktree.is_empty()
-            && folder
-                .rsplit('\\')
-                .next()
-                .is_some_and(|leaf| leaf == thread.worktree.to_lowercase()))
+    rows.extend(snap.rows.into_iter().filter(|s| s.expires() > now));
+}
+
+#[test]
+fn hosted_hooks_do_not_double_count_or_hide_another_app_in_the_same_project() {
+    let now = transport::seconds();
+    for harness in [AgentHarness::Codex, AgentHarness::Claude] {
+        let row = |host, key| AgentSession {
+            id: format!("{}-{key}", harness.slug()),
+            harness,
+            host,
+            state: AgentStatus::Working,
+            project: "C:/Work".into(),
+            updated_at: now,
+            via: transport::stamp(),
+            ..Default::default()
+        };
+        let mut hooks = vec![
+            row(AgentHost::T3Code, "hosted"),
+            row(AgentHost::DesktopApp, "direct"),
+            row(AgentHost::Orca, "orca"),
+        ];
+        hooks[1].via = "old".into();
+        let observed = AgentSession {
+            id: "t3:thread".into(),
+            ..hooks[0].clone()
+        };
+        let connected = |rows| transport::t3::Snapshot {
+            rows,
+            status: "Connected · Read-only",
+            native_hooks: vec![format!("{}-legacy", harness.slug())],
+        };
+        let mut fallback = hooks.clone();
+        merge_observed(&mut fallback, Default::default(), now);
+        assert_eq!(fallback, hooks);
+        let mut active = hooks.clone();
+        active.push(row(AgentHost::DesktopApp, "legacy"));
+        let mut dispatch = hooks[0].clone();
+        dispatch.id = transport::unique().unwrap();
+        active.push(dispatch.clone());
+        merge_observed(&mut active, connected(vec![observed.clone()]), now);
+        assert_eq!(active, [hooks[1].clone(), hooks[2].clone(), observed]);
+        dispatch.state = AgentStatus::Error;
+        let mut failed = vec![dispatch.clone()];
+        merge_observed(&mut failed, connected(vec![]), now);
+        assert_eq!(failed, [dispatch]);
+        merge_observed(&mut hooks, connected(vec![]), now);
+        assert_eq!(hooks.len(), 2);
+        assert!(hooks.iter().all(|r| r.host != AgentHost::T3Code));
+    }
 }
 /// All that a resting Notch shows of the agents: whose mark is in its ear
 /// and in what state, how many there are, and whether one has just finished.
 fn in_ear(i: &Island) -> Option<(AgentStatus, AgentHost, AgentHarness, usize, bool)> {
     let first = i.agent_ear()?;
-    let (mut count, mut done) = (0, false);
-    for s in i.agents.rows.iter().filter(|s| s.badge(i.agents.now)) {
-        count += 1;
-        done |= s.state == AgentStatus::Completed;
-    }
-    Some((first.state, first.host, first.harness, count, done))
+    let done = i
+        .agents
+        .rows
+        .iter()
+        .any(|s| s.state == AgentStatus::Completed && s.badge(i.agents.now));
+    Some((
+        first.state,
+        first.host,
+        first.harness,
+        i.agents.badge_count(),
+        done,
+    ))
 }
 /// The state a Dock tile wears, by the Dock's own rule.
 fn badge(rows: &[AgentSession], now: u64, tile: &dock::Tile) -> Option<AgentStatus> {
@@ -215,23 +270,7 @@ impl App {
                     self.ui.dirty = true;
                 }
             }
-            if snap.status.starts_with("Connected") {
-                // T3 may forward a provider's own hooks. Its projection owns
-                // those threads, including when a child finishes or is cancelled.
-                rows.retain(|r| r.source_thread.is_empty());
-                // Hooks set up by another copy of Sable may not name the T3
-                // thread they ran in. Such a record in the folder of a live
-                // thread of the same provider is that thread seen twice.
-                rows.retain(|r| {
-                    r.via == mine
-                        || !snap.rows.iter().any(|t| {
-                            t.harness == r.harness
-                                && matches!(t.state, AgentStatus::Working | AgentStatus::Waiting)
-                                && same_folder(r, t)
-                        })
-                });
-            }
-            rows.extend(snap.rows.into_iter().filter(|s| s.expires() > now));
+            merge_observed(&mut rows, snap, now);
         }
         for row in &mut rows {
             if !self.bar.prefs.agent_activity {
@@ -285,16 +324,7 @@ impl App {
                 self.cue(cue)
             }
         }
-        self.agents.wake = rows
-            .iter()
-            .map(|s| {
-                if s.state == AgentStatus::Completed && s.badge(now) {
-                    s.updated_at + 6
-                } else {
-                    s.expires()
-                }
-            })
-            .min();
+        self.agents.wake = rows.iter().map(|s| s.next_check(now)).min();
         if self.agents.rows.as_ref() != rows {
             self.agents.rows = rows.into();
             if self.ui.tab == webview_settings::AGENTS_PAGE {

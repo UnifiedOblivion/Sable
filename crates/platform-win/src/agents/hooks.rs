@@ -475,7 +475,9 @@ pub fn run(name: &str) -> io::Result<()> {
     let live = unsafe { OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, &store.event_name()) }
         .ok()
         .map(Process);
-    if let Some(answer) = ingest(&store, h, &v, live.as_ref().map(|p| p.0))? {
+    if let Some(answer) = ingest_from(&store, h, &v, live.as_ref().map(|p| p.0), || {
+        Origin::of(crate::discovery::hook_parents())
+    })? {
         println!(
             "{}",
             json!({"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":if answer{"allow"}else{"deny"}}}})
@@ -576,11 +578,60 @@ pub fn permission_text(harness: AgentHarness, v: &Value) -> String {
     }
     text
 }
+#[derive(Default)]
+struct Origin {
+    codex: Option<(u32, u64)>,
+    host: Option<AgentHost>,
+    window: Option<&'static str>,
+}
+impl Origin {
+    fn of(parents: impl Iterator<Item = (String, u32, u64)>) -> Self {
+        let mut origin = Self::default();
+        for (name, pid, birth) in parents {
+            if crate::discovery::codex_exe(&name) {
+                origin.codex.get_or_insert((pid, birth));
+                continue;
+            }
+            let host = match name.as_str() {
+                "t3 code.exe" | "t3 code (nightly).exe" | "t3code.exe" | "t3.exe" => {
+                    AgentHost::T3Code
+                }
+                "orca.exe" => AgentHost::Orca,
+                "windowsterminal.exe" => AgentHost::WindowsTerminal,
+                "code.exe" | "code - insiders.exe" => {
+                    origin.window = Some("VSCode");
+                    AgentHost::DesktopApp
+                }
+                "chatgpt.exe" => {
+                    origin.window = Some("ChatGPT");
+                    AgentHost::DesktopApp
+                }
+                // A Sable dispatch already records its chosen host. Don't
+                // attribute the task to an app that launched Sable itself.
+                "sable.exe" => break,
+                _ => continue,
+            };
+            origin.host = Some(host);
+            break;
+        }
+        origin
+    }
+}
+#[cfg(test)]
 fn ingest(
     store: &Store,
     h: AgentHarness,
     v: &Value,
     live: Option<HANDLE>,
+) -> io::Result<Option<bool>> {
+    ingest_from(store, h, v, live, Origin::default)
+}
+fn ingest_from(
+    store: &Store,
+    h: AgentHarness,
+    v: &Value,
+    live: Option<HANDLE>,
+    origin: impl FnOnce() -> Origin,
 ) -> io::Result<Option<bool>> {
     let event = v["hook_event_name"]
         .as_str()
@@ -597,10 +648,34 @@ fn ingest(
     }
     let now = seconds();
     let hook_id = format!("{}-{key}", h.slug());
-    let mut id = std::env::var("SABLE_DISPATCH_ID").unwrap_or_else(|_| hook_id.clone());
+    let dispatch = std::env::var("SABLE_DISPATCH_ID").ok();
+    let mut id = dispatch.clone().unwrap_or_else(|| hook_id.clone());
     if !valid_id(&id) {
         return Err(invalid());
     }
+    let start = matches!(event, "UserPromptSubmit" | "beforeSubmitPrompt");
+    let origin = std::cell::LazyCell::new(origin);
+    let default_host = || {
+        if std::env::var("TERM_PROGRAM").as_deref() != Ok("vscode")
+            && std::env::var_os("WT_SESSION").is_some()
+        {
+            AgentHost::WindowsTerminal
+        } else {
+            AgentHost::DesktopApp
+        }
+    };
+    let host = || {
+        if v["t3_thread"].is_string() {
+            Some(AgentHost::T3Code)
+        } else if v["host"] == "VSCode" {
+            Some(AgentHost::DesktopApp)
+        } else {
+            serde_json::from_value(v["host"].clone())
+                .ok()
+                .or(origin.host)
+        }
+    };
+    let mut claimed = None;
     // Desktop apps and long-running hosts can deliver hooks from a process
     // that predates dispatch. Correlate only one exact, recent project + prompt.
     if id == hook_id {
@@ -617,8 +692,10 @@ fn ingest(
             id = saved;
         } else if let (Some(cwd), Some(prompt)) = (v["cwd"].as_str(), v["prompt"].as_str()) {
             let rows = store.snapshot(now)?;
-            let mut candidates = rows.iter().filter(|s| {
+            let from = host().unwrap_or_else(default_host);
+            let matches = |s: &Session| {
                 s.harness == h
+                    && s.host == from
                     && s.state == Status::Working
                     && s.id.len() == 36
                     && now.saturating_sub(s.started_at) < 300
@@ -626,14 +703,24 @@ fn ingest(
                     && s.project
                         .replace('/', "\\")
                         .eq_ignore_ascii_case(&cwd.replace('/', "\\"))
-            });
+            };
+            let mut candidates = rows.iter().filter(|s| matches(s));
             if let Some(row) = candidates.next().filter(|_| candidates.next().is_none()) {
-                id = row.id.clone();
-                write_atomic(&binding, &serde_json::to_vec(&id)?, true)?;
+                // Two live apps can submit the same prompt at once. Claim
+                // only the still-unbound dispatch, under its own lock.
+                let lock = store.lock_session(&row.id)?;
+                if store.get(&row.id).is_ok_and(|s| matches(&s)) {
+                    id = row.id.clone();
+                    write_atomic(&binding, &serde_json::to_vec(&id)?, true)?;
+                    claimed = Some(lock);
+                }
             }
         }
     }
-    let _lock = store.lock_session(&id)?;
+    let _lock = match claimed {
+        Some(lock) => lock,
+        None => store.lock_session(&id)?,
+    };
     let saved = store.get(&id).ok();
     // The agent that asked or acted: a sub-agent's own id, or the main one.
     let actor = v["agent_id"].as_str().unwrap_or("main");
@@ -699,13 +786,7 @@ fn ingest(
     let mut s = saved.unwrap_or_else(|| Session {
         id,
         harness: h,
-        host: if std::env::var("TERM_PROGRAM").as_deref() == Ok("vscode") {
-            AgentHost::DesktopApp
-        } else if std::env::var_os("WT_SESSION").is_some() {
-            AgentHost::WindowsTerminal
-        } else {
-            AgentHost::DesktopApp
-        },
+        host: default_host(),
         ..Default::default()
     });
     if s.harness != h {
@@ -729,8 +810,28 @@ fn ingest(
     {
         s.project = p.to_owned()
     }
-    if let Ok(host) = serde_json::from_value(v["host"].clone()) {
-        s.host = host
+    // T3 may forward the provider's own hooks without T3CODE_THREAD_ID.
+    // Follow the launcher on a new turn, not every tool or status update.
+    if before.is_none() || start || event == "PermissionRequest" {
+        if start && dispatch.is_none() && s.dispatch_key.is_none() {
+            // A conversation resumed directly may have last run in T3.
+            s.host = default_host();
+            s.source_thread.clear();
+            s.window_app = None;
+        }
+        s.dispatch_key = None;
+        if h == AgentHarness::Codex {
+            s.codex_owner = origin.codex;
+        }
+        if let Some(host) = host() {
+            s.host = host;
+            s.window_app = origin.window.map(String::from);
+            if host != AgentHost::T3Code {
+                s.source_thread.clear();
+            }
+        }
+    } else if let Ok(host) = serde_json::from_value(v["host"].clone()) {
+        s.host = host;
     }
     if let Some(thread) = v["t3_thread"].as_str() {
         s.host = AgentHost::T3Code;
@@ -738,6 +839,7 @@ fn ingest(
     }
     if v["host"] == "VSCode"
         || (s.host == AgentHost::DesktopApp
+            && s.window_app.is_none()
             && std::env::var("TERM_PROGRAM").as_deref() == Ok("vscode")
             && v["host"].is_null())
     {
@@ -1751,6 +1853,237 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]
+    fn the_launching_host_owns_the_hook_across_events() {
+        let dir = temp();
+        let store = Store::at(dir.clone()).unwrap();
+        for (h, parents, host, label) in [
+            (
+                AgentHarness::Codex,
+                "pwsh.exe,codex.exe,t3 code (nightly).exe",
+                AgentHost::T3Code,
+                "T3 Code",
+            ),
+            (
+                AgentHarness::Claude,
+                "cmd.exe,node.exe,t3 code.exe",
+                AgentHost::T3Code,
+                "T3 Code",
+            ),
+            (
+                AgentHarness::Codex,
+                "pwsh.exe,codex.exe,orca.exe,t3 code.exe",
+                AgentHost::Orca,
+                "Orca",
+            ),
+            (
+                AgentHarness::Claude,
+                "claude.exe,orca.exe",
+                AgentHost::Orca,
+                "Orca",
+            ),
+            (
+                AgentHarness::Codex,
+                "pwsh.exe,codex.exe,chatgpt.exe",
+                AgentHost::DesktopApp,
+                "ChatGPT",
+            ),
+        ] {
+            let key = unique().unwrap();
+            let mut data =
+                json!({"session_id":key,"hook_event_name":"UserPromptSubmit","cwd":"C:/Work"});
+            ingest_from(&store, h, &data, None, || {
+                Origin::of(
+                    parents
+                        .split(',')
+                        .enumerate()
+                        .map(|(i, name)| (name.to_owned(), i as u32 + 1, 17)),
+                )
+            })
+            .unwrap();
+            let read = || store.get(&format!("{}-{key}", h.slug())).unwrap();
+            let s = read();
+            assert_eq!(s.host, host);
+            assert_eq!(s.host_name(), label);
+            assert!(s.matches(label));
+            assert!(!s.matches(h.slug()));
+            if h == AgentHarness::Codex {
+                assert_eq!(s.codex_owner, Some((2, 17)));
+            }
+            if host != AgentHost::DesktopApp {
+                assert_eq!(s.heading(), label);
+            }
+            data["hook_event_name"] = json!("Stop");
+            ingest(&store, h, &data, None).unwrap();
+            assert_eq!(read().host_name(), label);
+            assert_eq!(read().state, Status::Completed);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn one_dispatch_binds_only_once_and_only_to_its_host() {
+        let dir = temp();
+        let store = Store::at(dir.clone()).unwrap();
+        let now = seconds();
+        let mut launch = Session {
+            id: unique().unwrap(),
+            harness: AgentHarness::Codex,
+            host: AgentHost::DesktopApp,
+            project: "C:/Work".into(),
+            started_at: now,
+            updated_at: now,
+            ..Default::default()
+        };
+        launch.dispatch_key = Some(launch.prompt_key("same"));
+        store.save(&launch).unwrap();
+        let send = |key: &str, host| {
+            let data = json!({"session_id":key,"hook_event_name":"UserPromptSubmit",
+                "cwd":"C:/Work","prompt":"same"});
+            ingest_from(&store, launch.harness, &data, None, || Origin {
+                host: Some(host),
+                ..Default::default()
+            })
+            .unwrap();
+        };
+        send("hosted", AgentHost::T3Code);
+        send("orca", AgentHost::Orca);
+        assert_eq!(store.get(&launch.id).unwrap(), launch);
+        send("first", AgentHost::DesktopApp);
+        assert!(store.get(&launch.id).unwrap().dispatch_key.is_none());
+        assert!(store.get("codex-first").is_err());
+        send("second", AgentHost::DesktopApp);
+        assert!(store.get("codex-second").is_ok());
+        let stop = json!({"session_id":"first","hook_event_name":"Stop"});
+        ingest(&store, launch.harness, &stop, None).unwrap();
+        assert_eq!(store.get(&launch.id).unwrap().state, Status::Completed);
+        assert_eq!(store.get("codex-second").unwrap().state, Status::Working);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn resumed_direct_turn_clears_an_old_t3_binding() {
+        let dir = temp();
+        let store = Store::at(dir.clone()).unwrap();
+        let mut data =
+            json!({"session_id":"resume","hook_event_name":"UserPromptSubmit","t3_thread":"old"});
+        ingest(&store, AgentHarness::Codex, &data, None).unwrap();
+        assert_eq!(store.get("codex-resume").unwrap().source_thread, "t3:old");
+        data["t3_thread"] = Value::Null;
+        ingest_from(&store, AgentHarness::Codex, &data, None, || Origin {
+            codex: Some((18, 55)),
+            ..Default::default()
+        })
+        .unwrap();
+        let direct = store.get("codex-resume").unwrap();
+        assert_ne!(direct.host, AgentHost::T3Code);
+        assert!(direct.source_thread.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn exited_codex_hooks_do_not_count_as_working_after_restart() {
+        let dir = temp();
+        let store = Store::at(dir.clone()).unwrap();
+        // Older than every Codex process on the desktop, but within the
+        // old 24-hour expiry. No Stop was received. Pin the process census
+        // so an elevated Codex on a test machine cannot affect the result.
+        let now = seconds();
+        for age in [10_979, 22_110, 52_025, 81_998] {
+            store
+                .save(&Session {
+                    id: format!("codex-{age}"),
+                    harness: AgentHarness::Codex,
+                    host: AgentHost::DesktopApp,
+                    project: "C:/Work".into(),
+                    model: "sample".into(),
+                    state: Status::Working,
+                    main_state: Some(Status::Working),
+                    started_at: now - age,
+                    updated_at: now - age,
+                    via: stamp(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let mut records = Records {
+            legacy_codex: Some((now, Some(now - 30))),
+            ..Default::default()
+        };
+        let rows = store.snapshot_with(&mut records, now).unwrap();
+        assert_eq!(rows.iter().filter(|r| r.any_working()).count(), 0);
+        assert!(!rows.iter().any(|r| r.badge(now)));
+        // An inaccessible process or a host old enough to own the records
+        // means we cannot rule out a quiet session.
+        for first in [None, Some(now - 81_998)] {
+            let mut records = Records {
+                legacy_codex: Some((now, first)),
+                ..Default::default()
+            };
+            assert_eq!(store.snapshot_with(&mut records, now).unwrap().len(), 4);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn codex_owner_exit_rechecks_cached_hooks_without_a_stop() {
+        use std::os::windows::process::CommandExt;
+        use std::process::{Command, Stdio};
+        let dir = temp();
+        let store = Store::at(dir.clone()).unwrap();
+        // Simulate a quiet backend. Closing stdin ends it without a hook.
+        let mut child = Command::new("cmd.exe")
+            .args(["/d", "/q", "/c", "set /p value="])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW.0)
+            .spawn()
+            .unwrap();
+        let birth = crate::times(HANDLE(child.as_raw_handle())).unwrap().0;
+        let at = seconds();
+        let row = Session {
+            id: "codex-quiet".into(),
+            harness: AgentHarness::Codex,
+            state: Status::Working,
+            started_at: at,
+            updated_at: at,
+            codex_owner: Some((child.id(), birth)),
+            ..Default::default()
+        };
+        store.save(&row).unwrap();
+        let mut records = Records::default();
+        let now = at + 23 * 3600;
+        assert!(!records.exited(&row, now));
+        let mut reused = row.clone();
+        reused.codex_owner = Some((child.id(), birth - 1));
+        assert!(records.exited(&reused, now));
+        for state in [Status::Waiting, Status::Completed, Status::Error] {
+            reused.state = state;
+            assert!(!records.exited(&reused, now));
+        }
+        let file = store.record("sessions", &row.id).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(60))
+            .unwrap();
+        let live = store.snapshot_with(&mut records, now).unwrap();
+        assert_eq!(live, std::slice::from_ref(&row));
+        assert_eq!(records.files.len(), 1);
+        let wake = row.next_check(now);
+        assert!(wake > now && wake <= now + 10);
+        child.wait().unwrap();
+        assert!(store.snapshot_with(&mut records, wake).unwrap().is_empty());
+        assert!(store.snapshot(wake).unwrap().is_empty());
+        assert_eq!(store.get(&row.id).unwrap(), row);
+        // A new prompt can reuse a session id after its old owner exited.
+        let mut again = row;
+        again.codex_owner = Some((
+            std::process::id(),
+            crate::times(unsafe { GetCurrentProcess() }).unwrap().0,
+        ));
+        store.save(&again).unwrap();
+        assert_eq!(store.snapshot_with(&mut records, wake).unwrap(), [again]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
     fn only_records_that_changed_are_read_again() {
         let dir = temp();
         let store = Store::at(dir.clone()).unwrap();
@@ -1777,7 +2110,7 @@ mod tests {
         let mut same = |at: u64| {
             let rows = store.snapshot_with(&mut records, at).unwrap();
             assert_eq!(rows, store.snapshot(at).unwrap());
-            (rows, records.0.len())
+            (rows, records.files.len())
         };
         // Written this very second: read, and not yet trusted.
         assert_eq!((same(now).0.len(), same(now).1), (3, 0));

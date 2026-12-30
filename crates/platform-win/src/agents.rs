@@ -22,6 +22,8 @@ pub mod hooks;
 pub mod launch;
 pub mod t3;
 
+const CODEX_RECHECK_SECS: u64 = 10;
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum Status {
     Waiting,
@@ -60,6 +62,10 @@ pub struct Session {
     pub pending_prompt: Option<String>,
     pub approval_id: Option<String>,
     pub pid: Option<u32>,
+    /// Codex backend PID and Windows creation time. The window to focus
+    /// (pid/hwnd) may belong to a completely different process.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_owner: Option<(u32, u64)>,
     pub hwnd: Option<isize>,
     /// The worktree folder a thread runs in, when it is not the project folder.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -242,6 +248,11 @@ impl Session {
     pub fn heading(&self) -> &str {
         if !self.title.is_empty() {
             &self.title
+        } else if !self.observed()
+            && (matches!(self.host, AgentHost::T3Code | AgentHost::Orca)
+                || self.window_app.is_some())
+        {
+            self.host_name()
         } else if !self.provider.is_empty() {
             &self.provider
         } else {
@@ -254,6 +265,7 @@ impl Session {
             AgentHost::WindowsTerminal => "Terminal",
             AgentHost::Orca => "Orca",
             AgentHost::DesktopApp if self.window_app.as_deref() == Some("VSCode") => "VS Code",
+            AgentHost::DesktopApp if self.window_app.as_deref() == Some("ChatGPT") => "ChatGPT",
             AgentHost::DesktopApp => self.harness.label(),
         }
     }
@@ -264,6 +276,9 @@ impl Session {
             .unwrap_or(&self.project)
     }
     pub fn provider_label(&self) -> &str {
+        if !self.observed() && matches!(self.host, AgentHost::T3Code | AgentHost::Orca) {
+            return self.host_name();
+        }
         if self.host != AgentHost::T3Code || self.provider.is_empty() {
             return self.harness.label();
         }
@@ -292,6 +307,25 @@ impl Session {
     }
     pub fn any_working(&self) -> bool {
         self.state == Status::Working || self.children.iter().any(|c| c.state == Status::Working)
+    }
+    fn codex_hook(&self) -> bool {
+        self.state == Status::Working
+            && self.harness == AgentHarness::Codex
+            && !self.observed()
+            && (self.codex_owner.is_some()
+                || self.id.starts_with("codex-")
+                || self.main_state == Some(Status::Working) && self.id.len() == 36)
+    }
+    /// A host can exit without another file change. Only working Codex
+    /// hooks need a recheck. Keep the expiry separate from this wake-up.
+    pub fn next_check(&self, now: u64) -> u64 {
+        if self.codex_hook() {
+            self.expires().min(now.saturating_add(CODEX_RECHECK_SECS))
+        } else if self.state == Status::Completed && self.badge(now) {
+            self.updated_at.saturating_add(6)
+        } else {
+            self.expires()
+        }
     }
     pub fn expires(&self) -> u64 {
         if self.observed() && matches!(self.state, Status::Working | Status::Waiting) {
@@ -397,7 +431,40 @@ fn write_atomic(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
 /// The hook records as last read, by session. Every record is replaced whole
 /// by a new file, so one whose stamp has not moved says what it said before.
 #[derive(Default)]
-pub struct Records(std::collections::HashMap<String, (Stamp, Option<std::sync::Arc<Session>>)>);
+pub struct Records {
+    files: std::collections::HashMap<String, (Stamp, Option<std::sync::Arc<Session>>)>,
+    legacy_codex: Option<(u64, Option<u64>)>,
+}
+impl Records {
+    fn exited(&mut self, s: &Session, now: u64) -> bool {
+        if !s.codex_hook() {
+            return false;
+        }
+        if let Some((pid, birth)) = s.codex_owner {
+            let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+            let process = match unsafe { OpenProcess(access, false, pid) } {
+                Ok(p) => Process(p),
+                Err(e) => return e.code() == ERROR_INVALID_PARAMETER.to_hresult(),
+            };
+            return unsafe { WaitForSingleObject(process.0, 0) == WAIT_OBJECT_0 }
+                || crate::times(process.0).is_ok_and(|(actual, _)| actual != birth);
+        }
+        // One inventory for all pre-upgrade hooks. Never use an inventory
+        // from before the event, even for two events in the same second.
+        if now <= s.updated_at {
+            return false;
+        }
+        let recent = self
+            .legacy_codex
+            .filter(|(at, _)| *at > s.updated_at && *at <= now && now - at < CODEX_RECHECK_SECS);
+        let (_, oldest) = recent.unwrap_or_else(|| {
+            let census = (now, crate::discovery::oldest_codex_start());
+            self.legacy_codex = Some(census);
+            census
+        });
+        oldest.is_some_and(|first| first > s.updated_at)
+    }
+}
 /// What the folder's list says of a file: written, created and its length.
 #[derive(Clone, Copy, PartialEq)]
 struct Stamp(u64, u64, u64);
@@ -481,7 +548,7 @@ impl Store {
     /// seen, and opening each one took tens of milliseconds.
     pub fn snapshot_with(&self, records: &mut Records, now: u64) -> io::Result<Vec<Session>> {
         let mut rows = Vec::new();
-        let last = std::mem::take(&mut records.0);
+        let last = std::mem::take(&mut records.files);
         for file in fs::read_dir(self.folder("sessions")?)?.flatten() {
             let path = file.path();
             if path.extension().is_none_or(|ext| ext != "json") {
@@ -507,7 +574,7 @@ impl Store {
                 }
             };
             if stamp.settled() {
-                records.0.insert(id.to_owned(), seen.clone());
+                records.files.insert(id.to_owned(), seen.clone());
             }
             let Some(s) = seen.1 else { continue };
             if s.updated_at > now + 60 || s.expires() <= now {
@@ -520,6 +587,14 @@ impl Store {
                         s.resolved(yes)
                     }
                 }
+            }
+            if records.exited(&s, now) {
+                // A different event replaces the file and invalidates this
+                // cache entry. Do not rewrite or remove the hook's record.
+                if let Some(entry) = records.files.get_mut(id) {
+                    entry.1 = None;
+                }
+                continue;
             }
             rows.push(s);
         }
@@ -741,6 +816,9 @@ impl Session {
                 "windowsterminal",
             ]),
             AgentHost::Orca => any(&["orca"]),
+            AgentHost::DesktopApp if self.window_app.as_deref() == Some("ChatGPT") => {
+                any(&["chatgpt"])
+            }
             AgentHost::DesktopApp if self.window_app.as_deref() == Some("VSCode") => any(&[
                 "visual studio code",
                 "vs code",
@@ -749,5 +827,34 @@ impl Session {
             ]),
             AgentHost::DesktopApp => starts(self.harness.slug()),
         }
+    }
+}
+
+impl Session {
+    /// The light beside the main agent's name. The session can still be
+    /// working on behalf of its children while the main agent is at rest.
+    /// A passive wait has no light and must never ask the user for an answer.
+    pub fn main_signal(&self) -> Option<Status> {
+        if self.state == Status::Working && self.children.iter().any(|c| c.state == Status::Working)
+        {
+            match self.main_state {
+                Some(Status::Completed | Status::Waiting) => return None,
+                Some(Status::Error) => return Some(Status::Error),
+                _ => {}
+            }
+        }
+        Some(self.state)
+    }
+
+    /// Count agents, not sessions. An unanswered child request can also be
+    /// reflected on the session that opens it, but is only one request.
+    pub fn agent_count(&self, state: Status) -> usize {
+        let children = self.children.iter().filter(|c| c.state == state).count();
+        let forwarded = state == Status::Waiting
+            && children > 0
+            && self.attention_key.is_empty()
+            && self.asker != "main"
+            && (self.approval_id.is_none() || !self.asker.is_empty());
+        children + usize::from(!forwarded && self.main_signal() == Some(state))
     }
 }

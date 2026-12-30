@@ -35,9 +35,17 @@ pub fn notch_list(n: &Island, frame: Frame) -> Tree {
 fn resting(n: &Island) -> String {
     let r = &n.readout;
     let left = r.countdown.map(|c| format!("{} left", clock(c.seconds)));
-    let agent = n
-        .agent_ear()
-        .map(|s| format!("{} {}", agent_name(s), agent_state(s.state).to_lowercase()));
+    let agent = n.agent_ear().map(|s| {
+        let name = if s.main_signal() == Some(s.state) {
+            agent_name(s)
+        } else {
+            s.children
+                .iter()
+                .find(|c| c.state == s.state && !c.title.is_empty())
+                .map_or("Sub-agent", |c| c.title.as_str())
+        };
+        format!("{name} {}", agent_state(s.state).to_lowercase())
+    });
     let track = if n.playing {
         n.player.title.as_str()
     } else {
@@ -305,11 +313,28 @@ fn add(list: &mut List, n: &Island, s: &Spot<Control>) {
                 return;
             };
             let rows = list.group(Part::List, "Agents");
-            let name = joined([agent_name(a), agent_state(a.state)]);
+            let signal = a.main_signal();
+            let name = joined([
+                agent_name(a),
+                agent_state(signal.unwrap_or(Status::Waiting)),
+            ]);
             let e = list.spot(rows, Part::ListItem, what, name, s);
             // The row may move as others come and go.
             e.id = number(&format!("agent {}", a.id));
-            e.help = joined([a.harness.label(), a.project.as_str(), a.detail.as_str()]);
+            let detail = if signal == Some(a.state) {
+                a.detail.as_str()
+            } else {
+                ""
+            };
+            let kids = a
+                .children
+                .iter()
+                .flat_map(|c| [c.title.as_str(), agent_state(c.state)]);
+            e.help = joined(
+                [a.harness.label(), a.project.as_str(), detail]
+                    .into_iter()
+                    .chain(kids),
+            );
             e.place = Some((i as i32 + 1, n.agents.rows.len() as i32))
         }
         Review(action) => {

@@ -476,7 +476,19 @@ pub fn side_list(n: &side::Side, frame: Frame) -> Tree {
 }
 /// What the closed tab shows by its lights.
 fn side_summary(n: &side::Side) -> String {
-    let count = |tone| n.items.iter().filter(|i| i.tone == tone).count();
+    let count = |tone| {
+        let rows = n.items.iter().filter(|i| i.tone == tone).count();
+        if tone == side::Tone::Working {
+            rows + n
+                .items
+                .iter()
+                .flat_map(|i| &i.kids)
+                .filter(|k| k.tone == tone)
+                .count()
+        } else {
+            rows
+        }
+    };
     let mut line = String::new();
     for (tone, word) in [
         (side::Tone::Waiting, "waiting for you"),

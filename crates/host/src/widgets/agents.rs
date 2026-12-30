@@ -13,6 +13,38 @@ struct Row {
     under: String,
     state: AgentStatus,
 }
+impl Row {
+    fn session(index: usize, a: &AgentSession) -> Self {
+        // One widget tile opens one session. When only the children work,
+        // name the child whose light it carries instead of the idle parent.
+        let (title, state, activity) = match a.main_signal() {
+            Some(state) => (a.heading(), state, a.activity.as_str()),
+            None => {
+                let kid = a.children.iter().find(|c| c.state == AgentStatus::Working);
+                let title = kid.map_or("", |c| c.title.as_str());
+                (
+                    if title.is_empty() { "Sub-agent" } else { title },
+                    AgentStatus::Working,
+                    kid.map_or("", |c| c.activity.as_str()),
+                )
+            }
+        };
+        let step = if activity.is_empty() || state != AgentStatus::Working {
+            word(state)
+        } else {
+            activity
+        };
+        Self {
+            index,
+            title: first_line(title).to_owned(),
+            under: match a.project_name() {
+                "" => step.to_owned(),
+                name => format!("{name}  ·  {step}"),
+            },
+            state,
+        }
+    }
+}
 #[derive(Default)]
 pub struct Agents {
     /// None while the user has agents switched off.
@@ -174,32 +206,22 @@ impl Part for Agents {
                 .iter()
                 .enumerate()
                 .take(usize::from(u8::MAX))
-                .map(|(index, a)| Row {
-                    index,
-                    title: first_line(a.heading()).to_owned(),
-                    under: {
-                        let step = if a.activity.is_empty() || a.state != AgentStatus::Working {
-                            word(a.state)
-                        } else {
-                            &a.activity
-                        };
-                        match a.project_name() {
-                            "" => step.to_owned(),
-                            name => format!("{name}  ·  {step}"),
-                        }
-                    },
-                    state: a.state,
-                })
+                .map(|(index, a)| Row::session(index, a))
                 .collect();
             rows.sort_by_key(|r| rank(r.state));
             rows
         });
-        let changed = rows != self.rows;
         let of = |state| {
-            rows.as_ref()
-                .map_or(0, |r| r.iter().filter(|r| r.state == state).count())
+            s.agents
+                .unwrap_or_default()
+                .iter()
+                .take(usize::from(u8::MAX))
+                .map(|a| a.agent_count(state))
+                .sum()
         };
-        self.count = (of(AgentStatus::Waiting), of(AgentStatus::Working));
+        let count = (of(AgentStatus::Waiting), of(AgentStatus::Working));
+        let changed = rows != self.rows || self.count != count;
+        self.count = count;
         self.rows = rows;
         changed
     }
@@ -289,4 +311,28 @@ impl Part for Agents {
             _ => say("No agents running"),
         }
     }
+}
+
+#[test]
+fn widget_shows_the_active_child_and_opens_its_session() {
+    let mut session = AgentSession {
+        state: AgentStatus::Working,
+        main_state: Some(AgentStatus::Completed),
+        title: "Main".into(),
+        activity: "Running a sub-agent".into(),
+        children: vec![AgentChild {
+            title: "Helper".into(),
+            activity: "Thinking".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let row = Row::session(3, &session);
+    assert_eq!(row.index, 3);
+    assert_eq!(row.title, "Helper");
+    assert_eq!(row.under, "Thinking");
+    session.main_state = Some(AgentStatus::Working);
+    assert_eq!(Row::session(3, &session).title, "Main");
+    session.main_state = Some(AgentStatus::Error);
+    assert_eq!(Row::session(3, &session).state, AgentStatus::Error);
 }

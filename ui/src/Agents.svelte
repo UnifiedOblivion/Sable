@@ -32,6 +32,7 @@
   const ready = $derived(host !== 'T3Code' || !!model.trim() === !!provider.trim())
   const t3 = $derived(tools.tools.find(t => t.name === 'T3Code'))
   const sessions = $derived(tools.sessions ?? [])
+  const agentCount = $derived(sessions.reduce((n, s) => n + Number(s.state !== null) + (s.children?.length ?? 0), 0))
   let limit = $state(6)
   let mode = $state<'all'|'attention'|'active'>('all')
   const filtered = $derived(sessions.filter(s => mode === 'all' || (mode === 'attention' ? s.state === 'Waiting' || s.state === 'Error' || s.children?.some(c => c.state === 'Waiting' || c.state === 'Error') : s.state === 'Working' || s.children?.some(c => c.state === 'Working'))))
@@ -125,8 +126,8 @@
     <small class="privacy">Read-only access to thread and sub-agent titles, project folders, models and status{prefs.agent_activity ? ', and the name of the step a thread is on' : ''}. Answer requests in T3 Code.</small>
   </section>
   {#if prefs.monitor_agents && sessions.length}
-    <h2>Recent activity<span>{sessions.length} {sessions.length===1?'agent':'agents'}</span></h2>
-    {#if sessions.length>3 || mode!=='all'}
+    <h2>Recent activity<span>{agentCount} {agentCount===1?'agent':'agents'}</span></h2>
+    {#if agentCount>3 || mode!=='all'}
       <div class="filters">
         <Segmented label="Show agents" value={mode} options={[{value:'all',label:'All'},{value:'attention',label:'Attention'},{value:'active',label:'Working'}]} onchange={v => {mode=v as typeof mode; limit=6}}/>
       </div>
@@ -137,11 +138,15 @@
         {@const place = session.project && session.worktree ? session.project+' / '+session.worktree : session.project}
         {@const detail = [session.parent && 'Sub-agent of '+session.parent,session.title && place,session.provider || (session.host==='T3 Code'?'':labels[session.harness]),session.model,session.host!==labels[session.harness] && session.host].filter(Boolean).join(' · ')}
         <button class="row tool session" title={'Open '+heading+' in '+session.host} disabled={!writable} onclick={() => send('agent_focus',{id:session.id})}>
-          <Optic name={session.host==='T3 Code'?'T3Code':session.harness} size={27}/>
+          <Optic name={session.host==='T3 Code'?'T3Code':session.host==='Orca'?'Orca':session.harness} size={27}/>
           <span class="name"><b>{heading}</b><small title={detail}>{detail}</small></span>
           <span class="status" data-state={session.state}>
-            {@render mark(session.state,21)}
-            {session.state==='Working' && session.activity ? session.activity : session.state}
+            {#if session.state === null}
+              Waiting
+            {:else}
+              {@render mark(session.state,21)}
+              {session.state==='Working' && session.activity ? session.activity : session.state}
+            {/if}
           </span>
         </button>
         {#if session.children?.length}

@@ -278,7 +278,7 @@ impl Approval {
             if p.contrast { 0.85 } else { 0.14 },
             c.px,
         );
-        c.brand(self.session.harness.into(), x + GAP, y + 9., 22.);
+        c.brand(Agents::brand(&self.session), x + GAP, y + 9., 22.);
         let who = self.session.harness.label();
         let room = Self::header_room(w, self.pages > 1);
         let start = c.measure(who, 13.5, 1) + 10.;

@@ -69,7 +69,7 @@ impl Tone {
             Self::Failed => (0xff5962, 0xc01f38),
             Self::Done => (0x40dc9c, 0x067a51),
             Self::Timer => (0xffb448, 0x9a4b06),
-            Self::Left => (0xa3abbd, 0x5a6274),
+            Self::Idle | Self::Left => (0xa3abbd, 0x5a6274),
         };
         match tint.filter(|_| matches!(self, Self::Working | Self::Done)) {
             Some(tint) if pale => mix(tint, 0, 0.35),
@@ -82,7 +82,7 @@ impl Tone {
 
 impl Side {
     fn grid(&self, tone: Tone) -> Option<Grid> {
-        if tone == Tone::Left {
+        if matches!(tone, Tone::Idle | Tone::Left) {
             // One line, at rest: neither a tick nor a cross.
             return Some(std::array::from_fn(|i| {
                 let (x, y) = (i % SIDE, i / SIDE);
@@ -109,13 +109,14 @@ impl Side {
         }
     }
     pub(super) fn mark_key(&self, item: &Item, seat: &Seat) -> MarkKey {
+        let tone = item.rail_tone();
         match &item.target {
             &Target::Timer(_, due, total) => MarkKey::Ring(self.arc(due, total)),
             Target::Agent(_) | Target::Ask if self.signal.enabled => {
-                let grid = self.lights_of(item.tone, seat);
-                MarkKey::Lights(item.tone, item.fresh, grid.unwrap_or([0; SIDE * SIDE]))
+                let grid = self.lights_of(tone, seat);
+                MarkKey::Lights(tone, item.fresh, grid.unwrap_or([0; SIDE * SIDE]))
             }
-            _ => MarkKey::Drawn(item.tone, self.mark_time(item.tone).map(f32::to_bits)),
+            _ => MarkKey::Drawn(tone, self.mark_time(tone).map(f32::to_bits)),
         }
     }
     /// One mark: the sign of an agent's state, a countdown's ring, or the
@@ -125,6 +126,11 @@ impl Side {
             return;
         }
         let (x, y) = pose.at;
+        let tone = if pose.row {
+            item.tone
+        } else {
+            item.rail_tone()
+        };
         // A drawn mark opens and closes about its middle.
         let grown = |draw: &dyn Fn()| {
             if pose.part >= 1. {
@@ -161,7 +167,7 @@ impl Side {
             }),
             Target::Agent(_) | Target::Ask if !self.signal.enabled => {
                 let turn = (seat.turn * 2. - 1.).abs();
-                let tone = seat.from.filter(|_| seat.turn < 0.5).unwrap_or(item.tone);
+                let tone = seat.from.filter(|_| seat.turn < 0.5).unwrap_or(tone);
                 let s = pose.part * if seat.turn < 1. { turn } else { 1. };
                 let Some(status) = tone.status() else {
                     let (w, ink) = (pose.size * 0.5 * s, tone.light(None, skin.light));
@@ -173,11 +179,18 @@ impl Side {
                     c.emblem(status, x - half, y - half, pose.size, time, self.quiet)
                 })
             }
-            Target::Agent(_) | Target::Ask => self.sign(c, skin, item, seat, pose),
+            Target::Agent(_) | Target::Ask => self.sign(c, skin, (tone, item.fresh), seat, pose),
         }
     }
-    fn sign(&self, c: &Canvas, skin: Palette, item: &Item, seat: &Seat, pose: Pose) {
-        let Some(grid) = self.lights_of(item.tone, seat) else {
+    fn sign(
+        &self,
+        c: &Canvas,
+        skin: Palette,
+        (tone, fresh): (Tone, bool),
+        seat: &Seat,
+        pose: Pose,
+    ) {
+        let Some(grid) = self.lights_of(tone, seat) else {
             return;
         };
         let grid = if pose.part < 1. {
@@ -202,7 +215,7 @@ impl Side {
 
         let solid = |tone: Tone| tone == Tone::Waiting && !self.quiet;
         let was = seat.from.filter(|_| seat.turn < 1.);
-        let plate = match (was.is_some_and(solid), solid(item.tone)) {
+        let plate = match (was.is_some_and(solid), solid(tone)) {
             (true, true) => 1.,
             (false, true) => (seat.turn * 1.4).min(1.),
             (true, false) => (1. - seat.turn * 1.4).max(0.),
@@ -211,10 +224,10 @@ impl Side {
         if plate > 0. {
             return self.call(c, (x, y, size), (cell, pose.row), plate, &grid, skin);
         }
-        let ink = item.tone.light(self.lamp, pale);
+        let ink = tone.light(self.lamp, pale);
         // What has been done a while steps back.
-        let strong = match item.tone {
-            Tone::Done if !item.fresh => 0.62,
+        let strong = match tone {
+            Tone::Done if !fresh => 0.62,
             _ => 1.,
         };
         let dots = skin.dither <= 0. && !skin.contrast && cell / c.px >= 3.;
@@ -306,7 +319,10 @@ impl Side {
         let n = tone.light(self.lamp, skin.light);
         let (x, y) = (c.snap(x), c.snap(y));
         let r = if skin.dither > 0. { 0. } else { 3. };
-        c.fill(x, y, 6., 6., r, n, 0.95)
+        let opacity = self
+            .mark_time(tone)
+            .map_or(0.95, |t| 0.75 + 0.2 * (t * std::f32::consts::PI).cos());
+        c.fill(x, y, 6., 6., r, n, opacity)
     }
 }
 

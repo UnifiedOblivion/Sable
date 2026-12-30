@@ -81,7 +81,8 @@ export type AgentTools = {
   t3_status?: string
   /** A live session was reported by another copy of Sable, so its hooks need setting up again. */
   outdated?: boolean
-  sessions?: {id:string;harness:Harness;host:string;project:string;state:AgentState;title:string;model:string;provider:string;observed:boolean
+  /** A null state leaves the main light off while sub-agents continue. */
+  sessions?: {id:string;harness:Harness;host:string;project:string;state:AgentState|null;title:string;model:string;provider:string;observed:boolean
     /** The worktree folder, when the session is not in the project folder itself. */
     worktree?:string
     /** The thread that delegated this one, when that thread is not listed. */

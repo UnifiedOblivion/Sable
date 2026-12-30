@@ -78,6 +78,8 @@ const BLINK: f32 = 0.53;
 pub enum Tone {
     #[default]
     Working,
+    /// Its children are working. Nothing needs the user's attention.
+    Idle,
     Waiting,
     Failed,
     Done,
@@ -92,12 +94,13 @@ impl Tone {
             Self::Waiting => Status::Waiting,
             Self::Failed => Status::Error,
             Self::Done => Status::Completed,
-            Self::Timer | Self::Left => return None,
+            Self::Idle | Self::Timer | Self::Left => return None,
         })
     }
     fn word(self) -> &'static str {
         match self {
             Self::Working => "Working",
+            Self::Idle => "Waiting",
             Self::Waiting => "Needs you",
             Self::Failed => "Failed",
             Self::Done => "Done",
@@ -107,7 +110,7 @@ impl Tone {
     /// The ink a state is named in, as the Notch's Agents tab names it.
     fn ink(self, pale: bool, dim: u32) -> u32 {
         let (dark, light) = match self {
-            Self::Working | Self::Left => return dim,
+            Self::Working | Self::Idle | Self::Left => return dim,
             Self::Waiting => (0xffc56b, 0x7a460a),
             Self::Failed => (0xff839b, 0x9c1b3a),
             Self::Done => (0x64e2bb, 0x065a42),
@@ -172,6 +175,17 @@ pub struct Item {
     pub choices: Choices,
     /// It has just finished.
     pub fresh: bool,
+}
+impl Item {
+    /// The closed rail has one sign per session. In the open panel each
+    /// child has a light of its own, leaving the parent still.
+    fn rail_tone(&self) -> Tone {
+        if self.tone == Tone::Idle {
+            Tone::Working
+        } else {
+            self.tone
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
@@ -614,7 +628,14 @@ impl Side {
     }
     /// It moves for as long as something at work can be seen.
     pub fn pulsing(&self) -> bool {
-        self.reveal.x > 0. && self.visible_work().iter().any(|i| self.moves(i.tone))
+        self.reveal.x > 0.
+            && self.visible_work().iter().any(|i| {
+                if self.open {
+                    self.moves(i.tone) || i.kids.iter().any(|kid| self.moves(kid.tone))
+                } else {
+                    self.moves(i.rail_tone())
+                }
+            })
     }
     /// A timer that can be seen counts down by the second.
     pub fn counting(&self) -> bool {
@@ -697,7 +718,13 @@ impl Side {
             let seat = match pool.iter_mut().find(same).and_then(Option::take) {
                 Some((was, mut seat)) => {
                     if was.tone != item.tone {
-                        (seat.from, seat.turn) = (Some(was.tone), 0.);
+                        // A passive parent must not keep painting the old
+                        // coding sign while its children take over.
+                        (seat.from, seat.turn) = if item.tone == Tone::Idle {
+                            (None, 1.)
+                        } else {
+                            (Some(was.tone), 0.)
+                        };
                         seat.said = self.time;
                         if item.tone == Tone::Done {
                             self.ripple = Some((item.key, 0.))
@@ -1415,7 +1442,7 @@ impl Side {
         if self.dither > 0. && n == 0 {
             // Dither: light dissolves up from the foot of the rail, in the
             // ink of whatever leads the list. What waits comes first.
-            let ink = self.items[0].tone.ink(c.is_pale(), self.tint);
+            let ink = self.items[0].rail_tone().ink(c.is_pale(), self.tint);
             let (_, y, _, h, _) = self.shape();
             let w = self.tab_width();
             let strength = self.dither.min(1.) * 0.8 * out;
@@ -1626,18 +1653,17 @@ fn ask_item(steps: &island::steps::Steps) -> Item {
 }
 /// One session as a row.
 fn session_item(i: usize, s: &AgentSession, now: u64, approvals: bool) -> Item {
-    let tone = match s.state {
-        Status::Waiting => Tone::Waiting,
-        Status::Error => Tone::Failed,
-        Status::Working => Tone::Working,
-        Status::Completed => Tone::Done,
+    let tone = match s.main_signal() {
+        Some(Status::Waiting) => Tone::Waiting,
+        Some(Status::Error) => Tone::Failed,
+        Some(Status::Working) => Tone::Working,
+        Some(Status::Completed) => Tone::Done,
+        None => Tone::Idle,
     };
-    // A session whose own turn is over goes on through its sub-agents.
-    let through =
-        matches!(s.main_state, Some(Status::Completed | Status::Error)) && s.active_children() > 0;
+    let through = matches!(tone, Tone::Idle | Tone::Failed);
     let source = match s.active_children() {
         1 if through => "Sub-agent".to_owned(),
-        n if through => format!("{n} sub-agents"),
+        n if through && n > 0 => format!("{n} sub-agents"),
         _ => s.provider_label().to_owned(),
     };
     let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1661,11 +1687,7 @@ fn session_item(i: usize, s: &AgentSession, now: u64, approvals: bool) -> Item {
         } else {
             s.project_name().to_owned()
         },
-        brand: Some(if s.host == AgentHost::T3Code {
-            Brand::T3Code
-        } else {
-            s.harness.into()
-        }),
+        brand: Some(island::Agents::brand(s)),
         target: Target::Agent(i),
         doing: if tone == Tone::Working {
             one_line(&s.activity)

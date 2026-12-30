@@ -21,6 +21,8 @@ CREATE UNIQUE INDEX orchestration_v2_projection_runs_thread_ordinal_idx
 CREATE INDEX orchestration_v2_projection_runs_recovery_idx
  ON orchestration_v2_projection_runs(status,thread_id)
  WHERE status IN ('queued','preparing','starting','running','waiting');
+CREATE TABLE orchestration_v2_projection_provider_threads(
+ provider_thread_id TEXT PRIMARY KEY,thread_id TEXT,driver TEXT,payload_json TEXT NOT NULL);
 CREATE TABLE orchestration_v2_projection_runtime_requests(
  runtime_request_id TEXT PRIMARY KEY,thread_id TEXT NOT NULL,node_id TEXT NOT NULL,provider_turn_id TEXT,
  kind TEXT NOT NULL,status TEXT NOT NULL,created_at TEXT NOT NULL,resolved_at TEXT,payload_json TEXT NOT NULL);
@@ -57,6 +59,11 @@ SELECT 'run-'||i,'thread-'||(i%2700+1),i,'codex',NULL,CASE WHEN i>11995 THEN 'ru
  json_object('modelSelection',json_object('model','sample-model'),'filler',hex(zeroblob(620))),'codex'
 FROM n;
 UPDATE orchestration_v2_projection_runs SET thread_id='thread-'||(rowid-11995) WHERE rowid>11995;
+UPDATE orchestration_v2_projection_runs SET provider_thread_id='provider-'||thread_id;
+INSERT INTO orchestration_v2_projection_provider_threads
+SELECT 'provider-'||thread_id,thread_id,'codex',
+ json_object('nativeThreadRef',json_object('nativeId','native-'||thread_id))
+FROM orchestration_v2_projection_threads;
 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2700)
 INSERT INTO orchestration_v2_projection_subagents
 SELECT 'sub-'||i,CASE WHEN i>2694 THEN 'thread-'||(i-2694) ELSE 'thread-'||i END,
