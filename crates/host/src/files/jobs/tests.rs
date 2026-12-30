@@ -391,7 +391,8 @@ fn trip(room: &Room, text: &str) -> PathBuf {
 fn half_of_a_folder_is_told_in_files() {
     for moves in [false, true] {
         let mut s = Stage::new("half");
-        let trip = trip(&s.room, &"x".repeat((1 << 20) + 1));
+        let contents = "x".repeat((1 << 20) + 1);
+        let trip = trip(&s.room, &contents);
         let to = s.room.at("b");
         *s.room.rules.other.lock().unwrap() = Some(to.clone());
         s.room.rules.slow.store(60, SeqCst);
@@ -407,10 +408,44 @@ fn half_of_a_folder_is_told_in_files() {
         let report = s.done(n);
         let (left, came) = (files_in(&s.room, "a"), files_in(&s.room, "b"));
         assert!(came > 1 && came < 12, "{came}");
-        assert_eq!(left, if moves { 12 - came } else { 12 });
+        // A stop between committing a destination and removing its source
+        // keeps both. Only the originals named in the warning may remain.
+        let job = s.jobs.board.job(n).unwrap();
+        let stayed: HashSet<_> = job
+            .told()
+            .filter(|(_, (_, e))| {
+                e.end == End::Done && e.notes.contains(&Note::Stays(Trouble::Left))
+            })
+            .map(|(_, (path, _))| path.clone())
+            .collect();
+        let mut both = HashSet::new();
+        let mut arrivals = 0;
+        let intact = |path: &Path| {
+            if !path.try_exists().unwrap() {
+                return false;
+            }
+            assert!(
+                std::fs::read(path).unwrap() == contents.as_bytes(),
+                "{path:?}"
+            );
+            true
+        };
+        for i in 0..12 {
+            let name = format!("trip/d{}/{i}.bin", i % 3);
+            let source = s.room.at("a").join(&name);
+            let here = intact(&source);
+            let there = intact(&s.room.at("b").join(&name));
+            arrivals += usize::from(there);
+            assert!(here || (moves && there), "{name}: {report:?}");
+            if moves && here && there {
+                both.insert(source);
+            }
+        }
+        assert_eq!(both, stayed, "{report:?}");
+        assert_eq!(came, arrivals);
+        assert_eq!(left, if moves { 12 - came + stayed.len() } else { 12 });
         assert!(report.done > report.files, "folders were made: {report:?}");
         let did = if moves { "moved" } else { "copied" };
-        let job = s.jobs.board.job(n).unwrap();
         let says = format!("{came} files {did}, {} cancelled", 12 - came);
         assert_eq!(over(job), says, "{report:?}");
         drop(s.jobs);
