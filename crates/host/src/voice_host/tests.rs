@@ -1,13 +1,16 @@
-//! What Ask shows whole before it goes out, on a shell that shows nothing. The
-//! service is a script of its own process, and answers with what it was sent.
+//! What Ask shows whole before it goes out, on a shell that shows nothing.
 use super::*;
 use platform_win::preferences::{
     ConnectorConfig, ConnectorToolSummary, ConnectorTransport, ConnectorWriteSafety, Consent,
 };
 use serde_json::{json, Value};
+use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use voice::http::{AskReply, AskRequest, SttRequest, Transport, VoiceError};
+
+#[path = "../../../voice/tests/common/http.rs"]
+mod test_http;
 
 struct Com;
 impl Drop for Com {
@@ -48,18 +51,63 @@ impl Transport for Model {
         )
     }
 }
-fn until(app: &mut App, ready: impl Fn(&App) -> bool) {
-    let end = Instant::now() + Duration::from_secs(20);
-    while !ready(app) {
-        assert!(Instant::now() < end, "it never came");
+/// Keep the real discovery, approval and write path. On a fresh Windows
+/// profile, starting PowerShell alone can exhaust the discovery deadline.
+/// Serve requests as the test ticks the shell, so cancellation leaves no
+/// thread waiting for a connection that will never come.
+struct Workbench {
+    listener: TcpListener,
+    sent: Vec<Value>,
+}
+impl Workbench {
+    fn tick(&mut self, app: &mut App) {
+        match self.listener.accept() {
+            Ok((stream, _)) => {
+                stream.set_nonblocking(false).unwrap();
+                test_http::serve(stream, |_, req| {
+                    let result = match req["method"].as_str().unwrap() {
+                        "initialize" => json!({"protocolVersion":"2025-11-25"}),
+                        "notifications/initialized" => {
+                            return ("Content-Type: application/json".into(), String::new())
+                        }
+                        "tools/list" => json!({"tools":[
+                            {"name":"get_info","inputSchema":{"type":"object"}},
+                            {"name":"post_message","inputSchema":{"type":"object"}}
+                        ]}),
+                        "tools/call" => {
+                            self.sent.push(req["params"].clone());
+                            req["params"].clone()
+                        }
+                        method => panic!("unexpected MCP method {method}"),
+                    };
+                    let reply = json!({"jsonrpc":"2.0","id":req["id"],"result":result});
+                    ("Content-Type: application/json".into(), reply.to_string())
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(e) => panic!("Workbench failed to accept a request: {e}"),
+        }
         std::thread::sleep(Duration::from_millis(5));
         app.voice_tick(now())
     }
+
+    #[track_caller]
+    fn until(&mut self, app: &mut App, ready: impl Fn(&App) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !ready(app) {
+            assert!(app.voice_engine.is_active(), "Ask ended before review");
+            assert!(
+                Instant::now() < end,
+                "Ask timed out after {} writes",
+                self.sent.len()
+            );
+            self.tick(app)
+        }
+    }
 }
-fn post(app: &mut App, text: &str) {
-    let windows = std::env::var("SystemRoot").unwrap();
-    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let script = here.with_file_name("voice").join(r"tests\mcp-fixture.ps1");
+fn post(app: &mut App, text: &str) -> Workbench {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
     let tool = |name: &str, read_only| ConnectorToolSummary {
         name: name.into(),
         description: String::new(),
@@ -69,14 +117,8 @@ fn post(app: &mut App, text: &str) {
         id: "voice-host-test".into(),
         name: "Workbench".into(),
         enabled: true,
-        transport: ConnectorTransport::LocalStdio,
-        command: format!(r"{windows}\System32\WindowsPowerShell\v1.0\powershell.exe"),
-        args: vec![
-            "-NoProfile".into(),
-            "-NonInteractive".into(),
-            "-File".into(),
-            script.to_string_lossy().into_owned(),
-        ],
+        transport: ConnectorTransport::StreamableHttp,
+        url: format!("http://{}/mcp", listener.local_addr().unwrap()),
         cached_tools: vec![tool("get_info", true), tool("post_message", false)],
         ..Default::default()
     };
@@ -102,7 +144,11 @@ fn post(app: &mut App, text: &str) {
         config,
         None,
         Arc::new(Model(AtomicUsize::new(0), text.into())),
-    )
+    );
+    Workbench {
+        listener,
+        sent: Vec::new(),
+    }
 }
 
 #[test]
@@ -113,8 +159,8 @@ fn a_long_text_of_ask_is_shown_whole_and_waits_for_a_yes() {
         "we meet at nine, ".repeat(20)
     );
     for yes in [true, false] {
-        post(&mut app, &text);
-        until(&mut app, |a| a.edit_review.is_some());
+        let mut service = post(&mut app, &text);
+        service.until(&mut app, |a| a.edit_review.is_some());
         let island = app.island();
         assert!(island.reviewing && !island.editing && !island.copy_only);
         // The number is none of the person's words, and stands at the end.
@@ -126,10 +172,10 @@ fn a_long_text_of_ask_is_shown_whole_and_waits_for_a_yes() {
         );
         // Nothing goes on by itself.
         for _ in 0..20 {
-            app.voice_tick(now());
-            std::thread::sleep(Duration::from_millis(5))
+            service.tick(&mut app)
         }
         assert!(app.edit_review.is_some());
+        assert!(service.sent.is_empty());
         let choice = if yes {
             EditChoice::Apply
         } else {
@@ -137,7 +183,16 @@ fn a_long_text_of_ask_is_shown_whole_and_waits_for_a_yes() {
         };
         app.decide_edit(choice);
         assert!(!app.island().reviewing && app.island().live_preview.is_none());
-        until(&mut app, |a| !a.voice_engine.is_active());
+        service.until(&mut app, |a| !a.voice_engine.is_active());
+        assert_eq!(service.sent.len(), usize::from(yes));
+        if yes {
+            assert_eq!(
+                service.sent[0],
+                json!({
+                    "name":"post_message", "arguments":{"channel":"#general", "text":text}
+                })
+            );
+        }
         let says = app.deed_steps().words().to_owned();
         let sent = app.island().live_preview.as_ref().map(|p| p.text.clone());
         let told = format!("{says} {}", sent.unwrap_or_default());
@@ -151,10 +206,11 @@ fn a_long_text_of_ask_is_shown_whole_and_waits_for_a_yes() {
 #[test]
 fn a_review_of_ask_ends_with_the_run() {
     let (_com, mut app) = shell();
-    post(&mut app, &"we meet at nine, ".repeat(20));
-    until(&mut app, |a| a.edit_review.is_some());
+    let mut service = post(&mut app, &"we meet at nine, ".repeat(20));
+    service.until(&mut app, |a| a.edit_review.is_some());
     app.voice_engine.stop_run();
-    until(&mut app, |a| !a.voice_engine.is_active());
+    service.until(&mut app, |a| !a.voice_engine.is_active());
+    assert!(service.sent.is_empty());
     // It would hold Esc, and say yes to nothing.
     assert!(app.edit_review.is_none() && !app.island().reviewing);
 }

@@ -26,10 +26,13 @@ test('desktop timing and Ask start outside the long-lived shell process', () => 
     'voice_host::tests::a_review_of_ask_ends_with_the_run',
     'working_desktop::a_desktop_draws_what_changed_and_what_can_be_seen',
   ]
-  const other = 'voice_frames::listening_pixels_move_even_between_audio_packets'
+  // Any argument containing "proof" puts the voice library in proof mode
+  // and disables discovery, even when that argument is a test name.
+  const other = 'weather::tests::no_network_or_polling_in_tests_proofs_or_disabled_mode'
   const list = inventory([...probes, other])
   const groups = partition('sable', list)
   assert(groups.has('desktop'))
+  assert(!groups.get('desktop').some(arg => arg.includes('proof')))
   assert.deepEqual(list(groups.get('desktop')), probes)
   assert.deepEqual(list(groups.get('shell')), [other])
 })
