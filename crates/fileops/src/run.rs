@@ -2084,8 +2084,17 @@ impl<'a> Run<'a> {
     /// again.
     fn folder_again(&mut self, n: usize) -> Go<Option<Stamp>> {
         let (to, safe) = (self.to(n), self.job.state[n].safe);
-        let Ok(above) = self.folder(to.folder, Will::Change)? else {
-            return Ok(None);
+        let above = match self.folder(to.folder, Will::Change)? {
+            Ok(above) => above,
+            Err(f) => {
+                // The staging folder can still be there. As in drop_folder,
+                // keep its identity for cleanup when the parent opens again.
+                if f.why() != Why::Missing {
+                    self.unless_gone(&f.into())?;
+                    self.put(vec![Record::Stray(vec![n as u32])])?;
+                }
+                return Ok(None);
+            }
         };
         let there = self.there(&above, &to.name).ok().flatten();
         let ours = there.filter(|l| l.folder() && safe.is_some_and(|s| l.stamp.same_file(&s)));
@@ -2693,6 +2702,11 @@ impl<'a> Run<'a> {
     /// Remove a temporary file of this item, if there is one. False when
     /// somebody else's has that name: it stays, and the name is not free.
     fn remove_temp(&self, n: usize, at: &Folder) -> Res<bool> {
+        let folder = self.item(n).act == Act::Folder;
+        if folder && !at.volume.lasting_ids() {
+            // make_plainly never creates a staging directory.
+            return Ok(true);
+        }
         let (name, safe) = (temporary(self.job.id, n), self.safe_temp(n));
         // Read before it goes, where only its content can tell.
         let how = match safe {
@@ -2704,6 +2718,9 @@ impl<'a> Run<'a> {
             Err(f) if f.why() == Why::Missing => return Ok(true),
             Err(f) => return Err(f.at_target()),
         };
+        if folder && !file.look.folder() {
+            return Ok(false);
+        }
         let ours = match safe {
             Some(s) if s.id == 0 => {
                 prove::is_still(self.sys, &file, &s).map_err(Fault::at_target)?

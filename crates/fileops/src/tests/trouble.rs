@@ -98,7 +98,7 @@ struct Plan {
     file: String,
 }
 /// Whether the job came as far as that call.
-fn bothered(case: &Case, plan: &Plan) -> Result<bool, String> {
+fn bothered(case: &Case, plan: &Plan, expected: Option<crate::sys::Call>) -> Result<bool, String> {
     let mut set = set(case, plan.part);
     let all = victims(case);
     if plan.cut.is_some() {
@@ -147,7 +147,7 @@ fn bothered(case: &Case, plan: &Plan) -> Result<bool, String> {
         }
     }
     // A journal that could not be opened is as good as no call at all.
-    let (mut agreed, mut came) = (vec![], true);
+    let (mut agreed, mut came) = (vec![], expected.is_none());
     if let Ok(mut world) = World::new(&set.room, rules) {
         world.cancel = (plan.what == Bother::Cancel).then_some(plan.n);
         if plan.cut.is_some() {
@@ -158,6 +158,11 @@ fn bothered(case: &Case, plan: &Plan) -> Result<bool, String> {
             let _ = world.turn(set.id, plan.part);
         }
         agreed = world.agreed.lock().unwrap().clone();
+        if let Some(call) = expected {
+            let log = world.lab.log();
+            let injected = log.iter().find(|l| l.n == plan.n);
+            assert_eq!(injected.map(|l| (l.call, l.ok)), Some((call, false)));
+        }
         came = world.lab.count() >= plan.n
     }
     held.lock().unwrap().clear();
@@ -205,7 +210,7 @@ fn in_the_job(every: usize) -> u64 {
         }
     }
     check_all(some_of(jobs, every), |(case, plan)| {
-        bothered(case, &plan)
+        bothered(case, &plan, None)
             .map(|_| 1)
             .map_err(|why| format!("{}, {plan:?}: {why}", case.name))
     })
@@ -238,7 +243,7 @@ fn in_the_repair(some: usize, every: u64) -> u64 {
                     what,
                     file: files[file].clone(),
                 };
-                let came = bothered(case, &plan)
+                let came = bothered(case, &plan, None)
                     .map_err(|why| format!("{}, {plan:?}: {why}", case.name))?;
                 count += 1;
                 if !came {
@@ -263,6 +268,38 @@ fn trouble_at_every_call() {
 fn trouble_in_some_repairs() {
     println!("{} times trouble", in_the_repair(37, 60));
 }
+
+#[test]
+fn sharing_violation_repairing_a_redone_restore() {
+    let case = CASES.iter().find(|c| c.name == "out of the bin").unwrap();
+    let plan = Plan {
+        part: Kind::Redo,
+        cut: Some(Stop::After(35)),
+        alone: false,
+        n: 18,
+        what: Bother::Fail(32),
+        file: "a/two.txt".into(),
+    };
+    assert!(bothered(case, &plan, Some(crate::sys::Call::Folder)).unwrap());
+}
+
+#[test]
+fn sharing_violation_repairing_a_cross_drive_move_without_a_bin() {
+    let case = CASES
+        .iter()
+        .find(|c| c.name == "to another drive without a bin")
+        .unwrap();
+    let plan = Plan {
+        part: Kind::Copy,
+        cut: Some(Stop::After(50)),
+        alone: true,
+        n: 21,
+        what: Bother::Fail(32),
+        file: "b/dir/two.txt".into(),
+    };
+    assert!(bothered(case, &plan, Some(crate::sys::Call::Folder)).unwrap());
+}
+
 /// Every stop, and each time other calls of its repair.
 #[test]
 #[ignore = "takes an hour"]
