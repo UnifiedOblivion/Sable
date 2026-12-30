@@ -12,7 +12,7 @@ use files::Iconless;
 use platform_win::{listing::Listing, pictures::*, Apartment};
 use render::Image;
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -53,10 +53,11 @@ struct Job {
     /// Nobody wants it any more.
     over: AtomicBool,
 }
-type Key = (usize, u32, u32);
 impl Job {
-    fn key(&self) -> Key {
-        (Arc::as_ptr(&self.list) as usize, self.entry, self.px)
+    /// A rename can change the path without changing the entry. Each job
+    /// has its own address until it leaves the queue or finishes.
+    fn key(self: &Arc<Self>) -> usize {
+        Arc::as_ptr(self) as usize
     }
     fn ending(&self) -> &str {
         self.list.extension(self.list.kind(self.entry as usize))
@@ -86,6 +87,8 @@ struct Work {
 struct Queue {
     own: Work,
     others: Work,
+    /// Entries still waiting for each job. The usual single one fits inline.
+    targets: HashMap<usize, (File, Vec<File>)>,
     kept: Kept,
     /// Types nobody makes pictures of, or not without falling.
     falls: HashMap<Box<str>, usize>,
@@ -211,60 +214,106 @@ impl Pictures {
     /// what was wanted before.
     pub fn wanted(self: &Arc<Self>, wanted: Vec<Iconless>) {
         let mut q = self.queue();
-        if wanted.is_empty() && q.own.jobs.is_empty() && q.others.jobs.is_empty() {
+        let idle = |work: &Work| work.jobs.is_empty() && work.busy.is_empty();
+        if wanted.is_empty() && idle(&q.own) && idle(&q.others) {
             return;
         }
-        let key = |one: &Iconless, entry: u32| (Arc::as_ptr(&one.list) as usize, entry, one.px);
-        let all: HashSet<Key> = wanted
-            .iter()
-            .flat_map(|one| one.files.iter().map(|f| key(one, f.0)))
-            .collect();
-        let mut asked = HashSet::new();
-        for work in [Lane::Own, Lane::Others] {
-            let work = q.work(work);
-            for job in &work.busy {
-                let still = all.contains(&job.key());
-                job.over.store(!still, Ordering::Relaxed);
-                asked.insert(job.key());
-            }
-        }
-        // What waits for others was looked at already.
-        q.others.jobs.retain(|j| all.contains(&j.key()));
-        asked.extend(q.others.jobs.iter().map(|j| j.key()));
-        q.own.jobs.clear();
         if q.leaves.as_ref().is_some_and(|l| l.1.elapsed() > LEAVES) {
             q.leaves = None
         }
-        let leaves = q.leaves.as_ref().map(|l| l.0.clone());
-        for one in wanted {
+        let Queue {
+            own,
+            others,
+            targets,
+            kept,
+            leaves,
+            ..
+        } = &mut *q;
+        // Reading the folder again changes the list and may change the entry
+        // number. Match the cache by path, pixel size and file stamp.
+        let busy = own.busy.iter().chain(&others.busy);
+        let mut pending: HashMap<_, _> = busy
+            .chain(&others.jobs)
+            .map(|j| ((j.path.as_path(), j.px, j.stamp()), j.key()))
+            .collect();
+        let mut ready = vec![];
+        targets.clear();
+        own.jobs.clear();
+        for one in &wanted {
             for (entry, path) in &one.files {
-                let goes = leaves.as_ref().is_some_and(|root| path.starts_with(root));
-                if goes || asked.contains(&key(&one, *entry)) {
+                if leaves.as_ref().is_some_and(|l| path.starts_with(&l.0)) {
                     continue;
                 }
-                q.own.jobs.push_back(Arc::new(Job {
-                    list: one.list.clone(),
-                    entry: *entry,
-                    path: path.clone(),
-                    px: one.px,
-                    since: Instant::now(),
-                    over: AtomicBool::new(false),
-                }))
+                let of = stamp(&one.list, *entry);
+                let request = (path.as_path(), one.px, of);
+                let file = || (one.list.clone(), *entry, one.px);
+                let key = if let Some(&key) = pending.get(&request) {
+                    key
+                } else {
+                    // A worker may have finished while the window was drawing.
+                    if let Some(image) = kept.find(path, one.px, of) {
+                        ready.push((file(), image));
+                        continue;
+                    }
+                    let job = Arc::new(Job {
+                        list: one.list.clone(),
+                        entry: *entry,
+                        path: path.clone(),
+                        px: one.px,
+                        since: Instant::now(),
+                        over: AtomicBool::new(false),
+                    });
+                    let key = job.key();
+                    pending.insert(request, key);
+                    own.jobs.push_back(job);
+                    key
+                };
+                let ((list, index, _), also) =
+                    targets.entry(key).or_insert_with(|| (file(), vec![]));
+                if !Arc::ptr_eq(list, &one.list) || *index != *entry {
+                    also.push(file())
+                }
             }
         }
-        if !q.own.jobs.is_empty() {
+        drop(pending);
+        for job in own.busy.iter().chain(&others.busy) {
+            job.over
+                .store(!targets.contains_key(&job.key()), Ordering::Relaxed);
+        }
+        // What waits for others was looked at already.
+        others.jobs.retain(|j| targets.contains_key(&j.key()));
+        if !own.jobs.is_empty() {
             self.hire(q, Lane::Own)
+        } else {
+            drop(q)
+        }
+        for found in ready {
+            self.post.send(News::Picture(found))
         }
     }
     /// A drive is to go: nothing on it is read for a while.
     pub fn leave(&self, root: &Path) {
         let mut q = self.queue();
         q.leaves = Some((root.into(), Instant::now()));
-        for lane in [Lane::Own, Lane::Others] {
-            let work = q.work(lane);
-            work.jobs.retain(|j| !j.path.starts_with(root));
+        let Queue {
+            own,
+            others,
+            targets,
+            ..
+        } = &mut *q;
+        for work in [own, others] {
+            work.jobs.retain(|j| {
+                let away = j.path.starts_with(root);
+                if away {
+                    targets.remove(&j.key());
+                }
+                !away
+            });
             let there = work.busy.iter().filter(|j| j.path.starts_with(root));
-            there.for_each(|j| j.over.store(true, Ordering::Relaxed))
+            for j in there {
+                targets.remove(&j.key());
+                j.over.store(true, Ordering::Relaxed)
+            }
         }
     }
     /// Nobody sees any of them now, so the memory is given back.
@@ -281,6 +330,10 @@ impl Pictures {
     #[cfg(test)]
     pub fn fallen(&self) -> usize {
         self.queue().falls.values().sum()
+    }
+    #[cfg(test)]
+    pub fn guests_busy(&self) -> usize {
+        self.queue().others.busy.len()
     }
 
     fn hire(self: &Arc<Self>, mut q: MutexGuard<'_, Queue>, lane: Lane) {
@@ -379,14 +432,21 @@ impl Pictures {
         let mut q = self.queue();
         q.work(lane).busy.retain(|b| !Arc::ptr_eq(b, &job));
         let falls = q.falls.get(job.ending()).is_some_and(|n| *n >= FALLS);
-        let image = match made {
-            Made::Hard if !falls => {
-                if !job.over.load(Ordering::Relaxed) {
-                    q.others.jobs.push_back(job);
-                    self.hire(q, Lane::Others)
-                }
-                return;
+        // The file may have come back into sight after the worker gave up.
+        // This same thread takes it again on its next turn.
+        if matches!(made, Made::Over) && !job.over.load(Ordering::Relaxed) {
+            q.work(lane).jobs.push_front(job);
+            return;
+        }
+        if matches!(made, Made::Hard) && !falls {
+            if !job.over.load(Ordering::Relaxed) {
+                q.others.jobs.push_back(job);
+                self.hire(q, Lane::Others)
             }
+            return;
+        }
+        let targets = q.targets.remove(&job.key());
+        let image = match made {
             Made::Hard | Made::Bare => {
                 drop(q);
                 return self.post.send(News::Bare(job.ending().into()));
@@ -397,8 +457,12 @@ impl Pictures {
         let key = (job.path.clone(), job.px);
         q.kept.add(key, job.stamp(), image.clone());
         drop(q);
-        let file = (job.list.clone(), job.entry, job.px);
-        self.post.send(News::Picture((file, image)))
+        if let Some((first, also)) = targets {
+            for file in also {
+                self.post.send(News::Picture((file, image.clone())))
+            }
+            self.post.send(News::Picture((first, image)))
+        }
     }
 }
 /// What this process can do for a file by itself.

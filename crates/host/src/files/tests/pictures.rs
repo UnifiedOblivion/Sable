@@ -143,6 +143,23 @@ fn whoever_hangs_or_falls_costs_its_own_picture() {
         println!("the others after {:.0?}", from.elapsed());
         // While they hang there is an icon, and the window goes on.
         assert_eq!(manager(|m| known(m, &odd(1))), Some(None));
+        // Rereading the folder replaces the listing. The same two files
+        // must keep their outstanding requests and receive their answers.
+        assert!(until(5000, |m| m.work.pictures.guests_busy() == 2));
+        let before = manager(|m| {
+            let w = &mut m.windows[0];
+            let list = w.files.pane().list().unwrap().clone();
+            let hwnd = w.hwnd;
+            w.files.refresh();
+            m.serve(hwnd);
+            list
+        })
+        .unwrap();
+        assert!(until(5000, |m| m.windows[0]
+            .files
+            .pane()
+            .list()
+            .is_some_and(|list| !Arc::ptr_eq(list, &before))));
         let none = |m: &mut Manager| [1, 2].iter().all(|n| known(m, &odd(*n)) == Some(None));
         assert!(until(20_000, none), "they were not given up");
         assert_eq!(manager(|m| m.work.pictures.fallen()), Some(2));

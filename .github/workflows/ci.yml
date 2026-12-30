@@ -83,13 +83,14 @@ jobs:
           Start-Service seclogon
           icacls.exe C:/sable-build /grant '*S-1-5-32-545:(OI)(CI)RX'
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          # Check the guest account, menus and new user's bin before the long suite.
+          # Check the guest account, menus, pictures and new user's bin first.
           cargo build --locked -p sable --example odd_menu
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $checks = @(
             'files::guest::tests::a_guest_has_the_lowest_rights_that_do'
             'files::guest::tests::whole::the_whole_menu_is_windows_own_with_others_in_it'
             'files_window::menu::tests::law::after_a_full_tour_no_code_of_others_is_in_files'
+            'files_window::tests::pictures::whoever_hangs_or_falls_costs_its_own_picture'
             'files_window::tests::places::the_bin_is_read_and_its_acts_are_asked_of_the_engine'
           )
           cargo test --locked -p sable --bin sable -- --test-threads=1 @checks
